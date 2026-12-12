@@ -92,7 +92,7 @@ fn dirty_mask_covers_exactly_sixty_four_fields() {
     assert!(
         output
             .code
-            .contains("pub const ALL_DIRTY: u64 = 18446744073709551615;")
+            .contains("pub const ALL_DIRTY: ::core::primitive::u64 = 18446744073709551615;")
     );
     assert!(output.code.contains("*dirty |= 0x8000000000000000;"));
     assert!(!output.code.contains("pub mod too_wide"));

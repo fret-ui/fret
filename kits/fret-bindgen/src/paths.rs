@@ -70,14 +70,21 @@ pub(super) fn collect(
             if let Some(declaration) = declarations.get(name.source.as_str()) {
                 name.annotate(blueprint, declaration);
             }
+            let nonnull = compiled.bundle_host_type(id).and_then(|view| view.nonnull);
+            let range_checked = matches!(nonnull.unwrap_or(id), 4 | 5);
             let ty = if let Some(ty) = options.path_types.get(&name.source) {
-                PathType::Stored(rust_type::normalize(ty, options.edition).ok_or_else(|| {
+                let rust = rust_type::normalize(ty, options.edition).ok_or_else(|| {
                     Error::InvalidType {
                         path: name.source.clone(),
                         ty: ty.clone(),
                     }
-                })?)
-            } else if let Some(kind) = codecs.scalar_kind(id) {
+                })?;
+                if range_checked {
+                    PathType::Schema(codecs.ratio_override(id, nonnull, rust)?)
+                } else {
+                    PathType::Stored(rust)
+                }
+            } else if !range_checked && let Some(kind) = codecs.scalar_kind(id) {
                 PathType::Stored(scalar_rust(kind).to_owned())
             } else {
                 PathType::Schema(codecs.codec(id, &name.ident)?)

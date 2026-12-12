@@ -8,9 +8,12 @@ use fret_tooling::{
     ByteSpan, Source,
     catalog::TagScope,
     semantic::{
-        DocumentIndex, ImportedSymbol, Projection, Reference, SymbolKind as Symbol, SymbolSite,
+        DocumentIndex, Import, ImportedSymbol, Projection, Reference, SymbolKind as Symbol,
+        SymbolSite,
     },
 };
+
+use crate::files::Files;
 
 #[derive(Debug)]
 struct Document {
@@ -159,7 +162,7 @@ impl Index {
     pub(crate) fn import_sites<'a>(
         &'a self,
         target: &'a AssetUri,
-    ) -> impl Iterator<Item = (&'a AssetUri, ByteSpan)> {
+    ) -> impl Iterator<Item = (&'a AssetUri, &'a Import)> {
         self.dependents
             .get(target)
             .into_iter()
@@ -167,7 +170,7 @@ impl Index {
             .flat_map(move |uri| {
                 let doc = &self.documents[uri];
                 doc.index.imports().iter().filter_map(move |import| {
-                    (doc.imports.get(&import.path)? == target).then_some((uri, import.span.bytes))
+                    (doc.imports.get(&import.path)? == target).then_some((uri, import))
                 })
             })
     }
@@ -224,14 +227,24 @@ impl Index {
             .filter_map(|uri| Some((uri, self.projection(uri)?)))
     }
 
-    pub(crate) fn scope(&self, uri: &AssetUri, catalog: &DescriptorCatalog) -> TagScope {
-        self.semantic(uri).map_or_else(
-            || TagScope {
-                package: uri.package_id().unwrap_or_default().to_owned(),
+    pub(crate) fn scope(
+        &self,
+        uri: &AssetUri,
+        catalog: &DescriptorCatalog,
+        files: &Files,
+    ) -> TagScope {
+        let package = files.package_name(uri).unwrap_or_default().to_owned();
+        match self.semantic(uri) {
+            None => TagScope {
+                package,
                 ..TagScope::default()
             },
-            |index| TagScope::for_document(index, catalog, |path| self.resolve(uri, path).cloned()),
-        )
+            Some(index) => TagScope::for_packages(index, catalog, package, |path| {
+                files
+                    .package_name(self.resolve(uri, path)?)
+                    .map(str::to_owned)
+            }),
+        }
     }
 
     pub(crate) fn site(&self, uri: &AssetUri, byte: usize) -> Option<(&str, ByteSpan)> {

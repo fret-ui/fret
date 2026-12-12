@@ -21,8 +21,8 @@ fn fret_decode_2(value: &::fret_data::UiValue) -> ::core::option::Option<::core:
 }
 
 #[allow(dead_code)]
-fn fret_encode_3(value: ::fret_render::Color) -> ::core::option::Option<::fret_data::UiValue> {
-    <::fret_render::Color as ::fret_data::UiValueCodec>::encode(value)
+fn fret_encode_3<const WIRE: ::core::primitive::bool>(value: ::fret_render::Color) -> ::core::option::Option<::fret_data::UiValue> {
+    if WIRE { ::core::option::Option::None } else { <::fret_render::Color as ::fret_data::UiValueCodec>::encode(value) }
 }
 
 #[allow(dead_code)]
@@ -38,9 +38,9 @@ fn fret_encode_4(value: ::core::primitive::f64) -> ::core::option::Option<::fret
 #[allow(dead_code)]
 fn fret_decode_4(value: &::fret_data::UiValue) -> ::core::option::Option<::core::primitive::f64> {
     match value {
-        ::fret_data::UiValue::F64(value) if value.is_finite() => Some(*value),
-        ::fret_data::UiValue::I64(value) if value.unsigned_abs() <= 1 << 53 => Some(*value as f64),
-        _ => None,
+        ::fret_data::UiValue::F64(value) if value.is_finite() => ::core::option::Option::Some(*value),
+        ::fret_data::UiValue::I64(value) if value.unsigned_abs() <= 1 << 53 => ::core::option::Option::Some(*value as ::core::primitive::f64),
+        _ => ::core::option::Option::None,
     }
 }
 
@@ -54,7 +54,7 @@ fn fret_decode_5(value: &::fret_data::UiValue) -> ::core::option::Option<::core:
     <::core::primitive::i64 as ::fret_data::UiValueCodec>::decode(value)
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::cmp::PartialEq)]
 pub struct Telemetry {
     pub ready: ::core::primitive::bool,
     pub counter: ::core::primitive::u64,
@@ -64,13 +64,25 @@ pub struct Telemetry {
 }
 
 #[allow(dead_code)]
-fn fret_encode_0(value: Telemetry) -> ::core::option::Option<::fret_data::UiValue> {
-    Some(::fret_data::UiValue::List([fret_encode_1(value.ready)?, fret_encode_2(value.counter)?, fret_encode_3(value.tint)?, fret_encode_4(value.weight)?, fret_encode_5(value.value)?, ].into()))
+fn fret_encode_0<const WIRE: ::core::primitive::bool>(value: Telemetry) -> ::core::option::Option<::fret_data::UiValue> {
+    let Telemetry { ready: field_0, counter: field_1, tint: field_2, weight: field_3, value: field_4 } = value;
+    if WIRE {
+        let fields = ::std::collections::BTreeMap::from([
+            ("ready".into(), fret_encode_1(field_0)?),
+            ("counter".into(), fret_encode_2(field_1)?),
+            ("tint".into(), fret_encode_3::<true>(field_2)?),
+            ("weight".into(), fret_encode_4(field_3)?),
+            ("value".into(), fret_encode_5(field_4)?),
+        ]);
+        ::core::option::Option::Some(::fret_data::UiValue::Object(fields.into()))
+    } else {
+        ::core::option::Option::Some(::fret_data::UiValue::List([fret_encode_1(field_0)?, fret_encode_2(field_1)?, fret_encode_3::<false>(field_2)?, fret_encode_4(field_3)?, fret_encode_5(field_4)?, ].into()))
+    }
 }
 
 #[allow(dead_code)]
 fn fret_decode_0(value: &::fret_data::UiValue) -> ::core::option::Option<Telemetry> {
-    let field = |index: usize, name: &str| match value {
+    let field = |index: ::core::primitive::usize, name: &::core::primitive::str| match value {
         ::fret_data::UiValue::List(fields) if fields.len() == 5 => fields.get(index),
         ::fret_data::UiValue::Object(fields) if fields.len() == 5 => fields.get(name),
         _ => ::core::option::Option::None,
@@ -87,16 +99,16 @@ fn fret_decode_0(value: &::fret_data::UiValue) -> ::core::option::Option<Telemet
 #[allow(dead_code)]
 impl Telemetry {
     pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_0(value) }
-    pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_0(self) }
+    pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_0::<false>(self) }
 }
 
 #[allow(dead_code)]
 pub const HOST_SCHEMA_HASH: HostSchemaHash = [61, 169, 243, 251, 125, 170, 218, 98, 77, 50, 106, 160, 216, 0, 254, 218];
 
 /// Fingerprint of all five verified ABI v1 host bus tables.
-pub type HostSchemaHash = [u8; 16];
+pub type HostSchemaHash = [::core::primitive::u8; 16];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq)]
 pub struct SchemaMismatch {
     pub expected: HostSchemaHash,
     pub actual: HostSchemaHash,
@@ -114,29 +126,29 @@ impl ::core::error::Error for SchemaMismatch {}
 #[allow(dead_code)]
 pub trait VirtualSliceOracle {
     type Rows<'a> where Self: 'a;
-    fn visible_rows(&self, range: ::core::ops::Range<usize>) -> Option<Self::Rows<'_>>;
+    fn visible_rows(&self, range: ::core::ops::Range<::core::primitive::usize>) -> ::core::option::Option<Self::Rows<'_>>;
 }
 
 impl<T> VirtualSliceOracle for [T] {
     type Rows<'a> = &'a [T] where T: 'a;
-    fn visible_rows(&self, range: ::core::ops::Range<usize>) -> Option<Self::Rows<'_>> { self.get(range) }
+    fn visible_rows(&self, range: ::core::ops::Range<::core::primitive::usize>) -> ::core::option::Option<Self::Rows<'_>> { self.get(range) }
 }
 
 #[allow(dead_code)]
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq)]
 pub enum EntryPortKind { Parameter = 0, Event = 1, Output = 2 }
 
 #[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq)]
 pub struct EntryPort {
-    pub entry_hash: u64,
-    pub name_hash: u64,
-    pub type_layout_hash: u64,
+    pub entry_hash: ::core::primitive::u64,
+    pub name_hash: ::core::primitive::u64,
+    pub type_layout_hash: ::core::primitive::u64,
     pub kind: EntryPortKind,
-    pub required: bool,
-    pub inout: bool,
-    pub id: u16,
+    pub required: ::core::primitive::bool,
+    pub inout: ::core::primitive::bool,
+    pub id: ::core::primitive::u16,
 }
 
 #[allow(dead_code)]
@@ -152,7 +164,7 @@ pub mod push_constants {
         #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::default::Default)]
         pub struct Block {
             ready: ::core::primitive::u8,
-            __pad_1: [u8; 7],
+            __pad_1: [::core::primitive::u8; 7],
             counter: ::core::primitive::u64,
             tint: [::core::primitive::f32; 4],
             weight: ::core::primitive::f64,
@@ -161,15 +173,15 @@ pub mod push_constants {
 
         impl Block {
             /// Marks every authored field for an initial upload.
-            pub const ALL_DIRTY: u64 = 31;
+            pub const ALL_DIRTY: ::core::primitive::u64 = 31;
 
-            pub const OFFSET_READY: usize = ::core::mem::offset_of!(Self, ready);
+            pub const OFFSET_READY: ::core::primitive::usize = ::core::mem::offset_of!(Self, ready);
 
             pub fn get_ready(&self) -> ::core::primitive::bool {
                 self.ready != 0
             }
 
-            pub fn set_ready(&mut self, value: ::core::primitive::bool, dirty: &mut u64) {
+            pub fn set_ready(&mut self, value: ::core::primitive::bool, dirty: &mut ::core::primitive::u64) {
                 let value = ::core::primitive::u8::from(value);
                 if self.ready != value {
                     self.ready = value;
@@ -177,27 +189,27 @@ pub mod push_constants {
                 }
             }
 
-            pub const OFFSET_COUNTER: usize = ::core::mem::offset_of!(Self, counter);
+            pub const OFFSET_COUNTER: ::core::primitive::usize = ::core::mem::offset_of!(Self, counter);
 
             pub fn get_counter(&self) -> ::core::primitive::u64 {
                 self.counter
             }
 
-            pub fn set_counter(&mut self, value: ::core::primitive::u64, dirty: &mut u64) {
+            pub fn set_counter(&mut self, value: ::core::primitive::u64, dirty: &mut ::core::primitive::u64) {
                 if self.counter != value {
                     self.counter = value;
                     *dirty |= 0x2;
                 }
             }
 
-            pub const OFFSET_TINT: usize = ::core::mem::offset_of!(Self, tint);
+            pub const OFFSET_TINT: ::core::primitive::usize = ::core::mem::offset_of!(Self, tint);
 
             pub fn get_tint(&self) -> ::fret_render::Color {
                 let [red, green, blue, alpha] = self.tint;
                 if alpha == 0.0 { ::fret_render::Color::TRANSPARENT } else { ::fret_render::Color::from_linear(red / alpha, green / alpha, blue / alpha, alpha) }
             }
 
-            pub fn set_tint(&mut self, value: ::fret_render::Color, dirty: &mut u64) {
+            pub fn set_tint(&mut self, value: ::fret_render::Color, dirty: &mut ::core::primitive::u64) {
                 let [red, green, blue, alpha] = value.to_array();
                 let value = [red * alpha, green * alpha, blue * alpha, alpha];
                 if self.tint.map(::core::primitive::f32::to_bits) != value.map(::core::primitive::f32::to_bits) {
@@ -206,26 +218,26 @@ pub mod push_constants {
                 }
             }
 
-            pub const OFFSET_WEIGHT: usize = ::core::mem::offset_of!(Self, weight);
+            pub const OFFSET_WEIGHT: ::core::primitive::usize = ::core::mem::offset_of!(Self, weight);
 
             pub fn get_weight(&self) -> ::core::primitive::f64 {
                 self.weight
             }
 
-            pub fn set_weight(&mut self, value: ::core::primitive::f64, dirty: &mut u64) {
+            pub fn set_weight(&mut self, value: ::core::primitive::f64, dirty: &mut ::core::primitive::u64) {
                 if self.weight.to_bits() != value.to_bits() {
                     self.weight = value;
                     *dirty |= 0x8;
                 }
             }
 
-            pub const OFFSET_VALUE: usize = ::core::mem::offset_of!(Self, value);
+            pub const OFFSET_VALUE: ::core::primitive::usize = ::core::mem::offset_of!(Self, value);
 
             pub fn get_value(&self) -> ::core::primitive::i64 {
                 self.value
             }
 
-            pub fn set_value(&mut self, value: ::core::primitive::i64, dirty: &mut u64) {
+            pub fn set_value(&mut self, value: ::core::primitive::i64, dirty: &mut ::core::primitive::u64) {
                 if self.value != value {
                     self.value = value;
                     *dirty |= 0x10;
@@ -236,14 +248,14 @@ pub mod push_constants {
 }
 
 #[allow(dead_code)]
-#[derive(Debug)]
+#[derive(::core::fmt::Debug)]
 pub struct ReadSchemaPath<T> {
     id: ::fret_data::PathId,
-    decode: fn(&::fret_data::UiValue) -> Option<T>,
+    decode: fn(&::fret_data::UiValue) -> ::core::option::Option<T>,
 }
 
-impl<T> Copy for ReadSchemaPath<T> {}
-impl<T> Clone for ReadSchemaPath<T> {
+impl<T> ::core::marker::Copy for ReadSchemaPath<T> {}
+impl<T> ::core::clone::Clone for ReadSchemaPath<T> {
     fn clone(&self) -> Self { *self }
 }
 
@@ -251,7 +263,7 @@ impl<T> Clone for ReadSchemaPath<T> {
 impl<T> ReadSchemaPath<T> {
     pub fn id(self) -> ::fret_data::PathId { self.id }
 
-    pub fn get(self, store: &::fret_data::DataStore) -> Option<T> {
+    pub fn get(self, store: &::fret_data::DataStore) -> ::core::option::Option<T> {
         (self.decode)(store.get(self.id)?)
     }
 }
@@ -264,7 +276,7 @@ pub struct Paths {
 
 #[allow(dead_code)]
 impl Paths {
-    pub const TELEMETRY: &str = "telemetry";
+    pub const TELEMETRY: &::core::primitive::str = "telemetry";
 
     pub fn intern(store: &mut ::fret_data::DataStore) -> Self {
         Self {
@@ -336,11 +348,26 @@ impl ViewModel {
         Bindings::verify_schema(bundle)?;
         ::core::result::Result::Ok(Self {
             store: store.id(),
-            state: ViewModelState::default(),
-            pending: ViewModelState::default(),
+            state: ::core::default::Default::default(),
+            pending: ::core::default::Default::default(),
             dirty_words: [0; 1],
             key_0: store.path("telemetry"),
         })
+    }
+
+    /// Refreshes the comparison values after writes by the UI or another host caller.
+    /// Pending host writes stay queued.
+    pub fn sync_from_store(&mut self, store: &::fret_data::DataStore) -> ::core::result::Result<(), ViewModelSyncError> {
+        if store.id() != self.store {
+            return ::core::result::Result::Err(ViewModelSyncError::WrongStore);
+        }
+        self.state.telemetry = store.public_value(self.key_0).and_then(fret_decode_0);
+        ::core::result::Result::Ok(())
+    }
+
+    /// Forgets the comparison values while keeping pending host writes queued.
+    pub fn invalidate(&mut self) {
+        self.state = ::core::default::Default::default();
     }
     pub fn set_telemetry(&mut self, value: Telemetry) {
         let value = ::core::option::Option::Some(value);
@@ -367,7 +394,7 @@ impl ViewModel {
                     0 => {
                         let key = self.key_0;
                         let value = self.pending.telemetry.as_ref().expect("dirty view model field");
-                        let changed = Self::publish(store, key, "telemetry", value, fret_encode_0)?;
+                        let changed = Self::publish(store, key, "telemetry", value, fret_encode_0::<false>)?;
                         self.state.telemetry = self.pending.telemetry.take();
                         changed
                     }
@@ -413,28 +440,28 @@ pub enum Action {
 #[allow(dead_code)]
 impl Action {
     /// Reads an action envelope and checks it against the generated payload shape.
-    pub fn from_json(source: &str) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
+    pub fn from_json(source: &::core::primitive::str) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
         Self::from_envelope(&::fret_data::ActionWireEnvelope::from_json(source)?)
     }
 
     /// Applies the JavaScript safe integer limit before typed dispatch.
-    pub fn from_js_safe_json(source: &str) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
+    pub fn from_js_safe_json(source: &::core::primitive::str) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
         Self::from_envelope(&::fret_data::ActionWireEnvelope::from_js_safe_json(source)?)
     }
 
     /// Decodes a known host action with its declared payload contract.
     pub fn from_envelope(envelope: &::fret_data::ActionWireEnvelope) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
         let payload = match &envelope.payload {
-            ::fret_data::ActionWirePayload::NoPayload => None,
-            ::fret_data::ActionWirePayload::Payload(value) => Some(value),
-            ::fret_data::ActionWirePayload::Fields(_) => return Err(::fret_data::ActionWireError::InvalidValue),
+            ::fret_data::ActionWirePayload::NoPayload => ::core::option::Option::None,
+            ::fret_data::ActionWirePayload::Payload(value) => ::core::option::Option::Some(value),
+            ::fret_data::ActionWirePayload::Fields(_) => return ::core::result::Result::Err(::fret_data::ActionWireError::InvalidValue),
         };
         Self::decode(&envelope.action, payload)
     }
 
-    fn decode(name: &str, _payload: ::core::option::Option<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
+    fn decode(name: &::core::primitive::str, _payload: ::core::option::Option<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
         let _ = name;
-        Err(::fret_data::ActionWireError::UnknownAction)
+        ::core::result::Result::Err(::fret_data::ActionWireError::UnknownAction)
     }
 
     pub fn into_envelope(self) -> ::core::result::Result<::fret_data::ActionWireEnvelope, ::fret_data::ActionWireError> {
@@ -448,7 +475,7 @@ pub struct Actions {
 }
 
 #[allow(dead_code)]
-pub const HOST_ACTION_NAMES: &[&str] = &[];
+pub const HOST_ACTION_NAMES: &[&::core::primitive::str] = &[];
 
 #[allow(dead_code)]
 impl Actions {
@@ -458,15 +485,15 @@ impl Actions {
     }
 
     pub fn decode(&self, id: ::fret_data::ActionId) -> ::core::option::Option<Action> {
-        self.decode_payload(id, None)
+        self.decode_payload(id, ::core::option::Option::None)
     }
 
     pub fn decode_payload(&self, id: ::fret_data::ActionId, payload: ::core::option::Option<&::fret_data::UiValue>) -> ::core::option::Option<Action> {
         Action::decode(self.name(id)?, payload).ok()
     }
 
-    fn name(&self, _id: ::fret_data::ActionId) -> ::core::option::Option<&'static str> {
-        None
+    fn name(&self, _id: ::fret_data::ActionId) -> ::core::option::Option<&'static ::core::primitive::str> {
+        ::core::option::Option::None
     }
 }
 
@@ -484,15 +511,15 @@ impl Bindings {
         store: &mut ::fret_data::DataStore,
     ) -> ::core::result::Result<Self, SchemaMismatch> {
         Self::verify_schema(bundle)?;
-        Ok(Self::intern(store))
+        ::core::result::Result::Ok(Self::intern(store))
     }
 
     pub fn verify_schema(bundle: &::fret_data::runtime::FretBundle) -> ::core::result::Result<(), SchemaMismatch> {
         let actual = bundle.header().binding_hash;
         if bundle.host_bus().is_some() && actual == HOST_SCHEMA_HASH {
-            Ok(())
+            ::core::result::Result::Ok(())
         } else {
-            Err(SchemaMismatch { expected: HOST_SCHEMA_HASH, actual })
+            ::core::result::Result::Err(SchemaMismatch { expected: HOST_SCHEMA_HASH, actual })
         }
     }
 
@@ -503,7 +530,7 @@ impl Bindings {
     pub fn decode_action(&self, action: &::fret_data::UiAction) -> ::core::option::Option<Action> {
         match action {
             ::fret_data::UiAction::Trigger { action, payload, .. } => self.actions.decode_payload(*action, payload.as_ref()),
-            _ => None,
+            _ => ::core::option::Option::None,
         }
     }
 
@@ -513,15 +540,15 @@ impl Bindings {
         action: &::fret_data::UiAction,
     ) -> ::core::result::Result<::core::option::Option<::fret_data::ActionWireEnvelope>, ::fret_data::ActionWireError> {
         let ::fret_data::UiAction::Trigger { action, payload, .. } = action else {
-            return Ok(None);
+            return ::core::result::Result::Ok(::core::option::Option::None);
         };
-        let Some(name) = self.actions.name(*action) else {
-            return Ok(None);
+        let ::core::option::Option::Some(name) = self.actions.name(*action) else {
+            return ::core::result::Result::Ok(::core::option::Option::None);
         };
-        if store.action_interner().resolve(*action) != Some(name) {
-            return Err(::fret_data::ActionWireError::UnknownAction);
+        if store.action_interner().resolve(*action) != ::core::option::Option::Some(name) {
+            return ::core::result::Result::Err(::fret_data::ActionWireError::UnknownAction);
         }
-        Action::decode(name, payload.as_ref())?.into_envelope().map(Some)
+        Action::decode(name, payload.as_ref())?.into_envelope().map(::core::option::Option::Some)
     }
 }
 
@@ -530,6 +557,6 @@ pub struct Entries;
 
 #[allow(dead_code)]
 impl Entries {
-    pub const DASHBOARD: &str = "Dashboard";
+    pub const DASHBOARD: &::core::primitive::str = "Dashboard";
 
 }

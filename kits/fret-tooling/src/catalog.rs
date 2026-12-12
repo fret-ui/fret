@@ -501,18 +501,28 @@ impl TagScope {
         catalog: &DescriptorCatalog,
         mut resolve: impl FnMut(&str) -> Option<fret_data::asset::AssetUri>,
     ) -> Self {
+        let package = fret_data::asset::AssetUri::new(index.uri())
+            .ok()
+            .and_then(|uri| uri.package_id().map(str::to_owned))
+            .unwrap_or_default();
+        Self::for_packages(index, catalog, package, |path| {
+            resolve(path)?.package_id().map(str::to_owned)
+        })
+    }
+
+    /// Resolves descriptor names when the document URI represents a physical package directory.
+    pub fn for_packages(
+        index: &crate::semantic::DocumentIndex,
+        catalog: &DescriptorCatalog,
+        package: String,
+        mut resolve: impl FnMut(&str) -> Option<String>,
+    ) -> Self {
         let mut scope = Self {
-            package: fret_data::asset::AssetUri::new(index.uri())
-                .ok()
-                .and_then(|uri| uri.package_id().map(str::to_owned))
-                .unwrap_or_default(),
+            package,
             ..Self::default()
         };
         for import in index.imports() {
-            let Some(target) = resolve(&import.path) else {
-                continue;
-            };
-            let Some(package) = target.package_id() else {
+            let Some(package) = resolve(&import.path) else {
                 continue;
             };
             if !catalog.iter().any(|tag| tag.package == package) {
@@ -520,11 +530,11 @@ impl TagScope {
             }
             scope
                 .import_packages
-                .insert(import.path.clone(), package.to_owned());
+                .insert(import.path.clone(), package.clone());
             if let Some(alias) = &import.alias {
-                scope.aliases.insert(alias.clone(), package.to_owned());
-            } else if !scope.imports.iter().any(|item| item == package) {
-                scope.imports.push(package.to_owned());
+                scope.aliases.insert(alias.clone(), package);
+            } else if !scope.imports.contains(&package) {
+                scope.imports.push(package);
             }
         }
         scope

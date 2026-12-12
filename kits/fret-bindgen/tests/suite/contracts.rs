@@ -206,11 +206,11 @@ export component Hidden() { frame(w: 10dp, h: 10dp) }
     let all = generate(&bp, &Options::default()).unwrap();
     assert!(
         all.code
-            .contains("pub const HOVERCARD: &str = \"HoverCard\";")
+            .contains("pub const HOVERCARD: &::core::primitive::str = \"HoverCard\";")
     );
     assert!(
         all.code
-            .contains("pub const STATUSBADGE: &str = \"StatusBadge\";")
+            .contains("pub const STATUSBADGE: &::core::primitive::str = \"StatusBadge\";")
     );
     assert!(!all.code.contains("PRIVATE"));
     assert!(!all.code.contains("HIDDEN"));
@@ -225,7 +225,7 @@ export component Hidden() { frame(w: 10dp, h: 10dp) }
     assert!(
         selected
             .code
-            .contains("pub const HOVERCARD: &str = \"HoverCard\";")
+            .contains("pub const HOVERCARD: &::core::primitive::str = \"HoverCard\";")
     );
     assert!(!selected.code.contains("STATUSBADGE"));
 }

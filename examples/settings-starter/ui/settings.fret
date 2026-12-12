@@ -2,33 +2,40 @@
 extern settings_show_details: Bool = "settings.show_details"
 
 skin DetailsSwitch(checked: Bool) {
-    w: 248px
-    h: clamp(44px, .fit, 64px)
-    pad: 12px
+    w: clamp(0dp, 248dp, 100%)
+    h: clamp(44px, .fit, 100%)
+    pad: 8px
     align_y: .center
     bg: #32465b
-    radius: 8px
+    radius: 8dp
     when checked { bg: #245d51 }
-    when .focus_visible { outline: { color: #a1d4ff, width: 2px, offset: 2px } }
+    when .focus_visible { outline: { color: #a1d4ff, width: 1px, offset: 2dp } }
 }
 
 export component Settings() {
-    col &settings_page(w: 100vw, h: 100vh, pad: 28px, gap: 14px, bg: #151f2c, color: #f2f6fa) {
-        text &settings_heading("Settings", key: "settings-heading", h: 38px, font_size: 26px)
+    col &settings_page(
+        w: 100vw,
+        h: 100vh,
+        pad: 12px,
+        gap: 6px,
+        align_x: .stretch,
+        bg: #151f2c,
+        color: #f2f6fa,
+    ) {
+        text &settings_heading("Settings", key: "settings-heading", font_size: 1.375rem)
         switch &details(value <=> settings_show_details) {
             row &details_toggle(
                 key: "details-toggle",
                 skin: DetailsSwitch(checked: settings_show_details),
-                a11y_label: "Show connection details",
+                a11y_label: "Show details",
             ) as export part trigger: Skin<Paint, Typography> {
-                text("Show connection details", font_size: 15px, selectable: false, hit: .none)
+                text("Show details", font_size: 0.9375rem, selectable: false, hit: .none)
             }
         }
         text &details_status(
-            settings_show_details ? "Connection: online" : "Connection details are hidden",
+            settings_show_details ? "Connection: online" : "Details are hidden",
             key: "details-status",
-            h: 24px,
-            font_size: 15px,
+            font_size: 0.9375rem,
             color: #becbd9,
         )
     }

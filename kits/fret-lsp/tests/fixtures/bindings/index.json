@@ -16,6 +16,14 @@
       "kind": "action",
       "rust_path": "hud.rs",
       "rust_line": 7
+    },
+    {
+      "fret_uri": "hud.fret",
+      "fret_offset": 97,
+      "symbol": "HUD",
+      "kind": "component",
+      "rust_path": "hud.rs",
+      "rust_line": 12
     }
   ]
 }

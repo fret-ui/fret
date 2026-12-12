@@ -27,9 +27,9 @@ use tower_lsp_server::{
 };
 
 use crate::{
-    bindings::read_index,
+    bindings::read_indexes,
     files::{
-        BuiltinSources, Files, canonical_path, catalog_path, is_rust_source, is_source, lock_path,
+        BuiltinSources, canonical_path, catalog_path, is_rust_source, is_source, lock_path,
         project_manifest, raw_file_path, read_text,
     },
     index::Location as SymbolLocation,
@@ -47,12 +47,32 @@ pub(crate) struct OpenDocument {
     updated: u64,
 }
 
+#[derive(Clone, Copy)]
+enum BindingQuery {
+    Fret(ByteSpan),
+    Rust { line: usize, byte: usize },
+}
+
+#[derive(PartialEq)]
+struct BindingSite {
+    path: PathBuf,
+    span: ByteSpan,
+    location: Location,
+}
+
+#[derive(PartialEq)]
+struct BindingPair {
+    fret: BindingSite,
+    rust: BindingSite,
+}
+
 #[derive(Debug)]
 pub(crate) struct Workspace {
     folders: BTreeMap<PathBuf, PathBuf>,
     projects: BTreeMap<PathBuf, Project>,
     open: BTreeMap<Uri, OpenDocument>,
     published: BTreeMap<Uri, Report>,
+    published_manifests: BTreeSet<Uri>,
     builtin_sources: Arc<BuiltinSources>,
     explicit_catalog: Option<PathBuf>,
     engine_manifest: Option<EngineSchemaManifest>,
@@ -87,6 +107,7 @@ impl Workspace {
             projects: BTreeMap::new(),
             open: BTreeMap::new(),
             published: BTreeMap::new(),
+            published_manifests: BTreeSet::new(),
             builtin_sources: Arc::default(),
             explicit_catalog,
             engine_manifest: None,
@@ -251,6 +272,7 @@ impl Workspace {
         }
         let mut active = BTreeMap::<PathBuf, Vec<_>>::new();
         let mut results = Vec::new();
+        let mut manifests = BTreeMap::<_, Vec<_>>::new();
         for (uri, document) in &self.open {
             if !is_source(&document.raw_path) {
                 continue;
@@ -269,17 +291,16 @@ impl Workspace {
         self.projects.retain(|root, _| active.contains_key(root));
         for (root, docs) in active {
             let initial = !self.projects.contains_key(&root);
-            let workspace = self
+            let boundary = self
                 .folders
                 .values()
                 .filter(|path| root.starts_with(path))
                 .max_by_key(|path| path.components().count())
-                .unwrap_or(&root)
-                .clone();
+                .map(PathBuf::as_path);
             let project = self.projects.entry(root.clone()).or_insert_with(|| {
                 Project::new(
                     root,
-                    workspace,
+                    boundary,
                     self.builtin_sources.clone(),
                     self.explicit_catalog.as_deref(),
                 )
@@ -351,7 +372,27 @@ impl Workspace {
                     diagnostics,
                 });
             }
+            if let Some((logical, uri, source, issues)) = project.workspace_manifest_issues() {
+                let diagnostics = manifests.entry(uri).or_default();
+                for issue in issues {
+                    let diagnostic = convert_diagnostic(project, &logical, &source, &issue);
+                    if !diagnostics.contains(&diagnostic) {
+                        diagnostics.push(diagnostic);
+                    }
+                }
+            }
         }
+        manifests.retain(|_, diagnostics| !diagnostics.is_empty());
+        let current: BTreeSet<_> = manifests.keys().cloned().collect();
+        for uri in self.published_manifests.difference(&current) {
+            manifests.insert(uri.clone(), Vec::new());
+        }
+        self.published_manifests = current;
+        results.extend(manifests.into_iter().map(|(uri, diagnostics)| Publication {
+            uri,
+            version: None,
+            diagnostics,
+        }));
         results
     }
 
@@ -393,7 +434,7 @@ impl Workspace {
 
     pub(crate) fn definitions(&self, params: &TextDocumentPositionParams) -> Vec<Location> {
         if raw_file_path(&params.text_document.uri).is_some_and(|path| is_rust_source(&path)) {
-            return self.rust_definitions(params).unwrap_or_default();
+            return self.rust_definition(params).into_iter().collect();
         }
         let Some((project, uri, _, byte)) = self.at(params) else {
             return Vec::new();
@@ -404,56 +445,40 @@ impl Workspace {
             .cloned()
             .filter_map(|target| lsp_location(project, target))
             .collect();
-        if targets.is_empty() {
-            return locations;
-        }
         let files = &project.files;
-        let root = &files.root;
-        let bindings = read_index(root);
-        if bindings.is_empty() {
-            return locations;
-        }
+        let boundary = &files.boundary;
         for target in targets {
-            let Some(index) = project.index.semantic(&target.uri) else {
+            let Some(document) = project.index.semantic(&target.uri) else {
                 continue;
             };
-            let mut matching = bindings
-                .iter()
-                .filter_map(|binding| {
-                    let symbol = binding.fret_symbol(index)?;
-                    (symbol.span.bytes == target.span).then_some((binding, symbol))
-                })
-                .peekable();
-            if matching.peek().is_none() {
-                continue;
-            }
             let Some(path) = files.source_path(&target.uri) else {
                 continue;
             };
             if self
-                .binding_source(root, &path)
-                .is_none_or(|(_, source)| source.version() != index.revision())
+                .binding_source(boundary, &path)
+                .is_none_or(|(_, source)| source.version() != document.revision())
             {
                 continue;
             }
-            let generated = matching.filter_map(|(binding, symbol)| {
-                if binding.fret_path(files)? != path {
-                    return None;
-                }
-                let (uri, rust) = self.binding_source(root, &binding.rust_path(root)?)?;
-                let span = binding.rust_span(index, symbol, &rust)?;
-                Some(Location::new(uri, range(&rust, span)?))
-            });
-            for location in generated {
-                if !locations.contains(&location) {
-                    locations.push(location);
-                }
+            let manifest = path
+                .parent()
+                .and_then(|parent| project_manifest(parent, Some(boundary)).ok().flatten());
+            let root = manifest
+                .as_deref()
+                .and_then(Path::parent)
+                .unwrap_or(&files.root);
+            let generated =
+                self.binding_definition(&path, root, boundary, BindingQuery::Fret(target.span));
+            if let Some(location) = generated
+                && !locations.contains(&location)
+            {
+                locations.push(location);
             }
         }
         locations
     }
 
-    fn rust_definitions(&self, params: &TextDocumentPositionParams) -> Option<Vec<Location>> {
+    fn rust_definition(&self, params: &TextDocumentPositionParams) -> Option<Location> {
         let requested = &params.text_document.uri;
         let raw = raw_file_path(requested)?;
         let open = self.open.get(requested);
@@ -463,44 +488,102 @@ impl Workspace {
             &raw,
             open.map(|doc| doc.path.as_path()),
         )?;
-        let bindings = read_index(&root);
-        if bindings.is_empty() {
-            return None;
-        }
-        let (_, rust) = self.binding_source(&root, &path)?;
+        let boundary = self
+            .projects
+            .get(&root)
+            .map(|project| &project.files.boundary)
+            .or_else(|| {
+                self.folders
+                    .values()
+                    .filter(|folder| root.starts_with(folder))
+                    .max_by_key(|folder| folder.components().count())
+            })
+            .unwrap_or(&root);
+        let (_, rust) = self.binding_source(boundary, &path)?;
         if open.is_some_and(|doc| doc.desynced || doc.source.version() != rust.version()) {
             return None;
         }
         let byte = offset(&rust, params.position)?;
-        let standalone;
-        let files = if let Some(project) = self.projects.get(&root) {
-            &project.files
-        } else {
-            standalone = Files::new(root.clone(), &root, self.builtin_sources.clone());
-            &standalone
-        };
-        let mut locations = Vec::new();
-        let authored = bindings.iter().filter_map(|binding| {
-            if binding.rust_line != params.position.line as usize
-                || binding.rust_path(&root)?.as_path() != path.as_ref()
-            {
-                return None;
-            }
-            let (uri, source) = self.binding_source(&root, &binding.fret_path(files)?)?;
-            let index = DocumentIndex::new(source.uri(), source.text());
-            let symbol = binding.fret_symbol(&index)?;
-            let identifier = binding.rust_span(&index, symbol, &rust)?;
-            if !(identifier.start..identifier.end).contains(&byte) {
-                return None;
-            }
-            Some(Location::new(uri, range(&source, symbol.span.bytes)?))
-        });
-        for location in authored {
-            if !locations.contains(&location) {
-                locations.push(location);
-            }
+        self.binding_definition(
+            &path,
+            &root,
+            boundary,
+            BindingQuery::Rust {
+                line: params.position.line as usize,
+                byte,
+            },
+        )
+    }
+
+    fn binding_definition(
+        &self,
+        path: &Path,
+        root: &Path,
+        boundary: &Path,
+        query: BindingQuery,
+    ) -> Option<Location> {
+        let mut documents = BTreeMap::new();
+        for index in read_indexes(path, root, boundary) {
+            let mut locate = |path: &Path, query: BindingQuery| {
+                index.locate(|binding| {
+                    if matches!(query, BindingQuery::Rust { line, .. } if line != binding.rust_line) {
+                        return None;
+                    }
+                    let (fret, rust) = index.paths(binding, boundary)?;
+                    let selected = match query {
+                        BindingQuery::Fret(_) => &fret,
+                        BindingQuery::Rust { .. } => &rust,
+                    };
+                    if selected != path {
+                        return None;
+                    }
+                    if !documents.contains_key(&fret) {
+                        let (uri, source) = self.binding_source(boundary, &fret)?;
+                        let document = DocumentIndex::new(source.uri(), source.text());
+                        documents.insert(fret.clone(), (uri, source, document));
+                    }
+                    let (uri, source, document) = &documents[&fret];
+                    let symbol = binding.fret_symbol(document)?;
+                    let fret_span = symbol.span.bytes;
+                    if matches!(query, BindingQuery::Fret(span) if span != fret_span) {
+                        return None;
+                    }
+                    let (rust_uri, rust_source) = self.binding_source(boundary, &rust)?;
+                    let rust_span = binding.rust_span(document, symbol, &rust_source)?;
+                    if matches!(query, BindingQuery::Rust { byte, .. } if !(rust_span.start..rust_span.end).contains(&byte)) {
+                        return None;
+                    }
+                    Some(BindingPair {
+                        fret: BindingSite {
+                            path: fret,
+                            span: fret_span,
+                            location: Location::new(uri.clone(), range(source, fret_span)?),
+                        },
+                        rust: BindingSite {
+                            path: rust,
+                            span: rust_span,
+                            location: Location::new(rust_uri, range(&rust_source, rust_span)?),
+                        },
+                    })
+                })
+            };
+            let Some(pair) = locate(path, query) else {
+                continue;
+            };
+            let pair = pair.ok()?;
+            let (site, reverse) = match query {
+                BindingQuery::Fret(_) => (
+                    &pair.rust,
+                    BindingQuery::Rust {
+                        line: pair.rust.location.range.start.line as usize,
+                        byte: pair.rust.span.start,
+                    },
+                ),
+                BindingQuery::Rust { .. } => (&pair.fret, BindingQuery::Fret(pair.fret.span)),
+            };
+            return (locate(&site.path, reverse)?.ok()? == pair).then(|| site.location.clone());
         }
-        Some(locations)
+        None
     }
 
     fn binding_source(&self, root: &Path, path: &Path) -> Option<(Uri, Cow<'_, Source>)> {
@@ -722,7 +805,12 @@ impl Workspace {
     }
 
     fn validate_file_rename(&self, project: &Project, target: &AssetUri) -> Result<PathBuf> {
-        if !self.capabilities.rename_files || target.package_id().is_some() {
+        if !self.capabilities.rename_files
+            || target.package_id().is_some()
+            || project.index.import_sites(target).any(|(_, import)| {
+                !import.path.starts_with("./") && !import.path.starts_with("../")
+            })
+        {
             return Err(Error::invalid_params(
                 "file rename is unavailable for this source",
             ));
@@ -735,7 +823,7 @@ impl Workspace {
             ));
         }
         let parent = path.parent().ok_or_else(Error::content_modified)?;
-        let manifest_path = project_manifest(parent, Some(&project.files.root))
+        let manifest_path = project_manifest(parent, Some(&project.files.boundary))
             .map_err(|error| Error::invalid_params(error.message))?;
         if let Some(manifest_path) = manifest_path {
             let base = manifest_path.parent().ok_or_else(Error::content_modified)?;
@@ -745,8 +833,10 @@ impl Workspace {
             }) {
                 return Err(Error::content_modified());
             }
-            let manifest =
-                fret_tooling::project::read_manifest(&text).map_err(Error::invalid_params)?;
+            let manifest = project
+                .files
+                .read_manifest(base, &text)
+                .map_err(Error::invalid_params)?;
             if manifest
                 .entry
                 .iter()
@@ -780,19 +870,11 @@ impl Workspace {
         }
         let edits = project.index.import_sites(target).try_fold(
             BTreeMap::<_, Vec<_>>::new(),
-            |mut edits, (uri, span)| {
+            |mut edits, (uri, import)| {
+                let span = import.span.bytes;
                 let source = project
                     .index
                     .source(uri)
-                    .ok_or_else(Error::content_modified)?;
-                let index = project
-                    .index
-                    .semantic(uri)
-                    .ok_or_else(Error::content_modified)?;
-                let import = index
-                    .imports()
-                    .iter()
-                    .find(|import| import.span.bytes == span)
                     .ok_or_else(Error::content_modified)?;
                 let prefix = import
                     .path
@@ -863,7 +945,12 @@ impl Workspace {
         let (scopes, projections): (Vec<_>, Vec<_>) = project
             .index
             .projections()
-            .map(|(uri, projection)| (project.index.scope(uri, project.catalog()), projection))
+            .map(|(uri, projection)| {
+                (
+                    project.index.scope(uri, project.catalog(), &project.files),
+                    projection,
+                )
+            })
             .unzip();
         plan_rename_with_catalog(
             &projections,
@@ -1010,11 +1097,12 @@ fn versioned_lsp_location(
     version: &str,
 ) -> Option<Location> {
     let uri = project.files.package_roots().resolve(uri).ok()?;
-    let source = project.index.source(&uri)?;
-    if source.version() != version {
-        return None;
+    if let Some(source) = project.index.source(&uri) {
+        return (source.version() == version)
+            .then(|| Some(Location::new(project.uri(&uri)?, range(source, span)?)))?;
     }
-    Some(Location::new(project.uri(&uri)?, range(source, span)?))
+    let (uri, source) = project.manifest_source(&uri)?;
+    (source.version() == version).then(|| Some(Location::new(uri, range(&source, span)?)))?
 }
 
 fn convert_diagnostic(
@@ -1064,7 +1152,13 @@ fn convert_diagnostic(
         }))
         .collect();
     let span = if let Some(foreign) = &foreign {
-        project.index.import_span(uri, foreign).unwrap_or_default()
+        project
+            .index
+            .import_span(uri, foreign)
+            .or_else(|| {
+                project.dependency_manifest_span(uri, foreign, &project.index.dependencies(uri))
+            })
+            .unwrap_or_default()
     } else {
         issue.span
     };

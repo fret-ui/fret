@@ -192,7 +192,9 @@ impl LanguageServer for Backend {
                 }),
                 completion_provider: Some(CompletionOptions {
                     trigger_characters: Some(
-                        ["@", "&", "(", ":", ".", "["].map(str::to_owned).into(),
+                        ["@", "&", "(", ":", ".", "[", "$"]
+                            .map(str::to_owned)
+                            .into(),
                     ),
                     ..CompletionOptions::default()
                 }),
@@ -339,7 +341,7 @@ impl LanguageServer for Backend {
             let position = &params.text_document_position;
             let (project, uri, source, byte) = workspace.at(position)?;
             let index = project.index.semantic(&uri)?;
-            let scope = project.index.scope(&uri, project.catalog());
+            let scope = project.index.scope(&uri, project.catalog(), &project.files);
             let assist = Assist {
                 index: &project.index,
                 uri: &uri,
@@ -407,7 +409,7 @@ impl LanguageServer for Backend {
                 workspace.at(&params.text_document_position_params)?;
             let index = project.index.semantic(&uri)?;
             let projection = project.index.projection(&uri)?;
-            let scope = project.index.scope(&uri, project.catalog());
+            let scope = project.index.scope(&uri, project.catalog(), &project.files);
             let assist = Assist {
                 index: &project.index,
                 uri: &uri,
@@ -526,8 +528,7 @@ impl LanguageServer for Backend {
 }
 
 fn completion_span(source: &str, byte: usize) -> ByteSpan {
-    let name =
-        |character: char| character.is_ascii_alphanumeric() || matches!(character, '_' | '-');
+    let name = |character: char| character.is_ascii_alphanumeric() || character == '_';
     let mut start = source[..byte].trim_end_matches(name).len();
     while let Some(qualified) = source[..start].strip_suffix("::") {
         start = qualified.trim_end_matches(name).len();

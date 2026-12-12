@@ -23,7 +23,7 @@ use crate::{
     project::LinkedDocument,
     syntax::{
         ancestors, argument_gap, argument_key_position, argument_span, bytes, child, contains,
-        context, declaration_name, exported_parts, name, path, spelling, tokens,
+        context, declaration_name, exported_parts, name, path, spelling, token_before, tokens,
     },
 };
 
@@ -388,10 +388,16 @@ impl Assist<'_> {
         {
             let kind = match (directive.builtin(), key.text()) {
                 (Some(BuiltinDirective::Animation), "frames") => Some(SymbolKind::Keyframes),
-                (Some(BuiltinDirective::Theme), "apply") if ctx(K::ListSpread).is_some() => {
-                    Some(SymbolKind::Constant)
+                (Some(BuiltinDirective::Theme), "apply") if theme_value_position(&root, byte) => {
+                    let choices = self.choices(byte, |kind| {
+                        if ctx(K::ListSpread).is_some() {
+                            kind == SymbolKind::Constant
+                        } else {
+                            matches!(kind, SymbolKind::Theme | SymbolKind::TokenSchema)
+                        }
+                    });
+                    return Some((replace, choices));
                 }
-                (Some(BuiltinDirective::Theme), "apply") => Some(SymbolKind::Theme),
                 _ => None,
             };
             if let Some(kind) = kind {
@@ -421,12 +427,22 @@ impl Assist<'_> {
         {
             return Some((replace, self.events(on, byte)));
         }
-        if let Some(slot) = ctx(K::FillSlot)
-            && after_head(slot, byte, "fill")
+        if let Some(slot) = ctx(K::FillSlot) {
+            if after_head(slot, byte, "fill") {
+                let choices = self
+                    .owner(slot)
+                    .map_or_else(Vec::new, |owner| self.members(&owner, byte, K::Slot));
+                return Some((replace, choices));
+            }
+            if let Some(choices) = self.fill_arguments(slot, byte, replace) {
+                return Some((replace, choices));
+            }
+        }
+        if replace.start == byte
+            && replace.end == byte
+            && let Some(slot) = unclosed_fill_before(self.document, byte)
+            && let Some(choices) = self.fill_arguments(&slot, byte, replace)
         {
-            let choices = self
-                .owner(slot)
-                .map_or_else(Vec::new, |owner| self.members(&owner, byte, K::Slot));
             return Some((replace, choices));
         }
         if let Some(policy) = ctx(K::Policy)
@@ -627,7 +643,40 @@ impl Assist<'_> {
         let schemas = self.symbols(byte, |kind| {
             matches!(kind, SymbolKind::TokenSchema | SymbolKind::TokenAlias)
         });
-        let mut result = Vec::new();
+        let mut result: Vec<_> = [
+            (
+                "Viewport metrics",
+                &[
+                    "view.w",
+                    "view.h",
+                    "view.safe_top",
+                    "view.safe_bottom",
+                    "view.safe_start",
+                    "view.safe_end",
+                    "view.hud_scale",
+                    "view.text_a11y_scale",
+                    "view.is_rtl",
+                ][..],
+            ),
+            (
+                "Surface environment",
+                &[
+                    "env.hdr_headroom",
+                    "env.sdr_white_scale",
+                    "env.prefers_reduced_motion",
+                    "env.prefers_high_contrast",
+                    "env.pointer_coarse",
+                    "env.keyboard_inset_bottom",
+                ][..],
+            ),
+        ]
+        .into_iter()
+        .flat_map(|(detail, fields)| {
+            fields
+                .iter()
+                .map(move |&label| Candidate::new(label, Item::FIELD, detail))
+        })
+        .collect();
         for (root, site) in &schemas {
             let scope = site.symbol().declaration.bytes;
             if let Some(schema) = Candidate::symbol(root.clone(), *site, self.index, self.linked) {
@@ -666,6 +715,98 @@ impl Assist<'_> {
             }
         }
         result
+    }
+
+    fn fill_arguments(
+        &self,
+        slot: &SyntaxNode,
+        byte: usize,
+        replace: ByteSpan,
+    ) -> Option<Vec<Candidate>> {
+        let mut arguments = argument_span(slot)?;
+        if ast::token(slot, K::RParen).is_none() {
+            arguments.end = arguments.end.max(byte);
+        }
+        if replace.start < arguments.start || replace.end > arguments.end {
+            return None;
+        }
+        let fill = ast::FillSlot::cast(slot.clone())?;
+        let arguments = || {
+            fill.arguments().filter(|arg| {
+                let node = arg.syntax();
+                node.range().start < node.range().end
+                    && node
+                        .descendants()
+                        .any(|node| tokens(&node).next().is_some())
+            })
+        };
+        let editing = arguments().find(|arg| contains(arg.syntax(), byte));
+        let has_colon = if let Some(arg) = &editing {
+            if after_operator(arg.syntax(), byte, &[K::Colon]) {
+                let relay = arg
+                    .key()
+                    .and_then(|key| key.identifier())
+                    .is_some_and(|key| key.text() == "relay");
+                return Some(
+                    relay
+                        .then(|| Candidate::new("true", Item::VALUE, "Relay the slot payload"))
+                        .into_iter()
+                        .collect(),
+                );
+            }
+            let key = arg.key().and_then(|key| key.identifier());
+            let token = key.clone().or_else(|| arg.binder()?.identifier())?;
+            if bytes(token.range()) != replace {
+                return None;
+            }
+            key.is_some()
+        } else {
+            if !argument_gap(slot, replace, byte) {
+                return None;
+            }
+            false
+        };
+        let mut used = std::collections::BTreeSet::new();
+        for arg in arguments().filter(|arg| !contains(arg.syntax(), byte)) {
+            // A positional fill cannot mix in named binders or relay.
+            used.insert(arg.key()?.identifier()?.text().to_owned());
+        }
+        let mut candidates = Vec::new();
+        if !used.contains("relay") {
+            let mut relay = Candidate::new("relay", Item::FIELD, "Relay the slot payload");
+            relay.suffix = if has_colon { "" } else { ": true" };
+            candidates.push(relay);
+        }
+        let slot_name = fill.name().and_then(|key| key.identifier());
+        if let Some(declaration) = self
+            .owner(slot)
+            .and_then(|owner| self.find(byte, &[K::Component], &owner))
+        {
+            let arguments = declaration
+                .node
+                .descendants()
+                .filter_map(ast::Slot::cast)
+                .filter(|slot| {
+                    slot.key()
+                        .and_then(|key| key.identifier())
+                        .as_ref()
+                        .map(|key| key.text())
+                        == slot_name.as_ref().map(|key| key.text())
+                })
+                .filter_map(|slot| slot.arguments());
+            for args in arguments {
+                candidates.extend(args.arguments().filter_map(|arg| {
+                    let label = path(&arg.parameter()?);
+                    if used.contains(&label) {
+                        return None;
+                    }
+                    let mut item = Candidate::new(label, Item::FIELD, "Slot payload field");
+                    item.suffix = if has_colon { "" } else { ": " };
+                    Some(item)
+                }));
+            }
+        }
+        Some(candidates)
     }
 
     fn skin_arguments(
@@ -1255,6 +1396,42 @@ fn declaration_detail(node: &SyntaxNode) -> String {
 
 fn after_operator(node: &SyntaxNode, byte: usize, kinds: &[K]) -> bool {
     tokens(node).any(|token| kinds.contains(&token.kind()) && token.range().end as usize <= byte)
+}
+
+fn unclosed_fill_before(document: &DocumentIndex, cursor: usize) -> Option<SyntaxNode> {
+    let root = document.parse().root();
+    let mut before = cursor;
+    loop {
+        let token = token_before(root.clone(), before)?;
+        let span = bytes(token.range());
+        match token.kind() {
+            K::LParen | K::Comma => {
+                let slot = token.parent();
+                return (slot.kind() == K::FillSlot
+                    && (slot.range().end as usize) < cursor
+                    && ast::token(slot, K::RParen).is_none())
+                .then(|| slot.clone());
+            }
+            K::LineComment | K::DocComment if span.end >= cursor => return None,
+            K::BlockComment if span.end > cursor || !token.text().ends_with("*/") => return None,
+            kind if kind.is_trivia() => before = span.start,
+            _ => return None,
+        }
+    }
+}
+
+fn theme_value_position(context: &SyntaxNode, byte: usize) -> bool {
+    ancestors(context)
+        .take_while(|node| node.kind() != K::Arg)
+        .all(|node| match node.kind() {
+            K::TernaryExpr => after_operator(node, byte, &[K::Question]),
+            K::MatchExpr => node.children().any(|arm| {
+                arm.kind() == K::ValueArm
+                    && contains(&arm, byte)
+                    && after_operator(&arm, byte, &[K::Arrow])
+            }),
+            _ => true,
+        })
 }
 
 fn after_word_before_body(node: &SyntaxNode, byte: usize, word: &str) -> bool {

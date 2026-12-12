@@ -26,7 +26,7 @@ pub(super) fn code(
     if let Some(digest) = &prepared.manifest.engine_schema_digest {
         let _ = writeln!(
             body,
-            "\n{DEAD_CODE}pub const ENGINE_SCHEMA_DIGEST: &str = {digest:?};"
+            "\n{DEAD_CODE}pub const ENGINE_SCHEMA_DIGEST: &::core::primitive::str = {digest:?};"
         );
     }
     let hash = prepared.manifest.schema_hash;
@@ -227,7 +227,7 @@ fn render_path_writer(out: &mut String, paths: &[PathHandle]) {
             let ty = path.ty.rust();
             let _ = writeln!(
                 out,
-                "\n    #[must_use]\n    pub fn set_{ident}(&mut self, value: {ty}) -> bool {{\n        {set}\n    }}"
+                "\n    #[must_use]\n    pub fn set_{ident}(&mut self, value: {ty}) -> ::core::primitive::bool {{\n        {set}\n    }}"
             );
         }
         out.push('\n');
@@ -250,7 +250,7 @@ fn begin_impl<'a>(
         }
         let _ = writeln!(
             out,
-            "    pub const {}: &str = {:?};",
+            "    pub const {}: &::core::primitive::str = {:?};",
             name.constant, name.source
         );
     }
@@ -272,15 +272,15 @@ impl Bindings {
         store: &mut ::fret_data::DataStore,
     ) -> ::core::result::Result<Self, SchemaMismatch> {
         Self::verify_schema(bundle)?;
-        Ok(Self::intern(store))
+        ::core::result::Result::Ok(Self::intern(store))
     }
 
     pub fn verify_schema(bundle: &::fret_data::runtime::FretBundle) -> ::core::result::Result<(), SchemaMismatch> {
         let actual = bundle.header().binding_hash;
         if bundle.host_bus().is_some() && actual == HOST_SCHEMA_HASH {
-            Ok(())
+            ::core::result::Result::Ok(())
         } else {
-            Err(SchemaMismatch { expected: HOST_SCHEMA_HASH, actual })
+            ::core::result::Result::Err(SchemaMismatch { expected: HOST_SCHEMA_HASH, actual })
         }
     }
 
@@ -291,7 +291,7 @@ impl Bindings {
     pub fn decode_action(&self, action: &::fret_data::UiAction) -> ::core::option::Option<Action> {
         match action {
             ::fret_data::UiAction::Trigger { action, payload, .. } => self.actions.decode_payload(*action, payload.as_ref()),
-            _ => None,
+            _ => ::core::option::Option::None,
         }
     }
 
@@ -301,24 +301,24 @@ impl Bindings {
         action: &::fret_data::UiAction,
     ) -> ::core::result::Result<::core::option::Option<::fret_data::ActionWireEnvelope>, ::fret_data::ActionWireError> {
         let ::fret_data::UiAction::Trigger { action, payload, .. } = action else {
-            return Ok(None);
+            return ::core::result::Result::Ok(::core::option::Option::None);
         };
-        let Some(name) = self.actions.name(*action) else {
-            return Ok(None);
+        let ::core::option::Option::Some(name) = self.actions.name(*action) else {
+            return ::core::result::Result::Ok(::core::option::Option::None);
         };
-        if store.action_interner().resolve(*action) != Some(name) {
-            return Err(::fret_data::ActionWireError::UnknownAction);
+        if store.action_interner().resolve(*action) != ::core::option::Option::Some(name) {
+            return ::core::result::Result::Err(::fret_data::ActionWireError::UnknownAction);
         }
-        Action::decode(name, payload.as_ref())?.into_envelope().map(Some)
+        Action::decode(name, payload.as_ref())?.into_envelope().map(::core::option::Option::Some)
     }
 }
 "#;
 
-const SCHEMA_CONTRACT: &str = r#"
+const SCHEMA_CONTRACT: &::core::primitive::str = r#"
 /// Fingerprint of all five verified ABI v1 host bus tables.
-pub type HostSchemaHash = [u8; 16];
+pub type HostSchemaHash = [::core::primitive::u8; 16];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq)]
 pub struct SchemaMismatch {
     pub expected: HostSchemaHash,
     pub actual: HostSchemaHash,
@@ -336,42 +336,42 @@ impl ::core::error::Error for SchemaMismatch {}
 #[allow(dead_code)]
 pub trait VirtualSliceOracle {
     type Rows<'a> where Self: 'a;
-    fn visible_rows(&self, range: ::core::ops::Range<usize>) -> Option<Self::Rows<'_>>;
+    fn visible_rows(&self, range: ::core::ops::Range<::core::primitive::usize>) -> ::core::option::Option<Self::Rows<'_>>;
 }
 
 impl<T> VirtualSliceOracle for [T] {
     type Rows<'a> = &'a [T] where T: 'a;
-    fn visible_rows(&self, range: ::core::ops::Range<usize>) -> Option<Self::Rows<'_>> { self.get(range) }
+    fn visible_rows(&self, range: ::core::ops::Range<::core::primitive::usize>) -> ::core::option::Option<Self::Rows<'_>> { self.get(range) }
 }
 "#;
 
-const ENTRY_PORT: &str = r#"
+const ENTRY_PORT: &::core::primitive::str = r#"
 #[allow(dead_code)]
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq)]
 pub enum EntryPortKind { Parameter = 0, Event = 1, Output = 2 }
 
 #[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq)]
 pub struct EntryPort {
-    pub entry_hash: u64,
-    pub name_hash: u64,
-    pub type_layout_hash: u64,
+    pub entry_hash: ::core::primitive::u64,
+    pub name_hash: ::core::primitive::u64,
+    pub type_layout_hash: ::core::primitive::u64,
     pub kind: EntryPortKind,
-    pub required: bool,
-    pub inout: bool,
-    pub id: u16,
+    pub required: ::core::primitive::bool,
+    pub inout: ::core::primitive::bool,
+    pub id: ::core::primitive::u16,
 }
 
 "#;
 
-const READ_KEY: &str = r#"
+const READ_KEY: &::core::primitive::str = r#"
 #[allow(dead_code)]
-#[derive(Debug)]
+#[derive(::core::fmt::Debug)]
 pub struct ReadKey<T>(::fret_data::PathKey<T>);
 
-impl<T> Copy for ReadKey<T> {}
-impl<T> Clone for ReadKey<T> {
+impl<T> ::core::marker::Copy for ReadKey<T> {}
+impl<T> ::core::clone::Clone for ReadKey<T> {
     fn clone(&self) -> Self { *self }
 }
 
@@ -379,23 +379,23 @@ impl<T> Clone for ReadKey<T> {
 impl<T: ::fret_data::UiValueCodec> ReadKey<T> {
     pub fn id(self) -> ::fret_data::PathId { self.0.id() }
 
-    pub fn get(self, store: &::fret_data::DataStore) -> Option<T::Borrowed<'_>> {
+    pub fn get(self, store: &::fret_data::DataStore) -> ::core::option::Option<T::Borrowed<'_>> {
         store.get_typed_ref(self.0)
     }
 }
 "#;
 
-const SCHEMA_PATH: &str = r#"
+const SCHEMA_PATH: &::core::primitive::str = r#"
 #[allow(dead_code)]
-#[derive(Debug)]
+#[derive(::core::fmt::Debug)]
 pub struct SchemaPath<T> {
     id: ::fret_data::PathId,
-    decode: fn(&::fret_data::UiValue) -> Option<T>,
-    encode: fn(T) -> Option<::fret_data::UiValue>,
+    decode: fn(&::fret_data::UiValue) -> ::core::option::Option<T>,
+    encode: fn(T) -> ::core::option::Option<::fret_data::UiValue>,
 }
 
-impl<T> Copy for SchemaPath<T> {}
-impl<T> Clone for SchemaPath<T> {
+impl<T> ::core::marker::Copy for SchemaPath<T> {}
+impl<T> ::core::clone::Clone for SchemaPath<T> {
     fn clone(&self) -> Self { *self }
 }
 
@@ -403,27 +403,27 @@ impl<T> Clone for SchemaPath<T> {
 impl<T> SchemaPath<T> {
     pub fn id(self) -> ::fret_data::PathId { self.id }
 
-    pub fn get(self, store: &::fret_data::DataStore) -> Option<T> {
+    pub fn get(self, store: &::fret_data::DataStore) -> ::core::option::Option<T> {
         (self.decode)(store.get(self.id)?)
     }
 
     #[must_use]
-    pub fn set(self, store: &mut ::fret_data::DataStore, value: T) -> bool {
+    pub fn set(self, store: &mut ::fret_data::DataStore, value: T) -> ::core::primitive::bool {
         (self.encode)(value).is_some_and(|value| store.set(self.id, value))
     }
 }
 "#;
 
-const READ_SCHEMA_PATH: &str = r#"
+const READ_SCHEMA_PATH: &::core::primitive::str = r#"
 #[allow(dead_code)]
-#[derive(Debug)]
+#[derive(::core::fmt::Debug)]
 pub struct ReadSchemaPath<T> {
     id: ::fret_data::PathId,
-    decode: fn(&::fret_data::UiValue) -> Option<T>,
+    decode: fn(&::fret_data::UiValue) -> ::core::option::Option<T>,
 }
 
-impl<T> Copy for ReadSchemaPath<T> {}
-impl<T> Clone for ReadSchemaPath<T> {
+impl<T> ::core::marker::Copy for ReadSchemaPath<T> {}
+impl<T> ::core::clone::Clone for ReadSchemaPath<T> {
     fn clone(&self) -> Self { *self }
 }
 
@@ -431,7 +431,7 @@ impl<T> Clone for ReadSchemaPath<T> {
 impl<T> ReadSchemaPath<T> {
     pub fn id(self) -> ::fret_data::PathId { self.id }
 
-    pub fn get(self, store: &::fret_data::DataStore) -> Option<T> {
+    pub fn get(self, store: &::fret_data::DataStore) -> ::core::option::Option<T> {
         (self.decode)(store.get(self.id)?)
     }
 }

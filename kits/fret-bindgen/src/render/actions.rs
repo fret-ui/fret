@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use super::{ActionHandle, COPY, DEAD_CODE, Name, Offsets, begin_impl, record};
+use super::{ActionHandle, COPY, DEAD_CODE, Name, OPTION, Offsets, begin_impl, record};
 use crate::types::payload::{Payload, decode_fields, encode_fields, field_pattern};
 
 const INVALID: &str = "::fret_data::ActionWireError::InvalidValue";
@@ -39,7 +39,7 @@ fn render_interner(out: &mut String, actions: &[ActionHandle]) {
         .join(", ");
     let _ = writeln!(
         out,
-        "\n{DEAD_CODE}pub const HOST_ACTION_NAMES: &[&str] = &[{names}];"
+        "\n{DEAD_CODE}pub const HOST_ACTION_NAMES: &[&::core::primitive::str] = &[{names}];"
     );
     begin_impl(
         out,
@@ -74,7 +74,7 @@ fn render_interner(out: &mut String, actions: &[ActionHandle]) {
     out.push_str(r#"    }
 
     pub fn decode(&self, id: ::fret_data::ActionId) -> ::core::option::Option<Action> {
-        self.decode_payload(id, None)
+        self.decode_payload(id, ::core::option::Option::None)
     }
 
     pub fn decode_payload(&self, id: ::fret_data::ActionId, payload: ::core::option::Option<&::fret_data::UiValue>) -> ::core::option::Option<Action> {
@@ -85,7 +85,7 @@ fn render_interner(out: &mut String, actions: &[ActionHandle]) {
     let id = if actions.is_empty() { "_id" } else { "id" };
     let _ = writeln!(
         out,
-        "    fn name(&self, {id}: ::fret_data::ActionId) -> ::core::option::Option<&'static str> {{"
+        "    fn name(&self, {id}: ::fret_data::ActionId) -> {OPTION}<&'static ::core::primitive::str> {{"
     );
     for action in actions {
         let Name {
@@ -93,10 +93,10 @@ fn render_interner(out: &mut String, actions: &[ActionHandle]) {
         } = &action.name;
         let _ = writeln!(
             out,
-            "        if id == self.{ident} {{ return Some(Self::{constant}); }}"
+            "        if id == self.{ident} {{ return {OPTION}::Some(Self::{constant}); }}"
         );
     }
-    out.push_str("        None\n    }\n}\n");
+    let _ = writeln!(out, "        {OPTION}::None\n    }}\n}}");
 }
 
 fn render_wire(out: &mut String, actions: &[ActionHandle]) {
@@ -115,12 +115,12 @@ fn render_wire(out: &mut String, actions: &[ActionHandle]) {
         r#"
 {DEAD_CODE}impl Action {{
     /// Reads an action envelope and checks it against the generated payload shape.
-    pub fn from_json(source: &str) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {{
+    pub fn from_json(source: &::core::primitive::str) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {{
         Self::from_envelope(&::fret_data::ActionWireEnvelope::from_json(source)?)
     }}
 
     /// Applies the JavaScript safe integer limit before typed dispatch.
-    pub fn from_js_safe_json(source: &str) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {{
+    pub fn from_js_safe_json(source: &::core::primitive::str) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {{
         Self::from_envelope(&::fret_data::ActionWireEnvelope::from_js_safe_json(source)?)
     }}
 
@@ -130,24 +130,24 @@ fn render_wire(out: &mut String, actions: &[ActionHandle]) {
     );
     if named.is_empty() {
         out.push_str(r#"        let payload = match &envelope.payload {
-            ::fret_data::ActionWirePayload::NoPayload => None,
-            ::fret_data::ActionWirePayload::Payload(value) => Some(value),
-            ::fret_data::ActionWirePayload::Fields(_) => return Err(::fret_data::ActionWireError::InvalidValue),
+            ::fret_data::ActionWirePayload::NoPayload => ::core::option::Option::None,
+            ::fret_data::ActionWirePayload::Payload(value) => ::core::option::Option::Some(value),
+            ::fret_data::ActionWirePayload::Fields(_) => return ::core::result::Result::Err(::fret_data::ActionWireError::InvalidValue),
         };
 "#);
     } else {
         let named = named.join(" | ");
         let _ = writeln!(
             out,
-            r#"        let named = matches!(envelope.action.as_str(), {named});
+            r#"        let named = ::core::matches!(envelope.action.as_str(), {named});
         let payload = match &envelope.payload {{
-            ::fret_data::ActionWirePayload::NoPayload => None,
-            ::fret_data::ActionWirePayload::Payload(value) if !named => Some(value),
+            ::fret_data::ActionWirePayload::NoPayload => {OPTION}::None,
+            ::fret_data::ActionWirePayload::Payload(value) if !named => {OPTION}::Some(value),
             ::fret_data::ActionWirePayload::Fields(fields) if named => {{
                 let value = ::fret_data::UiValue::Object(::std::sync::Arc::clone(fields));
-                return Self::decode(&envelope.action, Some(&value));
+                return Self::decode(&envelope.action, {OPTION}::Some(&value));
             }}
-            _ => return Err({INVALID}),
+            _ => return ::core::result::Result::Err({INVALID}),
         }};"#
         );
     }
@@ -156,11 +156,11 @@ fn render_wire(out: &mut String, actions: &[ActionHandle]) {
         r#"        Self::decode(&envelope.action, payload)
     }}
 
-    fn decode(name: &str, {payload}: ::core::option::Option<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {{"#
+    fn decode(name: &::core::primitive::str, {payload}: {OPTION}<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {{"#
     );
     if actions.is_empty() {
         out.push_str(
-            "        let _ = name;\n        Err(::fret_data::ActionWireError::UnknownAction)\n",
+            "        let _ = name;\n        ::core::result::Result::Err(::fret_data::ActionWireError::UnknownAction)\n",
         );
     } else {
         out.push_str("        match name {\n");
@@ -192,7 +192,7 @@ fn render_wire(out: &mut String, actions: &[ActionHandle]) {
             }
         }
         out.push_str(
-            "            _ => Err(::fret_data::ActionWireError::UnknownAction),\n        }\n",
+            "            _ => ::core::result::Result::Err(::fret_data::ActionWireError::UnknownAction),\n        }\n",
         );
     }
     out.push_str(r#"    }
@@ -208,7 +208,7 @@ fn render_wire(out: &mut String, actions: &[ActionHandle]) {
             let variant = &action.variant;
             match &action.payload {
                 Payload::Tuple { ty: codec, .. } => {
-                    let encode = format!("{}(value)", codec.encode());
+                    let encode = format!("{}(value)", codec.encode_wire());
                     let _ = writeln!(
                         out,
                         "            Self::{variant}(value) => (Actions::{constant}, ::fret_data::ActionWirePayload::Payload({encode}.ok_or(::fret_data::ActionWireError::InvalidValue)?)),",
@@ -236,7 +236,7 @@ fn render_wire(out: &mut String, actions: &[ActionHandle]) {
                 }
             }
         }
-        out.push_str("        };\n        Ok(::fret_data::ActionWireEnvelope { action: action.into(), payload })\n");
+        out.push_str("        };\n        ::core::result::Result::Ok(::fret_data::ActionWireEnvelope { action: action.into(), payload })\n");
     }
     out.push_str("    }\n}\n");
 }

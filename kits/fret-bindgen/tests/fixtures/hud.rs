@@ -5,9 +5,9 @@ pub mod bindings {
     pub const HOST_SCHEMA_HASH: HostSchemaHash = [106, 229, 46, 217, 233, 49, 134, 121, 129, 0, 100, 129, 164, 85, 2, 180];
 
     /// Fingerprint of all five verified ABI v1 host bus tables.
-    pub type HostSchemaHash = [u8; 16];
+    pub type HostSchemaHash = [::core::primitive::u8; 16];
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq)]
     pub struct SchemaMismatch {
         pub expected: HostSchemaHash,
         pub actual: HostSchemaHash,
@@ -25,29 +25,29 @@ pub mod bindings {
     #[allow(dead_code)]
     pub trait VirtualSliceOracle {
         type Rows<'a> where Self: 'a;
-        fn visible_rows(&self, range: ::core::ops::Range<usize>) -> Option<Self::Rows<'_>>;
+        fn visible_rows(&self, range: ::core::ops::Range<::core::primitive::usize>) -> ::core::option::Option<Self::Rows<'_>>;
     }
 
     impl<T> VirtualSliceOracle for [T] {
         type Rows<'a> = &'a [T] where T: 'a;
-        fn visible_rows(&self, range: ::core::ops::Range<usize>) -> Option<Self::Rows<'_>> { self.get(range) }
+        fn visible_rows(&self, range: ::core::ops::Range<::core::primitive::usize>) -> ::core::option::Option<Self::Rows<'_>> { self.get(range) }
     }
 
     #[allow(dead_code)]
     #[repr(u8)]
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq)]
     pub enum EntryPortKind { Parameter = 0, Event = 1, Output = 2 }
 
     #[allow(dead_code)]
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq)]
     pub struct EntryPort {
-        pub entry_hash: u64,
-        pub name_hash: u64,
-        pub type_layout_hash: u64,
+        pub entry_hash: ::core::primitive::u64,
+        pub name_hash: ::core::primitive::u64,
+        pub type_layout_hash: ::core::primitive::u64,
         pub kind: EntryPortKind,
-        pub required: bool,
-        pub inout: bool,
-        pub id: u16,
+        pub required: ::core::primitive::bool,
+        pub inout: ::core::primitive::bool,
+        pub id: ::core::primitive::u16,
     }
 
     #[allow(dead_code)]
@@ -55,11 +55,11 @@ pub mod bindings {
     ];
 
     #[allow(dead_code)]
-    #[derive(Debug)]
+    #[derive(::core::fmt::Debug)]
     pub struct ReadKey<T>(::fret_data::PathKey<T>);
 
-    impl<T> Copy for ReadKey<T> {}
-    impl<T> Clone for ReadKey<T> {
+    impl<T> ::core::marker::Copy for ReadKey<T> {}
+    impl<T> ::core::clone::Clone for ReadKey<T> {
         fn clone(&self) -> Self { *self }
     }
 
@@ -67,7 +67,7 @@ pub mod bindings {
     impl<T: ::fret_data::UiValueCodec> ReadKey<T> {
         pub fn id(self) -> ::fret_data::PathId { self.0.id() }
 
-        pub fn get(self, store: &::fret_data::DataStore) -> Option<T::Borrowed<'_>> {
+        pub fn get(self, store: &::fret_data::DataStore) -> ::core::option::Option<T::Borrowed<'_>> {
             store.get_typed_ref(self.0)
         }
     }
@@ -88,15 +88,15 @@ pub mod bindings {
 
     #[allow(dead_code)]
     impl Paths {
-        pub const CARD_TINT: &str = "card.tint";
-        pub const CARD_WIDTH: &str = "card.width";
-        pub const HUD_ZOOM: &str = "hud.zoom";
+        pub const CARD_TINT: &::core::primitive::str = "card.tint";
+        pub const CARD_WIDTH: &::core::primitive::str = "card.width";
+        pub const HUD_ZOOM: &::core::primitive::str = "hud.zoom";
         /// Current hit points supplied by the host.
-        pub const PLAYER_HEALTH: &str = "player.health";
-        pub const PLAYER_LEVEL: &str = "player.level";
-        pub const PLAYER_NAME: &str = "player.name";
-        pub const PLAYER_SCORE: &str = "player.score";
-        pub const READY: &str = "ready";
+        pub const PLAYER_HEALTH: &::core::primitive::str = "player.health";
+        pub const PLAYER_LEVEL: &::core::primitive::str = "player.level";
+        pub const PLAYER_NAME: &::core::primitive::str = "player.name";
+        pub const PLAYER_SCORE: &::core::primitive::str = "player.score";
+        pub const READY: &::core::primitive::str = "ready";
 
         pub fn intern(store: &mut ::fret_data::DataStore) -> Self {
             Self {
@@ -134,7 +134,7 @@ pub mod bindings {
         }
 
         #[must_use]
-        pub fn set_card_tint(&mut self, value: ::fret_render::Color) -> bool {
+        pub fn set_card_tint(&mut self, value: ::fret_render::Color) -> ::core::primitive::bool {
             self.store.set_typed(self.paths.card_tint, value)
         }
 
@@ -143,7 +143,7 @@ pub mod bindings {
         }
 
         #[must_use]
-        pub fn set_card_width(&mut self, value: ::fret_core::layout::Length) -> bool {
+        pub fn set_card_width(&mut self, value: ::fret_core::layout::Length) -> ::core::primitive::bool {
             self.store.set_typed(self.paths.card_width, value)
         }
 
@@ -152,7 +152,7 @@ pub mod bindings {
         }
 
         #[must_use]
-        pub fn set_hud_zoom(&mut self, value: :: core :: primitive :: f32) -> bool {
+        pub fn set_hud_zoom(&mut self, value: :: core :: primitive :: f32) -> ::core::primitive::bool {
             self.store.set_typed(self.paths.hud_zoom, value)
         }
 
@@ -165,7 +165,7 @@ pub mod bindings {
         }
 
         #[must_use]
-        pub fn set_player_level(&mut self, value: crate :: Level) -> bool {
+        pub fn set_player_level(&mut self, value: crate :: Level) -> ::core::primitive::bool {
             self.store.set_typed(self.paths.player_level, value)
         }
 
@@ -178,7 +178,7 @@ pub mod bindings {
         }
 
         #[must_use]
-        pub fn set_player_score(&mut self, value: :: core :: primitive :: i32) -> bool {
+        pub fn set_player_score(&mut self, value: :: core :: primitive :: i32) -> ::core::primitive::bool {
             self.store.set_typed(self.paths.player_score, value)
         }
 
@@ -187,7 +187,7 @@ pub mod bindings {
         }
 
         #[must_use]
-        pub fn set_ready(&mut self, value: ::core::primitive::bool) -> bool {
+        pub fn set_ready(&mut self, value: ::core::primitive::bool) -> ::core::primitive::bool {
             self.store.set_typed(self.paths.ready, value)
         }
     }
@@ -247,8 +247,8 @@ pub mod bindings {
             Bindings::verify_schema(bundle)?;
             ::core::result::Result::Ok(Self {
                 store: store.id(),
-                state: ViewModelState::default(),
-                pending: ViewModelState::default(),
+                state: ::core::default::Default::default(),
+                pending: ::core::default::Default::default(),
                 dirty_words: [0; 1],
                 key_0: store.key("card.tint"),
                 key_1: store.key("card.width"),
@@ -259,6 +259,28 @@ pub mod bindings {
                 key_6: store.key("player.score"),
                 key_7: store.key("ready"),
             })
+        }
+
+        /// Refreshes the comparison values after writes by the UI or another host caller.
+        /// Pending host writes stay queued.
+        pub fn sync_from_store(&mut self, store: &::fret_data::DataStore) -> ::core::result::Result<(), ViewModelSyncError> {
+            if store.id() != self.store {
+                return ::core::result::Result::Err(ViewModelSyncError::WrongStore);
+            }
+            self.state.card_tint = store.public_value(self.key_0.id()).and_then(<::fret_render::Color as ::fret_data::UiValueCodec>::decode);
+            self.state.card_width = store.public_value(self.key_1.id()).and_then(<::fret_core::layout::Length as ::fret_data::UiValueCodec>::decode);
+            self.state.hud_zoom = store.public_value(self.key_2.id()).and_then(<:: core :: primitive :: f32 as ::fret_data::UiValueCodec>::decode);
+            self.state.player_health = store.public_value(self.key_3.id()).and_then(<::core::primitive::f64 as ::fret_data::UiValueCodec>::decode);
+            self.state.player_level = store.public_value(self.key_4.id()).and_then(<crate :: Level as ::fret_data::UiValueCodec>::decode);
+            self.state.player_name = store.public_value(self.key_5.id()).and_then(<::std::sync::Arc<::core::primitive::str> as ::fret_data::UiValueCodec>::decode);
+            self.state.player_score = store.public_value(self.key_6.id()).and_then(<:: core :: primitive :: i32 as ::fret_data::UiValueCodec>::decode);
+            self.state.ready = store.public_value(self.key_7.id()).and_then(<::core::primitive::bool as ::fret_data::UiValueCodec>::decode);
+            ::core::result::Result::Ok(())
+        }
+
+        /// Forgets the comparison values while keeping pending host writes queued.
+        pub fn invalidate(&mut self) {
+            self.state = ::core::default::Default::default();
         }
         pub fn set_card_tint(&mut self, value: ::fret_render::Color) {
             let value = ::core::option::Option::Some(value);
@@ -461,31 +483,31 @@ pub mod bindings {
     #[allow(dead_code)]
     impl Action {
         /// Reads an action envelope and checks it against the generated payload shape.
-        pub fn from_json(source: &str) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
+        pub fn from_json(source: &::core::primitive::str) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
             Self::from_envelope(&::fret_data::ActionWireEnvelope::from_json(source)?)
         }
 
         /// Applies the JavaScript safe integer limit before typed dispatch.
-        pub fn from_js_safe_json(source: &str) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
+        pub fn from_js_safe_json(source: &::core::primitive::str) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
             Self::from_envelope(&::fret_data::ActionWireEnvelope::from_js_safe_json(source)?)
         }
 
         /// Decodes a known host action with its declared payload contract.
         pub fn from_envelope(envelope: &::fret_data::ActionWireEnvelope) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
             let payload = match &envelope.payload {
-                ::fret_data::ActionWirePayload::NoPayload => None,
-                ::fret_data::ActionWirePayload::Payload(value) => Some(value),
-                ::fret_data::ActionWirePayload::Fields(_) => return Err(::fret_data::ActionWireError::InvalidValue),
+                ::fret_data::ActionWirePayload::NoPayload => ::core::option::Option::None,
+                ::fret_data::ActionWirePayload::Payload(value) => ::core::option::Option::Some(value),
+                ::fret_data::ActionWirePayload::Fields(_) => return ::core::result::Result::Err(::fret_data::ActionWireError::InvalidValue),
             };
             Self::decode(&envelope.action, payload)
         }
 
-        fn decode(name: &str, payload: ::core::option::Option<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
+        fn decode(name: &::core::primitive::str, payload: ::core::option::Option<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
             match name {
                 Actions::GEN_ => payload.is_none().then_some(Self::Gen).ok_or(::fret_data::ActionWireError::InvalidValue),
                 Actions::CAST_SPELL => payload.is_none().then_some(Self::CastSpell).ok_or(::fret_data::ActionWireError::InvalidValue),
                 Actions::TYPE_ => payload.is_none().then_some(Self::Type).ok_or(::fret_data::ActionWireError::InvalidValue),
-                _ => Err(::fret_data::ActionWireError::UnknownAction),
+                _ => ::core::result::Result::Err(::fret_data::ActionWireError::UnknownAction),
             }
         }
 
@@ -495,7 +517,7 @@ pub mod bindings {
                 Self::CastSpell => (Actions::CAST_SPELL, ::fret_data::ActionWirePayload::NoPayload),
                 Self::Type => (Actions::TYPE_, ::fret_data::ActionWirePayload::NoPayload),
             };
-            Ok(::fret_data::ActionWireEnvelope { action: action.into(), payload })
+            ::core::result::Result::Ok(::fret_data::ActionWireEnvelope { action: action.into(), payload })
         }
     }
 
@@ -508,13 +530,13 @@ pub mod bindings {
     }
 
     #[allow(dead_code)]
-    pub const HOST_ACTION_NAMES: &[&str] = &["gen", "hud.cast", "type"];
+    pub const HOST_ACTION_NAMES: &[&::core::primitive::str] = &["gen", "hud.cast", "type"];
 
     #[allow(dead_code)]
     impl Actions {
-        pub const GEN_: &str = "gen";
-        pub const CAST_SPELL: &str = "hud.cast";
-        pub const TYPE_: &str = "type";
+        pub const GEN_: &::core::primitive::str = "gen";
+        pub const CAST_SPELL: &::core::primitive::str = "hud.cast";
+        pub const TYPE_: &::core::primitive::str = "type";
 
         pub fn intern(store: &mut ::fret_data::DataStore) -> Self {
             let interner = store.action_interner_mut();
@@ -526,18 +548,18 @@ pub mod bindings {
         }
 
         pub fn decode(&self, id: ::fret_data::ActionId) -> ::core::option::Option<Action> {
-            self.decode_payload(id, None)
+            self.decode_payload(id, ::core::option::Option::None)
         }
 
         pub fn decode_payload(&self, id: ::fret_data::ActionId, payload: ::core::option::Option<&::fret_data::UiValue>) -> ::core::option::Option<Action> {
             Action::decode(self.name(id)?, payload).ok()
         }
 
-        fn name(&self, id: ::fret_data::ActionId) -> ::core::option::Option<&'static str> {
-            if id == self.gen_ { return Some(Self::GEN_); }
-            if id == self.cast_spell { return Some(Self::CAST_SPELL); }
-            if id == self.type_ { return Some(Self::TYPE_); }
-            None
+        fn name(&self, id: ::fret_data::ActionId) -> ::core::option::Option<&'static ::core::primitive::str> {
+            if id == self.gen_ { return ::core::option::Option::Some(Self::GEN_); }
+            if id == self.cast_spell { return ::core::option::Option::Some(Self::CAST_SPELL); }
+            if id == self.type_ { return ::core::option::Option::Some(Self::TYPE_); }
+            ::core::option::Option::None
         }
     }
 
@@ -555,15 +577,15 @@ pub mod bindings {
             store: &mut ::fret_data::DataStore,
         ) -> ::core::result::Result<Self, SchemaMismatch> {
             Self::verify_schema(bundle)?;
-            Ok(Self::intern(store))
+            ::core::result::Result::Ok(Self::intern(store))
         }
 
         pub fn verify_schema(bundle: &::fret_data::runtime::FretBundle) -> ::core::result::Result<(), SchemaMismatch> {
             let actual = bundle.header().binding_hash;
             if bundle.host_bus().is_some() && actual == HOST_SCHEMA_HASH {
-                Ok(())
+                ::core::result::Result::Ok(())
             } else {
-                Err(SchemaMismatch { expected: HOST_SCHEMA_HASH, actual })
+                ::core::result::Result::Err(SchemaMismatch { expected: HOST_SCHEMA_HASH, actual })
             }
         }
 
@@ -574,7 +596,7 @@ pub mod bindings {
         pub fn decode_action(&self, action: &::fret_data::UiAction) -> ::core::option::Option<Action> {
             match action {
                 ::fret_data::UiAction::Trigger { action, payload, .. } => self.actions.decode_payload(*action, payload.as_ref()),
-                _ => None,
+                _ => ::core::option::Option::None,
             }
         }
 
@@ -584,15 +606,15 @@ pub mod bindings {
             action: &::fret_data::UiAction,
         ) -> ::core::result::Result<::core::option::Option<::fret_data::ActionWireEnvelope>, ::fret_data::ActionWireError> {
             let ::fret_data::UiAction::Trigger { action, payload, .. } = action else {
-                return Ok(None);
+                return ::core::result::Result::Ok(::core::option::Option::None);
             };
-            let Some(name) = self.actions.name(*action) else {
-                return Ok(None);
+            let ::core::option::Option::Some(name) = self.actions.name(*action) else {
+                return ::core::result::Result::Ok(::core::option::Option::None);
             };
-            if store.action_interner().resolve(*action) != Some(name) {
-                return Err(::fret_data::ActionWireError::UnknownAction);
+            if store.action_interner().resolve(*action) != ::core::option::Option::Some(name) {
+                return ::core::result::Result::Err(::fret_data::ActionWireError::UnknownAction);
             }
-            Action::decode(name, payload.as_ref())?.into_envelope().map(Some)
+            Action::decode(name, payload.as_ref())?.into_envelope().map(::core::option::Option::Some)
         }
     }
 
@@ -601,7 +623,7 @@ pub mod bindings {
 
     #[allow(dead_code)]
     impl Entries {
-        pub const HUD: &str = "Hud";
+        pub const HUD: &::core::primitive::str = "Hud";
 
     }
 }

@@ -178,7 +178,11 @@ fn distinct_host_names_that_collide_require_an_override() {
     ));
     options.path_names.insert("a.b".into(), "dotted".into());
     let result = generate(&blueprint, &options).unwrap();
-    assert!(result.code.contains("pub const DOTTED: &str = \"a.b\";"));
+    assert!(
+        result
+            .code
+            .contains("pub const DOTTED: &::core::primitive::str = \"a.b\";")
+    );
     assert!(result.code.contains("pub gen_: ::fret_data::ActionId"));
     options.edition = RustEdition::E2021;
     assert!(
@@ -297,7 +301,7 @@ fn provider_waits_and_generates_from_the_linked_import_closure() {
     assert!(
         output
             .code
-            .contains("pub const PROJECT_SHARED: &str = \"project.shared\";")
+            .contains("pub const PROJECT_SHARED: &::core::primitive::str = \"project.shared\";")
     );
     let pins: Vec<_> = output
         .manifest

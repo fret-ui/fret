@@ -9,8 +9,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     CompilerDiagnostic, DependencySpec, LOCKFILE_FILENAME, MANIFEST_FILENAME, ManifestUsageReport,
-    PackageFs, PackageManifest, PackageRole, SemVer, SemVerRange, Severity, WorkspaceManifest,
-    blake3_64, normalize_contained_path, parse_manifest, parse_module_source, parse_semver,
+    PackageFs, PackageManifest, PackageResolution, PackageRole, SemVer, SemVerRange, Severity,
+    WorkspaceManifest, blake3_64, normalize_contained_path, parse_manifest, parse_module_source,
+    parse_semver,
 };
 
 #[derive(Debug)]
@@ -320,8 +321,27 @@ struct Linker<'a> {
     program: LinkedProgram,
     package_ids: FxHashMap<String, Option<usize>>,
     dependencies: Vec<BTreeMap<String, usize>>,
+    dependency_paths: Option<BTreeMap<String, BTreeMap<String, String>>>,
     module_ids: FxHashMap<(usize, String), Option<usize>>,
     diagnostics: Vec<CompilerDiagnostic>,
+}
+
+pub(crate) fn resolve_packages(fs: &dyn PackageFs, root: &str) -> PackageResolution {
+    let Some(root) = normalized_path(fs, "", root) else {
+        return PackageResolution::default();
+    };
+    let mut linker = Linker::new(fs, &root, None);
+    linker.dependency_paths = Some(BTreeMap::new());
+    linker.load_package_graph(&root);
+    PackageResolution {
+        manifests: linker
+            .program
+            .packages
+            .into_iter()
+            .map(|package| (package.root, package.manifest))
+            .collect(),
+        dependencies: linker.dependency_paths.unwrap_or_default(),
+    }
 }
 
 pub(crate) fn link(
@@ -349,34 +369,8 @@ fn link_with_hash(
             )],
         };
     };
-    let mut diagnostics = Vec::new();
-    let workspace = find_workspace(fs, &root, workspace, &mut diagnostics);
-    let mut linker = Linker {
-        fs,
-        workspace,
-        program: LinkedProgram {
-            root: 0,
-            packages: Vec::new(),
-            modules: Vec::new(),
-            scopes: Vec::new(),
-            facades: Vec::new(),
-            imports: Vec::new(),
-            emission: Vec::new(),
-            partial_host_libraries: FxHashSet::default(),
-        },
-        package_ids: FxHashMap::default(),
-        dependencies: Vec::new(),
-        module_ids: FxHashMap::default(),
-        diagnostics,
-    };
-    if !linker
-        .diagnostics
-        .iter()
-        .any(|diag| diag.severity == Severity::Error)
-        && let Some(root) = linker.load_package(&root)
-    {
-        linker.program.root = root;
-        linker.load_dependencies();
+    let mut linker = Linker::new(fs, &root, workspace);
+    if linker.load_package_graph(&root) {
         linker.check_package_cycles();
         linker.load_modules();
         if let Some(order) = linker.module_order() {
@@ -397,7 +391,47 @@ fn link_with_hash(
     }
 }
 
-impl Linker<'_> {
+impl<'a> Linker<'a> {
+    fn new(fs: &'a dyn PackageFs, root: &str, workspace: Option<&WorkspaceManifest>) -> Self {
+        let mut diagnostics = Vec::new();
+        let workspace = find_workspace(fs, root, workspace, &mut diagnostics);
+        Self {
+            fs,
+            workspace,
+            program: LinkedProgram {
+                root: 0,
+                packages: Vec::new(),
+                modules: Vec::new(),
+                scopes: Vec::new(),
+                facades: Vec::new(),
+                imports: Vec::new(),
+                emission: Vec::new(),
+                partial_host_libraries: FxHashSet::default(),
+            },
+            package_ids: FxHashMap::default(),
+            dependencies: Vec::new(),
+            dependency_paths: None,
+            module_ids: FxHashMap::default(),
+            diagnostics,
+        }
+    }
+
+    fn load_package_graph(&mut self, root: &str) -> bool {
+        if self
+            .diagnostics
+            .iter()
+            .any(|diag| diag.severity == Severity::Error)
+        {
+            return false;
+        }
+        let Some(root) = self.load_package(root) else {
+            return false;
+        };
+        self.program.root = root;
+        self.load_dependencies();
+        true
+    }
+
     fn load_package(&mut self, root: &str) -> Option<usize> {
         if let Some(id) = self.package_ids.get(root) {
             return *id;
@@ -517,6 +551,12 @@ impl Linker<'_> {
             };
             path
         };
+        if let Some(paths) = &mut self.dependency_paths {
+            paths
+                .entry(root.to_owned())
+                .or_default()
+                .insert(name.to_owned(), path.clone());
+        }
         let id = self.load_package(&path)?;
         let manifest = &self.program.packages[id].manifest;
         if manifest.name != name {

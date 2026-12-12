@@ -102,7 +102,7 @@ pub(crate) fn encode_fields(out: &mut String, fields: &[Field<Codec>], indent: &
             out,
             "{indent}    ({:?}.into(), {}(field_{index}){suffix}),",
             field.source,
-            field.ty.encode(),
+            field.ty.encode_wire(),
         );
     }
     let _ = writeln!(out, "{indent}]);");
@@ -117,7 +117,7 @@ pub(crate) fn decode_fields(
     let len = fields.len();
     let _ = writeln!(
         out,
-        "{indent}let field = |index: usize, name: &str| match value {{"
+        "{indent}let field = |index: ::core::primitive::usize, name: &::core::primitive::str| match value {{"
     );
     let _ = writeln!(
         out,

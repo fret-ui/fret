@@ -7,7 +7,7 @@ use std::{
 
 use fret_compiler::{
     CompileOptions, CompileOutput, CompilerDiagnostic, ComponentContracts, PackageFs,
-    ResolvedLintConfig, SourceModuleLink, WorkspaceManifest,
+    ResolvedLintConfig, SourceModuleLink,
 };
 use fret_data::{
     BlueprintError, UiBlueprint,
@@ -21,8 +21,8 @@ mod embedded;
 
 pub use embedded::EmbeddedPackages;
 pub use fret_compiler::{
-    AbiSnapshot, MANIFEST_FILENAME, MemoryPackageFs, PackageManifest, PackageRole, blake3_64,
-    diff_app_abi, normalize_contained_path, parse_manifest,
+    AbiSnapshot, MANIFEST_FILENAME, MemoryPackageFs, PackageManifest, PackageRole,
+    WorkspaceManifest, blake3_64, diff_app_abi, normalize_contained_path, parse_manifest,
 };
 
 /// Splits a v1 package import into its package ID and `[exports]` key.
@@ -63,7 +63,15 @@ pub(crate) fn parse_manifest_metadata(
 
 /// Parses a package manifest when only its authored metadata is needed.
 pub fn read_manifest(source: &str) -> Result<PackageManifest, String> {
-    let (package, _, diagnostics) = parse_manifest(&MemoryPackageFs::new(), "", source, None);
+    read_manifest_with_workspace(source, None)
+}
+
+/// Parses a package's authored metadata using its enclosing workspace's lint configuration.
+pub fn read_manifest_with_workspace(
+    source: &str,
+    workspace: Option<&WorkspaceManifest>,
+) -> Result<PackageManifest, String> {
+    let (package, _, diagnostics) = parse_manifest(&MemoryPackageFs::new(), "", source, workspace);
     if let Some(error) = diagnostics
         .iter()
         .find(|item| item.severity == fret_compiler::Severity::Error)
@@ -71,6 +79,82 @@ pub fn read_manifest(source: &str) -> Result<PackageManifest, String> {
         return Err(format!("{}: {}", error.code, error.message));
     }
     package.ok_or_else(|| "expected a [package] table in fret.toml".into())
+}
+
+/// Reads the workspace declaration, distinguishing a package-only file from an invalid workspace.
+pub fn read_workspace_manifest(source: &str) -> Result<Option<WorkspaceManifest>, String> {
+    if toml::from_str::<toml::Table>(source).is_ok_and(|table| !table.contains_key("workspace")) {
+        return Ok(None);
+    }
+    let (_, workspace, diagnostics) = parse_manifest(&MemoryPackageFs::new(), "", source, None);
+    if let Some(error) = diagnostics
+        .iter()
+        .find(|item| item.severity == fret_compiler::Severity::Error)
+    {
+        return Err(format!("{}: {}", error.code, error.message));
+    }
+    Ok(workspace)
+}
+
+/// Reports whether a `Cargo.toml` document declares a `[workspace]` table.
+pub fn cargo_manifest_has_workspace(source: &str) -> bool {
+    toml::from_str::<toml::Table>(source).is_ok_and(|manifest| manifest.contains_key("workspace"))
+}
+
+/// Extracts `[package].name` from a TOML manifest without requiring full validation.
+pub fn manifest_package_name(source: &str) -> Option<String> {
+    toml::from_str::<toml::Table>(source)
+        .ok()?
+        .get("package")?
+        .get("name")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// Package inputs selected by the canonical linker in the project's physical filesystem.
+#[derive(Debug, Default)]
+pub struct ProjectPackages {
+    pub manifests: BTreeMap<PathBuf, PackageManifest>,
+    pub dependencies: BTreeMap<PathBuf, BTreeMap<String, PathBuf>>,
+}
+
+/// Resolves the actual package graph without requiring the source to parse or type-check.
+pub fn resolve_project_packages(fs: &impl PackageFs, root: &Path) -> Option<ProjectPackages> {
+    let anchor = root.ancestors().last()?;
+    let package = root
+        .strip_prefix(anchor)
+        .ok()?
+        .to_str()?
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    let relative = ProjectFiles::new(
+        |file: &Path| fs.read_bytes(anchor.join(file).to_str()?),
+        |dir: &Path| fs.list_dir(anchor.join(dir).to_str()?),
+        |file: &Path| {
+            anchor
+                .join(file)
+                .to_str()
+                .is_none_or(|path| fs.is_symlink_escape(path))
+        },
+    );
+    let resolution = fret_compiler::resolve_packages(&relative, &package);
+    Some(ProjectPackages {
+        manifests: resolution
+            .manifests
+            .into_iter()
+            .map(|(path, manifest)| (anchor.join(path), manifest))
+            .collect(),
+        dependencies: resolution
+            .dependencies
+            .into_iter()
+            .map(|(from, edges)| {
+                let edges = edges
+                    .into_iter()
+                    .map(|(name, to)| (name, anchor.join(to)))
+                    .collect();
+                (anchor.join(from), edges)
+            })
+            .collect(),
+    })
 }
 
 /// The shared compiler filesystem used by the CLI and language server.
@@ -514,4 +598,36 @@ fn bundle_diagnostic(uri: &str, error: BundleError) -> Diagnostic {
     let mut diagnostic = Diagnostic::unresolved(uri, error.to_string());
     diagnostic.code = "E608";
     diagnostic
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PACKAGE: &str = "[package]\nname = 'widgets'\nversion = '1.0.0'\nrole = 'library'\n";
+
+    #[test]
+    fn workspace_manifest_rejects_semantic_lint_errors() {
+        let error = read_workspace_manifest(
+            "[workspace]\nmembers = ['widgets']\n[workspace.lints]\nunknown_lint = 'deny'\n",
+        )
+        .unwrap_err();
+        assert!(error.starts_with("E608:"), "{error}");
+        assert!(error.contains("unknown_lint"), "{error}");
+    }
+
+    #[test]
+    fn package_only_manifests_can_inherit_lints_from_a_workspace() {
+        let workspace = read_workspace_manifest(
+            "[workspace]\nmembers = ['widgets']\n[workspace.lints]\nunused_dependency = 'deny'\n",
+        )
+        .unwrap()
+        .unwrap();
+        let inherited = format!("{PACKAGE}[lints]\nworkspace = true\n");
+        assert!(read_workspace_manifest(&inherited).unwrap().is_none());
+        let package = read_manifest_with_workspace(&inherited, Some(&workspace)).unwrap();
+        assert_eq!(package.lints, workspace.lints);
+        assert!(read_workspace_manifest(PACKAGE).unwrap().is_none());
+        assert_eq!(read_manifest(PACKAGE).unwrap().name, "widgets");
+    }
 }

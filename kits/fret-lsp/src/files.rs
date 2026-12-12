@@ -12,7 +12,9 @@ use fret_tooling::{
         CONTROL_CATALOG_SUFFIX, ProjectCatalog, ProjectCatalogError, discover_project_manifest,
     },
     project::{
-        EmbeddedPackages, MANIFEST_FILENAME, PackageManifest, package_import, read_manifest,
+        EmbeddedPackages, MANIFEST_FILENAME, PackageManifest, ProjectFiles, WorkspaceManifest,
+        package_import, read_manifest, read_manifest_with_workspace, read_workspace_manifest,
+        resolve_project_packages,
     },
     registry_lock::{FRET_LOCK_FILE, read_package_mappings},
     sha256,
@@ -27,8 +29,14 @@ const MAX_LOCK_BYTES: u64 = 16 * 1024 * 1024;
 #[derive(Debug)]
 pub(crate) struct Files {
     pub(crate) root: PathBuf,
-    packages: BTreeMap<String, PathBuf>,
+    pub(crate) boundary: PathBuf,
+    pub(crate) workspace_manifest: Option<PathBuf>,
+    members: BTreeSet<PathBuf>,
+    disk_packages: BTreeSet<PathBuf>,
+    compilation_packages: BTreeSet<PathBuf>,
+    locked_packages: BTreeMap<String, PathBuf>,
     manifests: BTreeMap<PathBuf, PackageManifest>,
+    dependencies: BTreeMap<PathBuf, BTreeMap<String, PathBuf>>,
     builtin_manifests: BTreeMap<String, PackageManifest>,
     roots: PackageRoots,
     builtin: BuiltinAssetProvider,
@@ -71,13 +79,33 @@ impl BuiltinSources {
 impl Files {
     pub(crate) fn new(
         root: PathBuf,
-        workspace: &Path,
+        boundary: Option<&Path>,
         builtin_sources: Arc<BuiltinSources>,
     ) -> Self {
         let mut builtin = BuiltinAssetProvider::default();
         let mut roots = builtin.package_roots().clone();
-        let mut packages = BTreeMap::new();
+        let mut locked_packages = BTreeMap::new();
         let embedded = builtin_sources.root() == Some(root.as_path());
+        let workspace = if embedded {
+            None
+        } else {
+            enclosing_workspace(&root, boundary)
+        };
+        let boundary = boundary
+            .or_else(|| workspace.as_ref().map(|(path, _)| path.as_path()))
+            .unwrap_or(&root);
+        let members: BTreeSet<_> = workspace
+            .iter()
+            .flat_map(|(base, workspace)| {
+                workspace
+                    .iter()
+                    .flat_map(|workspace| &workspace.members)
+                    .filter_map(|member| {
+                        let directory = base.join(member);
+                        eligible_package_path(boundary, &directory).then_some(directory)
+                    })
+            })
+            .collect();
         if !embedded
             && let Ok(bytes) = read(&root, &root.join(FRET_LOCK_FILE), MAX_LOCK_BYTES)
             && let Ok(mappings) = read_package_mappings(&bytes)
@@ -91,40 +119,65 @@ impl Files {
                     && path.is_dir()
                     && roots.insert(&package).is_ok()
                 {
-                    packages.insert(package, path);
+                    locked_packages.insert(package, path);
                 }
             }
         }
         let mut manifests = BTreeMap::new();
-        if !embedded {
-            let mut pending = vec![root.clone()];
-            while let Some(path) = pending.pop() {
-                if manifests.contains_key(&path) {
+        let mut dependencies = BTreeMap::new();
+        let mut compilation_packages = BTreeSet::from([root.clone()]);
+        let mut disk_packages = members.clone();
+        disk_packages.insert(root.clone());
+        disk_packages.extend(locked_packages.values().cloned());
+        if !embedded
+            && let Some(parent) = root.parent()
+            && let Ok(embedded) = embedded_packages(&builtin, parent)
+        {
+            let fs = ProjectFiles::new(
+                |path: &Path| {
+                    eligible_package_path(boundary, path)
+                        .then(|| read(boundary, path, MAX_SOURCE_BYTES).ok())
+                        .flatten()
+                        .or_else(|| embedded.read(path))
+                },
+                |path: &Path| {
+                    Some(
+                        package_children(boundary, &embedded, path)
+                            .into_iter()
+                            .collect(),
+                    )
+                },
+                |path: &Path| package_path_escapes(boundary, &embedded, path),
+            );
+            for package in std::iter::once(&root)
+                .chain(&members)
+                .chain(locked_packages.values())
+            {
+                if manifests.contains_key(package) {
                     continue;
                 }
-                let Some(manifest) = disk_manifest(workspace, &path) else {
+                let Some(resolved) = resolve_project_packages(&fs, package) else {
                     continue;
                 };
-                for (name, spec) in &manifest.dependencies {
-                    let Some(directory) = spec
-                        .path
-                        .as_ref()
-                        .and_then(|dir| dunce::canonicalize(path.join(dir)).ok())
-                    else {
-                        continue;
-                    };
-                    if directory.starts_with(workspace)
-                        && roots.insert(name).is_ok()
-                        && disk_manifest(workspace, &directory)
-                            .is_some_and(|dependency| dependency.name == *name)
-                    {
-                        packages
-                            .entry(name.clone())
-                            .or_insert_with(|| directory.clone());
-                        pending.push(directory);
-                    }
+                let inputs = resolved
+                    .dependencies
+                    .values()
+                    .flat_map(|edges| edges.values())
+                    .filter(|path| {
+                        path.starts_with(boundary)
+                            && (embedded.uri(&path.join(MANIFEST_FILENAME)).is_none()
+                                || path.join(MANIFEST_FILENAME).is_file())
+                    });
+                disk_packages.extend(inputs.clone().cloned());
+                if package == &root {
+                    compilation_packages.extend(inputs.cloned());
                 }
-                manifests.insert(path, manifest);
+                for (path, manifest) in resolved.manifests {
+                    manifests.entry(path).or_insert(manifest);
+                }
+                for (origin, edges) in resolved.dependencies {
+                    dependencies.entry(origin).or_insert(edges);
+                }
             }
         }
         let builtin_manifests = builtin
@@ -143,15 +196,31 @@ impl Files {
             })
             .collect();
         Self {
+            boundary: boundary.to_owned(),
             root,
-            packages,
+            workspace_manifest: workspace.map(|(directory, _)| directory.join(MANIFEST_FILENAME)),
+            members,
+            disk_packages,
+            compilation_packages,
+            locked_packages,
             manifests,
+            dependencies,
             builtin_manifests,
             roots,
             builtin,
             builtin_sources,
             embedded,
         }
+    }
+
+    pub(crate) fn read_manifest(
+        &self,
+        root: &Path,
+        source: &str,
+    ) -> Result<PackageManifest, String> {
+        let workspace =
+            enclosing_workspace(root, Some(&self.boundary)).and_then(|(_, manifest)| manifest);
+        read_manifest_with_workspace(source, workspace.as_ref())
     }
 
     pub(crate) fn catalog(
@@ -179,14 +248,7 @@ impl Files {
     }
 
     pub(crate) fn embedded_packages(&self, parent: &Path) -> Result<EmbeddedPackages, String> {
-        let mut provider = BuiltinAssetProvider::new();
-        let paths = self
-            .builtin
-            .manifest()
-            .packages
-            .iter()
-            .flat_map(|package| package.assets.iter().map(|asset| asset.uri.as_str()));
-        EmbeddedPackages::new(parent, &mut provider, paths)
+        embedded_packages(&self.builtin, parent)
     }
 
     pub(crate) fn is_embedded(&self, uri: &AssetUri) -> bool {
@@ -204,20 +266,52 @@ impl Files {
                 && self.builtin_has_precedence(&uri))
             .then_some(uri);
         }
-        let package = self
-            .packages
-            .iter()
-            .filter(|(_, root)| file.starts_with(root))
-            .max_by_key(|(_, root)| root.components().count());
-        let name = if let Some((package, root)) = package {
-            format!(
-                "{package}/{}",
-                relative_name(file.strip_prefix(root).ok()?)?
-            )
-        } else {
-            relative_name(file.strip_prefix(&self.root).ok()?)?
-        };
-        self.roots.resolve(&name).ok()
+        self.package_directory(file)?;
+        let name = relative_name(file.strip_prefix(&self.boundary).ok()?)?;
+        // Keep physical paths separate from embedded package IDs, including when a
+        // workspace contains a directory spelled like a scoped package.
+        self.roots.resolve(&format!("workspace/{name}")).ok()
+    }
+
+    fn package_directory(&self, file: &Path) -> Option<&Path> {
+        if let Some(manifest) = self
+            .workspace_manifest
+            .as_deref()
+            .filter(|&manifest| file == manifest)
+        {
+            return manifest.parent();
+        }
+        file.ancestors()
+            .find_map(|path| self.disk_packages.get(path).map(PathBuf::as_path))
+    }
+
+    pub(crate) fn is_compilation_input(&self, file: &Path) -> bool {
+        self.package_directory(file)
+            .is_some_and(|root| self.compilation_packages.contains(root))
+            || self
+                .builtin_sources
+                .root()
+                .is_some_and(|root| file.starts_with(root))
+    }
+
+    pub(crate) fn package_name<'a>(&'a self, uri: &'a AssetUri) -> Option<&'a str> {
+        self.disk_location(uri)
+            .and_then(|(base, _)| self.manifests.get(base))
+            .map(|manifest| manifest.name.as_str())
+            .or_else(|| uri.package_id())
+    }
+
+    pub(crate) fn imported_package(&self, from: &AssetUri, authored: &str) -> Option<&Path> {
+        let (name, _) = package_import(authored)?;
+        let (base, _) = self.disk_location(from)?;
+        self.dependencies.get(base)?.get(name).map(PathBuf::as_path)
+    }
+
+    pub(crate) fn package_dependencies(&self, package: &Path) -> impl Iterator<Item = &Path> {
+        self.dependencies
+            .get(package)
+            .into_iter()
+            .flat_map(|edges| edges.values().map(PathBuf::as_path))
     }
 
     /// Resolves imports to their physical module identity for navigation and overlays.
@@ -227,49 +321,61 @@ impl Files {
                 .roots
                 .resolve_ref(from, &AssetRef::new(authored).ok()?)
                 .ok()?;
-            return (!from.rel_path().starts_with("src/") || target.rel_path().starts_with("src/"))
-                .then_some(target);
+            let allowed = match (self.disk_location(from), self.disk_location(&target)) {
+                (Some((from_base, from_path)), Some((target_base, target_path))) => {
+                    from_base == target_base
+                        && (!from_path.starts_with(from_base.join("src"))
+                            || target_path.starts_with(target_base.join("src")))
+                }
+                (None, None) => {
+                    !from.rel_path().starts_with("src/") || target.rel_path().starts_with("src/")
+                }
+                _ => false,
+            };
+            return allowed.then_some(target);
         }
         let (name, export) = package_import(authored)?;
-        let origin = self
-            .base(from)
-            .and_then(|path| self.manifests.get(path))
-            .or_else(|| self.builtin_manifests.get(from.package_id()?));
-        if origin.is_some_and(|manifest| {
-            !manifest.dependencies.contains_key(name)
-                && manifest
-                    .mod_target
-                    .as_ref()
-                    .is_none_or(|target| target.target != name)
-        }) {
+        if let Some((base, _)) = self.disk_location(from) {
+            if self.manifests.contains_key(base) {
+                let directory = self.dependencies.get(base)?.get(name)?;
+                let source = self.manifests.get(directory)?.exports.get(&export)?;
+                if self.disk_packages.contains(directory) {
+                    return self.logical(&directory.join(source));
+                }
+            } else if let Some(directory) = self.locked_packages.get(name) {
+                let source = self.manifests.get(directory)?.exports.get(&export)?;
+                return self.logical(&directory.join(source));
+            }
+        } else if let Some(origin) = self.builtin_manifests.get(from.package_id()?)
+            && !origin.dependencies.contains_key(name)
+        {
             return None;
         }
-        let manifest = if let Some(directory) = self.packages.get(name) {
-            self.manifests.get(directory)?
-        } else {
-            self.builtin_manifests.get(name)?
-        };
-        let source = manifest.exports.get(&export)?;
+        let source = self.builtin_manifests.get(name)?.exports.get(&export)?;
         self.roots.resolve(&format!("{name}/{source}")).ok()
     }
 
-    fn base(&self, uri: &AssetUri) -> Option<&Path> {
+    fn disk_location(&self, uri: &AssetUri) -> Option<(&Path, PathBuf)> {
         if self.embedded || uri.scheme().is_some() {
             return None;
         }
-        match uri.package_id() {
-            Some(package) => self.packages.get(package).map(PathBuf::as_path),
-            None => Some(&self.root),
+        if let Some(package) = uri.package_id() {
+            let base = self.locked_packages.get(package)?;
+            return Some((base, base.join(uri.rel_path())));
         }
+        let path = self
+            .boundary
+            .join(uri.rel_path().strip_prefix("workspace/")?);
+        Some((self.package_directory(&path)?, path))
     }
 
     pub(crate) fn disk_path(&self, uri: &AssetUri) -> Option<PathBuf> {
-        Some(self.base(uri)?.join(uri.rel_path()))
+        self.disk_location(uri).map(|(_, path)| path)
     }
 
     pub(crate) fn source_path(&self, uri: &AssetUri) -> Option<PathBuf> {
-        let base = self.base(uri)?;
-        let path = canonical_path(&base.join(uri.rel_path()))?;
+        let (base, path) = self.disk_location(uri)?;
+        let path = canonical_path(&path)?;
         (path.starts_with(base)
             && (path.is_file()
                 || path
@@ -318,9 +424,19 @@ impl Files {
         if self.embedded {
             return BTreeSet::new();
         }
-        let mut directories = vec![self.root.clone()];
+        let mut directories: Vec<_> = self
+            .members
+            .iter()
+            .filter(|path| !path.starts_with(&self.root))
+            .cloned()
+            .collect();
+        directories.push(self.root.clone());
+        let mut visited = BTreeSet::new();
         let mut sources = BTreeSet::new();
         while let Some(directory) = directories.pop() {
+            if !visited.insert(directory.clone()) {
+                continue;
+            }
             let Ok(entries) = fs::read_dir(directory) else {
                 continue;
             };
@@ -349,12 +465,12 @@ impl Files {
     }
 
     pub(crate) fn read_source(&self, uri: &AssetUri) -> io::Result<Vec<u8>> {
-        let base = self.base(uri).ok_or(io::ErrorKind::NotFound)?;
-        read(base, &base.join(uri.rel_path()), MAX_SOURCE_BYTES)
+        let (base, path) = self.disk_location(uri).ok_or(io::ErrorKind::NotFound)?;
+        read(base, &path, MAX_SOURCE_BYTES)
     }
 
     fn disk_palette_candidates(&self, package: &str) -> Option<Vec<AssetUri>> {
-        let directory = self.packages.get(package)?.join("src/themes");
+        let directory = self.locked_packages.get(package)?.join("src/themes");
         if dunce::canonicalize(&directory).ok()? != directory {
             return None;
         }
@@ -375,9 +491,70 @@ impl Files {
     }
 }
 
-fn disk_manifest(workspace: &Path, package: &Path) -> Option<PackageManifest> {
-    let source = read_text(workspace, &package.join(MANIFEST_FILENAME))?;
-    read_manifest(&source).ok()
+fn enclosing_workspace(
+    package: &Path,
+    boundary: Option<&Path>,
+) -> Option<(PathBuf, Option<WorkspaceManifest>)> {
+    let boundary = boundary.or_else(|| package.ancestors().last())?;
+    for ancestor in package
+        .ancestors()
+        .take_while(|path| path.starts_with(boundary))
+    {
+        let Some(source) = read_text(boundary, &ancestor.join(MANIFEST_FILENAME)) else {
+            continue;
+        };
+        match read_workspace_manifest(&source) {
+            Ok(Some(workspace)) => return Some((ancestor.to_owned(), Some(workspace))),
+            Ok(None) => {}
+            Err(_) => return Some((ancestor.to_owned(), None)),
+        }
+    }
+    None
+}
+
+fn embedded_packages(
+    builtin: &BuiltinAssetProvider,
+    parent: &Path,
+) -> Result<EmbeddedPackages, String> {
+    let mut provider = BuiltinAssetProvider::new();
+    let paths = builtin
+        .manifest()
+        .packages
+        .iter()
+        .flat_map(|package| package.assets.iter().map(|asset| asset.uri.as_str()));
+    EmbeddedPackages::new(parent, &mut provider, paths)
+}
+
+pub(crate) fn eligible_package_path(boundary: &Path, path: &Path) -> bool {
+    path.starts_with(boundary) && canonical_path(path).is_some_and(|canonical| canonical == path)
+}
+
+pub(crate) fn package_path_escapes(
+    boundary: &Path,
+    embedded: &EmbeddedPackages,
+    path: &Path,
+) -> bool {
+    !eligible_package_path(boundary, path)
+        && !boundary.starts_with(path)
+        && embedded.uri(path).is_none()
+        && embedded.list(path).next().is_none()
+}
+
+pub(crate) fn package_children(
+    boundary: &Path,
+    embedded: &EmbeddedPackages,
+    path: &Path,
+) -> BTreeSet<String> {
+    let mut names: BTreeSet<_> = embedded.list(path).cloned().collect();
+    if eligible_package_path(boundary, path) {
+        names.extend(
+            fs::read_dir(path)
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok()),
+        );
+    }
+    names
 }
 
 impl AssetProvider for Files {

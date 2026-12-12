@@ -23,6 +23,9 @@ use fret_host::{
     session::{HostEvent, HostEventProxy, HostedSurface},
 };
 
+#[cfg(not(any(feature = "backend-cpu", feature = "backend-wgpu")))]
+compile_error!("Enable backend-cpu or backend-wgpu to build the settings starter");
+
 struct SettingsApp {
     mount: MountedBlueprint,
     show_details: PathKey<bool>,
@@ -175,10 +178,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (app, surface) = SettingsApp::load(Path::new("ui"))?;
     let mut config = HostConfig::new("Fret Settings", 420, 260);
     config.min_size = Some([320, 200]);
-    config.backend = if cfg!(feature = "backend-cpu") {
-        HostBackend::Cpu
-    } else {
+    config.backend = if cfg!(feature = "backend-wgpu") {
         HostBackend::Wgpu
+    } else {
+        HostBackend::Cpu
     };
     HostSession::new(config, surface).run(app)?;
     Ok(())
@@ -190,11 +193,81 @@ mod tests {
 
     use fret_core::{KeyCode, KeyStroke, layout::ViewportMetrics, text::TextContent};
     use fret_data::{
+        SurfaceEnvironment,
         asset::{AssetBytes, MemoryAssetProvider},
         frame::SurfaceFrameInput,
     };
 
     use super::*;
+
+    #[test]
+    fn settings_content_and_switch_hit_area_fit_at_window_and_text_scales() {
+        let source = include_str!("../ui/settings.fret");
+        let blueprint = fret_data::parse_blueprint(source).unwrap();
+        let mut text = TextLayoutCache::with_bundled_fonts();
+        for size in [[320.0, 200.0], [420.0, 260.0]] {
+            for dpi in [1.0, 2.0] {
+                for font_scale in [1.0, 2.0] {
+                    let (mut mount, show_details, mut ui) =
+                        mount_settings(blueprint.clone()).unwrap();
+                    let viewport = ViewportMetrics::new(size);
+                    let env =
+                        SurfaceEnvironment::new(viewport, dpi, dpi).with_font_scale(font_scale);
+                    ui.store.set_surface_environment(&ui.tree, ui.root, env);
+                    let input = SurfaceFrameInput::new(ui.root, env.viewport, dpi, 0.0);
+                    let node = |key| ui.tree.find_by_key(ui.root, key).unwrap();
+                    let (heading, toggle, status) = (
+                        node("settings-heading"),
+                        node("details-toggle"),
+                        node("details-status"),
+                    );
+                    let label = ui.tree.children(toggle)[0];
+                    let page = mount.named_node("settings_page").unwrap();
+
+                    for checked in [false, true] {
+                        let _ = ui.store.set_typed(show_details, checked);
+                        ui.step(input, &mut text, [&mut mount]).unwrap();
+                        let bounds = |node| ui.tree.bounds(node).unwrap();
+                        let page = ui.tree.layout_box_model(page).unwrap().content;
+                        let heading = bounds(heading);
+                        let trigger = bounds(toggle);
+                        let status = bounds(status);
+                        let label_box = ui.tree.layout_box_model(toggle).unwrap().content;
+                        for (inner, outer) in [
+                            (heading, page),
+                            (trigger, page),
+                            (status, page),
+                            (bounds(label), label_box),
+                        ] {
+                            assert!(
+                                inner.width > 0.0
+                                    && inner.height > 0.0
+                                    && inner.x >= outer.x
+                                    && inner.y >= outer.y
+                                    && inner.x + inner.width <= outer.x + outer.width + 0.01
+                                    && inner.y + inner.height <= outer.y + outer.height + 0.01,
+                                "{inner:?} outside {outer:?} at {size:?}, dpi {dpi}, text {font_scale}, checked {checked}"
+                            );
+                        }
+                        assert!(heading.y + heading.height <= trigger.y);
+                        assert!(trigger.y + trigger.height <= status.y);
+                        assert!(trigger.height >= 44.0 && trigger.width >= 44.0);
+                        let x = trigger.x + trigger.width * 0.5;
+                        let y = trigger.y + trigger.height * 0.5;
+                        for point in [
+                            [x, y],
+                            [trigger.x + 1.0, y],
+                            [trigger.x + trigger.width - 1.0, y],
+                            [x, trigger.y + 1.0],
+                            [x, trigger.y + trigger.height - 1.0],
+                        ] {
+                            assert_eq!(ui.tree.hit_test(ui.root, point), Some(toggle), "{point:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_switch_writes_back_and_a_file_save_updates_the_same_mount() {

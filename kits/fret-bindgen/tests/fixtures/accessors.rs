@@ -4,9 +4,9 @@
 pub const HOST_SCHEMA_HASH: HostSchemaHash = [99, 107, 251, 211, 87, 191, 125, 6, 108, 226, 202, 140, 88, 127, 181, 16];
 
 /// Fingerprint of all five verified ABI v1 host bus tables.
-pub type HostSchemaHash = [u8; 16];
+pub type HostSchemaHash = [::core::primitive::u8; 16];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq)]
 pub struct SchemaMismatch {
     pub expected: HostSchemaHash,
     pub actual: HostSchemaHash,
@@ -24,29 +24,29 @@ impl ::core::error::Error for SchemaMismatch {}
 #[allow(dead_code)]
 pub trait VirtualSliceOracle {
     type Rows<'a> where Self: 'a;
-    fn visible_rows(&self, range: ::core::ops::Range<usize>) -> Option<Self::Rows<'_>>;
+    fn visible_rows(&self, range: ::core::ops::Range<::core::primitive::usize>) -> ::core::option::Option<Self::Rows<'_>>;
 }
 
 impl<T> VirtualSliceOracle for [T] {
     type Rows<'a> = &'a [T] where T: 'a;
-    fn visible_rows(&self, range: ::core::ops::Range<usize>) -> Option<Self::Rows<'_>> { self.get(range) }
+    fn visible_rows(&self, range: ::core::ops::Range<::core::primitive::usize>) -> ::core::option::Option<Self::Rows<'_>> { self.get(range) }
 }
 
 #[allow(dead_code)]
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq)]
 pub enum EntryPortKind { Parameter = 0, Event = 1, Output = 2 }
 
 #[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq)]
 pub struct EntryPort {
-    pub entry_hash: u64,
-    pub name_hash: u64,
-    pub type_layout_hash: u64,
+    pub entry_hash: ::core::primitive::u64,
+    pub name_hash: ::core::primitive::u64,
+    pub type_layout_hash: ::core::primitive::u64,
     pub kind: EntryPortKind,
-    pub required: bool,
-    pub inout: bool,
-    pub id: u16,
+    pub required: ::core::primitive::bool,
+    pub inout: ::core::primitive::bool,
+    pub id: ::core::primitive::u16,
 }
 
 #[allow(dead_code)]
@@ -55,11 +55,11 @@ pub const ENTRY_PORTS: &[EntryPort] = &[
 ];
 
 #[allow(dead_code)]
-#[derive(Debug)]
+#[derive(::core::fmt::Debug)]
 pub struct ReadKey<T>(::fret_data::PathKey<T>);
 
-impl<T> Copy for ReadKey<T> {}
-impl<T> Clone for ReadKey<T> {
+impl<T> ::core::marker::Copy for ReadKey<T> {}
+impl<T> ::core::clone::Clone for ReadKey<T> {
     fn clone(&self) -> Self { *self }
 }
 
@@ -67,7 +67,7 @@ impl<T> Clone for ReadKey<T> {
 impl<T: ::fret_data::UiValueCodec> ReadKey<T> {
     pub fn id(self) -> ::fret_data::PathId { self.0.id() }
 
-    pub fn get(self, store: &::fret_data::DataStore) -> Option<T::Borrowed<'_>> {
+    pub fn get(self, store: &::fret_data::DataStore) -> ::core::option::Option<T::Borrowed<'_>> {
         store.get_typed_ref(self.0)
     }
 }
@@ -81,8 +81,8 @@ pub struct Paths {
 
 #[allow(dead_code)]
 impl Paths {
-    pub const HOST_COUNT: &str = "host.count";
-    pub const HOST_TITLE: &str = "host.title";
+    pub const HOST_COUNT: &::core::primitive::str = "host.count";
+    pub const HOST_TITLE: &::core::primitive::str = "host.title";
 
     pub fn intern(store: &mut ::fret_data::DataStore) -> Self {
         Self {
@@ -114,7 +114,7 @@ impl PathWriter<'_> {
     }
 
     #[must_use]
-    pub fn set_host_count(&mut self, value: ::core::primitive::i64) -> bool {
+    pub fn set_host_count(&mut self, value: ::core::primitive::i64) -> ::core::primitive::bool {
         self.store.set_typed(self.paths.host_count, value)
     }
 
@@ -166,12 +166,28 @@ impl ViewModel {
         Bindings::verify_schema(bundle)?;
         ::core::result::Result::Ok(Self {
             store: store.id(),
-            state: ViewModelState::default(),
-            pending: ViewModelState::default(),
+            state: ::core::default::Default::default(),
+            pending: ::core::default::Default::default(),
             dirty_words: [0; 1],
             key_0: store.key("host.count"),
             key_1: store.key("host.title"),
         })
+    }
+
+    /// Refreshes the comparison values after writes by the UI or another host caller.
+    /// Pending host writes stay queued.
+    pub fn sync_from_store(&mut self, store: &::fret_data::DataStore) -> ::core::result::Result<(), ViewModelSyncError> {
+        if store.id() != self.store {
+            return ::core::result::Result::Err(ViewModelSyncError::WrongStore);
+        }
+        self.state.host_count = store.public_value(self.key_0.id()).and_then(<::core::primitive::i64 as ::fret_data::UiValueCodec>::decode);
+        self.state.host_title = store.public_value(self.key_1.id()).and_then(<::std::sync::Arc<::core::primitive::str> as ::fret_data::UiValueCodec>::decode);
+        ::core::result::Result::Ok(())
+    }
+
+    /// Forgets the comparison values while keeping pending host writes queued.
+    pub fn invalidate(&mut self) {
+        self.state = ::core::default::Default::default();
     }
     pub fn set_host_count(&mut self, value: ::core::primitive::i64) {
         let value = ::core::option::Option::Some(value);
@@ -262,28 +278,28 @@ pub enum Action {
 #[allow(dead_code)]
 impl Action {
     /// Reads an action envelope and checks it against the generated payload shape.
-    pub fn from_json(source: &str) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
+    pub fn from_json(source: &::core::primitive::str) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
         Self::from_envelope(&::fret_data::ActionWireEnvelope::from_json(source)?)
     }
 
     /// Applies the JavaScript safe integer limit before typed dispatch.
-    pub fn from_js_safe_json(source: &str) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
+    pub fn from_js_safe_json(source: &::core::primitive::str) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
         Self::from_envelope(&::fret_data::ActionWireEnvelope::from_js_safe_json(source)?)
     }
 
     /// Decodes a known host action with its declared payload contract.
     pub fn from_envelope(envelope: &::fret_data::ActionWireEnvelope) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
         let payload = match &envelope.payload {
-            ::fret_data::ActionWirePayload::NoPayload => None,
-            ::fret_data::ActionWirePayload::Payload(value) => Some(value),
-            ::fret_data::ActionWirePayload::Fields(_) => return Err(::fret_data::ActionWireError::InvalidValue),
+            ::fret_data::ActionWirePayload::NoPayload => ::core::option::Option::None,
+            ::fret_data::ActionWirePayload::Payload(value) => ::core::option::Option::Some(value),
+            ::fret_data::ActionWirePayload::Fields(_) => return ::core::result::Result::Err(::fret_data::ActionWireError::InvalidValue),
         };
         Self::decode(&envelope.action, payload)
     }
 
-    fn decode(name: &str, _payload: ::core::option::Option<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
+    fn decode(name: &::core::primitive::str, _payload: ::core::option::Option<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
         let _ = name;
-        Err(::fret_data::ActionWireError::UnknownAction)
+        ::core::result::Result::Err(::fret_data::ActionWireError::UnknownAction)
     }
 
     pub fn into_envelope(self) -> ::core::result::Result<::fret_data::ActionWireEnvelope, ::fret_data::ActionWireError> {
@@ -297,7 +313,7 @@ pub struct Actions {
 }
 
 #[allow(dead_code)]
-pub const HOST_ACTION_NAMES: &[&str] = &[];
+pub const HOST_ACTION_NAMES: &[&::core::primitive::str] = &[];
 
 #[allow(dead_code)]
 impl Actions {
@@ -307,15 +323,15 @@ impl Actions {
     }
 
     pub fn decode(&self, id: ::fret_data::ActionId) -> ::core::option::Option<Action> {
-        self.decode_payload(id, None)
+        self.decode_payload(id, ::core::option::Option::None)
     }
 
     pub fn decode_payload(&self, id: ::fret_data::ActionId, payload: ::core::option::Option<&::fret_data::UiValue>) -> ::core::option::Option<Action> {
         Action::decode(self.name(id)?, payload).ok()
     }
 
-    fn name(&self, _id: ::fret_data::ActionId) -> ::core::option::Option<&'static str> {
-        None
+    fn name(&self, _id: ::fret_data::ActionId) -> ::core::option::Option<&'static ::core::primitive::str> {
+        ::core::option::Option::None
     }
 }
 
@@ -333,15 +349,15 @@ impl Bindings {
         store: &mut ::fret_data::DataStore,
     ) -> ::core::result::Result<Self, SchemaMismatch> {
         Self::verify_schema(bundle)?;
-        Ok(Self::intern(store))
+        ::core::result::Result::Ok(Self::intern(store))
     }
 
     pub fn verify_schema(bundle: &::fret_data::runtime::FretBundle) -> ::core::result::Result<(), SchemaMismatch> {
         let actual = bundle.header().binding_hash;
         if bundle.host_bus().is_some() && actual == HOST_SCHEMA_HASH {
-            Ok(())
+            ::core::result::Result::Ok(())
         } else {
-            Err(SchemaMismatch { expected: HOST_SCHEMA_HASH, actual })
+            ::core::result::Result::Err(SchemaMismatch { expected: HOST_SCHEMA_HASH, actual })
         }
     }
 
@@ -352,7 +368,7 @@ impl Bindings {
     pub fn decode_action(&self, action: &::fret_data::UiAction) -> ::core::option::Option<Action> {
         match action {
             ::fret_data::UiAction::Trigger { action, payload, .. } => self.actions.decode_payload(*action, payload.as_ref()),
-            _ => None,
+            _ => ::core::option::Option::None,
         }
     }
 
@@ -362,15 +378,15 @@ impl Bindings {
         action: &::fret_data::UiAction,
     ) -> ::core::result::Result<::core::option::Option<::fret_data::ActionWireEnvelope>, ::fret_data::ActionWireError> {
         let ::fret_data::UiAction::Trigger { action, payload, .. } = action else {
-            return Ok(None);
+            return ::core::result::Result::Ok(::core::option::Option::None);
         };
-        let Some(name) = self.actions.name(*action) else {
-            return Ok(None);
+        let ::core::option::Option::Some(name) = self.actions.name(*action) else {
+            return ::core::result::Result::Ok(::core::option::Option::None);
         };
-        if store.action_interner().resolve(*action) != Some(name) {
-            return Err(::fret_data::ActionWireError::UnknownAction);
+        if store.action_interner().resolve(*action) != ::core::option::Option::Some(name) {
+            return ::core::result::Result::Err(::fret_data::ActionWireError::UnknownAction);
         }
-        Action::decode(name, payload.as_ref())?.into_envelope().map(Some)
+        Action::decode(name, payload.as_ref())?.into_envelope().map(::core::option::Option::Some)
     }
 }
 
@@ -379,6 +395,6 @@ pub struct Entries;
 
 #[allow(dead_code)]
 impl Entries {
-    pub const MAIN: &str = "Main";
+    pub const MAIN: &::core::primitive::str = "Main";
 
 }

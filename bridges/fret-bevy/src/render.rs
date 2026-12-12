@@ -133,6 +133,7 @@ impl FretBevyBridge {
     /// Builds a target from the active color view and its camera geometry.
     ///
     /// Supply the actual attachment view format and optional depth/stencil state in `key`.
+    /// The color format must share the texture's base format, including linear/sRGB pairs.
     /// The sample count comes from `color_view`, which is the color attachment's `view`
     /// field. The caller owns the resolve target, load/store ops and pass descriptor.
     pub fn view_target(
@@ -147,6 +148,7 @@ impl FretBevyBridge {
         if !(1..=texture.width()).contains(&width) || !(1..=texture.height()).contains(&height) {
             return Err(RenderError::InvalidAttachmentExtent);
         }
+        validate_color_format(key.color_format(), texture.format())?;
         let mapping = viewport.mapping();
         if !mapping
             .logical_size()
@@ -195,9 +197,35 @@ impl FretBevyBridge {
     }
 }
 
+fn validate_color_format(
+    color: wgpu::TextureFormat,
+    texture: wgpu::TextureFormat,
+) -> Result<(), RenderError> {
+    if color.remove_srgb_suffix() != texture.remove_srgb_suffix() {
+        return Err(RenderError::UnsupportedColorFormat(color));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wgpu::TextureFormat::{Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb, Rgba16Float};
+
+    #[test]
+    fn attachment_format_allows_srgb_views_of_the_same_base_format() {
+        assert!(validate_color_format(Rgba8UnormSrgb, Rgba8Unorm).is_ok());
+        assert!(validate_color_format(Rgba8Unorm, Rgba8UnormSrgb).is_ok());
+        assert!(validate_color_format(Rgba16Float, Rgba16Float).is_ok());
+        assert!(matches!(
+            validate_color_format(Rgba16Float, Rgba8UnormSrgb),
+            Err(RenderError::UnsupportedColorFormat(Rgba16Float))
+        ));
+        assert!(matches!(
+            validate_color_format(Bgra8UnormSrgb, Rgba8UnormSrgb),
+            Err(RenderError::UnsupportedColorFormat(Bgra8UnormSrgb))
+        ));
+    }
 
     #[test]
     fn camera_viewport_maps_input_and_rendering_with_the_same_calibration() {

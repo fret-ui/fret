@@ -282,6 +282,23 @@ pub struct SourceModuleLink {
     pub imports: std::collections::BTreeMap<String, String>,
 }
 
+/// Directory identities resolved by the package linker, available before source linking.
+#[derive(Debug, Default)]
+pub struct PackageResolution {
+    /// Package manifests loaded by the linker, keyed by normalized directory.
+    pub manifests: std::collections::BTreeMap<String, PackageManifest>,
+    /// Dependency names and their selected directories, keyed by the importing directory.
+    /// Includes explicit targets whose manifests could not be loaded.
+    pub dependencies:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+}
+
+/// Resolves packages for source tools without loading or validating their modules.
+#[must_use]
+pub fn resolve_packages(fs: &dyn PackageFs, package_root: &str) -> PackageResolution {
+    linker::resolve_packages(fs, package_root)
+}
+
 /// A lexically resolved `row_template` reference from an authored module to a ROM entry name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowTemplateEntry {

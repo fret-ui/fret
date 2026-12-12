@@ -74,6 +74,19 @@ pub(crate) fn context(index: &DocumentIndex, byte: usize) -> SyntaxNode {
     node
 }
 
+pub(crate) fn token_before(mut node: SyntaxNode, byte: usize) -> Option<SyntaxToken> {
+    loop {
+        let element = node.children_with_tokens().find(|element| {
+            let span = bytes(element.range());
+            span.start < byte && byte <= span.end
+        })?;
+        match element {
+            SyntaxElement::Node(child) => node = child,
+            SyntaxElement::Token(token) => return Some(token),
+        }
+    }
+}
+
 pub(crate) fn argument_span(node: &SyntaxNode) -> Option<ByteSpan> {
     let mut delimiters = tokens(node);
     let open = delimiters.find(|token| token.kind() == K::LParen)?;

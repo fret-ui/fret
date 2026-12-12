@@ -8,7 +8,7 @@ const filename = join(__dirname, "extension.js");
 const load = compileFunction(readFileSync(filename, "utf8"), ["require", "module"], { filename });
 const stdio = Symbol("stdio");
 
-function extension(isTrusted, settings) {
+function extension(isTrusted, settings, start = () => {}) {
     const starts = [];
     const disposals = [];
     const subscriptions = [];
@@ -32,6 +32,7 @@ function extension(isTrusted, settings) {
 
         async start() {
             starts.push(this.launch);
+            await start();
         }
 
         async dispose() {
@@ -96,6 +97,19 @@ test("granting workspace trust starts an enabled server once", async () => {
     assert.equal(client.starts.length, 1);
     assert.equal(client.clientImports(), 1);
     await client.deactivate();
+    await client.deactivate();
+    assert.deepEqual(client.disposals, ["fret-lsp"]);
+});
+
+test("a failed start clears the client and permits another activation", async () => {
+    let fail = true;
+    const client = extension(true, { enabled: true }, () => {
+        if (fail) throw new Error("could not start server");
+    });
+    await assert.rejects(client.activate(), /could not start server/);
+    fail = false;
+    await client.activate();
+    assert.equal(client.starts.length, 2);
     await client.deactivate();
     assert.deepEqual(client.disposals, ["fret-lsp"]);
 });
@@ -219,6 +233,8 @@ test("the opt-in manifest schema describes package and workspace tables", () => 
     assert.deepEqual(schema.anyOf, [{ required: ["package"] }, { required: ["workspace"] }]);
     assert.deepEqual(schema.properties.package.properties.role.enum, ["app", "library", "mod"]);
     assert.deepEqual(schema.properties.mod.required, ["target", "target_version"]);
+    assert.deepEqual(schema.properties.controls.required, ["catalog"]);
+    assert.equal(schema.properties.controls.properties.catalog.type, "string");
     function checkReferences(value) {
         if (!value || typeof value !== "object") return;
         if (value.$ref) {

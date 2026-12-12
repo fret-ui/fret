@@ -1,7 +1,6 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -15,11 +14,11 @@ use fret_data::{
     schema::{DescriptorCatalog, EngineRegistryPins, EngineSchemaManifest, TypeId},
 };
 use fret_tooling::{
-    Diagnostic, Source,
+    ByteSpan, Diagnostic, Source,
     catalog::{ProjectCatalog, ProjectCatalogError},
     check_blueprint, check_error,
     diagnostics::{deprecation_diagnostics, distinct_compiler_diagnostics, projection_diagnostics},
-    project::{ProjectCompilation, ProjectFiles, compile_project},
+    project::{MANIFEST_FILENAME, ProjectCompilation, ProjectFiles, compile_project},
     registry_lock::FRET_LOCK_FILE,
     semantic::Location,
 };
@@ -27,7 +26,10 @@ use tower_lsp_server::ls_types::Uri;
 
 use crate::{
     actions,
-    files::{BuiltinSources, Files, canonical_path, project_manifest, raw_file_path, read},
+    files::{
+        BuiltinSources, Files, canonical_path, eligible_package_path, package_children,
+        package_path_escapes, project_manifest, raw_file_path, read, read_text,
+    },
     index::Index,
     workspace::OpenDocument,
 };
@@ -49,7 +51,6 @@ pub(crate) struct Project {
     catalog: ProjectCatalog,
     catalog_error: Option<ProjectCatalogError>,
     manifest: Option<PathBuf>,
-    workspace: PathBuf,
     compilation: Option<ProjectCompilation>,
 }
 
@@ -84,11 +85,11 @@ impl LinkedDocument {
 impl Project {
     pub(crate) fn new(
         root: PathBuf,
-        workspace: PathBuf,
+        boundary: Option<&Path>,
         builtin_sources: Arc<BuiltinSources>,
         explicit: Option<&Path>,
     ) -> Self {
-        let files = Files::new(root, &workspace, builtin_sources);
+        let files = Files::new(root, boundary, builtin_sources);
         let index = Index::new(files.package_roots().clone());
         let (manifest, catalog, catalog_error) = match files.catalog(explicit) {
             Ok((manifest, catalog)) => (manifest, catalog, None),
@@ -103,7 +104,6 @@ impl Project {
             catalog,
             catalog_error,
             manifest,
-            workspace,
             compilation: None,
         }
     }
@@ -130,8 +130,10 @@ impl Project {
         dirty: &BTreeSet<PathBuf>,
         initial: bool,
     ) -> (BTreeSet<AssetUri>, BTreeSet<AssetUri>) {
-        let package_changed =
-            self.manifest.is_some() && dirty.iter().any(|path| self.files.logical(path).is_some());
+        let package_changed = self.manifest.is_some()
+            && dirty
+                .iter()
+                .any(|path| self.files.is_compilation_input(path));
         if package_changed {
             self.compilation = None;
         }
@@ -231,7 +233,7 @@ impl Project {
             let Ok(uri) = self.files.package_roots().resolve(projection.index.uri()) else {
                 continue;
             };
-            let scope = self.index.scope(&uri, catalog);
+            let scope = self.index.scope(&uri, catalog, &self.files);
             let semantic = projection_diagnostics(projection, &documents, catalog, &scope);
             diagnostics.extend(semantic.into_iter().map(|mut semantic| Issue {
                 related: std::mem::take(&mut semantic.related),
@@ -247,11 +249,11 @@ impl Project {
             );
             damaged |= !projection.index.parse().is_ok();
         }
+        if self.manifest.is_some() || !damaged && self.files.is_embedded(entry) {
+            return self.inspect_package(entry, diagnostics, overlays, manifest);
+        }
         if damaged {
             return (diagnostics, dependencies);
-        }
-        if self.manifest.is_some() || self.files.is_embedded(entry) {
-            return self.inspect_package(entry, diagnostics, overlays, manifest);
         }
         let mut provider = Tracking {
             files: &mut self.files,
@@ -358,9 +360,45 @@ impl Project {
             .values()
             .filter_map(|source| AssetUri::new(source.uri()).ok())
             .collect();
+        let imports = self.index.dependencies(entry);
+        let package_manifest = self
+            .manifest
+            .as_deref()
+            .and_then(|path| self.files.logical(path))
+            .or_else(|| {
+                AssetUri::new(&format!("{}/{MANIFEST_FILENAME}", entry.package_id()?)).ok()
+            });
+        let workspace_manifest = self
+            .files
+            .workspace_manifest
+            .as_deref()
+            .and_then(|path| self.files.logical(path));
         let diagnostics = distinct_compiler_diagnostics(
             issues.iter().map(|item| &item.diagnostic),
-            package.diagnostics.clone(),
+            package
+                .diagnostics
+                .iter()
+                .filter(|issue| {
+                    issue.uri == entry.as_str()
+                        || package_manifest
+                            .as_ref()
+                            .is_some_and(|uri| uri.as_str() == issue.uri)
+                        || workspace_manifest
+                            .as_ref()
+                            .is_some_and(|uri| uri.as_str() == issue.uri)
+                        || self
+                            .files
+                            .package_roots()
+                            .resolve(&issue.uri)
+                            .is_ok_and(|uri| {
+                                imports.contains(&uri)
+                                    || self
+                                        .dependency_manifest_span(entry, &uri, &imports)
+                                        .is_some()
+                            })
+                })
+                .cloned()
+                .collect(),
         );
         issues.extend(diagnostics.into_iter().map(|mut diagnostic| {
             let related = actions::decorate(&self.index, &mut diagnostic)
@@ -412,14 +450,100 @@ impl Project {
         (issues, dependencies)
     }
 
+    pub(crate) fn dependency_manifest_span(
+        &self,
+        entry: &AssetUri,
+        manifest: &AssetUri,
+        imports: &BTreeSet<AssetUri>,
+    ) -> Option<ByteSpan> {
+        let path = self.files.disk_path(manifest)?;
+        if !path
+            .file_name()?
+            .to_str()?
+            .eq_ignore_ascii_case(MANIFEST_FILENAME)
+        {
+            return None;
+        }
+        let target = path.parent()?;
+        let mut packages = Vec::new();
+        for uri in imports {
+            let Some(document) = self.index.document(uri) else {
+                continue;
+            };
+            let outer_import = self.index.import_span(entry, uri).filter(|_| uri != entry);
+            packages.extend(document.imports().iter().filter_map(|import| {
+                let package = self.files.imported_package(uri, &import.path)?;
+                Some((package, outer_import.unwrap_or(import.span.bytes)))
+            }));
+        }
+        // A reachable package's manifest can fail compilation even when none of its sources
+        // are imported. Walk the resolved package edges in entry import order.
+        packages.sort_unstable_by_key(|(_, span)| span.start);
+        let mut visited = BTreeSet::new();
+        let mut pending = Vec::new();
+        for (package, span) in packages {
+            pending.push(package);
+            while let Some(package) = pending.pop() {
+                if package == target {
+                    return Some(span);
+                }
+                if visited.insert(package) {
+                    pending.extend(self.files.package_dependencies(package));
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn manifest_source(&self, logical: &AssetUri) -> Option<(Uri, Source)> {
+        let path = self.files.source_path(logical)?;
+        if !path
+            .file_name()?
+            .to_str()?
+            .eq_ignore_ascii_case(MANIFEST_FILENAME)
+        {
+            return None;
+        }
+        let text = read_text(&self.files.boundary, &path)?;
+        Some((
+            Uri::from_file_path(path)?,
+            Source::new(logical.as_str(), text),
+        ))
+    }
+
+    pub(crate) fn workspace_manifest_issues(&self) -> Option<(AssetUri, Uri, Source, Vec<Issue>)> {
+        let path = self.files.workspace_manifest.as_deref()?;
+        let logical = self.files.logical(path)?;
+        let (uri, source) = self.manifest_source(&logical)?;
+        let mut diagnostics: Vec<_> = self
+            .compilation
+            .iter()
+            .flat_map(|package| &package.diagnostics)
+            .filter(|issue| {
+                issue.uri == logical.as_str() && issue.version.as_deref() == Some(source.version())
+            })
+            .cloned()
+            .collect();
+        if let Some(error) = &self.catalog_error
+            && error.path == path
+        {
+            diagnostics.push(error.diagnostic(logical.as_str()));
+        }
+        let issues = diagnostics
+            .into_iter()
+            .map(|diagnostic| Issue {
+                diagnostic,
+                related: Vec::new(),
+            })
+            .collect();
+        Some((logical, uri, source, issues))
+    }
+
     fn compile_package(&self, overlays: &Overlays<'_>) -> Option<ProjectCompilation> {
         let package = self.manifest.as_deref()?.parent()?;
-        let boundary = &self.workspace;
+        let boundary = &self.files.boundary;
         let embedded = self.files.embedded_packages(package.parent()?).ok()?;
-        let eligible = |path: &Path| {
-            path.starts_with(boundary)
-                && canonical_path(path).is_some_and(|canonical| canonical == path)
-        };
+        let eligible = |path: &Path| eligible_package_path(boundary, path);
         let fs = ProjectFiles::new(
             |path: &Path| {
                 if eligible(path) {
@@ -434,14 +558,8 @@ impl Project {
                     .or_else(|| embedded.read(path))
             },
             |path: &Path| {
-                let mut names: BTreeSet<_> = embedded.list(path).cloned().collect();
+                let mut names = package_children(boundary, &embedded, path);
                 if eligible(path) {
-                    names.extend(
-                        fs::read_dir(path)
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|entry| entry.ok()?.file_name().into_string().ok()),
-                    );
                     names.extend(
                         overlays
                             .keys()
@@ -451,18 +569,16 @@ impl Project {
                 }
                 Some(names.into_iter().collect())
             },
-            |path: &Path| {
-                !eligible(path)
-                    && !boundary.starts_with(path)
-                    && embedded.uri(path).is_none()
-                    && embedded.list(path).next().is_none()
-            },
+            |path: &Path| package_path_escapes(boundary, &embedded, path),
         );
         compile_project(&self.catalog.package_files(&fs, package), package, |path| {
-            embedded
-                .uri(path)
-                .cloned()
-                .or_else(|| self.files.logical(path))
+            self.files
+                .logical(path)
+                .filter(|_| {
+                    embedded.uri(path).is_none()
+                        || eligible(path) && (path.is_file() || overlays.contains_key(path))
+                })
+                .or_else(|| embedded.uri(path).cloned())
                 .map_or_else(|| path.display().to_string(), |uri| uri.to_string())
         })
     }

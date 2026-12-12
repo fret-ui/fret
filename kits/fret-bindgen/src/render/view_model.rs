@@ -53,8 +53,8 @@ impl ViewModel {{
         Bindings::verify_schema(bundle)?;
         ::core::result::Result::Ok(Self {{
             store: store.id(),
-            state: ViewModelState::default(),
-            pending: ViewModelState::default(),
+            state: ::core::default::Default::default(),
+            pending: ::core::default::Default::default(),
             dirty_words: [0; {words}],"#,
     );
     for (index, (path, ty)) in fields.iter().enumerate() {
@@ -69,6 +69,38 @@ impl ViewModel {{
         );
     }
     out.push_str("        })\n    }\n");
+    out.push_str(r#"
+    /// Refreshes the comparison values after writes by the UI or another host caller.
+    /// Pending host writes stay queued.
+    pub fn sync_from_store(&mut self, store: &::fret_data::DataStore) -> ::core::result::Result<(), ViewModelSyncError> {
+        if store.id() != self.store {
+            return ::core::result::Result::Err(ViewModelSyncError::WrongStore);
+        }
+"#);
+    for (index, (path, ty)) in fields.iter().enumerate() {
+        let name = &path.name.ident;
+        let (key, decode) = match ty {
+            PathType::Stored(ty) => (
+                format!("self.key_{index}.id()"),
+                format!("<{ty} as ::fret_data::UiValueCodec>::decode"),
+            ),
+            PathType::Schema(codec) => (format!("self.key_{index}"), codec.decode()),
+        };
+        let _ = writeln!(
+            out,
+            "        self.state.{name} = store.public_value({key}).and_then({decode});"
+        );
+    }
+    out.push_str(
+        r#"        ::core::result::Result::Ok(())
+    }
+
+    /// Forgets the comparison values while keeping pending host writes queued.
+    pub fn invalidate(&mut self) {
+        self.state = ::core::default::Default::default();
+    }
+"#,
+    );
 
     for (index, (path, ty)) in fields.iter().enumerate() {
         let name = &path.name.ident;

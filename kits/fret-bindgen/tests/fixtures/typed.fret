@@ -7,14 +7,34 @@ export struct Report {
     note: String?
     aliases: List<String?>
 }
+export enum Measurement { Idle, Track(Length), Area(width: Size, id: u64) }
+export struct PlayerStats {
+    measure: Measurement
+    sizes: List<Size?>
+}
+export struct Some { color: Color }
+export enum Paint { Flat(Color), Layer(Some), Stack(colors: List<Color?>) }
+export struct Option { paint: Paint? }
+export struct Copy { active: Bool }
+export struct Clone { copy: Copy }
 
 extern report: Report
 extern readonly pending: Status? = "hud.pending"
+extern stats: PlayerStats = "hud.player"
+extern base_alpha: Ratio = "hud.alpha"
+extern base_scale: RatioScale = "hud.scale"
+extern alpha: Ratio? = "hud.optional_alpha"
+extern scale: RatioScale? = "hud.optional_scale"
 action pause()
 action cast_skill(u64) = "hud.cast"
 action set_note(String?) = "editor.note"
 action update(Report) = "hud.update"
 action rename(gen: Int, name: String) = "hud.rename"
+action measurement(Measurement) = "hud.measurement"
+action layout(stats: PlayerStats, size: Size, offset: Length) = "hud.layout"
+action choose(Color)
+action paint(Option)
+action tint(style: Clone, color: Color)
 
 export component Main() {
     row &update(w: 80dp, h: 24dp) {

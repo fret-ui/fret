@@ -115,6 +115,14 @@
         "locales": { "$ref": "#/definitions/string-list" }
       }
     },
+    "controls": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["catalog"],
+      "properties": {
+        "catalog": { "type": "string", "minLength": 1, "description": "Package-relative path to the custom-control catalog." }
+      }
+    },
     "lints": {
       "oneOf": [
         { "$ref": "#/definitions/lint-entries" },

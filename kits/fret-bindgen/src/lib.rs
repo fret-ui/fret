@@ -59,6 +59,7 @@ pub struct Options {
     /// Wraps the output in a public Rust module with this snake-case identifier.
     pub module: Option<String>,
     /// Extern overrides using Rust types with a `UiValueCodec` implementation.
+    /// For `Ratio?` and `RatioScale?`, supply the scalar type. The generated path wraps it in `Option`.
     pub path_types: BTreeMap<String, String>,
     /// Field names for paths. Constants use the corresponding uppercase names.
     pub path_names: BTreeMap<String, String>,

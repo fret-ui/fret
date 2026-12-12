@@ -411,7 +411,9 @@ impl<'a, 'r, F: Fn(&DocumentIndex, &str) -> Option<&'a DocumentIndex>> Imports<'
             return Vec::new();
         }
         self.collect_exports(target);
-        let same_package = same_package(from.uri(), target.uri());
+        // An export reached through a package dependency exposes its public surface.
+        let same_package = crate::project::package_import(&import.path).is_none()
+            && same_package(from.uri(), target.uri());
         self.exports
             .get(target.uri())
             .into_iter()

@@ -114,21 +114,26 @@ impl ActionTape {
         Ok(tape)
     }
 
-    pub(crate) fn prepare_append(&mut self, count: usize) -> FretResult<()> {
+    pub(crate) fn prepare_append(&mut self, count: usize, bytes: usize) -> FretResult<()> {
+        let (actions, strings) = if self.taken {
+            (0, 0)
+        } else {
+            (self.actions.len(), self.strings.len())
+        };
+        let actions = actions.checked_add(count).ok_or(FRET_ERR_CAPACITY)?;
+        let strings = strings
+            .checked_add(bytes)
+            .filter(|end| u32::try_from(*end).is_ok())
+            .ok_or(FRET_ERR_CAPACITY)?;
+        self.actions
+            .reserve(actions.saturating_sub(self.actions.len()))?;
+        self.strings
+            .reserve(strings.saturating_sub(self.strings.len()))?;
         if mem::take(&mut self.taken) {
             self.actions.clear();
             self.strings.clear();
         }
-        self.actions.reserve(count)
-    }
-
-    pub(crate) fn reserve_strings(&mut self, bytes: usize) -> FretResult<()> {
-        self.strings
-            .len()
-            .checked_add(bytes)
-            .filter(|end| u32::try_from(*end).is_ok())
-            .ok_or(FRET_ERR_CAPACITY)?;
-        self.strings.reserve(bytes)
+        Ok(())
     }
 
     pub(crate) fn take(&mut self) -> FretActionFrame {
@@ -146,29 +151,54 @@ impl ActionTape {
         }
     }
 
+    pub(crate) fn strings(&mut self) -> ActionStrings<'_> {
+        ActionStrings::Reserved(&mut self.strings)
+    }
+}
+
+/// Runs the same encoding to validate and count bytes, then to fill reserved storage.
+pub(crate) enum ActionStrings<'a> {
+    Measure(usize),
+    Reserved(&'a mut Buffer<u8>),
+}
+
+impl ActionStrings<'_> {
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Measure(len) => *len,
+            Self::Reserved(buffer) => buffer.len(),
+        }
+    }
+
     pub(crate) fn write(&mut self, bytes: &[u8]) -> FretResult<FretTapeRange> {
-        let start = self.strings.len();
+        let start = self.len();
         let end = start.checked_add(bytes.len()).ok_or(FRET_ERR_CAPACITY)?;
         let span = range(start, end)?;
-        self.strings.extend_from_slice(bytes)?;
+        match self {
+            Self::Measure(len) => *len = end,
+            Self::Reserved(buffer) => buffer.extend_reserved(bytes),
+        }
         Ok(span)
+    }
+
+    fn extend(&mut self, bytes: &[u8]) -> FretResult<()> {
+        self.write(bytes).map(|_| ())
     }
 
     pub(crate) fn value(&mut self, value: &UiValue) -> FretResult<FretValuePod> {
         let (kind, bits) = value_header(value)?;
-        let start = self.strings.len();
+        let start = self.len();
         if uses_tape(kind) {
             if let UiValue::Str(text) = value {
-                self.strings.extend_from_slice(text.as_bytes())?;
-            } else if let Err(error) = encode_value(&mut self.strings, value, 0) {
-                self.strings.truncate(start);
-                return Err(error);
+                self.extend(text.as_bytes())?;
+            } else {
+                encode_value(self, value, 0)?;
             }
         }
         Ok(FretValuePod {
             kind,
             bits,
-            bytes: range(start, self.strings.len())?,
+            bytes: range(start, self.len())?,
             ..Default::default()
         })
     }
@@ -281,31 +311,31 @@ fn value_header(value: &UiValue) -> FretResult<(u32, u64)> {
     })
 }
 
-fn word(tape: &mut Buffer<u8>, word: usize) -> FretResult<()> {
-    tape.extend_from_slice(
+fn word(tape: &mut ActionStrings<'_>, word: usize) -> FretResult<()> {
+    tape.extend(
         &u32::try_from(word)
             .map_err(|_| FRET_ERR_CAPACITY)?
             .to_le_bytes(),
     )
 }
 
-fn floats(tape: &mut Buffer<u8>, values: &[f32]) -> FretResult<()> {
+fn floats(tape: &mut ActionStrings<'_>, values: &[f32]) -> FretResult<()> {
     for value in values {
-        tape.extend_from_slice(&value.to_le_bytes())?;
+        tape.extend(&value.to_le_bytes())?;
     }
     Ok(())
 }
 
-fn encode_value(tape: &mut Buffer<u8>, value: &UiValue, depth: u8) -> FretResult<()> {
+fn encode_value(tape: &mut ActionStrings<'_>, value: &UiValue, depth: u8) -> FretResult<()> {
     if depth == 64 {
         return Err(FRET_ERR_CAPACITY);
     }
     let (kind, bits) = value_header(value)?;
-    tape.push(kind as u8)?;
+    tape.extend(&[kind as u8])?;
     match value {
         UiValue::Str(text) => {
             word(tape, text.len())?;
-            tape.extend_from_slice(text.as_bytes())
+            tape.extend(text.as_bytes())
         }
         UiValue::List(items) => {
             word(tape, items.len())?;
@@ -318,7 +348,7 @@ fn encode_value(tape: &mut Buffer<u8>, value: &UiValue, depth: u8) -> FretResult
             word(tape, fields.len())?;
             for (key, item) in fields.iter() {
                 word(tape, key.len())?;
-                tape.extend_from_slice(key.as_bytes())?;
+                tape.extend(key.as_bytes())?;
                 encode_value(tape, item, depth + 1)?;
             }
             Ok(())
@@ -342,13 +372,13 @@ fn encode_value(tape: &mut Buffer<u8>, value: &UiValue, depth: u8) -> FretResult
                 Length::MaxContent => (10, 0, 0.0),
                 Length::Calc(_) => return Err(FRET_ERR_UNSUPPORTED),
             };
-            tape.extend_from_slice(&[tag, edge])?;
+            tape.extend(&[tag, edge])?;
             floats(tape, &[amount])
         }
         UiValue::Null => Ok(()),
-        UiValue::Bool(_) => tape.push(bits as u8),
-        UiValue::Texture(_) => tape.extend_from_slice(&(bits as u32).to_le_bytes()),
-        _ => tape.extend_from_slice(&bits.to_le_bytes()),
+        UiValue::Bool(_) => tape.extend(&[bits as u8]),
+        UiValue::Texture(_) => tape.extend(&(bits as u32).to_le_bytes()),
+        _ => tape.extend(&bits.to_le_bytes()),
     }
 }
 
@@ -431,7 +461,7 @@ pub(crate) fn apply_patch(
         record.value(symbols, &mut Formatted::default())?;
         count += 1;
     }
-    output.prepare_append(count)?;
+    output.prepare_append(count, 0)?;
     let mut remaining = tape;
     let mut scratch = Formatted::default();
     for index in 0..count {
@@ -454,15 +484,21 @@ pub(crate) fn apply_patch(
                         && hash(new.as_bytes()) == hash(old.as_bytes())
                         && *new == &**old
                 }
-                (PatchValue::Scalar(new), old) => new == old,
+                (PatchValue::Scalar(new), old) => *new != UiValue::Null && new == old,
                 _ => false,
             };
-            if unchanged || store.set(path, value.into_value()) {
+            let same_null =
+                matches!(value, PatchValue::Scalar(UiValue::Null)) && *current == UiValue::Null;
+            // Unwritten slots also read as null. An idempotent null still needs a contract check.
+            if unchanged
+                || store.set(path, value.into_value())
+                || same_null && store.try_key::<()>(name).is_ok()
+            {
                 receipt.status = FRET_OK;
                 receipt.revision = store.revision(path).unwrap_or(0);
             }
         }
-        output.actions.push(receipt)?;
+        output.actions.push_reserved(receipt);
     }
     Ok(())
 }

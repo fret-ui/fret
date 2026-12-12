@@ -119,7 +119,7 @@ impl Block {
 
         impl Block {{
             /// Marks every authored field for an initial upload.
-            pub const ALL_DIRTY: u64 = {all_dirty};"#,
+            pub const ALL_DIRTY: ::core::primitive::u64 = {all_dirty};"#,
         );
         for (bit, field) in self.fields.iter().enumerate() {
             field.render(out, bit);
@@ -130,7 +130,11 @@ impl Block {
 
 fn padding(out: &mut String, end: usize, next: usize) {
     if end < next {
-        let _ = writeln!(out, "            __pad_{end}: [u8; {}],", next - end);
+        let _ = writeln!(
+            out,
+            "            __pad_{end}: [::core::primitive::u8; {}],",
+            next - end
+        );
     }
 }
 
@@ -172,13 +176,13 @@ impl Field {
         let _ = writeln!(
             out,
             r#"
-            pub const OFFSET_{upper}: usize = ::core::mem::offset_of!(Self, {ident});
+            pub const OFFSET_{upper}: ::core::primitive::usize = ::core::mem::offset_of!(Self, {ident});
 
             pub fn get_{ident}(&self) -> {ty} {{
                 {get}
             }}
 
-            pub fn set_{ident}(&mut self, value: {ty}, dirty: &mut u64) {{
+            pub fn set_{ident}(&mut self, value: {ty}, dirty: &mut ::core::primitive::u64) {{
 {convert}                if {changed} {{
                     {stored} = value;
                     *dirty |= {mask:#x};
