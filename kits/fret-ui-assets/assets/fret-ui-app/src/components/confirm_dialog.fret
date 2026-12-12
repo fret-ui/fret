@@ -94,6 +94,7 @@ export component ConfirmDialog(
                 if impact != "" {
                     frame(
                         w: 100%,
+                        h: .fit,
                         pad: $AppTokens.space.sm,
                         bg: $AppTokens.status.danger_tint,
                         border: { width: 1px, color: $AppTokens.status.danger_border },

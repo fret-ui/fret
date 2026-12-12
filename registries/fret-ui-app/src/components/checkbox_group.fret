@@ -5,7 +5,7 @@ import { Icons } from "@fret_ui/icons"
 
 import { ChoiceItem } from "./select.fret"
 
-import { ChoiceControlSkin } from "./checkbox.fret"
+import { ChoiceControlSkin, ChoiceMarkSkin } from "./checkbox.fret"
 
 skin GroupCheckboxSkin(invalid: Bool = false) {
     ...ChoiceControlSkin(invalid: invalid)
@@ -36,7 +36,7 @@ export component CheckboxGroup(
         a11y_label: label,
         aria_invalid: aria_invalid,
     ) as export part root: Skin<Paint> {
-        on change => emit self::change(selected)
+        on change(keys: next) => emit self::change(next)
         if select_all_label != "" {
             row &all(
                 key: "checkbox_group_all",
@@ -45,18 +45,17 @@ export component CheckboxGroup(
                 a11y_label: select_all_label,
                 aria_invalid: aria_invalid,
             ) as export part trigger: Skin<Paint, Typography> {
-                frame(
-                    w: 16px,
-                    h: 16px,
-                    radius: 4px,
-                    border: { width: 1px, color: $AppTokens.border.strong },
-                    a11y: .decorative,
-                ) @visual_from(&all, .checked, .indeterminate) {
-                    when .checked || .indeterminate {
-                        bg: $AppTokens.accent.selection;
-                        border_color: $AppTokens.accent.selection
-                    }
-                    stack(w: 100%, h: 100%) {
+                frame(w: 16px, h: max(16px, $AppTokens.font.size_md * 1.4), a11y: .decorative) {
+                    stack(skin: ChoiceMarkSkin(invalid: aria_invalid))
+                        @visual_from(
+                            &all,
+                            .checked,
+                            .indeterminate,
+                            .invalid,
+                            .hover,
+                            .pressed,
+                            .disabled,
+                        ) {
                         icon(
                             $Icons.check,
                             size: 12px,
@@ -91,26 +90,19 @@ export component CheckboxGroup(
                 a11y_label: item.label,
                 aria_invalid: aria_invalid,
             ) as export part item: Skin<Paint, Typography> {
-                frame(
-                    w: 16px,
-                    h: 16px,
-                    radius: 4px,
-                    border: { width: 1px, color: $AppTokens.border.strong },
-                    a11y: .decorative,
-                ) @visual_from(&option, .checked) {
-                    when .checked {
-                        bg: $AppTokens.accent.selection;
-                        border_color: $AppTokens.accent.selection
-                    }
-                    icon(
-                        $Icons.check,
-                        size: 12px,
-                        anchor: .center,
-                        color: $AppTokens.text.on_selection,
-                        opacity: 0.0,
-                        a11y: .decorative,
-                    ) @visual_from(&option, .checked) {
-                        when .checked { opacity: 1.0 }
+                frame(w: 16px, h: max(16px, $AppTokens.font.size_md * 1.4), a11y: .decorative) {
+                    frame(skin: ChoiceMarkSkin(invalid: aria_invalid))
+                        @visual_from(&option, .checked, .invalid, .hover, .pressed, .disabled) {
+                        icon(
+                            $Icons.check,
+                            size: 12px,
+                            anchor: .center,
+                            color: $AppTokens.text.on_selection,
+                            opacity: 0.0,
+                            a11y: .decorative,
+                        ) @visual_from(&option, .checked) {
+                            when .checked { opacity: 1.0 }
+                        }
                     }
                 }
                 text(item.label, w: 1fr, overflow_wrap: .anywhere, selectable: false)

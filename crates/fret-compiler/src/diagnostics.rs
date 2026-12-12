@@ -156,6 +156,12 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         summary: "scroll_view inside an unconstrained .fit parent has no bounded viewport axis",
     },
     LintRuleSpec {
+        name: "shrinkable_scroll_child",
+        group: LintGroup::Layout,
+        default_level: LintLevel::Warn,
+        summary: "direct scroll_view content container has automatic or unconstrained stretch sizing on a scroll axis",
+    },
+    LintRuleSpec {
         name: "aspect_ratio_overconstrained",
         group: LintGroup::Layout,
         default_level: LintLevel::Warn,
@@ -241,6 +247,12 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         group: LintGroup::A11y,
         default_level: LintLevel::Warn,
         summary: "wrapper and inner control publish duplicate interactive accessibility roles",
+    },
+    LintRuleSpec {
+        name: "nested_interactive_control",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Warn,
+        summary: "an interactive owner contains another interactive control or role",
     },
     LintRuleSpec {
         name: "small_coarse_touch_target",

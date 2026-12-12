@@ -287,6 +287,22 @@ fn official_calendar_projects_keyed_days_and_mirrors_navigation() {
         );
         assert_eq!(today.is_selected(), Some(true));
         assert_eq!(today.data().aria_current(), Some(AriaCurrent::Date));
+        if theme == "high-contrast" {
+            let day = super::common::unique(&ui, Finder::Label("Wednesday, February 14, 2024"));
+            let style = ui.tree.style(day).unwrap();
+            let ring = style.decoration.unwrap();
+            let contrast = |ink: fret_render::Color| {
+                let luminance = |color: fret_render::Color| {
+                    0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
+                };
+                let a = luminance(ink);
+                let b = luminance(style.background);
+                (a.max(b) + 0.05) / (a.min(b) + 0.05)
+            };
+            assert!(ring.ring_width >= 2.0 && ring.ring_color.a == 1.0);
+            assert!(contrast(ring.ring_color) >= 3.0);
+            assert!(contrast(style.text_color) >= 4.5);
+        }
         let row = accessible_grid.children().next().unwrap();
         let first = row.children().next().unwrap().bounding_box().unwrap();
         let last = row.children().next_back().unwrap().bounding_box().unwrap();

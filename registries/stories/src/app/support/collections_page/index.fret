@@ -3,7 +3,7 @@ import "@fret_ui/app" as app
 
 import { GridTileSkin } from "@fret_ui/app/components/data_grid.fret"
 
-import { GalleryHeading, GalleryMonoSkin, GalleryPageSkin } from "./_page_styles.fret"
+import { GalleryHeading, GalleryMonoSkin, GalleryPageSkin } from "../page_styles/index.fret"
 
 extern readonly export_columns: List<app::DataTableColumn>? = "gallery.export_columns"
 

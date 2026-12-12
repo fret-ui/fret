@@ -106,11 +106,12 @@ component VectorRow(
 
     PropertyRow(label: label, disabled: disabled, read_only: read_only, reason: reason, ...root)
         as export part vector = property: Skin<Paint> {
-        fill control(_, _, _, _) {
+        fill control {
             flow(
                 w: 1fr,
                 h: .fit,
                 dir: .row,
+                direction: .ltr,
                 wrap: true,
                 gap: $StudioTokens.space.xs,
                 font_numeric: .tabular,

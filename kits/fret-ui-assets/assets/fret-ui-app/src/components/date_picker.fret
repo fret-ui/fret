@@ -84,11 +84,11 @@ export component DatePicker(
                 overscroll: .contain,
                 focusable: false,
             ) {
-                row(gap: $AppTokens.space.xs) as export part presets: Skin<Paint> {
+                row(h: .fit, gap: $AppTokens.space.xs) as export part presets: Skin<Paint> {
                     slot presets
                 }
                 Calendar(view: calendar_view, embedded: true)
-                row(gap: $AppTokens.space.xs) as export part footer: Skin<Paint> {
+                row(h: .fit, gap: $AppTokens.space.xs) as export part footer: Skin<Paint> {
                     slot footer
                 }
             }

@@ -306,7 +306,7 @@ export component LogConsole(
             bg: $StudioTokens.surface.input,
             a11y_label: label,
         ) as export part viewport: Skin<Layout, Paint> {
-            col(w: 1fr) {
+            col(w: 1fr, h: .fit) {
                 slot rows(
                     query: search,
                     info: info,

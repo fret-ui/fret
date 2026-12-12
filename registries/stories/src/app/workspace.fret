@@ -11,9 +11,9 @@ import {
     GalleryMonoSkin,
     GalleryPageSkin,
     GalleryTitleSkin,
-} from "./_page_styles.fret"
+} from "./support/page_styles/index.fret"
 
-export import "./_themes.fret"
+export import "./support/themes/index.fret"
 
 extern readonly quality_options: List<app::ChoiceItem>? = "gallery.quality_options"
 
@@ -90,7 +90,8 @@ export component WorkspacePage(
     state render_quality: String? = "Balanced"
     state asset_choice: RowKey? = 1u64
     state file_search: String = "png"
-    col &workspace_page(key: "workspace_page", skin: GalleryPageSkin) @container(axis: .inline) {
+    col &workspace_page(key: "workspace_page", w: clamp(0dp, 100%, 1320dp), skin: GalleryPageSkin)
+        @container(axis: .inline) {
         col(gap: $app::AppTokens.space.xs) {
             text &gallery_title(
                 "Project workspace",

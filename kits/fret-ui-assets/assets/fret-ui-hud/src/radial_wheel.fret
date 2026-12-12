@@ -84,6 +84,11 @@ component RadialMenuView(
     feedback: HudFeedback?,
 ) wraps headless::RadialMenu {
     event change(String?)
+    let count = max(2, len(items))
+    let dense = count > 4
+    let radius = size * (dense ? 0.31 : 0.22)
+    // Bound the label diagonal by both adjacent-center spacing and the wheel edge.
+    let label_space = min(2.0 * radius * sin(0.5turn / count), size * 0.36)
 
     RadialMenuSurface(
         value: value,
@@ -101,18 +106,18 @@ component RadialMenuView(
                 for item, index in items key item.id {
                     let angle = start_angle * 1deg + 1turn * (1.0 * index / max(1, len(items)))
                     frame(
-                        w: clamp(0dp, 42%, 50% - 10dp),
-                        h: clamp(28dp, 1.75rem, 56dp),
+                        w: label_space * 0.85dp,
+                        h: clamp(0dp, 1.75rem, label_space * 0.5dp),
                         anchor: .center,
-                        offset_x: cos(angle) * size * 0.22dp,
-                        offset_y: sin(angle) * size * 0.22dp,
+                        offset_x: cos(angle) * radius * 1dp,
+                        offset_y: sin(angle) * radius * 1dp,
                         hit: .passthrough,
                     ) {
                         text(
                             item.label,
                             skin: RadialWedgeSkin(cue: cue),
-                            w: .fill,
-                            h: .fill,
+                            w: 100%,
+                            h: 100%,
                             font_size: 0.75rem,
                             truncate: true,
                             text_align: .center,
@@ -136,7 +141,7 @@ export component RadialWheel(
     value: String? = null,
     label: String = "Action wheel",
     cancel_label: String = "Cancel",
-    size: Int = 264,
+    size: Int = len(items) >= 6 ? 336 : 264,
     deadzone: Int = 22,
     start_angle: Int = 0,
     drag_through: Bool = false,

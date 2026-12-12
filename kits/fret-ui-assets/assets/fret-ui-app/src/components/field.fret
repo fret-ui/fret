@@ -15,7 +15,7 @@ export(package) skin EditorInk {
     placeholder_color: $AppTokens.text.placeholder
 }
 
-export skin FieldSkin {
+export skin FieldSkin(invalid: Bool = false) {
     ...EditorInk
     h: clamp($AppDensityTokens.control.height, .fit, 88dp)
     pad_x: $AppTokens.space.sm
@@ -25,7 +25,7 @@ export skin FieldSkin {
     bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
     border: { width: 1px, color: $AppTokens.border.strong }
     when .hover && !.disabled && !.focused { border_color: $AppTokens.border.focus }
-    when .invalid { border_color: $AppTokens.status.danger }
+    when invalid || .invalid { border_color: $AppTokens.status.danger }
     when .readonly { bg: mix_color($AppTokens.surface.input, $AppTokens.surface.hover, 0.65) }
     when .focused && !.disabled {
         border_color: $AppTokens.border.focus
@@ -34,7 +34,7 @@ export skin FieldSkin {
             width: $AppTokens.focus.halo_width,
             color: with_alpha($AppTokens.border.focus, $AppTokens.focus.halo_alpha),
         }
-        when .invalid {
+        when invalid || .invalid {
             border_color: $AppTokens.status.danger
             outline: {
                 width: $AppTokens.focus.halo_width,
@@ -186,6 +186,8 @@ export component Input(
                 align_y: .center,
                 gap: $AppTokens.space.xs,
                 skin: FieldSkin,
+                focus_mode: .click,
+                forward_focus: &editor,
                 aria_invalid: invalid,
             )
                 as export part frame: Skin<Paint>

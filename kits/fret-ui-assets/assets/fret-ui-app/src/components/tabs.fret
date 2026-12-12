@@ -71,8 +71,8 @@ export component Tabs(
         a11y_label: label,
     ) as export part root: Skin<Paint> {
         on close(key: key) => emit self::close(key)
-        on change => {
-            if let key = selected {
+        on change(key: next) => {
+            if let key = next {
                 emit self::change(key)
             }
         }
@@ -88,7 +88,12 @@ export component Tabs(
             focusable: false,
             a11y_label: label,
         ) as export part strip: Skin<Paint> {
-            flow(w: vertical ? 100% : .fit, dir: vertical ? .col : .row, gap: $AppTokens.space.xs) {
+            flow(
+                w: vertical ? 100% : .fit,
+                h: vertical ? .fit : 100%,
+                dir: vertical ? .col : .row,
+                gap: $AppTokens.space.xs,
+            ) {
                 slot tabs {
                     for tab in items key tab.id {
                         row(

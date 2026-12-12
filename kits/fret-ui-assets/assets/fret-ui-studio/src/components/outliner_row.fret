@@ -158,7 +158,7 @@ export(package) component OutlinerPoolRow(
         host_slot(key: "indent-guides", h: $StudioDensityTokens.density.row, hit: .none)
             as export part indent: Skin<Paint>
         frame(w: compact ? 16dp : 20dp, h: 1fr, hit: .passthrough) {
-            row(
+            row &trigger(
                 w: 1fr,
                 h: 1fr,
                 align_x: .center,
@@ -168,10 +168,14 @@ export(package) component OutlinerPoolRow(
             ) as export part trigger: Skin<Paint> {
                 icon(
                     $Icons.chevron_right,
+                    key: "disclosure-chevron",
                     size: compact ? 12dp : 14dp,
                     mirror_rtl: true,
                     a11y: .decorative,
-                )
+                ) @visual_from(&trigger, .open) {
+                    when .open { transform: { rotate: 90deg } }
+                    when .open && .rtl { transform: { rotate: -90deg } }
+                }
             }
         }
         stack(w: 1fr, h: .fit) {

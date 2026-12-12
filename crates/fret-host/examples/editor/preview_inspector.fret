@@ -87,7 +87,7 @@ export component PreviewInspector() {
 
     col(w: .fill, gap: $StudioTokens.space.xs, color: $StudioTokens.text.primary) {
         PropertyRow(label: "Preview Mesh") {
-            fill control(_, _, _, _) {
+            fill control {
                 popover(open <=> open, delegate_open: true, delegate_dismiss: true, w: .fill) {
                     button(
                         key: "preview-mesh",
@@ -170,7 +170,7 @@ export component PreviewInspector() {
             }
         }
         PropertyRow(label: "Source Mesh", read_only: true) {
-            fill control(_, _, _, _) {
+            fill control {
                 text("Built-in", color: $StudioTokens.text.secondary, selectable: true)
             }
         }

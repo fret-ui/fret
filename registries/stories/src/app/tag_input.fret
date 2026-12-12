@@ -4,7 +4,7 @@
 
 import { AppTokens, TagInput } from "@fret_ui/app"
 
-export import "./_themes.fret"
+export import "./support/themes/index.fret"
 
 export component Story() {
     state tags: List<RowKey> = [1u64, 3u64]

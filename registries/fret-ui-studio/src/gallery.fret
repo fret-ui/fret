@@ -296,7 +296,7 @@ export component Gallery(
                                             on keyframe => set keyed = !keyed
                                         }
                                         PropertyRow(label: "Focal length") {
-                                            fill control(_, _, _, _) {
+                                            fill control {
                                                 ScrubNumber(
                                                     value <=> focal_length,
                                                     label: "mm",
@@ -306,7 +306,7 @@ export component Gallery(
                                             }
                                         }
                                         PropertyRow(label: "Tint") {
-                                            fill control(_, _, _, _) {
+                                            fill control {
                                                 ColorPickerPopover(
                                                     label: "Tint",
                                                     picker_view: { linear: tint, plane_color: tint },

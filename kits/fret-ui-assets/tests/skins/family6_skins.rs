@@ -10,6 +10,7 @@ use fret_core::{
     FocusMode, InputEvent, KeyCode, KeyStroke, NavDirection, NodeId, PointerButton, PointerId,
     SeatId, UiAction, UiValue,
     input::PointerPhase,
+    layout::Direction,
     semantics::{SemanticActionRequest, SemanticsActions, SemanticsFlags},
     text::TextLayoutCache,
 };
@@ -1625,4 +1626,200 @@ fn mounted_table_keeps_inline_edit_across_scroll_and_cancels_header_gestures() {
             .collect::<Vec<_>>(),
         [name_key.as_str(), rank_key.as_str()]
     );
+}
+
+#[test]
+fn devtools_select_receives_tab_enter_and_owns_its_accessible_description() {
+    use fret_core::{PseudoState, semantics::SemanticsRole};
+    use fret_test::Finder;
+
+    let mut ui = mount(
+        r#"@fret(1)
+import { DevToolsElement } from "@fret_ui/studio"
+action choose(RowKey)
+action expand(RowKey)
+export component Main() {
+    DevToolsElement(node: { id: 5u64, label: "Mesh", branch: true, expanded: false },
+        tab_index: 1, a11y_description: "Selected for inspection") {
+        on select(key) => emit choose(key)
+        on toggle_branch(key) => emit expand(key)
+    }
+}
+"#,
+    );
+    let select = super::common::unique(
+        &ui,
+        Finder::Role(SemanticsRole::Button).and(Finder::Label("Mesh")),
+    );
+    let expand = super::common::unique(
+        &ui,
+        Finder::Role(SemanticsRole::Button).and(Finder::Label("Expand Mesh")),
+    );
+    assert_eq!(ui.tree.parent(select), ui.tree.parent(expand));
+    let select_sem = ui.tree.semantic_node(select).unwrap();
+    assert_eq!(
+        select_sem.description.as_deref(),
+        Some("Selected for inspection")
+    );
+    assert!(
+        ui.tree
+            .semantic_flags(expand)
+            .contains(SemanticsFlags::COLLAPSED)
+    );
+    ui.dispatch(key(KeyCode::Tab));
+    assert_eq!(ui.tree.focused(), Some(select));
+    assert!(
+        ui.tree
+            .pseudo_state(select)
+            .contains(PseudoState::FOCUS_VISIBLE)
+    );
+    ui.dispatch(key(KeyCode::Enter));
+    ui.dispatch(InputEvent::KeyUp {
+        stroke: KeyStroke::logical(KeyCode::Enter, Default::default()),
+    });
+    ui.pump(Duration::ZERO).unwrap();
+    let output = ui.take_output();
+    assert!(
+        matches!(output.actions.as_slice(), [UiAction::Trigger { action, payload: Some(UiValue::U64(5)), .. }]
+            if ui.store.action_interner().resolve(*action) == Some("choose"))
+    );
+}
+
+#[test]
+fn compact_pooled_outliner_accessories_emit_the_bound_row_key() {
+    use fret_test::Finder;
+
+    let mut ui = mount(TREE_SKINS[1].0);
+    let outline = keyed(&ui, "outline");
+    let control = ui.base.control(outline).unwrap();
+    ui.layout();
+    ui.with_mount(|tree, store, base, _| {
+        base.set_tree_view_rows_by_key(tree, store, control, [TreeRow::new_typed("mesh", "Mesh")])
+            .unwrap();
+    })
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let row = ui
+        .base
+        .tree_view(control)
+        .unwrap()
+        .row_node_by_key(&"mesh".into())
+        .expect("compact row template must mount the mesh row");
+    assert_eq!(ui.tree.find_by_key(row, "row"), Some(row));
+    for (label, expected) in [
+        ("Hide Mesh", "studio.outliner.visibility"),
+        ("Lock Mesh", "studio.outliner.lock"),
+        ("Change layer for Mesh", "studio.outliner.layer"),
+    ] {
+        let accessory = super::common::unique(&ui, Finder::Label(label));
+        let bounds = ui.tree.visual_bounds(accessory).unwrap();
+        let hit = ui.tree.hit_test(
+            ui.root(),
+            [
+                bounds.x + bounds.width / 2.0,
+                bounds.y + bounds.height / 2.0,
+            ],
+        );
+        ui.click(&Finder::Label(label), true).unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        let output = ui.take_output();
+        assert!(
+            matches!(output.actions.as_slice(), [UiAction::Trigger { action, payload: Some(payload), .. }]
+                if ui.store.action_interner().resolve(*action) == Some(expected)
+                    && payload.as_str() == Some("mesh")),
+            "{label}: {bounds:?} hits {hit:?}, output={:?}",
+            output.actions,
+        );
+    }
+}
+
+#[test]
+fn pooled_outliner_chevron_turns_toward_the_children_in_both_directions() {
+    for (direction, rotation) in [(Direction::Ltr, 1.0), (Direction::Rtl, -1.0)] {
+        let mut ui = mount(TREE_SKINS[1].0);
+        ui.tree.set_root_language(direction, None);
+        let outline = keyed(&ui, "outline");
+        let control = ui.base.control(outline).unwrap();
+        ui.layout();
+        ui.with_mount(|tree, store, base, _| {
+            let mut child = TreeRow::new_typed("leaf", "Leaf");
+            child.parent = Some("branch".into());
+            base.set_tree_view_rows_by_key(
+                tree,
+                store,
+                control,
+                [TreeRow::new_typed("branch", "Branch"), child],
+            )
+            .unwrap();
+        })
+        .unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        let chevron = keyed(&ui, "disclosure-chevron");
+        let x_axis = |ui: &FretTester| {
+            let [x, y, ..] = ui.tree.world_affine(chevron).unwrap().to_cols_array();
+            [x, y]
+        };
+        assert_eq!(x_axis(&ui), [1.0, 0.0]);
+        for expanded in [true, false] {
+            assert!(
+                ui.with_mount(|tree, store, base, _| {
+                    base.set_tree_row_expanded(tree, store, control, "branch", expanded)
+                })
+                .unwrap()
+                .unwrap()
+            );
+            ui.pump(Duration::ZERO).unwrap();
+            let [x, y] = x_axis(&ui);
+            if expanded {
+                assert!(
+                    x.abs() < 1e-5 && (y - rotation).abs() < 1e-5,
+                    "{direction:?}: [{x}, {y}]"
+                );
+            } else {
+                assert_eq!([x, y], [1.0, 0.0]);
+            }
+        }
+    }
+}
+
+#[test]
+fn studio_empty_states_replace_stale_rows_until_rows_are_enabled_again() {
+    let mut store = DataStore::new();
+    let empty = store.path("empty");
+    assert!(store.set(empty, false.into()));
+    let mut ui = mount_with_store(
+        r#"@fret(1)
+import { DataTable, TreeOutliner } from "@fret_ui/studio"
+extern readonly empty: Bool
+
+export component Main() {
+    col(w: 300px) {
+        DataTable(empty: empty, empty_label: "No files", viewport_height: 60px,
+            rows: [{ id: 1u64, cells: [{ id: 1u64, label: "Stale file" }] }])
+        TreeOutliner(empty: empty, empty_label: "No objects", view_height: 60px,
+            items: [{ id: 2u64, label: "Stale object" }])
+    }
+}
+"#,
+        store,
+    );
+    for show_empty in [false, true, false] {
+        if ui.store.get(empty).and_then(UiValue::as_bool) != Some(show_empty) {
+            assert!(ui.store.set(empty, show_empty.into()));
+        }
+        ui.pump_until_settled().unwrap();
+        let shows = |caption| {
+            ui.tree.node_ids().any(|node| {
+                ui.tree.eligibility(node).is_painted()
+                    && ui
+                        .tree
+                        .text_content(node)
+                        .is_some_and(|text| text.as_str() == caption)
+            })
+        };
+        assert_eq!(shows("No files"), show_empty);
+        assert_eq!(shows("No objects"), show_empty);
+        assert_eq!(shows("Stale file"), !show_empty);
+        assert_eq!(shows("Stale object"), !show_empty);
+    }
 }

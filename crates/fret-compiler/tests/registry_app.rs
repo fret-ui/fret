@@ -136,7 +136,7 @@ export component RegistryApp(contrast: Bool = false) {
     state menu_items: List<MenuItem> = [{ id: 1, label: "File", items: [{ id: 2, label: "Export", items: [{ id: 3, label: "Formats", items: [{ id: 4, label: "PNG", kind: "radio", group: "format", checked: true }] }] }] }, { id: 5, label: "Show grid", kind: "checkbox", checked: false }, { id: 6, separator: true }, { id: 7, label: "Actions", kind: "heading" }]
     col(w: 960dp, h: 100vh, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body) @theme(apply: [contrast ? high_contrast : dark, comfortable]) {
         scroll_view(w: 100%, h: 1fr, axis: .y) {
-            col(w: 100%, gap: $AppTokens.space.md, pad: $AppTokens.space.md) {
+            col(w: 100%, h: .fit, gap: $AppTokens.space.md, pad: $AppTokens.space.md) {
                 Frame(title: "Appearance") { FramePanel() { text("Settings", selectable: false) } }
                 CardFrame(title: "Card frame") { Badge(label: "Ready", tone: .Success) }
                 Card(title: "Feedback") {
@@ -231,7 +231,7 @@ export component RegistryApp(contrast: Bool = false) {
                 CommandPalette(query <=> command_query, matches: command_matches) {
                     fill results(_, matches) {
                         for item in matches key item.id {
-                            row(item_key: item.id, a11y_label: item.label) as part option {
+                            row(h: .fit, item_key: item.id, a11y_label: item.label) as part option {
                                 on click => set selected = item.id
                                 text(item.label, selectable: false) as part option_label
                             }
@@ -774,5 +774,46 @@ fn assert_password_editor_binding(
     assert_eq!(
         load_slot(wrapper, text_value, OP_LOAD_PARAM),
         wrapper.value_param_slot(rom, label_slot)
+    );
+}
+
+#[test]
+fn official_button_slots_reject_nested_buttons_in_both_press_modes() {
+    let mut fs = registry_fs();
+    fs.insert_text("registry_app/fret.toml", APP_MANIFEST);
+    fs.insert_text(
+        "registry_app/src/main.fret",
+        r#"@fret(1)
+import { Button, CheckboxGroup, DataTable, Dialog, Menu, Toolbar } from "@fret_ui/app"
+
+component Wrapped() {
+    Button(label: "Wrapper") {
+        fill prefix(relay: true) { slot entry }
+    }
+}
+export component RegistryApp(hold_ms: Int?) {
+    col {
+        Button(label: "Outer", hold_ms: hold_ms) {
+            fill prefix { Button(label: "Inner prefix") }
+            fill suffix { Button(label: "Inner suffix") }
+        }
+        Wrapped() { fill entry { Button(label: "Relayed inner") } }
+        button { CheckboxGroup(items: [{ id: 1u64, label: "Choice" }]) }
+        DataTable()
+        Dialog()
+        Menu()
+        Toolbar()
+    }
+}
+"#,
+    );
+    let result = compile_package(&fs, "registry_app", None, &CompileOptions::default());
+    assert!(result.fretb.is_some(), "{:#?}", result.diagnostics);
+    assert_eq!(result.diagnostics.len(), 4, "{:#?}", result.diagnostics);
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .all(|d| d.code == "nested_interactive_control")
     );
 }

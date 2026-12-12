@@ -33,6 +33,9 @@ export tokens StudioTokens as studio {
     scrub {
         fill: Color = #252F3E
     }
+    control {
+        disabled_opacity: Ratio = 0.5
+    }
     border {
         hairline: Color = #2C2C2C
         subtle: Color = #333333
@@ -41,6 +44,7 @@ export tokens StudioTokens as studio {
         control: Color = #797979
         strong: Color = #8C8C8C
         focus: Color = #66A6FF
+        choice_focus_width: Length = 0px
     }
     rim {
         highlight: Color = #FFFFFF0F

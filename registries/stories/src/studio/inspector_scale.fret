@@ -28,7 +28,7 @@ export component Story() {
     col(w: 100%, h: 100vh, pad: 24dp, gap: 12dp, bg: $StudioTokens.surface.frame) {
         PropertyGroup(label: "Object properties", label_ratio: 0.4, w: clamp(0dp, 100%, 440dp)) {
             PropertyRow(label: "Object name") {
-                fill control(field_label, _, _, _) {
+                fill control(field_label: field_label) {
                     text_input(
                         key: "inspector-text",
                         w: 100%,

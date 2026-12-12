@@ -236,7 +236,7 @@ export component Gallery() {
                         )
                         ExposureRow &exposure_prop(value <=> studio_exposure)
                         studio::PropertyRow &roughness_prop(label: "Surface roughness") {
-                            fill control(_, _, _, _) {
+                            fill control {
                                 studio::ScrubNumber &roughness_control(
                                     label: "R",
                                     accessible_name: "Surface roughness",
@@ -248,7 +248,7 @@ export component Gallery() {
                             }
                         }
                         studio::PropertyRow &tint_prop(label: "Tint") {
-                            fill control(_, _, _, _) {
+                            fill control {
                                 studio::ColorField &tint_control(
                                     label: "Tint",
                                     swatch: tint_swatch ?? $studio::StudioTokens.accent.primary,
@@ -259,7 +259,7 @@ export component Gallery() {
                             }
                         }
                         studio::PropertyRow &mesh_prop(label: "Preview mesh") {
-                            fill control(_, _, _, _) {
+                            fill control {
                                 studio::AssetReferenceField &mesh_control(
                                     label: "Preview mesh",
                                     placeholder: "Choose mesh...",
@@ -275,7 +275,7 @@ export component Gallery() {
                             can_copy: true,
                         ) {
                             on copy => emit fret_ui_studio_property_copy("source")
-                            fill control(_, _, _, _) {
+                            fill control {
                                 text &name(
                                     "camera.fret",
                                     key: "name",
@@ -348,7 +348,7 @@ component ExposureRow(inout! value: Number?) {
             emit fret_ui_studio_property_reset("exposure")
         }
         on keyframe => emit fret_ui_studio_property_keyframe("exposure")
-        fill control(_, _, _, _) {
+        fill control {
             studio::ScrubNumber &exposure_control(
                 label: "EV",
                 accessible_name: "Exposure",

@@ -233,7 +233,13 @@ component GalleryWorkspace(inout selected_render_quality: String? = "Balanced") 
     state preview_mode: RowKey? = 1
     state asset_choice: RowKey? = 1
     state file_search: String = ""
-    col(key: "workspace_page", w: 100%, pad: $AppTokens.space.xl, gap: $AppTokens.space.lg) {
+    col(
+        key: "workspace_page",
+        w: 100%,
+        h: .fit,
+        pad: $AppTokens.space.xl,
+        gap: $AppTokens.space.lg,
+    ) {
         text(
             t("fret-ui-app-gallery-workspace"),
             key: "gallery_section_title",
@@ -415,7 +421,7 @@ component GalleryCraft() {
     state expanded: RowKey? = 1
     state transfer_active: Bool = false
     state include_metadata: Bool = true
-    col(w: 100%, pad: $AppTokens.space.xl, gap: $AppTokens.space.lg) {
+    col(w: 100%, h: .fit, pad: $AppTokens.space.xl, gap: $AppTokens.space.lg) {
         text(
             t("fret-ui-app-gallery-craft"),
             key: "gallery_section_title",
@@ -567,7 +573,13 @@ component GalleryCraft() {
 }
 
 component GalleryCollections(hosted_collections: Bool) {
-    col(key: "collections_page", w: 100%, pad: $AppTokens.space.xl, gap: $AppTokens.space.lg) {
+    col(
+        key: "collections_page",
+        w: 100%,
+        h: .fit,
+        pad: $AppTokens.space.xl,
+        gap: $AppTokens.space.lg,
+    ) {
         text(
             t("fret-ui-app-gallery-collections"),
             key: "gallery_section_title",

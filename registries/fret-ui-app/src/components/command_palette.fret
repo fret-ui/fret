@@ -19,6 +19,9 @@ export struct CommandItem {
     detail: String? = null
 }
 
+// The fixed-window adapter uses the same scalable baseline as its authored row.
+const command_row_extent: Length = 4.25rem
+
 component CommandRow(item: CommandItem, ...root: Props<Layout, Paint, Typography, Motion, A11y>) {
     event select(RowKey)
     row(
@@ -33,13 +36,22 @@ component CommandRow(item: CommandItem, ...root: Props<Layout, Paint, Typography
     ) as export part option: Skin<Paint, Typography> {
         on click => emit self::select(item.id)
         col(w: 1fr, gap: 2px) {
-            text(item.label, w: 100%, truncate: true, selectable: false)
-                as export part option_label: Skin<Paint, Typography>
+            text(
+                item.label,
+                w: 100%,
+                font_size: $AppTokens.font.size_md,
+                line_height: 1.4x,
+                truncate: true,
+                selectable: false,
+            ) as export part option_label: Skin<Paint, Typography>
             if let detail = item.detail {
                 text(
                     detail,
                     color: $AppTokens.text.secondary,
                     font_size: $AppTokens.font.size_sm,
+                    line_height: 1.4x,
+                    max_lines: 2,
+                    truncate: true,
                     selectable: false,
                 )
             }
@@ -157,8 +169,13 @@ component CommandPalettePanel(
             as export part empty: Skin<Paint, Typography>
         for candidate in active_adapters key 0 {
             if let window = candidate {
-                for item in @virtual(window, extent: 28px, capacity: 64, overscan: 4) {
-                    CommandRow(item: item) as export part option = option {
+                for item in @virtual(
+                    window,
+                    extent: command_row_extent,
+                    capacity: 64,
+                    overscan: 4,
+                ) {
+                    CommandRow(item: item, h: command_row_extent) as export part option = option {
                         export part option_label = option_label
                         export part shortcut = shortcut
                         on select(key) => emit self::select(key)

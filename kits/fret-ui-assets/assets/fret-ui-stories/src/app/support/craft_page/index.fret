@@ -7,7 +7,7 @@ import {
     GalleryMonoSkin,
     GalleryNoteSkin,
     GalleryPageSkin,
-} from "./_page_styles.fret"
+} from "../page_styles/index.fret"
 
 extern readonly workspace_tab_items: List<app::TabItem>? = "gallery.tabs"
 

@@ -3,8 +3,34 @@
 use fret_loader::schema::*;
 
 use super::*;
+use crate::emit::dag::{ARITH_MAX, ARITH_MUL};
 
 const ANIMATION_DIRECTIONS: &[&str] = &["normal", "reverse", "alternate", "alternate_reverse"];
+
+fn positive_extent(value: &Expr) -> bool {
+    fn positive_length(value: &Expr) -> bool {
+        value.ty == TY_LENGTH_ID
+            && scalar(value).is_some_and(|bits| {
+                let (unit, size) = expr::length_parts(bits);
+                let size = f32::from_bits(size);
+                unit != expr::LENGTH_PERCENT && size.is_finite() && size > 0.0
+            })
+    }
+
+    fn positive_integer(value: &Expr) -> bool {
+        if value.ty != TY_INT_ID {
+            return false;
+        }
+        scalar(value).is_some_and(|bits| bits as i64 > 0)
+            || matches!(&value.kind, ExprKind::Apply { opcode: OP_PURE_ARITH, mode: ARITH_MAX, args }
+                if args.iter().any(|arg| scalar(arg).is_some_and(|bits| bits as i64 > 0)))
+    }
+
+    positive_length(value)
+        || matches!(&value.kind, ExprKind::Binary { opcode: OP_PURE_ARITH, mode: ARITH_MUL, left, right }
+            if (positive_length(left) && positive_integer(right))
+                || (positive_integer(left) && positive_length(right)))
+}
 
 fn keyword_domain(directive: &str, key: &str) -> Option<&'static [&'static str]> {
     Some(match (directive, key) {
@@ -213,18 +239,13 @@ impl Checker<'_> {
                         continue;
                     }
                     if matches!(k.as_str(), "extent" | "row_extent" | "col_extent")
-                        && (v.ty != TY_LENGTH_ID
-                            || scalar(&v).is_none_or(|bits| {
-                                let (unit, size) = expr::length_parts(bits);
-                                let size = f32::from_bits(size);
-                                unit == expr::LENGTH_PERCENT || !size.is_finite() || size <= 0.0
-                            }))
+                        && !positive_extent(&v)
                     {
                         self.error(
                             site,
                             option.syntax(),
                             "E205",
-                            "virtual extent requires a static positive non-percent length",
+                            "virtual extent requires a provably positive non-percent length",
                         );
                         continue;
                     }

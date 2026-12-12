@@ -31,8 +31,8 @@ export component RadioGroup(
         a11y_label: label,
         labelled_by: &group_label,
     ) as export part root: Skin<Paint, Typography> {
-        on change => {
-            if let key = selected {
+        on change(key: next) => {
+            if let key = next {
                 emit self::change(key)
             }
         }

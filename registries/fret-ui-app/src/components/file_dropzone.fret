@@ -52,12 +52,21 @@ export component FileDropzone(
             text(label, font_weight: 600, selectable: false)
                 as export part label: Skin<Paint, Typography>
             if hint != "" {
-                text(hint, color: $AppTokens.text.secondary, selectable: true)
-                    as export part hint: Skin<Paint, Typography>
+                text(
+                    hint,
+                    color: $AppTokens.text.secondary,
+                    overflow_wrap: .anywhere,
+                    selectable: true,
+                ) as export part hint: Skin<Paint, Typography>
             }
             if error != "" {
-                text(error, color: $AppTokens.status.danger_ink, role: .alert, selectable: true)
-                    as export part error: Skin<Paint, Typography>
+                text(
+                    error,
+                    color: $AppTokens.status.danger_ink,
+                    role: .alert,
+                    overflow_wrap: .anywhere,
+                    selectable: true,
+                ) as export part error: Skin<Paint, Typography>
             }
             if show_browse {
                 text &keyboard_hint(

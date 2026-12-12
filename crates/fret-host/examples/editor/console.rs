@@ -748,7 +748,7 @@ mod tests {
                     view_height: 1fr,
                 ) {
                     on latest => emit latest()
-                    fill rows(_, _, _, _, _, _) {
+                    fill rows {
                         host_slot(key: "console_list", w: .fill)
                     }
                 }

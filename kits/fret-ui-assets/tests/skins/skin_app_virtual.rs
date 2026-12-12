@@ -13,11 +13,13 @@ use fret_core::{
 use fret_data::{
     DataStore, SurfaceEnvironment, UiBlueprint, UiValue, ValueKey,
     patch::{
-        EnvironmentScope, MountOptions, MountedBlueprint, VirtualAdapterError, VirtualAdapters,
-        VirtualAxis, VirtualAxisSize, VirtualAxisWindow, VirtualItemKey, VirtualKeyOracle,
-        VirtualRevision, VirtualWindowItem, VirtualWindowSnapshot,
+        EnvironmentScope, MountOptions, MountedBlueprint, VirtualAdapterError,
+        VirtualAdapterSnapshot, VirtualAdapters, VirtualAxis, VirtualAxisSize, VirtualAxisWindow,
+        VirtualItemKey, VirtualKeyOracle, VirtualRevision, VirtualRowSize, VirtualWindowItem,
+        VirtualWindowSnapshot,
     },
 };
+use fret_test::FretTester;
 use fret_tooling::{
     DocumentIndex, catalog::TagScope, check_blueprint, source_diagnostics,
     standard_descriptor_catalog,
@@ -478,6 +480,126 @@ fn app_collections_keep_working_without_virtual_adapters() {
             scene.base.state(id).unwrap().accepted_value(),
             scene.tree.focused()
         );
+    }
+}
+
+#[test]
+fn authored_virtual_rows_reserve_the_same_height_they_paint() {
+    let source = r#"@fret(1)
+import { CommandItem, CommandPalette, DataTable, DataTableRow } from "@fret_ui/app"
+
+extern readonly commands: VirtualAdapter<CommandItem>?
+extern readonly rows: VirtualAdapter<DataTableRow>?
+extern readonly row_height: Int
+
+export component Main() {
+    row(w: 100%, gap: 8px) {
+        CommandPalette(w: 320px, open: true, presentation: "embedded", show_trigger: false,
+            show_footer_hints: false, results_height: 300, virtualized: true, adapter: commands)
+        DataTable(w: 240px, show_header: false, row_height: row_height,
+            viewport_height: 220, adapter: rows)
+    }
+}
+"#;
+    let blueprint = crate::package_fixtures::fixture(source);
+    let detail = "First detail line\nSecond detail line";
+    let entries = |rows: Vec<(ValueKey, UiValue)>| {
+        VirtualAdapterSnapshot::new(1, 1, rows, 0..2, VirtualRowSize::Fixed(28.0)).unwrap()
+    };
+    let mut adapters = VirtualAdapters::default();
+    adapters
+        .insert(
+            "commands",
+            entries(
+                (1..=2)
+                    .map(|id| {
+                        (
+                            ValueKey::U64(id),
+                            record([
+                                ("id", id.into()),
+                                ("label", format!("Command {id}").into()),
+                                ("disabled", false.into()),
+                                ("shortcut", UiValue::Null),
+                                ("detail", detail.into()),
+                            ]),
+                        )
+                    })
+                    .collect(),
+            ),
+        )
+        .unwrap();
+    adapters
+        .insert(
+            "rows",
+            entries(
+                (1..=2)
+                    .map(|id| {
+                        (
+                            ValueKey::U64(id),
+                            record([
+                                ("id", id.into()),
+                                (
+                                    "cells",
+                                    UiValue::List(
+                                        [record([("id", 1u64.into()), ("label", "Cell".into())])]
+                                            .into(),
+                                    ),
+                                ),
+                            ]),
+                        )
+                    })
+                    .collect(),
+            ),
+        )
+        .unwrap();
+    for font_scale in [1.0, 2.0] {
+        let size = (600.0, 460.0);
+        let env = SurfaceEnvironment::new(ViewportMetrics::new(size.into()), 96.0, 1.0)
+            .with_font_scale(font_scale);
+        let mut store = DataStore::new();
+        let row_height = store.path("row_height");
+        assert!(store.set(row_height, 47i64.into()));
+        let mut ui = FretTester::mount_with_virtual_adapters(
+            blueprint.clone(),
+            "Main",
+            size,
+            &fret_tooling::standard_tags(),
+            store,
+            MountOptions {
+                environment: EnvironmentScope::Initial(env),
+                ..Default::default()
+            },
+            adapters.clone(),
+        )
+        .unwrap();
+        ui.set_viewport(env.viewport);
+        ui.pump_until_settled().unwrap();
+        let row_bounds = |ui: &FretTester, part| {
+            let mut rows: Vec<_> = crate::package_fixtures::parts(ui, part)
+                .map(|node| ui.tree.bounds(node).unwrap())
+                .collect();
+            rows.sort_by(|a, b| a.y.total_cmp(&b.y));
+            let [first, next] = rows.as_slice() else {
+                panic!("{part}: expected two rows, got {rows:?}");
+            };
+            assert!((next.y - first.y - first.height).abs() < 0.25, "{rows:?}");
+            (first.height, next.height)
+        };
+        let (command_height, _) = row_bounds(&ui, "option");
+        assert!((command_height - 4.25 * env.viewport.root_font_size).abs() < 0.25);
+        for command in crate::package_fixtures::parts(&ui, "option") {
+            let labels = ui.tree.children(command)[0];
+            let detail_node = ui.tree.children(labels)[1];
+            assert_eq!(ui.tree.text_content(detail_node).unwrap().as_str(), detail);
+            let detail_box = ui.tree.bounds(detail_node).unwrap();
+            let content = ui.tree.content_bounds(command).unwrap();
+            assert!(detail_box.height > 2.0 * 0.8125 * env.viewport.root_font_size);
+            assert!(detail_box.y + detail_box.height <= content.y + content.height + 0.25);
+        }
+        assert_eq!(row_bounds(&ui, "row"), (47.0, 47.0));
+        assert!(ui.store.set(row_height, 59i64.into()));
+        ui.pump_until_settled().unwrap();
+        assert_eq!(row_bounds(&ui, "row"), (59.0, 59.0));
     }
 }
 

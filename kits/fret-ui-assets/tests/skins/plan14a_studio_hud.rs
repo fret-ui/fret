@@ -12,8 +12,8 @@ use fret_core::{
     text::TextLayoutCache,
 };
 use fret_data::{
-    DataStore, FieldKind, UiBlueprint, UiReflect, UiSchema, fret_schema, parse_blueprint,
-    patch::CustomTagSpec,
+    DataStore, FieldKind, SurfaceEnvironment, UiBlueprint, UiReflect, UiSchema, fret_schema,
+    parse_blueprint, patch::CustomTagSpec,
 };
 use fret_devtools::{DevTools, DevToolsAction, DevToolsSkin};
 use fret_inspector::{
@@ -1361,6 +1361,179 @@ fn radial_options() -> UiValue {
         radial_item("west", "West"),
         radial_item("north", "North"),
     ])
+}
+
+#[test]
+fn default_radial_wheels_keep_visible_labels_apart() {
+    let imports = format!("{HUD_IMPORTS}\nextern readonly options: List<hud::RadialItem>");
+    for (count, angle) in [(4, 45), (6, 0), (8, 22)] {
+        let mut ui = mount(
+            &imports,
+            &format!("hud::RadialWheel(items: options, start_angle: {angle})"),
+            store([(
+                "options",
+                rows((0..count).map(|index| {
+                    let label = format!("Action {index}");
+                    radial_item(&index.to_string(), &label)
+                })),
+            )]),
+            (380.0, 380.0),
+        );
+        ui.pump_until_settled().unwrap();
+        let wheel = radial_wheel(&ui, "Action wheel");
+        let [x, y] = point(&ui, wheel);
+        let radius = ui.tree.visual_bounds(wheel).unwrap().width / 2.0;
+        let labels: Vec<_> = (0..count)
+            .map(|index| {
+                let node = labelled(&ui, &format!("Action {index}"));
+                let bounds = ui.tree.visual_bounds(node).unwrap();
+                let frame = ui.tree.parent(node).unwrap();
+                assert!(
+                    bounds.width >= 60.0 && bounds.height >= 28.0,
+                    "label {index} in {count}-item wheel (radius {radius}): {bounds:?}, frame {:?} with {:?} width",
+                    ui.tree.bounds(frame),
+                    ui.tree.style(frame).unwrap().w,
+                );
+                for dx in [bounds.x - x, bounds.x + bounds.width - x] {
+                    for dy in [bounds.y - y, bounds.y + bounds.height - y] {
+                        assert!(
+                            dx.hypot(dy) < radius,
+                            "label {index} crosses the wheel edge"
+                        );
+                    }
+                }
+                bounds
+            })
+            .collect();
+        for (index, label) in labels.iter().enumerate() {
+            for other in &labels[index + 1..] {
+                assert!(
+                    label.x + label.width <= other.x
+                        || other.x + other.width <= label.x
+                        || label.y + label.height <= other.y
+                        || other.y + other.height <= label.y,
+                    "overlapping labels at {count} items and {angle} degrees: {label:?} and {other:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn default_hold_action_shows_progress_and_only_confirms_on_press() {
+    let mut ui = mount(
+        HUD_IMPORTS,
+        r#"hud::HoldAction(hold_ms: 200) { on press => emit browse() }"#,
+        DataStore::new(),
+        (280.0, 150.0),
+    );
+    let trigger = labelled(&ui, "Hold to Confirm");
+    let track = part(&ui, "progress");
+    let fill = ui.tree.children(track)[0];
+    let caption = ui
+        .tree
+        .node_ids()
+        .find(|&node| {
+            ui.tree
+                .text_content(node)
+                .is_some_and(|text| text.as_str() == "Confirmed")
+        })
+        .unwrap();
+    let fraction = |ui: &FretTester| {
+        ui.tree.visual_bounds(fill).map_or(0.0, |box_| box_.width)
+            / ui.tree.bounds(track).unwrap().width
+    };
+    let confirmation = |ui: &FretTester| ui.tree.style(caption).unwrap().opacity;
+    assert_eq!(fraction(&ui), 0.0);
+    assert_eq!(confirmation(&ui), 0.0);
+    let point = point(&ui, trigger);
+    let start = PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, point);
+    let release = PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, point);
+    ui.dispatch(start.clone());
+    for _ in 0..4 {
+        ui.pump(Duration::from_millis(32)).unwrap();
+    }
+    assert!((0.3..0.8).contains(&fraction(&ui)), "{}", fraction(&ui));
+    assert_eq!(confirmation(&ui), 0.0);
+    ui.dispatch(release.clone());
+    for _ in 0..8 {
+        ui.pump(Duration::from_millis(32)).unwrap();
+        assert_eq!(confirmation(&ui), 0.0);
+    }
+    assert_eq!(fraction(&ui), 0.0);
+    assert!(triggers(&mut ui).is_empty());
+
+    ui.dispatch(start);
+    for _ in 0..8 {
+        ui.pump(Duration::from_millis(32)).unwrap();
+    }
+    assert_eq!(fraction(&ui), 1.0);
+    assert_eq!(confirmation(&ui), 1.0);
+    ui.dispatch(release);
+    assert_eq!(
+        triggers(&mut ui),
+        [("browse".into(), None, SeatId::PRIMARY)]
+    );
+    ui.pump_until_settled().unwrap();
+    assert_eq!(fraction(&ui), 0.0);
+    assert_eq!(confirmation(&ui), 0.0);
+}
+
+#[test]
+fn reduced_motion_hold_waits_for_a_second_discrete_confirmation() {
+    let size = (280.0, 150.0);
+    let mut ui = mount(
+        HUD_IMPORTS,
+        r#"hud::HoldAction(hold_ms: 200) { on press => emit browse() }"#,
+        DataStore::new(),
+        size,
+    );
+    let root = ui.root();
+    let mut env = SurfaceEnvironment::new(
+        fret_core::layout::ViewportMetrics::new(size.into()),
+        96.0,
+        1.0,
+    );
+    env.reduced_motion = Some(true);
+    ui.store.set_surface_metrics(&ui.tree, root, env);
+    ui.tree.set_reduced_motion(true);
+    let trigger = labelled(&ui, "Hold to Confirm");
+    let track = part(&ui, "progress");
+    let fill = ui.tree.children(track)[0];
+    let caption = ui
+        .tree
+        .node_ids()
+        .find(|&node| {
+            ui.tree
+                .text_content(node)
+                .is_some_and(|text| text.as_str() == "Confirmed")
+        })
+        .unwrap();
+    let opacity = |ui: &FretTester| ui.tree.style(caption).unwrap().opacity;
+    assert!(ui.tree.set_focus_in(root, trigger));
+    let confirm = InputEvent::Confirm {
+        device: ActiveInputDevice::Gamepad,
+        seat: SeatId::PRIMARY,
+    };
+    ui.dispatch(confirm.clone());
+    ui.pump(Duration::from_millis(32)).unwrap();
+    let active_width = ui.tree.visual_bounds(fill).unwrap().width;
+    assert_eq!(active_width, ui.tree.bounds(track).unwrap().width);
+    assert_eq!(opacity(&ui), 0.0);
+    for _ in 0..8 {
+        ui.pump(Duration::from_millis(32)).unwrap();
+        assert_eq!(opacity(&ui), 0.0);
+        assert_eq!(ui.tree.visual_bounds(fill).unwrap().width, active_width);
+    }
+    assert_eq!(ui.tree.state_attr(trigger, "data-state"), Some("ready"));
+    assert!(triggers(&mut ui).is_empty());
+    ui.dispatch(confirm);
+    ui.pump(Duration::from_millis(32)).unwrap();
+    assert_eq!(opacity(&ui), 1.0);
+    assert_eq!(
+        triggers(&mut ui),
+        [("browse".into(), None, SeatId::PRIMARY)]
+    );
 }
 
 fn radial_wheel(ui: &FretTester, label: &str) -> NodeId {

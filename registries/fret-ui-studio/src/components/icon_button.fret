@@ -40,6 +40,7 @@ export component IconButton(
     icon: AssetRef<Icon>,
     disabled: Bool = false,
     icon_color: Color = $StudioTokens.text.secondary,
+    mirror_rtl: Bool = false,
     key: String? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Button {
@@ -60,6 +61,7 @@ export component IconButton(
                 glyph: icon,
                 size: 16px,
                 color: disabled ? $StudioTokens.text.disabled : icon_color,
+                mirror_rtl: mirror_rtl,
                 a11y: .decorative,
             )
         }

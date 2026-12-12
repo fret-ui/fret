@@ -49,7 +49,7 @@ export component Toggle(
         a11y_label: label,
         align_y: .center,
     ) as export part trigger: Skin<Paint, Typography> {
-        on change => emit self::change(checked)
+        on change(value: next) => emit self::change(next)
         slot prefix
         text(label, selectable: false)
         slot suffix

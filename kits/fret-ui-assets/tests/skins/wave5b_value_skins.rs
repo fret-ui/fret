@@ -243,13 +243,19 @@ Toggle(label: "Unchecked toggle", checked: false)
             )
         });
         let track = style(&ui, ui.tree.parent(selected_id).unwrap()).background;
-        assert_eq!(style(&ui, selected_id).corners, Corners::all(5.0));
+        let track_inset = 4.0;
+        let track_style = style(&ui, ui.tree.parent(selected_id).unwrap());
+        assert_eq!(track_style.corners, Corners::all(8.0));
+        assert_eq!(
+            style(&ui, selected_id).corners,
+            Corners::all(8.0 - track_inset)
+        );
         let &[caption] = ui.tree.children(disabled) else {
             panic!("expected one segment caption")
         };
         assert!(
             contrast(
-                style(&ui, caption).text_color,
+                ui.tree.node_foreground(caption),
                 style(&ui, disabled).background
             ) >= 4.5,
             "{palette}"
@@ -850,4 +856,83 @@ SegmentedControl(items: [{ id: 9223372036854775808u64, label: "High key" }], sel
             Finder::Role(SemanticsRole::RadioButton).and(Finder::Label("High key"))
         )
     );
+}
+
+#[test]
+fn readonly_choice_wrappers_emit_the_proposed_value_without_overwriting_the_input() {
+    use fret_core::UiValue;
+
+    for (body, label, role, expected) in [
+        (
+            r#"Tabs(selected: selected, items: [{ id: 1u64, label: "First" }, { id: 2u64, label: "Next" }]) {
+                on change(key) => emit key_changed(key)
+            }"#,
+            "Next",
+            SemanticsRole::Tab,
+            UiValue::U64(2),
+        ),
+        (
+            r#"RadioGroup(selected: selected, items: [{ id: 1u64, label: "First" }, { id: 2u64, label: "Next" }]) {
+                on change(key) => emit key_changed(key)
+            }"#,
+            "Next",
+            SemanticsRole::RadioButton,
+            UiValue::U64(2),
+        ),
+        (
+            r#"SegmentedControl(selected: selected, items: [{ id: 1u64, label: "First" }, { id: 2u64, label: "Next" }]) {
+                on change(key) => emit key_changed(key)
+            }"#,
+            "Next",
+            SemanticsRole::RadioButton,
+            UiValue::U64(2),
+        ),
+        (
+            r#"CheckboxGroup(selected: picks, items: [{ id: 1u64, label: "First" }, { id: 2u64, label: "Next" }]) {
+                on change(keys) => emit keys_changed(keys)
+            }"#,
+            "Next",
+            SemanticsRole::CheckBox,
+            UiValue::List(vec![UiValue::U64(1), UiValue::U64(2)].into()),
+        ),
+        (
+            r#"Toggle(checked: checked, label: "Next") { on change(value) => emit bool_changed(value) }"#,
+            "Next",
+            SemanticsRole::Button,
+            UiValue::Bool(true),
+        ),
+    ] {
+        let mut store = DataStore::new();
+        let selected = store.path("selected");
+        let picks = store.path("picks");
+        let checked = store.path("checked");
+        let old_picks = UiValue::List(vec![UiValue::U64(1)].into());
+        assert!(store.set(selected, UiValue::U64(1)));
+        assert!(store.set(picks, old_picks.clone()));
+        assert!(store.set(checked, UiValue::Bool(false)));
+        let mut ui = mount(
+            "light",
+            r#"
+extern readonly selected: RowKey?
+extern readonly picks: List<RowKey>
+extern readonly checked: Bool
+ action key_changed(RowKey)
+ action keys_changed(List<RowKey>)
+ action bool_changed(Bool)
+"#,
+            body,
+            store,
+        );
+        ui.click(&Finder::Role(role).and(Finder::Label(label)), true)
+            .unwrap();
+        settle(&mut ui);
+        let actions = ui.take_output().actions;
+        let [UiAction::Trigger { payload, .. }] = actions.as_slice() else {
+            panic!("{body}: {actions:?}");
+        };
+        assert_eq!(payload.as_ref(), Some(&expected), "{body}");
+        assert_eq!(ui.store.get(selected), Some(&UiValue::U64(1)));
+        assert_eq!(ui.store.get(picks), Some(&old_picks));
+        assert_eq!(ui.store.get(checked), Some(&UiValue::Bool(false)));
+    }
 }

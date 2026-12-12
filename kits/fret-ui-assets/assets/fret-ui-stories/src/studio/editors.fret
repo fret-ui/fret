@@ -65,7 +65,7 @@ export component Story() {
                 can_keyframe: true,
             )
             studio::PropertyRow(label: "Base Color", keyframe_state: .Driven) {
-                fill control(_, _, _, _) {
+                fill control {
                     studio::ColorField(
                         label: "Base Color",
                         swatch: $studio::StudioTokens.accent.primary,

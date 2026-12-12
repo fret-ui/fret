@@ -28,15 +28,21 @@ const DEPENDENCIES: [(&str, &str); 5] = [
     ("@fret_ui/icons", "fret-ui-icons"),
     ("@fret_ui/studio", "fret-ui-studio"),
 ];
-const CONSUMER_HELPERS: [&str; 3] = [
-    "app/_collections_page.fret",
-    "app/_command_palette.fret",
-    "app/_craft_page.fret",
+const CONSUMER_HELPERS: [(&str, &str); 3] = [
+    (
+        "app/_collections_page.fret",
+        "app/support/collections_page/index.fret",
+    ),
+    (
+        "app/_command_palette.fret",
+        "app/support/command_palette/index.fret",
+    ),
+    ("app/_craft_page.fret", "app/support/craft_page/index.fret"),
 ];
 const INTERNAL_MODULES: [&str; 3] = [
-    "app/_gallery_palette.fret",
-    "app/_page_styles.fret",
-    "app/_themes.fret",
+    "app/support/gallery_palette/index.fret",
+    "app/support/page_styles/index.fret",
+    "app/support/themes/index.fret",
 ];
 
 struct Story {
@@ -734,6 +740,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
         .chain(
             CONSUMER_HELPERS
                 .into_iter()
+                .map(|(_, path)| path)
                 .chain(INTERNAL_MODULES)
                 .chain(["index.fret"])
                 .map(|path| (path, None)),
@@ -773,9 +780,10 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
     let expected_exports = STORIES
         .iter()
         .map(|story| story.path)
-        .chain(CONSUMER_HELPERS)
         .chain(["index.fret"])
-        .map(|path| (format!("./{path}"), format!("src/{path}")))
+        .map(|path| (path, path))
+        .chain(CONSUMER_HELPERS)
+        .map(|(export, path)| (format!("./{export}"), format!("src/{path}")))
         .chain([(".".to_owned(), "src/index.fret".to_owned())])
         .collect();
     assert_eq!(manifest.exports, expected_exports);

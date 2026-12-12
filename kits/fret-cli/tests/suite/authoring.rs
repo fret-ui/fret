@@ -446,18 +446,20 @@ fn docs_show_examples_from_the_original_story_helper() {
         (
             "Drawer",
             "Control craft and overlays",
-            "_craft_page.fret",
+            "support/craft_page/index.fret",
             "CraftPage",
             "Drawer &bottom_drawer(",
-            include_str!("../../../../registries/stories/src/app/_craft_page.fret"),
+            include_str!("../../../../registries/stories/src/app/support/craft_page/index.fret"),
         ),
         (
             "DataGrid",
             "Exports and preview assets",
-            "_collections_page.fret",
+            "support/collections_page/index.fret",
             "CollectionsPage",
             "DataGrid &preview_grid(",
-            include_str!("../../../../registries/stories/src/app/_collections_page.fret"),
+            include_str!(
+                "../../../../registries/stories/src/app/support/collections_page/index.fret"
+            ),
         ),
     ] {
         let output = fret(temp.path(), &["docs", symbol]);
@@ -651,7 +653,8 @@ unbounded_scroll_viewport = "warn"
 "#,
     )
     .unwrap();
-    let source = "@fret(1)\nexport component Main() { col(h: .fit) { scroll_view { row } } }\n";
+    let source =
+        "@fret(1)\nexport component Main() { col(h: .fit) { scroll_view { row(h: .fit) } } }\n";
     fs::write(temp.path().join("src/entry.fret"), source).unwrap();
     let args = ["check", "src/entry.fret", "--format=json"];
     let output = fret(temp.path(), &args);

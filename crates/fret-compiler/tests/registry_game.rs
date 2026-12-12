@@ -100,56 +100,58 @@ export component GameHud(viewport: game::HudViewport = .Desktop, contrast: Bool 
         @theme(apply: [viewport_theme, contrast ? game::hud_high_contrast : game::GameTokens, contrast ? hud::accessible : hud::HudCueTokens]) {
         game::HudSafeFrame(band: .Title, viewport: viewport, high_contrast: contrast) {
             fill content {
-                scroll_view(axis: .y, w: .fill, h: .fill, pad: $game::GameTokens.space_md, gap: $game::GameTokens.space_sm) {
-                    game::VitalBar(kind: .Health, current: 0.76, ghost: 0.9, shield: 0.12, readout: "76 / 100") as export part vitals = root: Skin<Paint, Typography, Motion>
-                    game::VitalBar(kind: .Mana, current: 0.49, readout: "49 / 100", segmented: true)
-                    game::ObjectiveBanner(title: "Defend the relay", progress: 0.4, urgency: .Urgent, shown: !paused) as export part objective = root: Skin<Paint, Typography, Motion>
-                    game::ActionPromptChip(glyph: "A", action_label: "Deploy", tone: .Primary)
-                    game::CastBar(spell: "Channel", progress: 0.35, remaining_seconds: 1.2, channel_ticks: [{ id: 1u64, fraction: 0.5 }])
-                    game::AuraStrip(effects: [{ id: 1u64, label: "Barrier", stacks: 2, remaining_seconds: 4.8 }])
-                    game::DeathRecap(killer: "Sentry", lethal_source: "Pulse", damage: [{ id: 1u64, label: "Pulse", share: 0.7 }], respawn_countdown: "04")
-                    game::InventorySlotCard(label: "Medkit", quantity: 3, rarity: .Rare, show_rarity: true, selected: true, details: "Restores health", cooldown: 0.3)
-                    game::InventoryGrid(slots: [{ id: 1u64, label: "Medkit", quantity: 3, rarity: .Rare }])
-                    game::PartyFrame(members: [{ id: 1u64, name: "Vega", role_label: "Support", health: 0.64, leader: true }])
-                    game::PerfOverlay(fps: 120.0, frame_ms: 8.3, draw_calls: 42, memory_mib: 64.0)
-                    game::PromptLegend(prompts: [{ id: 1u64, action_label: "Map", keyboard: "M", gamepad: "View" }], device: .Gamepad)
-                    game::Scoreboard(teams: [{ id: 1u64, label: "Relay team", faction: .Friendly, affiliation: "Allies", players: [{ id: 10u64, rank: 1, callsign: "Vega", kills: 3, deaths: 1, assists: 7, ping_ms: 18 }] }], local_player: 10u64)
-                    game::StatDiffCard(stats: [{ id: 1u64, label: "Shield", equipped: 40.0, candidate: 52.0 }])
-                    game::SubtitleOverlay(speaker: "Vega", caption: "The relay is on the ridge.")
-                    game::ToastQueue(notifications: [{ id: 1u64, kind: .Achievement, title: "Relay online", detail: "Sector secured" }])
-                    game::TurnTimeline(units: [{ id: 1u64, label: "Vega", faction: .Friendly }], active: 1u64)
-                    game::WorldMarkerPin(label: "Relay", distance: "42 m", faction: .Friendly, offscreen: true)
-                    game::HudLabel(label: "Signal", heading: true)
-                    game::HudProgress(label: "Charge", progress: 0.56, ink: $game::GameTokens.accent)
-                    frame(w: 140dp, h: 6dp) { game::HudFill(fraction: 0.5, ink: $game::GameTokens.accent) }
-                    hud::ResourceBar(label: "Mana", kind: .Mana, readout: "49 / 100", current: 0.49, ghost: 0.6, preview: 0.75)
-                    hud::CombatFeed(events: [{ id: 1u64, text: "+42 shield", kind: .Heal }])
-                    hud::CompassBar(heading: "045° NE", bearing: 45deg, marks: [{ id: 1u64, glyph: "◆", angle: 72deg }])
-                    hud::MinimapFrame(coordinates: "42, 18", north_bearing: 45deg, render_id: 7)
-                    hud::MinimapFrame(label: "Tactical map") { fill map { frame(size: .fill, bg: $game::GameTokens.track) } }
-                    stack(w: .fill, h: 160dp) {
-                        hud::ThreatRing(show_guide: true, threats: [{ id: 1u64, angle: 35deg, severity: 0.8 }])
-                        hud::WorldMarkerPool(markers: [{ id: 1u64, label: "Relay", x: 140.0, y: 34.0, distance: "42 m", faction: .Friendly }])
-                        hud::DamageNumberPool(values: [{ id: 1u64, value: "128!", x: 90.0, y: 18.0, kind: .Critical }])
-                        hud::NameplatePool(plates: [{ id: 1u64, name: "Sentry", x: 130.0, y: 60.0, health: 0.6, hostile: true, elite: true }])
-                    }
-                    hud::Hotbar(slots: [{ id: 1u64, label: "Pulse", binding: "1", cooldown: 0.2, cooldown_text: "0.8 s" }], current: 1u64, cue: .Click) {
-                        fill content(item) { text(item.label, truncate: true, selectable: false) }
-                    }
-                    hud::CrossHotbar(left: { north: { id: 1u64, label: "Pulse" } }, active: .Left)
-                    hud::ChatOverlay(messages: [{ id: 1u64, author: "Vega", body: "Relay clear" }], draft <=> draft, open: true)
-                    hud::QuestTracker(quests: [{ id: 1u64, label: "Secure relay", tracked: true, objectives: [{ id: 2u64, label: "Restore uplink", progress: 0.6 }] }], show_track: true)
-                    hud::DialogBox(speaker: "Vega", line: "Continue to the ridge?", choices: [{ id: 1u64, label: "Scout ahead" }], show_cancel: true)
-                    hud::TypewriterDialog(speaker: "Vega", line: "I will keep the relay online.")
-                    hud::RadialWheel(items: [{ id: "ping", label: "Ping" }, { id: "hold", label: "Hold" }], value: "ping", show_cancel: true, cue: .Radial)
-                    hud::HoldAction(label: "Deploy beacon", hold_ms: 750, progress: 0.4)
-                    hud::KeybindCapture(action_label: "Map", binding: "Key(M)", capturing: true)
-                    hud::InventoryTransfer(slots: [{ id: 1u64, label: "Medkit" }, { id: 2u64, label: "Empty" }])
-                    hud::TouchControls(actions: [{ id: 1u64, label: "Jump" }], stick_x: 0.4, stick_held: true)
-                    stack(w: .fill, h: 240dp) {
-                        hud::SeatModalHost(open: paused) @input_seat(.player_two) {
-                            fill content { text("Player 2", selectable: false) }
-                            fill modal { game::HudButton(label: "Resume player 2") }
+                scroll_view(axis: .y, w: .fill, h: .fill, pad: $game::GameTokens.space_md) {
+                    col(h: .fit, gap: $game::GameTokens.space_sm) {
+                        game::VitalBar(kind: .Health, current: 0.76, ghost: 0.9, shield: 0.12, readout: "76 / 100") as export part vitals = root: Skin<Paint, Typography, Motion>
+                        game::VitalBar(kind: .Mana, current: 0.49, readout: "49 / 100", segmented: true)
+                        game::ObjectiveBanner(title: "Defend the relay", progress: 0.4, urgency: .Urgent, shown: !paused) as export part objective = root: Skin<Paint, Typography, Motion>
+                        game::ActionPromptChip(glyph: "A", action_label: "Deploy", tone: .Primary)
+                        game::CastBar(spell: "Channel", progress: 0.35, remaining_seconds: 1.2, channel_ticks: [{ id: 1u64, fraction: 0.5 }])
+                        game::AuraStrip(effects: [{ id: 1u64, label: "Barrier", stacks: 2, remaining_seconds: 4.8 }])
+                        game::DeathRecap(killer: "Sentry", lethal_source: "Pulse", damage: [{ id: 1u64, label: "Pulse", share: 0.7 }], respawn_countdown: "04")
+                        game::InventorySlotCard(label: "Medkit", quantity: 3, rarity: .Rare, show_rarity: true, selected: true, details: "Restores health", cooldown: 0.3)
+                        game::InventoryGrid(slots: [{ id: 1u64, label: "Medkit", quantity: 3, rarity: .Rare }])
+                        game::PartyFrame(members: [{ id: 1u64, name: "Vega", role_label: "Support", health: 0.64, leader: true }])
+                        game::PerfOverlay(fps: 120.0, frame_ms: 8.3, draw_calls: 42, memory_mib: 64.0)
+                        game::PromptLegend(prompts: [{ id: 1u64, action_label: "Map", keyboard: "M", gamepad: "View" }], device: .Gamepad)
+                        game::Scoreboard(teams: [{ id: 1u64, label: "Relay team", faction: .Friendly, affiliation: "Allies", players: [{ id: 10u64, rank: 1, callsign: "Vega", kills: 3, deaths: 1, assists: 7, ping_ms: 18 }] }], local_player: 10u64)
+                        game::StatDiffCard(stats: [{ id: 1u64, label: "Shield", equipped: 40.0, candidate: 52.0 }])
+                        game::SubtitleOverlay(speaker: "Vega", caption: "The relay is on the ridge.")
+                        game::ToastQueue(notifications: [{ id: 1u64, kind: .Achievement, title: "Relay online", detail: "Sector secured" }])
+                        game::TurnTimeline(units: [{ id: 1u64, label: "Vega", faction: .Friendly }], active: 1u64)
+                        game::WorldMarkerPin(label: "Relay", distance: "42 m", faction: .Friendly, offscreen: true)
+                        game::HudLabel(label: "Signal", heading: true)
+                        game::HudProgress(label: "Charge", progress: 0.56, ink: $game::GameTokens.accent)
+                        frame(w: 140dp, h: 6dp) { game::HudFill(fraction: 0.5, ink: $game::GameTokens.accent) }
+                        hud::ResourceBar(label: "Mana", kind: .Mana, readout: "49 / 100", current: 0.49, ghost: 0.6, preview: 0.75)
+                        hud::CombatFeed(events: [{ id: 1u64, text: "+42 shield", kind: .Heal }])
+                        hud::CompassBar(heading: "045° NE", bearing: 45deg, marks: [{ id: 1u64, glyph: "◆", angle: 72deg }])
+                        hud::MinimapFrame(coordinates: "42, 18", north_bearing: 45deg, render_id: 7)
+                        hud::MinimapFrame(label: "Tactical map") { fill map { frame(size: .fill, bg: $game::GameTokens.track) } }
+                        stack(w: .fill, h: 160dp) {
+                            hud::ThreatRing(show_guide: true, threats: [{ id: 1u64, angle: 35deg, severity: 0.8 }])
+                            hud::WorldMarkerPool(markers: [{ id: 1u64, label: "Relay", x: 140.0, y: 34.0, distance: "42 m", faction: .Friendly }])
+                            hud::DamageNumberPool(values: [{ id: 1u64, value: "128!", x: 90.0, y: 18.0, kind: .Critical }])
+                            hud::NameplatePool(plates: [{ id: 1u64, name: "Sentry", x: 130.0, y: 60.0, health: 0.6, hostile: true, elite: true }])
+                        }
+                        hud::Hotbar(slots: [{ id: 1u64, label: "Pulse", binding: "1", cooldown: 0.2, cooldown_text: "0.8 s" }], current: 1u64, cue: .Click) {
+                            fill content(item) { text(item.label, truncate: true, selectable: false) }
+                        }
+                        hud::CrossHotbar(left: { north: { id: 1u64, label: "Pulse" } }, active: .Left)
+                        hud::ChatOverlay(messages: [{ id: 1u64, author: "Vega", body: "Relay clear" }], draft <=> draft, open: true)
+                        hud::QuestTracker(quests: [{ id: 1u64, label: "Secure relay", tracked: true, objectives: [{ id: 2u64, label: "Restore uplink", progress: 0.6 }] }], show_track: true)
+                        hud::DialogBox(speaker: "Vega", line: "Continue to the ridge?", choices: [{ id: 1u64, label: "Scout ahead" }], show_cancel: true)
+                        hud::TypewriterDialog(speaker: "Vega", line: "I will keep the relay online.")
+                        hud::RadialWheel(items: [{ id: "ping", label: "Ping" }, { id: "hold", label: "Hold" }], value: "ping", show_cancel: true, cue: .Radial)
+                        hud::HoldAction(label: "Deploy beacon", hold_ms: 750, progress: 0.4)
+                        hud::KeybindCapture(action_label: "Map", binding: "Key(M)", capturing: true)
+                        hud::InventoryTransfer(slots: [{ id: 1u64, label: "Medkit" }, { id: 2u64, label: "Empty" }])
+                        hud::TouchControls(actions: [{ id: 1u64, label: "Jump" }], stick_x: 0.4, stick_held: true)
+                        stack(w: .fill, h: 240dp) {
+                            hud::SeatModalHost(open: paused) @input_seat(.player_two) {
+                                fill content { text("Player 2", selectable: false) }
+                                fill modal { game::HudButton(label: "Resume player 2") }
+                            }
                         }
                     }
                 }

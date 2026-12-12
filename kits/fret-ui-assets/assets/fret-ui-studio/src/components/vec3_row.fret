@@ -87,7 +87,7 @@ export component Vec3Row(
         fill reason {
             text &vector_reason(reason, w: 1fr, overflow_wrap: .anywhere, selectable: true)
         }
-        fill control(_, _, _, _) {
+        fill control {
             frame(w: 1fr)
                 as export part axes: Skin<Paint>
                 @visual_from(&axis_fields, .focus_visible) {
@@ -98,6 +98,7 @@ export component Vec3Row(
                     w: 1fr,
                     h: .fit,
                     dir: .row,
+                    direction: .ltr,
                     wrap: true,
                     gap: $StudioTokens.space.xs,
                     font_numeric: .tabular,
@@ -156,7 +157,9 @@ export component Vec3Row(
                             icon: $Icons.sliders,
                             checked <=>? proportional,
                             disabled: disabled || read_only,
-                            opacity: (disabled || read_only) && !$env.prefers_high_contrast ? 0.5 : 1.0,
+                            opacity: (disabled || read_only) && !$env.prefers_high_contrast ? $StudioTokens.control.disabled_opacity : ratio(
+                                1.0,
+                            ),
                             border_style: disabled || read_only ? .dashed : .solid,
                         ) {
                             on activate => emit self::toggle_proportional()
