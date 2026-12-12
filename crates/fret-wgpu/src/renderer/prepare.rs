@@ -327,7 +327,10 @@ impl WgpuUiRenderer {
     {
         let mut textures = self.texture_transaction();
         let prepass = prepass.stage_registry(|id, desc| textures.stage(TextureId(id.0), desc))?;
-        let Some((index, output)) = frame(textures.ring_renderer())? else {
+        let renderer = textures
+            .ring_renderer(prepass.pending_ids().map(|id| TextureId(id.0)))
+            .map_err(crate::VelloLayerError::from)?;
+        let Some((index, output)) = frame(renderer)? else {
             return Ok(None);
         };
         textures
@@ -355,7 +358,10 @@ impl WgpuUiRenderer {
                 textures.stage_async(TextureId(id.0), desc).await
             })
             .await?;
-        let Some((index, output)) = frame(textures.ring_renderer()).await? else {
+        let renderer = textures
+            .ring_renderer(prepass.pending_ids().map(|id| TextureId(id.0)))
+            .map_err(crate::VelloLayerError::from)?;
+        let Some((index, output)) = frame(renderer).await? else {
             return Ok(None);
         };
         textures
@@ -537,6 +543,7 @@ impl WgpuUiRenderer {
 
     /// Stages a screen frame using its exact attachment extent for the root views.
     /// The extent avoids rounding ambiguity when the surface uses fractional scaling.
+    /// Sandboxed world-space surfaces are unsupported by this screen attachment API.
     pub fn prepare_with_ring_for_attachment<'state>(
         &'state mut self,
         state: &'state mut UiPassState,
@@ -545,6 +552,9 @@ impl WgpuUiRenderer {
         fonts: &impl FontResolver,
         upload: FrameRingUpload<'_>,
     ) -> Result<StagingUploadToken<'state>, RenderError> {
+        if state.sandbox.is_some() && matches!(surface, UiSurface::WorldSpace3D { .. }) {
+            return Err(RenderError::UnsupportedDrawCommand);
+        }
         self.validate_attachment_size(extent)?;
         self.prepare_ring(
             state,
@@ -1774,6 +1784,108 @@ fn scroll_uploads_only_changed_groups_inside_overscan() {
         ),
         Err(RenderError::InvalidDrawPayload)
     ));
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn explicit_attachment_rejects_sandboxed_world_space() {
+    use fret_render::{Color, Rect};
+
+    use crate::StagingRing;
+
+    let (adapter, device, _queue) = super::noop_device();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_sandbox_pass_state(super::SandboxRenderQuota {
+        max_pixel_flux: 4,
+        ..Default::default()
+    });
+    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm)
+        .with_depth_format(wgpu::TextureFormat::Depth32Float);
+    let surface = UiSurface::WorldSpace3D {
+        width: 2.0,
+        height: 2.0,
+        pixels_per_unit: 1.0,
+        raster_scale: 1.0,
+        model_matrix: super::IDENTITY,
+    };
+    let mut list = DrawList::new();
+    list.push_quad(
+        Rect::new(0.0, 0.0, 2.0, 2.0),
+        Color::WHITE,
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut ring = StagingRing::new(&device);
+    ring.begin_frame().unwrap();
+    assert!(matches!(
+        renderer.prepare_with_ring_for_attachment(
+            &mut state,
+            &list,
+            (target, surface, [4096; 2]),
+            &font_resolver(|_| None),
+            FrameRingUpload {
+                encoder: &mut encoder,
+                ring: &mut ring
+            },
+        ),
+        Err(RenderError::UnsupportedDrawCommand)
+    ));
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn icon_raster_quota_converges_past_the_empty_cache_capacity() {
+    use fret_render::{Color, Icon, IconPath, IconStyle, Rect};
+
+    let (adapter, device, queue) = super::noop_device();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    renderer.atlas.max_new_glyphs = 1;
+    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+    renderer
+        .pipelines
+        .insert(target, renderer.shaders.pipelines(&device, target));
+    let mut state = renderer.create_pass_state();
+    let surface = UiSurface::Offscreen {
+        width: 24.0,
+        height: 24.0,
+        scale_factor: 1.0,
+    };
+    let bounds = Rect::new(0.0, 0.0, 24.0, 24.0);
+    let mut list = DrawList::new();
+    for _ in 0..257 {
+        list.push_icon(
+            &Icon::new([IconPath::new("M48 48H52V52H48Z", IconStyle::Fill)]),
+            bounds,
+            Color::WHITE,
+        );
+    }
+    list.push_icon(
+        &Icon::new([IconPath::new("M0 0H24V24H0Z", IconStyle::Fill)]),
+        bounds,
+        Color::WHITE,
+    );
+
+    for _ in 0..258 {
+        let stats = renderer
+            .prepare(&mut state, &queue, &list, target, surface)
+            .unwrap();
+        assert!(stats.atlas_rasterizations <= 1);
+        if stats.glyph_instances == 1 {
+            assert_eq!(stats.deferred_glyph_rasters, 0);
+            assert!(!state.has_deferred_glyphs());
+            let reused = renderer
+                .prepare(&mut state, &queue, &list, target, surface)
+                .unwrap();
+            assert_eq!(
+                (reused.glyph_instances, reused.atlas_rasterizations),
+                (1, 0)
+            );
+            return;
+        }
+    }
+    panic!("the trailing visible icon did not reach the atlas");
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

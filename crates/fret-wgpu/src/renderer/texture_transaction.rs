@@ -27,7 +27,7 @@ pub struct TextureTransaction<'a> {
     changes: Vec<TextureChange>,
     aborted: bool,
     #[cfg(feature = "vello")]
-    ring_recording: bool,
+    ring_ids: Vec<TextureId>,
 }
 
 const MAX_TEXTURE_CHANGE_SCRATCH_CAP: usize = 64;
@@ -48,7 +48,7 @@ impl WgpuUiRenderer {
             changes,
             aborted: false,
             #[cfg(feature = "vello")]
-            ring_recording: false,
+            ring_ids: Vec::new(),
         }
     }
 }
@@ -159,20 +159,22 @@ impl TextureTransaction<'_> {
     }
 
     #[cfg(feature = "vello")]
-    pub(super) fn ring_renderer(&mut self) -> &mut WgpuUiRenderer {
-        self.renderer
-            .ring_texture_ids
-            .extend(self.changes.iter().map(|change| change.id));
-        self.ring_recording = true;
-        self.renderer
+    pub(super) fn ring_renderer(
+        &mut self,
+        ids: impl Iterator<Item = TextureId>,
+    ) -> Result<&mut WgpuUiRenderer, RenderError> {
+        for id in ids {
+            self.renderer.check_texture_mutation(id)?;
+            self.ring_ids.push(id);
+            self.renderer.ring_texture_ids.insert(id);
+        }
+        Ok(self.renderer)
     }
 
     fn release_ring_ids(&mut self) {
         #[cfg(feature = "vello")]
-        if std::mem::take(&mut self.ring_recording) {
-            for change in &self.changes {
-                self.renderer.ring_texture_ids.remove(&change.id);
-            }
+        for id in self.ring_ids.drain(..) {
+            self.renderer.ring_texture_ids.remove(&id);
         }
     }
 

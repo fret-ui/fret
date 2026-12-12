@@ -92,6 +92,24 @@ fn monotone_cubics_with_stationary_ends_respect_both_caps() {
 }
 
 #[test]
+fn diagonal_collinear_cubic_matches_the_segment_caps() {
+    let points = [[0.0, 0.0], [0.0, 0.0], [0.2, 0.2], [24.0, 24.0]];
+    let query = [-1.5, -0.5];
+    let root_two = std::f32::consts::SQRT_2;
+    for (cap, expected) in [
+        (StrokeLineCap::Round, 1.5_f32.hypot(0.5) - 2.0),
+        (StrokeLineCap::Butt, root_two),
+        (StrokeLineCap::Square, root_two - 2.0),
+    ] {
+        let stroke = SdfCurveInstance::new(points, 4.0, cap, Color::WHITE).unwrap();
+        assert!(
+            (stroke.signed_distance(query, 1.0) - expected).abs() < 1e-5,
+            "{cap:?}"
+        );
+    }
+}
+
+#[test]
 fn a_fold_covering_the_butt_face_has_no_aa_seam() {
     let points = [[0.0, 0.0], [20.0, 0.0], [0.0, 1.0], [-60.0, 3.0]];
     let stroke = SdfCurveInstance::new(points, 4.0, StrokeLineCap::Butt, Color::WHITE).unwrap();

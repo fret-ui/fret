@@ -8,7 +8,7 @@
 mod target;
 
 use fret_render::UvRect;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{ExternalTextureDesc, RenderError};
 use target::{LayerTarget, TargetConversion};
@@ -86,7 +86,7 @@ pub enum VelloLayerError {
 
 #[derive(Debug)]
 struct CachedLayer {
-    revision: u64,
+    revision: Option<u64>,
     size: [u16; 2],
     options: VelloLayerOptions,
     target: LayerTarget,
@@ -141,6 +141,7 @@ impl VelloLayerRenderer {
             renderer: self,
             used_backend: false,
             pending: FxHashMap::default(),
+            in_place_writes: FxHashSet::default(),
             aborted: false,
         }
     }
@@ -184,12 +185,14 @@ impl VelloLayerRenderer {
 /// Submit and acknowledge the encoder to commit the batch. To abandon the batch, drop the
 /// prepass and discard the encoder or command buffer. Keep any candidate texture registrations
 /// in a scoped transaction until the submission succeeds.
+/// Dropping an unconfirmed batch invalidates cached revisions for any views written in place.
 #[derive(Debug)]
 #[must_use = "acknowledge submission of the encoder to publish the layer revisions"]
 pub struct VelloPrepass<'a> {
     renderer: &'a mut VelloLayerRenderer,
     used_backend: bool,
     pending: FxHashMap<VelloLayerId, Option<CachedLayer>>,
+    in_place_writes: FxHashSet<VelloLayerId>,
     aborted: bool,
 }
 
@@ -204,7 +207,7 @@ impl<'a> VelloPrepass<'a> {
     ) -> bool {
         !self.aborted
             && self.layer(id).is_none_or(|layer| {
-                layer.revision != revision || layer.size != size || layer.options != options
+                layer.revision != Some(revision) || layer.size != size || layer.options != options
             })
     }
 
@@ -311,10 +314,18 @@ impl<'a> VelloPrepass<'a> {
             &target,
             size.map(u32::from),
         );
+        if renderer
+            .external_texture(id)
+            .is_some_and(|committed| committed.view() == target.texture.view())
+        {
+            // Record every write to a committed view, even if a subsequent update
+            // replaces or evicts this candidate before submission.
+            self.in_place_writes.insert(id);
+        }
         self.pending.insert(
             id,
             Some(CachedLayer {
-                revision,
+                revision: Some(revision),
                 size,
                 options,
                 target,
@@ -409,6 +420,7 @@ impl<'a> VelloPrepass<'a> {
         if let Some(backend) = self.renderer.backend.as_mut().filter(|_| self.used_backend) {
             backend.needs_reset = false;
         }
+        self.in_place_writes.clear();
         for (id, layer) in self.pending.drain() {
             if let Some(layer) = layer {
                 self.renderer.layers.insert(id, layer);
@@ -428,6 +440,12 @@ impl<'a> VelloPrepass<'a> {
 
 impl Drop for VelloPrepass<'_> {
     fn drop(&mut self) {
+        // The encoder may already have been submitted before its owner dropped the batch.
+        for id in self.in_place_writes.drain() {
+            if let Some(layer) = self.renderer.layers.get_mut(&id) {
+                layer.revision = None;
+            }
+        }
         self.pending.clear();
         self.renderer.conversion.finish_batch();
     }
@@ -439,6 +457,10 @@ impl Drop for VelloPrepass<'_> {
 pub struct VelloStagedPrepass<'a>(VelloPrepass<'a>);
 
 impl VelloStagedPrepass<'_> {
+    pub(crate) fn pending_ids(&self) -> impl Iterator<Item = VelloLayerId> + '_ {
+        self.0.pending.keys().copied()
+    }
+
     /// Commits the layer revisions after successful submission of the caller's encoder.
     pub fn submitted(self, submission: &wgpu::SubmissionIndex) {
         self.0.submitted(submission);

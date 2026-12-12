@@ -573,7 +573,10 @@ mod tests {
             assert_eq!(stats.missing_glyphs, 0);
             assert_eq!(lookups.get(), 1);
             assert_eq!(renderer.glyphs.rasterizations, 0);
-            assert_eq!(renderer.glyphs.resident_bytes(), 0);
+            assert_eq!(
+                renderer.glyphs.resident_bytes(),
+                glyph::CLIPPED_INK_ENTRY_BYTES
+            );
         }
     }
 
@@ -590,12 +593,13 @@ mod tests {
         damage.add(Rect::new(115.0, 24.0, 1.0, 1.0));
         let mut pixels = vec![0; WIDTH * HEIGHT * 4];
         let mut renderer = CpuUiRenderer::new();
+        let clipped_bytes = 2 * glyph::CLIPPED_INK_ENTRY_BYTES;
 
         for _ in 0..2 {
             let stats = render_text(&mut renderer, &list, &fonts, &mut pixels, 1.0, damage);
             assert_eq!(stats.pixels_touched, 2);
             assert_eq!(renderer.glyphs.rasterizations, 0);
-            assert_eq!(renderer.glyphs.resident_bytes(), 0);
+            assert_eq!(renderer.glyphs.resident_bytes(), clipped_bytes);
         }
 
         let mut stroked = DrawList::new();
@@ -603,6 +607,7 @@ mod tests {
         stroked.push_glyph_pass(run, Color::WHITE, [0.0; 2], 6.0);
         render_text(&mut renderer, &stroked, &fonts, &mut pixels, 1.0, damage);
         assert_eq!(renderer.glyphs.rasterizations, 0);
+        let clipped_before_masks = renderer.glyphs.resident_bytes();
 
         render_text(
             &mut renderer,
@@ -619,7 +624,7 @@ mod tests {
         list.push_glyph_run(&glyphs[..1], Color::WHITE);
         render_text(&mut renderer, &list, &fonts, &mut pixels, 1.0, damage);
         // The masks have the same size. The offscreen hit must leave A as the oldest.
-        let one_mask = renderer.glyphs.resident_bytes() / 2;
+        let one_mask = (renderer.glyphs.resident_bytes() - clipped_before_masks) / 2;
         renderer.glyphs.set_max_bytes(one_mask);
         list.clear();
         list.push_glyph_run(&glyphs[1..], Color::WHITE);

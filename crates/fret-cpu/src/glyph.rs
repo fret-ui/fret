@@ -20,6 +20,8 @@ pub(crate) use mask::PlacedMask;
 const DEFAULT_MAX_BYTES: usize = 8 * 1024 * 1024;
 const ENTRY_OVERHEAD: usize = size_of::<(MaskKey, Entry)>() + 2 * size_of::<usize>();
 const MAX_CLIPPED_INK: usize = 256;
+pub(super) const CLIPPED_INK_ENTRY_BYTES: usize =
+    size_of::<(MaskKey, Rect)>() + 2 * size_of::<usize>();
 
 pub(crate) struct GlyphReplay<'a> {
     pub needed: &'a dyn Fn(Rect) -> bool,
@@ -60,7 +62,7 @@ pub struct CpuGlyphCache {
     oldest: Option<MaskKey>,
     newest: Option<MaskKey>,
     max_bytes: usize,
-    resident_bytes: usize,
+    mask_bytes: usize,
     rasterizer: GlyphRasterizer,
     icon_rasterizer: IconRasterizer,
     scratch: RasterImage,
@@ -73,7 +75,7 @@ impl fmt::Debug for CpuGlyphCache {
         f.debug_struct("CpuGlyphCache")
             .field("entries", &self.entries.len())
             .field("max_bytes", &self.max_bytes)
-            .field("resident_bytes", &self.resident_bytes)
+            .field("resident_bytes", &self.resident_bytes())
             .finish_non_exhaustive()
     }
 }
@@ -93,7 +95,7 @@ impl CpuGlyphCache {
             oldest: None,
             newest: None,
             max_bytes,
-            resident_bytes: 0,
+            mask_bytes: 0,
             rasterizer: GlyphRasterizer::default(),
             icon_rasterizer: IconRasterizer::default(),
             scratch: RasterImage::new(),
@@ -102,19 +104,20 @@ impl CpuGlyphCache {
         }
     }
 
-    /// Changes the budget and immediately evicts the least recently used entries as needed.
+    /// Changes the budget. Eviction drops clipped bounds first, then the least recently used masks.
     pub fn set_max_bytes(&mut self, max_bytes: usize) {
         if max_bytes < self.max_bytes {
             self.trim_to(max_bytes);
             self.entries.shrink_to_fit();
+            self.clipped_ink.shrink_to_fit();
         }
         self.max_bytes = max_bytes;
     }
 
-    /// Sample bytes plus a fixed per-entry charge, including entries for empty masks.
+    /// Sample bytes plus fixed charges for mask entries and clipped ink bounds.
     /// Reusable raster scratch and masks held only by prepared frames are outside this budget.
     pub fn resident_bytes(&self) -> usize {
-        self.resident_bytes
+        self.mask_bytes + self.clipped_ink.len() * CLIPPED_INK_ENTRY_BYTES
     }
 
     /// Drops cached masks and forgets cached font identities.
@@ -123,7 +126,7 @@ impl CpuGlyphCache {
         self.clipped_ink = FxHashMap::default();
         self.oldest = None;
         self.newest = None;
-        self.resident_bytes = 0;
+        self.mask_bytes = 0;
         self.rasterizer = GlyphRasterizer::default();
     }
 
@@ -210,7 +213,11 @@ impl CpuGlyphCache {
                     if self.clipped_ink.len() == MAX_CLIPPED_INK {
                         self.clipped_ink.clear();
                     }
-                    self.clipped_ink.insert(key, ink);
+                    if self.max_bytes.saturating_sub(self.resident_bytes())
+                        >= CLIPPED_INK_ENTRY_BYTES
+                    {
+                        self.clipped_ink.insert(key, ink);
+                    }
                     return Ok(None);
                 }
             }
@@ -318,17 +325,20 @@ impl CpuGlyphCache {
                 newer: None,
             },
         );
-        self.resident_bytes += bytes;
+        self.mask_bytes += bytes;
     }
 
     fn trim_to(&mut self, bytes: usize) {
-        while self.resident_bytes > bytes {
+        if self.resident_bytes() > bytes {
+            self.clipped_ink.clear();
+        }
+        while self.mask_bytes > bytes {
             let Some(entry) = self.oldest.and_then(|key| self.entries.remove(&key)) else {
                 self.clear();
                 return;
             };
             self.unlink(entry.older, entry.newer);
-            self.resident_bytes -= Entry::bytes(entry.mask.as_ref());
+            self.mask_bytes -= Entry::bytes(entry.mask.as_ref());
         }
     }
 
