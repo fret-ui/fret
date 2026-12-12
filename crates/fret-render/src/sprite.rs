@@ -97,7 +97,7 @@ pub fn map_sprite_local_to_uv(
     paint: TexturePaint,
     mirror_rtl: bool,
 ) -> Option<[f32; 2]> {
-    let mut size = [bounds.width, bounds.height];
+    let size = [bounds.width, bounds.height];
     let offset = [point[0] - bounds.x, point[1] - bounds.y];
     if atlas_size
         .into_iter()
@@ -123,31 +123,7 @@ pub fn map_sprite_local_to_uv(
     if !image_size.into_iter().all(f32::is_finite) {
         return None;
     }
-    let mut unit: [f32; 2] = std::array::from_fn(|axis| offset[axis] / size[axis]);
-    if fit != TextureFit::Fill && image_size.into_iter().all(|value| value > 0.0) {
-        let ratio_x = size[0] / image_size[0];
-        let ratio_y = size[1] / image_size[1];
-        let scale = match fit {
-            TextureFit::Contain => ratio_x.min(ratio_y),
-            TextureFit::Cover => ratio_x.max(ratio_y),
-            TextureFit::ScaleDown => ratio_x.min(ratio_y).min(1.0),
-            TextureFit::Fill => unreachable!("stretching uses the destination size"),
-        };
-        let fitted = image_size.map(|extent| extent * scale);
-        if fitted
-            .into_iter()
-            .any(|value| !value.is_finite() || value <= 0.0)
-        {
-            return None;
-        }
-        unit = std::array::from_fn(|axis| 0.5 + (unit[axis] - 0.5) * size[axis] / fitted[axis]);
-        if matches!(fit, TextureFit::Contain | TextureFit::ScaleDown)
-            && unit.into_iter().any(|value| !(0.0..1.0).contains(&value))
-        {
-            return None;
-        }
-        size = fitted;
-    }
+    let (mut unit, size) = fit_image(offset, size, image_size, fit)?;
 
     if paint.radial_fill.is_some_and(|fill| !fill.contains(unit)) {
         return None;
@@ -254,6 +230,47 @@ fn slice_axis_with_insets(
     (src[0] + texel, true)
 }
 
+fn fit_image(
+    point: [f32; 2],
+    size: [f32; 2],
+    image: [f32; 2],
+    fit: TextureFit,
+) -> Option<([f32; 2], [f32; 2])> {
+    if fit == TextureFit::Fill || image.into_iter().any(|extent| extent == 0.0) {
+        return Some((std::array::from_fn(|axis| point[axis] / size[axis]), size));
+    }
+    let [x, y] = [size[0] / image[0], size[1] / image[1]];
+    let contain = x.min(y);
+    let scale = match fit {
+        TextureFit::Contain => contain,
+        TextureFit::Cover => x.max(y),
+        TextureFit::ScaleDown => contain.min(1.0),
+        TextureFit::Fill => 1.0,
+    };
+    let fitted = image.map(|extent| extent * scale);
+    if fitted
+        .into_iter()
+        .any(|extent| !extent.is_finite() || extent <= 0.0)
+    {
+        return None;
+    }
+    let start = std::array::from_fn::<_, 2, _>(|axis| (size[axis] - fitted[axis]) * 0.5);
+    if fit != TextureFit::Cover {
+        for axis in 0..2 {
+            let low = start[axis].max(0.0);
+            let high = (start[axis] + fitted[axis]).min(size[axis]);
+            // Bias both sides toward the included leading edge in destination pixels.
+            let epsilon = (FIT_EDGE_EPSILON * size[axis]).min(fitted[axis] * 0.25);
+            if point[axis] < low - epsilon || point[axis] >= high - epsilon {
+                return None;
+            }
+        }
+    }
+    let unit =
+        std::array::from_fn(|axis| ((point[axis] - start[axis]) / fitted[axis]).clamp(0.0, 1.0));
+    Some((unit, fitted))
+}
+
 /// Maps a point in the background box to a themed image's UV. Image fit is centered.
 /// Repeated axes tile at natural texel size between the fitted borders.
 #[must_use]
@@ -264,7 +281,7 @@ pub fn map_bg_image_local_to_uv(
     payload: &GpuBgImagePayload,
     rtl: bool,
 ) -> Option<[f32; 2]> {
-    let mut size = [bounds.width, bounds.height];
+    let size = [bounds.width, bounds.height];
     let offset = [point[0] - bounds.x, point[1] - bounds.y];
     if size
         .into_iter()
@@ -277,37 +294,13 @@ pub fn map_bg_image_local_to_uv(
     {
         return None;
     }
-    let mut unit = std::array::from_fn(|axis| offset[axis] / size[axis]);
-    let fit = payload.modes_packed & 0xff;
-    if (1..=3).contains(&fit) {
-        let ratio_x = size[0] / texture_size[0];
-        let ratio_y = size[1] / texture_size[1];
-        let contain = ratio_x.min(ratio_y);
-        let scale = match fit {
-            1 => contain,
-            2 => ratio_x.max(ratio_y),
-            _ => contain.min(1.0),
-        };
-        let fitted = texture_size.map(|extent| extent * scale);
-        if fitted
-            .into_iter()
-            .any(|extent| !extent.is_finite() || extent <= 0.0)
-        {
-            return None;
-        }
-        unit = std::array::from_fn(|axis| 0.5 + (unit[axis] - 0.5) * size[axis] / fitted[axis]);
-        if fit != 2 {
-            // Match the shader's half-open coverage at fitted edges despite interpolation error.
-            for (axis, value) in unit.iter_mut().enumerate() {
-                let epsilon = (FIT_EDGE_EPSILON * size[axis] / fitted[axis]).min(0.25);
-                if !(-epsilon..1.0 - epsilon).contains(value) {
-                    return None;
-                }
-                *value = value.clamp(0.0, 1.0);
-            }
-        }
-        size = fitted;
-    }
+    let fit = match payload.modes_packed & 0xff {
+        1 => TextureFit::Contain,
+        2 => TextureFit::Cover,
+        3 => TextureFit::ScaleDown,
+        _ => TextureFit::Fill,
+    };
+    let (unit, size) = fit_image(offset, size, texture_size, fit)?;
 
     let mut insets = payload.slice_insets;
     if rtl {
@@ -528,6 +521,53 @@ mod tests {
             assert_eq!(map([expected.x + expected.width, 24.0]), None);
             assert_uv(map([14.0, expected.y]), [0.5, 0.25 + 0.5 / atlas[1]]);
             assert_uv(map([14.0, 24.0]), [0.5, 0.5]);
+        }
+    }
+
+    #[test]
+    fn fitted_sprite_and_background_share_half_open_pixel_center_edges() {
+        for (width, height, dpi, source_width, scale_down, contain) in [
+            (10, 1, 1.0, 1.0, 4..5, 4..5),
+            (11, 1, 1.0, 2.0, 4..6, 4..6),
+            (11, 1, 1.0, 1.0, 5..6, 5..6),
+            (10, 1, 1.0, 2.0, 4..6, 4..6),
+            (16, 3, 1.5, 1.0, 7..9, 6..9),
+            (13, 3, 1.5, 2.0, 5..8, 3..9),
+        ] {
+            let bounds = Rect::new(0.0, 0.0, width as f32 / dpi, height as f32 / dpi);
+            let source = [source_width, 1.0];
+            for (fit, visible) in [
+                (TextureFit::ScaleDown, scale_down),
+                (TextureFit::Contain, contain),
+            ] {
+                let background = GpuBgImagePayload {
+                    asset_id: 0,
+                    modes_packed: fit as u32,
+                    reserved: [0; 2],
+                    tint_rgba: [1.0; 4],
+                    slice_insets: [0.0; 4],
+                };
+                for x in 0..width {
+                    let point = [(x as f32 + 0.5) / dpi, height as f32 * 0.5 / dpi];
+                    let sprite = map_sprite_local_to_uv(
+                        point,
+                        bounds,
+                        UvRect::FULL,
+                        fit,
+                        source,
+                        TexturePaint::default(),
+                        false,
+                    );
+                    let background =
+                        map_bg_image_local_to_uv(point, bounds, source, &background, false);
+                    assert_eq!(
+                        sprite.is_some(),
+                        visible.contains(&x),
+                        "{fit:?}, {width}x{height} at {dpi}, column {x}"
+                    );
+                    assert_eq!(sprite, background);
+                }
+            }
         }
     }
 

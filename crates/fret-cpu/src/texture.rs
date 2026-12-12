@@ -99,8 +99,8 @@ impl CpuTexture {
             let value = uv[axis];
             let value = match sampler.address[axis] {
                 CpuTextureAddress::ClampToEdge => value.clamp(0.0, 1.0),
-                CpuTextureAddress::Repeat => value.rem_euclid(1.0),
-                CpuTextureAddress::MirrorRepeat => 1.0 - (value.rem_euclid(2.0) - 1.0).abs(),
+                CpuTextureAddress::Repeat => value % 1.0,
+                CpuTextureAddress::MirrorRepeat => value % 2.0,
             };
             value * self.size[axis] as f32
         });
@@ -110,7 +110,12 @@ impl CpuTexture {
                 let extent = i64::from(self.size[axis]);
                 (match sampler.address[axis] {
                     CpuTextureAddress::Repeat => coords[axis].rem_euclid(extent),
-                    _ => coords[axis].clamp(0, extent - 1),
+                    CpuTextureAddress::MirrorRepeat => {
+                        // Resolve the texel first so an exact edge reflects like the GPU sampler.
+                        let tile = coords[axis].rem_euclid(2 * extent);
+                        tile.min(2 * extent - 1 - tile)
+                    }
+                    CpuTextureAddress::ClampToEdge => coords[axis].clamp(0, extent - 1),
                 }) as usize
             });
             let [r, g, b, a] = self.texels[y * self.size[0] as usize + x];

@@ -368,7 +368,8 @@ fn fs_simple(input: FretVertex) -> @location(0) vec4<f32> {
     if clip == 0.0 { discard; }
     let opacity = fret_float_word(word + 2u).z;
     let fill = fret_premultiply(fret_float_word(word + 1u));
-    return fret_dither_sdr(fret_target_color(fill * (clip * opacity)), input.position.xy);
+    let color = fret_discard_transparent(fill * (clip * opacity));
+    return fret_dither_sdr(fret_target_color(color), input.position.xy);
 }
 
 struct QuadFragment {
@@ -425,7 +426,8 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
     if clip == 0.0 && !has_ring { discard; }
     var fill = initial_fill;
     if quad.simple_scroll {
-        return fret_dither_sdr(fret_target_color(fill * (clip * style.z)), input.position.xy);
+        let color = fret_discard_transparent(fill * (clip * style.z));
+        return fret_dither_sdr(fret_target_color(color), input.position.xy);
     }
     var border = vec4<f32>(0.0);
     var radii = vec4<f32>(0.0);
@@ -546,7 +548,8 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
     }
     color += outer * max(1.0 - color.a - ring.a, 0.0);
     // Fade the entire quad after blending its premultiplied paint layers.
-    return fret_dither_sdr(fret_target_color((ring + color * clip) * style.z), input.position.xy);
+    let faded = fret_discard_transparent((ring + color * clip) * style.z);
+    return fret_dither_sdr(fret_target_color(faded), input.position.xy);
 }
 
 @fragment

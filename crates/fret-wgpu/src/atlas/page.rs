@@ -16,6 +16,8 @@ pub(super) enum PageKind {
 }
 
 impl PageKind {
+    pub(super) const COUNT: usize = 3;
+
     pub fn layers(self, device: &wgpu::Device) -> u32 {
         match self {
             Self::Distance => 4.min(device.limits().max_texture_array_layers),

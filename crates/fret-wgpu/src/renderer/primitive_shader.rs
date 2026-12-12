@@ -3,6 +3,12 @@
 pub(super) const PRIMITIVE_SHADER_PRELUDE: &str = r"
 @group(0) @binding(1) var<storage, read> fret_instances: array<vec4<u32>>;
 const FRET_WORLD_RASTER_FILTER: u32 = 4u;
+override FRET_DISCARD_TRANSPARENT: bool = false;
+
+fn fret_discard_transparent(color: vec4<f32>) -> vec4<f32> {
+    if FRET_DISCARD_TRANSPARENT && color.a <= 0.0 { discard; }
+    return color;
+}
 
 fn fret_float_word(word: u32) -> vec4<f32> {
     return bitcast<vec4<f32>>(fret_instances[word]);
@@ -38,14 +44,18 @@ fn fret_sampled_color(texel: vec4<f32>, tint: vec4<f32>, flags: u32) -> vec4<f32
     return fret_target_color(fret_sampled_linear(texel, tint, flags));
 }
 
-fn fret_load_nearest_region(tex: texture_2d<f32>, coord: vec2<f32>, rect: vec4<f32>) -> vec4<f32> {
+fn fret_sample_nearest_region(tex: texture_2d<f32>, samp: sampler, coord: vec2<f32>, rect: vec4<f32>) -> vec4<f32> {
     let size = vec2<f32>(textureDimensions(tex));
-    let last = vec2<i32>(size) - 1;
-    let lo = vec2<i32>(floor(min(rect.xy, rect.zw) * size));
-    let hi = max(vec2<i32>(ceil(max(rect.xy, rect.zw) * size)) - 1, lo);
-    let pixel = clamp(vec2<i32>(floor(coord * size)), clamp(lo, vec2<i32>(0), last),
-                     clamp(hi, vec2<i32>(0), last));
-    return textureLoad(tex, pixel, 0);
+    let lo = min(rect.xy, rect.zw);
+    let hi = max(rect.xy, rect.zw);
+    let partial = (lo >= vec2<f32>(0.0)) & (hi <= vec2<f32>(1.0)) & (hi - lo < vec2<f32>(1.0));
+    let first = clamp(floor(lo * size), vec2<f32>(0.0), size - 1.0);
+    let last = clamp(ceil(hi * size) - 1.0, first, size - 1.0);
+    let pixel = floor(coord * size);
+    let addressed = select(pixel, clamp(pixel, first, last), partial);
+    // At a base-level texel center either spatial filter gives the same nearest texel,
+    // and the registered sampler still addresses full or tiled axes.
+    return textureSampleLevel(tex, samp, (addressed + 0.5) / size, 0.0);
 }
 
 fn fret_sample_raster_tile(tex: texture_2d<f32>, samp: sampler, texel: vec2<f32>,

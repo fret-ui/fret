@@ -17,6 +17,277 @@ const BLUE: [u8; 4] = [0, 0, 255, 255];
 const WHITE: [u8; 4] = [255; 4];
 
 #[test]
+fn fitted_sprite_and_background_match_cpu_at_half_open_pixel_centers() {
+    use fret_cpu::{CpuTexture, CpuUiRenderer};
+    use fret_render::{BgImageRomTemplate, PaintInkRef, PaintTemplateId, PaintThemeContextId};
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut gpu = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut cpu = CpuUiRenderer::new();
+    for width in [1, 2] {
+        let atlas = texture(
+            &device,
+            width,
+            1,
+            FORMAT,
+            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let texels = [255; 8];
+        let texels = &texels[..width as usize * 4];
+        put(&queue, &atlas, texels);
+        let id = TextureId(width);
+        gpu.register_external_texture(id, texture_desc(&atlas))
+            .unwrap();
+        cpu.register_texture(id, CpuTexture::from_rgba8(width, 1, texels).unwrap());
+    }
+    let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
+    let mut state = gpu.create_pass_state();
+    for (dpi, cases) in [
+        (
+            1.0,
+            &[
+                (10, 1, 1, 4..5, 4..5),
+                (11, 1, 2, 4..6, 4..6),
+                (11, 1, 1, 5..6, 5..6),
+                (10, 1, 2, 4..6, 4..6),
+            ][..],
+        ),
+        (1.5, &[(16, 3, 1, 7..9, 6..9), (13, 3, 2, 5..8, 3..9)][..]),
+    ] {
+        let logical = SIDE as f32 / dpi;
+        let surface = UiSurface::Offscreen {
+            width: logical,
+            height: logical,
+            scale_factor: dpi,
+        };
+        let mut list = DrawList::new();
+        let mut rows = Vec::new();
+        for (row, (width, height, source, down, contain)) in cases.iter().enumerate() {
+            for (column, (fit, expected)) in [
+                (TextureFit::ScaleDown, down),
+                (TextureFit::Contain, contain),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let x = 8 + column as u32 * 32;
+                let y = 8 + row as u32 * 16;
+                let bounds = |top| {
+                    Rect::new(
+                        x as f32 / dpi,
+                        top as f32 / dpi,
+                        *width as f32 / dpi,
+                        *height as f32 / dpi,
+                    )
+                };
+                list.push_fitted_sprite(
+                    bounds(y),
+                    TextureId(*source),
+                    UvRect::FULL,
+                    Color::WHITE,
+                    Default::default(),
+                    fit,
+                );
+                let bg = list
+                    .paint_payloads_mut()
+                    .resolve_bg_image(
+                        PaintTemplateId((row * 2 + column) as u32),
+                        PaintThemeContextId(0),
+                        &BgImageRomTemplate {
+                            asset_id: *source,
+                            tint: PaintInkRef(0),
+                            fit: fit as u8,
+                            repeat: 0,
+                            sampling: 0,
+                            flags: 0,
+                            slice_insets: [0.0; 4],
+                        },
+                        |_, _| [1.0; 4],
+                    )
+                    .unwrap();
+                assert!(list.push_bg_image(bounds(y + 6), bg, Default::default(), 1.0, false));
+                rows.push((x, y + *height / 2, *width, expected));
+            }
+        }
+        gpu.prepare(&mut state, &queue, &list, target, surface)
+            .unwrap();
+        let pixels = render_pixels(
+            &device,
+            &queue,
+            &gpu,
+            &state,
+            [ortho_projection(logical, logical)],
+            (target, None),
+        );
+        let software = render_cpu(&mut cpu, &list, dpi);
+        for (x, y, width, expected) in rows {
+            for pixels in [pixels.as_slice(), software.as_slice()] {
+                for y in [y, y + 6] {
+                    for col in 0..width {
+                        assert_eq!(
+                            at(pixels, x + col, y),
+                            if expected.contains(&col) {
+                                WHITE
+                            } else {
+                                [0; 4]
+                            },
+                            "{dpi}× pixel ({}, {y})",
+                            x + col
+                        );
+                    }
+                }
+            }
+        }
+        write_diff(&format!("fitted-images-{dpi}"), &pixels, &software);
+    }
+}
+
+#[test]
+fn nearest_repeat_and_mirror_repeat_match_cpu_for_both_image_draws() {
+    use fret_cpu::{CpuSampler, CpuTexture, CpuTextureAddress, CpuUiRenderer};
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut gpu = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut cpu = CpuUiRenderer::new();
+    let atlas = texture(
+        &device,
+        4,
+        1,
+        FORMAT,
+        wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let texels = [RED, GREEN, BLUE, WHITE];
+    put(&queue, &atlas, texels.as_flattened());
+    let id = TextureId(1);
+    let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
+    let mut state = gpu.create_pass_state();
+    let mut list = DrawList::new();
+    let nearest = TexturePaint {
+        sampling: TextureSampling::Nearest,
+        ..Default::default()
+    };
+    let axes = [
+        (0.0, 2.0),
+        (-1.0, 1.0),
+        (2.0, 0.0),
+        (1.0, 0.0),
+        (0.75, 0.25),
+    ];
+    for (row, draw) in [DrawList::push_sprite, DrawList::push_external_texture_paint]
+        .into_iter()
+        .enumerate()
+    {
+        for (column, (u0, u1)) in axes.into_iter().enumerate() {
+            draw(
+                &mut list,
+                Rect::new(
+                    4.0 + 24.0 * column as f32,
+                    4.0 + 24.0 * row as f32,
+                    16.0,
+                    16.0,
+                ),
+                id,
+                UvRect {
+                    u0,
+                    u1,
+                    ..UvRect::FULL
+                },
+                Color::WHITE,
+                nearest,
+            );
+        }
+    }
+    for (address, cpu_address, right_tile) in [
+        (
+            wgpu::AddressMode::Repeat,
+            CpuTextureAddress::Repeat,
+            [RED, GREEN, BLUE, WHITE],
+        ),
+        (
+            wgpu::AddressMode::MirrorRepeat,
+            CpuTextureAddress::MirrorRepeat,
+            [WHITE, BLUE, GREEN, RED],
+        ),
+    ] {
+        gpu.register_external_texture(
+            id,
+            texture_desc(&atlas).with(|desc| desc.sampler.address_mode_u = address),
+        )
+        .unwrap();
+        cpu.register_texture(
+            id,
+            CpuTexture::from_rgba8(4, 1, texels.as_flattened())
+                .unwrap()
+                .with_sampler(CpuSampler {
+                    address: [cpu_address, CpuTextureAddress::ClampToEdge],
+                    ..Default::default()
+                }),
+        );
+        let stats = gpu
+            .prepare(&mut state, &queue, &list, target, SURFACE)
+            .unwrap();
+        if cpu_address == CpuTextureAddress::MirrorRepeat {
+            assert_no_upload(stats);
+        }
+        let pixels = render_pixels(
+            &device,
+            &queue,
+            &gpu,
+            &state,
+            [projection()],
+            (target, None),
+        );
+        let software = render_cpu(&mut cpu, &list, 1.0);
+        for y in [12, 36] {
+            assert_eq!(
+                std::array::from_fn(|i| at(&pixels, 13 + 2 * i as u32, y)),
+                right_tile
+            );
+            assert_eq!(at(&pixels, 100, y), BLUE);
+            assert_eq!(at(&pixels, 115, y), GREEN);
+        }
+        assert_eq!(pixels, software, "{address:?}");
+        write_diff(&format!("nearest-{address:?}"), &pixels, &software);
+    }
+}
+
+fn render_cpu(
+    cpu: &mut fret_cpu::CpuUiRenderer,
+    list: &DrawList,
+    scale_factor: f32,
+) -> Vec<[u8; 4]> {
+    use fret_cpu::{CpuPixelFormat, CpuTarget};
+
+    let mut pixels = vec![[0_u8; 4]; (SIDE * SIDE) as usize];
+    cpu.render(
+        list,
+        CpuTarget {
+            pixels: pixels.as_flattened_mut(),
+            width: SIDE,
+            height: SIDE,
+            stride: SIDE as usize * 4,
+            format: CpuPixelFormat::Rgba8Srgb,
+            scale_factor,
+        },
+        DamageRegion::FULL,
+        &font_resolver(|_| None),
+    )
+    .unwrap();
+    pixels
+}
+
+fn write_diff(name: &str, gpu: &[[u8; 4]], cpu: &[[u8; 4]]) {
+    if std::env::var_os("FRET_GOLDEN_ARTIFACT_DIR").is_some() {
+        let diff: Vec<_> = gpu
+            .iter()
+            .zip(cpu)
+            .map(|(a, b)| std::array::from_fn(|i| a[i].abs_diff(b[i])))
+            .collect();
+        super::paint_slots::write_parity_artifacts(name, gpu, cpu, &diff);
+    }
+}
+
+#[test]
 fn rendering_hooks_match_cpu_and_gpu_at_atlas_edges_and_border_miters() {
     use fret_cpu::{CpuPixelFormat, CpuTarget, CpuTexture, CpuUiRenderer};
     use fret_wgpu::PassTargetKey;

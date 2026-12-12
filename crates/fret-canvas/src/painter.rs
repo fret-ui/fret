@@ -186,6 +186,7 @@ pub struct Painter2D {
 struct StrokeScratch {
     points: Vec<Point>,
     polyline: PolylineScratch,
+    paths: PathCache,
 }
 
 #[derive(Debug, Default)]
@@ -197,8 +198,47 @@ struct PolylineScratch {
 enum Shape<'points> {
     Line(Segment),
     Polygon(&'points [Point], Color),
-    JoinedStroke(&'points [[Point; 3]], Color),
+    JoinedStroke {
+        points: &'points [Point],
+        stroke: Stroke,
+        closed: bool,
+        union: &'points mut StrokeUnion,
+    },
     Circle(Point, f32, Color, Option<Stroke>),
+}
+
+#[derive(Debug, Default)]
+struct PathCache {
+    tolerance: f64,
+    entries: Vec<Option<PathGeometry>>,
+}
+
+#[derive(Debug)]
+enum PathGeometry {
+    Clip(ClipPolygon),
+    Mask(Icon),
+}
+
+impl PathCache {
+    fn emit(
+        &mut self,
+        next: &mut usize,
+        out: &mut DrawList,
+        color: Color,
+        build: impl FnOnce() -> Option<PathGeometry>,
+    ) {
+        // At a fixed tolerance, existing commands visit the same slots even after a push.
+        let index = *next;
+        *next += 1;
+        if index == self.entries.len() {
+            self.entries.push(build());
+        }
+        match self.entries.get(index).and_then(Option::as_ref) {
+            Some(PathGeometry::Clip(clip)) => clipped_fill(out, clip.clone(), color),
+            Some(PathGeometry::Mask(icon)) => out.push_icon(icon, icon.view_box(), color),
+            None => (),
+        }
+    }
 }
 
 impl Painter2D {
@@ -221,12 +261,12 @@ impl Painter2D {
     /// stroke-union scratch buffers are trimmed.
     pub fn clear(&mut self) {
         self.commands.clear();
-        self.stroke
+        let scratch = self
+            .stroke
             .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .polyline
-            .union
-            .trim_idle();
+            .unwrap_or_else(PoisonError::into_inner);
+        scratch.paths.entries.clear();
+        scratch.polyline.union.trim_idle();
     }
 
     /// Appends nondegenerate clockwise triangles to caller-owned storage.
@@ -261,27 +301,49 @@ impl Painter2D {
 
     /// Emits stock SDF quads, polygon clips, and single-coverage path masks. Wrap the call in a
     /// pane clip if the strokes must stay within the viewport.
+    /// Repeated calls at the same tolerance reuse path masks until [`Self::clear`].
     pub fn emit_draw_list(&self, out: &mut DrawList, tolerance: f32) {
-        self.walk(tolerance, |shape| match shape {
+        let mut scratch = self.stroke.lock().unwrap_or_else(PoisonError::into_inner);
+        let StrokeScratch {
+            points,
+            polyline,
+            paths,
+        } = &mut *scratch;
+        let effective_tolerance = tolerance_or_default(tolerance);
+        if paths.tolerance != effective_tolerance {
+            paths.tolerance = effective_tolerance;
+            paths.entries.clear();
+        }
+        let mut next = 0;
+        self.walk(tolerance, points, polyline, |shape| match shape {
             Shape::Line(segment) => segment.emit(out),
             Shape::Polygon(points, color) => {
                 if let Some(clip) = ClipPolygon::new(points) {
                     clipped_fill(out, clip, color);
                 } else {
-                    let outline = polygon_outline(points);
-                    if let Some(clip) = ClipPolygon::new(&outline) {
-                        clipped_fill(out, clip, color);
-                    } else if outline.len() >= 3 {
-                        path_mask(out, std::iter::once(outline.as_slice()), color);
-                    }
+                    paths.emit(&mut next, out, color, || {
+                        let outline = polygon_outline(points);
+                        if let Some(clip) = ClipPolygon::new(&outline) {
+                            Some(PathGeometry::Clip(clip))
+                        } else if outline.len() >= 3 {
+                            path_mask(std::iter::once(outline.as_slice())).map(PathGeometry::Mask)
+                        } else {
+                            None
+                        }
+                    });
                 }
             }
-            Shape::JoinedStroke(triangles, color) => {
-                path_mask(
-                    out,
-                    triangles.iter().map(|triangle| triangle.as_slice()),
-                    color,
-                );
+            Shape::JoinedStroke {
+                points,
+                stroke,
+                closed,
+                union,
+            } => {
+                paths.emit(&mut next, out, stroke.color, || {
+                    let triangles = union.joined_triangles(points, stroke, closed);
+                    path_mask(triangles.iter().map(|triangle| triangle.as_slice()))
+                        .map(PathGeometry::Mask)
+                });
             }
             Shape::Circle(center, radius, color, stroke) => {
                 let outer = radius + stroke.map_or(0.0, |stroke| stroke.width * 0.5);
@@ -305,7 +367,11 @@ impl Painter2D {
     }
 
     fn visit_triangles(&self, tolerance: f32, mut visit: impl FnMut(CanvasTriangle, Rect)) {
-        self.walk(tolerance, |shape| {
+        let mut scratch = self.stroke.lock().unwrap_or_else(PoisonError::into_inner);
+        let StrokeScratch {
+            points, polyline, ..
+        } = &mut *scratch;
+        self.walk(tolerance, points, polyline, |shape| {
             let mut emit = |mut points: [Point; 3], color| {
                 let winding = turn(points[0], points[1], points[2]);
                 if winding == 0.0 {
@@ -329,9 +395,14 @@ impl Painter2D {
                         emit(triangle, color);
                     }
                 }
-                Shape::JoinedStroke(triangles, color) => {
-                    for &triangle in triangles {
-                        emit(triangle, color);
+                Shape::JoinedStroke {
+                    points,
+                    stroke,
+                    closed,
+                    union,
+                } => {
+                    for &triangle in union.joined_triangles(points, stroke, closed) {
+                        emit(triangle, stroke.color);
                     }
                 }
                 Shape::Circle(center, radius, fill, stroke) => {
@@ -366,12 +437,13 @@ impl Painter2D {
         });
     }
 
-    fn walk(&self, tolerance: f32, mut visit: impl FnMut(Shape<'_>)) {
-        let mut scratch = self.stroke.lock().unwrap_or_else(PoisonError::into_inner);
-        let StrokeScratch {
-            points: flattened,
-            polyline: scratch,
-        } = &mut *scratch;
+    fn walk(
+        &self,
+        tolerance: f32,
+        flattened: &mut Vec<Point>,
+        scratch: &mut PolylineScratch,
+        mut visit: impl FnMut(Shape<'_>),
+    ) {
         for command in self.commands() {
             let mut line = |start, end, stroke| {
                 if let Some(segment) = Segment::new(start, end, stroke) {
@@ -633,10 +705,12 @@ fn polyline(
                 }
             }
             [_, _, _, ..] => {
-                visit(Shape::JoinedStroke(
-                    scratch.union.joined_triangles(path, stroke, closed),
-                    stroke.color,
-                ));
+                visit(Shape::JoinedStroke {
+                    points: path,
+                    stroke,
+                    closed,
+                    union: &mut scratch.union,
+                });
             }
             _ => (),
         }
@@ -645,14 +719,8 @@ fn polyline(
 
 /// A single nonzero fill accumulates geometric coverage before applying the tint. Shared mesh
 /// edges cancel within the compound path, including where multiple triangles meet one edge.
-fn path_mask<'points>(
-    out: &mut DrawList,
-    contours: impl Iterator<Item = &'points [Point]> + Clone,
-    color: Color,
-) {
-    let Some(bounds) = point_bounds(contours.clone().flatten().copied()) else {
-        return;
-    };
+fn path_mask<'points>(contours: impl Iterator<Item = &'points [Point]> + Clone) -> Option<Icon> {
+    let bounds = point_bounds(contours.clone().flatten().copied())?;
     let mut data = String::new();
     for contour in contours {
         if let Some(([x, y], rest)) = contour.split_first() {
@@ -663,8 +731,7 @@ fn path_mask<'points>(
             data.push_str("Z ");
         }
     }
-    let icon = Icon::new([IconPath::new(data, IconStyle::Fill)]).with_view_box(bounds);
-    out.push_icon(&icon, bounds, color);
+    Some(Icon::new([IconPath::new(data, IconStyle::Fill)]).with_view_box(bounds))
 }
 
 fn clipped_fill(out: &mut DrawList, clip: ClipPolygon, color: Color) {
@@ -687,4 +754,79 @@ fn solid_quad(out: &mut DrawList, bounds: Rect, color: Color) {
 fn circle_bounds(center: Point, radius: f32) -> Option<Rect> {
     let [x, y] = center;
     bounds(&[[x - radius, y - radius], [x + radius, y + radius]])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fret_render::IconId;
+
+    fn icon_ids(list: &DrawList) -> Vec<IconId> {
+        list.icons().iter().map(Icon::id).collect()
+    }
+
+    #[test]
+    fn painter_reuses_static_path_mask_ids_and_keeps_draw_tints() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Painter2D>();
+
+        let mut builder = super::super::PathBuilder::new();
+        builder
+            .move_to([0.0, 0.0])
+            .cubic_to([0.0, 20.0], [20.0, 20.0], [20.0, 0.0]);
+        let path = CanvasCmd::Path {
+            path: builder.build(),
+            stroke_width: 2.0,
+            color: Color::WHITE,
+        };
+        let polygon = CanvasCmd::Polygon {
+            points: vec![
+                [0.0, 0.0],
+                [8.0, 0.0],
+                [8.0, 4.0],
+                [4.0, 4.0],
+                [4.0, 8.0],
+                [0.0, 8.0],
+            ],
+            fill_color: Color::BLACK,
+            stroke: None,
+        };
+        let mut painter = Painter2D::new();
+        painter.push(path.clone());
+        painter.push(polygon.clone());
+        let mut list = DrawList::new();
+        painter.emit_draw_list(&mut list, 0.25);
+        let expected = icon_ids(&list);
+        assert_eq!(expected.len(), 2);
+        assert!(
+            matches!(list.commands(), [DrawCmd::GlyphRun { color: first, .. }, DrawCmd::GlyphRun { color: second, .. }]
+            if *first == Color::WHITE && *second == Color::BLACK)
+        );
+        for tolerance in [0.25, f32::NAN] {
+            list.clear();
+            painter.emit_draw_list(&mut list, tolerance);
+            assert_eq!(icon_ids(&list), expected);
+        }
+
+        painter.push(polygon);
+        list.clear();
+        painter.emit_draw_list(&mut list, 0.25);
+        assert_eq!(&icon_ids(&list)[..2], expected.as_slice());
+        assert_eq!(list.icons().len(), 3);
+
+        list.clear();
+        painter.emit_draw_list(&mut list, 2.0);
+        let coarse = icon_ids(&list);
+        assert_ne!(coarse[0], expected[0]);
+        list.clear();
+        painter.emit_draw_list(&mut list, 2.0);
+        assert_eq!(icon_ids(&list), coarse);
+
+        painter.clear();
+        painter.push(path);
+        list.clear();
+        painter.emit_draw_list(&mut list, 2.0);
+        assert_eq!(list.icons().len(), 1);
+        assert_ne!(list.icons()[0].id(), coarse[0]);
+    }
 }

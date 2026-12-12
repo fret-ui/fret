@@ -285,6 +285,10 @@ impl CpuUiRenderer {
         } else {
             0
         };
+        let mut replay = [PixelRect::default(); DamageRegion::MAX_RECTS];
+        for (region, &dirty) in replay.iter_mut().zip(dirty) {
+            *region = dirty.expand(halo, extent);
+        }
         let material = self.material.as_deref();
         let stats = self.scene.prepare(
             &Setup {
@@ -292,8 +296,7 @@ impl CpuUiRenderer {
                 fonts,
                 textures: &self.textures,
                 material,
-                dirty,
-                halo,
+                replay: &replay[..count],
                 extent,
                 scale,
                 backdrop: self.backdrop,
@@ -429,4 +432,238 @@ fn native_bands(
         touched.fetch_add(frame.render_band(scratch, band, dirty), Ordering::Relaxed);
     });
     touched.into_inner()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use font_test_data::{AHEM, CBDT, NOTO_SERIF_DISPLAY_TRIMMED};
+    use fret_render::{
+        Affine2d, BlendMode, ClipShape, DrawCmd, FontSource, GlyphKey, GlyphRunSource,
+        PositionedGlyph, SnapMode, font_resolver,
+    };
+    use skrifa::{FontRef, MetadataProvider};
+
+    use super::*;
+
+    const WIDTH: usize = 128;
+    const HEIGHT: usize = 64;
+
+    fn font_source(data: &[u8]) -> FontSource<'_> {
+        FontSource {
+            data,
+            index: 0,
+            normalized_coords: &[],
+            embolden: false,
+            skew_degrees: None,
+        }
+    }
+
+    fn glyph(data: &[u8], ch: char, size: f32, [x, y]: [f32; 2]) -> PositionedGlyph {
+        let face = FontRef::new(data).unwrap();
+        PositionedGlyph {
+            key: GlyphKey {
+                glyph_id: face.charmap().map(ch).unwrap().to_u32() as u16,
+                size_px_q4: (size * 16.0) as u16,
+                ..GlyphKey::default()
+            },
+            x,
+            y,
+        }
+    }
+
+    fn render_text(
+        renderer: &mut CpuUiRenderer,
+        list: &DrawList,
+        fonts: &dyn FontResolver,
+        pixels: &mut [u8],
+        scale_factor: f32,
+        damage: DamageRegion,
+    ) -> CpuFrameStats {
+        renderer
+            .render(
+                list,
+                CpuTarget {
+                    pixels,
+                    width: WIDTH as u32,
+                    height: HEIGHT as u32,
+                    stride: WIDTH * 4,
+                    format: CpuPixelFormat::Rgba8Srgb,
+                    scale_factor,
+                },
+                damage,
+                fonts,
+            )
+            .unwrap()
+    }
+
+    fn check_dirty_pixel(
+        list: &DrawList,
+        fonts: &dyn FontResolver,
+        scale: f32,
+        [x, y]: [usize; 2],
+        clear: Color,
+    ) -> u8 {
+        let render = |damage| {
+            let mut pixels = vec![17; WIDTH * HEIGHT * 4];
+            let mut renderer = CpuUiRenderer::new();
+            renderer.set_clear_color(clear);
+            render_text(&mut renderer, list, fonts, &mut pixels, scale, damage);
+            let start = (y * WIDTH + x) * 4;
+            <[u8; 4]>::try_from(&pixels[start..start + 4]).unwrap()
+        };
+        let dirty = Rect::new(x as f32 / scale, y as f32 / scale, 1.0 / scale, 1.0 / scale);
+        let expected = render(DamageRegion::FULL);
+        assert_eq!(render(DamageRegion::from(dirty)), expected);
+        expected[3]
+    }
+
+    #[test]
+    fn small_disjoint_damage_does_not_rasterize_offscreen_text() {
+        let glyphs = [
+            glyph(AHEM, 'A', 24.0, [43.0, 36.0]),
+            glyph(AHEM, 'B', 24.0, [72.0, 36.0]),
+        ];
+        let mut list = DrawList::new();
+        list.push_glyph_run(&glyphs, Color::WHITE);
+        let fonts = font_resolver(|_| Some(font_source(AHEM)));
+        let mut damage = DamageRegion::from(Rect::new(6.0, 24.0, 1.0, 1.0));
+        damage.add(Rect::new(115.0, 24.0, 1.0, 1.0));
+        let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+        let mut renderer = CpuUiRenderer::new();
+
+        for _ in 0..2 {
+            let stats = render_text(&mut renderer, &list, &fonts, &mut pixels, 1.0, damage);
+            assert_eq!(stats.pixels_touched, 2);
+            assert_eq!(renderer.glyphs.rasterizations, 0);
+            assert_eq!(renderer.glyphs.resident_bytes(), 0);
+        }
+
+        let mut stroked = DrawList::new();
+        let run = stroked.append_glyphs_at(&glyphs, [0.0; 2]);
+        stroked.push_glyph_pass(run, Color::WHITE, [0.0; 2], 6.0);
+        render_text(&mut renderer, &stroked, &fonts, &mut pixels, 1.0, damage);
+        assert_eq!(renderer.glyphs.rasterizations, 0);
+
+        render_text(
+            &mut renderer,
+            &list,
+            &fonts,
+            &mut pixels,
+            1.0,
+            DamageRegion::FULL,
+        );
+        assert_eq!(renderer.glyphs.rasterizations, 2);
+        assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
+
+        list.clear();
+        list.push_glyph_run(&glyphs[..1], Color::WHITE);
+        render_text(&mut renderer, &list, &fonts, &mut pixels, 1.0, damage);
+        // The masks have the same size. The offscreen hit must leave A as the oldest.
+        let one_mask = renderer.glyphs.resident_bytes() / 2;
+        renderer.glyphs.set_max_bytes(one_mask);
+        list.clear();
+        list.push_glyph_run(&glyphs[1..], Color::WHITE);
+        render_text(
+            &mut renderer,
+            &list,
+            &fonts,
+            &mut pixels,
+            1.0,
+            DamageRegion::FULL,
+        );
+        assert_eq!(renderer.glyphs.rasterizations, 2);
+    }
+
+    #[test]
+    fn private_text_under_an_empty_or_disjoint_clip_skips_font_resolution() {
+        let lookups = Cell::new(0);
+        let fonts = font_resolver(|_| {
+            lookups.set(lookups.get() + 1);
+            Some(font_source(AHEM))
+        });
+        let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+        let mut renderer = CpuUiRenderer::new();
+        for clip in [Rect::default(), Rect::new(41.0, 0.0, 44.0, 64.0)] {
+            let mut list = DrawList::new();
+            list.push(DrawCmd::PushClip(ClipShape::rect(clip)));
+            list.append_glyphs_at(&[glyph(AHEM, 'A', 14.0, [52.0, 36.0])], [0.0; 2]);
+            list.push_glyph_pass(
+                GlyphRunSource::PrivateText { start: 0, count: 1 },
+                Color::WHITE,
+                [0.0; 2],
+                0.0,
+            );
+            list.push(DrawCmd::PopClip);
+            let damage = DamageRegion::from(Rect::new(6.0, 24.0, 1.0, 1.0));
+            render_text(&mut renderer, &list, &fonts, &mut pixels, 1.0, damage);
+            assert_eq!(lookups.get(), 0);
+            assert!(renderer.private_glyphs.is_none());
+        }
+    }
+
+    #[test]
+    fn dirty_text_uses_ink_bearing_instead_of_its_pen() {
+        let font = NOTO_SERIF_DISPLAY_TRIMMED;
+        let fonts = font_resolver(|_| Some(font_source(font)));
+        let mut list = DrawList::new();
+        list.push_glyph_run(&[glyph(font, 'j', 80.0, [40.0, 44.0])], Color::WHITE);
+        assert!(check_dirty_pixel(&list, &fonts, 1.0, [39, 62], Color::TRANSPARENT) > 0);
+    }
+
+    #[test]
+    fn dirty_text_keeps_transformed_fill_and_stroke_ink() {
+        let fonts = font_resolver(|_| Some(font_source(AHEM)));
+        let transform = Affine2d::from_cols([1.0, 0.5], [-0.5, 1.0], [14.25, 1.5]);
+        for (stroke, pixel) in [(0.0, [29, 32]), (6.0, [25, 30])] {
+            let mut list = DrawList::new();
+            list.push_transform_with_snap(transform.matrix(), SnapMode::Preserve);
+            let run = list.append_glyphs_at(&[glyph(AHEM, 'A', 24.0, [14.0, 24.0])], [0.0; 2]);
+            list.push_glyph_pass(run, Color::WHITE, [2.0, 1.0], stroke);
+            list.push(DrawCmd::PopTransform);
+            assert!(check_dirty_pixel(&list, &fonts, 1.25, pixel, Color::TRANSPARENT) > 0);
+        }
+    }
+
+    #[test]
+    fn dirty_backdrop_replays_text_in_its_halo() {
+        let fonts = font_resolver(|_| Some(font_source(AHEM)));
+        let mut list = DrawList::new();
+        list.push_glyph_run(&[glyph(AHEM, 'A', 24.0, [48.0, 36.0])], Color::WHITE);
+        list.push(DrawCmd::BackdropBlur {
+            bounds: Rect::new(45.0, 24.0, 1.0, 1.0),
+            corners: Default::default(),
+            radius: 4.0,
+            opacity: 1.0,
+            saturation: 1.0,
+        });
+        assert!(check_dirty_pixel(&list, &fonts, 1.0, [45, 24], Color::TRANSPARENT) > 0);
+    }
+
+    #[test]
+    fn dirty_text_without_outline_bounds_replays_bitmap_ink() {
+        let fonts = font_resolver(|_| Some(font_source(CBDT)));
+        let mut list = DrawList::new();
+        list.push_glyph_run(&[glyph(CBDT, '😀', 32.0, [32.0, 42.0])], Color::WHITE);
+        assert!(check_dirty_pixel(&list, &fonts, 1.0, [45, 29], Color::TRANSPARENT) > 0);
+    }
+
+    #[test]
+    fn dirty_destination_mask_keeps_its_bounds_from_offscreen_text() {
+        let fonts = font_resolver(|_| Some(font_source(AHEM)));
+        let mut list = DrawList::new();
+        list.push(DrawCmd::PushLayer {
+            opacity: 1.0,
+            blend_mode: BlendMode::DstIn,
+            bounds: Rect::new(8.0, 0.0, 2.0, 64.0),
+            color_matrix: None,
+        });
+        list.push_glyph_run(&[glyph(AHEM, 'A', 24.0, [80.0, 40.0])], Color::WHITE);
+        list.push(DrawCmd::PopLayer);
+        assert_eq!(
+            check_dirty_pixel(&list, &fonts, 1.0, [40, 24], Color::WHITE),
+            0
+        );
+    }
 }
