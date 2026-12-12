@@ -49,24 +49,25 @@ impl PreparedPoolSlot {
         }
     }
 
-    pub(in crate::patch) fn new_parent_overlays(
-        &self,
+    pub(in crate::patch) fn parent_overlay_changes(
+        &mut self,
         slot: &MountedBlueprint,
         tree: &UiTree,
+        store: &DataStore,
         rebind: bool,
-    ) -> usize {
+    ) -> (usize, &[NodeId]) {
         #[cfg(feature = "source")]
         if let PoolUpdate::Bundle {
             prepared: Some(prepared),
             ..
-        } = &self.0
+        } = &mut self.0
             && let Some(mount) = &slot.mounted_bundle
         {
-            return prepared.new_row_parent_overlays(mount, tree, rebind);
+            return prepared.row_parent_overlay_changes(mount, tree, store, rebind);
         }
         #[cfg(not(feature = "source"))]
-        let _ = (slot, tree, rebind);
-        0
+        let _ = (slot, tree, store, rebind);
+        (0, &[])
     }
 }
 
@@ -606,6 +607,11 @@ impl MountedBlueprint {
             .as_ref()
             .ok_or(VirtualRowPoolError::Detached)?;
         let environment = store.surface_environment(self.tree, self.surface);
+        let admission = admission.or_else(|| {
+            mount
+                .row_needs_portal_admission(tree, store, environment)
+                .then_some(ReconcileAdmission::RowWindow)
+        });
         let prepared = if let Some(admission) = admission {
             let bundle = program
                 .bundle()

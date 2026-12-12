@@ -530,7 +530,6 @@ struct WindowScratch {
 struct WindowAssignment {
     slot: usize,
     rebind: bool,
-    values_changed: bool,
 }
 
 struct WindowRow<'values, K> {
@@ -1094,6 +1093,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             }
         };
         store.start_atomic_publish(prepared.closing_layers());
+        store.release_reserved_overlays(tree);
         if let Err(error) = self.publish_window_inner(tree, &mut store, prepared) {
             store.reject_publication(tree);
             return Err(error);
@@ -1233,7 +1233,6 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             scratch.assignments.push(WindowAssignment {
                 slot: index,
                 rebind: row.survivor.is_none(),
-                values_changed: false,
             });
         }
         let parked: SmallVec<[usize; 32]> = scratch
@@ -1244,13 +1243,12 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             .collect();
         store
             .prepare_mount(MountToken::default(), |store| {
-                for (assignment, row) in scratch.assignments.iter_mut().zip(&window) {
+                for (assignment, row) in scratch.assignments.iter().zip(&window) {
                     if let Some(slot) = self.slots.get(assignment.slot) {
                         if assignment.rebind {
                             slot.write(store, row.values);
                         } else if authoritative {
-                            assignment.values_changed =
-                                write_fields(store, &slot.fields, row.values);
+                            write_fields(store, &slot.fields, row.values);
                         }
                     }
                 }
@@ -1263,11 +1261,11 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         let mut changes = SmallVec::with_capacity(window.len());
         let mut scopes = 0;
         let mut overlays = 0usize;
+        let mut closing = SmallVec::<[NodeId; 4]>::new();
         for (assignment, row) in scratch.assignments.iter().zip(window) {
             let WindowAssignment {
                 slot: index,
                 rebind,
-                values_changed,
             } = *assignment;
             let WindowRow {
                 key,
@@ -1277,13 +1275,20 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             } = row;
             let change = if index < resident {
                 let slot = &self.slots[index];
-                let plan = slot.mount.prepare_pool_update(
+                // Admission may repeat after the row's field writes have already staged.
+                let values_changed = slot
+                    .fields
+                    .iter()
+                    .any(|&path| store.staged_path_changed(path));
+                let mut plan = slot.mount.prepare_pool_update(
                     tree,
                     store,
                     (slot.current_key.is_none(), rebind || values_changed),
                 )?;
-                overlays =
-                    overlays.saturating_add(plan.new_parent_overlays(&slot.mount, tree, rebind));
+                let (openings, releases) =
+                    plan.parent_overlay_changes(&slot.mount, tree, store, rebind);
+                overlays = overlays.saturating_add(openings);
+                closing.extend_from_slice(releases);
                 SlotChange::Existing {
                     key,
                     index,
@@ -1322,8 +1327,9 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             container,
             overlays,
             retiring.iter().map(|&index| self.slots[index].mount.root()),
+            &closing,
         )?;
-        store.admit_row_theme_growth(tree, Some(container), scopes)?;
+        store.admit_row_theme_growth(tree, container, scopes)?;
         Ok(PreparedRowWindow {
             owner,
             batch,
@@ -1447,6 +1453,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
     }
 
     /// Stages the initial slots for a new pool in the current parent publication.
+    /// `container_anchor` is the target container or its nearest retained ancestor.
     /// A row with no key is prebuilt and parked. The optional alternate value is
     /// used only when a supplied field cannot be stored in the declared field domain.
     #[doc(hidden)]
@@ -1454,6 +1461,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         &self,
         tree: &mut UiTree,
         store: &mut DataStore,
+        container_anchor: NodeId,
         (themes, rtl): (ThemeStack, bool),
         rows: impl IntoIterator<
             Item = (
@@ -1516,7 +1524,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 plan,
             });
         }
-        store.admit_row_theme_growth(tree, None, scopes)?;
+        store.admit_row_theme_growth(tree, container_anchor, scopes)?;
         Ok(prepared)
     }
 

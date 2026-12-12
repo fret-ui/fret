@@ -743,14 +743,7 @@ impl BranchInputs {
         let samples = readers
             .layout
             .keys()
-            .map(|&node| {
-                (
-                    node,
-                    mount
-                        .queries
-                        .extents(node, mount.nodes[node].identity, tree),
-                )
-            })
+            .map(|&node| (node, mount.queries.extents(node, tree)))
             .collect();
         let direction = Directions::new(tree, readers.direction.keys().copied());
         let locale = (!readers.locale.is_empty()).then(|| LocaleKey::sample(store));
@@ -809,9 +802,7 @@ impl BranchInputs {
         );
         if self.layout != layout {
             for (node, sample) in &mut self.samples {
-                let next = mount
-                    .queries
-                    .extents(*node, mount.nodes[*node].identity, tree);
+                let next = mount.queries.extents(*node, tree);
                 if *sample != next {
                     *sample = next;
                     mark(&self.readers.layout[node]);
@@ -1236,7 +1227,7 @@ fn portal_property(name: &str, portal: bool, endpoint: bool) -> bool {
     endpoint
         && matches!(
             name,
-            "visible" | "display" | "disabled" | "aria_hidden" | "open" | "modal"
+            "visible" | "display" | "disabled" | "a11y" | "aria_hidden" | "open" | "modal"
         )
         || name.starts_with("@portal_host:")
         || portal

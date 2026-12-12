@@ -1033,6 +1033,113 @@ export component Main() { col &panel }
 }
 
 #[test]
+fn initial_theme_rows_wait_for_their_exiting_ancestor_to_reopen() {
+    use fret_data::{
+        BlueprintError, VirtualRowPool,
+        patch::{MountPublication, PreparedRowPoolMount, ResidentMountCandidate},
+    };
+    use smallvec::SmallVec;
+
+    struct Resident {
+        container: NodeId,
+        pool: VirtualRowPool<u32>,
+        plan: Option<PreparedRowPoolMount<u32>>,
+    }
+
+    impl MountPublication for Resident {
+        fn has_resident_mounts(&self, _: &MountedBlueprint, _: bool) -> bool {
+            true
+        }
+
+        fn prepare_resident_mounts(
+            &mut self,
+            tree: &mut UiTree,
+            store: &mut DataStore,
+            _: &MountedBlueprint,
+            _: &ResidentMountCandidate<'_>,
+        ) -> Result<SmallVec<[NodeId; 4]>, BlueprintError> {
+            self.plan = Some(
+                self.pool
+                    .prepare_initial_window(
+                        tree,
+                        store,
+                        self.container,
+                        (Default::default(), false),
+                        [(Some(1), &[][..], None)],
+                        |_, _| Ok(()),
+                    )
+                    .map_err(|error| BlueprintError::new(Default::default(), error.to_string()))?,
+            );
+            Ok(SmallVec::new())
+        }
+
+        fn publish_resident_mounts(
+            &mut self,
+            tree: &mut UiTree,
+            store: &mut DataStore,
+            _: &MountedBlueprint,
+        ) {
+            self.pool.publish_initial_window(
+                tree,
+                store,
+                self.container,
+                self.plan.take().unwrap(),
+            );
+        }
+    }
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut source = mount(
+        &mut tree,
+        &mut store,
+        "initial_row_themes",
+        r##"@fret(1)
+tokens Palette { ink: Color = #000 }
+theme light for Palette { ink = #fff }
+export component Row() { frame &card(bg: $Palette.ink) @theme(apply: light) }
+export component Main() { col &ancestor { col &panel } }
+"##,
+    );
+    let [ancestor, container] = ["ancestor", "panel"].map(|name| source.named_node(name).unwrap());
+    let mut resident = Resident {
+        container,
+        pool: VirtualRowPool::new(source.module().clone(), "Row", 1, [] as [&str; 0])
+            .with_presenting_surface(source.presenting_surface()),
+        plan: None,
+    };
+    let _ = source.take_delta(&mut store);
+    assert!(tree.reserve_exit_snapshots(1));
+    let exit = tree.begin_exit_snapshot(ancestor, 1).unwrap();
+    let revision = store.value_revision();
+
+    let error = store
+        .publish_mounts_with(&mut tree, [&mut source], None, true, &mut resident)
+        .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("theme anchor is inside an exiting snapshot"),
+        "{error}"
+    );
+    assert!(tree.is_exiting_snapshot(container));
+    assert!(tree.children(container).is_empty());
+    assert_eq!(resident.pool.resident_slots(), 0);
+    assert_eq!(source.take_delta(&mut store), MountDelta::default());
+    assert_eq!(store.value_revision(), revision);
+
+    assert!(tree.cancel_exit_snapshot(exit));
+    store
+        .publish_mounts_with(&mut tree, [&mut source], None, true, &mut resident)
+        .unwrap();
+    let row = resident.pool.row_mount(&1).unwrap();
+    assert_eq!(tree.children(container), [row.root()]);
+    assert!(
+        tree.node_theme_scope(row.named_node("card").unwrap())
+            .is_some()
+    );
+}
+
+#[test]
 fn full_theme_pool_admits_mixed_additions_and_releases_in_either_parent_order() {
     use fret_core::runtime::ThemeContextId;
     use fret_data::runtime::{BundleMountOptions, FretBundle};
@@ -1463,6 +1570,8 @@ fn same_key_virtual_portal_opening_obeys_the_joint_overlay_limit() {
         r#"frame(key: "popup", w: 20px, h: 20px, open: item) @portal(to: &host)"#,
         r#"frame &anchor(w: 20px, h: 20px, disabled: !item)
            frame(key: "popup", w: 20px, h: 20px) @portal(to: &host) @anchor_to(&anchor)"#,
+        r#"frame &anchor(w: 20px, h: 20px) { when !item { a11y: .decorative } }
+           frame(key: "popup", w: 20px, h: 20px) @portal(to: &host) @anchor_to(&anchor)"#,
     ] {
         assert_atomic_virtual_portal_opening(portal);
     }
@@ -1570,6 +1679,7 @@ export component Main() {
         .unwrap();
     let ingress = store.enable_ingress();
     ingress.submit(shown, true.into());
+    let revision = store.value_revision();
 
     let error = store
         .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
@@ -1585,6 +1695,7 @@ export component Main() {
     assert!(binary.named_node("detail").is_none());
     assert_eq!(source.take_delta(&mut store), MountDelta::default());
     assert_eq!(binary.take_delta(), MountDelta::default());
+    assert_eq!(store.value_revision(), revision);
     assert_eq!(store.get(shown), Some(&false.into()));
     assert!(tree.has_input_output());
     assert!(!ingress.is_empty());
@@ -1599,6 +1710,220 @@ export component Main() {
     assert!(tree.opening_id(peer).is_none());
     assert!(binary.named_node("detail").is_some());
     assert!(ingress.is_empty());
+    assert!(!tree.has_input_output());
+}
+
+#[test]
+fn retained_pooled_row_and_peer_swap_portals_at_the_shared_limit() {
+    use fret_data::{
+        BlueprintError, VirtualRowPool,
+        patch::{MountPublication, PreparedRowWindow, ResidentMountCandidate},
+        runtime::{BundleMountOptions, FretBundle},
+    };
+    use smallvec::SmallVec;
+
+    struct Resident {
+        container: NodeId,
+        pool: VirtualRowPool<u32>,
+        shown: bool,
+        plan: Option<PreparedRowWindow<u32>>,
+    }
+
+    impl MountPublication for Resident {
+        fn has_resident_mounts(&self, _: &MountedBlueprint, _: bool) -> bool {
+            true
+        }
+
+        fn prepare_resident_mounts(
+            &mut self,
+            tree: &mut UiTree,
+            store: &mut DataStore,
+            _: &MountedBlueprint,
+            _: &ResidentMountCandidate<'_>,
+        ) -> Result<SmallVec<[NodeId; 4]>, BlueprintError> {
+            let fields = [self.shown.into()];
+            let plan = self
+                .pool
+                .prepare_window(tree, store, self.container, [(7, &fields[..])], true)
+                .map_err(|error| BlueprintError::new(Default::default(), error.to_string()))?;
+            let closing = plan.closing_layers().collect();
+            self.plan = Some(plan);
+            Ok(closing)
+        }
+
+        fn publish_resident_mounts(
+            &mut self,
+            tree: &mut UiTree,
+            store: &mut DataStore,
+            _: &MountedBlueprint,
+        ) {
+            self.pool
+                .publish_window(tree, store, self.plan.take().unwrap());
+        }
+    }
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let shown = store.path("shown");
+    assert!(store.set(shown, false.into()));
+    let mut source = mount(
+        &mut tree,
+        &mut store,
+        "row_portal_swap",
+        r#"@fret(1)
+export component Row() {
+    state shown: Bool = true
+    stack &host(w: 100px, h: 100px) @portal_host(space: .local, clip: .panel, modal: .local) {
+        frame &popup(w: 20px, h: 20px, visible: shown) @portal(to: &host)
+    }
+}
+export component Main() { col &list }
+"#,
+    );
+    let mut peer = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly shown: Bool
+export component Main() {
+    stack &host(w: 100px, h: 100px) @portal_host(space: .local, clip: .panel, modal: .local) {
+        frame &popup(w: 20px, h: 20px, open: shown) @portal(to: &host)
+    }
+}
+"#,
+    )
+    .unwrap()
+    .mount(
+        "Main",
+        &mut tree,
+        &mut store,
+        BundleMountOptions {
+            extern_paths: &[shown],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let lifetime = std::sync::Arc::new(());
+    tree.set_mount_interaction_limits(root, std::sync::Arc::downgrade(&lifetime), 1, 0)
+        .unwrap();
+    let wrapper = tree.spawn(NodeKind::Box, NodeStyle::default());
+    tree.append_child(root, wrapper).unwrap();
+    // The shallower peer publishes before the row, so the swap needs pre-release.
+    tree.append_child(wrapper, source.root()).unwrap();
+    tree.append_child(root, peer.root()).unwrap();
+    let container = source.named_node("list").unwrap();
+    let mut resident = Resident {
+        container,
+        pool: VirtualRowPool::new(source.module().clone(), "Row", 1, ["shown"]),
+        shown: true,
+        plan: None,
+    };
+    resident
+        .pool
+        .reconcile(&mut tree, &mut store, container, [(7, &[true.into()][..])])
+        .unwrap();
+    let token = resident.pool.slot_token(&7).unwrap();
+    let row_popup = resident
+        .pool
+        .row_mount(&7)
+        .unwrap()
+        .named_node("popup")
+        .unwrap();
+    let peer_popup = peer.named_node("popup").unwrap();
+    assert!(tree.opening_id(row_popup).is_some());
+    assert!(tree.opening_id(peer_popup).is_none());
+
+    let ingress = store.enable_ingress();
+    for (row_shown, winner, loser) in [
+        (false, peer_popup, row_popup),
+        (true, row_popup, peer_popup),
+    ] {
+        resident.shown = row_shown;
+        ingress.submit(shown, (!row_shown).into());
+        store
+            .publish_mounts_and_bundles_with(
+                &mut tree,
+                [&mut source],
+                [&mut peer],
+                None,
+                true,
+                &mut resident,
+            )
+            .unwrap();
+        assert_eq!(resident.pool.slot_token(&7), Some(token));
+        assert_eq!(
+            resident.pool.row_mount(&7).unwrap().named_node("popup"),
+            Some(row_popup)
+        );
+        assert!(tree.opening_id(winner).is_some());
+        assert!(tree.retained_opening_id(loser).is_none());
+        assert_eq!(
+            tree.layers()
+                .paint_order()
+                .map(|layer| layer.root)
+                .collect::<Vec<_>>(),
+            [winner]
+        );
+        assert!(ingress.is_empty());
+    }
+}
+
+#[test]
+fn guarded_refresh_releases_a_retained_rows_portal_before_opening_a_new_rows_portal() {
+    use fret_data::VirtualRowPool;
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mount = mount(
+        &mut tree,
+        &mut store,
+        "guarded_portal_swap",
+        r#"@fret(1)
+export component Row() {
+    state shown: Bool = true
+    stack &host(w: 100px, h: 100px) @portal_host(space: .local, clip: .panel, modal: .local) {
+        frame &popup(w: 20px, h: 20px, visible: shown) @portal(to: &host)
+    }
+}
+export component Main() { col &list }
+"#,
+    );
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let lifetime = std::sync::Arc::new(());
+    tree.set_mount_interaction_limits(root, std::sync::Arc::downgrade(&lifetime), 1, 0)
+        .unwrap();
+    tree.append_child(root, mount.root()).unwrap();
+    let list = mount.named_node("list").unwrap();
+    let mut pool = VirtualRowPool::new(mount.module().clone(), "Row", 2, ["shown"]);
+    let shown = [true.into()];
+    pool.reconcile(&mut tree, &mut store, list, [(1, &shown[..])])
+        .unwrap();
+    let token = pool.slot_token(&1).unwrap();
+    let old = pool.row_mount(&1).unwrap().named_node("popup").unwrap();
+    let opening = tree.opening_id(old).unwrap();
+
+    assert!(
+        pool.refresh_guarded(&tree, &mut store, token, &[false.into()])
+            .unwrap()
+    );
+    assert_eq!(tree.opening_id(old), Some(opening));
+    pool.reconcile(
+        &mut tree,
+        &mut store,
+        list,
+        [(2, &shown[..]), (1, &shown[..])],
+    )
+    .unwrap();
+
+    assert_eq!(pool.slot_token(&1), Some(token));
+    assert_eq!(pool.row_mount(&1).unwrap().named_node("popup"), Some(old));
+    assert!(tree.retained_opening_id(old).is_none());
+    let new = pool.row_mount(&2).unwrap().named_node("popup").unwrap();
+    assert!(tree.opening_id(new).is_some());
+    assert_eq!(
+        tree.layers()
+            .paint_order()
+            .map(|layer| layer.root)
+            .collect::<Vec<_>>(),
+        [new]
+    );
 }
 
 #[test]

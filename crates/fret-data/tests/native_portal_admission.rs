@@ -1078,6 +1078,70 @@ export component Main() {
 }
 
 #[test]
+fn anchorless_child_portal_keeps_its_exit_when_the_nested_host_closes() {
+    let source = r#"@fret(1)
+extern readonly shown: Bool
+keyframes fade { from { opacity: 1.0 }; to { opacity: 0.0 } }
+export component Main() {
+    stack &host(w: 160px, h: 120px) @portal_host(space: .local, clip: .panel, modal: .local) {
+        frame &parent(w: 100px, h: 80px, open: shown) @portal(to: &host) {
+            stack &nested(w: 60px, h: 40px) @portal_host(space: .local, clip: .panel, modal: .local)
+        }
+        frame &child(w: 20px, h: 20px) @portal(to: &nested)
+            @animation(frames: fade, duration: 100ms, track: "fade", phase: .exit)
+    }
+}
+"#;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let shown = store.path("shown");
+    assert!(store.set(shown, true.into()));
+    let mut mount = mount_blueprint(
+        &mut tree,
+        &mut store,
+        parse_blueprint(source).unwrap(),
+        "Main",
+        None,
+    )
+    .unwrap();
+    let [parent, nested, child] =
+        ["parent", "nested", "child"].map(|name| mount.named_node(name).unwrap());
+    layout(&mut tree, mount.root());
+    let opening = tree.opening_id(child).unwrap();
+    let policy = tree.declarative_portal_spec(child).unwrap();
+    assert_eq!(policy.host.panel(), nested);
+    assert!(policy.anchor.is_none());
+    assert!(
+        tree.scope_tree()
+            .presentation_scope(child)
+            .unwrap()
+            .logical_opener
+            .is_none()
+    );
+    assert!(tree.opening_id(parent).is_some());
+    assert!(!tree.can_retain_exit(parent));
+    assert!(tree.can_retain_exit(child));
+
+    assert!(store.set(shown, false.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(tree.layer_surface(parent).is_none());
+    assert!(tree.is_exit_snapshot_root(child));
+    assert_eq!(tree.retained_opening_id(child), Some(opening));
+    assert!(tree.opening_id(child).is_none());
+    assert!(!tree.is_available(child));
+
+    assert!(tree.tick_animations(0.05));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(tree.is_exit_snapshot_root(child));
+    assert_eq!(tree.retained_opening_id(child), Some(opening));
+    let _ = tree.tick_animations(0.06);
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(tree.retained_opening_id(child).is_none());
+    assert!(store.set(shown, true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_ne!(tree.opening_id(child).unwrap(), opening);
+}
+
+#[test]
 fn standalone_dialog_modality_and_safe_focus_follow_the_wrapper() {
     for (wrapper, modal_prop, layer_prop, kind) in [
         ("Dialog", ", modal: false", "", LayerKind::Popover),

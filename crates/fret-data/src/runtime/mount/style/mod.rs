@@ -129,11 +129,9 @@ impl<'a> Inputs<'a> {
             container_units: false,
             override_guards: None,
             container: node
-                .zip(retained)
+                .filter(|_| retained.is_some())
                 .zip(tree)
-                .map_or([None; 2], |((index, node), tree)| {
-                    mount.queries.extents(index, node.identity, tree)
-                }),
+                .map_or([None; 2], |(index, tree)| mount.query_extents(index, tree)),
         }
     }
 

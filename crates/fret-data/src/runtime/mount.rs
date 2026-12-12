@@ -1369,12 +1369,7 @@ impl FretBundle {
             decorators: Vec::new(),
             portal_sites: Vec::new(),
             portal_bindings: BTreeMap::new(),
-            queries: queries::Queries::with_settled_extents(
-                prior
-                    .and_then(|(_, reconcile)| reconcile.settled_extents)
-                    .cloned()
-                    .unwrap_or_default(),
-            ),
+            queries: Default::default(),
             package: options
                 .package
                 .map(|name| blake3_128_domain(DOMAIN_PKGID, name.as_bytes(), &[])),
@@ -1407,7 +1402,7 @@ impl FretBundle {
                 id,
                 options.parameters,
                 options.input_roles,
-                prior.and_then(|(mount, options)| (!options.reset).then_some((mount, options))),
+                prior,
                 #[cfg(feature = "source")]
                 row_seed,
             )?;

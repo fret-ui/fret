@@ -98,7 +98,7 @@ impl LengthUnit {
         UNITS.into_iter().find(|unit| unit.tag() == tag)
     }
 
-    fn viewport(self) -> bool {
+    pub(in crate::runtime) fn viewport(self) -> bool {
         matches!(self, Self::Vw | Self::Vh | Self::Vmin | Self::Vmax)
     }
 }
@@ -111,6 +111,11 @@ pub(in crate::runtime) enum LengthValue {
 }
 
 impl LengthValue {
+    pub(in crate::runtime) fn from_bits(bits: u64) -> Option<Self> {
+        let unit = LengthUnit::from_tag((bits >> 32) as u32)?;
+        Some(Self::Unit(unit, f32::from_bits(bits as u32)))
+    }
+
     pub(in crate::runtime) fn terms(self) -> impl Iterator<Item = (LengthUnit, f32)> {
         let (terms, single) = match self {
             Self::Unit(unit, value) => (self.lanes(), (value == 0.0).then_some(unit)),
@@ -166,7 +171,7 @@ impl LengthValue {
         Ok(Self::Unit(unit, value))
     }
 
-    pub(super) fn has_percent(self) -> bool {
+    pub(in crate::runtime) fn has_percent(self) -> bool {
         self.terms().any(|(unit, _)| unit == LengthUnit::Percent)
     }
 
@@ -244,7 +249,11 @@ impl LengthValue {
         }
     }
 
-    fn pixels(self, viewport: Option<ViewportMetrics>, density: f32) -> VmResult<f64> {
+    pub(in crate::runtime) fn pixels(
+        self,
+        viewport: Option<ViewportMetrics>,
+        density: f32,
+    ) -> VmResult<f64> {
         let mut pixels = 0.0;
         for (unit, coefficient) in self.terms() {
             let factor = match unit {
@@ -486,10 +495,8 @@ impl<'a> Track<'a> {
 }
 
 pub(super) fn sizing_bits<'a>(scope: Scope<'a>, ty: u16, bits: u64) -> VmResult<Payload<'a>> {
-    let code = (bits >> 32) as u32;
-    let number = f32::from_bits(bits as u32);
-    if let Some(unit) = LengthUnit::from_tag(code) {
-        let length = scope.length(LengthValue::Unit(unit, number))?;
+    if let Some(length) = LengthValue::from_bits(bits) {
+        let length = scope.length(length)?;
         return match ty {
             TY_LENGTH_ID => Ok(Payload::Length(length)),
             TY_SIZE_SPEC_ID => Ok(Payload::Size(SizeAtom::Length(length))),
@@ -497,6 +504,8 @@ pub(super) fn sizing_bits<'a>(scope: Scope<'a>, ty: u16, bits: u64) -> VmResult<
             _ => Err(VmFault::Type),
         };
     }
+    let code = (bits >> 32) as u32;
+    let number = f32::from_bits(bits as u32);
     let atom = match (code, number) {
         (0, 0.0) => SizeAtom::Auto,
         (1, 0.0) => SizeAtom::Fit,

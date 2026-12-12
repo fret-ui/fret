@@ -1133,7 +1133,7 @@ impl DataStore {
                 mount,
                 program.unwrap_or(&mount.program),
                 &desired.nodes.0,
-                Some(mount.root),
+                (Some(mount.root), mount.root),
                 &[],
             )
             .rev()
@@ -1232,8 +1232,15 @@ fn retained_candidate_paths(
     roots: &[Desired],
 ) -> RetainedCandidatePaths {
     let mut retained = FxHashMap::default();
-    let mut pending: SmallVec<[_; 16]> =
-        ControllerCandidate::siblings(tree, mount, program, roots, Some(mount.root), &[]).collect();
+    let mut pending: SmallVec<[_; 16]> = ControllerCandidate::siblings(
+        tree,
+        mount,
+        program,
+        roots,
+        (Some(mount.root), mount.root),
+        &[],
+    )
+    .collect();
     while let Some(candidate) = pending.pop() {
         if let Some(node) = candidate.previous() {
             retained.insert(node, candidate.path.clone());

@@ -292,6 +292,18 @@ impl MountedBundle {
         self.pools.themes.contains_key(&name)
     }
 
+    pub(crate) fn row_needs_portal_admission(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        environment: Option<crate::SurfaceEnvironment>,
+    ) -> bool {
+        !self.portal_sites.is_empty()
+            && self.invalidation.as_ref().is_none_or(|dirty| {
+                dirty.needs_projection_admission(self, tree, store, environment)
+            })
+    }
+
     pub(crate) fn row_has_pending_projection(
         &self,
         tree: &UiTree,

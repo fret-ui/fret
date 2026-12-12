@@ -166,14 +166,16 @@ impl DataStore {
         container: NodeId,
         openings: usize,
         retiring: impl Iterator<Item = NodeId> + Clone,
+        closing: &[NodeId],
     ) -> Result<(), fret_core::TreeError> {
-        if openings == 0 && retiring.clone().next().is_none() {
+        if openings == 0 && retiring.clone().next().is_none() && closing.is_empty() {
             return Ok(());
         }
         self.admit_overlay_changes(tree, container, openings, |layer| {
-            std::iter::successors(Some(layer), |&node| tree.parent(node))
+            let removed = std::iter::successors(Some(layer), |&node| tree.parent(node))
                 .any(|node| retiring.clone().any(|root| root == node))
-                .then_some(OverlayRelease::Remove)
+                .then_some(OverlayRelease::Remove);
+            removed.or_else(|| closing.contains(&layer).then_some(OverlayRelease::Close))
         })
     }
 
@@ -323,7 +325,7 @@ impl DataStore {
     pub(crate) fn admit_row_theme_growth(
         &mut self,
         tree: &mut UiTree,
-        container: Option<NodeId>,
+        container: NodeId,
         count: usize,
     ) -> Result<(), crate::BlueprintError> {
         if count == 0 {
@@ -333,7 +335,7 @@ impl DataStore {
         let reservation = batch.row_themes.entry(tree.id()).or_default();
         let total = reservation.count.saturating_add(count);
         if !batch.joint_resources {
-            if container.is_some_and(|node| tree.is_exiting_snapshot(node)) {
+            if tree.is_exiting_snapshot(container) {
                 return Err(crate::BlueprintError::new(
                     SourceSpan::default(),
                     "theme anchor is inside an exiting snapshot",
@@ -347,7 +349,7 @@ impl DataStore {
             }
         }
         reservation.count = total;
-        reservation.containers.extend(container);
+        reservation.containers.push(container);
         Ok(())
     }
 
@@ -591,6 +593,12 @@ impl DataStore {
                 .iter()
                 .filter_map(move |(&path, &at)| (at > revision).then_some(path))
         })
+    }
+
+    pub(crate) fn staged_path_changed(&self, path: PathId) -> bool {
+        self.batch
+            .as_ref()
+            .is_some_and(|batch| batch.changed_at.contains_key(&path))
     }
 
     pub(crate) fn publish_mount<T>(

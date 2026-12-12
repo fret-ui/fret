@@ -69,7 +69,7 @@ pub(crate) struct BundleReconcile<'a> {
     pub(crate) restricted_interaction: bool,
     pub(crate) edit_pins: Option<&'a EditPins>,
     pub(crate) window_only: bool,
-    pub(crate) settled_extents: Option<&'a rustc_hash::FxHashMap<u64, [Option<f32>; 2]>>,
+    pub(crate) prior_tree: Option<&'a UiTree>,
 }
 
 pub(crate) struct PreparedReload {
@@ -245,7 +245,23 @@ impl PreparedReload {
     ) -> Result<(), BundleError> {
         use crate::store::OverlayRelease;
         let openings = self.new_overlays(current, tree, false);
-        let mut closing = SmallVec::<[NodeId; 4]>::new();
+        self.plan_portal_closes(current, tree, store);
+        let closing = &self.plan.immediate_layer_closes;
+        if openings == 0 && closing.is_empty() && self.plan.retiring_nodes.is_empty() {
+            return Ok(());
+        }
+        store
+            .admit_overlay_changes(tree, current.root, openings, |node| {
+                if self.plan.retiring_nodes.contains(&node) {
+                    Some(OverlayRelease::Remove)
+                } else {
+                    closing.contains(&node).then_some(OverlayRelease::Close)
+                }
+            })
+            .map_err(super::sandbox_interaction_error)
+    }
+
+    fn plan_portal_closes(&mut self, current: &MountedBundle, tree: &UiTree, store: &DataStore) {
         for &index in &self.candidate.portal_sites {
             let Some(prior) = self.plan.previous[index] else {
                 continue;
@@ -266,24 +282,10 @@ impl PreparedReload {
                 if tree.can_retain_exit(node) {
                     self.plan.entering_exits.push(node);
                 } else {
-                    closing.push(node);
+                    self.plan.immediate_layer_closes.push(node);
                 }
             }
         }
-        if openings == 0 && closing.is_empty() && self.plan.retiring_nodes.is_empty() {
-            return Ok(());
-        }
-        store
-            .admit_overlay_changes(tree, current.root, openings, |node| {
-                if self.plan.retiring_nodes.contains(&node) {
-                    Some(OverlayRelease::Remove)
-                } else {
-                    closing.contains(&node).then_some(OverlayRelease::Close)
-                }
-            })
-            .map_err(super::sandbox_interaction_error)?;
-        self.plan.immediate_layer_closes = closing;
-        Ok(())
     }
 
     fn new_overlays(&self, current: &MountedBundle, tree: &UiTree, rebind: bool) -> usize {
@@ -353,17 +355,23 @@ impl PreparedReload {
             && self.plan.reset_sessions.is_empty()
     }
 
-    pub(crate) fn new_row_parent_overlays(
-        &self,
+    pub(crate) fn row_parent_overlay_changes(
+        &mut self,
         current: &MountedBundle,
         tree: &UiTree,
+        store: &DataStore,
         rebind: bool,
-    ) -> usize {
+    ) -> (usize, &[NodeId]) {
         if self.candidate.sandbox.is_some() {
-            0
-        } else {
-            self.new_overlays(current, tree, rebind)
+            return (0, &[]);
         }
+        if !rebind {
+            self.plan_portal_closes(current, tree, store);
+        }
+        (
+            self.new_overlays(current, tree, rebind),
+            &self.plan.immediate_layer_closes,
+        )
     }
 }
 
@@ -396,6 +404,10 @@ impl<'a> BundleCandidate<'a> {
 
     pub(crate) fn tree(self) -> &'a UiTree {
         self.tree
+    }
+
+    pub(crate) fn retained_root(self) -> NodeId {
+        self.current.root
     }
 
     pub(crate) fn previous(self, staged: NodeId) -> Option<NodeId> {
@@ -1770,8 +1782,13 @@ impl MountedBundle {
         let checkpoint = store.action_interner().checkpoint();
         let prepared = self
             .prepare_reload(bundle, entry, store, options, tree, reconcile)
-            .and_then(|(candidate, staging)| {
+            .and_then(|(mut candidate, staging)| {
                 let plan = self.plan_reload(&candidate, &staging, tree, store, reconcile)?;
+                candidate.admit_virtual_extents(tree, |index| {
+                    plan.previous[index]
+                        .map(|prior| self.nodes[prior].node)
+                        .or_else(|| plan.reopening.get(&index).map(|exit| exit.node))
+                })?;
                 let mut prepared = Box::new(PreparedReload {
                     candidate,
                     staging,
@@ -1930,10 +1947,9 @@ impl MountedBundle {
                 }
             }
         }
-        let settled_extents = self.queries.snapshot(&self.nodes, tree);
         let reconcile = BundleReconcile {
             edit_pins: Some(&edit_pins),
-            settled_extents: Some(&settled_extents),
+            prior_tree: Some(tree),
             restricted_interaction: options.sandbox.is_some()
                 || !tree.same_interaction_mount(self.root, NodeId::default()),
             ..reconcile
@@ -2910,7 +2926,6 @@ impl MountedBundle {
         self.install_layout_scopes(tree, store, Some(&previous))?;
         // The staged definitions use the candidate's base style and portal layout roots.
         self.queries.publish_rebound(tree, query_hosts)?;
-        self.queries.clear_staged_extents();
         previous.retire_events(store);
         self.bind_invalidation(tree, store);
         let remaining_positional: BTreeSet<_> = self

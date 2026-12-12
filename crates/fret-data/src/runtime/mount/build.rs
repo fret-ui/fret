@@ -31,6 +31,7 @@ use super::{
     virtual_window::{
         AdmittedItems, EditPin, EditPins, Occupant, WindowGeometry, admit_window, occupant_value,
     },
+    vm,
 };
 
 pub(super) const MAX_MOUNT_NODES: usize = 32_768;
@@ -50,7 +51,7 @@ pub(super) struct VirtualWindow {
     pub(super) rows: Vec<VirtualRow>,
     pub(super) identity: u64,
     pub(super) parent: Option<usize>,
-    pub(super) extents: [Option<u64>; 2],
+    pub(super) extents: [Option<vm::LengthValue>; 2],
     pub(super) geometry: WindowGeometry,
     pub(super) grid_placements: Option<Vec<super::virtual_window::Placement>>,
     pub(super) edit_pins: SmallVec<[EditPin; 1]>,
@@ -124,7 +125,8 @@ struct Build<'a> {
     public_parts: BTreeMap<(usize, u32), SmallVec<[usize; 1]>>,
     settled_branches: BTreeMap<(u64, usize), u32>,
     edit_pins: Option<&'a EditPins>,
-    prior_state: Option<super::reload::PriorState<'a>>,
+    prior_state: Option<&'a super::reload::PriorState<'a>>,
+    prior_layout: Option<(&'a super::reload::PriorState<'a>, &'a UiTree)>,
     #[cfg(feature = "source")]
     seeded_entry: bool,
 }
@@ -367,7 +369,9 @@ impl MountedBundle {
             }
             prior
         });
-        if let Some(prior) = &prior_state {
+        let reset = previous.is_some_and(|(_, reconcile)| reconcile.reset);
+        let retained_state = prior_state.as_ref().filter(|_| !reset);
+        if let Some(prior) = retained_state {
             prior.seed_globals(self, store);
         }
         self.refresh_globals(tree, store, true);
@@ -385,15 +389,20 @@ impl MountedBundle {
             public_parts: BTreeMap::new(),
             settled_branches: BTreeMap::new(),
             edit_pins: previous.and_then(|(_, reconcile)| reconcile.edit_pins),
-            prior_state,
+            prior_state: retained_state,
+            prior_layout: prior_state
+                .as_ref()
+                .zip(previous.and_then(|(_, reconcile)| reconcile.prior_tree)),
             #[cfg(feature = "source")]
             seeded_entry: false,
         };
-        if !previous.is_some_and(|(prior, ..)| {
-            Arc::ptr_eq(&prior.rom, &build.mount.rom)
-                && prior.entry.name == build.mount.entry.name
-                && prior.input_roles == input_roles
-        }) {
+        if reset
+            || !previous.is_some_and(|(prior, ..)| {
+                Arc::ptr_eq(&prior.rom, &build.mount.rom)
+                    && prior.entry.name == build.mount.entry.name
+                    && prior.input_roles == input_roles
+            })
+        {
             build.validate_input_roles(entry)?;
         }
         for pass in 0..MAX_SETTLE_PASSES {
@@ -525,6 +534,7 @@ impl Build<'_> {
             }
         }
         self.mount.nodes.clear();
+        self.mount.queries.clear_staged_extents();
         self.mount.instances.clear();
         self.mount.decorator_sites.clear();
         self.mount.portal_sites.clear();
@@ -750,7 +760,7 @@ impl Build<'_> {
                 );
                 let previous = (mode != 0)
                     .then(|| {
-                        self.prior_state.as_ref()?.backing_value(
+                        self.prior_state?.backing_value(
                             self.mount,
                             self.store,
                             id,
@@ -964,7 +974,7 @@ impl Build<'_> {
         for binding in bindings {
             if tag == rom::STATE
                 && let Some(slot) = binding.slot
-                && let Some(value) = self.prior_state.as_ref().and_then(|prior| {
+                && let Some(value) = self.prior_state.and_then(|prior| {
                     prior.component_value(
                         self.mount,
                         self.store,
@@ -1840,6 +1850,10 @@ impl Build<'_> {
             motion: None,
             host_slot_style: None,
         });
+        if let Some(prior) = self.prior_layout {
+            self.mount
+                .stage_container_extents(parent, self.tree, self.store, prior);
+        }
         for part in parts {
             self.publish_part(site.instance, part, parent)?;
         }
@@ -1853,7 +1867,7 @@ impl Build<'_> {
                 self.tree,
                 parent,
                 &ports,
-                self.prior_state.as_ref(),
+                self.prior_state,
                 &mut self.ports,
             )?;
         }
@@ -2605,44 +2619,41 @@ impl Build<'_> {
         if !(1..=MAX_MOUNT_NODES).contains(&capacity) {
             return Err(QUOTA.into());
         }
-        let mut extent = |name| -> Result<Option<u64>, BundleError> {
+        let mut extent = |name| -> Result<Option<vm::LengthValue>, BundleError> {
             let Some(binding) = binding(name) else {
                 return Ok(None);
             };
-            if let Some(crate::runtime::bundle::Constant {
+            let length = if let Some(crate::runtime::bundle::Constant {
                 ty: fret_loader::TY_LENGTH_ID,
                 value: crate::runtime::bundle::ConstantValue::Bits(bits),
             }) = rom::literal(&bundle, binding.dag)
             {
-                return Ok(Some(bits));
-            }
-            self.loop_dags.push(LoopRead::new(site, binding.dag));
-            let input = style::Inputs::app(
-                self.mount,
-                self.store,
-                Some(site.instance),
-                site.theme_parent,
-                Some(self.tree),
-            );
-            let bits =
-                super::vm::evaluate_with(&bundle, binding.dag, &input, self.tree, |value, _| {
-                    let length = value.value().as_length()?;
-                    match length {
-                        super::vm::LengthValue::Unit(unit, amount)
-                            if amount.is_finite() && amount > 0.0 && unit.tag() != 6 =>
-                        {
-                            Some((u64::from(unit.tag()) << 32) | u64::from(amount.to_bits()))
-                        }
-                        _ => None,
-                    }
+                vm::LengthValue::from_bits(bits).ok_or(rom::INVALID)?
+            } else {
+                self.loop_dags.push(LoopRead::new(site, binding.dag));
+                let input = style::Inputs::app(
+                    self.mount,
+                    self.store,
+                    Some(site.instance),
+                    site.theme_parent,
+                    Some(self.tree),
+                );
+                vm::evaluate_with(&bundle, binding.dag, &input, self.tree, |value, _| {
+                    value.value().as_length()
                 })
                 .ok()
                 .flatten()
-                .ok_or(rom::INVALID)?;
-            Ok(Some(bits))
+                .ok_or(rom::INVALID)?
+            };
+            if length.has_percent()
+                || matches!(length, vm::LengthValue::Unit(_, amount) if !amount.is_finite() || amount <= 0.0)
+            {
+                return Err(rom::INVALID.into());
+            }
+            Ok(Some(length))
         };
         let row_extent = match extent("@virtual:extent")? {
-            Some(bits) => Some(bits),
+            Some(length) => Some(length),
             None => extent("@virtual:row_extent")?,
         };
         let col_extent = extent("@virtual:col_extent")?;
@@ -2766,7 +2777,7 @@ type AdmittedLoop = (
     VirtualAdapterSnapshot,
     WindowBudget,
     u16,
-    [Option<u64>; 2],
+    [Option<vm::LengthValue>; 2],
     AdmittedItems,
 );
 
