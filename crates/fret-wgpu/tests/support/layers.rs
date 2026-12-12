@@ -59,6 +59,31 @@ fn close_pixel(actual: [u8; 4], expected: [u8; 4]) {
 }
 
 #[test]
+fn backdrop_draw_calls_include_both_stages_at_every_sample_count_and_inside_layers() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let bounds = Rect::new(16.0, 16.0, 64.0, 64.0);
+    for target in [TARGET, TARGET.with_sample_count(4, &renderer).unwrap()] {
+        for isolated in [false, true] {
+            let mut list = DrawList::new();
+            if isolated {
+                group(&mut list, 1.0, BlendMode::SrcOver, bounds);
+            }
+            list.push(blur(bounds, 4.0, 1.0));
+            if isolated {
+                list.push(DrawCmd::PopLayer);
+            }
+            let stats = renderer
+                .prepare(&mut state, &queue, &list, target, SURFACE)
+                .unwrap();
+            assert_eq!(state.backdrop_count(), 1);
+            assert_eq!(stats.draw_calls, if isolated { 4 } else { 2 });
+        }
+    }
+}
+
+#[test]
 fn color_matrix_filters_the_composited_group_before_opacity_and_blending() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();

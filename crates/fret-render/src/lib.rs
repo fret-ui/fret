@@ -54,7 +54,7 @@ pub use quad_shader::{
 };
 pub use sprite::{
     AlphaHitMask, AxisStretchMode, NineSliceStyle, SpriteRadialFill, map_bg_image_local_to_uv,
-    map_sprite_local_to_uv,
+    map_sprite_local_to_uv, nearest_region_uv,
 };
 pub use surface::{SurfaceMapping, UiSurface};
 pub use types::{

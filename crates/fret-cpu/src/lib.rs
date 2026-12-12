@@ -21,7 +21,7 @@ use fret_render::{
     Color, ColorTransfer, DamageRegion, DrawList, FontResolver, MaterialId, Rect, TextureId,
     glyph::{DEFAULT_GLYPH_DISPLAY_TRANSFER, GammaParams},
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 pub use glyph::CpuGlyphCache;
 pub use texture::{CpuSampler, CpuTexture, CpuTextureAddress, CpuTextureFilter};
@@ -149,6 +149,7 @@ pub struct CpuUiRenderer {
     glyphs: CpuGlyphCache,
     private_glyphs: Option<Box<CpuGlyphCache>>,
     textures: FxHashMap<TextureId, CpuTexture>,
+    retained_texture_ids: FxHashSet<TextureId>,
     scene: Scene,
     scratch: Scratch,
     #[cfg(not(target_arch = "wasm32"))]
@@ -178,6 +179,7 @@ impl Default for CpuUiRenderer {
             glyphs: CpuGlyphCache::default(),
             private_glyphs: None,
             textures: FxHashMap::default(),
+            retained_texture_ids: FxHashSet::default(),
             scene: Scene::default(),
             scratch: Scratch::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -235,12 +237,41 @@ impl CpuUiRenderer {
 
     /// Registers pixels for an ID and returns the previous texture, if any.
     pub fn register_texture(&mut self, id: TextureId, texture: CpuTexture) -> Option<CpuTexture> {
+        self.retained_texture_ids.remove(&id);
         self.textures.insert(id, texture)
     }
 
     /// Removes and returns the texture registered for an ID, if present.
     pub fn unregister_texture(&mut self, id: TextureId) -> Option<CpuTexture> {
+        self.retained_texture_ids.remove(&id);
         self.textures.remove(&id)
+    }
+
+    /// Replays changed textures from one retained upload source. Supply a membership check
+    /// when that source retires IDs. It applies only to textures installed by prior replays.
+    pub fn sync_retained_textures(
+        &mut self,
+        live_ids: Option<impl Fn(TextureId) -> bool>,
+        changed: impl IntoIterator<Item = Result<(TextureId, CpuTexture), CpuRenderError>>,
+    ) -> Result<(), CpuRenderError> {
+        if let Some(live) = live_ids {
+            self.retained_texture_ids.retain(|&id| {
+                if live(id) {
+                    true
+                } else {
+                    self.textures.remove(&id);
+                    false
+                }
+            });
+            self.retained_texture_ids
+                .shrink_to(self.retained_texture_ids.len().saturating_mul(2).max(16));
+        }
+        for texture in changed {
+            let (id, texture) = texture?;
+            self.textures.insert(id, texture);
+            self.retained_texture_ids.insert(id);
+        }
+        Ok(())
     }
 
     /// Repaints the supplied logical damage. Use `FULL` on new buffers or after changing
@@ -517,6 +548,33 @@ mod tests {
         let expected = render(DamageRegion::FULL);
         assert_eq!(render(DamageRegion::from(dirty)), expected);
         expected[3]
+    }
+
+    #[test]
+    fn full_damage_culls_offscreen_ink_and_reuses_its_bounds_before_font_lookup() {
+        let mut list = DrawList::new();
+        list.push_glyph_run(&[glyph(AHEM, 'A', 24.0, [1000.0, 36.0])], Color::WHITE);
+        let lookups = std::cell::Cell::new(0);
+        let fonts = font_resolver(|_| {
+            lookups.set(lookups.get() + 1);
+            Some(font_source(AHEM))
+        });
+        let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+        let mut renderer = CpuUiRenderer::new();
+        for _ in 0..2 {
+            let stats = render_text(
+                &mut renderer,
+                &list,
+                &fonts,
+                &mut pixels,
+                1.0,
+                DamageRegion::FULL,
+            );
+            assert_eq!(stats.missing_glyphs, 0);
+            assert_eq!(lookups.get(), 1);
+            assert_eq!(renderer.glyphs.rasterizations, 0);
+            assert_eq!(renderer.glyphs.resident_bytes(), 0);
+        }
     }
 
     #[test]

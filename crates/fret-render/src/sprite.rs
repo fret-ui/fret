@@ -161,15 +161,43 @@ pub fn map_sprite_local_to_uv(
     let end = [uv.u1, uv.v1];
     let sample = std::array::from_fn(|axis| {
         let (start, end, unit) = (start[axis], end[axis], unit[axis]);
-        let coord = start * (1.0 - unit) + end * unit;
+        let coord = if start == end {
+            start
+        } else {
+            start * (1.0 - unit) + end * unit
+        };
         match paint.sampling {
             TextureSampling::Linear => {
                 atlas_coord(coord, start.min(end), start.max(end), atlas_size[axis])
             }
-            TextureSampling::Nearest => coord,
+            TextureSampling::Nearest => nearest_region_axis(coord, start, end, atlas_size[axis]),
         }
     });
     sample.into_iter().all(f32::is_finite).then_some(sample)
+}
+
+/// Limits nearest sampling to occupied texels on partial atlas axes.
+/// Pass a finite coordinate, its UV rectangle, and the positive view extent in texels.
+/// The result keeps tiled and full axes available to the registered address mode.
+#[must_use]
+pub fn nearest_region_uv(coord: [f32; 2], uv: UvRect, size: [f32; 2]) -> [f32; 2] {
+    [
+        nearest_region_axis(coord[0], uv.u0, uv.u1, size[0]),
+        nearest_region_axis(coord[1], uv.v0, uv.v1, size[1]),
+    ]
+}
+
+fn nearest_region_axis(coord: f32, a: f32, b: f32, size: f32) -> f32 {
+    let (lo, hi) = (a.min(b), a.max(b));
+    if lo >= 0.0 && hi <= 1.0 && hi - lo < 1.0 && size >= 1.0 {
+        let first = (lo * size).floor().clamp(0.0, size - 1.0);
+        let last = ((hi * size).ceil() - 1.0).clamp(first, size - 1.0);
+        let pixel = (coord * size).floor();
+        if pixel < first || pixel > last {
+            return (pixel.clamp(first, last) + 0.5) / size;
+        }
+    }
+    coord
 }
 
 fn slice_axis(
@@ -880,5 +908,38 @@ mod tests {
         assert!(!map(0.0));
         assert!(map(10.0));
         assert!(!map(10.01));
+    }
+
+    #[test]
+    fn nearest_reversed_sub_atlas_leading_edge_hits_its_occupied_texel() {
+        let mask = AlphaHitMask::from_alpha8(4, 1, &[0, 0, 255, 0], 128).unwrap();
+        let map = |point, uv, fit| {
+            map_sprite_local_to_uv(
+                point,
+                Rect::new(0.0, 0.0, 3.0, 1.0),
+                uv,
+                fit,
+                [4.0, 1.0],
+                TexturePaint {
+                    sampling: TextureSampling::Nearest,
+                    ..Default::default()
+                },
+                false,
+            )
+            .map(|uv| mask.hit_uv(uv))
+        };
+        let reversed = UvRect {
+            u0: 0.75,
+            u1: 0.25,
+            ..UvRect::FULL
+        };
+        assert_eq!(map([0.5, 0.5], reversed, TextureFit::ScaleDown), Some(true));
+        assert_eq!(map([2.5, 0.5], reversed, TextureFit::ScaleDown), None);
+        let constant = UvRect {
+            u0: 0.5,
+            u1: 0.5,
+            ..UvRect::FULL
+        };
+        assert_eq!(map([0.5, 0.5], constant, TextureFit::Fill), Some(true));
     }
 }

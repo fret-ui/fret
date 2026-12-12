@@ -235,8 +235,11 @@ impl WgpuUiRenderer {
                         paint.corners,
                         opacity,
                         decoration,
-                        snap,
-                        projected,
+                        quad_style::QuadRasterStyle {
+                            snap,
+                            projected,
+                            indexed_gradient: gradient.is_some(),
+                        },
                     );
                     let mut key = BatchKey::quad(quad_pipeline(style.effects, gradient), transform);
                     key.opaque_cover =
@@ -502,7 +505,8 @@ impl WgpuUiRenderer {
                             let atlas = if private {
                                 let atlas = private_atlas
                                     .get_or_insert_with(|| {
-                                        let linear = &self.samplers[&TextureSamplerDesc::LINEAR];
+                                        let linear =
+                                            &self.samplers[&TextureSamplerDesc::LINEAR].sampler;
                                         let mut atlas = GlyphAtlas::new(
                                             &self.textures_layout,
                                             &self.sdf_layout,
@@ -1054,7 +1058,10 @@ mod tests {
             prepare(&mut renderer, &mut hot_pass, &hot).instance_upload_bytes,
             0
         );
-        assert!(hot_pass.prepared.as_ref().unwrap().whole_prepare_hit);
+        assert_eq!(
+            hot_pass.prepare_reuse_outcome(),
+            Some(super::super::PrepareReuseOutcome::Hit)
+        );
         hot_pass.clear_glyph_pins();
         cold_pass.clear_glyph_pins();
 

@@ -760,6 +760,20 @@ pub(super) struct BackdropPipelines {
 }
 
 impl BackdropPipelines {
+    const COMPOSITE_STAGES: [(&'static str, wgpu::BlendFactor, wgpu::BlendFactor); 2] = [
+        (
+            "fs_backdrop_coverage",
+            wgpu::BlendFactor::Zero,
+            wgpu::BlendFactor::OneMinusSrcAlpha,
+        ),
+        (
+            "fs_backdrop_source",
+            wgpu::BlendFactor::One,
+            wgpu::BlendFactor::One,
+        ),
+    ];
+    pub(super) const COMPOSITE_DRAW_CALLS: u32 = Self::COMPOSITE_STAGES.len() as u32;
+
     fn new(renderer: &WgpuUiRenderer) -> Self {
         let device = &renderer.device;
         let texture = |binding| wgpu::BindGroupLayoutEntry {
@@ -1008,7 +1022,16 @@ impl WgpuUiRenderer {
                         bind_group_layouts: &[Some(&self.frame_layout), Some(&pipelines.layout)],
                         immediate_size: 0,
                     });
-                let make = |key, fragment, blend| {
+                let make = |key, (fragment, src_factor, dst_factor)| {
+                    let component = wgpu::BlendComponent {
+                        src_factor,
+                        dst_factor,
+                        operation: wgpu::BlendOperation::Add,
+                    };
+                    let blend = wgpu::BlendState {
+                        color: component,
+                        alpha: component,
+                    };
                     pipeline(
                         &self.device,
                         &layout,
@@ -1016,32 +1039,14 @@ impl WgpuUiRenderer {
                         "Fret backdrop composite",
                         key,
                         "vs_main",
-                        (fragment, blend, &[]),
+                        (fragment, Some(blend), &[]),
                     )
                 };
-                let blend = |src_factor, dst_factor| {
-                    let component = wgpu::BlendComponent {
-                        src_factor,
-                        dst_factor,
-                        operation: wgpu::BlendOperation::Add,
-                    };
-                    Some(wgpu::BlendState {
-                        color: component,
-                        alpha: component,
-                    })
-                };
                 // The live attachment can contain slots absent from the captured prefix.
+                let [coverage, source] = BackdropPipelines::COMPOSITE_STAGES;
                 LayerBlendPipelines {
-                    first: make(
-                        key.with_read_only_depth_stencil(),
-                        "fs_backdrop_coverage",
-                        blend(wgpu::BlendFactor::Zero, wgpu::BlendFactor::OneMinusSrcAlpha),
-                    ),
-                    second: Some(make(
-                        key,
-                        "fs_backdrop_source",
-                        blend(wgpu::BlendFactor::One, wgpu::BlendFactor::One),
-                    )),
+                    first: make(key.with_read_only_depth_stencil(), coverage),
+                    second: Some(make(key, source)),
                 }
             });
             for (variant, needed) in scene_layers.into_iter().enumerate() {
@@ -1085,7 +1090,7 @@ impl WgpuUiRenderer {
             .backdrop_pipelines
             .as_ref()
             .expect("backdrop pipelines");
-        let sampler = &self.samplers[&TextureSamplerDesc::LINEAR];
+        let sampler = &self.samplers[&TextureSamplerDesc::LINEAR].sampler;
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Fret scene-backed mask textures"),
             layout: &pipelines.scene_mask_textures,
@@ -1133,7 +1138,7 @@ impl WgpuUiRenderer {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(
-                        &self.samplers[&TextureSamplerDesc::LINEAR],
+                        &self.samplers[&TextureSamplerDesc::LINEAR].sampler,
                     ),
                 },
                 wgpu::BindGroupEntry {

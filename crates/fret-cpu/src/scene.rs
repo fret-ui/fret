@@ -7,7 +7,7 @@ use fret_render::{
 use rustc_hash::FxHashMap;
 
 use crate::geometry::{PixelRect, Space, affine};
-use crate::glyph::{CpuGlyphCache, PlacedMask};
+use crate::glyph::{CpuGlyphCache, GlyphReplay, PlacedMask};
 use crate::pixel::unit;
 use crate::quad::{Quad, clip_coverage};
 use crate::{BackdropPolicy, CpuFrameStats, CpuMaterialHook, CpuRenderError, CpuTexture};
@@ -358,6 +358,7 @@ impl Scene {
                         if !needed(draw.bounds) {
                             return;
                         }
+                        let clip_fully_replayed = setup.covers(draw.bounds);
                         let ink_needed = |local| {
                             let rect = draw.space.world.bounds(local);
                             let Rect {
@@ -369,11 +370,13 @@ impl Scene {
                             ![x, y, x + width, y + height]
                                 .into_iter()
                                 .all(f32::is_finite)
-                                || needed(PixelRect::cover(rect, draw.bounds, setup.scale, 0.0))
+                                || {
+                                    let inside_clip =
+                                        PixelRect::cover(rect, draw.bounds, setup.scale, 0.0);
+                                    !inside_clip.is_empty()
+                                        && (clip_fully_replayed || needed(inside_clip))
+                                }
                         };
-                        // If replay covers the entire clip, use the normal cache path.
-                        let ink_needed = (!setup.covers(draw.bounds))
-                            .then_some(&ink_needed as &dyn Fn(Rect) -> bool);
                         let cache = if matches!(source, GlyphRunSource::PrivateText { .. }) {
                             private_glyphs
                                 .get_or_insert_with(|| Box::new(CpuGlyphCache::new(256 * 1024)))
@@ -399,7 +402,10 @@ impl Scene {
                                     setup.list.pixel_origin(),
                                 ),
                                 setup.fonts,
-                                ink_needed,
+                                Some(GlyphReplay {
+                                    needed: &ink_needed,
+                                    probe_visible_pens: !clip_fully_replayed,
+                                }),
                             ) {
                                 Ok(Some(mask)) => include(mask, color),
                                 Ok(None) => {}

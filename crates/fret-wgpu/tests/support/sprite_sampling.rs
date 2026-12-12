@@ -149,15 +149,6 @@ fn nearest_repeat_and_mirror_repeat_match_cpu_for_both_image_draws() {
     let (adapter, device, queue) = headless_gpu();
     let mut gpu = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut cpu = CpuUiRenderer::new();
-    let atlas = texture(
-        &device,
-        4,
-        1,
-        FORMAT,
-        wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-    );
-    let texels = [RED, GREEN, BLUE, WHITE];
-    put(&queue, &atlas, texels.as_flattened());
     let id = TextureId(1);
     let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
     let mut state = gpu.create_pass_state();
@@ -170,8 +161,9 @@ fn nearest_repeat_and_mirror_repeat_match_cpu_for_both_image_draws() {
         (0.0, 2.0),
         (-1.0, 1.0),
         (2.0, 0.0),
-        (1.0, 0.0),
         (0.75, 0.25),
+        (-2.666_666_7, -2.666_666_7),
+        (2.666_666_7, 2.666_666_7),
     ];
     for (row, draw) in [DrawList::push_sprite, DrawList::push_external_texture_paint]
         .into_iter()
@@ -181,7 +173,7 @@ fn nearest_repeat_and_mirror_repeat_match_cpu_for_both_image_draws() {
             draw(
                 &mut list,
                 Rect::new(
-                    4.0 + 24.0 * column as f32,
+                    4.0 + 20.0 * column as f32,
                     4.0 + 24.0 * row as f32,
                     16.0,
                     16.0,
@@ -197,38 +189,163 @@ fn nearest_repeat_and_mirror_repeat_match_cpu_for_both_image_draws() {
             );
         }
     }
-    for (address, cpu_address, right_tile) in [
-        (
-            wgpu::AddressMode::Repeat,
-            CpuTextureAddress::Repeat,
-            [RED, GREEN, BLUE, WHITE],
-        ),
-        (
-            wgpu::AddressMode::MirrorRepeat,
-            CpuTextureAddress::MirrorRepeat,
-            [WHITE, BLUE, GREEN, RED],
-        ),
-    ] {
-        gpu.register_external_texture(
-            id,
-            texture_desc(&atlas).with(|desc| desc.sampler.address_mode_u = address),
+    let colors = [
+        RED,
+        GREEN,
+        BLUE,
+        WHITE,
+        [255, 255, 0, 255],
+        [0, 255, 255, 255],
+    ];
+    for width in [3, 4, 5, 6] {
+        let atlas = texture(
+            &device,
+            width,
+            1,
+            FORMAT,
+            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let texels = colors[..width as usize].as_flattened();
+        put(&queue, &atlas, texels);
+        for (address, cpu_address) in [
+            (wgpu::AddressMode::Repeat, CpuTextureAddress::Repeat),
+            (
+                wgpu::AddressMode::MirrorRepeat,
+                CpuTextureAddress::MirrorRepeat,
+            ),
+        ] {
+            gpu.register_external_texture(
+                id,
+                texture_desc(&atlas).with(|desc| desc.sampler.address_mode_u = address),
+            )
+            .unwrap();
+            cpu.register_texture(
+                id,
+                CpuTexture::from_rgba8(width, 1, texels)
+                    .unwrap()
+                    .with_sampler(CpuSampler {
+                        address: [cpu_address, CpuTextureAddress::ClampToEdge],
+                        ..Default::default()
+                    }),
+            );
+            let stats = gpu
+                .prepare(&mut state, &queue, &list, target, SURFACE)
+                .unwrap();
+            if width != 3 || cpu_address == CpuTextureAddress::MirrorRepeat {
+                assert_no_upload(stats);
+            }
+            let pixels = render_pixels(
+                &device,
+                &queue,
+                &gpu,
+                &state,
+                [projection()],
+                (target, None),
+            );
+            let software = render_cpu(&mut cpu, &list, 1.0);
+            for y in [12, 36] {
+                if width == 3 {
+                    assert_eq!(at(&pixels, 85, y), GREEN);
+                    assert_eq!(at(&pixels, 105, y), BLUE);
+                }
+                if width == 4 {
+                    assert_eq!(at(&pixels, 64, y), BLUE);
+                    assert_eq!(at(&pixels, 79, y), GREEN);
+                }
+            }
+            write_diff(&format!("nearest-{width}-{address:?}"), &pixels, &software);
+            for (i, (gpu, cpu)) in pixels.iter().zip(&software).enumerate() {
+                assert_eq!(
+                    gpu,
+                    cpu,
+                    "width={width} {address:?}, ({}, {})",
+                    i % SIDE as usize,
+                    i / SIDE as usize
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn straight_alpha_images_filter_premultiplied_texels_at_transparent_borders() {
+    use fret_cpu::{CpuTexture, CpuUiRenderer};
+    use fret_render::{BgImageRomTemplate, PaintInkRef, PaintTemplateId, PaintThemeContextId};
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut gpu = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut cpu = CpuUiRenderer::new();
+    let id = TextureId(1);
+    let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
+    let mut state = gpu.create_pass_state();
+    let texels = [
+        [255, 0, 0, 255],
+        [0, 255, 0, 0],
+        [0, 0, 255, 0],
+        [255, 255, 0, 0],
+    ];
+    cpu.register_texture(
+        id,
+        CpuTexture::from_rgba8(2, 2, texels.as_flattened()).unwrap(),
+    );
+    let mut list = DrawList::new();
+    list.push(super::quad(
+        Rect::new(0.0, 0.0, SIDE as f32, SIDE as f32),
+        Color::BLACK,
+    ));
+    let bounds = |y| Rect::new(4.0, y, 21.0, 21.0);
+    list.push_sprite(
+        bounds(4.0),
+        id,
+        UvRect::FULL,
+        Color::WHITE,
+        Default::default(),
+    );
+    list.push_external_texture_paint(
+        bounds(36.0),
+        id,
+        UvRect::FULL,
+        Color::WHITE,
+        Default::default(),
+    );
+    let bg = list
+        .paint_payloads_mut()
+        .resolve_bg_image(
+            PaintTemplateId(0),
+            PaintThemeContextId(0),
+            &BgImageRomTemplate {
+                asset_id: id.0,
+                tint: PaintInkRef(0),
+                fit: TextureFit::Fill as u8,
+                repeat: 0,
+                sampling: 0,
+                flags: 0,
+                slice_insets: [0.0; 4],
+            },
+            |_, _| [1.0; 4],
         )
         .unwrap();
-        cpu.register_texture(
-            id,
-            CpuTexture::from_rgba8(4, 1, texels.as_flattened())
-                .unwrap()
-                .with_sampler(CpuSampler {
-                    address: [cpu_address, CpuTextureAddress::ClampToEdge],
-                    ..Default::default()
-                }),
+    assert!(list.push_bg_image(bounds(68.0), bg, Default::default(), 1.0, false));
+    let software = render_cpu(&mut cpu, &list, 1.0);
+    for (format, transfer) in [
+        (FORMAT, fret_render::ColorTransfer::Srgb),
+        (target.color_format(), fret_render::ColorTransfer::Linear),
+    ] {
+        let atlas = texture(
+            &device,
+            2,
+            2,
+            format,
+            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
         );
-        let stats = gpu
-            .prepare(&mut state, &queue, &list, target, SURFACE)
+        put(&queue, &atlas, texels.as_flattened());
+        gpu.register_external_texture(
+            id,
+            texture_desc(&atlas).with(|desc| desc.transfer = transfer),
+        )
+        .unwrap();
+        gpu.prepare(&mut state, &queue, &list, target, SURFACE)
             .unwrap();
-        if cpu_address == CpuTextureAddress::MirrorRepeat {
-            assert_no_upload(stats);
-        }
         let pixels = render_pixels(
             &device,
             &queue,
@@ -237,17 +354,15 @@ fn nearest_repeat_and_mirror_repeat_match_cpu_for_both_image_draws() {
             [projection()],
             (target, None),
         );
-        let software = render_cpu(&mut cpu, &list, 1.0);
-        for y in [12, 36] {
-            assert_eq!(
-                std::array::from_fn(|i| at(&pixels, 13 + 2 * i as u32, y)),
-                right_tile
-            );
-            assert_eq!(at(&pixels, 100, y), BLUE);
-            assert_eq!(at(&pixels, 115, y), GREEN);
+        for y in [14, 46, 78] {
+            let [r, g, b, a] = at(&pixels, 14, y);
+            assert!(r.abs_diff(137) <= 1, "{format:?} at y={y}: {r}");
+            assert_eq!([g, b, a], [0, 0, 255]);
         }
-        assert_eq!(pixels, software, "{address:?}");
-        write_diff(&format!("nearest-{address:?}"), &pixels, &software);
+        write_diff(&format!("straight-alpha-{format:?}"), &pixels, &software);
+        for (gpu, cpu) in pixels.iter().zip(&software) {
+            assert!(gpu.iter().zip(cpu).all(|(a, b)| a.abs_diff(*b) <= 1));
+        }
     }
 }
 

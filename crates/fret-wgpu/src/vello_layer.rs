@@ -402,14 +402,14 @@ impl<'a> VelloPrepass<'a> {
     /// Commits this batch after successful submission. An aborted batch has nothing to commit.
     /// Use [`Self::stage_registry`] first when a UI texture registry needs the candidate views
     /// in the same encoder.
-    pub fn submitted(self, _submission: &wgpu::SubmissionIndex) {
+    pub fn submitted(mut self, _submission: &wgpu::SubmissionIndex) {
         if self.aborted {
             return;
         }
         if let Some(backend) = self.renderer.backend.as_mut().filter(|_| self.used_backend) {
             backend.needs_reset = false;
         }
-        for (id, layer) in self.pending {
+        for (id, layer) in self.pending.drain() {
             if let Some(layer) = layer {
                 self.renderer.layers.insert(id, layer);
             } else {
@@ -423,6 +423,13 @@ impl<'a> VelloPrepass<'a> {
             Some(candidate) => candidate.as_ref(),
             None => self.renderer.layers.get(&id),
         }
+    }
+}
+
+impl Drop for VelloPrepass<'_> {
+    fn drop(&mut self) {
+        self.pending.clear();
+        self.renderer.conversion.finish_batch();
     }
 }
 

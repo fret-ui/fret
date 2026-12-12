@@ -1,7 +1,7 @@
 use std::{
     collections::VecDeque,
     sync::{
-        Arc, Weak,
+        Arc,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -74,8 +74,6 @@ impl TargetConversion {
             } else {
                 0
             };
-        // Committed and pending outputs keep their views. Reclaim only scratch storage.
-        self.trim_raster(self.raster_budget().saturating_sub(bytes));
         let texture = color_texture(device, "Fret Vello layer", size, format, levels);
         let transfer = if options.linear_output() {
             ColorTransfer::Linear
@@ -146,7 +144,8 @@ pub(super) struct TargetConversion {
     raster_bytes: u64,
     live_output_bytes: Arc<AtomicU64>,
     budget: u64,
-    current: Weak<wgpu::TextureView>,
+    #[cfg(test)]
+    raster_allocations: usize,
     shader: Option<wgpu::ShaderModule>,
     pipelines: FxHashMap<(wgpu::TextureFormat, OutputPass), wgpu::RenderPipeline>,
 }
@@ -158,7 +157,8 @@ impl Default for TargetConversion {
             raster_bytes: 0,
             live_output_bytes: Arc::default(),
             budget: TARGET_BUDGET_BYTES,
-            current: Weak::new(),
+            #[cfg(test)]
+            raster_allocations: 0,
             shader: None,
             pipelines: FxHashMap::default(),
         }
@@ -170,28 +170,30 @@ impl TargetConversion {
         &mut self,
         device: &wgpu::Device,
         size: wgpu::Extent3d,
-    ) -> Arc<wgpu::TextureView> {
+    ) -> wgpu::TextureView {
         let cached = self
             .raster
             .iter()
             .position(|bucket| bucket.view.texture().size() == size)
             .and_then(|index| self.raster.remove(index));
-        let bytes = texture_bytes(size, RASTER_FORMAT, 1);
-        if cached.is_some() {
-            self.raster_bytes -= bytes;
-        }
-        let budget = self.raster_budget();
-        let retain = bytes <= budget;
-        self.trim_raster(if retain { budget - bytes } else { budget });
-        let bucket = cached.unwrap_or_else(|| RasterBucket::new(device, size, bytes));
-        let view = bucket.view.clone();
-        if retain {
-            self.raster.push_back(bucket);
+        let bucket = cached.unwrap_or_else(|| {
+            let bytes = texture_bytes(size, RASTER_FORMAT, 1);
             self.raster_bytes += bytes;
-        }
-        // The caller holds the source through raster and resolve recording, even after eviction.
-        self.current = Arc::downgrade(&view);
+            #[cfg(test)]
+            {
+                self.raster_allocations += 1;
+            }
+            RasterBucket::new(device, size, bytes)
+        });
+        let view = bucket.view.clone();
+        // Raster and resolve commands are ordered in the encoder. Keep one source per size
+        // through the batch, including sources too large to keep between batches.
+        self.raster.push_back(bucket);
         view
+    }
+
+    pub(super) fn finish_batch(&mut self) {
+        self.trim_raster(self.raster_budget());
     }
 
     fn raster_budget(&self) -> u64 {
@@ -217,32 +219,25 @@ impl TargetConversion {
         target: &LayerTarget,
         extent: [u32; 2],
     ) {
-        let Some(source) = std::mem::take(&mut self.current).upgrade() else {
-            return;
-        };
         let format = target.texture.texture().format();
         let pass = match target.texture.transfer {
             ColorTransfer::Linear => OutputPass::Linear,
             ColorTransfer::Srgb => OutputPass::Pad,
         };
         let pipeline = self.pipeline(device, format, pass).clone();
-        let group = match self
-            .raster
-            .back_mut()
-            .filter(|bucket| Arc::ptr_eq(&bucket.view, &source))
-        {
-            Some(bucket) => bucket.resolve_binding(
-                device,
-                queue,
-                &pipeline,
-                ResolveKey {
-                    format,
-                    pass,
-                    extent,
-                },
-            ),
-            None => resolve_binding(device, queue, &pipeline, &source, extent),
+        let Some(bucket) = self.raster.back_mut() else {
+            return;
         };
+        let group = bucket.resolve_binding(
+            device,
+            queue,
+            &pipeline,
+            ResolveKey {
+                format,
+                pass,
+                extent,
+            },
+        );
         let resolve = &target.resolve;
         encode_pass(encoder, &pipeline, &resolve.attachment, &group);
         if !resolve.mips.is_empty() {
@@ -303,7 +298,7 @@ impl TargetConversion {
 
 #[derive(Debug)]
 struct RasterBucket {
-    view: Arc<wgpu::TextureView>,
+    view: wgpu::TextureView,
     bytes: u64,
     bindings: VecDeque<(ResolveKey, wgpu::BindGroup)>,
 }
@@ -318,7 +313,7 @@ impl RasterBucket {
             1,
         );
         Self {
-            view: Arc::new(texture.create_view(&Default::default())),
+            view: texture.create_view(&Default::default()),
             bytes,
             bindings: VecDeque::new(),
         }
@@ -483,14 +478,14 @@ mod tests {
         assert_eq!(texture_bytes(size, RASTER_FORMAT, 1), 512 * 1024 * 1024);
         let first = conversion.raster_view(&device, size);
         let second = conversion.raster_view(&device, size);
-        assert_ne!(first.texture(), second.texture());
-        drop(second);
-        assert!(conversion.current.upgrade().is_none());
-        assert_eq!(conversion.raster_bytes, 16 * 16 * 8);
+        assert_eq!(first.texture(), second.texture());
+        assert_eq!(conversion.raster_allocations, 2);
         assert_eq!(
             conversion.raster_view(&device, small).texture(),
             warm.texture()
         );
+        conversion.finish_batch();
+        assert_eq!(conversion.raster_bytes, 16 * 16 * 8);
     }
 
     #[test]
@@ -509,6 +504,7 @@ mod tests {
             first.texture()
         );
         conversion.raster_view(&device, c);
+        conversion.finish_batch();
         assert_eq!(conversion.raster.len(), 2);
         assert_eq!(conversion.raster_bytes, 2 * 1024);
         assert_eq!(
@@ -550,6 +546,7 @@ mod tests {
             conversion.live_output_bytes.load(Ordering::Relaxed),
             output_bytes
         );
+        conversion.finish_batch();
         assert_eq!(conversion.raster_bytes, raster_bytes);
         assert_eq!(
             conversion.raster_view(&device, wide).texture(),
@@ -568,6 +565,28 @@ mod tests {
         );
         drop(alias);
         assert_eq!(conversion.live_output_bytes.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn repeated_over_budget_resolves_share_one_texture_and_binding_in_an_encoder() {
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let mut conversion = TargetConversion {
+            budget: 1,
+            ..TargetConversion::default()
+        };
+        let size = backing_size([16, 16], None, device.limits().max_texture_dimension_2d);
+        let source = conversion.raster_view(&device, size);
+        let target = conversion.layer_target(&device, size, VelloLayerOptions::default(), &source);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        for _ in 0..16 {
+            assert_eq!(conversion.raster_view(&device, size), source);
+            conversion.write(&device, &queue, &mut encoder, &target, [16; 2]);
+        }
+        assert_eq!(conversion.raster_allocations, 1);
+        assert_eq!(conversion.raster[0].bindings.len(), 1);
+        conversion.finish_batch();
+        assert_eq!(conversion.raster_bytes, 0);
+        queue.submit([encoder.finish()]);
     }
 
     #[test]

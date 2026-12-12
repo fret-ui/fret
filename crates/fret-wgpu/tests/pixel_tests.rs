@@ -318,7 +318,7 @@ fn folded_curve_cap_distances_match_the_wgsl_oracle() {
         compilation_options: Default::default(),
         cache: None,
     });
-    const CASES: u32 = 14;
+    const CASES: u32 = 18;
     let size = u64::from(CASES) * size_of::<u32>() as u64;
     let output = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
@@ -955,8 +955,11 @@ fn depth_writes_and_stencil_reference_are_applied_by_builtin_pipelines() {
 }
 
 #[test]
-fn transparent_quad_and_glyph_fragments_leave_depth_and_stencil_unwritten() {
-    use fret_render::{Icon, IconPath, IconStyle, QuadPaint};
+fn transparent_builtin_fragments_leave_depth_and_stencil_unwritten() {
+    use fret_render::{
+        BgImageRomTemplate, Icon, IconPath, IconStyle, PaintInkRef, PaintTemplateId,
+        PaintThemeContextId, QuadPaint,
+    };
     use wgpu::{CompareFunction as Compare, StencilOperation as Op};
 
     let (adapter, device, queue) = headless_gpu();
@@ -981,6 +984,48 @@ fn transparent_quad_and_glyph_fragments_leave_depth_and_stencil_unwritten() {
         IconStyle::Fill,
     )]);
     foreground.push_icon(&icon, glyph, GREEN);
+    let id = TextureId(1);
+    let image = texture(
+        &device,
+        2,
+        1,
+        FORMAT,
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+    );
+    put(&queue, &image, &[0, 255, 0, 0, 0, 255, 0, 255]);
+    renderer
+        .register_external_texture(id, texture_desc(&image))
+        .unwrap();
+    foreground.push(sprite(id.0, Rect::new(8.0, 48.0, 24.0, 24.0), Color::WHITE));
+    foreground.push(external(
+        id.0,
+        Rect::new(48.0, 48.0, 24.0, 24.0),
+        Color::WHITE,
+    ));
+    let bg = foreground
+        .paint_payloads_mut()
+        .resolve_bg_image(
+            PaintTemplateId(0),
+            PaintThemeContextId(0),
+            &BgImageRomTemplate {
+                asset_id: id.0,
+                tint: PaintInkRef(0),
+                fit: 0,
+                repeat: 0,
+                sampling: 0,
+                flags: 0,
+                slice_insets: [0.0; 4],
+            },
+            |_, _| [1.0; 4],
+        )
+        .unwrap();
+    assert!(foreground.push_bg_image(
+        Rect::new(88.0, 48.0, 24.0, 24.0),
+        bg,
+        Default::default(),
+        1.0,
+        false
+    ));
     let mut background = DrawList::new();
     background.push(quad(Rect::new(0.0, 0.0, SIDE as f32, SIDE as f32), RED));
     let surface = UiSurface::WorldSpace3D {
@@ -1036,14 +1081,14 @@ fn transparent_quad_and_glyph_fragments_leave_depth_and_stencil_unwritten() {
                 .unwrap();
         });
         let pixels = read_pixels(&device, queue.submit([encoder.finish()]), &readback);
-        for (x, y) in [(8, 8), (60, 20)] {
+        for (x, y) in [(8, 8), (60, 20), (10, 60), (50, 60), (90, 60)] {
             assert_eq!(
                 at(&pixels, x, y),
                 [255, 0, 0, 255],
                 "transparent fragment at ({x}, {y}) on {front:?}"
             );
         }
-        for (x, y) in [(20, 20), (51, 20)] {
+        for (x, y) in [(20, 20), (51, 20), (30, 60), (70, 60), (110, 60)] {
             assert_eq!(
                 at(&pixels, x, y),
                 [0, 255, 0, 255],
@@ -1638,6 +1683,8 @@ fn world_raster_scale_changes_atlas_sampling_without_resizing_the_panel() {
 
 #[test]
 fn prepare_reuses_pixels_on_view_replacement_and_uploads_after_list_changes() {
+    use fret_wgpu::{PrepareFallbackReason, PrepareReuseOutcome};
+
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut state = renderer.create_pass_state();
@@ -1705,12 +1752,22 @@ fn prepare_reuses_pixels_on_view_replacement_and_uploads_after_list_changes() {
         })
     );
     assert_eq!(state.last_stats(), hit);
+    assert_eq!(
+        state.prepare_reuse_outcome(),
+        Some(PrepareReuseOutcome::Hit)
+    );
     assert_eq!(pixels(&renderer, &state), initial);
 
     let stats = renderer
         .prepare(&mut state, &queue, &unrelated, TARGET, SURFACE)
         .unwrap();
     assert_eq!(stats.instance_upload_bytes, first.instance_upload_bytes);
+    assert_eq!(
+        state.prepare_reuse_outcome(),
+        Some(PrepareReuseOutcome::Miss(
+            PrepareFallbackReason::DrawListChanged
+        ))
+    );
     assert_eq!(at(&pixels(&renderer, &state), 8, 8), [0, 0, 255, 255]);
 
     unrelated.commands_mut()[0] = quad(bounds, GREEN);
@@ -3012,7 +3069,7 @@ fn empty_glyph_variants_reuse_recent_misses_without_growing_the_atlas() {
     let mut batch = DrawList::new();
     // Both lists resolve local font ID zero to the same immutable database.
     batch.set_font_scope(fret_render::FontScope::new(list.font_scope().namespace, 0));
-    let spaces: Vec<_> = (257..=1280)
+    let spaces: Vec<_> = (512..=768)
         .map(|size_px_q4| {
             space.key.size_px_q4 = size_px_q4;
             space
@@ -3023,6 +3080,10 @@ fn empty_glyph_variants_reuse_recent_misses_without_growing_the_atlas() {
         .prepare_with_resolver(&mut state, &queue, &batch, TARGET, SURFACE, &resolve)
         .unwrap();
     assert_eq!((stats.glyph_instances, stats.atlas_upload_bytes), (0, 0));
+    assert_eq!(
+        (stats.atlas_rasterizations, stats.deferred_glyph_rasters),
+        (257, 0)
+    );
     assert_eq!(renderer.glyph_atlas_page_count(), 0);
     list.glyphs_mut()[0].key.size_px_q4 = 256;
     assert!(matches!(
@@ -4055,6 +4116,8 @@ fn texture_view_update_reuses_geometry_and_leases_follow_the_recorded_pass() {
 
 #[test]
 fn texture_mode_changes_keep_previous_and_new_prepared_descriptors_coherent() {
+    use fret_wgpu::{PrepareFallbackReason, PrepareReuseOutcome};
+
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut older = renderer.create_pass_state();
@@ -4073,6 +4136,9 @@ fn texture_mode_changes_keep_previous_and_new_prepared_descriptors_coherent() {
     renderer
         .prepare(&mut older, &queue, &list, TARGET, SURFACE)
         .unwrap();
+    renderer
+        .prepare(&mut newer, &queue, &list, TARGET, SURFACE)
+        .unwrap();
     assert!(
         renderer
             .update_external_texture(
@@ -4087,6 +4153,12 @@ fn texture_mode_changes_keep_previous_and_new_prepared_descriptors_coherent() {
     renderer
         .prepare(&mut newer, &queue, &list, TARGET, SURFACE)
         .unwrap();
+    assert_eq!(
+        newer.prepare_reuse_outcome(),
+        Some(PrepareReuseOutcome::Miss(
+            PrepareFallbackReason::ResourcesChanged
+        ))
+    );
     let mut encoder = device.create_command_encoder(&Default::default());
     let old = record_pixels(&device, &mut encoder, TARGET, None, |pass| {
         renderer

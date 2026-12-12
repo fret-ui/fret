@@ -432,6 +432,21 @@ impl Icon {
         &self.data.paths
     }
 
+    /// Estimates bytes held by the shared icon geometry, including owned path strings.
+    /// Clones share this storage.
+    pub fn estimated_heap_bytes(&self) -> usize {
+        let paths = self.paths();
+        paths.iter().fold(
+            size_of::<IconData>() + 2 * size_of::<usize>() + size_of_val(paths),
+            |bytes, path| {
+                bytes.saturating_add(match &path.data {
+                    Cow::Owned(data) => data.capacity(),
+                    Cow::Borrowed(_) => 0,
+                })
+            },
+        )
+    }
+
     pub(crate) fn fingerprint(&self) -> u64 {
         self.data.fingerprint
     }

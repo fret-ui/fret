@@ -216,6 +216,10 @@ fn stroke_distance(
 ) -> f64 {
     let endpoints = [points[0], points[3]];
     let extension = if square { radius } else { 0.0 };
+    if let Some(distance) = monotone_line_distance(points, radius, extension, tangents[0].is_none())
+    {
+        return distance;
+    }
     let mut best = f64::INFINITY;
     for (endpoint, tangent) in endpoints.into_iter().zip(tangents) {
         best = best.min(cap_distance(endpoint, tangent, radius, extension));
@@ -240,6 +244,38 @@ fn stroke_distance(
         }
     }
     best
+}
+
+fn monotone_line_distance(
+    [start, first, second, end]: [Wide; 4],
+    radius: f64,
+    extension: f64,
+    round: bool,
+) -> Option<f64> {
+    let chord = sub(end, start);
+    let axis = unit(chord)?;
+    let first = sub(first, start);
+    let second = sub(second, start);
+    if cross(chord, first) != 0.0 || cross(chord, second) != 0.0 {
+        return None;
+    }
+    let length = dot(chord, chord);
+    let a = dot(first, chord) / length;
+    let b = dot(second, chord) / length;
+    // The derivative is a quadratic with Bernstein weights a, b - a, 1 - b.
+    // Nonnegative weights at the ends also admit a small negative middle weight.
+    if a < 0.0 || b > 1.0 || (b - a) < -(a * (1.0 - b)).sqrt() {
+        return None;
+    }
+    // Evaluate the segment directly, since quadratic reduction can invent a fold.
+    let far = dot(start, axis).max(-dot(end, axis));
+    let across = cross(start, axis).abs();
+    if round {
+        return Some(far.max(0.0).hypot(across) - radius);
+    }
+    let far = far - extension;
+    let across = across - radius;
+    Some(far.max(0.0).hypot(across.max(0.0)) + far.max(across).min(0.0))
 }
 
 fn interior_distance(
@@ -282,7 +318,13 @@ fn quadratic_interior_distance(
     let bb = 3.0 * dot(quadratic, linear);
     let cc = dot(linear, linear) + 2.0 * dot(quadratic, start);
     let dd = dot(linear, start);
-    let derivative = |fraction: f64| ((aa * fraction + bb) * fraction + cc) * fraction + dd;
+    let derivative = |fraction: f64| {
+        if fraction == 1.0 {
+            2.0 * dot(end, sub(end, control))
+        } else {
+            ((aa * fraction + bb) * fraction + cc) * fraction + dd
+        }
+    };
     let mut best = f64::INFINITY;
     let discriminant = bb * bb - 3.0 * aa * cc;
     let cuts = if aa > 0.0 && discriminant > 0.0 {

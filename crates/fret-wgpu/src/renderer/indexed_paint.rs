@@ -78,7 +78,7 @@ impl PaintLayout {
         let quad_bindings = [Some(&renderer.frame_layout), Some(&binding)];
         let image_bindings = [
             Some(&renderer.frame_layout),
-            Some(&renderer.textures_layout),
+            Some(&renderer.images_layout),
             Some(&binding),
         ];
         let pipeline = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -91,7 +91,9 @@ impl PaintLayout {
         });
         let samplers = matches!(kind, IndexedPaint::BgImage).then(|| {
             [
-                renderer.samplers[&TextureSamplerDesc::LINEAR].clone(),
+                renderer.samplers[&TextureSamplerDesc::LINEAR]
+                    .sampler
+                    .clone(),
                 TextureSamplerDesc::default().create(device),
             ]
         });

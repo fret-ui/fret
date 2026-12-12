@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 
 use fret_render::{
     BgImagePaint, Color, GpuBgImagePayload, Rect, TextureFit, TexturePaint, TextureSampling,
-    UvRect, map_bg_image_local_to_uv, map_sprite_local_to_uv,
+    UvRect, map_bg_image_local_to_uv, map_sprite_local_to_uv, nearest_region_uv,
 };
 
 use crate::CpuRenderError;
@@ -97,12 +97,17 @@ impl CpuTexture {
     fn sample(&self, uv: [f32; 2], sampler: CpuSampler) -> Pixel {
         let coords = std::array::from_fn(|axis| {
             let value = uv[axis];
+            let extent = self.size[axis] as f32;
+            let pixel = value * extent;
+            if sampler.filter == CpuTextureFilter::Nearest && pixel.abs() < 2_147_483_520.0 {
+                return pixel;
+            }
             let value = match sampler.address[axis] {
                 CpuTextureAddress::ClampToEdge => value.clamp(0.0, 1.0),
                 CpuTextureAddress::Repeat => value % 1.0,
                 CpuTextureAddress::MirrorRepeat => value % 2.0,
             };
-            value * self.size[axis] as f32
+            value * extent
         });
         let decode = decoding();
         let texel = |coords: [i64; 2]| {
@@ -155,7 +160,7 @@ impl Sprite<'_> {
     pub(crate) fn sample(&self, point: [f32; 2]) -> Pixel {
         let size = self.texture.size().map(|value| value as f32);
         // An external view uses the supplied UVs without the sprite atlas's half-texel inset.
-        let uv = if self.external {
+        let mut uv = if self.external {
             let [x, y] = point;
             let [u, v] = [
                 (x - self.bounds.x) / self.bounds.width,
@@ -183,27 +188,12 @@ impl Sprite<'_> {
             return [0.0; 4];
         }
         let mut sampler = self.texture.sampler;
-        let uv = if self.paint.sampling == TextureSampling::Nearest {
+        if self.paint.sampling == TextureSampling::Nearest {
             sampler.filter = CpuTextureFilter::Nearest;
-            let edges = [[self.uv.u0, self.uv.u1], [self.uv.v0, self.uv.v1]];
-            std::array::from_fn(|axis| {
-                let [a, b] = edges[axis];
-                let (lo, hi) = (a.min(b), a.max(b));
-                let size = size[axis];
-                // Clamp partial atlas axes to their occupied texels. Full and tiled axes
-                // retain the address mode of the registered sampler.
-                if lo >= 0.0 && hi <= 1.0 && hi - lo < 1.0 {
-                    let first = (lo * size).floor();
-                    let last = ((hi * size).ceil() - 1.0).max(first);
-                    let range = |texel: f32| (texel.clamp(0.0, size - 1.0) + 0.5) / size;
-                    uv[axis].clamp(range(first), range(last))
-                } else {
-                    uv[axis]
-                }
-            })
-        } else {
-            uv
-        };
+            if self.external {
+                uv = nearest_region_uv(uv, self.uv, size);
+            }
+        }
         let texel = self.texture.sample(uv, sampler);
         let tint = premultiply(self.tint);
         std::array::from_fn(|i| texel[i] * tint[i])

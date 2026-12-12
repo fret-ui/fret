@@ -20,7 +20,7 @@ pub struct SandboxRenderQuota {
     pub max_filter_passes: u32,
     /// Residency budget for the mount's glyph atlas.
     pub glyph_atlas: GlyphAtlasBudget,
-    /// Maximum number of new glyph and icon rasters per preparation.
+    /// Maximum number of glyph and icon rasterization attempts per preparation.
     pub max_new_glyphs_per_frame: NonZeroU32,
     /// Maximum number of glyph atlas pages evicted or recycled per preparation.
     pub max_glyph_evictions_per_frame: u32,
