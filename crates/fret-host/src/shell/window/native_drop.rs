@@ -1,7 +1,9 @@
+use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use super::super::HostSession;
+use super::super::driver::FileDropTarget;
 #[cfg(target_os = "linux")]
 use super::super::files;
 use crate::{HostWindowId, records};
@@ -101,119 +103,147 @@ records! {
 struct FileOffer {
     id: DataTransferId,
     serial: AsyncRequestSerial,
-    position: Option<PhysicalPosition<f64>>,
     paths: Option<Vec<PathBuf>>,
-    dropped: bool,
+}
+
+impl FileOffer {
+    fn receive(&mut self, paths: impl FnOnce() -> std::io::Result<Vec<PathBuf>>) -> bool {
+        match paths() {
+            Ok(paths) if !paths.is_empty() => self.paths = Some(paths),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+            _ => return false,
+        }
+        true
+    }
 }
 
 #[derive(Debug, Default)]
 pub(in crate::session) struct FileDrag {
-    offer: Option<FileOffer>,
+    hover: Option<(FileOffer, Option<PhysicalPosition<f64>>)>,
+    submitted: VecDeque<(FileOffer, FileDropTarget)>,
     hover_changed: bool,
     published_at: Option<[f32; 2]>,
 }
 
 impl FileDrag {
-    fn begin(
+    pub(in crate::session) fn begin(
         &mut self,
         id: DataTransferId,
         serial: AsyncRequestSerial,
         position: Option<PhysicalPosition<f64>>,
     ) {
-        self.offer = Some(FileOffer {
-            id,
-            serial,
+        self.hover = Some((
+            FileOffer {
+                id,
+                serial,
+                paths: None,
+            },
             position,
-            paths: None,
-            dropped: false,
-        });
+        ));
         self.hover_changed = true;
     }
 
     fn position(&mut self, id: DataTransferId, position: PhysicalPosition<f64>) {
-        if let Some(offer) = &mut self.offer
+        if let Some((offer, current)) = &mut self.hover
             && offer.id == id
-            && !offer.dropped
         {
-            offer.position = Some(position);
+            *current = Some(position);
         }
     }
 
-    fn drop_offer(&mut self, id: DataTransferId) {
-        if let Some(offer) = &mut self.offer
-            && offer.id == id
+    pub(in crate::session) fn drop_position(
+        &self,
+        id: DataTransferId,
+    ) -> Option<PhysicalPosition<f64>> {
+        let (offer, position) = self.hover.as_ref()?;
+        (offer.id == id).then_some(*position).flatten()
+    }
+
+    pub(in crate::session) fn drop_offer(
+        &mut self,
+        id: DataTransferId,
+        target: Option<FileDropTarget>,
+    ) {
+        if let (Some((offer, _)), Some(target)) =
+            (self.hover.take_if(|(offer, _)| offer.id == id), target)
+            && !self
+                .submitted
+                .iter()
+                .any(|(submitted, _)| submitted.id == offer.id && submitted.serial == offer.serial)
         {
-            offer.dropped = true;
+            self.submitted.push_back((offer, target));
         }
     }
 
     fn leave_offer(&mut self, id: DataTransferId) {
-        if self
-            .offer
-            .as_ref()
-            .is_some_and(|offer| offer.id == id && !offer.dropped)
-        {
-            self.leave();
-        }
+        self.hover.take_if(|(offer, _)| offer.id == id);
     }
 
     pub(in crate::session) fn leave(&mut self) {
-        self.offer = None;
+        self.hover = None;
     }
 
-    fn received(
+    pub(in crate::session) fn received(
         &mut self,
         id: DataTransferId,
         serial: AsyncRequestSerial,
         paths: impl FnOnce() -> std::io::Result<Vec<PathBuf>>,
     ) {
-        let Some(offer) = self
-            .offer
-            .as_mut()
-            .filter(|offer| offer.id == id && offer.serial == serial && offer.paths.is_none())
-        else {
-            return;
-        };
-        match paths() {
-            Ok(paths) if !paths.is_empty() => offer.paths = Some(paths),
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-            _ => self.leave(),
+        let matches = |offer: &FileOffer| offer.id == id && offer.serial == serial;
+        if let Some(index) = self.submitted.iter().position(|(offer, _)| matches(offer)) {
+            if let Some((offer, _)) = self.submitted.get_mut(index)
+                && offer.paths.is_none()
+                && !offer.receive(paths)
+            {
+                self.submitted.remove(index);
+            }
+        } else if let Some((offer, _)) = &mut self.hover
+            && matches(offer)
+            && offer.paths.is_none()
+            && !offer.receive(paths)
+        {
+            self.leave();
         }
     }
 
     pub(in crate::session) fn is_hovering(&self) -> bool {
-        self.offer
+        self.hover
             .as_ref()
-            .is_some_and(|offer| !offer.dropped && offer.paths.is_some())
+            .is_some_and(|(offer, _)| offer.paths.is_some())
     }
 
     pub(in crate::session) fn cursor(&self) -> Option<PhysicalPosition<f64>> {
-        self.offer.as_ref()?.position
+        self.hover.as_ref()?.1
     }
 
     pub(in crate::session) fn pending(&self) -> bool {
         self.published_at.is_some()
+            || self.is_hovering()
             || self
-                .offer
-                .as_ref()
-                .is_some_and(|offer| offer.paths.is_some())
+                .submitted
+                .iter()
+                .any(|(offer, _)| offer.paths.is_some())
     }
 
     pub(in crate::session) fn invalidate_hover(&mut self) {
         self.hover_changed = true;
     }
 
-    pub(in crate::session) fn drain(&mut self, point: Option<[f32; 2]>) -> Option<InputEvent> {
-        if let Some(offer) = self
-            .offer
-            .take_if(|offer| offer.dropped && offer.paths.is_some())
-        {
-            let was_hovering = self.published_at.take().is_some();
-            return point
-                .zip(offer.paths)
-                .map(|(point, paths)| InputEvent::ExternalFileDrop { paths, point })
-                .or_else(|| was_hovering.then_some(InputEvent::ExternalFileLeave));
-        }
+    pub(in crate::session) fn take_drop(&mut self) -> Option<(FileDropTarget, Vec<PathBuf>)> {
+        let index = self
+            .submitted
+            .iter()
+            .position(|(offer, _)| offer.paths.is_some())?;
+        let (offer, target) = self.submitted.remove(index)?;
+        // Core clears file hover while delivering a drop. Re-publish any newer hover.
+        self.invalidate_hover();
+        Some((target, offer.paths?))
+    }
+
+    pub(in crate::session) fn drain_hover(
+        &mut self,
+        point: Option<[f32; 2]>,
+    ) -> Option<InputEvent> {
         let Some(point) = point.filter(|_| self.is_hovering()) else {
             return self
                 .published_at
@@ -222,7 +252,7 @@ impl FileDrag {
         };
         let changed = self.published_at.replace(point) != Some(point);
         if std::mem::take(&mut self.hover_changed) || changed {
-            let paths = self.offer.as_ref()?.paths.as_ref()?.clone();
+            let paths = self.hover.as_ref()?.0.paths.as_ref()?.clone();
             return Some(InputEvent::ExternalFileHover { paths, point });
         }
         None
@@ -251,7 +281,6 @@ pub(super) fn winit_file_drag(
             }
         }
         WindowEvent::DragPosition { id, position, .. } => drag.position(id, position),
-        WindowEvent::DragDropped { id, .. } => drag.drop_offer(id),
         WindowEvent::DragLeft { id } => drag.leave_offer(id),
         WindowEvent::DataTransferReceived { id, serial, value } => {
             drag.received(id, serial, || {

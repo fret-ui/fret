@@ -174,19 +174,7 @@ impl ActiveDrag {
         let (ui, _) = surfaces.get_mut(&self.surface)?;
         if let Some(key) = self.press() {
             ui.tree.leave_transfer_drag(ui.root, key);
-            let session = ui
-                .tree
-                .take_transfer_drag(key)
-                .map(|(_, session)| session)?;
-            super::super::input::dispatch_surface_input(
-                ui,
-                &InputEvent::PointerLeave { id: key.pointer },
-                fret_core::InputOrigin::Real,
-                None,
-                (Some(key.device), None),
-                |_| None,
-            );
-            return Some(session);
+            return ui.tree.take_transfer_drag(key).map(|(_, session)| session);
         }
         #[cfg(test)]
         {
@@ -426,14 +414,14 @@ impl MouseDrag {
         &mut self,
         surfaces: &mut Surfaces,
         press: PhysicalPress,
-    ) -> Option<HostWindowId> {
+    ) -> Option<(HostWindowId, SurfaceId)> {
         let active = self.for_press_mut(press)?;
         let session = active
             .is_transferable()
             .then(|| active.detach(surfaces))
             .flatten()?;
         active.set_detached(session);
-        Some(active.window)
+        Some((active.window, active.surface))
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = &ActiveDrag> {

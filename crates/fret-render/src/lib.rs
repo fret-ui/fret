@@ -40,7 +40,9 @@ pub use draw_list::{
 };
 pub use font::{FontResolver, FontSource, font_resolver};
 pub use homography::Homography2d;
-pub use icon::{Icon, IconId, IconPath, IconStyle, StrokeLineCap, StrokeLineJoin};
+pub use icon::{
+    Icon, IconId, IconMaskIdentity, IconPath, IconStyle, StrokeLineCap, StrokeLineJoin,
+};
 pub use oklab::{linear_srgb_to_oklab, oklab_to_linear_srgb};
 pub use paint_payload::{
     BgImagePayloadIndex, BgImageRomTemplate, GpuBgImagePayload, GpuGradientPayload,
@@ -54,7 +56,7 @@ pub use quad_shader::{
 };
 pub use sprite::{
     AlphaHitMask, AxisStretchMode, NineSliceStyle, SpriteRadialFill, map_bg_image_local_to_uv,
-    map_sprite_local_to_uv,
+    map_sprite_local_to_uv, nearest_region_uv,
 };
 pub use surface::{SurfaceMapping, UiSurface};
 pub use types::{

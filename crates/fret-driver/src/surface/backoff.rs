@@ -64,7 +64,10 @@ impl SurfaceBackoff {
                 BackoffAction::Present
             }
             SurfaceAcquireOutcome::Occluded => BackoffAction::SuspendUntilVisible,
-            SurfaceAcquireOutcome::SurfaceLost => BackoffAction::RecreateSurface,
+            SurfaceAcquireOutcome::SurfaceLost if !self.tried_reconfigure => {
+                self.tried_reconfigure = true;
+                BackoffAction::RecreateSurface
+            }
             SurfaceAcquireOutcome::DeviceLost | SurfaceAcquireOutcome::OutOfMemory => {
                 BackoffAction::RecreateDevice
             }
@@ -79,9 +82,9 @@ impl SurfaceBackoff {
                 self.tried_reconfigure = true;
                 BackoffAction::ReconfigureImmediate
             }
-            SurfaceAcquireOutcome::Timeout | SurfaceAcquireOutcome::Outdated => {
-                BackoffAction::RetryAfter(self.retry_delay())
-            }
+            SurfaceAcquireOutcome::Timeout
+            | SurfaceAcquireOutcome::Outdated
+            | SurfaceAcquireOutcome::SurfaceLost => BackoffAction::RetryAfter(self.retry_delay()),
         }
     }
 
@@ -124,6 +127,10 @@ mod tests {
         assert_eq!(policy.advance(Outcome::Occluded), SuspendUntilVisible);
         assert_eq!(policy.advance(Outcome::OutOfMemory), RecreateDevice);
         assert_eq!(policy.advance(Outcome::SurfaceLost), RecreateSurface);
+        assert_eq!(
+            policy.advance(Outcome::SurfaceLost),
+            RetryAfter(SurfaceBackoff::MIN_RETRY)
+        );
         assert_eq!(policy.advance(Outcome::DeviceLost), RecreateDevice);
         policy.reset();
         assert_eq!(

@@ -254,6 +254,46 @@ fn mask_path(list: &DrawList, color: Color) -> &str {
     &path.data
 }
 
+#[test]
+fn densely_crossing_stroke_falls_back_to_one_bounded_mask() {
+    let points: Vec<_> = (0u16..256)
+        .flat_map(|step| {
+            let fraction = f32::from(step) / 255.0;
+            [
+                [1.0, 1.0 + 7.0 * fraction.powi(2)],
+                [14.0, 14.0 - 8.0 * fraction],
+            ]
+        })
+        .collect();
+    let count = points.len();
+    let tint = Color::WHITE.modulate_alpha(0.5);
+    let mut painter = Painter2D::new();
+    painter.push(CanvasCmd::Polyline {
+        points,
+        stroke_width: 1.0,
+        color: tint,
+        closed: false,
+    });
+    let mut mesh = Vec::new();
+    painter.tessellate(0.25, &mut mesh);
+    assert!(
+        mesh.is_empty(),
+        "an exhausted union must not emit a partial mesh"
+    );
+
+    let mut list = DrawList::new();
+    painter.emit_draw_list(&mut list, 0.25);
+    let path = mask_path(&list, tint);
+    assert!(mask_paths(path).len() <= 2 * count);
+    let coverage = mask_pixels(path, [0.0; 2]);
+    assert_eq!(coverage[7][7], 255);
+    assert_eq!(coverage[15][0], 0);
+    let icon = list.icons()[0].id();
+    list.clear();
+    painter.emit_draw_list(&mut list, 0.25);
+    assert_eq!(list.icons()[0].id(), icon);
+}
+
 fn mask_pixels(path: &str, offset: [f32; 2]) -> [[u8; 16]; 16] {
     let mut pixels = [[0; 16]; 16];
     Mask::new(path)

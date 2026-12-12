@@ -98,6 +98,96 @@ fn one_page_cannot_fit_coverage_and_color_in_the_same_frame() {
 }
 
 #[test]
+fn zero_eviction_reports_capacity_for_a_cold_page_and_retries_after_explicit_clear() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut limits = fret_wgpu::GpuAdmissionLimits::default();
+    limits.max_glyph_evictions_per_frame = 0;
+    renderer.set_gpu_admission_limits(limits);
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
+        max_pages: 1,
+        max_bytes: 26 * 26,
+    });
+    let font = font_test_data::AHEM;
+    let fonts = font_resolver(|_| Some(regular_font(font)));
+    let mut list = DrawList::new();
+    let mut state = renderer.create_pass_state();
+    let prepare = |list: &DrawList, state: &mut UiPassState, renderer: &mut WgpuUiRenderer| {
+        renderer.prepare_with_resolver(state, &queue, list, TARGET, super::SURFACE, &fonts)
+    };
+    list.push_glyph_run(&[positioned_glyph(font, 'A', 24, 8.0, 48.0)], Color::WHITE);
+    assert_eq!(
+        prepare(&list, &mut state, &mut renderer)
+            .unwrap()
+            .glyph_instances,
+        1
+    );
+    list.clear();
+    list.push_glyph_run(&[positioned_glyph(font, 'B', 24, 8.0, 48.0)], Color::WHITE);
+    for _ in 0..3 {
+        assert!(matches!(
+            prepare(&list, &mut state, &mut renderer),
+            Err(RenderError::GlyphAtlasFull)
+        ));
+        assert!(!state.has_deferred_glyphs());
+    }
+    renderer.clear_glyph_atlas();
+    assert_eq!(
+        prepare(&list, &mut state, &mut renderer)
+            .unwrap()
+            .glyph_instances,
+        1
+    );
+}
+
+#[test]
+fn restricted_private_atlas_cannot_defer_a_permanently_blocked_type_switch() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_sandbox_pass_state(Default::default());
+    let font = font_test_data::AHEM;
+    let fonts = font_resolver(|id| {
+        [font, EMOJI]
+            .get(id as usize)
+            .map(|&font| regular_font(font))
+    });
+    let mut list = DrawList::new();
+    let make_list = |list: &mut DrawList, glyph| {
+        list.clear();
+        list.append_glyphs_at(&[glyph], [0.0; 2]);
+        list.push_glyph_pass(
+            GlyphRunSource::PrivateText { start: 0, count: 1 },
+            Color::WHITE,
+            [0.0; 2],
+            0.0,
+        );
+    };
+    let coverage = positioned_glyph(font, 'A', 24, 8.0, 48.0);
+    let mut color = positioned_glyph(EMOJI, '😀', 24, 8.0, 48.0);
+    color.key.font_id = 1;
+    make_list(&mut list, coverage);
+    let stats = renderer
+        .prepare_with_resolver(&mut state, &queue, &list, TARGET, super::SURFACE, &fonts)
+        .unwrap();
+    assert_eq!(stats.glyph_instances, 1);
+    make_list(&mut list, color);
+    for _ in 0..2 {
+        assert!(matches!(
+            renderer.prepare_with_resolver(
+                &mut state,
+                &queue,
+                &list,
+                TARGET,
+                super::SURFACE,
+                &fonts
+            ),
+            Err(RenderError::GlyphAtlasFull)
+        ));
+        assert!(!state.has_deferred_glyphs());
+    }
+}
+
+#[test]
 fn dropping_a_ring_candidate_leaves_its_page_evictable_by_another_pass() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();

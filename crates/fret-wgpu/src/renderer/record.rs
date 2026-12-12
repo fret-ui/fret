@@ -2,10 +2,12 @@
 
 use std::{
     any::Any,
+    fmt,
     sync::{Arc, Mutex, PoisonError},
 };
 
 use fret_render::{BlendMode, ColorTransfer, Homography2d, Rect};
+use rustc_hash::FxHashSet;
 
 use super::indexed_paint::IndexedPaint;
 use super::layers::RecordTarget;
@@ -115,23 +117,95 @@ pub struct UiRenderPass<'pass, 'encoder> {
 
 type ResourcePin = Arc<dyn Any + Send + Sync>;
 
-const MAX_POOLED_PIN_VECS: usize = 16;
-const MAX_POOLED_PIN_CAP: usize = 64;
+// The largest tier leaves room for frame resources alongside 1,024 texture owners.
+const PIN_CAPACITY_TIERS: [usize; 4] = [16, 128, 512, 1280];
+const MAX_POOLED_PIN_BUFFERS_PER_TIER: usize = 16;
 
 #[derive(Debug, Default)]
-pub(super) struct PassPinPool(Mutex<Vec<Vec<ResourcePin>>>);
+pub(super) struct PassPinPool(Mutex<[Vec<OverflowPins>; PIN_CAPACITY_TIERS.len()]>);
+
+impl PassPinPool {
+    fn acquire(&self, tier: usize) -> OverflowPins {
+        let available = self.0.lock().unwrap_or_else(PoisonError::into_inner)[tier..]
+            .iter_mut()
+            .find_map(Vec::pop);
+        available.unwrap_or_else(|| OverflowPins {
+            pins: Vec::with_capacity(PIN_CAPACITY_TIERS[tier]),
+            identities: FxHashSet::with_capacity_and_hasher(
+                PIN_CAPACITY_TIERS[tier],
+                Default::default(),
+            ),
+        })
+    }
+
+    fn recycle(&self, mut buffer: OverflowPins) {
+        let Some(tier) = PIN_CAPACITY_TIERS
+            .iter()
+            .position(|&capacity| capacity == buffer.pins.capacity())
+        else {
+            return;
+        };
+        // Release caller-owned resources before locking the pool.
+        buffer.pins.clear();
+        buffer.identities.clear();
+        let mut tiers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if tiers[tier].len() < MAX_POOLED_PIN_BUFFERS_PER_TIER {
+            tiers[tier].push(buffer);
+        }
+    }
+}
+
+struct OverflowPins {
+    pins: Vec<ResourcePin>,
+    identities: FxHashSet<usize>,
+}
+
+impl fmt::Debug for OverflowPins {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OverflowPins")
+            .field("len", &self.pins.len())
+            .field("capacity", &self.pins.capacity())
+            .finish()
+    }
+}
+
+impl OverflowPins {
+    fn retain(&mut self, resource: ResourcePin, pool: &PassPinPool) {
+        // The live pin keeps this address valid. Ignore trait-object metadata as Arc::ptr_eq does.
+        let identity = Arc::as_ptr(&resource).cast::<()>().addr();
+        if self.pins.len() == self.pins.capacity()
+            && let Some(tier) = PIN_CAPACITY_TIERS
+                .iter()
+                .position(|&capacity| capacity > self.pins.len())
+        {
+            if self.identities.contains(&identity) {
+                return;
+            }
+            let mut larger = pool.acquire(tier);
+            larger.pins.append(&mut self.pins);
+            larger.identities.extend(self.identities.drain());
+            pool.recycle(std::mem::replace(self, larger));
+        }
+        if self.identities.insert(identity) {
+            self.pins.push(resource);
+        }
+    }
+}
 
 #[derive(Debug, Default)]
 struct PassResources {
     inline: [Option<ResourcePin>; 3],
-    overflow: Option<(Arc<PassPinPool>, Vec<ResourcePin>)>,
+    overflow: Option<(Arc<PassPinPool>, OverflowPins)>,
 }
 
 impl PassResources {
     #[cfg(test)]
     fn len(&self) -> usize {
         self.inline.iter().flatten().count()
-            + self.overflow.as_ref().map_or(0, |(_, pins)| pins.len())
+            + self
+                .overflow
+                .as_ref()
+                .map_or(0, |(_, buffer)| buffer.pins.len())
     }
 
     fn is_empty(&self) -> bool {
@@ -150,32 +224,17 @@ impl PassResources {
                 }
             }
         }
-        let (_, pins) = self.overflow.get_or_insert_with(|| {
-            let pins = pool
-                .0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .pop()
-                .unwrap_or_default();
-            (Arc::clone(pool), pins)
-        });
-        if !pins.iter().any(|pin| Arc::ptr_eq(pin, &resource)) {
-            pins.push(resource);
-        }
+        let (pool, buffer) = self
+            .overflow
+            .get_or_insert_with(|| (Arc::clone(pool), pool.acquire(0)));
+        buffer.retain(resource, pool);
     }
 }
 
 impl Drop for PassResources {
     fn drop(&mut self) {
-        if let Some((pool, mut pins)) = self.overflow.take() {
-            // Drop pins before taking the lock. A texture owner can run caller code on drop.
-            pins.clear();
-            if pins.capacity() <= MAX_POOLED_PIN_CAP {
-                let mut pooled = pool.0.lock().unwrap_or_else(PoisonError::into_inner);
-                if pooled.len() < MAX_POOLED_PIN_VECS {
-                    pooled.push(pins);
-                }
-            }
+        if let Some((pool, buffer)) = self.overflow.take() {
+            pool.recycle(buffer);
         }
     }
 }
@@ -921,57 +980,81 @@ mod tests {
 
     #[test]
     fn recorded_passes_recycle_pins_after_they_are_released() {
-        let pins = [(); 4].map(Arc::new);
+        // Allow for uniform and glyph pins alongside 1,024 distinct texture owners.
+        let pins: Vec<_> = (0..1026).map(|_| Arc::new(())).collect();
         let pool = Arc::new(PassPinPool::default());
-        let record = || {
+        let record = |count: usize| {
             let mut retained = PassResources::default();
-            for pin in pins.iter().chain(&pins) {
+            assert!(retained.is_empty());
+            let pins = &pins[..count];
+            for pin in pins.iter().chain(pins.iter().rev()) {
                 retained.retain(pin.clone(), &pool);
             }
-            assert_eq!(retained.len(), pins.len());
+            assert_eq!(retained.len(), count);
             retained
         };
-        let frame = || {
-            let passes = [record(), record()];
-            assert!(pins.iter().all(|pin| Arc::strong_count(pin) == 3));
-            drop(passes);
+        let frame = |first: usize, second: usize| {
+            let a = record(first);
+            let b = record(second);
+            let shared = first.min(second);
+            let largest = first.max(second);
+            assert!(pins[..shared].iter().all(|pin| Arc::strong_count(pin) == 3));
+            assert!(
+                pins[shared..largest]
+                    .iter()
+                    .all(|pin| Arc::strong_count(pin) == 2)
+            );
+            drop(a);
+            assert!(pins[..second].iter().all(|pin| Arc::strong_count(pin) == 2));
+            assert!(pins[second..].iter().all(|pin| Arc::strong_count(pin) == 1));
+            drop(b);
             assert!(pins.iter().all(|pin| Arc::strong_count(pin) == 1));
         };
-        frame();
+        let inline = allocation_counter::measure(|| drop(record(3)));
+        assert_eq!(inline.count_total, 0, "{inline:?}");
+        let sizes = [(128, pins.len()), (pins.len(), 128), (256, 512)];
+        for (first, second) in sizes {
+            frame(first, second);
+        }
         let allocations = allocation_counter::measure(|| {
-            for _ in 0..200 {
-                frame();
+            for _ in 0..32 {
+                for (first, second) in sizes {
+                    frame(first, second);
+                }
             }
         });
-        println!(
-            "Recording pins: {} B per pair of passes",
-            allocations.bytes_total / 200
-        );
-        assert_eq!(allocations.bytes_total, 0);
+        assert_eq!(allocations.count_total, 0, "{allocations:?}");
     }
 
     #[test]
-    fn pass_pin_pool_caps_burst_vector_count_and_capacity() {
+    fn pass_pin_pool_caps_each_tier_and_drops_oversized_buffers() {
         let pool = Arc::new(PassPinPool::default());
-        let burst: Vec<_> = (0..(MAX_POOLED_PIN_VECS + 8))
-            .map(|_| {
-                let mut retained = PassResources::default();
-                for _ in 0..4 {
-                    retained.retain(Arc::new(()), &pool);
-                }
-                retained
-            })
-            .collect();
-        drop(burst);
-        assert_eq!(pool.0.lock().unwrap().len(), MAX_POOLED_PIN_VECS);
-
         let mut oversized = PassResources::default();
-        for _ in 0..(MAX_POOLED_PIN_CAP + 8) {
+        let count = PIN_CAPACITY_TIERS.last().unwrap() + 8;
+        for _ in 0..count {
             oversized.retain(Arc::new(()), &pool);
         }
+        assert_eq!(oversized.len(), count);
         drop(oversized);
-        let pooled = pool.0.lock().unwrap();
-        assert!(pooled.iter().all(|v| v.capacity() <= MAX_POOLED_PIN_CAP));
+        assert!(pool.0.lock().unwrap().last().unwrap().is_empty());
+
+        for (tier, capacity) in PIN_CAPACITY_TIERS.into_iter().enumerate() {
+            let tier_pool = PassPinPool::default();
+            let burst: Vec<_> = (0..(MAX_POOLED_PIN_BUFFERS_PER_TIER + 1))
+                .map(|_| tier_pool.acquire(tier))
+                .collect();
+            for buffer in burst {
+                tier_pool.recycle(buffer);
+            }
+            let tiers = tier_pool.0.lock().unwrap();
+            let buffers = &tiers[tier];
+            assert_eq!(buffers.len(), MAX_POOLED_PIN_BUFFERS_PER_TIER);
+            for buffer in buffers {
+                assert_eq!(buffer.pins.capacity(), capacity);
+                assert!(buffer.pins.is_empty());
+                assert!(buffer.identities.is_empty());
+            }
+        }
     }
 
     #[test]
@@ -1005,24 +1088,29 @@ mod tests {
         let input = texture(wgpu::TextureUsages::TEXTURE_BINDING);
         let output =
             texture(wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default());
-        let owner = Arc::new(());
-        let lease = Arc::downgrade(&owner);
-        let id = TextureId(1);
-        renderer
-            .register_external_texture(
-                id,
-                ExternalTextureDesc::from_texture(
-                    input,
-                    ColorTransfer::Linear,
-                    AlphaMode::Straight,
-                    TextureSamplerDesc::LINEAR,
+        let ids = [1, 2, 3, 4].map(TextureId);
+        let leases = ids.map(|id| {
+            let owner = Arc::new(());
+            let lease = Arc::downgrade(&owner);
+            renderer
+                .register_external_texture(
+                    id,
+                    ExternalTextureDesc::from_texture(
+                        input.clone(),
+                        ColorTransfer::Linear,
+                        AlphaMode::Straight,
+                        TextureSamplerDesc::LINEAR,
+                    )
+                    .with_owner(owner),
                 )
-                .with_owner(owner),
-            )
-            .unwrap();
+                .unwrap();
+            lease
+        });
         let bounds = Rect::new(4.0, 4.0, 32.0, 32.0);
         let mut list = DrawList::new();
-        list.push_external_texture(bounds, id, UvRect::FULL, Color::WHITE, Default::default());
+        for id in ids {
+            list.push_external_texture(bounds, id, UvRect::FULL, Color::WHITE, Default::default());
+        }
         list.push_icon(
             &Icon::new([IconPath::new("M2 2H22V22H2Z", IconStyle::Fill)]),
             bounds,
@@ -1064,11 +1152,13 @@ mod tests {
             renderer
                 .render_with_projection(&state, &mut ui, projection)
                 .unwrap();
-            assert_eq!(ui.retained.len(), 4);
+            assert_eq!(ui.retained.len(), 7);
         }
-        assert!(renderer.unregister_external_texture(id));
+        for id in ids {
+            assert!(renderer.unregister_external_texture(id));
+        }
         drop(state);
-        assert_eq!(lease.strong_count(), 1);
+        assert!(leases.iter().all(|lease| lease.strong_count() == 1));
         assert_eq!(completed.load(Ordering::Relaxed), 0);
         let submit = queue.submit([encoder.finish()]);
         device
@@ -1078,6 +1168,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!(completed.load(Ordering::Relaxed), 1);
-        assert_eq!(lease.strong_count(), 0);
+        assert!(leases.iter().all(|lease| lease.strong_count() == 0));
     }
 }

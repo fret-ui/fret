@@ -5,6 +5,7 @@ mod icon;
 mod page;
 
 use std::{
+    collections::VecDeque,
     fmt,
     sync::{
         Arc, Weak,
@@ -22,6 +23,7 @@ use fret_render::{
         RasterContent, RasterImage, fit_image,
     },
 };
+pub(crate) use icon::{IconRasterCursor, IconRasterSource};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::renderer::RenderError;
@@ -105,12 +107,16 @@ pub(crate) struct GlyphInkCache {
     source: Option<(u64, FontScope, u64)>,
     pub(crate) public: ClippedInk,
     pub(crate) private: ClippedInk,
+    pub(crate) icons: IconRasterCursor,
 }
 
 impl GlyphInkCache {
     pub(crate) fn begin_frame(&mut self, draw: DrawListCacheKey, atlas_revision: u64) {
         let source = (draw.id, draw.font_scope, atlas_revision);
         let same_source = self.source.replace(source) == Some(source);
+        if !same_source {
+            self.icons = IconRasterCursor::default();
+        }
         // Re-extraction can change the revision on every retry. Keep room for one
         // measurement per glyph in each atlas, including on a large static draw.
         for ink in [&mut self.public, &mut self.private] {
@@ -196,6 +202,9 @@ pub(crate) struct GlyphAtlas {
     icons: FxHashMap<IconVariant, Tile>,
     icon_rasterizer: IconRasterizer,
     empty: FxHashSet<Variant>,
+    empty_icons: FxHashSet<IconVariant>,
+    empty_icon_order: VecDeque<IconVariant>,
+    icon_tile_revision: u64,
     pages: Vec<Option<Page>>,
     retired_pages: Vec<(Weak<page::PageLease>, u64)>,
     budget: GlyphAtlasBudget,
@@ -209,7 +218,7 @@ pub(crate) struct GlyphAtlas {
     pub(crate) max_new_glyphs: u32,
     pub(crate) max_evictions: u32,
     pub(crate) max_page_extent: u32,
-    pub(crate) append_pages: Option<[Option<usize>; 3]>,
+    pub(crate) append_pages: Option<[Option<usize>; PageKind::COUNT]>,
     rasterizer: GlyphRasterizer,
     distance_field: edt::DistanceField,
     scratch: RasterImage,
@@ -240,6 +249,9 @@ impl GlyphAtlas {
             icons: FxHashMap::default(),
             icon_rasterizer: IconRasterizer::default(),
             empty: FxHashSet::default(),
+            empty_icons: FxHashSet::default(),
+            empty_icon_order: VecDeque::new(),
+            icon_tile_revision: 0,
             pages: Vec::new(),
             retired_pages: Vec::new(),
             budget: GlyphAtlasBudget::default(),
@@ -296,6 +308,9 @@ impl GlyphAtlas {
         self.entries.clear();
         self.icons.clear();
         self.empty.clear();
+        self.empty_icons.clear();
+        self.empty_icon_order.clear();
+        self.icon_tile_revision = self.icon_tile_revision.wrapping_add(1);
         if let Some(pages) = &mut self.append_pages {
             pages.fill(None);
         }
@@ -417,7 +432,10 @@ impl GlyphAtlas {
     }
 
     fn remove_page(&mut self, index: usize) {
-        let kind = self.forget_page_tiles(index).kind as usize;
+        let Some(page) = self.forget_page_tiles(index) else {
+            return;
+        };
+        let kind = page.kind as usize;
         if let Some(active) = &mut self.append_pages
             && active[kind] == Some(index)
         {
@@ -426,15 +444,18 @@ impl GlyphAtlas {
         self.pages[index] = None;
     }
 
-    fn forget_page_tiles(&mut self, index: usize) -> &mut Page {
-        let page = self.pages[index].as_mut().expect("resident glyph page");
+    fn forget_page_tiles(&mut self, index: usize) -> Option<&mut Page> {
+        let page = self.pages.get_mut(index)?.as_mut()?;
         for key in page.glyphs.drain(..) {
             self.entries.remove(&key);
+        }
+        if !page.icons.is_empty() {
+            self.icon_tile_revision = self.icon_tile_revision.wrapping_add(1);
         }
         for key in page.icons.drain(..) {
             self.icons.remove(&key);
         }
-        page
+        Some(page)
     }
 
     fn trim_page_slots(&mut self) {
@@ -443,11 +464,9 @@ impl GlyphAtlas {
         }
     }
 
-    pub fn binding(&self, page: u32) -> (&wgpu::BindGroup, bool) {
-        let page = self.pages[page as usize]
-            .as_ref()
-            .expect("resident glyph page");
-        (&page.binding, page.kind == PageKind::Distance)
+    pub fn binding(&self, page: u32) -> Option<(&wgpu::BindGroup, bool)> {
+        let page = self.pages.get(page as usize)?.as_ref()?;
+        Some((page.binding()?, page.kind == PageKind::Distance))
     }
 
     pub fn tile<'a>(
@@ -538,12 +557,10 @@ impl GlyphAtlas {
         } else {
             variant
         };
-        if self.entries.insert(key, tile).is_none() {
-            self.pages[tile.page as usize]
-                .as_mut()
-                .expect("resident glyph page")
-                .glyphs
-                .push(key);
+        if self.entries.insert(key, tile).is_none()
+            && let Some(Some(page)) = self.pages.get_mut(tile.page as usize)
+        {
+            page.glyphs.push(key);
         }
         Ok(Some(tile.placed(placement)))
     }
@@ -589,10 +606,8 @@ impl GlyphAtlas {
 
     fn pin(&mut self, tile: Tile, pins: &mut Vec<GlyphPagePin>) {
         let index = tile.page as usize;
-        if let Some(page) = self.pages[index]
-            .as_mut()
-            .expect("resident glyph page")
-            .touch(self.serial)
+        if let Some(Some(page)) = self.pages.get_mut(index)
+            && let Some(page) = page.touch(self.serial)
         {
             pins.push(GlyphPagePin {
                 index,
@@ -628,7 +643,6 @@ impl GlyphAtlas {
             return Ok(None);
         }
         let Some(bitmap) = scaler.render_into(&mut self.scratch) else {
-            self.rasterizations -= 1;
             // A clipped pen can reach rasterization to check for ink overhang.
             // Admit an empty cache entry only when the pen itself reaches the clip.
             if !pen_clipped {
@@ -716,9 +730,11 @@ impl GlyphAtlas {
             return Ok(None);
         };
         let min = allocation.rectangle.min;
-        let texels = self.pages[page]
-            .as_mut()
-            .expect("allocated glyph page")
+        let texels = self
+            .pages
+            .get_mut(page)
+            .and_then(Option::as_mut)
+            .ok_or(RenderError::GlyphAtlasFull)?
             .write([min.x as u32, min.y as u32, array_layer], &self.scratch);
         Ok(Some(Tile {
             page: page as u32,
@@ -762,17 +778,31 @@ impl GlyphAtlas {
         self.release_retired_pages();
         let (mut pages, mut bytes) = self.usage();
         let min_extent = size.width.max(size.height) as u32;
-        let extent = loop {
+        let initial_extent = loop {
             let remaining = self.budget.max_bytes.saturating_sub(bytes);
-            let extent = extent.min(extent_for_bytes(remaining, kind, device));
-            if pages < self.budget.max_pages && extent >= min_extent {
-                break Some(extent);
+            for (index, page) in self
+                .pages
+                .iter_mut()
+                .enumerate()
+                .filter_map(|(i, slot)| Some((i, slot.as_mut()?)))
+            {
+                if append_page.is_none_or(|active| active == Some(index)) && page.kind == kind {
+                    let limit =
+                        extent.min(extent_for_bytes(remaining + page.byte_len(), kind, device));
+                    if let Some((layer, allocation)) = page.grow_for(size, limit) {
+                        return Ok(Some((index, layer, allocation)));
+                    }
+                }
+            }
+            let available = extent.min(extent_for_bytes(remaining, kind, device));
+            if pages < self.budget.max_pages && available >= min_extent {
+                break min_extent;
             }
             if self.evictions >= self.max_evictions {
-                break None;
+                break 0;
             }
             let Some((index, page)) = self.oldest_page(|page| page.is_cold(self.serial)) else {
-                break None;
+                break 0;
             };
             if pages <= self.budget.max_pages
                 && bytes <= self.budget.max_bytes
@@ -780,7 +810,9 @@ impl GlyphAtlas {
                 && page.extent >= min_extent
             {
                 // Repack the cold page in place. No prepared or recorded draw can sample it.
-                let page = self.forget_page_tiles(index);
+                let page = self
+                    .forget_page_tiles(index)
+                    .ok_or(RenderError::GlyphAtlasFull)?;
                 page.reset();
                 let allocation = page.allocate(size);
                 self.evictions += 1;
@@ -797,12 +829,14 @@ impl GlyphAtlas {
             self.evictions += 1;
         };
         self.trim_page_slots();
-        let Some(extent) = extent else {
+        if initial_extent == 0 {
+            // Retired leases, older pinned pages, and this frame's eviction allowance can
+            // clear on retry. With eviction disabled every resident page remains charged.
             let (pages, bytes) = self
                 .pages
                 .iter()
                 .flatten()
-                .filter(|page| page.used == self.serial)
+                .filter(|page| self.max_evictions == 0 || page.used == self.serial)
                 .fold((0, 0_u64), |(pages, bytes), page| {
                     (pages + 1, bytes + page.byte_len())
                 });
@@ -816,13 +850,8 @@ impl GlyphAtlas {
                 return Err(RenderError::GlyphAtlasFull);
             }
             return Ok(None);
-        };
-        let layout = if kind == PageKind::Distance {
-            &self.sdf_layout
-        } else {
-            &self.layout
-        };
-        let mut page = Page::new(device, layout, &self.sampler, extent, kind);
+        }
+        let mut page = Page::new(initial_extent, kind, kind.layers(device));
         let (layer, allocation) = page.allocate(size).ok_or(RenderError::GlyphAtlasFull)?;
         let index = self
             .pages
@@ -840,8 +869,12 @@ impl GlyphAtlas {
         Ok(Some((index, layer, allocation)))
     }
 
-    pub fn flush(&mut self, queue: &wgpu::Queue) -> Result<u64, RenderError> {
-        let bytes = self.stage_uploads(|texture, extent, stride, bytes| {
+    pub fn flush(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<u64, RenderError> {
+        let bytes = self.stage_uploads(device, |texture, extent, stride, bytes| {
             queue.write_texture(
                 texture,
                 bytes,
@@ -860,6 +893,7 @@ impl GlyphAtlas {
 
     pub fn stage_uploads(
         &mut self,
+        device: &wgpu::Device,
         mut upload: impl FnMut(
             wgpu::TexelCopyTextureInfo<'_>,
             wgpu::Extent3d,
@@ -867,10 +901,33 @@ impl GlyphAtlas {
             &[u8],
         ) -> Result<(), RenderError>,
     ) -> Result<u64, RenderError> {
+        let (_, mut bytes) = self.usage();
+        let pages = self.budget.max_pages.clamp(1, PageKind::COUNT) as u64;
+        let share = self.budget.max_bytes / pages;
+        let max_extent = self
+            .max_page_extent
+            .min(device.limits().max_texture_dimension_2d);
         self.pages
             .iter_mut()
             .flatten()
-            .map(|page| page.stage(&mut upload))
+            .map(|page| {
+                // The frame's tiles now have space. Give new pages room for later frames
+                // using the budget left over after all of this frame's allocations.
+                let old_bytes = page.byte_len();
+                let available = self.budget.max_bytes.saturating_sub(bytes - old_bytes);
+                page.reserve(max_extent.min(extent_for_bytes(
+                    share.min(available),
+                    page.kind,
+                    device,
+                )));
+                bytes += page.byte_len() - old_bytes;
+                let layout = if page.kind == PageKind::Distance {
+                    &self.sdf_layout
+                } else {
+                    &self.layout
+                };
+                page.stage(device, layout, &self.sampler, &mut upload)
+            })
             .sum()
     }
 
@@ -947,6 +1004,116 @@ mod tests {
     use super::*;
     use fret_render::{DrawList, GlyphKey};
     use skrifa::{FontRef, MetadataProvider};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn tight_budgets_fit_demand_sized_pages_in_both_orders() {
+        let (adapter, device, queue) = crate::renderer::noop_device();
+        let renderer = crate::WgpuUiRenderer::new(&device, &adapter).unwrap();
+        for (requests, budgets) in [
+            (
+                [(26, PageKind::Coverage), (802, PageKind::Coverage)],
+                [(2, 802 * 802 + 26 * 26), (1, 1024 * 1024), (2, 1024 * 1024)],
+            ),
+            (
+                [(16, PageKind::Coverage), (32, PageKind::Color)],
+                [(2, 16 * 16 + 32 * 32 * 4), (2, 5120), (4, 5120)],
+            ),
+        ] {
+            for (max_pages, max_bytes) in budgets {
+                for order in [requests, [requests[1], requests[0]]] {
+                    let mut atlas = renderer.empty_glyph_atlas();
+                    atlas.set_budget(GlyphAtlasBudget {
+                        max_pages,
+                        max_bytes,
+                    });
+                    atlas.begin_frame();
+                    for (side, kind) in order {
+                        let extent = atlas.page_extent(&device, kind);
+                        let (index, _, _) = atlas
+                            .allocate(&device, extent, size2(side, side), kind)
+                            .unwrap()
+                            .unwrap();
+                        atlas.pages[index].as_mut().unwrap().used = atlas.serial;
+                    }
+                    atlas.flush(&device, &queue).unwrap();
+                    let (pages, bytes) = atlas.usage();
+                    assert!(
+                        pages <= max_pages && bytes <= max_bytes,
+                        "{order:?}: {pages}/{max_pages} pages and {bytes}/{max_bytes} B"
+                    );
+                    assert_eq!(atlas.evictions, 0);
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn small_byte_budget_fits_color_and_coverage_glyphs_in_either_order() {
+        let (adapter, device, _) = crate::renderer::noop_device();
+        let renderer = crate::WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let budget = GlyphAtlasBudget {
+            max_pages: 4,
+            max_bytes: 4 * 1024 * 1024,
+        };
+        let sources = [font_test_data::AHEM, font_test_data::CBDT].map(|data| FontSource {
+            data,
+            index: 0,
+            normalized_coords: &[],
+            embolden: false,
+            skew_degrees: None,
+        });
+        let glyph = |font_id, ch| PositionedGlyph {
+            key: GlyphKey {
+                font_id,
+                glyph_id: FontRef::from_index(sources[font_id as usize].data, 0)
+                    .unwrap()
+                    .charmap()
+                    .map(ch)
+                    .unwrap()
+                    .to_u32() as u16,
+                size_px_q4: 24 * 16,
+            },
+            x: 8.0,
+            y: 32.0,
+        };
+        let text = (glyph(0, 'A'), GlyphMaskKind::MonochromeText);
+        let emoji = (glyph(1, '😀'), GlyphMaskKind::ColorBitmap);
+        let raster = GlyphRaster::screen(1.0, fret_render::Affine2d::IDENTITY).unwrap();
+
+        let usage = [[emoji, text], [text, emoji]].map(|order| {
+            let mut atlas = renderer.empty_glyph_atlas();
+            atlas.set_budget(budget);
+            atlas.begin_frame();
+            let mut pins = Vec::new();
+            let mut ink = ClippedInk::default();
+            for (glyph, mask_kind) in order {
+                let tile = atlas
+                    .tile(
+                        &device,
+                        (FontScope::new(1, 0), glyph, 0.0),
+                        (raster, GlyphDistance::Upright, fret_render::SnapMode::Pixel),
+                        &|font_id| sources.get(font_id as usize).copied(),
+                        (&mut pins, &mut ink),
+                        |_| true,
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(tile.mask.kind(), mask_kind);
+            }
+            assert_eq!(pins.len(), 2);
+            assert_eq!(
+                (atlas.rasterizations, atlas.deferred, atlas.evictions),
+                (2, 0, 0)
+            );
+            let (pages, bytes) = atlas.usage();
+            assert_eq!(pages, 2);
+            assert!(bytes <= budget.max_bytes);
+            bytes
+        });
+        assert_eq!(usage[0], usage[1]);
+    }
 
     #[test]
     fn reextracted_draw_retains_ink_within_each_atlas_working_set() {

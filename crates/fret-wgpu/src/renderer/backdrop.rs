@@ -11,7 +11,7 @@ use super::admission::AttachmentBudget;
 use super::layers::{
     LayerPass, PixelRegion, RecordTarget, attachment_extent, attachment_texture, texture_bytes,
 };
-use super::pipeline::{LayerBlendPipelines, pipeline};
+use super::pipeline::{LayerBlendPipelines, color_matrix_constants, pipeline};
 use super::record::{CaptureSlots, screen_projection};
 use super::{
     Bounds, Geometry, Material, PassTargetKey, Pipeline, RenderError, ResourceRevisions,
@@ -164,7 +164,7 @@ impl BackdropDraw {
         let mut size = self.capture_region(pixels, scale).size;
         let area = |[width, height]: [u32; 2]| u64::from(width) * u64::from(height);
         let mut backing = capture_extent(size, retained, id, limit);
-        let mut work = area(size).saturating_mul(2 + composite_samples);
+        let mut work = area(size).saturating_mul(2 + 2 * composite_samples);
         for _ in 0..self.reductions {
             size = size.map(|side| side.div_ceil(2));
             backing = reduced_extent(backing);
@@ -212,6 +212,34 @@ fn fractional_offscreen_bounds_keep_their_subpixel_backdrop_padding() {
         let after = (draw.sample_bounds.max[axis] - visible.max[axis]) * scale;
         assert!((before - 11.0).abs() < 1e-5 && (after - 11.0).abs() < 1e-5);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn backdrop_flux_counts_both_composites_for_each_destination_sample() {
+    let pixels = PixelRegion {
+        origin: [0; 2],
+        size: [16, 16],
+    };
+    let draw = BackdropDraw::new(
+        Bounds {
+            min: [0.0; 2],
+            max: [16.0; 2],
+        },
+        4.0,
+        1.0,
+        1.0,
+    );
+    let work = |samples| draw.filter_work(pixels, 1.0, samples, (None, 0, 4096));
+    let [
+        (copy_and_filter, base),
+        (single_passes, single),
+        (msaa_passes, msaa),
+    ] = [0, 1, 4].map(work);
+    assert_eq!(single_passes, copy_and_filter);
+    assert_eq!(msaa_passes, copy_and_filter);
+    assert_eq!(single - base, 2 * 16 * 16);
+    assert_eq!(msaa - single, 2 * 16 * 16 * 3);
 }
 
 #[repr(C)]
@@ -732,6 +760,20 @@ pub(super) struct BackdropPipelines {
 }
 
 impl BackdropPipelines {
+    const COMPOSITE_STAGES: [(&'static str, wgpu::BlendFactor, wgpu::BlendFactor); 2] = [
+        (
+            "fs_backdrop_coverage",
+            wgpu::BlendFactor::Zero,
+            wgpu::BlendFactor::OneMinusSrcAlpha,
+        ),
+        (
+            "fs_backdrop_source",
+            wgpu::BlendFactor::One,
+            wgpu::BlendFactor::One,
+        ),
+    ];
+    pub(super) const COMPOSITE_DRAW_CALLS: u32 = Self::COMPOSITE_STAGES.len() as u32;
+
     fn new(renderer: &WgpuUiRenderer) -> Self {
         let device = &renderer.device;
         let texture = |binding| wgpu::BindGroupLayoutEntry {
@@ -790,7 +832,7 @@ impl BackdropPipelines {
                 "Fret backdrop filter",
                 PassTargetKey::new(FILTER_FORMAT),
                 "vs_filter",
-                (entry, None, false),
+                (entry, None, &[]),
             )
         };
         let (copy, reduce, gaussian) = (
@@ -877,7 +919,7 @@ impl WgpuUiRenderer {
                 (
                     "fs_backdrop_coverage",
                     Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    false,
+                    &[],
                 ),
             ));
         }
@@ -903,7 +945,7 @@ impl WgpuUiRenderer {
                 (
                     "fs_scene_mask",
                     Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    true,
+                    color_matrix_constants(true),
                 ),
             ));
         }
@@ -947,7 +989,7 @@ impl WgpuUiRenderer {
                             color: dst_in,
                             alpha: dst_in,
                         }),
-                        filtered,
+                        color_matrix_constants(filtered),
                     ),
                 ),
                 second: Some(pipeline(
@@ -963,7 +1005,7 @@ impl WgpuUiRenderer {
                             color: additive,
                             alpha: additive,
                         }),
-                        filtered,
+                        color_matrix_constants(filtered),
                     ),
                 )),
             });
@@ -980,47 +1022,31 @@ impl WgpuUiRenderer {
                         bind_group_layouts: &[Some(&self.frame_layout), Some(&pipelines.layout)],
                         immediate_size: 0,
                     });
-                let make = |key, fragment, blend| {
+                let make = |key, (fragment, src_factor, dst_factor)| {
+                    let component = wgpu::BlendComponent {
+                        src_factor,
+                        dst_factor,
+                        operation: wgpu::BlendOperation::Add,
+                    };
+                    let blend = wgpu::BlendState {
+                        color: component,
+                        alpha: component,
+                    };
                     pipeline(
                         &self.device,
                         &layout,
                         self.shaders.external_shader(),
-                        "Fret backdrop replacement",
+                        "Fret backdrop composite",
                         key,
                         "vs_main",
-                        (fragment, blend, false),
+                        (fragment, Some(blend), &[]),
                     )
                 };
-                if key.sample_count() == 1 {
-                    LayerBlendPipelines {
-                        first: make(key, "fs_backdrop", None),
-                        second: None,
-                    }
-                } else {
-                    let blend = |src_factor, dst_factor| {
-                        let component = wgpu::BlendComponent {
-                            src_factor,
-                            dst_factor,
-                            operation: wgpu::BlendOperation::Add,
-                        };
-                        Some(wgpu::BlendState {
-                            color: component,
-                            alpha: component,
-                        })
-                    };
-                    // Attenuate the destination's live samples before adding filtered scene color.
-                    LayerBlendPipelines {
-                        first: make(
-                            key.with_read_only_depth_stencil(),
-                            "fs_backdrop_coverage",
-                            blend(wgpu::BlendFactor::Zero, wgpu::BlendFactor::OneMinusSrcAlpha),
-                        ),
-                        second: Some(make(
-                            key,
-                            "fs_backdrop_source",
-                            blend(wgpu::BlendFactor::One, wgpu::BlendFactor::One),
-                        )),
-                    }
+                // The live attachment can contain slots absent from the captured prefix.
+                let [coverage, source] = BackdropPipelines::COMPOSITE_STAGES;
+                LayerBlendPipelines {
+                    first: make(key.with_read_only_depth_stencil(), coverage),
+                    second: Some(make(key, source)),
                 }
             });
             for (variant, needed) in scene_layers.into_iter().enumerate() {
@@ -1064,7 +1090,7 @@ impl WgpuUiRenderer {
             .backdrop_pipelines
             .as_ref()
             .expect("backdrop pipelines");
-        let sampler = &self.samplers[&TextureSamplerDesc::LINEAR];
+        let sampler = &self.samplers[&TextureSamplerDesc::LINEAR].sampler;
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Fret scene-backed mask textures"),
             layout: &pipelines.scene_mask_textures,
@@ -1112,7 +1138,7 @@ impl WgpuUiRenderer {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(
-                        &self.samplers[&TextureSamplerDesc::LINEAR],
+                        &self.samplers[&TextureSamplerDesc::LINEAR].sampler,
                     ),
                 },
                 wgpu::BindGroupEntry {

@@ -111,6 +111,8 @@ impl HostSession {
         for window in self.windows.values_mut() {
             window.gpu = None;
             window.frame = None;
+            window.surface_schedule = Default::default();
+            window.pacing.reset();
         }
     }
 
@@ -153,7 +155,14 @@ impl HostSession {
             .filter(|(_, window)| !window.retiring)
             .map(|(&id, window)| {
                 crate::surface::create_surface(&instance, Arc::clone(&window.window))
-                    .map(|surface| (id, window.window.surface_size(), surface, window.options))
+                    .map(|surface| {
+                        (
+                            id,
+                            window.window.surface_size(),
+                            surface,
+                            window.swapchain_policy(),
+                        )
+                    })
                     .map_err(HostError::from)
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -168,12 +177,12 @@ impl HostSession {
                 false,
             )?
         } else {
-            unreachable!("engine device supplied above")
+            return Err(gpu_error("replacement GPU ownership is unavailable"));
         };
         let windows = surfaces
             .into_iter()
-            .map(|(id, size, surface, options)| {
-                let graphics = WindowGpu::new(surface, &gpu, size.into(), options.gpu())?
+            .map(|(id, size, surface, policy)| {
+                let graphics = WindowGpu::new_with_policy(surface, &gpu, size.into(), policy)?
                     .ok_or_else(|| gpu_error("replacement GPU lost while configuring windows"))?;
                 Ok((id, size, graphics))
             })
@@ -191,10 +200,10 @@ impl HostSession {
             ));
         }
         for (id, size, graphics) in windows {
-            self.windows
-                .get_mut(&id)
-                .expect("configured window")
-                .install_gpu(graphics, size);
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.install_gpu(graphics, size);
+                window.request_redraw();
+            }
         }
         self.rendering.instance = Some(instance);
         #[cfg(feature = "vello")]

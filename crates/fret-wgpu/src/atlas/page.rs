@@ -16,6 +16,8 @@ pub(super) enum PageKind {
 }
 
 impl PageKind {
+    pub(super) const COUNT: usize = 3;
+
     pub fn layers(self, device: &wgpu::Device) -> u32 {
         match self {
             Self::Distance => 4.min(device.limits().max_texture_array_layers),
@@ -32,13 +34,17 @@ pub(super) struct Page {
     allocators: Vec<BucketedAtlasAllocator>,
     pub(super) glyphs: Vec<Variant>,
     pub(super) icons: Vec<IconVariant>,
-    pub binding: wgpu::BindGroup,
     pub extent: u32,
     pub kind: PageKind,
     pub pin: Arc<PageLease>,
     pub used: u64,
-    texture: wgpu::Texture,
+    backing: Option<Backing>,
     uploads: Uploads,
+}
+
+struct Backing {
+    texture: wgpu::Texture,
+    binding: wgpu::BindGroup,
 }
 
 #[derive(Debug, Default)]
@@ -72,59 +78,66 @@ struct Region {
 }
 
 impl Page {
-    pub fn new(
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        sampler: &wgpu::Sampler,
-        extent: u32,
-        kind: PageKind,
-    ) -> Self {
-        let layers = kind.layers(device);
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Fret glyph atlas page"),
-            size: wgpu::Extent3d {
-                width: extent,
-                height: extent,
-                depth_or_array_layers: layers,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: if kind == PageKind::Color {
-                wgpu::TextureFormat::Rgba8UnormSrgb
-            } else {
-                wgpu::TextureFormat::R8Unorm
-            },
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let binding = crate::renderer::texture_binding(
-            device,
-            layout,
-            sampler,
-            &texture.create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(if kind == PageKind::Distance {
-                    wgpu::TextureViewDimension::D2Array
-                } else {
-                    wgpu::TextureViewDimension::D2
-                }),
-                ..Default::default()
-            }),
-        );
+    pub fn new(extent: u32, kind: PageKind, layers: u32) -> Self {
         Self {
             allocators: (0..layers)
                 .map(|_| BucketedAtlasAllocator::new(size2(extent as i32, extent as i32)))
                 .collect(),
             glyphs: Vec::new(),
             icons: Vec::new(),
-            texture,
-            binding,
+            backing: None,
             extent,
             kind,
             uploads: Uploads::default(),
             pin: Arc::default(),
             used: 0,
         }
+    }
+
+    pub fn binding(&self) -> Option<&wgpu::BindGroup> {
+        self.backing.as_ref().map(|backing| &backing.binding)
+    }
+
+    fn backing(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+    ) -> &Backing {
+        self.backing.get_or_insert_with(|| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Fret glyph atlas page"),
+                size: wgpu::Extent3d {
+                    width: self.extent,
+                    height: self.extent,
+                    depth_or_array_layers: self.allocators.len() as u32,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: if self.kind == PageKind::Color {
+                    wgpu::TextureFormat::Rgba8UnormSrgb
+                } else {
+                    wgpu::TextureFormat::R8Unorm
+                },
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let binding = crate::renderer::texture_binding(
+                device,
+                layout,
+                sampler,
+                &texture.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(if self.kind == PageKind::Distance {
+                        wgpu::TextureViewDimension::D2Array
+                    } else {
+                        wgpu::TextureViewDimension::D2
+                    }),
+                    ..Default::default()
+                }),
+            );
+            Backing { texture, binding }
+        })
     }
 
     pub fn touch(&mut self, serial: u64) -> Option<Arc<PageLease>> {
@@ -145,16 +158,66 @@ impl Page {
 
     pub fn byte_len(&self) -> u64 {
         u64::from(self.extent).pow(2)
-            * u64::from(self.kind.bytes_per_texel() * self.texture.depth_or_array_layers())
+            * u64::from(self.kind.bytes_per_texel())
+            * self.allocators.len() as u64
     }
 
     pub fn allocate(&mut self, size: Size) -> Option<(u32, Allocation)> {
-        self.allocators
+        Self::allocate_in(&mut self.allocators, size)
+    }
+
+    fn allocate_in(
+        allocators: &mut [BucketedAtlasAllocator],
+        size: Size,
+    ) -> Option<(u32, Allocation)> {
+        allocators
             .iter_mut()
             .enumerate()
             .find_map(|(layer, allocator)| {
                 allocator.allocate(size).map(|rect| (layer as u32, rect))
             })
+    }
+
+    pub fn grow_for(&mut self, size: Size, limit: u32) -> Option<(u32, Allocation)> {
+        if !self.can_grow_to(limit) {
+            return None;
+        }
+        // Grow the unpublished layout while preserving coordinates already used by this frame.
+        let desired = self
+            .extent
+            .saturating_add(size.width.max(size.height) as u32)
+            .min(limit);
+        let mut allocators = self.allocators.clone();
+        let mut extent = desired;
+        loop {
+            let grown = size2(extent as i32, extent as i32);
+            allocators
+                .iter_mut()
+                .for_each(|allocator| allocator.grow(grown));
+            if let Some(allocation) = Self::allocate_in(&mut allocators, size) {
+                self.allocators = allocators;
+                self.extent = extent;
+                return Some(allocation);
+            }
+            if extent == limit {
+                return None;
+            }
+            extent = limit;
+        }
+    }
+
+    pub fn reserve(&mut self, extent: u32) {
+        if self.can_grow_to(extent) {
+            let size = size2(extent as i32, extent as i32);
+            for allocator in &mut self.allocators {
+                allocator.grow(size);
+            }
+            self.extent = extent;
+        }
+    }
+
+    fn can_grow_to(&self, extent: u32) -> bool {
+        self.backing.is_none() && self.extent < extent
     }
 
     pub fn reset(&mut self) {
@@ -201,6 +264,9 @@ impl Page {
 
     pub fn stage(
         &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
         upload: &mut impl FnMut(
             wgpu::TexelCopyTextureInfo<'_>,
             wgpu::Extent3d,
@@ -208,6 +274,12 @@ impl Page {
             &[u8],
         ) -> Result<(), crate::RenderError>,
     ) -> Result<u64, crate::RenderError> {
+        if self.backing.is_none() {
+            self.backing(device, layout, sampler);
+        }
+        let Some(Backing { texture, .. }) = &self.backing else {
+            return Err(crate::RenderError::GlyphAtlasFull);
+        };
         let Uploads {
             bytes,
             regions,
@@ -258,7 +330,7 @@ impl Page {
             };
             upload(
                 wgpu::TexelCopyTextureInfo {
-                    texture: &self.texture,
+                    texture,
                     mip_level: 0,
                     origin: first.origin,
                     aspect: wgpu::TextureAspect::All,

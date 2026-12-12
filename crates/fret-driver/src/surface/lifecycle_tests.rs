@@ -344,10 +344,14 @@ fn vram_rebuild_renders_retained_content_in_one_frame_and_parks_between_frames()
             assert_eq!(gpu.renderer.external_texture_count(), 1);
             pixels
         };
-    let pixels = runtime
-        .frame_gpu(SurfaceId::ROOT, wake, 0, &mut render)
-        .unwrap()
-        .unwrap();
+    let pixels = pollster::block_on(runtime.frame_gpu_async(
+        SurfaceId::ROOT,
+        wake,
+        0,
+        async |gpu, attachment, slots| render(gpu, attachment, slots),
+    ))
+    .unwrap()
+    .unwrap();
     // Opacity 0.5 over 8-bit UNORM yields 127.5, which GPUs legitimately round to 127 or 128.
     assert!(
         pixels[0].abs_diff(128) <= 1

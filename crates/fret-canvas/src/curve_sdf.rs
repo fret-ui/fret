@@ -158,35 +158,20 @@ impl SdfCurveInstance {
             .ceil() as u32)
             .clamp(1, MAX_PIECES);
         let radius = f64::from(self.half_width);
-        let start_tangent = [first, second, end]
-            .into_iter()
-            .find_map(|point| unit(sub(point, start)));
-        let end_tangent = [second, first, start]
-            .into_iter()
-            .find_map(|point| unit(sub(point, end)));
-        let mut best = f64::INFINITY;
-        let mut from = start;
-        for index in 0..pieces {
-            let to = cubic_point(points, f64::from(index + 1) / f64::from(pieces));
-            let midpoint = cubic_point(points, (f64::from(index) + 0.5) / f64::from(pieces));
-            let control = offset(lerp(from, to, 0.5), sub(midpoint, lerp(from, to, 0.5)), 2.0);
-            let mut distance = quadratic_distance(from, control, to) - radius;
-            if self.cap != 0 {
-                if index == 0
-                    && let Some(tangent) = start_tangent
-                {
-                    distance = cap_distance(distance, start, tangent, radius, self.cap == 2);
-                }
-                if index + 1 == pieces
-                    && let Some(tangent) = end_tangent
-                {
-                    distance = cap_distance(distance, end, tangent, radius, self.cap == 2);
-                }
-            }
-            best = best.min(distance);
-            from = to;
-        }
-        best as f32
+        let tangents = if self.cap == 0 {
+            [None; 2]
+        } else {
+            let tangent = |endpoint, neighbors: [Wide; 3]| {
+                neighbors
+                    .into_iter()
+                    .find_map(|point| unit(sub(point, endpoint)))
+            };
+            [
+                tangent(start, [first, second, end]),
+                tangent(end, [second, first, start]),
+            ]
+        };
+        stroke_distance(points, pieces, radius, tangents, self.cap == 2) as f32
     }
 
     /// Tests a surface-local point against the stroke with optional extra logical-pixel slop.
@@ -222,15 +207,125 @@ fn cubic_point([start, first, second, end]: [Wide; 4], fraction: f64) -> Wide {
     )
 }
 
-fn quadratic_distance(start: Wide, control: Wide, end: Wide) -> f64 {
+fn stroke_distance(
+    points: [Wide; 4],
+    pieces: u32,
+    radius: f64,
+    tangents: [Option<Wide>; 2],
+    square: bool,
+) -> f64 {
+    let endpoints = [points[0], points[3]];
+    let extension = if square { radius } else { 0.0 };
+    if let Some(distance) = monotone_line_distance(points, radius, extension, tangents[0].is_none())
+    {
+        return distance;
+    }
+    let mut best = f64::INFINITY;
+    for (endpoint, tangent) in endpoints.into_iter().zip(tangents) {
+        best = best.min(cap_distance(endpoint, tangent, radius, extension));
+    }
+    best = interior_distance(points, pieces, radius, best, None);
+
+    // A visible cap face can be the nearest boundary from inside the stroke.
+    // Test the projection on the finite face so a fold covering it has no AA seam.
+    for (index, (endpoint, tangent)) in endpoints.into_iter().zip(tangents).enumerate() {
+        let Some(tangent) = tangent else { continue };
+        let plane = dot(endpoint, tangent) - extension;
+        if plane > 0.0 || plane <= best || cross(endpoint, tangent).abs() > radius {
+            continue;
+        }
+        let projected = points.map(|point| offset(point, tangent, -plane));
+        let other = 1 - index;
+        let other_distance = cap_distance(projected[3 * other], tangents[other], radius, extension);
+        if other_distance >= 0.0
+            && interior_distance(projected, pieces, radius, 0.0, Some(index)) >= 0.0
+        {
+            best = plane;
+        }
+    }
+    best
+}
+
+fn monotone_line_distance(
+    [start, first, second, end]: [Wide; 4],
+    radius: f64,
+    extension: f64,
+    round: bool,
+) -> Option<f64> {
+    let chord = sub(end, start);
+    let axis = unit(chord)?;
+    let first = sub(first, start);
+    let second = sub(second, start);
+    if cross(chord, first) != 0.0 || cross(chord, second) != 0.0 {
+        return None;
+    }
+    let length = dot(chord, chord);
+    let a = dot(first, chord) / length;
+    let b = dot(second, chord) / length;
+    // The derivative is a quadratic with Bernstein weights a, b - a, 1 - b.
+    // Nonnegative weights at the ends also admit a small negative middle weight.
+    if a < 0.0 || b > 1.0 || (b - a) < -(a * (1.0 - b)).sqrt() {
+        return None;
+    }
+    // Evaluate the segment directly, since quadratic reduction can invent a fold.
+    let far = dot(start, axis).max(-dot(end, axis));
+    let across = cross(start, axis).abs();
+    if round {
+        return Some(far.max(0.0).hypot(across) - radius);
+    }
+    let far = far - extension;
+    let across = across - radius;
+    Some(far.max(0.0).hypot(across.max(0.0)) + far.max(across).min(0.0))
+}
+
+fn interior_distance(
+    points: [Wide; 4],
+    pieces: u32,
+    radius: f64,
+    mut best: f64,
+    cap_face: Option<usize>,
+) -> f64 {
+    let mut start = points[0];
+    let mut incoming = 0.0;
+    for piece in 0..pieces {
+        let end = cubic_point(points, f64::from(piece + 1) / f64::from(pieces));
+        let midpoint = cubic_point(points, (f64::from(piece) + 0.5) / f64::from(pieces));
+        let control = sub(midpoint.map(|coord| coord * 2.0), lerp(start, end, 0.5));
+        // A subdivision point is an interior candidate only if both sides can minimize distance.
+        if piece != 0 && incoming <= 0.0 && dot(start, sub(control, start)) >= 0.0 {
+            best = best.min(start[0].hypot(start[1]) - radius);
+        }
+        let excluded_ends = [
+            piece == 0 && cap_face == Some(0),
+            piece + 1 == pieces && cap_face == Some(1),
+        ];
+        best = best.min(quadratic_interior_distance(start, control, end, excluded_ends) - radius);
+        incoming = dot(end, sub(end, control));
+        start = end;
+    }
+    best
+}
+
+fn quadratic_interior_distance(
+    start: Wide,
+    control: Wide,
+    end: Wide,
+    excluded_ends: [bool; 2],
+) -> f64 {
     let linear = sub(control, start).map(|component| 2.0 * component);
     let quadratic = sub(sub(end, control), sub(control, start));
     let aa = 2.0 * dot(quadratic, quadratic);
     let bb = 3.0 * dot(quadratic, linear);
     let cc = dot(linear, linear) + 2.0 * dot(quadratic, start);
     let dd = dot(linear, start);
-    let derivative = |fraction: f64| ((aa * fraction + bb) * fraction + cc) * fraction + dd;
-    let mut best = dot(start, start).min(dot(end, end));
+    let derivative = |fraction: f64| {
+        if fraction == 1.0 {
+            2.0 * dot(end, sub(end, control))
+        } else {
+            ((aa * fraction + bb) * fraction + cc) * fraction + dd
+        }
+    };
+    let mut best = f64::INFINITY;
     let discriminant = bb * bb - 3.0 * aa * cc;
     let cuts = if aa > 0.0 && discriminant > 0.0 {
         let root = discriminant.sqrt();
@@ -247,7 +342,14 @@ fn quadratic_distance(start: Wide, control: Wide, end: Wide) -> f64 {
         [0.0, 0.0, 0.0, 1.0]
     };
     for [mut low, mut high] in cuts.array_windows::<2>().copied() {
-        if low == high || derivative(low) > 0.0 || derivative(high) < 0.0 {
+        // At a projected cap face, the terminal stationary point belongs to that face.
+        // The degree reduction can perturb it into the adjacent monotonic interval.
+        if low == high
+            || (excluded_ends[0] && low == 0.0)
+            || (excluded_ends[1] && high == 1.0)
+            || derivative(low) >= 0.0
+            || derivative(high) <= 0.0
+        {
             continue;
         }
         for _ in 0..32 {
@@ -269,24 +371,18 @@ fn quadratic_distance(start: Wide, control: Wide, end: Wide) -> f64 {
     best.sqrt()
 }
 
-fn cap_distance(distance: f64, endpoint: Wide, tangent: Wide, radius: f64, square: bool) -> f64 {
-    let along = -dot(endpoint, tangent);
-    let across = (endpoint[0] * tangent[1] - endpoint[1] * tangent[0]).abs() - radius;
-    let outside = -along;
-    let butt = if outside > 0.0 {
-        outside.hypot(across.max(0.0))
-    } else {
-        distance.max(outside)
+fn cap_distance(endpoint: Wide, tangent: Option<Wide>, radius: f64, extension: f64) -> f64 {
+    let Some(tangent) = tangent else {
+        return endpoint[0].hypot(endpoint[1]) - radius;
     };
-    if !square {
-        return butt;
+    let outside = dot(endpoint, tangent);
+    let across = cross(endpoint, tangent).abs() - radius;
+    if outside < 0.0 {
+        // The curve body owns the interior side, even when both endpoints are close.
+        return (-outside).hypot(across.max(0.0));
     }
-    if along < 0.0 {
-        let far = outside - radius;
-        far.max(0.0).hypot(across.max(0.0)) + far.max(across).min(0.0)
-    } else {
-        distance.max(outside - radius)
-    }
+    let far = outside - extension;
+    far.max(0.0).hypot(across.max(0.0)) + far.max(across).min(0.0)
 }
 
 fn join_distance(points: [Wide; 4]) -> f64 {

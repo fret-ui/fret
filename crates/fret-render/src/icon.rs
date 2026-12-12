@@ -14,6 +14,13 @@ static NEXT_ICON: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct IconId(u64);
 
+/// Compact identity of previously built mask geometry, without its path payload.
+#[derive(Debug, Clone, Copy)]
+pub struct IconMaskIdentity {
+    id: IconId,
+    fingerprint: u64,
+}
+
 /// Shape at each end of an open stroked subpath.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum StrokeLineCap {
@@ -163,6 +170,17 @@ impl Icon {
 
     /// Creates a monochrome icon from paths in the default view box.
     pub fn new(paths: impl Into<Box<[IconPath]>>) -> Self {
+        Self::new_with_mask_identity(paths, Self::DEFAULT_VIEW_BOX, None)
+    }
+
+    /// Builds a mask from retained source data and an optional previous identity.
+    /// The view box, path data and raster paint styles must have the same geometry
+    /// fingerprint to reuse that identity. Invalid view boxes use the default.
+    pub fn new_with_mask_identity(
+        paths: impl Into<Box<[IconPath]>>,
+        view_box: Rect,
+        previous: Option<IconMaskIdentity>,
+    ) -> Self {
         let paths = paths.into();
         let mut paint = PathPaint::default();
         if let [path] = paths.as_ref() {
@@ -179,8 +197,13 @@ impl Icon {
                 property_paths: false,
             };
         }
+        let view_box = if valid_view_box(view_box) {
+            view_box
+        } else {
+            Self::DEFAULT_VIEW_BOX
+        };
         Self {
-            data: Self::mask_data(paths, Self::DEFAULT_VIEW_BOX),
+            data: Self::mask_data(paths, view_box, previous),
             paint,
         }
     }
@@ -195,21 +218,10 @@ impl Icon {
     /// Changes the view box and invalidates the shared mask if the rectangle changed.
     #[must_use]
     pub fn set_view_box(&mut self, view_box: Rect) -> bool {
-        if view_box == self.view_box()
-            || view_box.width <= 0.0
-            || view_box.height <= 0.0
-            || ![
-                view_box.x,
-                view_box.y,
-                view_box.x + view_box.width,
-                view_box.y + view_box.height,
-            ]
-            .into_iter()
-            .all(f32::is_finite)
-        {
+        if view_box == self.view_box() || !valid_view_box(view_box) {
             return false;
         }
-        self.data = Self::mask_data(self.data.paths.clone(), view_box);
+        self.data = Self::mask_data(self.data.paths.clone(), view_box, None);
         true
     }
 
@@ -273,7 +285,7 @@ impl Icon {
                 path
             })
             .collect();
-        self.data = Self::mask_data(paths, self.view_box());
+        self.data = Self::mask_data(paths, self.view_box(), None);
         true
     }
 
@@ -318,7 +330,7 @@ impl Icon {
         for path in &mut paths {
             self.paint.apply(path);
         }
-        self.data = Self::mask_data(paths, self.view_box());
+        self.data = Self::mask_data(paths, self.view_box(), None);
         true
     }
 
@@ -332,7 +344,19 @@ impl Icon {
         }
     }
 
-    fn mask_data(paths: Box<[IconPath]>, view_box: Rect) -> Arc<IconData> {
+    /// Captures the current mask identity without retaining the SVG paths.
+    pub fn mask_identity(&self) -> IconMaskIdentity {
+        IconMaskIdentity {
+            id: self.id(),
+            fingerprint: self.fingerprint(),
+        }
+    }
+
+    fn mask_data(
+        paths: Box<[IconPath]>,
+        view_box: Rect,
+        previous: Option<IconMaskIdentity>,
+    ) -> Arc<IconData> {
         let mut hash = DefaultHasher::new();
         hash.write(bytemuck::bytes_of(&view_box));
         paths.len().hash(&mut hash);
@@ -347,12 +371,16 @@ impl Icon {
                 stroke_outset = stroke_outset.max(path.stroke_outset());
             }
         }
+        let fingerprint = hash.finish();
+        let id = previous
+            .filter(|identity| identity.fingerprint == fingerprint)
+            .map_or_else(|| IconId(next_id(&NEXT_ICON)), |identity| identity.id);
         Arc::new(IconData {
-            id: IconId(next_id(&NEXT_ICON)),
+            id,
             view_box,
             paths,
             stroke_outset,
-            fingerprint: hash.finish(),
+            fingerprint,
         })
     }
 
@@ -432,9 +460,37 @@ impl Icon {
         &self.data.paths
     }
 
+    /// Estimates bytes held by the shared icon geometry, including owned path strings.
+    /// Clones share this storage.
+    pub fn estimated_heap_bytes(&self) -> usize {
+        let paths = self.paths();
+        paths.iter().fold(
+            size_of::<IconData>() + 2 * size_of::<usize>() + size_of_val(paths),
+            |bytes, path| {
+                bytes.saturating_add(match &path.data {
+                    Cow::Owned(data) => data.capacity(),
+                    Cow::Borrowed(_) => 0,
+                })
+            },
+        )
+    }
+
     pub(crate) fn fingerprint(&self) -> u64 {
         self.data.fingerprint
     }
+}
+
+fn valid_view_box(view_box: Rect) -> bool {
+    view_box.width > 0.0
+        && view_box.height > 0.0
+        && [
+            view_box.x,
+            view_box.y,
+            view_box.x + view_box.width,
+            view_box.y + view_box.height,
+        ]
+        .into_iter()
+        .all(f32::is_finite)
 }
 
 #[derive(Clone, Copy, Default)]

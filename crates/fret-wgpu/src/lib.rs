@@ -24,9 +24,9 @@ pub use readback::{AsyncReadbackQueue, ReadbackError, ReadbackTicket, Rgba8Readb
 pub use renderer::{
     BackdropCapabilities, BackdropSource, ExternalTextureDesc, FrameStats, GammaParams,
     GpuAdmissionLimits, GpuAdmissionResource, LayerPrepass, MaterialDesc, PassTargetKey,
-    RenderError, RenderSlotCall, RendererCapabilities, SandboxRenderQuota, StagingUploadToken,
-    TextureLease, TextureSamplerDesc, TextureTransaction, UiPassState, UiRenderPass,
-    WgpuUiRenderer, ortho_projection,
+    PrepareFallbackReason, PrepareReuseOutcome, RenderError, RenderSlotCall, RendererCapabilities,
+    SandboxRenderQuota, StagedRecording, StagingUploadToken, TextureLease, TextureSamplerDesc,
+    TextureTransaction, UiPassState, UiRenderPass, WgpuUiRenderer, ortho_projection,
 };
 pub use sprite::{SpriteUploadError, upload_srgb_sprite};
 pub use staging::{

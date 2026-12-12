@@ -463,7 +463,10 @@ fn native_mice_keep_independent_transfers_within_and_across_windows() {
     ]);
     for ((press, x), target) in presses.iter().copied().zip([25.0, 85.0]).zip(targets) {
         let point = [x, 15.0];
-        assert_eq!(mouse.detach_from(&mut surfaces, press), Some(window));
+        assert_eq!(
+            mouse.detach_from(&mut surfaces, press),
+            Some((window, start))
+        );
         assert!(mouse.attach_at(&mut surfaces, press, other, destination, point));
         let ui = &mut surfaces.get_mut(&destination).unwrap().0;
         let event = PointerPhase::Move([0.0; 2]).at(press.pointer, point);

@@ -27,7 +27,7 @@ pub(super) type GlyphCollection<'a> = (
     &'a mut GlyphInkCache,
 );
 use crate::TextureSamplerDesc;
-use crate::atlas::{GlyphAtlas, GlyphAtlasBudget, GlyphInkCache, GlyphPagePin};
+use crate::atlas::{GlyphAtlas, GlyphAtlasBudget, GlyphInkCache, GlyphPagePin, IconRasterSource};
 
 pub(super) fn quad_pipeline(effects: [f32; 4], gradient: Option<GradientPayloadIndex>) -> Pipeline {
     if gradient.is_some() {
@@ -119,6 +119,24 @@ impl WgpuUiRenderer {
         let (width, height) = pass.signature.logical_size;
         let scale = pass.signature.scale;
         let limits = pass.signature.admission;
+        if !list.icons().is_empty()
+            && let Some((_, sandbox, ink)) = &mut glyph_collection
+        {
+            let atlas = sandbox
+                .as_ref()
+                .map_or(&self.atlas, |sandbox| &sandbox.public);
+            atlas.begin_icon_frame(
+                &self.device,
+                &mut ink.icons,
+                Some(IconRasterSource {
+                    draw_list: pass.signature.draw_list,
+                    logical_size: (width, height),
+                    scale,
+                    world_space: pass.signature.world_space,
+                    pixel_extent: pass.pixel_extent,
+                }),
+            );
+        }
         let mut stats = FrameStats::default();
         geometry.batcher.begin();
         geometry.instances.clear();
@@ -235,8 +253,11 @@ impl WgpuUiRenderer {
                         paint.corners,
                         opacity,
                         decoration,
-                        snap,
-                        projected,
+                        quad_style::QuadRasterStyle {
+                            snap,
+                            projected,
+                            indexed_gradient: gradient.is_some(),
+                        },
                     );
                     let mut key = BatchKey::quad(quad_pipeline(style.effects, gradient), transform);
                     key.opaque_cover =
@@ -502,7 +523,8 @@ impl WgpuUiRenderer {
                             let atlas = if private {
                                 let atlas = private_atlas
                                     .get_or_insert_with(|| {
-                                        let linear = &self.samplers[&TextureSamplerDesc::LINEAR];
+                                        let linear =
+                                            &self.samplers[&TextureSamplerDesc::LINEAR].sampler;
                                         let mut atlas = GlyphAtlas::new(
                                             &self.textures_layout,
                                             &self.sdf_layout,
@@ -583,7 +605,7 @@ impl WgpuUiRenderer {
                                 &self.device,
                                 icon,
                                 icon_bounds,
-                                pins,
+                                (pins, &mut ink.icons),
                                 |bounds| {
                                     clipped = clipped_bounds(geometry, bounds);
                                     clipped.is_some()
@@ -1054,7 +1076,10 @@ mod tests {
             prepare(&mut renderer, &mut hot_pass, &hot).instance_upload_bytes,
             0
         );
-        assert!(hot_pass.prepared.as_ref().unwrap().whole_prepare_hit);
+        assert_eq!(
+            hot_pass.prepare_reuse_outcome(),
+            Some(super::super::PrepareReuseOutcome::Hit)
+        );
         hot_pass.clear_glyph_pins();
         cold_pass.clear_glyph_pins();
 

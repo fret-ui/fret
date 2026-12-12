@@ -848,6 +848,437 @@ fn vello_layer_clear_and_reset_return_retired_ids_and_allow_reuse() {
 }
 
 #[test]
+fn ring_vello_rejects_same_id_mutations_and_publishes_only_accepted_changes() {
+    use fret_wgpu::{FrameRingUpload, RenderError, StagingRing, submit_checked};
+
+    let (adapter, device, queue) = device_and_queue();
+    let mut layers = VelloLayerRenderer::new(&device, &queue);
+    let mut ui = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let bindings = TextureBindings::new();
+    let green = solid_scene(16, 16, [0, 255, 0, 255]);
+    let red = solid_scene(32, 32, [255, 0, 0, 255]);
+    let mut list = DrawList::new();
+    list.push(layer_draw(
+        TEXTURE,
+        Rect::new(0.0, 0.0, SIZE, SIZE),
+        UvRect::FULL,
+    ));
+    let mut state = ui.create_pass_state();
+
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut prepass = layers.begin_prepass();
+    prepass
+        .render(&mut encoder, ID, 1, &green, &bindings, Default::default())
+        .unwrap();
+    ui.submit_ring_with_vello::<_, VelloLayerError>(prepass, |_| {
+        Ok(Some((queue.submit([encoder.finish()]), ())))
+    })
+    .unwrap()
+    .unwrap();
+    let original = layers.external_texture(ID).unwrap().clone();
+    ui.prepare(&mut state, &queue, &list, TARGET, offscreen_surface())
+        .unwrap();
+
+    for (retire, accept) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut prepass = layers.begin_prepass();
+        if retire {
+            assert!(prepass.remove(ID));
+        } else {
+            assert!(
+                prepass
+                    .render(&mut encoder, ID, 2, &red, &bindings, Default::default())
+                    .unwrap()
+            );
+        }
+        let result = pollster::block_on(ui.submit_ring_with_vello_async::<_, VelloLayerError>(
+            prepass,
+            async |ui| {
+                assert!(matches!(
+                    ui.update_external_texture_async(TEXTURE, original.clone()).await,
+                    Err(RenderError::PendingTextureMutation(id)) if id == TEXTURE
+                ));
+                assert!(matches!(
+                    ui.register_external_texture(TEXTURE, original.clone()),
+                    Err(RenderError::PendingTextureMutation(id)) if id == TEXTURE
+                ));
+                assert!(!ui.unregister_external_texture(TEXTURE));
+                assert!(!ui.mark_texture_updated(TEXTURE));
+                let mut nested = ui.texture_transaction();
+                assert!(matches!(
+                    nested.stage(TEXTURE, None),
+                    Err(RenderError::PendingTextureMutation(_))
+                ));
+                drop(nested);
+                if !accept || retire {
+                    return Ok(accept.then(|| (queue.submit([encoder.finish()]), ())));
+                }
+                let mut candidate = ui.create_pass_state();
+                let mut ring = StagingRing::new(&device);
+                ring.begin_frame().unwrap();
+                let staged = ui.prepare_with_ring(
+                    &mut candidate,
+                    &list,
+                    TARGET,
+                    offscreen_surface(),
+                    &fret_render::font_resolver(|_| None),
+                    FrameRingUpload {
+                        encoder: &mut encoder,
+                        ring: &mut ring,
+                    },
+                )?;
+                let index = staged
+                    .submit_with_recording_async::<VelloLayerError>(async |ui, recording| {
+                        ring.finish(&mut encoder).unwrap();
+                        let pixels = record_composite(
+                            &device,
+                            &mut encoder,
+                            ui,
+                            recording.state(),
+                            ortho_projection(SIZE, SIZE),
+                            None,
+                        );
+                        let index = submit_checked(&device, &queue, encoder).await.unwrap();
+                        assert_pixels(&device, &index, &pixels, &[(32, 32, [255, 0, 0, 255])]);
+                        Ok(Some(index))
+                    })
+                    .await?;
+                Ok(index.map(|index| (index, ())))
+            },
+        ))
+        .unwrap();
+        assert_eq!(result.is_some(), accept);
+        assert_eq!(
+            ui.external_texture_count(),
+            usize::from(!(retire && accept))
+        );
+        let expected_width = if retire && accept {
+            None
+        } else if retire || accept {
+            Some(32)
+        } else {
+            Some(16)
+        };
+        assert_eq!(
+            layers
+                .external_texture(ID)
+                .map(|desc| desc.texture().width()),
+            expected_width
+        );
+        if let Some(width) = expected_width {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let pixels = record_composite(
+                &device,
+                &mut encoder,
+                &ui,
+                &state,
+                ortho_projection(SIZE, SIZE),
+                None,
+            );
+            let color = if width == 16 {
+                [0, 255, 0, 255]
+            } else {
+                [255, 0, 0, 255]
+            };
+            assert_pixels(
+                &device,
+                &queue.submit([encoder.finish()]),
+                &pixels,
+                &[(32, 32, color)],
+            );
+        }
+    }
+    // Publication releases the ID for its next producer.
+    ui.register_external_texture(TEXTURE, original).unwrap();
+    assert_eq!(ui.external_texture_count(), 1);
+}
+
+#[test]
+fn ring_vello_protects_same_view_redraws_in_sync_and_async_callbacks() {
+    use fret_wgpu::RenderError;
+
+    let (adapter, device, queue) = device_and_queue();
+    let mut layers = VelloLayerRenderer::new(&device, &queue);
+    let mut ui = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let scene = solid_scene(16, 16, [0, 255, 0, 255]);
+    let bindings = TextureBindings::new();
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut prepass = layers.begin_prepass();
+    assert!(
+        prepass
+            .render(&mut encoder, ID, 1, &scene, &bindings, Default::default())
+            .unwrap()
+    );
+    ui.submit_ring_with_vello::<_, VelloLayerError>(prepass, |_| {
+        Ok(Some((queue.submit([encoder.finish()]), ())))
+    })
+    .unwrap()
+    .unwrap();
+    let original = layers.external_texture(ID).unwrap().clone();
+    let assert_protected = |ui: &mut WgpuUiRenderer| {
+        assert!(!ui.unregister_external_texture(TEXTURE));
+        assert!(matches!(
+            ui.register_external_texture(TEXTURE, original.clone()),
+            Err(RenderError::PendingTextureMutation(id)) if id == TEXTURE
+        ));
+        assert!(matches!(
+            ui.texture_transaction().stage(TEXTURE, None),
+            Err(RenderError::PendingTextureMutation(id)) if id == TEXTURE
+        ));
+        assert!(!ui.unregister_external_texture(TEXTURE));
+    };
+    for (revision, is_async, commit) in [
+        (2, false, false),
+        (3, false, true),
+        (4, true, false),
+        (5, true, true),
+    ] {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut prepass = layers.begin_prepass();
+        assert!(
+            !prepass
+                .render(
+                    &mut encoder,
+                    ID,
+                    revision,
+                    &scene,
+                    &bindings,
+                    Default::default()
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            prepass.external_texture(ID).unwrap().view(),
+            original.view()
+        );
+        let result = if is_async {
+            pollster::block_on(ui.submit_ring_with_vello_async::<_, VelloLayerError>(
+                prepass,
+                async |ui| {
+                    assert_protected(ui);
+                    assert!(matches!(
+                        ui.texture_transaction().stage_async(TEXTURE, Some(original.clone())).await,
+                        Err(RenderError::PendingTextureMutation(id)) if id == TEXTURE
+                    ));
+                    Ok(commit.then(|| (queue.submit([encoder.finish()]), ())))
+                },
+            ))
+        } else {
+            ui.submit_ring_with_vello::<_, VelloLayerError>(prepass, |ui| {
+                assert_protected(ui);
+                Ok(commit.then(|| (queue.submit([encoder.finish()]), ())))
+            })
+        };
+        assert_eq!(result.unwrap(), commit.then_some(()));
+        assert!(ui.unregister_external_texture(TEXTURE));
+        ui.register_external_texture(TEXTURE, original.clone())
+            .unwrap();
+    }
+}
+
+#[test]
+fn unconfirmed_vello_submission_rerenders_the_overwritten_revision() {
+    use std::{
+        future::{Future, pending},
+        task::{Context, Poll, Waker},
+    };
+
+    let (adapter, device, queue) = device_and_queue();
+    let mut layers = VelloLayerRenderer::new(&device, &queue);
+    let mut ui = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let green = [0, 255, 0, 255];
+    let red = [255, 0, 0, 255];
+    let original = solid_scene(16, 16, green);
+    let replacement = solid_scene(16, 16, red);
+    let bindings = TextureBindings::new();
+    let options = VelloLayerOptions::default();
+    let mut list = DrawList::new();
+    list.push(layer_draw(
+        TEXTURE,
+        Rect::new(0.0, 0.0, SIZE, SIZE),
+        UvRect::FULL,
+    ));
+
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut prepass = layers.begin_prepass();
+    prepass
+        .render(&mut encoder, ID, 1, &original, &bindings, options)
+        .unwrap();
+    ui.submit_ring_with_vello::<_, VelloLayerError>(prepass, |_| {
+        Ok(Some((queue.submit([encoder.finish()]), ())))
+    })
+    .unwrap()
+    .unwrap();
+    let mut state = ui.create_pass_state();
+    ui.prepare(&mut state, &queue, &list, TARGET, offscreen_surface())
+        .unwrap();
+    let assert_color = |ui: &WgpuUiRenderer, color| {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let pixels = record_composite(
+            &device,
+            &mut encoder,
+            ui,
+            &state,
+            ortho_projection(SIZE, SIZE),
+            None,
+        );
+        assert_pixels(
+            &device,
+            &queue.submit([encoder.finish()]),
+            &pixels,
+            &[(32, 32, color)],
+        );
+    };
+
+    for is_async in [false, true] {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut prepass = layers.begin_prepass();
+        assert!(!prepass.needs_render(ID, 1, [16; 2], options));
+        assert!(
+            !prepass
+                .render(&mut encoder, ID, 2, &replacement, &bindings, options)
+                .unwrap()
+        );
+        if is_async {
+            // A later eviction hides the candidate but cannot undo the earlier GPU write.
+            assert!(prepass.remove(ID));
+            let mut submitted = false;
+            let mut future = Box::pin(ui.submit_ring_with_vello_async::<(), VelloLayerError>(
+                prepass,
+                async |_| {
+                    queue.submit([encoder.finish()]);
+                    submitted = true;
+                    pending().await
+                },
+            ));
+            assert!(matches!(
+                future
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Pending
+            ));
+            drop(future);
+            assert!(submitted);
+        } else {
+            let accepted = ui
+                .submit_ring_with_vello::<(), VelloLayerError>(prepass, |_| {
+                    queue.submit([encoder.finish()]);
+                    Ok(None)
+                })
+                .unwrap();
+            assert!(accepted.is_none());
+        }
+        assert!(ui.mark_texture_updated(TEXTURE));
+        assert_color(&ui, red);
+
+        let mut prepass = layers.begin_prepass();
+        assert!(prepass.needs_render(ID, 1, [16; 2], options));
+        let mut encoder = device.create_command_encoder(&Default::default());
+        assert!(
+            !prepass
+                .render(&mut encoder, ID, 1, &original, &bindings, options)
+                .unwrap()
+        );
+        ui.submit_ring_with_vello::<_, VelloLayerError>(prepass, |_| {
+            Ok(Some((queue.submit([encoder.finish()]), ())))
+        })
+        .unwrap()
+        .unwrap();
+        assert_color(&ui, green);
+    }
+}
+
+#[test]
+fn vello_conversion_eviction_preserves_recorded_content_and_output_identity() {
+    let (adapter, device, queue) = device_and_queue();
+    let mut layers = VelloLayerRenderer::new(&device, &queue);
+    let mut ui = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let bindings = TextureBindings::new();
+    let green = [0, 255, 0, 255];
+    let red = [255, 0, 0, 255];
+    let first = solid_scene(19, 17, green);
+    let second = solid_scene(19, 17, red);
+    let owner = std::sync::Arc::new(());
+    let lease = std::sync::Arc::downgrade(&owner);
+    let original_view = {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut prepass = layers.begin_prepass();
+        assert!(
+            prepass
+                .render(&mut encoder, ID, 1, &second, &bindings, Default::default())
+                .unwrap()
+        );
+        let desc = prepass.external_texture(ID).unwrap();
+        let view = desc.view().unwrap().clone();
+        ui.register_external_texture(TEXTURE, desc.clone().with_owner(owner))
+            .unwrap();
+        prepass.submitted(&queue.submit([encoder.finish()]));
+        view
+    };
+
+    let mut list = DrawList::new();
+    list.push(layer_draw(
+        TEXTURE,
+        Rect::new(0.0, 0.0, SIZE, SIZE),
+        layers.uv_rect(ID).unwrap(),
+    ));
+    let mut state = ui.create_pass_state();
+    ui.prepare(&mut state, &queue, &list, TARGET, offscreen_surface())
+        .unwrap();
+    let projection = ortho_projection(SIZE, SIZE);
+
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut prepass = layers.begin_prepass();
+    assert!(
+        !prepass
+            .render(&mut encoder, ID, 2, &first, &bindings, Default::default())
+            .unwrap()
+    );
+    // This 4096x2048 HDR output takes 64 MiB on its own, leaving no space for cached sources.
+    let pressure_id = VelloLayerId(2);
+    assert!(
+        prepass
+            .render(
+                &mut encoder,
+                pressure_id,
+                1,
+                &Scene::new(2049, 1025),
+                &bindings,
+                VelloLayerOptions {
+                    format: VelloLayerFormat::Rgba16Float,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    );
+    let before = record_composite(&device, &mut encoder, &ui, &state, projection, None);
+    assert!(
+        !prepass
+            .render(&mut encoder, ID, 3, &second, &bindings, Default::default())
+            .unwrap()
+    );
+    assert_eq!(
+        *prepass.external_texture(ID).unwrap().view().unwrap(),
+        original_view
+    );
+    let after = record_composite(&device, &mut encoder, &ui, &state, projection, None);
+    assert!(prepass.remove(pressure_id));
+    let mut changes = 0;
+    let staged = prepass
+        .stage_registry(|_, _| {
+            changes += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(changes, 0);
+    let submission = queue.submit([encoder.finish()]);
+    staged.submitted(&submission);
+    assert_pixels(&device, &submission, &before, &[(32, 32, green)]);
+    assert_pixels(&device, &submission, &after, &[(32, 32, red)]);
+    assert!(lease.upgrade().is_some());
+}
+
+#[test]
 fn vello_layer_srgb_and_hdr_outputs_keep_premultiplied_color_with_depth() {
     let (adapter, device, queue) = device_and_queue();
     let mut layers = VelloLayerRenderer::new(&device, &queue);

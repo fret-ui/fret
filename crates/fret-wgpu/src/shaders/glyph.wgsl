@@ -64,14 +64,13 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     var coverage: f32;
     switch refs.w & GLYPH_KIND_MASK {
         case MONOCHROME_TEXT: { coverage = glyph_coverage(texel.r, color.rgb, refs.w); }
-        case COLOR_BITMAP: { return fret_target_color(texel * (color.a * clip)); }
+        case COLOR_BITMAP: { return fret_discard_transparent(fret_target_color(texel * (color.a * clip))); }
         case LINEAR_ICON: { coverage = texel.r; }
         case COLOR_TINT_MASK: { coverage = texel.a; }
-        default: { return vec4<f32>(0.0); }
+        default: { coverage = 0.0; }
     }
-    if coverage == 0.0 { return vec4<f32>(0.0); }
     let alpha = color.a * coverage * clip;
-    return fret_target_color(vec4<f32>(color.rgb * alpha, alpha));
+    return fret_discard_transparent(fret_target_color(vec4<f32>(color.rgb * alpha, alpha)));
 }
 
 @fragment
@@ -89,5 +88,5 @@ fn fs_distance(input: FretVertex) -> @location(0) vec4<f32> {
     if clip == 0.0 || mask == 0.0 { discard; }
     let color = fret_float_word(word + 1u);
     let alpha = color.a * glyph_coverage(mask, color.rgb, refs.w) * clip;
-    return fret_target_color(vec4<f32>(color.rgb * alpha, alpha));
+    return fret_discard_transparent(fret_target_color(vec4<f32>(color.rgb * alpha, alpha)));
 }

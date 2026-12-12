@@ -194,6 +194,11 @@ impl PassTargetKey {
         self
     }
 
+    pub(super) fn writes_depth_stencil(self) -> bool {
+        self.depth_stencil()
+            .is_some_and(|state| !state.is_read_only(self.cull))
+    }
+
     pub(super) const fn screen_depth(self) -> f32 {
         match self.depth_compare() {
             Some(CompareFunction::Greater | CompareFunction::GreaterEqual) => 1.0,

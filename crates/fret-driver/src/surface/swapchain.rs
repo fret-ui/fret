@@ -1,4 +1,4 @@
-use fret_render::{Color, ColorTransfer};
+use fret_render::{Color, ColorTransfer, Rect, SurfaceMapping};
 use fret_wgpu::{UiPassState, WgpuUiRenderer};
 
 use super::{GpuError, SharedGpuContext, gpu::checked_surface_configuration, gpu_error};
@@ -68,11 +68,45 @@ impl SwapchainPolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SurfaceCalibration {
+    white: f32,
+    headroom: Option<f32>,
+}
+
+impl SurfaceCalibration {
+    const SDR: Self = Self {
+        white: 1.0,
+        headroom: None,
+    };
+
+    fn apply(self, pass: &mut UiPassState, config: &wgpu::SurfaceConfiguration) {
+        if let Some(headroom) = self.headroom {
+            let [width, height] = [config.width as f32, config.height as f32];
+            let mapping = SurfaceMapping::new(
+                [width, height],
+                Rect::new(0.0, 0.0, width, height),
+                1.0,
+                1.0,
+                [0.0; 4],
+            );
+            pass.set_surface_calibration(mapping.with_hdr_calibration(self.white, headroom));
+        } else {
+            pass.clear_surface_calibration();
+            pass.set_hdr_white_scale(self.white);
+        }
+    }
+}
+
 fn presentation_color(
     caps: &wgpu::SurfaceCapabilities,
     policy: DisplayColor,
     display: &wgpu::DisplayHdrInfo,
-) -> Option<(wgpu::TextureFormat, wgpu::SurfaceColorSpace, f32)> {
+) -> Option<(
+    wgpu::TextureFormat,
+    wgpu::SurfaceColorSpace,
+    SurfaceCalibration,
+)> {
     use wgpu::{SurfaceColorSpace as Space, SurfaceColorSpaces as Spaces, TextureFormat};
 
     let extended_linear = caps.format_capabilities.iter().any(|entry| {
@@ -80,24 +114,49 @@ fn presentation_color(
             && entry.color_spaces.contains(Spaces::EXTENDED_SRGB_LINEAR)
     });
     if policy == DisplayColor::WideSdr && extended_linear {
-        return Some((TextureFormat::Rgba16Float, Space::ExtendedSrgbLinear, 1.0));
+        return Some((
+            TextureFormat::Rgba16Float,
+            Space::ExtendedSrgbLinear,
+            SurfaceCalibration::SDR,
+        ));
     }
+    let reported = display.tone_map_headroom();
     if let DisplayColor::Hdr { paper_white_nits } = policy
         && extended_linear
-        && display
-            .tone_map_headroom()
-            .is_none_or(|headroom| headroom > 1.0)
+        && reported.is_none_or(|headroom| headroom > 1.0)
     {
         // One scRGB unit encodes 80 nits on platforms with an absolute white point.
         // On EDR it encodes display-relative SDR white.
-        let white = display.luminance.map_or(1.0, |luminance| {
-            paper_white_nits
-                .filter(|white| white.is_finite() && *white > 0.0)
-                .or(luminance.sdr_white_nits)
-                .unwrap_or(80.0)
-                / 80.0
-        });
-        return Some((TextureFormat::Rgba16Float, Space::ExtendedSrgbLinear, white));
+        let calibration = display.luminance.map_or(
+            SurfaceCalibration {
+                white: 1.0,
+                headroom: reported,
+            },
+            |luminance| {
+                let valid_white =
+                    |white: &f32| white.is_normal() && *white >= f32::MIN_POSITIVE * 80.0;
+                let white_nits = paper_white_nits
+                    .filter(valid_white)
+                    .or(luminance.sdr_white_nits.filter(valid_white))
+                    .unwrap_or(80.0);
+                let headroom = luminance
+                    .max_nits
+                    .filter(|nits| nits.is_finite() && *nits > 0.0)
+                    .map(|peak| peak / white_nits)
+                    .filter(|ratio| ratio.is_finite())
+                    .map(|ratio| ratio.max(1.0))
+                    .or(reported);
+                SurfaceCalibration {
+                    white: white_nits / 80.0,
+                    headroom,
+                }
+            },
+        );
+        return Some((
+            TextureFormat::Rgba16Float,
+            Space::ExtendedSrgbLinear,
+            calibration,
+        ));
     }
     let format = caps
         .formats
@@ -110,7 +169,7 @@ fn presentation_color(
                 .copied()
                 .find(|format| *format != TextureFormat::Rgba16Float)
         })?;
-    Some((format, Space::Auto, 1.0))
+    Some((format, Space::Auto, SurfaceCalibration::SDR))
 }
 
 pub fn config_from_capabilities(
@@ -131,6 +190,24 @@ pub fn config_from_capabilities_with_policy(
     policy: SwapchainPolicy,
     display: &wgpu::DisplayHdrInfo,
 ) -> Option<(wgpu::SurfaceConfiguration, f32)> {
+    calibrated_configuration(caps, size, limit, policy, display)
+        .map(|(config, calibration)| (config, calibration.white))
+}
+
+fn premultiplied_alpha_mode(caps: &wgpu::SurfaceCapabilities) -> Option<wgpu::CompositeAlphaMode> {
+    use wgpu::CompositeAlphaMode as Alpha;
+    [Alpha::PreMultiplied, Alpha::Inherit]
+        .into_iter()
+        .find(|mode| caps.alpha_modes.contains(mode))
+}
+
+fn calibrated_configuration(
+    caps: &wgpu::SurfaceCapabilities,
+    size: [u32; 2],
+    limit: u32,
+    policy: SwapchainPolicy,
+    display: &wgpu::DisplayHdrInfo,
+) -> Option<(wgpu::SurfaceConfiguration, SurfaceCalibration)> {
     use wgpu::{CompositeAlphaMode as Alpha, PresentMode};
 
     let SwapchainPolicy {
@@ -138,7 +215,7 @@ pub fn config_from_capabilities_with_policy(
         max_frame_latency,
     } = policy;
     let [width, height] = size.map(|axis| axis.min(limit));
-    let (format, color_space, white) = presentation_color(caps, options.color, display)?;
+    let (format, color_space, calibration) = presentation_color(caps, options.color, display)?;
     if limit == 0
         || caps.present_modes.is_empty()
         || !caps.usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
@@ -151,10 +228,7 @@ pub fn config_from_capabilities_with_policy(
         _ => PresentMode::AutoVsync,
     };
     let alpha_mode = if options.transparent {
-        [Alpha::PreMultiplied, Alpha::Inherit, Alpha::PostMultiplied]
-            .into_iter()
-            .find(|mode| caps.alpha_modes.contains(mode))
-            .unwrap_or(Alpha::Auto)
+        premultiplied_alpha_mode(caps)?
     } else {
         Alpha::Auto
     };
@@ -170,7 +244,7 @@ pub fn config_from_capabilities_with_policy(
             alpha_mode,
             view_formats: Vec::new(),
         },
-        white,
+        calibration,
     ))
 }
 
@@ -269,6 +343,74 @@ mod tests {
             .is_none()
         );
     }
+
+    #[test]
+    fn transparent_swapchain_selects_a_premultiplied_compatible_alpha_mode() {
+        let mut caps = capabilities();
+        let options = GpuOptions {
+            transparent: true,
+            ..Default::default()
+        };
+        let config = |caps: &wgpu::SurfaceCapabilities| {
+            config_from_capabilities(
+                caps,
+                [800, 600],
+                4096,
+                options,
+                &wgpu::DisplayHdrInfo::default(),
+            )
+        };
+        caps.alpha_modes = vec![Alpha::PostMultiplied, Alpha::Inherit, Alpha::PreMultiplied];
+        assert_eq!(config(&caps).unwrap().0.alpha_mode, Alpha::PreMultiplied);
+        caps.alpha_modes.pop();
+        assert_eq!(config(&caps).unwrap().0.alpha_mode, Alpha::Inherit);
+        caps.alpha_modes.pop();
+        assert!(config(&caps).is_none());
+    }
+
+    #[test]
+    fn hdr_peak_is_relative_to_the_selected_white_and_wide_sdr_stays_uncalibrated() {
+        let caps = capabilities();
+        let mut display = wgpu::DisplayHdrInfo {
+            luminance: Some(wgpu::DisplayLuminance {
+                max_nits: Some(800.0),
+                sdr_white_nits: Some(160.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let hdr = |paper_white_nits| DisplayColor::Hdr { paper_white_nits };
+        let color = |policy, display: &wgpu::DisplayHdrInfo| {
+            presentation_color(&caps, policy, display).unwrap()
+        };
+        let extended = |white, headroom| {
+            (
+                Format::Rgba16Float,
+                Space::ExtendedSrgbLinear,
+                SurfaceCalibration { white, headroom },
+            )
+        };
+        assert_eq!(color(hdr(None), &display), extended(2.0, Some(5.0)));
+        assert_eq!(color(hdr(Some(200.0)), &display), extended(2.5, Some(4.0)));
+        assert_eq!(
+            color(hdr(Some(f32::NAN)), &display),
+            extended(2.0, Some(5.0))
+        );
+        assert_eq!(color(DisplayColor::WideSdr, &display), extended(1.0, None));
+        display.luminance.as_mut().unwrap().max_nits = None;
+        assert_eq!(color(hdr(None), &display), extended(2.0, None));
+        display.luminance = None;
+        display.headroom = Some(wgpu::DisplayHeadroom {
+            current: Some(3.0),
+            ..Default::default()
+        });
+        assert_eq!(color(hdr(Some(200.0)), &display), extended(1.0, Some(3.0)));
+        display.headroom.as_mut().unwrap().current = Some(1.0);
+        assert_eq!(
+            color(hdr(None), &display),
+            (Format::Bgra8UnormSrgb, Space::Auto, SurfaceCalibration::SDR)
+        );
+    }
 }
 
 pub fn window_clear(
@@ -327,6 +469,82 @@ pub struct WindowGpu {
 }
 
 impl WindowGpu {
+    /// Reconfigures a native swapchain after all acquired textures have been released.
+    /// Publishes the new configuration and calibration only after validation succeeds.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn reconfigure(
+        &mut self,
+        gpu: &SharedGpuContext,
+        size: [u32; 2],
+        policy: SwapchainPolicy,
+    ) -> Result<bool, GpuError> {
+        let (config, calibration) = select_configuration(&self.surface, gpu, size, policy)?;
+        if !pollster::block_on(checked_surface_configuration(
+            &gpu.device,
+            &gpu.errors,
+            || {
+                self.surface.configure(&gpu.device, &config);
+            },
+        ))? {
+            return Ok(false);
+        }
+        let extended_linear = config.color_space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear;
+        if self.config.format != config.format || self.config.color_space != config.color_space {
+            self.pass = native_pass(
+                &gpu.renderer,
+                config.format,
+                extended_linear,
+                calibration.white,
+            );
+        }
+        calibration.apply(&mut self.pass, &config);
+        self.clear_color = window_clear(
+            policy.options.clear_color,
+            config.format,
+            extended_linear,
+            calibration.white,
+        );
+        self.paper_white = calibration.white;
+        self.config = config;
+        Ok(true)
+    }
+
+    /// Stages backdrop uniforms and records the window in the same encoder as its uploads.
+    /// Call within [`fret_wgpu::StagingUploadToken::submit_with_recording`] and acknowledge the
+    /// layer prepass after validating submission acceptance.
+    pub fn record_staged<'state>(
+        renderer: &WgpuUiRenderer,
+        state: fret_wgpu::StagedRecording<'state>,
+        upload: fret_wgpu::FrameRingUpload<'_>,
+        texture: &wgpu::Texture,
+        clear_color: wgpu::Color,
+        mut slots: impl for<'pass> FnMut(fret_wgpu::RenderSlotCall, &mut wgpu::RenderPass<'pass>),
+    ) -> Result<fret_wgpu::LayerPrepass<'state>, fret_wgpu::RenderError> {
+        let [width, height] = [texture.width(), texture.height()];
+        let fret_wgpu::FrameRingUpload { encoder, ring } = upload;
+        let layers = state.prepare_layers_with_ring_and_slots(
+            renderer,
+            fret_wgpu::FrameRingUpload { encoder, ring },
+            [width, height],
+            (
+                [0.0, 0.0, width as f32, height as f32, 0.0, 1.0],
+                [0, 0, width, height],
+            ),
+            fret_wgpu::BackdropSource::Clear(clear_color),
+            &mut slots,
+        )?;
+        ring.finish(encoder)?;
+        record_window_pass(
+            renderer,
+            layers.state(),
+            encoder,
+            texture,
+            clear_color,
+            slots,
+        )?;
+        Ok(layers)
+    }
+
     /// Records layer prepasses and the main pass. Use [`super::RenderSlots::same_pass_callback`]
     /// to dispatch only opt-in bindings during backdrop capture. A raw callback must
     /// inspect `RenderSlotCall::backdrop_prefix` to opt out of replay itself.
@@ -390,11 +608,11 @@ impl WindowGpu {
         if gpu.errors.is_lost() {
             return Ok(None);
         }
-        let (config, paper_white) = select_configuration(&surface, gpu, size, policy)?;
+        let (config, calibration) = select_configuration(&surface, gpu, size, policy)?;
         surface.configure(&gpu.device, &config);
         Ok(gpu
             .errors
-            .if_live(|| Self::configured(surface, gpu, config, paper_white, policy)))
+            .if_live(|| Self::configured(surface, gpu, config, calibration, policy)))
     }
 
     /// Configures a swapchain with the default latency, awaiting backend validation.
@@ -417,7 +635,7 @@ impl WindowGpu {
         if gpu.errors.is_lost() {
             return Ok(None);
         }
-        let (config, paper_white) = select_configuration(&surface, gpu, size, policy)?;
+        let (config, calibration) = select_configuration(&surface, gpu, size, policy)?;
         if !checked_surface_configuration(&gpu.device, &gpu.errors, || {
             surface.configure(&gpu.device, &config);
         })
@@ -429,7 +647,7 @@ impl WindowGpu {
             surface,
             gpu,
             config,
-            paper_white,
+            calibration,
             policy,
         )))
     }
@@ -438,23 +656,29 @@ impl WindowGpu {
         surface: wgpu::Surface<'static>,
         gpu: &SharedGpuContext,
         config: wgpu::SurfaceConfiguration,
-        paper_white: f32,
+        calibration: SurfaceCalibration,
         policy: SwapchainPolicy,
     ) -> Self {
         let extended_linear = config.color_space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear;
-        let pass = native_pass(&gpu.renderer, config.format, extended_linear, paper_white);
+        let mut pass = native_pass(
+            &gpu.renderer,
+            config.format,
+            extended_linear,
+            calibration.white,
+        );
+        calibration.apply(&mut pass, &config);
         let clear_color = window_clear(
             policy.options.clear_color,
             config.format,
             extended_linear,
-            paper_white,
+            calibration.white,
         );
         Self {
             pass,
             surface,
             config,
             clear_color,
-            paper_white,
+            paper_white: calibration.white,
         }
     }
 }
@@ -464,14 +688,19 @@ fn select_configuration(
     gpu: &SharedGpuContext,
     size: [u32; 2],
     policy: SwapchainPolicy,
-) -> Result<(wgpu::SurfaceConfiguration, f32), GpuError> {
+) -> Result<(wgpu::SurfaceConfiguration, SurfaceCalibration), GpuError> {
     let caps = surface.get_capabilities(&gpu.adapter);
+    if policy.options.transparent && premultiplied_alpha_mode(&caps).is_none() {
+        return Err(gpu_error(
+            "transparent surface requires premultiplied or inherited alpha",
+        ));
+    }
     let display = if matches!(policy.options.color, DisplayColor::Hdr { .. }) {
         surface.display_hdr_info(&gpu.adapter)
     } else {
         wgpu::DisplayHdrInfo::default()
     };
-    config_from_capabilities_with_policy(
+    calibrated_configuration(
         &caps,
         size,
         gpu.device.limits().max_texture_dimension_2d,
@@ -497,6 +726,18 @@ pub(super) fn record_window_frame(
         fret_wgpu::BackdropSource::Clear(clear_color),
         &mut slots,
     )?;
+    record_window_pass(renderer, state, encoder, texture, clear_color, slots)
+}
+
+fn record_window_pass(
+    renderer: &WgpuUiRenderer,
+    state: &UiPassState,
+    encoder: &mut wgpu::CommandEncoder,
+    texture: &wgpu::Texture,
+    clear_color: wgpu::Color,
+    slots: impl for<'pass> FnMut(fret_wgpu::RenderSlotCall, &mut wgpu::RenderPass<'pass>),
+) -> Result<(), fret_wgpu::RenderError> {
+    let extent = [texture.width(), texture.height()];
     let view = texture.create_view(&Default::default());
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {

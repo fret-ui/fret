@@ -1,10 +1,16 @@
+#[cfg(feature = "backend-wgpu")]
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
+#[cfg(any(feature = "backend-wgpu", feature = "devtools"))]
+use std::time::Duration;
 use std::time::Instant;
 
 use accesskit_xplat::Adapter;
 use fret_core::{CursorIcon, LockOwner, SurfaceMapping};
 use fret_data::frame::SurfaceFrameInput;
+#[cfg(feature = "backend-wgpu")]
+use raw_window_handle::HasWindowHandle;
 use winit::{
     dpi::PhysicalPosition, dpi::PhysicalSize, event::Modifiers as NativeModifiers, window::Window,
 };
@@ -16,6 +22,8 @@ use super::key::input_modifiers;
 use super::popup::{InTreePopups, PopupWindow};
 use super::{HostApp, HostEnvironment, HostedSurface, SurfacePaintIdentity, Surfaces, frame_input};
 use crate::a11y::{Accessibility, GraftTarget};
+#[cfg(feature = "backend-wgpu")]
+use crate::driver_core::{PaceAction, PollPace};
 use crate::{HostSessionDriver, HostWindowId, PlatformEffect, SurfaceId, accessors, records};
 
 mod accessibility;
@@ -39,9 +47,9 @@ pub(super) use pointer::mouse_button;
 pub(super) use pointer::{
     ContactPhase, MouseSample, PlatformDevice, PlatformPointer, TouchSample, platform_device,
 };
-#[cfg(feature = "backend-wgpu")]
-pub(super) use presenter::WindowGpu;
 pub(super) use presenter::WindowOptions;
+#[cfg(feature = "backend-wgpu")]
+pub(super) use presenter::{WindowGpu, configuration_error_was_reported};
 use window_seam::CaretClock;
 pub use window_seam::CursorGrab;
 pub(super) use window_seam::PlatformWindowSeam;
@@ -63,6 +71,14 @@ records! {
         pub(super) cpu: Option<WindowCpu>,
         #[cfg(feature = "backend-wgpu")]
         surface_dirty: bool,
+        #[cfg(feature = "backend-wgpu")]
+        pub(super) surface_schedule: presenter::SurfaceSchedule,
+        #[cfg(feature = "backend-wgpu")]
+        pub(super) pacing: WindowPacing,
+        #[cfg(any(feature = "backend-wgpu", feature = "devtools"))]
+        display_refresh: DisplayRefresh,
+        #[cfg(feature = "backend-wgpu")]
+        pub(super) batch_candidate: Vec<fret_wgpu::BatchBreak>,
         pub(super) options: WindowOptions,
         pub(super) coordinates: SurfaceCoordinates,
         pub(super) environment: HostEnvironment,
@@ -109,6 +125,8 @@ impl NativeWindow {
                 .with_policy(options.scale_policy, options.scale_snap);
             let mut environment = HostEnvironment::native(window.as_ref(), None, None);
             environment.theme = options.theme.or(environment.theme);
+            #[cfg(feature = "backend-wgpu")]
+            let pacing = WindowPacing::new(window.as_ref(), Instant::now());
             Self {
                 environment, options,
                 safe_area: Default::default(),
@@ -122,6 +140,14 @@ impl NativeWindow {
                 compositor_frame: Default::default(),
                 #[cfg(feature = "backend-wgpu")]
                 surface_dirty: false,
+                #[cfg(feature = "backend-wgpu")]
+                surface_schedule: Default::default(),
+                #[cfg(feature = "backend-wgpu")]
+                pacing,
+                #[cfg(any(feature = "backend-wgpu", feature = "devtools"))]
+                display_refresh: DisplayRefresh::default(),
+                #[cfg(feature = "backend-wgpu")]
+                batch_candidate: Vec::new(),
                 #[cfg(feature = "backend-cpu")]
                 cpu: None,
                 a11y: Accessibility::default(),
@@ -295,11 +321,68 @@ impl NativeWindow {
     }
 
     pub(super) fn request_redraw(&self) {
+        #[cfg(feature = "backend-wgpu")]
+        if !self.has_cpu_presenter() {
+            if !self.retiring
+                && !self.occluded
+                && self.surface_schedule.retry_at.is_none()
+                && !self.surface_schedule.configuration_rejected
+            {
+                self.pacing.request(Instant::now(), || self.window.redraw());
+            }
+            return;
+        }
         self.window.redraw();
     }
 
+    pub(super) fn invalidate_display_refresh(&mut self) {
+        #[cfg(any(feature = "backend-wgpu", feature = "devtools"))]
+        self.display_refresh.invalidate();
+    }
+
+    #[cfg(any(feature = "backend-wgpu", feature = "devtools"))]
+    pub(super) fn update_refresh(&mut self, now: Instant) -> Duration {
+        self.display_refresh.update(now, || {
+            self.window
+                .current_monitor()
+                .and_then(|monitor| monitor.current_video_mode())
+                .and_then(|mode| mode.refresh_rate_millihertz())
+                .map(|rate| u64::from(rate.get()))
+        })
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    pub(super) fn admit_redraw(&mut self, now: Instant) -> bool {
+        let period = self.update_refresh(now);
+        let elapsed = self.pacing.update_refresh(period, now);
+        self.pacing.admit_at(elapsed)
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    pub(super) fn redraw_deadline(&mut self, now: Instant) -> Option<Instant> {
+        if self.pacing.request.get() == RedrawRequest::Idle {
+            return None;
+        }
+        let period = self.update_refresh(now);
+        self.pacing.update_refresh(period, now);
+        self.pacing.request_deadline()
+    }
+
     pub(super) fn redraw_before(&self, now: Instant, deadline: Option<Instant>) -> Option<Instant> {
-        self.window.redraw_before(now, deadline)
+        if deadline.is_some_and(|deadline| deadline <= now) {
+            self.request_redraw();
+            None
+        } else {
+            self.window.redraw_before(now, deadline)
+        }
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    pub(super) fn has_cpu_presenter(&self) -> bool {
+        #[cfg(feature = "backend-cpu")]
+        return self.cpu.is_some();
+        #[cfg(not(feature = "backend-cpu"))]
+        false
     }
 
     pub(super) fn has_focus(&self) -> bool {
@@ -312,6 +395,13 @@ impl NativeWindow {
 
     pub(super) fn activate(&self) {
         self.window.activate();
+    }
+
+    pub(super) fn focus_popup_family(&self) {
+        #[cfg(target_os = "windows")]
+        window_seam::focus_on_window_thread(self.window.as_ref());
+        #[cfg(not(target_os = "windows"))]
+        self.activate();
     }
 
     pub(super) fn set_ui_cursor(&mut self, icon: CursorIcon) -> bool {
@@ -371,7 +461,7 @@ impl NativeWindow {
             .cursor_visible(self.lock_cursor_visible && icon != CursorIcon::None);
     }
 
-    pub(super) fn reveal_on_present(&mut self) {
+    pub(super) fn reveal(&mut self) {
         if !self.revealed {
             self.revealed = true;
             if self.window.is_visible() != Some(true) {
@@ -505,6 +595,123 @@ impl NativeWindow {
     }
 }
 
+#[cfg(any(feature = "backend-wgpu", feature = "devtools"))]
+#[derive(Default)]
+struct DisplayRefresh {
+    sample: Option<(Instant, Duration)>,
+}
+
+#[cfg(any(feature = "backend-wgpu", feature = "devtools"))]
+impl DisplayRefresh {
+    fn invalidate(&mut self) {
+        self.sample = None;
+    }
+
+    fn update(
+        &mut self,
+        now: Instant,
+        refresh_millihertz: impl FnOnce() -> Option<u64>,
+    ) -> Duration {
+        if let Some((at, period)) = self.sample
+            && now.saturating_duration_since(at) < Duration::from_millis(250)
+        {
+            return period;
+        }
+        // Periodic sampling also covers stationary mode changes and Wayland output changes.
+        let period = refresh_millihertz().filter(|&rate| rate != 0).map_or(
+            crate::driver_core::PollPace::DEFAULT_REFRESH_PERIOD,
+            |rate| Duration::from_nanos(1_000_000_000_000 / rate),
+        );
+        self.sample = Some((now, period));
+        period
+    }
+}
+
+#[cfg(feature = "backend-wgpu")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RedrawRequest {
+    Idle,
+    Requested(Instant),
+    Ready,
+    Timer,
+}
+
+#[cfg(feature = "backend-wgpu")]
+pub(super) struct WindowPacing {
+    epoch: Instant,
+    pace: PollPace,
+    request: Cell<RedrawRequest>,
+    compositor_callback: bool,
+}
+
+#[cfg(feature = "backend-wgpu")]
+impl WindowPacing {
+    fn new(window: &dyn Window, now: Instant) -> Self {
+        Self {
+            epoch: now,
+            pace: PollPace::default(),
+            request: Cell::new(RedrawRequest::Idle),
+            compositor_callback: window.window_handle().is_ok_and(|handle| {
+                matches!(
+                    handle.as_raw(),
+                    raw_window_handle::RawWindowHandle::Wayland(_)
+                )
+            }),
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.pace = PollPace::new(self.pace.refresh_period());
+        self.request.set(RedrawRequest::Idle);
+    }
+
+    fn request(&self, now: Instant, redraw: impl FnOnce()) {
+        if self.request.get() == RedrawRequest::Idle {
+            self.request.set(RedrawRequest::Requested(now));
+            redraw();
+        }
+    }
+
+    fn update_refresh(&mut self, period: Duration, now: Instant) -> Duration {
+        let elapsed = now.saturating_duration_since(self.epoch);
+        self.pace.set_refresh_period(period, elapsed);
+        elapsed
+    }
+
+    fn admit_at(&mut self, elapsed: Duration) -> bool {
+        if self.request.replace(RedrawRequest::Ready) != RedrawRequest::Timer {
+            if self.compositor_callback {
+                self.pace.frame_callback(elapsed);
+            } else {
+                self.pace.redraw_received();
+            }
+        }
+        match self.pace.poll(elapsed) {
+            PaceAction::WaitUntil(_) => false,
+            PaceAction::Frame | PaceAction::TimerFrame => {
+                self.request.set(RedrawRequest::Idle);
+                true
+            }
+        }
+    }
+
+    fn request_deadline(&mut self) -> Option<Instant> {
+        match self.request.get() {
+            RedrawRequest::Idle => return None,
+            RedrawRequest::Requested(at) => {
+                self.pace
+                    .await_frame_callback(at.saturating_duration_since(self.epoch));
+            }
+            RedrawRequest::Ready | RedrawRequest::Timer => {}
+        }
+        self.epoch.checked_add(self.pace.wake_deadline())
+    }
+
+    pub(super) fn timer_redraw(&self) {
+        self.request.set(RedrawRequest::Timer);
+    }
+}
+
 pub(super) fn publish_accessibility(
     bridge: &mut Accessibility,
     active: Option<(SurfaceId, &mut HostedSurface)>,
@@ -539,4 +746,82 @@ pub(super) fn publish_accessibility(
 pub(super) type Windows = HashMap<HostWindowId, NativeWindow>;
 pub(super) fn live_window(windows: &mut Windows, id: HostWindowId) -> Option<&mut NativeWindow> {
     windows.get_mut(&id).filter(|window| !window.retiring)
+}
+
+#[cfg(all(test, feature = "backend-wgpu"))]
+mod pacing_tests {
+    use super::*;
+
+    fn pacing(epoch: Instant, compositor_callback: bool) -> WindowPacing {
+        WindowPacing {
+            epoch,
+            pace: PollPace::new(Duration::from_millis(10)),
+            request: Cell::new(RedrawRequest::Idle),
+            compositor_callback,
+        }
+    }
+
+    #[test]
+    fn display_refresh_is_window_local_and_sampled_on_move_or_throttle_expiry() {
+        let now = Instant::now();
+        let mut left = DisplayRefresh::default();
+        let mut right = DisplayRefresh::default();
+        let period_120hz = Duration::from_nanos(8_333_333);
+        let period_144hz = Duration::from_nanos(6_944_444);
+        assert_eq!(left.update(now, || Some(120_000)), period_120hz);
+        assert_eq!(right.update(now, || Some(144_000)), period_144hz);
+        assert_eq!(
+            left.update(now, || panic!("unexpected monitor query")),
+            period_120hz
+        );
+        left.invalidate();
+        assert_eq!(left.update(now, || Some(144_000)), period_144hz);
+        assert_eq!(
+            right.update(now + Duration::from_millis(250), || Some(120_000)),
+            period_120hz
+        );
+    }
+
+    #[test]
+    fn native_callback_coalesces_redraws_and_admits_one_frame_per_edge() {
+        let start = Instant::now();
+        let mut pacing = pacing(start, false);
+        let mut requests = 0;
+        pacing.request(start, || requests += 1);
+        pacing.request(start, || requests += 1);
+        assert_eq!(requests, 1);
+        assert!(pacing.admit_at(Duration::ZERO));
+        assert_eq!(pacing.request_deadline(), None);
+
+        pacing.request(start, || requests += 1);
+        assert!(!pacing.admit_at(Duration::from_millis(1)));
+        let next = Duration::from_micros(9_500);
+        assert_eq!(pacing.request_deadline(), Some(start + next));
+        pacing.timer_redraw();
+        assert!(pacing.admit_at(next));
+        assert_eq!(pacing.request_deadline(), None);
+        assert!(!pacing.admit_at(next));
+    }
+
+    #[test]
+    fn missing_callbacks_escape_and_visibility_can_restart_pacing() {
+        let start = Instant::now();
+        let mut pacing = pacing(start, true);
+        let timeout = Duration::from_millis(20);
+        pacing.request(start, || {});
+        assert_eq!(pacing.request_deadline(), Some(start + timeout));
+        pacing.request(start + Duration::from_millis(10), || {
+            panic!("redraw already armed")
+        });
+        assert_eq!(pacing.request_deadline(), Some(start + timeout));
+        pacing.timer_redraw();
+        assert!(pacing.admit_at(timeout));
+        assert!(!pacing.admit_at(timeout));
+
+        pacing.reset();
+        assert_eq!(pacing.request_deadline(), None);
+        pacing.request(start + timeout, || {});
+        assert!(pacing.admit_at(timeout));
+        assert_eq!(pacing.request_deadline(), None);
+    }
 }

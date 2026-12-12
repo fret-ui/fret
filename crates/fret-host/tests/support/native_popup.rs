@@ -1,6 +1,6 @@
 use super::{
-    HostEnvironment, HostedSurface, InTreePopups, NativePopup, anchor_bounds,
-    measurement_coordinates, popup_dismissals, popup_frame, present_popup,
+    HostEnvironment, HostedSurface, InTreePopups, NativePopup, NativePopupPolicy, Target,
+    anchor_bounds, popup_dismissals, present_popup,
 };
 use crate::session::{
     HostApp, HostError, SurfaceCoordinates, UiSurfaceRuntime, driver::suspend_surface, frame_input,
@@ -18,29 +18,184 @@ use fret_core::{
 use fret_data::patch::{MountedBlueprint, mount_blueprint};
 use fret_data::{BlueprintError, DataStore, parse_blueprint};
 use fret_render::{Color, Rect, UiSurface};
-use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::dpi::PhysicalSize;
+
+fn physical_target(anchor: Rect, area: Rect, scale: f32) -> Target {
+    Target {
+        anchor,
+        area,
+        scale,
+        backing: 1.0,
+    }
+}
+
+fn frame_position(frame: super::Frame) -> [i32; 2] {
+    [
+        frame.bounds.x().round() as i32,
+        frame.bounds.y().round() as i32,
+    ]
+}
+
+#[test]
+fn mixed_dpi_anchors_select_the_display_in_global_desktop_points() {
+    use dockspace::{MonitorWorkArea, PhysicalRect, ScaleFactor};
+
+    let rect = |x, y, w, h| PhysicalRect::new(x, y, w, h).unwrap();
+    let primary = rect(0.0, 0.0, 1440.0, 900.0);
+    let anchor_size = [20.0, 12.0];
+    for (other, client, owner_dpi, other_dpi, local, expected) in [
+        (
+            rect(1440.0, 0.0, 1280.0, 900.0),
+            [1360.0, 180.0],
+            2.0,
+            1.0,
+            [95.0, 20.0],
+            [1455, 212],
+        ),
+        (
+            rect(-1280.0, 0.0, 1280.0, 900.0),
+            [-110.0, 120.0],
+            1.0,
+            2.0,
+            [14.0, 40.0],
+            [-96, 172],
+        ),
+        (
+            rect(0.0, -900.0, 1280.0, 900.0),
+            [200.0, -140.0],
+            2.0,
+            1.0,
+            [20.0, 35.0],
+            [220, -93],
+        ),
+        (
+            rect(0.0, 900.0, 1280.0, 900.0),
+            [230.0, 820.0],
+            1.0,
+            2.0,
+            [40.0, 110.0],
+            [270, 942],
+        ),
+    ] {
+        let monitors = [
+            MonitorWorkArea::logical_desktop(
+                primary,
+                primary,
+                ScaleFactor::new(owner_dpi).unwrap(),
+                true,
+            ),
+            MonitorWorkArea::logical_desktop(
+                other,
+                other,
+                ScaleFactor::new(other_dpi).unwrap(),
+                false,
+            ),
+        ];
+        let mapping = SurfaceCoordinates::new([800, 600], owner_dpi, 1.0).mapping();
+        let client = rect(client[0], client[1], 250.0, 250.0);
+        let anchor = super::desktop_anchor(
+            Rect::new(local[0], local[1], anchor_size[0], anchor_size[1]),
+            mapping,
+            client,
+            owner_dpi,
+        );
+        let target = super::select_target(anchor, client, &monitors, None, 1.0, || None).unwrap();
+        assert_eq!(target.area, super::desktop_rect(other));
+        let frame = target.frame([80.0, 45.0], Placement::default()).unwrap();
+        assert_eq!(frame_position(frame), expected);
+        assert_eq!(frame.bounds.size(), rect(0.0, 0.0, 80.0, 45.0).size());
+        assert_eq!(
+            frame.size,
+            PhysicalSize::new((80.0 * other_dpi) as u32, (45.0 * other_dpi) as u32)
+        );
+    }
+}
+
+#[test]
+fn a_lower_half_x11_anchor_stays_on_the_portrait_secondary_monitor() {
+    use crate::session::docking::native_dock::crtc_reply_bounds;
+    use dockspace::{MonitorWorkArea, PhysicalRect, ScaleFactor};
+
+    let rect = |x, y, w, h| PhysicalRect::new(x, y, w, h).unwrap();
+    let primary = rect(0.0, 0.0, 1920.0, 1080.0);
+    let mode = rect(-1080.0, 0.0, 1920.0, 1080.0);
+    let mut reply = [0; 32];
+    reply[0] = 1;
+    reply[12..14].copy_from_slice(&(-1080_i16).to_ne_bytes());
+    reply[16..18].copy_from_slice(&1080_u16.to_ne_bytes());
+    reply[18..20].copy_from_slice(&1920_u16.to_ne_bytes());
+    let portrait = crtc_reply_bounds(&reply).unwrap();
+    assert_eq!(portrait, rect(-1080.0, 0.0, 1080.0, 1920.0));
+    let client = rect(-900.0, 1400.0, 600.0, 400.0);
+    let anchor = Rect::new(-700.0, 1640.0, 48.0, 20.0);
+    let monitors = |secondary| {
+        [primary, secondary].map(|bounds| {
+            MonitorWorkArea::physical(
+                bounds,
+                bounds,
+                ScaleFactor::new(1.0).unwrap(),
+                bounds == primary,
+            )
+        })
+    };
+    let target = super::select_target(anchor, client, &monitors(portrait), None, 1.0, || {
+        panic!("CRTC bounds should contain the anchor")
+    })
+    .unwrap();
+    assert_eq!(target.area, super::desktop_rect(portrait));
+    let frame = target.frame([100.0, 60.0], Placement::default()).unwrap();
+    assert_eq!(frame_position(frame), [-700, 1660]);
+
+    let fallback = super::select_target(anchor, client, &monitors(mode), None, 1.0, || {
+        Some(mode.min())
+    })
+    .unwrap();
+    assert_eq!(fallback.area, super::desktop_rect(mode));
+}
+
+#[test]
+fn a_work_area_change_invalidates_popup_placement_at_the_same_dpi_and_resolution() {
+    use dockspace::{MonitorWorkArea, PhysicalRect, ScaleFactor};
+
+    let bounds = PhysicalRect::new(-1200.0, 0.0, 1200.0, 800.0).unwrap();
+    let client = PhysicalRect::new(-240.0, 500.0, 240.0, 280.0).unwrap();
+    let anchor = Rect::new(-220.0, 688.0, 30.0, 20.0);
+    let scale = ScaleFactor::new(2.0).unwrap();
+    let before = MonitorWorkArea::logical_desktop(bounds, bounds, scale, false);
+    let after = MonitorWorkArea::logical_desktop(
+        PhysicalRect::new(-1200.0, 20.0, 1200.0, 700.0).unwrap(),
+        bounds,
+        scale,
+        false,
+    );
+    let [before, after] = [before, after].map(|monitor| {
+        super::select_target(anchor, client, &[monitor], None, 1.0, || None).unwrap()
+    });
+    assert!(!after.same_constraints(before));
+    let placement = Placement::default();
+    let frames = [before, after].map(|target| target.frame([120.0, 70.0], placement).unwrap());
+    assert_eq!(frame_position(frames[0]), [-220, 708]);
+    assert_eq!(frame_position(frames[1]), [-220, 618]);
+    assert_eq!(frames[0].size, frames[1].size);
+}
 
 #[test]
 fn owner_dpi_repositions_the_popup_and_its_measured_size_wins_over_the_platform() {
-    let origin = PhysicalPosition::new(100, 200);
+    let origin = [100.0, 200.0];
     let anchor = Rect::new(40.0, 20.0, 40.0, 16.0);
     let area = Rect::new(0.0, 0.0, 1920.0, 1080.0);
     let [before, after] = [1.0, 1.5].map(|scale| {
         let coordinates = SurfaceCoordinates::new([800, 600], scale.into(), 1.0);
-        popup_frame(
-            coordinates
-                .mapping()
-                .physical_rect(anchor)
-                .translated([origin.x as f32, origin.y as f32]),
-            [100.0, 50.0],
-            area,
-            scale,
-            Placement::default(),
-        )
-        .unwrap()
+        let anchor = coordinates
+            .mapping()
+            .physical_rect(anchor)
+            .translated(origin);
+        physical_target(anchor, area, scale)
+            .frame([100.0, 50.0], Placement::default())
+            .unwrap()
     });
-    assert_eq!(before.position, PhysicalPosition::new(140, 236));
-    assert_eq!(after.position, PhysicalPosition::new(160, 254));
+    assert_eq!(frame_position(before), [140, 236]);
+    assert_eq!(frame_position(after), [160, 254]);
     assert_eq!(before.size, PhysicalSize::new(100, 50));
     assert_eq!(after.size, PhysicalSize::new(150, 75));
 
@@ -103,16 +258,12 @@ fn a_measured_popup_can_outgrow_its_owner_and_fit_a_negative_coordinate_monitor(
         .measure(
             &mut ui,
             &mut App,
-            anchor,
-            working_area,
-            (
-                &HostEnvironment::default(),
-                measurement_coordinates(working_area, scale.into(), 1.0),
-            ),
+            physical_target(anchor, working_area, scale),
+            (&HostEnvironment::default(), 1.0),
             &mut text,
         )
         .unwrap();
-    assert_eq!(frame.position, PhysicalPosition::new(-480, 655));
+    assert_eq!(frame_position(frame), [-480, 655]);
     assert_eq!(frame.size, PhysicalSize::new(425, 112));
     assert!(
         frame.size.width > 300,
@@ -124,17 +275,13 @@ fn a_measured_popup_can_outgrow_its_owner_and_fit_a_negative_coordinate_monitor(
         .measure(
             &mut ui,
             &mut App,
-            anchor,
-            narrow_area,
-            (
-                &HostEnvironment::default(),
-                measurement_coordinates(narrow_area, scale.into(), 1.0),
-            ),
+            physical_target(anchor, narrow_area, scale),
+            (&HostEnvironment::default(), 1.0),
             &mut text,
         )
         .unwrap();
     assert_eq!(frame.size, PhysicalSize::new(380, 101));
-    let input = request.frame_input(root, narrow_area, scale, 0.0);
+    let input = request.frame_input(root, physical_target(anchor, narrow_area, scale), 0.0);
     ui.step_with_app(POPUP, input, &mut text, &mut App).unwrap();
     assert_eq!(ui.tree.bounds(root), Some(Rect::new(0.0, 0.0, 304.0, 81.0)));
 }
@@ -209,26 +356,19 @@ fn popup_measurement_flushes_conditional_content_before_sizing() {
         (false, PhysicalSize::new(40, 25)),
     ] {
         assert!(ui.store.set_typed(expanded, value));
-        let coords = measurement_coordinates(area, 1.25, 1.0);
+        let target = physical_target(anchor, area, 1.25);
         if !value {
             let previous = ui.tree.bounds(root);
             app.fail_next = true;
             assert!(matches!(
-                request.measure(&mut ui, &mut app, anchor, area, (&preferences, coords), &mut text),
+                request.measure(&mut ui, &mut app, target, (&preferences, 1.0), &mut text),
                 Err(HostError::Blueprint(error)) if error.message == "popup refresh failed"
             ));
             assert_eq!(ui.tree.bounds(root), previous);
             assert_eq!(ui.tree.children(content).len(), 2);
         }
         let frame = request
-            .measure(
-                &mut ui,
-                &mut app,
-                anchor,
-                area,
-                (&preferences, coords),
-                &mut text,
-            )
+            .measure(&mut ui, &mut app, target, (&preferences, 1.0), &mut text)
             .unwrap();
         assert_eq!(frame.size, size);
         let client = SurfaceCoordinates::new([size.width, size.height], 1.25, 1.0);
@@ -320,6 +460,13 @@ fn unavailable_global_origin_opens_an_anchored_owner_layer_without_a_window() {
             style.height = Length::Px(40.0);
         }),
     );
+    let prior_focus = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| style.focus_mode = FocusMode::All),
+        )
+        .unwrap();
     let popup_focus = tree
         .spawn_child(
             fallback_root,
@@ -354,15 +501,15 @@ fn unavailable_global_origin_opens_an_anchored_owner_layer_without_a_window() {
         scale_factor: 1.0,
     };
     let mut window_creations = 0;
-    let mut open = |state: &mut (HostedSurface, InTreePopups), origin| {
+    let mut open = |state: &mut (HostedSurface, InTreePopups), policy| {
         present_popup(
             state,
-            origin,
-            |_, _| {
+            None,
+            |_, ()| {
                 window_creations += 1;
                 Ok(())
             },
-            |(ui, popups)| popups.open(ui, request),
+            |(ui, popups)| popups.open(ui, request, policy),
         )
         .unwrap();
     };
@@ -371,15 +518,15 @@ fn unavailable_global_origin_opens_an_anchored_owner_layer_without_a_window() {
         .0
         .step(frame_input(root, screen, 0.0), &mut text, None)
         .unwrap();
-    assert!(state.0.tree.set_focus_in(root, anchor));
+    assert!(state.0.tree.set_focus_in(root, prior_focus));
 
-    let escape = InputEvent::KeyDown {
+    let escape = || InputEvent::KeyDown {
         stroke: KeyStroke::logical(KeyCode::Escape, Default::default()),
         repeat: false,
     };
     let outside = |phase: PointerPhase| phase.at(PointerId::Mouse, [300.0, 200.0]);
     for (index, dismiss) in [
-        escape,
+        escape(),
         outside(PointerPhase::Up(PointerButton::Primary)),
         InputEvent::WindowFocus(false),
     ]
@@ -390,7 +537,7 @@ fn unavailable_global_origin_opens_an_anchored_owner_layer_without_a_window() {
             .0
             .tree
             .dispatch(root, InputEvent::WindowFocus(true), Default::default());
-        open(&mut state, None);
+        open(&mut state, NativePopupPolicy::Menu);
         let (ui, popups) = &mut state;
         ui.step(frame_input(root, screen, 0.0), &mut text, None)
             .unwrap();
@@ -437,11 +584,11 @@ fn unavailable_global_origin_opens_an_anchored_owner_layer_without_a_window() {
         .0
         .tree
         .dispatch(root, InputEvent::WindowFocus(true), Default::default());
-    open(&mut state, None);
+    open(&mut state, NativePopupPolicy::Menu);
     assert!(state.1.close(&mut state.0, request.surface));
     assert_eq!(state.0.tree.focused(), Some(anchor));
 
-    open(&mut state, None);
+    open(&mut state, NativePopupPolicy::Menu);
     assert!(state.1.close_all(Some(&mut state.0)));
     assert_eq!(state.0.tree.focused(), Some(anchor));
 
@@ -457,7 +604,7 @@ fn unavailable_global_origin_opens_an_anchored_owner_layer_without_a_window() {
         }
     }
 
-    open(&mut state, None);
+    open(&mut state, NativePopupPolicy::Menu);
     let (ui, popups) = &mut state;
     ui.step(frame_input(root, screen, 0.0), &mut text, None)
         .unwrap();
@@ -474,6 +621,26 @@ fn unavailable_global_origin_opens_an_anchored_owner_layer_without_a_window() {
     assert!(!popups.contains(ui, request.surface));
     assert_eq!(ui.tree.layer_surface(fallback_root), None);
     assert_eq!(ui.tree.focused(), Some(anchor));
+
+    assert!(state.0.tree.set_focus_in(root, prior_focus));
+    open(&mut state, NativePopupPolicy::NonActivating);
+    let (ui, popups) = &mut state;
+    ui.step(frame_input(root, screen, 0.0), &mut text, None)
+        .unwrap();
+    assert_eq!(ui.tree.focused(), Some(prior_focus));
+    for event in [
+        escape(),
+        outside(PointerPhase::Down(PointerButton::Primary)),
+        outside(PointerPhase::Up(PointerButton::Primary)),
+        InputEvent::WindowFocus(false),
+    ] {
+        let _ = ui.tree.dispatch(root, event, Default::default());
+        assert!(popups.contains(ui, request.surface));
+    }
+    assert!(!popups.sync_owner(Some(ui), true, Some(false)));
+    assert!(popups.contains(ui, request.surface));
+    assert!(popups.sync_owner(Some(ui), false, None));
+    assert!(!popups.contains(ui, request.surface));
     assert_eq!(window_creations, 0);
 }
 
@@ -488,16 +655,16 @@ fn native_popup_family_survives_focus_entering_the_popup_until_focus_leaves() {
 
     for focused in [owner, popup, submenu] {
         assert_eq!(
-            popup_dismissals(&popups, Some(focused), |_| true),
+            popup_dismissals(&popups, Some(focused), |_| true, |_| true),
             [other_popup]
         );
     }
     assert_eq!(
-        popup_dismissals(&popups, Some(other), |_| true),
+        popup_dismissals(&popups, Some(other), |_| true, |_| true),
         [popup, submenu]
     );
     assert_eq!(
-        popup_dismissals(&popups, None, |_| true),
+        popup_dismissals(&popups, None, |_| true, |_| true),
         [popup, submenu, other_popup]
     );
 }
@@ -508,9 +675,12 @@ fn minimizing_the_owner_dismisses_even_its_focused_popup_descendants() {
     let popup = HostWindowId(2);
     let submenu = HostWindowId(3);
     assert_eq!(
-        popup_dismissals(&[(popup, owner), (submenu, popup)], Some(submenu), |id| {
-            id != owner
-        }),
+        popup_dismissals(
+            &[(popup, owner), (submenu, popup)],
+            Some(submenu),
+            |id| id != owner,
+            |id| id != popup
+        ),
         [popup, submenu]
     );
 }
@@ -636,33 +806,36 @@ impl super::Driver<()> {
             }
         }
 
-        fn box_surface(width: f32, height: f32) -> HostedSurface {
+        fn box_surface(width: f32, height: f32, background: Color) -> HostedSurface {
             let mut tree = UiTree::new();
             let root = tree.spawn(
                 NodeKind::Box,
                 NodeStyle::default().with(|style| {
                     style.width = Length::Px(width);
                     style.height = Length::Px(height);
-                    style.background = Color::from_srgb8(40, 82, 100, 255);
+                    style.background = background;
                 }),
             );
             HostedSurface::new(tree, Default::default(), Default::default(), root)
         }
 
-        let mut owner = box_surface(400.0, 300.0);
+        let mut owner = box_surface(400.0, 300.0, Color::from_srgb8(40, 82, 100, 255));
         let anchor = owner.tree.spawn(
             NodeKind::Box,
             NodeStyle::default().with(|style| {
                 style.width = Length::Px(40.0);
                 style.height = Length::Px(20.0);
+                style.background = Color::from_srgb8(146, 211, 237, 255);
             }),
         );
         owner.tree.append_child(owner.root, anchor).unwrap();
         let fallback = owner.tree.spawn(NodeKind::Box, NodeStyle::default());
         let mut session = Driver::<App>::native_test_session(owner);
-        assert!(session.add_tab(POPUP, box_surface(90.0, 32.0), KeepLifecycle::Keep));
+        let popup_content = box_surface(90.0, 32.0, Color::from_srgb8(247, 186, 94, 255));
+        assert!(session.add_tab(POPUP, popup_content, KeepLifecycle::Keep));
         let mut driver = Driver::open_native_test_window(session, App::default(), events, proxy);
         driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+        driver.native_test_event(events, PRIMARY, WindowEvent::Focused(true));
         let document = Some(ActiveDocumentPane {
             window: PRIMARY,
             surface: SurfaceId::ROOT,
@@ -715,6 +888,13 @@ impl super::Driver<()> {
             driver.app.presentations,
             [(PRIMARY, SurfaceId::ROOT), (popup, POPUP)]
         );
+        if let Some(directory) = std::env::var_os("FRET_GOLDEN_ARTIFACT_DIR") {
+            capture_popup_frame(
+                &driver.session,
+                [PRIMARY, popup],
+                std::path::Path::new(&directory),
+            );
+        }
         driver.native_test_event(events, PRIMARY, WindowEvent::Focused(false));
         driver.native_test_event(events, popup, WindowEvent::Focused(true));
         assert_eq!(driver.session.active_document_context(), document);
@@ -723,4 +903,60 @@ impl super::Driver<()> {
         assert_eq!(driver.session.active_document_context(), document);
         assert_eq!(driver.app.documents, [document]);
     }
+}
+
+#[cfg(feature = "backend-cpu")]
+fn capture_popup_frame(
+    host: &crate::session::HostSession,
+    windows: [HostWindowId; 2],
+    directory: &std::path::Path,
+) {
+    use super::{PlatformWindowSeam, client_bounds};
+    use crate::cpu::{HeadlessCpuPresenter, PresentFrame};
+    use fret_render::DamageRegion;
+
+    let frames = windows.map(|id| {
+        let window = &host.windows[&id];
+        let ui = &host.surfaces[&window.active.unwrap()].0;
+        let bounds = client_bounds(window.window.as_ref()).unwrap();
+        let position = [bounds.x(), bounds.y()].map(|axis| axis.round() as i32);
+        let size = [bounds.width(), bounds.height()].map(|axis| axis.round() as u32);
+        let mut renderer = HeadlessCpuPresenter::default();
+        renderer.present(PresentFrame {
+            list: &ui.list,
+            size,
+            scale_factor: (window.coordinates.scale() / window.window.desktop_scale()) as f32,
+            damage: DamageRegion::FULL,
+            fonts: &host.text,
+        });
+        (position, size, renderer)
+    });
+    let origin = [0, 1].map(|axis| frames[0].0[axis].min(frames[1].0[axis]));
+    let [width, height] = [0, 1].map(|axis| {
+        frames
+            .iter()
+            .map(|(position, size, _)| (position[axis] - origin[axis]) as u32 + size[axis])
+            .max()
+            .unwrap()
+    });
+    let mut image = vec![0; (width * height * 4) as usize];
+    for (position, [cols, rows], renderer) in frames {
+        let [x, y] = [0, 1].map(|axis| (position[axis] - origin[axis]) as u32);
+        for row in 0..rows {
+            let source = (row * cols * 4) as usize;
+            let destination = ((y + row) * width * 4 + x * 4) as usize;
+            let length = (cols * 4) as usize;
+            image[destination..destination + length]
+                .copy_from_slice(&renderer.pixels()[source..source + length]);
+        }
+    }
+    std::fs::create_dir_all(directory).unwrap();
+    let file = std::fs::File::create(directory.join("native-popup.png")).unwrap();
+    let mut encoder = png::Encoder::new(file, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&image)
+        .unwrap();
 }

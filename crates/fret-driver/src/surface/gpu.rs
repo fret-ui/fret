@@ -10,7 +10,7 @@ use std::time::Duration;
 
 #[cfg(feature = "vello")]
 use fret_render::{TextureId, UiSurface, UvRect};
-use fret_wgpu::{GammaParams, WgpuUiRenderer};
+use fret_wgpu::{GammaParams, StagingRing, WgpuUiRenderer};
 
 use super::{GpuError, TextureUploadError, TextureUploads, gpu_error, textures::GpuTextureCache};
 
@@ -73,6 +73,11 @@ impl DeviceErrorState {
         }
     }
 
+    /// Retires a device after a terminal GPU failure, including allocation failure.
+    pub fn request_recovery(self: &Arc<Self>, error: impl Into<Arc<str>>) {
+        self.report(error.into(), true);
+    }
+
     fn report(self: &Arc<Self>, error: Arc<str>, lost: bool) {
         let mut status = self.lock_status();
         if self.is_lost() {
@@ -114,6 +119,44 @@ impl DeviceErrorState {
     }
 }
 
+/// Error scopes for a GPU operation that must be accepted before publishing state.
+#[derive(Debug)]
+pub struct GpuErrorScopes {
+    // Unresolved guards pop in field declaration order.
+    /// Validation scope shared with optional vector producer passes.
+    pub validation: Option<wgpu::ErrorScopeGuard>,
+    memory: wgpu::ErrorScopeGuard,
+    internal: wgpu::ErrorScopeGuard,
+}
+
+impl GpuErrorScopes {
+    pub fn new(device: &wgpu::Device) -> Self {
+        Self {
+            internal: device.push_error_scope(wgpu::ErrorFilter::Internal),
+            memory: device.push_error_scope(wgpu::ErrorFilter::OutOfMemory),
+            validation: Some(device.push_error_scope(wgpu::ErrorFilter::Validation)),
+        }
+    }
+
+    /// Pops the scopes in reverse push order and awaits backend validation.
+    pub async fn resolve_async(self) -> Option<wgpu::Error> {
+        let validation = self.validation.map(wgpu::ErrorScopeGuard::pop);
+        let memory = self.memory.pop();
+        let internal = self.internal.pop();
+        let validation = match validation {
+            Some(validation) => validation.await,
+            None => None,
+        };
+        memory.await.or(validation).or(internal.await)
+    }
+
+    /// Resolves native validation without waiting for GPU execution.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn resolve(self) -> Option<wgpu::Error> {
+        pollster::block_on(self.resolve_async())
+    }
+}
+
 pub(super) async fn checked_surface_configuration(
     device: &wgpu::Device,
     errors: &Arc<DeviceErrorState>,
@@ -122,16 +165,14 @@ pub(super) async fn checked_surface_configuration(
     if errors.is_lost() {
         return Ok(false);
     }
-    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scopes = GpuErrorScopes::new(device);
     configure();
-    let validation = validation.pop();
-    let memory = memory.pop();
-    let internal = internal.pop();
-    let error = memory.await.or(validation.await).or(internal.await);
-    if let Some(error) = error {
+    if let Some(error) = scopes.resolve_async().await {
         let error_message = format!("surface configuration failed: {error}");
+        if matches!(error, wgpu::Error::OutOfMemory { .. }) {
+            errors.request_recovery(error_message);
+            return Ok(false);
+        }
         errors.report_error(error_message.as_str());
         return Err(GpuError(error_message));
     }
@@ -303,13 +344,16 @@ impl GpuOwnership {
 
 /// Device, renderer, and retained GPU uploads for presentation on a shared queue.
 ///
-/// Apply retained uploads through [`Self::sync_uploads`] before preparing the frame.
+/// Apply retained uploads before preparing the frame. Use [`Self::sync_uploads_async`]
+/// on browser WebGPU and [`Self::sync_uploads`] for synchronous native validation.
 ///
 /// ```compile_fail,E0432
 /// use fret_driver::surface::GpuTextureCache;
 /// ```
 #[derive(Debug)]
 pub struct SharedGpuContext {
+    /// Reusable, 512-byte-aligned uploads owned by this device generation.
+    pub staging: StagingRing,
     /// Device backing the renderer, queue, and synchronized textures.
     pub device: wgpu::Device,
     /// Queue used for texture uploads and frame submission.
@@ -349,10 +393,33 @@ impl Drop for SharedGpuContext {
 }
 
 impl SharedGpuContext {
+    /// Drives staging remaps and completion callbacks. An unusable ring retires its device.
+    pub fn recall_staging(&mut self) -> bool {
+        if !self.errors.is_lost() && self.staging.recall().is_err() {
+            self.errors.request_recovery("staging ring device lost");
+        }
+        if self.errors.is_lost() {
+            self.staging.mark_device_lost();
+            return false;
+        }
+        true
+    }
+
     /// Publishes new texture views and queues changed pixels before frame preparation.
+    /// Use [`Self::sync_uploads_async`] when the backend validates views asynchronously.
     pub fn sync_uploads(&mut self, uploads: &TextureUploads) -> Result<(), TextureUploadError> {
         self.textures
             .sync(uploads, &self.device, &self.queue, &mut self.renderer)
+    }
+
+    /// Replays retained uploads, awaiting view validation on browser WebGPU.
+    pub async fn sync_uploads_async(
+        &mut self,
+        uploads: &TextureUploads,
+    ) -> Result<(), TextureUploadError> {
+        self.textures
+            .sync_async(uploads, &self.device, &self.queue, &mut self.renderer)
+            .await
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -447,6 +514,7 @@ impl SharedGpuContext {
         };
         renderer.set_gamma(GammaParams::platform_default());
         Ok(Some(Self {
+            staging: StagingRing::new(&device),
             renderer,
             device,
             queue,
@@ -490,6 +558,55 @@ fn standalone_device_caps_the_dx12_heap_only() {
 pub const GPU_RECOVERY_ATTEMPTS: u8 = 4;
 pub const GPU_RETRY_DELAY: Duration = Duration::from_millis(250);
 pub const GPU_STABLE_PERIOD: Duration = Duration::from_secs(10);
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod error_scope_tests {
+    use super::*;
+
+    // `--features wgpu/noop` runs these tests without a physical adapter.
+    fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        let noop = wgpu::Instance::enabled_backend_features().contains(wgpu::Backends::NOOP);
+        if noop {
+            desc.backends = wgpu::Backends::NOOP;
+            desc.backend_options.noop = wgpu::NoopBackendOptions::enabled();
+        }
+        let instance = wgpu::Instance::new(desc);
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            assert!(!noop, "the enabled NOOP backend must provide an adapter");
+            eprintln!("Skipping scope test because no headless GPU adapter is available");
+            return None;
+        };
+        Some(pollster::block_on(adapter.request_device(&Default::default())).unwrap())
+    }
+
+    #[test]
+    fn unresolved_scopes_drop_in_stack_order() {
+        let Some((device, _queue)) = device() else {
+            return;
+        };
+        let outer = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        drop(GpuErrorScopes::new(&device));
+        assert!(GpuErrorScopes::new(&device).resolve().is_none());
+        assert!(pollster::block_on(outer.pop()).is_none());
+    }
+
+    #[test]
+    fn unresolved_scopes_can_drop_after_device_loss() {
+        // wgpu delivers destruction callbacks while maintaining the device's queue.
+        let Some((device, _queue)) = device() else {
+            return;
+        };
+        let errors = Arc::new(DeviceErrorState::default());
+        errors.install(&device);
+        let scopes = GpuErrorScopes::new(&device);
+        device.destroy();
+        device.poll(wgpu::PollType::Poll).unwrap();
+        assert!(errors.is_lost());
+        drop(scopes);
+        drop(GpuErrorScopes::new(&device));
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct GpuRecovery {
@@ -599,10 +716,9 @@ impl<'a, 'r> VectorFrame<'a, 'r> {
         }
         self.prepass
             .render(self.encoder, layer, revision, scene, bindings, options)?;
-        Ok(self
-            .prepass
+        self.prepass
             .uv_rect(layer)
-            .expect("encoded layer has a sampling rectangle"))
+            .ok_or(fret_wgpu::VelloLayerError::Aborted)
     }
 
     /// Removes a layer and its UI registration when the current frame is submitted.

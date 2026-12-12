@@ -606,6 +606,8 @@ impl crate::session::driver::Driver<()> {
             clearance: Vec<(SurfaceId, [f32; 2])>,
             releases: Vec<(SurfaceId, [f32; 2])>,
             drops: Vec<SurfaceId>,
+            leaves: Vec<(SurfaceId, fret_core::InputDeviceId)>,
+            rehits: Vec<SurfaceId>,
         }
         impl HostApp for App {
             fn pointer_clearance(
@@ -618,14 +620,20 @@ impl crate::session::driver::Driver<()> {
                 PointerClearance::Unobstructed
             }
 
-            fn intercept_input(
+            fn intercept_input_for_device(
                 &mut self,
                 id: SurfaceId,
                 _: &mut HostedSurface,
+                device: fret_core::InputDeviceId,
                 event: &InputEvent,
             ) -> bool {
-                if let InputEvent::PointerUp { point, .. } = *event {
-                    self.releases.push((id, point));
+                match *event {
+                    InputEvent::PointerUp { point, .. } => self.releases.push((id, point)),
+                    InputEvent::PointerLeave { .. } => self.leaves.push((id, device)),
+                    InputEvent::PointerMove {
+                        delta: [0.0, 0.0], ..
+                    } => self.rehits.push(id),
+                    _ => {}
                 }
                 false
             }
@@ -760,8 +768,18 @@ impl crate::session::driver::Driver<()> {
 
         driver.app.clearance.clear();
         driver.app.releases.clear();
+        driver.app.leaves.clear();
+        let device = driver
+            .session
+            .drag
+            .active
+            .as_ref()
+            .and_then(|drag| drag.press())
+            .unwrap()
+            .device;
         driver.route_transfer(events, Mouse::Move([20.0, 0.0]), destination);
         assert!(driver.session.drag.attached_at(PRIMARY, RECEIVER));
+        assert_eq!(driver.app.leaves, [(ORIGIN, device)]);
         assert_eq!(driver.session.windows[&PRIMARY].active, Some(ORIGIN));
         let ui = &driver.session.surfaces[&ORIGIN].0;
         assert!(!ui.tree.pointer_hovers(PointerId::Mouse, ui.root));
@@ -788,6 +806,7 @@ impl crate::session::driver::Driver<()> {
                 .input_modifiers()
                 .ctrl
         );
+        driver.app.rehits.clear();
         driver.route_transfer(events, Mouse::Up(PointerButton::Primary), destination);
         assert!(driver.session.drag.active.is_none());
         assert!(
@@ -798,8 +817,15 @@ impl crate::session::driver::Driver<()> {
                 .ctrl
         );
         assert_eq!(driver.app.drops, [RECEIVER]);
-        assert_eq!(driver.app.clearance.len(), 2);
+        assert_eq!(driver.app.leaves, [(ORIGIN, device)]);
+        assert_eq!(driver.app.rehits, [RECEIVER]);
+        assert!(!driver.app.clearance.is_empty());
         assert_eq!(driver.app.releases.len(), 1);
+        let ui = &driver.session.surfaces[&RECEIVER].0;
+        assert!(
+            ui.tree
+                .pointer_hovers_for_device(device, PointerId::Mouse, receiver_root)
+        );
         for &(surface, [x, y]) in driver.app.clearance.iter().chain(&driver.app.releases) {
             assert_eq!(surface, RECEIVER);
             assert!(

@@ -31,7 +31,7 @@ impl<A: HostApp> Driver<A> {
         event_loop: &dyn ActiveEventLoop,
         id: HostWindowId,
         device: InputDeviceId,
-    ) {
+    ) -> bool {
         if let Some(press) = self.session.drag.native.primary_press(device)
             && self
                 .session
@@ -39,26 +39,31 @@ impl<A: HostApp> Driver<A> {
                 .for_press(press.id)
                 .is_some_and(|drag| drag.window == id && drag.is_attached())
         {
-            self.detach_drag(event_loop, press.id);
+            self.detach_drag(event_loop, press.id)
+        } else {
+            false
         }
     }
 
-    fn detach_drag(&mut self, event_loop: &dyn ActiveEventLoop, press: PhysicalPress) {
+    fn detach_drag(&mut self, event_loop: &dyn ActiveEventLoop, press: PhysicalPress) -> bool {
         let host = &mut self.session;
         if !host
             .drag
             .for_press(press)
             .is_some_and(ActiveDrag::is_attached)
         {
-            return;
+            return false;
         }
-        if let Some(id) = host.drag.detach_from(&mut host.surfaces, press) {
+        if let Some((id, surface)) = host.drag.detach_from(&mut host.surfaces, press) {
             if let Some(window) = host.windows.get_mut(&id) {
                 window.extracted = None;
                 window.request_redraw();
             }
+            self.leave_pointer_surface(event_loop, id, surface, (press.device, press.pointer));
+            true
         } else {
             self.cancel_drag_press(event_loop, press);
+            false
         }
     }
 
@@ -178,6 +183,14 @@ impl<A: HostApp> Driver<A> {
             self.dispatch_transferred_pointer(event_loop, id, drag.surface, event, press);
         }
         self.cancel_drag_press(event_loop, press);
+        if let Some((id, cursor)) = hit
+            && let Some(window) = self.session.windows.get(&id)
+        {
+            let point = window
+                .input_mapping()
+                .logical_point([cursor.x as f32, cursor.y as f32]);
+            self.rehit_released_mouse(event_loop, id, press.device, point);
+        }
         true
     }
 
@@ -221,20 +234,34 @@ impl<A: HostApp> Driver<A> {
             return;
         }
         // The press window can still receive events while another native window is under the cursor.
-        let hit = hit.and_then(|(id, cursor)| {
+        let routed = hit.and_then(|(id, cursor)| {
             let (surface, point) = self.drag_destination(id, cursor, press)?;
             Some((id, surface, cursor, point))
         });
         if self.session.drag.for_press(press).is_some_and(|drag| {
             drag.is_attached()
-                && hit
+                && routed
                     .is_none_or(|(id, surface, _, _)| (id, surface) != (drag.window, drag.surface))
         }) {
             self.detach_drag(event_loop, press);
+            // Leave callbacks can change the receiving window or its input scope.
+            let Some((id, cursor)) = hit else { return };
+            let Some((surface, point)) = self.drag_destination(id, cursor, press) else {
+                return;
+            };
+            self.deliver_transfer(event_loop, press, event, (id, surface, cursor, point));
+        } else if let Some(routed) = routed {
+            self.deliver_transfer(event_loop, press, event, routed);
         }
-        let Some((id, surface, cursor, point)) = hit else {
-            return;
-        };
+    }
+
+    fn deliver_transfer(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        press: PhysicalPress,
+        event: Mouse,
+        (id, surface, cursor, point): (HostWindowId, SurfaceId, PhysicalPosition<f64>, [f32; 2]),
+    ) {
         let host = &mut self.session;
         let Some(window) = host.windows.get_mut(&id) else {
             return;

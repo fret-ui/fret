@@ -13,9 +13,10 @@ use fret_render::{
 };
 
 use super::{
-    BatchKey, BatchResources, Bounds, ClipState, FrameStats, Geometry, IDENTITY, Matrix,
-    PassTargetKey, Pipeline, PrepareSignature, PreparedPass, RenderError, ResourceRevisions,
-    UiPassState, WgpuUiRenderer,
+    BackdropSource, BatchKey, BatchResources, Bounds, ClipState, FrameStats, Geometry, IDENTITY,
+    LayerPrepass, Matrix, PassTargetKey, Pipeline, PrepareFallbackReason, PrepareReuseOutcome,
+    PrepareSignature, PreparedPass, RenderError, RenderSlotCall, ResourceRevisions, UiPassState,
+    WgpuUiRenderer,
     geometry::{quad_gradient, quad_pipeline},
     indexed_paint::{IndexedPaint, PaintUploads},
     instances::{
@@ -48,7 +49,7 @@ pub struct InstanceUpload<'a> {
 pub struct StagingUploadToken<'a> {
     state: &'a mut UiPassState,
     paint_uploads: PaintUploads,
-    atlas_uploads: AtlasUploads<'a>,
+    ring: Option<RingPreparation<'a>>,
     kind: Option<StagedUpload>,
 }
 
@@ -60,16 +61,122 @@ enum StagedUpload {
 }
 
 #[derive(Debug)]
-enum AtlasUploads<'a> {
-    None,
-    Sandbox,
-    Shared(&'a mut GlyphAtlas, &'a mut Option<Box<GlyphAtlas>>),
+struct RingPreparation<'a> {
+    renderer: &'a mut WgpuUiRenderer,
+    atlas_staged: bool,
+    recording: bool,
+}
+
+/// Recording access to a frame whose uploads are in the current encoder.
+///
+/// ```compile_fail
+/// use fret_wgpu::{StagedRecording, UiPassState};
+/// fn exchange(recording: StagedRecording<'_>, spare: &mut UiPassState) {
+///     std::mem::swap(recording.state(), spare);
+/// }
+/// ```
+#[derive(Debug)]
+pub struct StagedRecording<'state> {
+    state: &'state mut UiPassState,
+}
+
+impl<'state> StagedRecording<'state> {
+    /// Borrows the staged frame for recording into the upload encoder.
+    pub fn state(&self) -> &UiPassState {
+        self.state
+    }
+
+    /// Stages compositing work for this frame and returns its submission token.
+    pub fn prepare_layers_with_ring_and_slots(
+        self,
+        renderer: &WgpuUiRenderer,
+        upload: FrameRingUpload<'_>,
+        attachment_size: [u32; 2],
+        viewport_scissor: ([f32; 6], [u32; 4]),
+        source: BackdropSource<'_>,
+        slots: impl for<'pass> FnMut(RenderSlotCall, &mut wgpu::RenderPass<'pass>),
+    ) -> Result<LayerPrepass<'state>, RenderError> {
+        renderer.prepare_layers_with_ring_and_slots(
+            self.state,
+            upload,
+            attachment_size,
+            viewport_scissor,
+            source,
+            slots,
+        )
+    }
 }
 
 impl StagingUploadToken<'_> {
     /// Returns preparation statistics for the staged frame.
     pub fn stats(&self) -> FrameStats {
         self.state.last_stats()
+    }
+
+    /// Whether preparation reused the whole prepared draw stream.
+    pub fn reused_prepare(&self) -> bool {
+        self.prepare_reuse_outcome() == Some(PrepareReuseOutcome::Hit)
+    }
+
+    /// Reports whether prepare reused the whole draw stream and why it rebuilt on a miss.
+    pub fn prepare_reuse_outcome(&self) -> Option<PrepareReuseOutcome> {
+        self.state.prepare_reuse_outcome()
+    }
+
+    /// Visits batch boundaries in draw order without allocating a trace buffer.
+    pub fn batch_trace(&self) -> impl Iterator<Item = BatchBreak> + '_ {
+        self.state.geometry.batcher.trace()
+    }
+
+    /// Records draws after their ring uploads in the same encoder, then submits it.
+    /// The callback must finish the ring before submission and return an index only
+    /// after checking acceptance. Discard the encoder on any recording error.
+    /// Returning `None` or an error leaves the prepared state dirty for retry.
+    pub fn submit_with_recording<E: From<RenderError>>(
+        mut self,
+        record_and_submit: impl FnOnce(
+            &WgpuUiRenderer,
+            StagedRecording<'_>,
+        ) -> Result<Option<wgpu::SubmissionIndex>, E>,
+    ) -> Result<Option<wgpu::SubmissionIndex>, E> {
+        let (renderer, recording) = self.begin_recording()?;
+        let submission = record_and_submit(renderer, recording)?;
+        if let Some(index) = &submission {
+            self.submitted(index);
+        }
+        Ok(submission)
+    }
+
+    /// Records draws in the upload encoder and awaits submission acceptance on browser WebGPU.
+    /// Returning `None`, returning an error, or canceling the future leaves the state dirty.
+    pub async fn submit_with_recording_async<E: From<RenderError>>(
+        mut self,
+        record_and_submit: impl AsyncFnOnce(
+            &WgpuUiRenderer,
+            StagedRecording<'_>,
+        ) -> Result<Option<wgpu::SubmissionIndex>, E>,
+    ) -> Result<Option<wgpu::SubmissionIndex>, E> {
+        let (renderer, recording) = self.begin_recording()?;
+        let submission = record_and_submit(renderer, recording).await?;
+        if let Some(index) = &submission {
+            self.submitted(index);
+        }
+        Ok(submission)
+    }
+
+    fn begin_recording(&mut self) -> Result<(&WgpuUiRenderer, StagedRecording<'_>), RenderError> {
+        let ring = self.ring.as_mut().ok_or(RenderError::RingUploadRequired)?;
+        ring.recording = true;
+        // Only the recording callback can see these views until acceptance.
+        self.state
+            .uniforms
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .submit_views();
+        if let Some(frame) = &mut self.state.prepared {
+            frame.awaiting_staging_submission = false;
+        }
+        Ok((ring.renderer, StagedRecording { state: self.state }))
     }
 
     /// Acknowledges an accepted submission. The caller must check submission errors
@@ -81,16 +188,10 @@ impl StagingUploadToken<'_> {
     /// Publishes the staged uploads after the caller has verified submission acceptance.
     pub fn confirm_submitted(mut self) {
         std::mem::take(&mut self.paint_uploads).submitted(&mut self.state.paint_buffers);
-        let atlases = match &mut self.atlas_uploads {
-            AtlasUploads::None => None,
-            AtlasUploads::Sandbox => self
-                .state
-                .sandbox
-                .as_deref_mut()
-                .map(|sandbox| (&mut sandbox.public, &mut sandbox.private)),
-            AtlasUploads::Shared(public, private) => Some((&mut **public, &mut **private)),
-        };
-        if let Some((public, private)) = atlases {
+        if let Some(ring) = self.ring.as_mut().filter(|ring| ring.atlas_staged) {
+            let (public, private) = ring
+                .renderer
+                .frame_atlases(self.state.sandbox.as_deref_mut());
             public.uploads_submitted();
             if let Some(private) = private {
                 private.uploads_submitted();
@@ -119,11 +220,17 @@ impl Drop for StagingUploadToken<'_> {
     fn drop(&mut self) {
         if let Some(kind) = self.kind {
             if kind != StagedUpload::Belt {
-                self.state
+                let uniforms = self
+                    .state
                     .uniforms
                     .get_mut()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .discard_pending_views();
+                    .unwrap_or_else(PoisonError::into_inner);
+                if self.ring.as_ref().is_some_and(|ring| ring.recording) {
+                    uniforms.begin_views();
+                    uniforms.finish_views();
+                } else {
+                    uniforms.discard_pending_views();
+                }
             }
             if kind != StagedUpload::ExtraView {
                 self.state.clear_glyph_pins();
@@ -180,13 +287,13 @@ impl PrepareUploads<'_> {
         Ok(())
     }
 
-    fn atlas(&mut self, atlas: &mut GlyphAtlas) -> Result<u64, RenderError> {
+    fn atlas(&mut self, device: &wgpu::Device, atlas: &mut GlyphAtlas) -> Result<u64, RenderError> {
         if let Self::Ring {
             upload,
             atlas_staged,
         } = self
         {
-            let bytes = atlas.stage_uploads(|texture, extent, _, bytes| {
+            let bytes = atlas.stage_uploads(device, |texture, extent, _, bytes| {
                 upload
                     .ring
                     .copy_texture(upload.encoder, texture, extent, bytes)?;
@@ -195,7 +302,7 @@ impl PrepareUploads<'_> {
             *atlas_staged |= bytes != 0;
             Ok(bytes)
         } else if let Some(queue) = self.queue() {
-            atlas.flush(queue)
+            atlas.flush(device, queue)
         } else {
             Err(RenderError::InstanceUploadFailed)
         }
@@ -203,6 +310,67 @@ impl PrepareUploads<'_> {
 }
 
 impl WgpuUiRenderer {
+    /// Uses the final views from a Vello producer prepass in a combined ring submission.
+    /// Pass the same encoder used by the producer. The callback returns the accepted index
+    /// with its result, or discards the encoder and returns `None` or an error.
+    /// While recording, texture IDs in the producer batch can be sampled but cannot be changed
+    /// or removed. Update these IDs in the Vello prepass before opening the submission.
+    /// Use [`Self::submit_ring_with_vello_async`] on browser WebGPU.
+    #[cfg(feature = "vello")]
+    pub fn submit_ring_with_vello<T, E>(
+        &mut self,
+        prepass: crate::VelloPrepass<'_>,
+        frame: impl FnOnce(&mut Self) -> Result<Option<(wgpu::SubmissionIndex, T)>, E>,
+    ) -> Result<Option<T>, E>
+    where
+        E: From<crate::VelloLayerError>,
+    {
+        let mut textures = self.texture_transaction();
+        let prepass = prepass.stage_registry(|id, desc| textures.stage(TextureId(id.0), desc))?;
+        let renderer = textures
+            .ring_renderer(prepass.pending_ids().map(|id| TextureId(id.0)))
+            .map_err(crate::VelloLayerError::from)?;
+        let Some((index, output)) = frame(renderer)? else {
+            return Ok(None);
+        };
+        textures
+            .submitted(&index)
+            .map_err(crate::VelloLayerError::from)?;
+        prepass.submitted(&index);
+        Ok(Some(output))
+    }
+
+    /// Awaits validation of all Vello texture changes before recording the combined frame.
+    /// The callback can await submission validation before returning the accepted index.
+    /// The same texture mutation rules as [`Self::submit_ring_with_vello`] apply.
+    #[cfg(feature = "vello")]
+    pub async fn submit_ring_with_vello_async<T, E>(
+        &mut self,
+        prepass: crate::VelloPrepass<'_>,
+        frame: impl AsyncFnOnce(&mut Self) -> Result<Option<(wgpu::SubmissionIndex, T)>, E>,
+    ) -> Result<Option<T>, E>
+    where
+        E: From<crate::VelloLayerError>,
+    {
+        let mut textures = self.texture_transaction();
+        let prepass = prepass
+            .stage_registry_async(async |id, desc| {
+                textures.stage_async(TextureId(id.0), desc).await
+            })
+            .await?;
+        let renderer = textures
+            .ring_renderer(prepass.pending_ids().map(|id| TextureId(id.0)))
+            .map_err(crate::VelloLayerError::from)?;
+        let Some((index, output)) = frame(renderer).await? else {
+            return Ok(None);
+        };
+        textures
+            .submitted(&index)
+            .map_err(crate::VelloLayerError::from)?;
+        prepass.submitted(&index);
+        Ok(Some(output))
+    }
+
     /// Prepares one frame using already cached glyphs, if any.
     pub fn prepare(
         &mut self,
@@ -268,7 +436,7 @@ impl WgpuUiRenderer {
         let (stats, paint_uploads) = self.prepare_frame(
             state,
             source,
-            target,
+            (target.0, target.1, None),
             fonts,
             &mut PrepareUploads::Queued(queue),
         )?;
@@ -334,7 +502,7 @@ impl WgpuUiRenderer {
         let (stats, paint_uploads) = self.prepare_frame(
             state,
             source,
-            target,
+            (target.0, target.1, None),
             fonts,
             &mut PrepareUploads::Belt(upload),
         )?;
@@ -345,13 +513,14 @@ impl WgpuUiRenderer {
         Ok(StagingUploadToken {
             state,
             paint_uploads,
-            atlas_uploads: AtlasUploads::None,
+            ring: None,
             kind: awaiting_submission.then_some(StagedUpload::Belt),
         })
     }
 
     /// Prepares instance, clip, indexed paint, atlas and screen uniform uploads using only the ring.
-    /// Finish the ring on this encoder, submit it, and acknowledge the token before recording.
+    /// Finish the ring on this encoder, submit it, and acknowledge the token before recording,
+    /// or use [`StagingUploadToken::submit_with_recording`] for a combined submission.
     /// For a different viewport or projection use [`Self::stage_view_with_ring`]. For backdrop
     /// prepasses use [`Self::prepare_layers_with_ring`] after acknowledging the upload.
     pub fn prepare_with_ring<'state>(
@@ -363,7 +532,37 @@ impl WgpuUiRenderer {
         fonts: &impl FontResolver,
         upload: FrameRingUpload<'_>,
     ) -> Result<StagingUploadToken<'state>, RenderError> {
-        self.prepare_ring(state, (draw_list, &[]), (target, surface), fonts, upload)
+        self.prepare_ring(
+            state,
+            (draw_list, &[]),
+            (target, surface, None),
+            fonts,
+            upload,
+        )
+    }
+
+    /// Stages a screen frame using its exact attachment extent for the root views.
+    /// The extent avoids rounding ambiguity when the surface uses fractional scaling.
+    /// Sandboxed world-space surfaces are unsupported by this screen attachment API.
+    pub fn prepare_with_ring_for_attachment<'state>(
+        &'state mut self,
+        state: &'state mut UiPassState,
+        draw_list: &DrawList,
+        (target, surface, extent): (PassTargetKey, UiSurface, [u32; 2]),
+        fonts: &impl FontResolver,
+        upload: FrameRingUpload<'_>,
+    ) -> Result<StagingUploadToken<'state>, RenderError> {
+        if state.sandbox.is_some() && matches!(surface, UiSurface::WorldSpace3D { .. }) {
+            return Err(RenderError::UnsupportedDrawCommand);
+        }
+        self.validate_attachment_size(extent)?;
+        self.prepare_ring(
+            state,
+            (draw_list, &[]),
+            (target, surface, Some(extent)),
+            fonts,
+            upload,
+        )
     }
 
     /// Stages a scroll-aware frame, including changed scroll offsets, into an open ring.
@@ -378,7 +577,7 @@ impl WgpuUiRenderer {
         self.prepare_ring(
             state,
             (list, offsets),
-            (target, surface),
+            (target, surface, None),
             &font_resolver(|_| None),
             upload,
         )
@@ -388,7 +587,7 @@ impl WgpuUiRenderer {
         &'state mut self,
         state: &'state mut UiPassState,
         source: (&DrawList, ScrollOffsets<'_>),
-        target: (PassTargetKey, UiSurface),
+        (target, surface, extent): (PassTargetKey, UiSurface, Option<[u32; 2]>),
         fonts: &impl FontResolver,
         upload: FrameRingUpload<'_>,
     ) -> Result<StagingUploadToken<'state>, RenderError> {
@@ -397,7 +596,13 @@ impl WgpuUiRenderer {
             upload,
             atlas_staged: false,
         };
-        let (_, paint_uploads) = self.prepare_frame(state, source, target, fonts, &mut uploads)?;
+        let (_, paint_uploads) = self.prepare_frame(
+            state,
+            source,
+            (target, surface, extent),
+            fonts,
+            &mut uploads,
+        )?;
         if let Some(frame) = &mut state.prepared {
             frame.awaiting_staging_submission = true;
         }
@@ -405,25 +610,21 @@ impl WgpuUiRenderer {
             uploads.buffer(buffer, offset, bytes)
         })
         .inspect_err(|_| state.clear_glyph_pins())?;
-        let atlas_uploads = if matches!(
+        let atlas_staged = matches!(
             uploads,
             PrepareUploads::Ring {
                 atlas_staged: true,
                 ..
             }
-        ) {
-            if state.sandbox.is_some() {
-                AtlasUploads::Sandbox
-            } else {
-                AtlasUploads::Shared(&mut self.atlas, &mut self.private_atlas)
-            }
-        } else {
-            AtlasUploads::None
-        };
+        );
         Ok(StagingUploadToken {
             state,
             paint_uploads,
-            atlas_uploads,
+            ring: Some(RingPreparation {
+                renderer: self,
+                atlas_staged,
+                recording: false,
+            }),
             kind: Some(StagedUpload::Ring),
         })
     }
@@ -459,7 +660,7 @@ impl WgpuUiRenderer {
         Ok(StagingUploadToken {
             state,
             paint_uploads: PaintUploads::default(),
-            atlas_uploads: AtlasUploads::None,
+            ring: None,
             kind: Some(StagedUpload::ExtraView),
         })
     }
@@ -468,7 +669,7 @@ impl WgpuUiRenderer {
         &mut self,
         state: &mut UiPassState,
         (list, offsets): (&DrawList, ScrollOffsets<'_>),
-        (target, surface): (PassTargetKey, UiSurface),
+        (target, surface, extent): (PassTargetKey, UiSurface, Option<[u32; 2]>),
         fonts: &impl FontResolver,
         uploads: &mut PrepareUploads<'_>,
     ) -> Result<(FrameStats, PaintUploads), RenderError> {
@@ -519,16 +720,16 @@ impl WgpuUiRenderer {
         if (signature.world_space || signature.sandbox.is_some()) && !offsets.is_empty() {
             return Err(RenderError::UnsupportedDrawCommand);
         }
-        if state.prepared.as_ref().is_some_and(|frame| {
-            !frame.awaiting_staging_submission
-                && !frame.unresolved_font
-                && !frame.deferred_glyphs
-                && frame.queue.as_ref() == uploads.queue()
-                && frame.signature == signature
-                && (!frame.consulted_atlas || frame.atlas_revision == atlas_revision)
-                && self.resources_current(&state.revisions)
-                && scroll_groups_match(&state.frame_buffers.scroll_groups, offsets)
-        }) {
+        let pixel_extent = extent.unwrap_or_else(|| viewport_size.map(|size| size.ceil() as u32));
+        let reuse = self
+            .prepare_fallback(state, signature, pixel_extent, uploads, atlas_revision)
+            .or_else(|| {
+                (!scroll_groups_match(&state.frame_buffers.scroll_groups, offsets))
+                    .then_some(PrepareFallbackReason::ScrollOffsets)
+            });
+        if reuse.is_none()
+            && let Some(frame) = &mut state.prepared
+        {
             let uploaded = if offsets.is_empty() {
                 Ok(0)
             } else {
@@ -548,9 +749,12 @@ impl WgpuUiRenderer {
                     return Err(error);
                 }
             };
-            let frame = state.prepared.as_mut().expect("reusable frame");
             frame.surface = surface;
-            frame.whole_prepare_hit = offsets.is_empty();
+            frame.reuse = if offsets.is_empty() {
+                PrepareReuseOutcome::Hit
+            } else {
+                PrepareReuseOutcome::Miss(PrepareFallbackReason::ScrollOffsets)
+            };
             if self.refresh_texture_bindings(&mut state.revisions) {
                 if let Some(layers) = &mut state.layers {
                     layers.ready = false;
@@ -595,11 +799,13 @@ impl WgpuUiRenderer {
             atlas_revision,
             consulted_atlas: false,
             awaiting_staging_submission: false,
-            whole_prepare_hit: false,
+            reuse: PrepareReuseOutcome::Miss(
+                reuse.unwrap_or(PrepareFallbackReason::NoPreviousFrame),
+            ),
             unresolved_font: false,
             deferred_glyphs: false,
             viewport_size,
-            pixel_extent: viewport_size.map(|size| size.ceil() as u32),
+            pixel_extent,
             max_texture_dimension: self
                 .device
                 .limits()
@@ -614,6 +820,7 @@ impl WgpuUiRenderer {
                 && frame.signature.draw_list.font_scope == signature.draw_list.font_scope
                 && frame.signature.logical_size == signature.logical_size
                 && frame.signature.scale == signature.scale
+                && frame.pixel_extent == pixel_extent
                 && frame.signature.world_space == signature.world_space
                 && frame.signature.admission == signature.admission
                 && frame.signature.target == signature.target
@@ -765,14 +972,19 @@ impl WgpuUiRenderer {
         })
         .inspect_err(|_| pins.clear())?;
         pass.unresolved_font = unresolved_font.get();
+        let device = self.device.clone();
         let (atlas, private) = self.frame_atlases(state.sandbox.as_deref_mut());
         stats.glyph_evictions = trim_frame_atlases(atlas, private.as_deref_mut(), signature);
         stats.atlas_rasterizations = atlas.rasterizations;
-        stats.atlas_upload_bytes = uploads.atlas(atlas).inspect_err(|_| pins.clear())?;
+        stats.atlas_upload_bytes = uploads
+            .atlas(&device, atlas)
+            .inspect_err(|_| pins.clear())?;
         stats.deferred_glyph_rasters = atlas.deferred;
         pass.deferred_glyphs = atlas.deferred != 0;
         if let Some(private) = private {
-            uploads.atlas(private).inspect_err(|_| pins.clear())?;
+            uploads
+                .atlas(&device, private)
+                .inspect_err(|_| pins.clear())?;
             pass.deferred_glyphs |= private.deferred != 0;
         }
         self.pipelines
@@ -818,7 +1030,8 @@ impl WgpuUiRenderer {
                     } else {
                         public
                     };
-                    let (binding, distance) = atlas.binding(page);
+                    let (binding, distance) =
+                        atlas.binding(page).ok_or(RenderError::GlyphAtlasFull)?;
                     BatchResources::Glyph {
                         binding: binding.clone(),
                         distance,
@@ -845,7 +1058,7 @@ impl WgpuUiRenderer {
                 Pipeline::Backdrop(id) => {
                     backdrop_ct += 1;
                     captures_in_layer |= batch.key.scope != 0;
-                    stats.draw_calls += u32::from(batch_target.sample_count() > 1);
+                    stats.draw_calls += super::BackdropPipelines::COMPOSITE_DRAW_CALLS - 1;
                     BatchResources::Backdrop(id as usize)
                 }
                 Pipeline::Layer(id) => {
@@ -1059,6 +1272,51 @@ impl WgpuUiRenderer {
             Some(sandbox) => (&mut sandbox.public, &mut sandbox.private),
             None => (&mut self.atlas, &mut self.private_atlas),
         }
+    }
+
+    fn prepare_fallback(
+        &self,
+        state: &UiPassState,
+        signature: PrepareSignature,
+        pixel_extent: [u32; 2],
+        uploads: &PrepareUploads<'_>,
+        atlas_revision: u64,
+    ) -> Option<PrepareFallbackReason> {
+        use PrepareFallbackReason as Reason;
+
+        let Some(frame) = &state.prepared else {
+            return Some(Reason::NoPreviousFrame);
+        };
+        let old = frame.signature;
+        Some(if frame.awaiting_staging_submission {
+            Reason::StagingNotSubmitted
+        } else if frame.unresolved_font {
+            Reason::UnresolvedFont
+        } else if frame.deferred_glyphs {
+            Reason::DeferredGlyphs
+        } else if frame.queue.as_ref() != uploads.queue() {
+            Reason::UploadPathChanged
+        } else if old.draw_list != signature.draw_list
+            || old.paint_payloads != signature.paint_payloads
+        {
+            Reason::DrawListChanged
+        } else if old.logical_size != signature.logical_size
+            || old.scale != signature.scale
+            || old.world_space != signature.world_space
+            || frame.pixel_extent != pixel_extent
+        {
+            Reason::SurfaceChanged
+        } else if old.target != signature.target {
+            Reason::TargetChanged
+        } else if old.admission != signature.admission || old.sandbox != signature.sandbox {
+            Reason::AdmissionChanged
+        } else if frame.consulted_atlas && frame.atlas_revision != atlas_revision {
+            Reason::AtlasChanged
+        } else if !self.resources_current(&state.revisions) {
+            Reason::ResourcesChanged
+        } else {
+            return None;
+        })
     }
 
     fn resources_current(&self, revisions: &ResourceRevisions) -> bool {
@@ -1287,8 +1545,11 @@ impl Geometry {
                         paint.corners,
                         opacity,
                         None,
-                        snap,
-                        moving || transform != 0,
+                        quad_style::QuadRasterStyle {
+                            snap,
+                            projected: moving || transform != 0,
+                            indexed_gradient: gradient.is_some(),
+                        },
                     );
                     let swept = |bounds: Bounds, margin: [f32; 2]| {
                         Bounds {
@@ -1523,6 +1784,108 @@ fn scroll_uploads_only_changed_groups_inside_overscan() {
         ),
         Err(RenderError::InvalidDrawPayload)
     ));
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn explicit_attachment_rejects_sandboxed_world_space() {
+    use fret_render::{Color, Rect};
+
+    use crate::StagingRing;
+
+    let (adapter, device, _queue) = super::noop_device();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_sandbox_pass_state(super::SandboxRenderQuota {
+        max_pixel_flux: 4,
+        ..Default::default()
+    });
+    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm)
+        .with_depth_format(wgpu::TextureFormat::Depth32Float);
+    let surface = UiSurface::WorldSpace3D {
+        width: 2.0,
+        height: 2.0,
+        pixels_per_unit: 1.0,
+        raster_scale: 1.0,
+        model_matrix: super::IDENTITY,
+    };
+    let mut list = DrawList::new();
+    list.push_quad(
+        Rect::new(0.0, 0.0, 2.0, 2.0),
+        Color::WHITE,
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut ring = StagingRing::new(&device);
+    ring.begin_frame().unwrap();
+    assert!(matches!(
+        renderer.prepare_with_ring_for_attachment(
+            &mut state,
+            &list,
+            (target, surface, [4096; 2]),
+            &font_resolver(|_| None),
+            FrameRingUpload {
+                encoder: &mut encoder,
+                ring: &mut ring
+            },
+        ),
+        Err(RenderError::UnsupportedDrawCommand)
+    ));
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn icon_raster_quota_converges_past_the_empty_cache_capacity() {
+    use fret_render::{Color, Icon, IconPath, IconStyle, Rect};
+
+    let (adapter, device, queue) = super::noop_device();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    renderer.atlas.max_new_glyphs = 1;
+    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+    renderer
+        .pipelines
+        .insert(target, renderer.shaders.pipelines(&device, target));
+    let mut state = renderer.create_pass_state();
+    let surface = UiSurface::Offscreen {
+        width: 24.0,
+        height: 24.0,
+        scale_factor: 1.0,
+    };
+    let bounds = Rect::new(0.0, 0.0, 24.0, 24.0);
+    let mut list = DrawList::new();
+    for _ in 0..257 {
+        list.push_icon(
+            &Icon::new([IconPath::new("M48 48H52V52H48Z", IconStyle::Fill)]),
+            bounds,
+            Color::WHITE,
+        );
+    }
+    list.push_icon(
+        &Icon::new([IconPath::new("M0 0H24V24H0Z", IconStyle::Fill)]),
+        bounds,
+        Color::WHITE,
+    );
+
+    for _ in 0..258 {
+        let stats = renderer
+            .prepare(&mut state, &queue, &list, target, surface)
+            .unwrap();
+        assert!(stats.atlas_rasterizations <= 1);
+        if stats.glyph_instances == 1 {
+            assert_eq!(stats.deferred_glyph_rasters, 0);
+            assert!(!state.has_deferred_glyphs());
+            let reused = renderer
+                .prepare(&mut state, &queue, &list, target, surface)
+                .unwrap();
+            assert_eq!(
+                (reused.glyph_instances, reused.atlas_rasterizations),
+                (1, 0)
+            );
+            return;
+        }
+    }
+    panic!("the trailing visible icon did not reach the atlas");
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

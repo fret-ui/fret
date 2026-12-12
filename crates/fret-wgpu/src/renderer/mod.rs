@@ -43,12 +43,12 @@ pub use layers::LayerPrepass;
 pub(crate) use layers::bucket_extent;
 use layers::{LayerGeometry, LayerState};
 use pipeline::{BuiltinShaders, LayerBlendPipelines, PipelineSet};
-pub use prepare::{InstanceUpload, StagingUploadToken};
+pub use prepare::{InstanceUpload, StagedRecording, StagingUploadToken};
 use record::{PassPinPool, RenderSlotEntry};
 pub use record::{RenderSlotCall, UiRenderPass};
 pub(crate) use resources::texture_binding;
 pub use resources::{ExternalTextureDesc, TextureLease, TextureSamplerDesc};
-use resources::{FrameBuffers, TextureSlot, frame_layout, texture_layout};
+use resources::{FrameBuffers, ImageSampler, TextureSlot, frame_layout, texture_layout};
 pub use snap::ortho_projection;
 use snap::{affine_xy, mul, transformed_bounds};
 pub use target::{BackdropCapabilities, PassTargetKey, RendererCapabilities};
@@ -139,6 +139,9 @@ pub enum RenderError {
     /// A staging failure rolled back the texture transaction.
     #[error("texture transaction was rolled back after a staging error")]
     TextureTransactionAborted,
+    /// A producer transaction owns this ID until the combined submission settles.
+    #[error("texture {0:?} has a staged producer update")]
+    PendingTextureMutation(TextureId),
     /// A prepared pass references a staged texture that was rolled back or superseded.
     #[error(
         "a staged texture used by this pass was rolled back or superseded. Prepare the pass again"
@@ -427,13 +430,52 @@ struct PrepareSignature {
     target: PassTargetKey,
 }
 
+/// Whether the most recent successful prepare reused the entire draw stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrepareReuseOutcome {
+    /// Geometry and instance uploads were both reused without scroll updates.
+    Hit,
+    /// Whole-frame reuse was unavailable for the given reason.
+    Miss(PrepareFallbackReason),
+}
+
+/// The first condition that prevented whole-frame prepare reuse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PrepareFallbackReason {
+    /// This state has no previously prepared frame.
+    NoPreviousFrame,
+    /// The prior staging upload was not acknowledged.
+    StagingNotSubmitted,
+    /// A font was unavailable during the previous prepare.
+    UnresolvedFont,
+    /// Atlas work remains to be retried.
+    DeferredGlyphs,
+    /// The upload path or queue changed.
+    UploadPathChanged,
+    /// The draw list identity, revision, font scope, or paint tables changed.
+    DrawListChanged,
+    /// Surface dimensions, scale, mode, or attachment extent changed.
+    SurfaceChanged,
+    /// The pass target changed.
+    TargetChanged,
+    /// The admission policy changed.
+    AdmissionChanged,
+    /// The glyph atlas was reset.
+    AtlasChanged,
+    /// A texture or material registration changed.
+    ResourcesChanged,
+    /// The frame uses the scroll-aware prepare path.
+    ScrollOffsets,
+}
+
 #[derive(Debug)]
 struct PreparedPass {
     queue: Option<wgpu::Queue>,
     signature: PrepareSignature,
     surface: UiSurface,
     awaiting_staging_submission: bool,
-    whole_prepare_hit: bool,
+    reuse: PrepareReuseOutcome,
     unresolved_font: bool,
     deferred_glyphs: bool,
     atlas_revision: u64,
@@ -549,6 +591,11 @@ impl UiPassState {
         self.last_stats
     }
 
+    /// Reports the reuse outcome of the current prepared frame, if available.
+    pub fn prepare_reuse_outcome(&self) -> Option<PrepareReuseOutcome> {
+        self.prepared.as_ref().map(|frame| frame.reuse)
+    }
+
     /// Whether another prepare is needed to finish glyph work for the current frame.
     pub fn has_deferred_glyphs(&self) -> bool {
         self.prepared
@@ -568,6 +615,17 @@ impl UiPassState {
     pub fn set_surface_calibration(&mut self, mapping: fret_render::SurfaceMapping) {
         self.hdr_white_scale = mapping.sdr_white_scale();
         self.hdr_headroom = Some(mapping.hdr_headroom());
+    }
+
+    /// Restores unit SDR white and disables peak mapping for uncalibrated output.
+    pub fn clear_surface_calibration(&mut self) {
+        self.hdr_white_scale = 1.0;
+        self.hdr_headroom = None;
+    }
+
+    /// Returns the calibrated display peak relative to paper white, when known.
+    pub fn hdr_headroom(&self) -> Option<f32> {
+        self.hdr_headroom
     }
 
     /// Sets the output transfer for attachments without hardware sRGB encoding.
@@ -596,8 +654,9 @@ pub struct WgpuUiRenderer {
     id: Arc<()>,
     frame_layout: wgpu::BindGroupLayout,
     textures_layout: wgpu::BindGroupLayout,
+    images_layout: wgpu::BindGroupLayout,
     sdf_layout: wgpu::BindGroupLayout,
-    samplers: FxHashMap<TextureSamplerDesc, wgpu::Sampler>,
+    samplers: FxHashMap<TextureSamplerDesc, ImageSampler>,
     shaders: BuiltinShaders,
     pipelines: FxHashMap<PassTargetKey, PipelineSet>,
     layer_pipelines: FxHashMap<(PassTargetKey, BlendMode, bool), LayerBlendPipelines>,
@@ -608,6 +667,8 @@ pub struct WgpuUiRenderer {
     glyph_pin_scratch: Vec<crate::atlas::GlyphPagePin>,
     textures: FxHashMap<TextureId, Arc<TextureSlot>>,
     texture_changes: Vec<TextureChange>,
+    #[cfg(feature = "vello")]
+    ring_texture_ids: FxHashSet<TextureId>,
     material_names: FxHashMap<Box<str>, MaterialId>,
     materials: FxHashMap<(MaterialId, PassTargetKey), Arc<Material>>,
     atlas: GlyphAtlas,
@@ -634,11 +695,18 @@ impl WgpuUiRenderer {
         }
         let frame_layout = frame_layout(device);
         let textures_layout = texture_layout(device);
+        let images_layout = resources::image_texture_layout(device);
         let sdf_layout =
             resources::sampled_texture_layout(device, wgpu::TextureViewDimension::D2Array);
-        let linear = TextureSamplerDesc::LINEAR.create(device);
-        let shaders = BuiltinShaders::new(device, &frame_layout, &textures_layout, &sdf_layout);
-        let atlas = GlyphAtlas::new(&textures_layout, &sdf_layout, &linear);
+        let linear = ImageSampler::new(device, TextureSamplerDesc::LINEAR);
+        let shaders = BuiltinShaders::new(
+            device,
+            &frame_layout,
+            &images_layout,
+            &textures_layout,
+            &sdf_layout,
+        );
+        let atlas = GlyphAtlas::new(&textures_layout, &sdf_layout, &linear.sampler);
         let mut samplers = FxHashMap::default();
         samplers.insert(TextureSamplerDesc::LINEAR, linear);
         Ok(Self {
@@ -647,6 +715,7 @@ impl WgpuUiRenderer {
             id: Arc::new(()),
             frame_layout,
             textures_layout,
+            images_layout,
             sdf_layout,
             samplers,
             shaders,
@@ -659,6 +728,8 @@ impl WgpuUiRenderer {
             glyph_pin_scratch: Vec::new(),
             textures: FxHashMap::default(),
             texture_changes: Vec::new(),
+            #[cfg(feature = "vello")]
+            ring_texture_ids: FxHashSet::default(),
             material_names: FxHashMap::default(),
             materials: FxHashMap::default(),
             atlas,
@@ -714,7 +785,7 @@ impl WgpuUiRenderer {
         GlyphAtlas::new(
             &self.textures_layout,
             &self.sdf_layout,
-            &self.samplers[&TextureSamplerDesc::LINEAR],
+            &self.samplers[&TextureSamplerDesc::LINEAR].sampler,
         )
     }
 
@@ -794,7 +865,7 @@ impl WgpuUiRenderer {
                 )
                 .map(|tile| placed = placed.saturating_add(u32::from(tile.is_some())))
         });
-        guard.atlas.flush(queue)?;
+        guard.atlas.flush(&self.device, queue)?;
         drop(guard);
         result.map(|()| placed)
     }

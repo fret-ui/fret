@@ -7,7 +7,7 @@ use fret_render::{
 use rustc_hash::FxHashMap;
 
 use crate::geometry::{PixelRect, Space, affine};
-use crate::glyph::{CpuGlyphCache, PlacedMask};
+use crate::glyph::{CpuGlyphCache, GlyphReplay, PlacedMask};
 use crate::pixel::unit;
 use crate::quad::{Quad, clip_coverage};
 use crate::{BackdropPolicy, CpuFrameStats, CpuMaterialHook, CpuRenderError, CpuTexture};
@@ -17,8 +17,7 @@ pub(crate) struct Setup<'a> {
     pub fonts: &'a dyn FontResolver,
     pub textures: &'a FxHashMap<TextureId, CpuTexture>,
     pub material: Option<&'a dyn CpuMaterialHook>,
-    pub dirty: &'a [PixelRect],
-    pub halo: usize,
+    pub replay: &'a [PixelRect],
     pub extent: PixelRect,
     pub scale: f32,
     pub backdrop: BackdropPolicy,
@@ -323,7 +322,7 @@ impl Scene {
                 stroke_width,
                 tint_color_glyphs,
             } => {
-                if unit(color.a) == 0.0 {
+                if draw.bounds.is_empty() || unit(color.a) == 0.0 {
                     return;
                 }
                 let mut bounds = PixelRect::default();
@@ -346,6 +345,38 @@ impl Scene {
                             stats.unsupported_commands += 1;
                             return;
                         };
+                        let layer = self.layer_stack.last().map(|&id| &self.layers[id]);
+                        let needed = |pixels: PixelRect| {
+                            !pixels.is_empty()
+                                && (setup.intersects(pixels)
+                                    || layer.is_some_and(|layer| {
+                                        // Offscreen ink can activate a layer or extend its footprint.
+                                        (!layer.has_content && layer.mode != BlendMode::DstIn)
+                                            || pixels.intersection(layer.bounds) != pixels
+                                    }))
+                        };
+                        if !needed(draw.bounds) {
+                            return;
+                        }
+                        let clip_fully_replayed = setup.covers(draw.bounds);
+                        let ink_needed = |local| {
+                            let rect = draw.space.world.bounds(local);
+                            let Rect {
+                                x,
+                                y,
+                                width,
+                                height,
+                            } = rect;
+                            ![x, y, x + width, y + height]
+                                .into_iter()
+                                .all(f32::is_finite)
+                                || {
+                                    let inside_clip =
+                                        PixelRect::cover(rect, draw.bounds, setup.scale, 0.0);
+                                    !inside_clip.is_empty()
+                                        && (clip_fully_replayed || needed(inside_clip))
+                                }
+                        };
                         let cache = if matches!(source, GlyphRunSource::PrivateText { .. }) {
                             private_glyphs
                                 .get_or_insert_with(|| Box::new(CpuGlyphCache::new(256 * 1024)))
@@ -360,7 +391,7 @@ impl Scene {
                             if unit(color.a) == 0.0 {
                                 continue;
                             }
-                            match cache.glyph(
+                            match cache.glyph_for_replay(
                                 setup.list.font_scope(),
                                 glyph,
                                 (offset, stroke_width),
@@ -371,6 +402,10 @@ impl Scene {
                                     setup.list.pixel_origin(),
                                 ),
                                 setup.fonts,
+                                Some(GlyphReplay {
+                                    needed: &ink_needed,
+                                    probe_visible_pens: !clip_fully_replayed,
+                                }),
                             ) {
                                 Ok(Some(mask)) => include(mask, color),
                                 Ok(None) => {}
@@ -496,11 +531,16 @@ impl Setup<'_> {
 
     fn intersects(&self, bounds: PixelRect) -> bool {
         !bounds.is_empty()
-            && self.dirty.iter().any(|&region| {
-                !bounds
-                    .intersection(region.expand(self.halo, self.extent))
-                    .is_empty()
-            })
+            && self
+                .replay
+                .iter()
+                .any(|&region| !bounds.intersection(region).is_empty())
+    }
+
+    fn covers(&self, bounds: PixelRect) -> bool {
+        self.replay
+            .iter()
+            .any(|&region| bounds.intersection(region) == bounds)
     }
 }
 
