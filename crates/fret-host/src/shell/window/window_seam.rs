@@ -30,6 +30,10 @@ pub(in crate::session) trait PlatformWindowSeam {
     type EventLoop: ?Sized;
 
     fn coordinates(&self, zoom: f64) -> SurfaceCoordinates;
+    /// Backing pixels per desktop unit for this window's position and client geometry.
+    fn desktop_scale(&self) -> f64 {
+        1.0
+    }
     fn pointer_event(&self, event: &Self::Event) -> Option<PlatformPointer>;
     fn file_drag_event(
         &self,
@@ -81,6 +85,14 @@ impl PlatformWindowSeam for dyn Window + '_ {
     fn coordinates(&self, zoom: f64) -> SurfaceCoordinates {
         let size = self.surface_size();
         SurfaceCoordinates::new([size.width, size.height], self.scale_factor(), zoom)
+    }
+
+    fn desktop_scale(&self) -> f64 {
+        if cfg!(target_os = "macos") {
+            self.scale_factor()
+        } else {
+            1.0
+        }
     }
 
     fn pointer_event(&self, event: &Self::Event) -> Option<PlatformPointer> {

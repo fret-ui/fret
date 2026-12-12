@@ -80,7 +80,7 @@ use thiserror::Error;
 use winit::event_loop::{EventLoop, EventLoopProxy};
 use winit::window::WindowId;
 
-use self::driver::{Driver, MouseDrag};
+use self::driver::{Driver, ExitClose, MouseDrag, PaneClose};
 #[cfg(feature = "backend-wgpu")]
 use self::gpu::GpuOwnership;
 #[cfg(feature = "devtools")]
@@ -990,6 +990,7 @@ impl ClosePlan {
         self.window
     }
 
+    /// Surfaces covered by this approval, including live inactive and pending tabs.
     pub fn surfaces(&self) -> &[SurfaceId] {
         &self.surfaces
     }
@@ -1202,10 +1203,12 @@ records! {
         config: HostConfig, surfaces: Surfaces, windows: Windows, native: HashMap<WindowId, HostWindowId>,
         text: TextLayoutCache,
         dock: Option<Box<DockContainer>>, drag: MouseDrag, driver: HostSessionDriver,
+        monitor_work_areas: docking::native_dock::MonitorWorkAreas,
         modal_lock_window_id: Option<HostWindowId>,
         documents: Vec<ActiveDocumentPane>, next_close: u64,
-        deferred_pane_close: HashMap<u64, (ClosePlan, dockspace::ClosePlan)>,
-        pane_close_during_exit: HashMap<u64, (ClosePlan, CloseDecision)>,
+        // Previously presented tabs retain their owner while hidden.
+        tab_owners: HashMap<SurfaceId, HostWindowId>,
+        deferred_pane_close: HashMap<u64, PaneClose>,
         clipboard: ClipboardService,
         #[cfg(target_os = "linux")]
         x11: files::X11,
@@ -1217,7 +1220,7 @@ records! {
         proxy: Option<HostEventProxy>, events: Option<mpsc::Receiver<HostEvent>>,
         next_window: u64, fatal: Option<HostError>,
         shutdown_deadline: Option<std::time::Instant>, exiting: bool,
-        deferred_close: HashMap<HostWindowId, ClosePlan>, exit_pending: Option<HashMap<HostWindowId, (ClosePlan, CloseDecision)>>,
+        deferred_close: HashMap<HostWindowId, ClosePlan>, exit_pending: Option<Vec<ExitClose>>,
     }
 }
 
@@ -1343,9 +1346,9 @@ impl HostSession {
             text: fonts::text_cache(policy),
             on_action: None, texture_wake_revision: 0,
             windows: HashMap::new(), native: HashMap::new(), dock: None, modal_lock_window_id: None,
+            monitor_work_areas: Default::default(),
             drag: MouseDrag::default(), driver: HostSessionDriver::default(),
-            documents: Vec::new(), next_close: 0, deferred_pane_close: HashMap::new(),
-            pane_close_during_exit: HashMap::new(),
+            documents: Vec::new(), tab_owners: HashMap::new(), next_close: 0, deferred_pane_close: HashMap::new(),
             clipboard: ClipboardService::default(),
             #[cfg(target_os = "linux")]
             x11: files::X11::default(),
