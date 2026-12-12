@@ -1423,6 +1423,8 @@ mod live {
                 Driver::<()>::native_undocked_close_ownership(events, &proxy);
                 Driver::<()>::native_h2_exit_and_retirement(events, &proxy);
                 Driver::<()>::native_h2_modal_transfer_and_background_restore(events, &proxy);
+                Driver::<()>::native_h2_cleanup_close_plans(events, &proxy);
+                Driver::<()>::native_h2_cleanup_reentrant_closes(events, &proxy);
                 Driver::<()>::native_h1_dock_input(events, &proxy);
                 Driver::<()>::native_dock_ime(events, &proxy);
                 Driver::<()>::native_popup_retry(events, &proxy);

@@ -17,10 +17,14 @@ const FLOATING: SurfaceId = SurfaceId(3);
 #[derive(Default)]
 struct CloseApp {
     allow_window_close: bool,
+    allow_exit: bool,
     plans: Vec<ClosePlan>,
     destroyed: Vec<SurfaceId>,
     restored: Vec<SurfaceId>,
     reopen: Option<(SurfaceId, SurfaceId, HostConfig)>,
+    on_blur: Option<(SurfaceId, HostCommand)>,
+    #[cfg(feature = "backend-wgpu")]
+    exit_on_leave: Option<SurfaceId>,
     errors: Vec<String>,
 }
 
@@ -28,7 +32,9 @@ struct CloseApp {
 impl HostApp for CloseApp {
     fn on_close(&mut self, plan: &ClosePlan, reason: CloseReason) -> CloseDecision {
         self.plans.push(plan.clone());
-        if reason == CloseReason::Window && self.allow_window_close {
+        if (reason == CloseReason::Window && self.allow_window_close)
+            || (reason == CloseReason::SessionExit && self.allow_exit)
+        {
             CloseDecision::Allow
         } else {
             CloseDecision::Defer
@@ -48,11 +54,22 @@ impl HostApp for CloseApp {
         &mut self,
         id: SurfaceId,
         _: &mut HostedSurface,
-        _: Option<&InputEvent>,
+        event: Option<&InputEvent>,
         _: &mut InputResponse,
         _: &mut ClipboardService,
         _: &mut fret_core::text::TextLayoutCache,
     ) -> Vec<HostCommand> {
+        if matches!(event, Some(InputEvent::WindowFocus(false)))
+            && let Some((_, command)) = self.on_blur.take_if(|(origin, _)| *origin == id)
+        {
+            return vec![command];
+        }
+        #[cfg(feature = "backend-wgpu")]
+        if matches!(event, Some(InputEvent::PointerLeave { .. }))
+            && self.exit_on_leave.take_if(|origin| *origin == id).is_some()
+        {
+            return vec![HostCommand::Exit, HostCommand::SuspendGraphics];
+        }
         self.reopen
             .take_if(|(closing, _, _)| *closing == id)
             .map_or_else(Vec::new, |(_, surface, config)| {
@@ -480,10 +497,15 @@ impl Driver<()> {
         driver.wait(events);
         assert!(dock_pane_published(&driver));
         let modal = open_modal(&mut driver, FLOATING);
-        assert!(matches!(
-            driver.command(events, HostCommand::DockPane(FLOATING)),
-            Err(HostError::Dock)
-        ));
+        for command in [
+            HostCommand::DockPane(FLOATING),
+            HostCommand::FloatPane(FLOATING),
+        ] {
+            assert!(matches!(
+                driver.command(events, command),
+                Err(HostError::Dock)
+            ));
+        }
         assert!(driver.session.modal_blocks_target(PRIMARY, Some(DOCUMENT)));
         assert_eq!(driver.session.window_for_surface(FLOATING), Some(focused));
         driver.wait(events);
@@ -499,6 +521,184 @@ impl Driver<()> {
         driver.wait(events);
         assert!(dock_pane_published(&driver));
         assert!(driver.session.windows[&PRIMARY].occluded);
+    }
+
+    pub(in crate::session) fn native_h2_cleanup_close_plans(
+        events: &dyn ActiveEventLoop,
+        proxy: &crate::session::HostEventProxy,
+    ) {
+        use CloseDecision::{Allow, Cancel};
+        let start =
+            |session| Driver::open_native_test_window(session, CloseApp::default(), events, proxy);
+        let redraw = |driver: &mut Driver<CloseApp>, id| {
+            driver.native_test_event(events, id, WindowEvent::RedrawRequested);
+        };
+
+        let mut session = Driver::<CloseApp>::native_test_session(surface());
+        assert!(session.add_tab(INACTIVE, surface(), KeepLifecycle::Destroy));
+        let mut driver = start(session);
+        redraw(&mut driver, PRIMARY);
+        driver.command(events, HostCommand::Show(INACTIVE)).unwrap();
+        redraw(&mut driver, PRIMARY);
+        driver.request_exit(events);
+        let plan = driver.app.plans[0].clone();
+        assert_eq!(plan.surfaces(), [DOCUMENT, INACTIVE]);
+        driver.command(events, HostCommand::Show(DOCUMENT)).unwrap();
+        redraw(&mut driver, PRIMARY);
+        assert_eq!(driver.app.destroyed, [INACTIVE]);
+        assert!(matches!(
+            driver.command(events, HostCommand::Show(INACTIVE)),
+            Err(HostError::SessionClosing)
+        ));
+        assert!(driver.app.restored.is_empty());
+        driver.close(events, plan, Allow);
+        assert!(!driver.session.exiting);
+        assert!(driver.session.exit_pending.is_none());
+        drop(driver);
+
+        for decision in [Allow, Cancel] {
+            let mut session = Driver::<CloseApp>::native_test_session(surface());
+            assert!(session.add_tab(FLOATING, surface(), KeepLifecycle::Keep));
+            let mut driver = start(session);
+            redraw(&mut driver, PRIMARY);
+            let owner = driver.session.surface_mut(DOCUMENT).unwrap();
+            let popup = crate::session::NativePopup {
+                owner: PRIMARY,
+                surface: FLOATING,
+                anchor: owner.root,
+                placement: Default::default(),
+                working_area: None,
+                fallback_root: owner.tree.spawn(NodeKind::Box, NodeStyle::default()),
+            };
+            driver
+                .command(
+                    events,
+                    HostCommand::OpenPopupWithPolicy {
+                        popup,
+                        policy: crate::session::NativePopupPolicy::NonActivating,
+                    },
+                )
+                .unwrap();
+            let popup_window = driver.session.window_for_surface(FLOATING).unwrap();
+            redraw(&mut driver, popup_window);
+            driver.close_tab(events, FLOATING).unwrap();
+            let popup_plan = driver.app.plans[0].clone();
+            driver.request_exit(events);
+            let exit = driver.app.plans[1].clone();
+            assert_eq!(exit.surfaces(), [DOCUMENT]);
+            driver.close(events, popup_plan, decision);
+            assert!(driver.session.exit_pending.is_some());
+            driver.close(events, exit, Cancel);
+            assert!(driver.session.exit_pending.is_none());
+            assert!(!driver.session.deferred_close.contains_key(&popup_window));
+            assert_eq!(
+                driver.session.windows[&popup_window].retiring,
+                decision == Allow
+            );
+            assert_eq!(
+                driver.session.surfaces.contains_key(&FLOATING),
+                decision == Cancel
+            );
+        }
+
+        let mut session = Driver::<CloseApp>::native_test_session(surface());
+        assert!(session.add_tab(INACTIVE, surface(), KeepLifecycle::Keep));
+        let mut driver = start(session);
+        redraw(&mut driver, PRIMARY);
+        driver.command(events, HostCommand::Show(INACTIVE)).unwrap();
+        redraw(&mut driver, PRIMARY);
+        assert_eq!(
+            driver.session.window_surfaces(PRIMARY),
+            [DOCUMENT, INACTIVE]
+        );
+        driver.native_test_event(events, PRIMARY, WindowEvent::Destroyed);
+        assert!(driver.session.exiting);
+        assert!(driver.session.surfaces.is_empty());
+        assert!(driver.session.tab_owners.is_empty());
+        driver.finish_retirement(PRIMARY);
+        assert!(driver.session.windows.is_empty());
+    }
+
+    pub(in crate::session) fn native_h2_cleanup_reentrant_closes(
+        events: &dyn ActiveEventLoop,
+        proxy: &crate::session::HostEventProxy,
+    ) {
+        let start = || {
+            let mut session = Driver::<CloseApp>::native_test_session(surface());
+            layout(&mut session);
+            let app = CloseApp {
+                allow_window_close: true,
+                allow_exit: true,
+                ..CloseApp::default()
+            };
+            let mut driver = Driver::open_native_test_window(session, app, events, proxy);
+            driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+            assert_eq!(driver.session.windows[&PRIMARY].active, Some(DOCUMENT));
+            driver
+        };
+        let redraw = |driver: &mut Driver<CloseApp>| {
+            driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+        };
+
+        let mut driver = start();
+        driver.app.on_blur = Some((DOCUMENT, HostCommand::CloseTab(INACTIVE)));
+        driver.command(events, HostCommand::Show(INACTIVE)).unwrap();
+        redraw(&mut driver);
+        assert!(driver.app.on_blur.is_none());
+        assert!(
+            driver
+                .session
+                .dock
+                .as_ref()
+                .unwrap()
+                .closing
+                .contains(&INACTIVE)
+        );
+        assert!(driver.session.surfaces.contains_key(&INACTIVE));
+        assert!(driver.app.destroyed.is_empty());
+        redraw(&mut driver);
+        assert!(driver.session.dock.as_ref().unwrap().closing.is_empty());
+        assert_eq!(driver.app.destroyed, [INACTIVE]);
+        assert!(!driver.session.surfaces.contains_key(&INACTIVE));
+        assert!(driver.app.errors.is_empty(), "{:?}", driver.app.errors);
+        drop(driver);
+
+        #[cfg(feature = "backend-wgpu")]
+        {
+            let mut driver = start();
+            let pane = driver
+                .session
+                .dock
+                .as_ref()
+                .unwrap()
+                .placement(DOCUMENT)
+                .unwrap();
+            driver.native_test_move(
+                events,
+                [pane.layout_bounds.x + 20.0, pane.layout_bounds.y + 20.0],
+            );
+            driver.flush_mouse_motion(events);
+            assert!(
+                driver
+                    .session
+                    .dock
+                    .as_ref()
+                    .unwrap()
+                    .hovered
+                    .values()
+                    .any(|item| *item == pane.item)
+            );
+            driver.app.exit_on_leave = Some(DOCUMENT);
+            driver
+                .command(events, HostCommand::CloseTab(DOCUMENT))
+                .unwrap();
+            redraw(&mut driver);
+            assert!(driver.app.exit_on_leave.is_none());
+            assert!(driver.session.exiting);
+            assert!(driver.session.windows.is_empty());
+            assert!(driver.session.surfaces.is_empty());
+            assert!(driver.app.errors.is_empty(), "{:?}", driver.app.errors);
+        }
     }
 
     pub(in crate::session) fn native_undocked_close_ownership(

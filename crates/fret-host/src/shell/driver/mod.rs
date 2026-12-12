@@ -213,6 +213,22 @@ impl HostSession {
         ui.tree.layer_open_generation(modal.root)
     }
 
+    fn check_pane_transfer(&mut self, surface: SurfaceId) -> Result<(), HostError> {
+        if self.exiting || self.exit_pending.is_some() {
+            return Err(HostError::SessionClosing);
+        }
+        let owner = self
+            .window_for_surface(surface)
+            .unwrap_or(HostWindowId::PRIMARY);
+        if self.surface_is_closing(surface)
+            || self.surface_modal_opening(surface).is_some()
+            || self.modal_blocks_target(owner, Some(surface))
+        {
+            return Err(HostError::Dock);
+        }
+        Ok(())
+    }
+
     fn dock_modal_pane(&self) -> Option<SurfaceId> {
         let dock = self.dock.as_ref()?;
         let frame = dock.presented.as_ref()?;
@@ -722,6 +738,7 @@ impl<A: HostApp> Driver<A> {
                 )?;
             }
             FloatPane(surface) => {
+                host.check_pane_transfer(surface)?;
                 host.dock.as_mut().ok_or(HostError::Dock)?.float(surface)?;
                 self.request_dock_redraw();
             }
@@ -1005,9 +1022,9 @@ impl<A: HostApp> Driver<A> {
             }
             return;
         }
-        if host.exit_pending.is_some()
-            || host.deferred_close.get(&plan.window) != Some(&plan)
-            || decision == CloseDecision::Defer
+        // Non-popup window plans were moved into exit_pending. Popup replies still
+        // belong to their own window close and can settle independently.
+        if host.deferred_close.get(&plan.window) != Some(&plan) || decision == CloseDecision::Defer
         {
             return;
         }
@@ -1484,7 +1501,13 @@ impl<A: HostApp> Driver<A> {
                                 self.publish_document_change(previous);
                             }
                             let host = &mut self.session;
-                            if host.windows[&id].active == Some(surface) {
+                            let Some(window) = live_window(&mut host.windows, id) else {
+                                return;
+                            };
+                            if host.exiting {
+                                return;
+                            }
+                            if window.active == Some(surface) {
                                 self.actions(event_loop, id, None, InputResponse::default());
                             } else if let Some((ui, _)) = host.surfaces.get_mut(&surface) {
                                 let commands = drain_actions(

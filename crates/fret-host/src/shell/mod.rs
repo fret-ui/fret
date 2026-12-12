@@ -1313,6 +1313,10 @@ impl HostSession {
         use std::collections::hash_map::Entry;
         self.check_surface_admission(surface)?;
         if let Entry::Vacant(entry) = self.surfaces.entry(surface) {
+            // A deferred close plan covers the original instance of this ID.
+            if self.exit_pending.is_some() {
+                return Err(HostError::SessionClosing);
+            }
             let ui = app
                 .restore_tab(surface)
                 .ok_or(HostError::MissingSurface(surface))?;

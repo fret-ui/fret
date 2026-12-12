@@ -25,11 +25,13 @@ pub enum RendererPrepareFallback {
     SubmissionUnconfirmed,
     /// The backend does not support reuse for this draw stream or configuration.
     UnsupportedFeature,
+    /// The renderer's admission policy changed.
+    AdmissionChanged,
 }
 
 impl RendererPrepareFallback {
     /// Reasons in counter order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::FirstFrame,
         Self::DrawListChanged,
         Self::FontScopeChanged,
@@ -39,6 +41,7 @@ impl RendererPrepareFallback {
         Self::ScrollStreamChanged,
         Self::SubmissionUnconfirmed,
         Self::UnsupportedFeature,
+        Self::AdmissionChanged,
     ];
 }
 

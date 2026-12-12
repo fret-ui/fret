@@ -38,7 +38,7 @@ pub struct NativePopup {
     pub fallback_root: NodeId,
 }
 
-/// Activation and dismissal behavior of a popup in a native window.
+/// Activation and dismissal behavior of native popups and their in-tree fallbacks.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum NativePopupPolicy {
     /// Captures keyboard navigation and dismisses on Escape or an outside press.
@@ -338,6 +338,7 @@ struct InTreePopup {
     surface: SurfaceId,
     tree: TreeId,
     root: NodeId,
+    policy: NativePopupPolicy,
 }
 
 impl InTreePopup {
@@ -360,7 +361,12 @@ impl InTreePopup {
 pub(super) struct InTreePopups(Vec<InTreePopup>);
 
 impl InTreePopups {
-    fn open(&mut self, ui: &mut HostedSurface, request: NativePopup) -> Result<(), HostError> {
+    fn open(
+        &mut self,
+        ui: &mut HostedSurface,
+        request: NativePopup,
+        policy: NativePopupPolicy,
+    ) -> Result<(), HostError> {
         self.prune(ui);
         let root = request.fallback_root;
         let reopening = self.can_reopen(ui, request);
@@ -370,22 +376,37 @@ impl InTreePopups {
         {
             return Err(HostError::PopupUnavailable);
         }
-        let layer = Layer::new(root, LayerKind::Popover).with(|layer| {
+        let menu = policy == NativePopupPolicy::Menu;
+        let kind = if menu {
+            LayerKind::Menu
+        } else {
+            LayerKind::Popover
+        };
+        let layer = Layer::new(root, kind).with(|layer| {
             layer.anchor = Some(request.anchor);
             layer.placement = Some(request.placement);
             layer.hide_when_detached = true;
-            layer.dismiss_on_escape = true;
-            layer.dismiss_on_backdrop = true;
-            layer.dismiss_on_blur = true;
+            layer.auto_focus = menu;
+            layer.dismiss_on_escape = menu;
+            layer.dismiss_on_backdrop = menu;
+            layer.dismiss_on_blur = menu;
+            layer.prefer_anchor_focus_on_close = menu;
         });
         ui.tree
             .open_layer(ui.root, layer)
             .map_err(|_| HostError::PopupUnavailable)?;
-        if !reopening {
+        if let Some(popup) = self
+            .0
+            .iter_mut()
+            .find(|popup| popup.surface == request.surface)
+        {
+            popup.policy = policy;
+        } else {
             self.0.push(InTreePopup {
                 surface: request.surface,
                 tree: ui.tree.id(),
                 root,
+                policy,
             });
         }
         Ok(())
@@ -445,7 +466,9 @@ impl InTreePopups {
                 let mut closed = false;
                 if native_focus == Some(false) {
                     for popup in self.0.iter().rev() {
-                        closed |= popup.is_presented(ui) && popup.retire(ui);
+                        closed |= popup.policy == NativePopupPolicy::Menu
+                            && popup.is_presented(ui)
+                            && popup.retire(ui);
                     }
                     self.prune(ui);
                 }
@@ -505,7 +528,7 @@ impl<A: HostApp> Driver<A> {
             .get(&owner_surface)
             .is_some_and(|(ui, _)| owner.in_tree_popups.can_reopen(ui, request))
         {
-            return self.open_in_tree_popup(request);
+            return self.open_in_tree_popup(request, policy);
         }
         // Wayland reports an unavailable client origin for top-level windows.
         let client = client_bounds(owner.window.as_ref());
@@ -515,16 +538,20 @@ impl<A: HostApp> Driver<A> {
             |driver, client| {
                 driver.open_positioned_popup(event_loop, request, policy, owner_surface, client)
             },
-            |driver| driver.open_in_tree_popup(request),
+            |driver| driver.open_in_tree_popup(request, policy),
         )
     }
 
-    fn open_in_tree_popup(&mut self, request: NativePopup) -> Result<(), HostError> {
+    fn open_in_tree_popup(
+        &mut self,
+        request: NativePopup,
+        policy: NativePopupPolicy,
+    ) -> Result<(), HostError> {
         let (window, _, ui, _) = self
             .session
             .active_mut(request.owner)
             .ok_or(HostError::PopupUnavailable)?;
-        window.in_tree_popups.open(ui, request)?;
+        window.in_tree_popups.open(ui, request, policy)?;
         window.request_redraw();
         self.check_popup_lifetimes = true;
         Ok(())
@@ -1067,12 +1094,8 @@ fn sync_in_tree_popups(
     if window.in_tree_popups.0.is_empty() {
         return;
     }
-    let owner_available = !window.retiring;
-    let native_focus = if window.window.is_minimized() == Some(true) {
-        Some(false)
-    } else {
-        dismiss_on_blur.then(|| window.has_focus())
-    };
+    let owner_available = !window.retiring && window.window.is_minimized() != Some(true);
+    let native_focus = dismiss_on_blur.then(|| window.has_focus());
     let ui = window.active_surface(surfaces).map(|(_, ui)| ui);
     if window
         .in_tree_popups
@@ -1380,7 +1403,9 @@ mod presence_tests {
         )
         .unwrap();
 
-        popups.open(&mut ui, request).unwrap();
+        popups
+            .open(&mut ui, request, NativePopupPolicy::Menu)
+            .unwrap();
         ui.tree.set_exit_transition(fallback_root, true);
         assert!(popups.close(&mut ui, request.surface));
         assert!(popups.can_reopen(&ui, request));
@@ -1390,18 +1415,23 @@ mod presence_tests {
         assert_eq!(ui.tree.transition_epoch(fallback_root), Some(exit_epoch));
 
         ui.tree.finish_exit_transition(fallback_root);
-        popups.open(&mut ui, request).unwrap();
+        popups
+            .open(&mut ui, request, NativePopupPolicy::NonActivating)
+            .unwrap();
         let _ = ui.tree.tick_animations(0.0);
         assert_eq!(ui.tree.layer_surface(fallback_root), Some(root));
         assert!(!popups.can_reopen(&ui, request));
         assert_ne!(ui.tree.transition_epoch(fallback_root), Some(exit_epoch));
         assert_eq!(popups.0.len(), 1);
+        assert!(!popups.sync_owner(Some(&mut ui), true, Some(false)));
 
         assert!(popups.close(&mut ui, request.surface));
         ui.tree.finish_exit_transition(fallback_root);
         let _ = ui.tree.tick_animations(0.0);
         assert!(!popups.contains(&ui, request.surface));
-        popups.open(&mut ui, request).unwrap();
+        popups
+            .open(&mut ui, request, NativePopupPolicy::Menu)
+            .unwrap();
         assert!(popups.close(&mut ui, request.surface));
         assert!(popups.sync_owner(Some(&mut ui), false, None));
         assert_eq!(ui.tree.layer_surface(fallback_root), None);
