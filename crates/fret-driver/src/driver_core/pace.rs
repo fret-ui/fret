@@ -86,6 +86,24 @@ impl PollPace {
         }
     }
 
+    /// Releases a redraw request from an event source without a VSync timestamp.
+    pub fn redraw_received(&mut self) {
+        if !matches!(self.state, State::Grid(_)) {
+            self.state = State::Grid(
+                self.last_frame
+                    .map_or(Duration::ZERO, |last| self.deadline_after_frame(last)),
+            );
+        }
+    }
+
+    /// Next deadline in the current state, including the callback escape timeout.
+    pub fn wake_deadline(&self) -> Duration {
+        match self.state {
+            State::Grid(deadline) | State::Timer(deadline) => deadline,
+            State::Callback(start) => start.saturating_add(self.refresh_period.saturating_mul(2)),
+        }
+    }
+
     /// Releases the pending frame and tracks compositor phase. Ignore stale timestamps
     /// and do not re-anchor for jitter within the guard band.
     pub fn frame_callback(&mut self, timestamp: Duration) {
@@ -141,21 +159,14 @@ impl PollPace {
 
     /// Returns one due frame at most, skipping missed grid edges instead of replaying them.
     pub fn poll(&mut self, now: Duration) -> PaceAction {
-        let (deadline, timer) = match self.state {
-            State::Grid(deadline) => (deadline, false),
-            State::Callback(start) => (
-                start.saturating_add(self.refresh_period.saturating_mul(2)),
-                true,
-            ),
-            State::Timer(deadline) => (deadline, true),
-        };
+        let deadline = self.wake_deadline();
         if now < deadline || self.last_frame.is_some_and(|last| last >= now) {
             return PaceAction::WaitUntil(deadline);
         }
         self.last_frame = Some(now);
         self.consumed_edge = self.edge(now);
         let next = self.deadline_after_frame(now);
-        if timer {
+        if !matches!(self.state, State::Grid(_)) {
             self.state = State::Timer(next);
             PaceAction::TimerFrame
         } else {

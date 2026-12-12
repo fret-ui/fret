@@ -112,13 +112,22 @@ impl HostSession {
         if options.theme.is_some() {
             window.set_theme(options.theme);
         }
-        let proxy = self.proxy.as_ref().expect("running host").clone();
+        let proxy = self
+            .proxy
+            .as_ref()
+            .ok_or(HostError::BackendUnavailable)?
+            .clone();
         let accesskit = accessibility::attach(event_loop, window.as_ref(), proxy)?;
         Ok(NativeWindow::new(window, accesskit, options))
     }
 
     #[cfg(feature = "backend-wgpu")]
     fn open_gpu_window(&mut self, window: &mut NativeWindow) -> Result<(), HostError> {
+        // The popup route is attached after native creation. Attach later windows on
+        // their first redraw, when their presentation policy is known.
+        if self.rendering.gpu.is_some() {
+            return Ok(());
+        }
         if let Some(instance) = &self.rendering.instance
             && self.lost_gpu().is_none()
         {
@@ -126,8 +135,12 @@ impl HostSession {
             self.ensure_gpu(Some(&surface))?;
             let size = window.inner_size;
             if let Some(gpu) = &self.rendering.gpu
-                && let Some(graphics) =
-                    WindowGpu::new(surface, gpu, size.into(), window.options.gpu())?
+                && let Some(graphics) = WindowGpu::new_with_policy(
+                    surface,
+                    gpu,
+                    size.into(),
+                    window.swapchain_policy(),
+                )?
             {
                 window.install_gpu(graphics, size);
             }
@@ -196,7 +209,7 @@ impl HostSession {
             window.retiring = true;
             window.window.set_visible(false);
             window.set_lock(LockOwner::None);
-            let proxy = self.proxy.as_ref().expect("running host").clone();
+            let Some(proxy) = self.proxy.clone() else { return; };
             #[cfg(feature = "backend-wgpu")]
             if let Some(gpu) = self.rendering.gpu.as_ref().filter(|gpu| !gpu.errors.is_lost()) {
                 gpu.queue.on_submitted_work_done(move || {

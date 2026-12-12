@@ -4,14 +4,23 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fret_core::{
-    DirtyFlags, EditPhase, InputDeviceId, InputEvent, InputResponse, KeyCode, Modifiers, NodeId,
-    OccupantId, TreeError, UiCue, UiTree,
+    DirtyFlags, EditPhase, FrameClockSample, InputDeviceId, InputEvent, InputResponse, KeyCode,
+    Modifiers, NodeId, NodeKind, OccupantId, TreeError, UiCue, UiTree,
     behaviors::{Layer, LayerKind},
+    layout::{AvailableSpace, Size},
     observe::UiObserver,
+    paint::{PaintExtractionStats, PaintOverlay},
+    text::{ResolvedTextStyle, TextLayoutCache},
 };
-use fret_data::{DataStore, frame::PublishedAction, store::StoreId};
+use fret_data::{
+    DataStore,
+    frame::{PublishedAction, SurfaceFrameInput, SurfaceFrameResult},
+    patch::MountedBlueprint,
+    runtime::MountedBundle,
+    store::StoreId,
+};
 use fret_devtools::{
-    BatchTrace, DevTools, DevToolsAction, DevToolsError, DevToolsView, FrameTiming,
+    BatchTrace, DevTools, DevToolsAction, DevToolsError, DevToolsView, LatencyHistogram,
     OverlayDescriptor, StageTiming, TimingStage,
 };
 
@@ -27,6 +36,18 @@ pub(super) struct HostInspector {
     owner: Option<InspectorOwner>,
     pub marks: Vec<OverlayDescriptor>,
     batches: Vec<BatchTrace>,
+    #[cfg(feature = "backend-wgpu")]
+    batch_scratch: Vec<BatchTrace>,
+    latency: Option<Box<LatencyHistogram>>,
+    timings: FrameTimings,
+}
+
+#[derive(Debug, Default)]
+struct FrameTimings {
+    bindings: Option<Duration>,
+    layout: Duration,
+    final_layout_started: Option<Instant>,
+    ordinal: Option<u64>,
 }
 
 struct InspectorOwner {
@@ -238,24 +259,68 @@ impl HostedSurface {
         self.inspector.tools.wants_batch_trace()
     }
 
-    #[cfg(feature = "backend-wgpu")]
-    pub(super) fn inspector_batch_trace(
+    /// Rolling CPU time from native frame admission through accepted presentation,
+    /// with budget breaches measured against the window's refresh period.
+    pub fn inspector_latency(&self) -> Option<&LatencyHistogram> {
+        self.inspector.latency.as_deref()
+    }
+
+    pub(super) fn finish_measured_frame(
         &mut self,
-        trace: impl Iterator<Item = fret_wgpu::BatchBreak>,
-    ) {
-        let batches: Vec<_> = trace
-            .take(512)
-            .map(|batch| BatchTrace {
-                rect: batch.bounds,
-                instance_start: batch.instance_start,
-                reason: batch.reason,
-            })
-            .collect();
-        if self.inspector.batches != batches {
-            self.inspector.tools.record_batches(batches.iter().copied());
-            self.inspector.batches = batches;
-            self.tree.request_anim_frame(self.root);
+        surface: SurfaceId,
+        input: SurfaceFrameInput,
+        clock: FrameClockSample,
+        text: &mut TextLayoutCache,
+        app: &mut impl HostApp,
+    ) -> Result<SurfaceFrameResult, HostError> {
+        if !self.inspector.captures_perf() {
+            return self.finish_app_frame(surface, input, clock, text, app);
         }
+        let mut measured = MeasuredFrame {
+            app,
+            paint_started: None,
+        };
+        let result = self.finish_app_frame(surface, input, clock, text, &mut measured)?;
+        if let Some(started) = measured.paint_started {
+            self.inspector.record_paint(
+                started,
+                result.repainted.then(|| self.paint_cache.last_stats()),
+            );
+        }
+        Ok(result)
+    }
+}
+
+// The finish step asks for the overlay after its final layout and before paint extraction.
+struct MeasuredFrame<'a, A> {
+    app: &'a mut A,
+    paint_started: Option<Instant>,
+}
+
+impl<A: HostApp> HostApp for MeasuredFrame<'_, A> {
+    fn frame_mounts(&mut self, id: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
+        self.app.frame_mounts(id)
+    }
+
+    fn frame_bundles(&mut self, id: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
+        self.app.frame_bundles(id)
+    }
+
+    fn measure(
+        &mut self,
+        id: SurfaceId,
+        node: NodeId,
+        kind: &NodeKind,
+        style: ResolvedTextStyle<'_>,
+        known: Size<Option<f32>>,
+        available: Size<AvailableSpace>,
+    ) -> Size<f32> {
+        self.app.measure(id, node, kind, style, known, available)
+    }
+
+    fn paint_overlay(&mut self, id: SurfaceId) -> Option<&mut dyn PaintOverlay> {
+        self.paint_started = Some(Instant::now());
+        self.app.paint_overlay(id)
     }
 }
 
@@ -281,6 +346,7 @@ impl HostInspector {
             self.clear();
             return Err(error);
         }
+        self.latency = Some(Box::default());
         Ok(())
     }
 
@@ -340,10 +406,116 @@ impl HostInspector {
         self.owner = None;
         self.marks.clear();
         self.batches.clear();
+        self.latency = None;
+        self.timings = FrameTimings::default();
     }
 
     pub fn is_open(&self) -> bool {
         self.tools.is_open()
+    }
+
+    pub(super) fn measure(&self) -> Option<Instant> {
+        self.captures_perf().then(Instant::now)
+    }
+
+    fn captures_perf(&self) -> bool {
+        self.tools.is_open() && !self.tools.is_picking()
+    }
+
+    pub(super) fn begin_frame(&mut self) -> Option<Instant> {
+        self.timings = FrameTimings::default();
+        self.measure()
+    }
+
+    pub(super) fn bindings_finished(&mut self, started: Option<Instant>) {
+        self.timings.bindings = started.map(|at| at.elapsed());
+    }
+
+    pub(super) fn layout_finished(&mut self, started: Option<Instant>) {
+        if let Some(started) = started {
+            self.timings.layout += started.elapsed();
+        }
+    }
+
+    fn record_layout(&mut self, layout: Duration) {
+        if let Some(tap) = self.tools.perf_tap() {
+            self.timings.layout += layout;
+            let ordinal = tap
+                .latest_frame()
+                .map_or(0, |frame| frame.saturating_add(1));
+            tap.record_stages(
+                ordinal,
+                &[
+                    (
+                        TimingStage::Bindings,
+                        cpu_timing(self.timings.bindings.take()),
+                    ),
+                    (TimingStage::Layout, cpu_timing(Some(self.timings.layout))),
+                ],
+            );
+            self.timings.ordinal = Some(ordinal);
+        }
+    }
+
+    fn record_paint(&mut self, started: Instant, stats: Option<PaintExtractionStats>) {
+        if let (Some(tap), Some(ordinal), Some(layout_started)) = (
+            self.tools.perf_tap(),
+            self.timings.ordinal,
+            self.timings.final_layout_started.take(),
+        ) {
+            let layout = self.timings.layout + started.saturating_duration_since(layout_started);
+            tap.record_stages(
+                ordinal,
+                &[
+                    (TimingStage::Layout, cpu_timing(Some(layout))),
+                    (TimingStage::Paint, cpu_timing(Some(started.elapsed()))),
+                ],
+            );
+            if let Some(stats) = stats {
+                tap.attribution_mut().record_paint(stats);
+            }
+        }
+    }
+
+    pub(super) fn record_presented(
+        &mut self,
+        upload: Duration,
+        latency: Duration,
+        budget: Duration,
+        reused_prepare: bool,
+    ) {
+        if let (Some(tap), Some(ordinal)) = (self.tools.perf_tap(), self.timings.ordinal.take()) {
+            tap.record_stages(ordinal, &[(TimingStage::Upload, cpu_timing(Some(upload)))]);
+            if reused_prepare {
+                tap.attribution_mut().record_renderer_prepare(Ok(()));
+            }
+            if let Some(histogram) = &mut self.latency {
+                let micros =
+                    |duration: Duration| u32::try_from(duration.as_micros()).unwrap_or(u32::MAX);
+                histogram.record(micros(latency), micros(budget));
+            }
+        }
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    pub(super) fn batch_trace(
+        &mut self,
+        tree: &mut UiTree,
+        root: NodeId,
+        trace: impl Iterator<Item = fret_wgpu::BatchBreak>,
+    ) {
+        self.batch_scratch.clear();
+        self.batch_scratch
+            .extend(trace.take(512).map(|batch| BatchTrace {
+                rect: batch.bounds,
+                instance_start: batch.instance_start,
+                reason: batch.reason,
+            }));
+        if self.batches != self.batch_scratch {
+            std::mem::swap(&mut self.batches, &mut self.batch_scratch);
+            self.tools.record_batches(self.batches.iter().copied());
+            tree.request_anim_frame(root);
+        }
     }
 
     pub fn sync(
@@ -352,9 +524,10 @@ impl HostInspector {
         root: fret_core::NodeId,
         app: &mut impl HostApp,
         surface: SurfaceId,
-        bindings: Duration,
+        _bindings: Duration,
         layout_start: Instant,
     ) -> Result<(), HostError> {
+        self.record_layout(layout_start.elapsed());
         frame.tree.flush_observer_invalidations();
         let selected = if self.tools.view() == Some(DevToolsView::Style) && !self.tools.is_picking()
         {
@@ -375,29 +548,6 @@ impl HostInspector {
                 .refresh(&mut self.tools, frame.tree, frame.store, root, mounts)?;
             self.present(frame.tree, root)?;
         }
-        if let Some(tap) = self.tools.perf_tap() {
-            let ordinal = tap.frames().next_back().map_or(0, |frame| frame.frame + 1);
-            tap.record(FrameTiming {
-                frame: ordinal,
-                stages: [
-                    (
-                        TimingStage::Bindings,
-                        StageTiming {
-                            cpu: Some(bindings),
-                            gpu: None,
-                        },
-                    ),
-                    (
-                        TimingStage::Layout,
-                        StageTiming {
-                            cpu: Some(layout_start.elapsed()),
-                            gpu: None,
-                        },
-                    ),
-                ]
-                .into(),
-            });
-        }
         self.tools.sync(frame.tree, frame.store, mounts)?;
         if !self.tools.wants_batch_trace() {
             self.batches.clear();
@@ -407,8 +557,13 @@ impl HostInspector {
             frame.tree.mark_dirty(root, DirtyFlags::PAINT);
             self.marks = marks;
         }
+        self.timings.final_layout_started = self.measure();
         Ok(())
     }
+}
+
+fn cpu_timing(cpu: Option<Duration>) -> StageTiming {
+    StageTiming { cpu, gpu: None }
 }
 
 #[cfg(test)]
@@ -428,6 +583,69 @@ mod tests {
     use super::super::{ClipboardService, driver::drain_actions, input::surface_input};
     use super::*;
     use crate::HostWindowId;
+
+    #[test]
+    fn warmed_native_perf_recording_allocates_zero_bytes_across_wraparound() {
+        use fret_devtools::{TimingDevice, TimingSeries};
+
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, Default::default());
+        let mut inspector = HostInspector::default();
+        inspector
+            .open(&mut tree, &mut DataStore::new(), root)
+            .unwrap();
+        let stage = Duration::from_micros(50);
+        let mut paint = PaintExtractionStats::default();
+        paint.subtree_hits = 2;
+        let sample = |inspector: &mut HostInspector| {
+            let started = inspector.begin_frame();
+            inspector.bindings_finished(started);
+            inspector.layout_finished(started);
+            inspector.record_layout(stage);
+            let now = Instant::now();
+            inspector.timings.final_layout_started = Some(now);
+            inspector.record_paint(now, Some(paint));
+            inspector.record_presented(
+                stage,
+                Duration::from_millis(18),
+                Duration::from_millis(16),
+                true,
+            );
+        };
+        sample(&mut inspector);
+
+        let allocations = allocation_counter::measure(|| {
+            for _ in 0..2_000 {
+                sample(&mut inspector);
+            }
+        });
+        assert_eq!(allocations.bytes_total, 0);
+        assert_eq!(allocations.count_total, 0);
+
+        let history = inspector.tools.perf_history().unwrap();
+        assert_eq!(history.latest_frame(), Some(2_000));
+        for stage in [
+            TimingStage::Bindings,
+            TimingStage::Layout,
+            TimingStage::Paint,
+            TimingStage::Upload,
+        ] {
+            assert!(
+                history
+                    .latest(TimingSeries {
+                        stage,
+                        device: TimingDevice::Cpu
+                    })
+                    .is_some()
+            );
+        }
+        assert_eq!(history.attribution().subtree_hits, 4_002);
+        assert_eq!(history.attribution().renderer_prepare_hits, 2_001);
+        let histogram = inspector.latency.as_ref().unwrap();
+        assert_eq!(histogram.len(), 1_000);
+        assert_eq!(histogram.breached_count(), 1_000);
+        assert_eq!(histogram.p99(), Some(18_000));
+    }
 
     struct App {
         mount: MountedBlueprint,

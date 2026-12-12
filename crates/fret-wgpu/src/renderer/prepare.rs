@@ -48,7 +48,7 @@ pub struct InstanceUpload<'a> {
 pub struct StagingUploadToken<'a> {
     state: &'a mut UiPassState,
     paint_uploads: PaintUploads,
-    atlas_uploads: AtlasUploads<'a>,
+    ring: Option<RingPreparation<'a>>,
     kind: Option<StagedUpload>,
 }
 
@@ -60,16 +60,58 @@ enum StagedUpload {
 }
 
 #[derive(Debug)]
-enum AtlasUploads<'a> {
-    None,
-    Sandbox,
-    Shared(&'a mut GlyphAtlas, &'a mut Option<Box<GlyphAtlas>>),
+struct RingPreparation<'a> {
+    renderer: &'a mut WgpuUiRenderer,
+    atlas_staged: bool,
+    recording: bool,
 }
 
 impl StagingUploadToken<'_> {
     /// Returns preparation statistics for the staged frame.
     pub fn stats(&self) -> FrameStats {
         self.state.last_stats()
+    }
+
+    /// Whether preparation reused the whole prepared draw stream.
+    pub fn reused_prepare(&self) -> bool {
+        self.state
+            .prepared
+            .as_ref()
+            .is_some_and(|frame| frame.whole_prepare_hit)
+    }
+
+    /// Visits batch boundaries in draw order without allocating a trace buffer.
+    pub fn batch_trace(&self) -> impl Iterator<Item = BatchBreak> + '_ {
+        self.state.geometry.batcher.trace()
+    }
+
+    /// Records draws after their ring uploads in the same encoder, then submits it.
+    /// The callback must finish the ring before submission and return an index only
+    /// after checking acceptance. Discard the encoder on any recording error.
+    /// Returning `None` or an error leaves the prepared state dirty for retry.
+    pub fn submit_with_recording<E: From<RenderError>>(
+        mut self,
+        record_and_submit: impl FnOnce(
+            &WgpuUiRenderer,
+            &mut UiPassState,
+        ) -> Result<Option<wgpu::SubmissionIndex>, E>,
+    ) -> Result<Option<wgpu::SubmissionIndex>, E> {
+        let ring = self.ring.as_mut().ok_or(RenderError::RingUploadRequired)?;
+        ring.recording = true;
+        // Only the recording callback can see these views until acceptance.
+        self.state
+            .uniforms
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .submit_views();
+        if let Some(frame) = &mut self.state.prepared {
+            frame.awaiting_staging_submission = false;
+        }
+        let submission = record_and_submit(ring.renderer, self.state)?;
+        if let Some(index) = &submission {
+            self.submitted(index);
+        }
+        Ok(submission)
     }
 
     /// Acknowledges an accepted submission. The caller must check submission errors
@@ -81,16 +123,10 @@ impl StagingUploadToken<'_> {
     /// Publishes the staged uploads after the caller has verified submission acceptance.
     pub fn confirm_submitted(mut self) {
         std::mem::take(&mut self.paint_uploads).submitted(&mut self.state.paint_buffers);
-        let atlases = match &mut self.atlas_uploads {
-            AtlasUploads::None => None,
-            AtlasUploads::Sandbox => self
-                .state
-                .sandbox
-                .as_deref_mut()
-                .map(|sandbox| (&mut sandbox.public, &mut sandbox.private)),
-            AtlasUploads::Shared(public, private) => Some((&mut **public, &mut **private)),
-        };
-        if let Some((public, private)) = atlases {
+        if let Some(ring) = self.ring.as_mut().filter(|ring| ring.atlas_staged) {
+            let (public, private) = ring
+                .renderer
+                .frame_atlases(self.state.sandbox.as_deref_mut());
             public.uploads_submitted();
             if let Some(private) = private {
                 private.uploads_submitted();
@@ -119,11 +155,17 @@ impl Drop for StagingUploadToken<'_> {
     fn drop(&mut self) {
         if let Some(kind) = self.kind {
             if kind != StagedUpload::Belt {
-                self.state
+                let uniforms = self
+                    .state
                     .uniforms
                     .get_mut()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .discard_pending_views();
+                    .unwrap_or_else(PoisonError::into_inner);
+                if self.ring.as_ref().is_some_and(|ring| ring.recording) {
+                    uniforms.begin_views();
+                    uniforms.finish_views();
+                } else {
+                    uniforms.discard_pending_views();
+                }
             }
             if kind != StagedUpload::ExtraView {
                 self.state.clear_glyph_pins();
@@ -132,6 +174,76 @@ impl Drop for StagingUploadToken<'_> {
                 frame.awaiting_staging_submission = kind != StagedUpload::ExtraView;
             }
         }
+    }
+}
+
+#[cfg(feature = "vello")]
+struct RingTextureCandidates<'a> {
+    renderer: &'a mut WgpuUiRenderer,
+    originals: Vec<(TextureId, Option<Arc<super::TextureSlot>>)>,
+}
+
+#[cfg(feature = "vello")]
+impl RingTextureCandidates<'_> {
+    fn stage(
+        &mut self,
+        id: TextureId,
+        desc: Option<super::ExternalTextureDesc>,
+    ) -> Result<(), RenderError> {
+        let binding = desc
+            .map(|desc| {
+                super::registry::immediate_texture_validation(
+                    self.renderer.validate_external_texture(id, desc),
+                )
+            })
+            .transpose()?;
+        let original = self.renderer.textures.remove(&id);
+        if let Some((flags, binding)) = binding {
+            let revision = original
+                .as_ref()
+                .filter(|slot| slot.flags == flags)
+                .map_or_else(
+                    || self.renderer.next_registration(),
+                    |slot| slot.geometry_revision,
+                );
+            self.renderer.textures.insert(
+                id,
+                Arc::new(super::TextureSlot::staged(revision, flags, binding)),
+            );
+        }
+        self.originals.push((id, original));
+        Ok(())
+    }
+
+    fn publish(&mut self) {
+        let mut displaced = Vec::new();
+        for (id, original) in &self.originals {
+            if let Some(candidate) = self.renderer.textures.get(id)
+                && let Some(old) = candidate.publish(original.as_deref())
+            {
+                displaced.push(old);
+            }
+        }
+        let originals = std::mem::take(&mut self.originals);
+        drop(originals);
+        drop(displaced);
+    }
+}
+
+#[cfg(feature = "vello")]
+impl Drop for RingTextureCandidates<'_> {
+    fn drop(&mut self) {
+        let mut displaced = Vec::new();
+        for (id, original) in self.originals.drain(..) {
+            let candidate = match original {
+                Some(original) => self.renderer.textures.insert(id, original),
+                None => self.renderer.textures.remove(&id),
+            };
+            if let Some(binding) = candidate.and_then(|slot| slot.invalidate()) {
+                displaced.push(binding);
+            }
+        }
+        drop(displaced);
     }
 }
 
@@ -203,6 +315,31 @@ impl PrepareUploads<'_> {
 }
 
 impl WgpuUiRenderer {
+    /// Uses the final views from a Vello producer prepass in a combined ring submission.
+    /// Pass the same encoder used by the producer. The callback returns the accepted index
+    /// with its result, or discards the encoder and returns `None` or an error.
+    #[cfg(feature = "vello")]
+    pub fn submit_ring_with_vello<T, E>(
+        &mut self,
+        prepass: crate::VelloPrepass<'_>,
+        frame: impl FnOnce(&mut Self) -> Result<Option<(wgpu::SubmissionIndex, T)>, E>,
+    ) -> Result<Option<T>, E>
+    where
+        E: From<crate::VelloLayerError>,
+    {
+        let mut textures = RingTextureCandidates {
+            renderer: self,
+            originals: Vec::new(),
+        };
+        let prepass = prepass.stage_registry(|id, desc| textures.stage(TextureId(id.0), desc))?;
+        let Some((index, output)) = frame(textures.renderer)? else {
+            return Ok(None);
+        };
+        textures.publish();
+        prepass.submitted(&index);
+        Ok(Some(output))
+    }
+
     /// Prepares one frame using already cached glyphs, if any.
     pub fn prepare(
         &mut self,
@@ -345,13 +482,14 @@ impl WgpuUiRenderer {
         Ok(StagingUploadToken {
             state,
             paint_uploads,
-            atlas_uploads: AtlasUploads::None,
+            ring: None,
             kind: awaiting_submission.then_some(StagedUpload::Belt),
         })
     }
 
     /// Prepares instance, clip, indexed paint, atlas and screen uniform uploads using only the ring.
-    /// Finish the ring on this encoder, submit it, and acknowledge the token before recording.
+    /// Finish the ring on this encoder, submit it, and acknowledge the token before recording,
+    /// or use [`StagingUploadToken::submit_with_recording`] for a combined submission.
     /// For a different viewport or projection use [`Self::stage_view_with_ring`]. For backdrop
     /// prepasses use [`Self::prepare_layers_with_ring`] after acknowledging the upload.
     pub fn prepare_with_ring<'state>(
@@ -363,7 +501,33 @@ impl WgpuUiRenderer {
         fonts: &impl FontResolver,
         upload: FrameRingUpload<'_>,
     ) -> Result<StagingUploadToken<'state>, RenderError> {
-        self.prepare_ring(state, (draw_list, &[]), (target, surface), fonts, upload)
+        self.prepare_ring(
+            state,
+            (draw_list, &[]),
+            (target, surface, None),
+            fonts,
+            upload,
+        )
+    }
+
+    /// Stages a screen frame using its exact attachment extent for the root views.
+    /// The extent avoids rounding ambiguity when the surface uses fractional scaling.
+    pub fn prepare_with_ring_for_attachment<'state>(
+        &'state mut self,
+        state: &'state mut UiPassState,
+        draw_list: &DrawList,
+        (target, surface, extent): (PassTargetKey, UiSurface, [u32; 2]),
+        fonts: &impl FontResolver,
+        upload: FrameRingUpload<'_>,
+    ) -> Result<StagingUploadToken<'state>, RenderError> {
+        self.validate_attachment_size(extent)?;
+        self.prepare_ring(
+            state,
+            (draw_list, &[]),
+            (target, surface, Some(extent)),
+            fonts,
+            upload,
+        )
     }
 
     /// Stages a scroll-aware frame, including changed scroll offsets, into an open ring.
@@ -378,7 +542,7 @@ impl WgpuUiRenderer {
         self.prepare_ring(
             state,
             (list, offsets),
-            (target, surface),
+            (target, surface, None),
             &font_resolver(|_| None),
             upload,
         )
@@ -388,7 +552,7 @@ impl WgpuUiRenderer {
         &'state mut self,
         state: &'state mut UiPassState,
         source: (&DrawList, ScrollOffsets<'_>),
-        target: (PassTargetKey, UiSurface),
+        (target, surface, extent): (PassTargetKey, UiSurface, Option<[u32; 2]>),
         fonts: &impl FontResolver,
         upload: FrameRingUpload<'_>,
     ) -> Result<StagingUploadToken<'state>, RenderError> {
@@ -397,33 +561,34 @@ impl WgpuUiRenderer {
             upload,
             atlas_staged: false,
         };
-        let (_, paint_uploads) = self.prepare_frame(state, source, target, fonts, &mut uploads)?;
+        let (_, paint_uploads) =
+            self.prepare_frame(state, source, (target, surface), fonts, &mut uploads)?;
         if let Some(frame) = &mut state.prepared {
             frame.awaiting_staging_submission = true;
+            if frame.signature.sandbox.is_none() {
+                frame.pixel_extent =
+                    extent.unwrap_or_else(|| frame.viewport_size.map(|axis| axis.ceil() as u32));
+            }
         }
         self.stage_default_views(state, &mut |buffer, offset, bytes| {
             uploads.buffer(buffer, offset, bytes)
         })
         .inspect_err(|_| state.clear_glyph_pins())?;
-        let atlas_uploads = if matches!(
+        let atlas_staged = matches!(
             uploads,
             PrepareUploads::Ring {
                 atlas_staged: true,
                 ..
             }
-        ) {
-            if state.sandbox.is_some() {
-                AtlasUploads::Sandbox
-            } else {
-                AtlasUploads::Shared(&mut self.atlas, &mut self.private_atlas)
-            }
-        } else {
-            AtlasUploads::None
-        };
+        );
         Ok(StagingUploadToken {
             state,
             paint_uploads,
-            atlas_uploads,
+            ring: Some(RingPreparation {
+                renderer: self,
+                atlas_staged,
+                recording: false,
+            }),
             kind: Some(StagedUpload::Ring),
         })
     }
@@ -459,7 +624,7 @@ impl WgpuUiRenderer {
         Ok(StagingUploadToken {
             state,
             paint_uploads: PaintUploads::default(),
-            atlas_uploads: AtlasUploads::None,
+            ring: None,
             kind: Some(StagedUpload::ExtraView),
         })
     }

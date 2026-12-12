@@ -10,7 +10,10 @@ use fret_dockspace::SolvedSurface;
 use fret_render::DamageRegion;
 use fret_render::DrawList;
 #[cfg(feature = "backend-wgpu")]
-use fret_wgpu::{FrameStats, PassTargetKey};
+use fret_wgpu::{
+    FrameRingUpload, FrameStats, PassTargetKey, RenderError, StagingError, StagingUploadToken,
+    UiPassState,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 
 use super::super::docking::DockContainer;
@@ -29,6 +32,8 @@ use super::input::{RawReleaseWait, apply_input_lock, redraw_after_input};
 use super::{ActionServices, Driver, deliver_host_effects, publish_host_effects};
 #[cfg(feature = "backend-cpu")]
 use crate::cpu::PresentFrame;
+#[cfg(feature = "backend-wgpu")]
+use crate::surface::{BackoffAction, GpuErrorScopes, SurfaceAcquireOutcome, WindowSubmissions};
 use crate::{HostWindowId, SurfaceId};
 
 enum PresentedFrame {
@@ -92,8 +97,18 @@ impl RedrawActions<'_> {
     ) -> Result<FrameClockSample, HostError> {
         let clock = ui.native_frame_clock(input.delta_seconds, now);
         let mut response = InputResponse::default();
-        let effects =
-            publish_host_effects(app, surface, ui, &mut response, text, Some((input, clock)))?;
+        #[cfg(feature = "devtools")]
+        let bindings = ui.inspector.begin_frame();
+        let effects = publish_host_effects(
+            app,
+            surface,
+            ui,
+            &mut response,
+            text,
+            Some((input.with_wall_clock(clock), clock)),
+        )?;
+        #[cfg(feature = "devtools")]
+        ui.inspector.bindings_finished(bindings);
         let error =
             if effects.actions.is_empty() && effects.cues.is_empty() && !effects.has_settlements {
                 effects.error
@@ -133,10 +148,7 @@ fn compose_dock<A: HostApp>(
         &mut TextLayoutCache,
     ) -> Result<FrameRequests, HostError>,
 ) -> Result<Vec<SurfaceId>, HostError> {
-    let now = Instant::now();
-    let dt = crate::driver_core::sequential_frame_clock(&mut window.frame, now)
-        .sim_delta
-        .as_secs_f32();
+    let (now, dt) = sample_frame_clock(&mut window.frame, Instant::now());
     dock.epoch = dock.epoch.wrapping_add(1);
     let epoch = dock.epoch;
     let mut list = std::mem::take(&mut dock.list);
@@ -175,11 +187,11 @@ fn compose_dock<A: HostApp>(
                     let mut input = window.pane_input(pane, ui, dt, epoch, mapping);
                     window.sync_surface_environment(surface, ui, app, &mut input);
                     let clock = actions.admit(surface, ui, app, text, input, now)?;
-                    ui.layout_with_app(surface, input, text, app);
+                    layout_for_redraw(ui, surface, input, text, app);
                     let revision = ui.store.value_revision();
                     let requests = before(app, surface, ui, input, text)?;
                     ui.request_publication_after(revision);
-                    let frame = ui.finish_app_frame(surface, input, clock, text, app)?;
+                    let frame = finish_surface_frame(ui, surface, input, clock, text, app)?;
                     compose_pane(list, &ui.list, pane, |id| {
                         #[cfg(feature = "backend-wgpu")]
                         {
@@ -208,6 +220,40 @@ fn compose_dock<A: HostApp>(
     result.map(|()| siblings)
 }
 
+fn sample_frame_clock(previous: &mut Option<Instant>, now: Instant) -> (Instant, f32) {
+    let clock = crate::driver_core::sequential_frame_clock(previous, now);
+    (clock.real, clock.sim_delta.as_secs_f32())
+}
+
+fn layout_for_redraw(
+    ui: &mut HostedSurface,
+    surface: SurfaceId,
+    input: SurfaceFrameInput,
+    text: &mut TextLayoutCache,
+    app: &mut impl HostApp,
+) {
+    #[cfg(feature = "devtools")]
+    let started = ui.inspector.measure();
+    ui.layout_with_app(surface, input, text, app);
+    #[cfg(feature = "devtools")]
+    ui.inspector.layout_finished(started);
+}
+
+fn finish_surface_frame(
+    ui: &mut HostedSurface,
+    surface: SurfaceId,
+    input: SurfaceFrameInput,
+    clock: FrameClockSample,
+    text: &mut TextLayoutCache,
+    app: &mut impl HostApp,
+) -> Result<SurfaceFrameResult, HostError> {
+    let input = input.with_wall_clock(clock);
+    #[cfg(feature = "devtools")]
+    return ui.finish_measured_frame(surface, input, clock, text, app);
+    #[cfg(not(feature = "devtools"))]
+    ui.finish_app_frame(surface, input, clock, text, app)
+}
+
 fn begin_window_frame(
     window: &mut NativeWindow,
     surface: SurfaceId,
@@ -216,12 +262,8 @@ fn begin_window_frame(
     text: &mut TextLayoutCache,
     actions: &mut RedrawActions<'_>,
 ) -> Result<(SurfaceFrameInput, FrameClockSample), HostError> {
-    let now = Instant::now();
     let _ = ui.tree.take_anim_frame_request();
-    // Admission uses the uncapped timestamp for Real motion, timers, and shortcuts.
-    let dt = crate::driver_core::sequential_frame_clock(&mut window.frame, now)
-        .sim_delta
-        .as_secs_f32();
+    let (now, dt) = sample_frame_clock(&mut window.frame, Instant::now());
     // The source window owns the clock until a pending presentation is accepted.
     if window.active == Some(surface) {
         window.caret_clock.tick(ui, now);
@@ -231,7 +273,7 @@ fn begin_window_frame(
     let clock = actions.admit(surface, ui, app, text, input, now)?;
     input.force_extract = window.extracted != Some(ui.paint_identity(surface));
     if input.force_extract && window.popup.is_none() {
-        ui.layout_with_app(surface, input, text, app);
+        layout_for_redraw(ui, surface, input, text, app);
     }
     Ok((input, clock))
 }
@@ -260,7 +302,7 @@ fn step_surface_frame(
     // The application's before-frame hook can replace the tree or root.
     let identity = ui.paint_identity(surface);
     input.force_extract |= *extracted != Some(identity);
-    let result = ui.finish_app_frame(surface, *input, clock, text, app)?;
+    let result = finish_surface_frame(ui, surface, *input, clock, text, app)?;
     *extracted = Some(identity);
     Ok(result)
 }
@@ -290,6 +332,271 @@ fn validate_submission(
     error.map_or(Ok(true), Err)
 }
 
+#[cfg(feature = "backend-wgpu")]
+struct WindowEncoder<'a> {
+    encoder: wgpu::CommandEncoder,
+    scopes: &'a mut Option<GpuErrorScopes>,
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    errors: &'a std::sync::Arc<DeviceErrorState>,
+    submissions: &'a mut WindowSubmissions,
+    staging: &'a mut fret_wgpu::StagingRing,
+}
+
+#[cfg(feature = "backend-wgpu")]
+struct WindowDraw<'a> {
+    pass: &'a mut UiPassState,
+    texture: &'a wgpu::Texture,
+    clear_color: wgpu::Color,
+    list: &'a DrawList,
+    screen: fret_render::UiSurface,
+    fonts: &'a TextLayoutCache,
+}
+
+#[cfg(feature = "backend-wgpu")]
+struct SubmittedWindow {
+    #[cfg(feature = "devtools")]
+    upload: Duration,
+    #[cfg(feature = "devtools")]
+    reused_prepare: bool,
+}
+
+#[cfg(feature = "backend-wgpu")]
+fn recorded_frame(pass: &UiPassState, continuous: &mut bool) -> FrameStats {
+    *continuous |= pass.has_deferred_glyphs();
+    pass.last_stats()
+}
+
+#[cfg(feature = "backend-wgpu")]
+impl WindowEncoder<'_> {
+    fn record_and_submit(
+        self,
+        renderer: &mut fret_wgpu::WgpuUiRenderer,
+        #[cfg(feature = "vello")] prepass: fret_wgpu::VelloPrepass<'_>,
+        draw: WindowDraw<'_>,
+        trace: impl FnOnce(&StagingUploadToken<'_>),
+        slots: impl for<'pass> FnMut(fret_wgpu::RenderSlotCall, &mut wgpu::RenderPass<'pass>),
+    ) -> Result<Option<SubmittedWindow>, HostError> {
+        let submit = |renderer: &mut fret_wgpu::WgpuUiRenderer| {
+            self.submit_ring(renderer, draw, trace, slots)
+        };
+        #[cfg(feature = "vello")]
+        return renderer.submit_ring_with_vello(prepass, submit);
+        #[cfg(not(feature = "vello"))]
+        submit(renderer).map(|result| result.map(|(_, frame)| frame))
+    }
+
+    fn submit_ring(
+        self,
+        renderer: &mut fret_wgpu::WgpuUiRenderer,
+        draw: WindowDraw<'_>,
+        trace: impl FnOnce(&StagingUploadToken<'_>),
+        slots: impl for<'pass> FnMut(fret_wgpu::RenderSlotCall, &mut wgpu::RenderPass<'pass>),
+    ) -> Result<Option<(wgpu::SubmissionIndex, SubmittedWindow)>, HostError> {
+        let Self {
+            mut encoder,
+            scopes,
+            device,
+            queue,
+            errors,
+            submissions,
+            staging,
+        } = self;
+        let WindowDraw {
+            pass,
+            texture,
+            clear_color,
+            list,
+            screen,
+            fonts,
+        } = draw;
+        let result = (|| {
+            #[cfg(feature = "devtools")]
+            let upload_started = Instant::now();
+            staging.begin_frame().map_err(RenderError::from)?;
+            let staged = renderer.prepare_with_ring_for_attachment(
+                pass,
+                list,
+                (
+                    PassTargetKey::new(texture.format()),
+                    screen,
+                    [texture.width(), texture.height()],
+                ),
+                fonts,
+                FrameRingUpload {
+                    encoder: &mut encoder,
+                    ring: staging,
+                },
+            )?;
+            #[cfg(feature = "devtools")]
+            let upload = upload_started.elapsed();
+            #[cfg(feature = "devtools")]
+            let reused_prepare = staged.reused_prepare();
+            trace(&staged);
+            let index =
+                staged.submit_with_recording(|renderer, state| -> Result<_, HostError> {
+                    let layers = WindowGpu::record_staged(
+                        renderer,
+                        state,
+                        FrameRingUpload {
+                            encoder: &mut encoder,
+                            ring: staging,
+                        },
+                        texture,
+                        clear_color,
+                        slots,
+                    )?;
+                    let index =
+                        submit_encoder(submissions, (device, queue), errors, scopes, encoder)?;
+                    if let Some(index) = &index {
+                        layers.submitted(index);
+                    }
+                    Ok(index)
+                })?;
+            Ok(index.map(|index| {
+                (
+                    index,
+                    SubmittedWindow {
+                        #[cfg(feature = "devtools")]
+                        upload,
+                        #[cfg(feature = "devtools")]
+                        reused_prepare,
+                    },
+                )
+            }))
+        })();
+        // The encoder and all unacknowledged tokens are dropped before recycling.
+        if !matches!(result, Ok(Some(_))) {
+            staging.abort_unsubmitted();
+        }
+        if matches!(
+            result,
+            Err(HostError::Render(RenderError::Staging(
+                StagingError::DeviceLost
+            )))
+        ) || !errors.is_lost() && staging.recall().is_err()
+        {
+            errors.request_recovery("staging ring device lost");
+        }
+        if errors.is_lost() {
+            staging.mark_device_lost();
+            return Ok(None);
+        }
+        result
+    }
+}
+
+#[cfg(feature = "backend-wgpu")]
+fn submit_encoder(
+    submissions: &mut WindowSubmissions,
+    (device, queue): (&wgpu::Device, &wgpu::Queue),
+    errors: &std::sync::Arc<DeviceErrorState>,
+    scopes: &mut Option<GpuErrorScopes>,
+    encoder: wgpu::CommandEncoder,
+) -> Result<Option<wgpu::SubmissionIndex>, HostError> {
+    let Some(command_buffer) = errors.if_live(|| encoder.finish()) else {
+        return Ok(None);
+    };
+    if !validate_encoding(errors, scopes)? {
+        return Ok(None);
+    }
+    let scopes = GpuErrorScopes::new(device);
+    let index = submissions.submit(queue, command_buffer);
+    // A rejected command buffer can still return a submission index.
+    Ok(validate_scopes(errors, scopes)?.then_some(index))
+}
+
+#[cfg(feature = "backend-wgpu")]
+fn validate_encoding(
+    errors: &std::sync::Arc<DeviceErrorState>,
+    scopes: &mut Option<GpuErrorScopes>,
+) -> Result<bool, HostError> {
+    match scopes.take() {
+        Some(scopes) => validate_scopes(errors, scopes),
+        None => Ok(!errors.is_lost()),
+    }
+}
+
+#[cfg(feature = "backend-wgpu")]
+fn validate_scopes(
+    errors: &std::sync::Arc<DeviceErrorState>,
+    scopes: GpuErrorScopes,
+) -> Result<bool, HostError> {
+    validate_submission(errors, || match scopes.resolve() {
+        Some(wgpu::Error::OutOfMemory { .. }) => {
+            errors.request_recovery("out of memory while encoding or submitting a window frame");
+            None
+        }
+        error => error.map(gpu_error),
+    })
+}
+
+#[cfg(feature = "backend-wgpu")]
+fn acquire_window_texture(
+    window: &mut NativeWindow,
+    gpu: &mut super::super::SharedGpuContext,
+) -> Result<Option<(wgpu::SurfaceTexture, GpuErrorScopes)>, HostError> {
+    use wgpu::CurrentSurfaceTexture as Acquire;
+
+    let Some(graphics) = &window.gpu else {
+        return Ok(None);
+    };
+    // wgpu reports acquisition OOM through the error scope and device loss via its observer.
+    let mut scopes = Some(GpuErrorScopes::new(&gpu.device));
+    let acquired = graphics.surface.get_current_texture();
+    let error = (!matches!(acquired, Acquire::Success(_) | Acquire::Suboptimal(_))
+        && !gpu.errors.is_lost())
+    .then(|| scopes.take().and_then(GpuErrorScopes::resolve))
+    .flatten();
+    let (outcome, frame) = match (acquired, error) {
+        _ if gpu.errors.is_lost() => (SurfaceAcquireOutcome::DeviceLost, None),
+        (_, Some(wgpu::Error::OutOfMemory { .. })) => (SurfaceAcquireOutcome::OutOfMemory, None),
+        (_, Some(error)) => return Err(gpu_error(error)),
+        (Acquire::Success(frame), None) => (SurfaceAcquireOutcome::Ok, Some(frame)),
+        (Acquire::Suboptimal(frame), None) => (SurfaceAcquireOutcome::Suboptimal, Some(frame)),
+        (Acquire::Timeout, None) => (SurfaceAcquireOutcome::Timeout, None),
+        (Acquire::Occluded, None) => (SurfaceAcquireOutcome::Occluded, None),
+        (Acquire::Outdated, None) => (SurfaceAcquireOutcome::Outdated, None),
+        (Acquire::Lost, None) => (SurfaceAcquireOutcome::SurfaceLost, None),
+        (Acquire::Validation, None) => {
+            return Err(gpu_error("invalid surface configuration"));
+        }
+    };
+    let now = Instant::now();
+    let action = window.surface_schedule.advance(outcome, now);
+    match action {
+        BackoffAction::Present | BackoffAction::PresentThenRetryReconfigureAfter(_) => {}
+        BackoffAction::PresentAndReconfigureImmediate | BackoffAction::ReconfigureImmediate => {
+            window.request_redraw();
+        }
+        BackoffAction::RetryAfter(_) => {
+            window.pacing.reset();
+            if outcome == SurfaceAcquireOutcome::SurfaceLost {
+                window.gpu = None;
+            }
+        }
+        BackoffAction::RecreateSurface => {
+            window.gpu = None;
+            window.request_redraw();
+        }
+        BackoffAction::SuspendUntilVisible => {
+            window.pacing.reset();
+            if !window.revealed && window.window.is_visible() != Some(true) {
+                window.reveal();
+                window.request_redraw();
+            } else {
+                window.occluded = true;
+            }
+        }
+        BackoffAction::RecreateDevice => {
+            gpu.errors
+                .request_recovery("surface acquisition requires GPU recovery");
+            gpu.staging.mark_device_lost();
+        }
+    }
+    Ok(frame.zip(scopes))
+}
+
 fn redraw_after_frame(
     ui: &mut HostedSurface,
     policy: RedrawPolicy,
@@ -302,12 +609,6 @@ fn redraw_after_frame(
         || ui.tree.has_active_animations()
         || ui.store.has_pending_layout_feedback(&ui.tree, ui.root)
         || ui.wake_demand(0).demand == WakeDemand::ContinuousFrame
-}
-
-#[cfg(feature = "backend-wgpu")]
-fn recorded_frame(pass: &fret_wgpu::UiPassState, continuous: &mut bool) -> FrameStats {
-    *continuous |= pass.has_deferred_glyphs();
-    pass.last_stats()
 }
 
 #[cfg(feature = "backend-cpu")]
@@ -432,7 +733,7 @@ impl<A: HostApp> Driver<A> {
             .is_some()
         {
             let previous = window.show(Some(surface), &mut host.surfaces, Instant::now());
-            window.reveal_on_present();
+            window.reveal();
             if activate {
                 window.activate();
             }
@@ -491,13 +792,24 @@ impl<A: HostApp> Driver<A> {
         {
             return Ok(());
         }
-        if !self.sync_popup(event_loop, id, true) {
-            return Ok(());
-        }
         let Some(window) = live_window(&mut self.session.windows, id) else {
             return Ok(());
         };
         if window.coordinates.pixels.contains(&0) || window.occluded {
+            return Ok(());
+        }
+        #[cfg(feature = "backend-wgpu")]
+        if !software {
+            let now = Instant::now();
+            if window.surface_schedule.retry_at.is_some_and(|at| at > now)
+                || window.window.is_minimized() == Some(true)
+                || !window.pacing.admit(window.window.as_ref(), now)
+            {
+                return Ok(());
+            }
+            window.surface_schedule.retry_at = None;
+        }
+        if !self.sync_popup(event_loop, id, true) {
             return Ok(());
         }
         let mut commands = Vec::new();
@@ -533,7 +845,7 @@ impl<A: HostApp> Driver<A> {
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         id: HostWindowId,
-        #[cfg_attr(not(feature = "backend-cpu"), allow(unused_variables))] software: bool,
+        software: bool,
         commands: &mut Vec<HostCommand>,
     ) -> Result<(), HostError> {
         let host = &mut self.session;
@@ -589,6 +901,8 @@ impl<A: HostApp> Driver<A> {
         if software {
             return self.redraw_cpu(event_loop, id, frame, commands);
         }
+        #[cfg(not(feature = "backend-cpu"))]
+        let _ = software;
         #[cfg(feature = "backend-wgpu")]
         return self.redraw_gpu(event_loop, id, frame, commands);
         #[cfg(not(feature = "backend-wgpu"))]
@@ -603,10 +917,9 @@ impl<A: HostApp> Driver<A> {
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         id: HostWindowId,
-        admitted: Option<AdmittedWindowFrame>,
+        mut admitted: Option<AdmittedWindowFrame>,
         commands: &mut Vec<HostCommand>,
     ) -> Result<(), HostError> {
-        use wgpu::CurrentSurfaceTexture as Acquire;
         let host = &mut self.session;
         let (Some(window), Some(gpu)) = (
             live_window(&mut host.windows, id),
@@ -614,64 +927,73 @@ impl<A: HostApp> Driver<A> {
         ) else {
             return Ok(());
         };
-        window.configure_surface(gpu);
-        let Some(graphics) = &window.gpu else {
+        let pixels = window.coordinates.pixels;
+        if window.gpu.is_none() {
             let instance = host
                 .rendering
                 .instance
                 .as_ref()
-                .expect("active GPU instance");
+                .ok_or(HostError::BackendUnavailable)?;
             let surface = crate::surface::create_surface(instance, window.window.clone())?;
             let size = window.window.surface_size();
-            if let Some(graphics) = WindowGpu::new(surface, gpu, size.into(), window.options.gpu())?
+            if let Some(graphics) =
+                WindowGpu::new_with_policy(surface, gpu, size.into(), window.swapchain_policy())?
             {
                 window.install_gpu(graphics, size);
             }
+        }
+        if !window.configure_surface(gpu, Instant::now())? {
+            return Ok(());
+        }
+        let Some((frame, scopes)) = acquire_window_texture(window, gpu)? else {
             return Ok(());
         };
-        let (frame, suboptimal) = match graphics.surface.get_current_texture() {
-            Acquire::Success(frame) => (frame, false),
-            Acquire::Suboptimal(frame) => (frame, true),
-            Acquire::Timeout => {
-                window.request_redraw();
-                return Ok(());
-            }
-            Acquire::Occluded => {
-                if !window.revealed && window.window.is_visible() != Some(true) {
-                    window.window.set_visible(true);
-                    window.request_redraw();
-                }
-                return Ok(());
-            }
-            status @ (Acquire::Outdated | Acquire::Lost) => {
-                if gpu.errors.is_lost() {
-                    return Ok(());
-                }
-                if matches!(status, Acquire::Lost) {
-                    window.gpu = None;
-                    window.request_redraw();
-                } else {
-                    window.refresh_surface(gpu);
-                    window.configure_surface(gpu);
-                }
-                return Ok(());
-            }
-            Acquire::Validation if gpu.errors.is_lost() => return Ok(()),
-            Acquire::Validation => return Err(gpu_error("invalid surface configuration")),
-        };
-        if id == HostWindowId::PRIMARY && host.dock.is_some() {
-            return self.redraw_dock_gpu(event_loop, frame, suboptimal, commands);
+        if pixels != window.coordinates.pixels
+            && let Some(frame) = &mut admitted
+            && let Some((ui, _)) = host.surfaces.get(&frame.surface)
+        {
+            frame.input = window.frame_input(ui, frame.clock.dt_seconds);
         }
+        let errors = gpu.errors.clone();
+        let mut scopes = Some(scopes);
+        let result = if id == HostWindowId::PRIMARY && host.dock.is_some() {
+            self.redraw_dock_wgpu(event_loop, frame, &mut scopes, commands)
+        } else {
+            self.redraw_wgpu(event_loop, id, admitted, frame, &mut scopes)
+        };
+        // A renderer or application error can discard the encoder before submission.
+        if !validate_encoding(&errors, &mut scopes)? {
+            return Ok(());
+        }
+        result
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    fn redraw_wgpu(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        admitted: Option<AdmittedWindowFrame>,
+        frame: wgpu::SurfaceTexture,
+        scopes: &mut Option<GpuErrorScopes>,
+    ) -> Result<(), HostError> {
+        let host = &mut self.session;
+        let (Some(window), Some(gpu)) = (
+            live_window(&mut host.windows, id),
+            host.rendering.gpu.as_mut(),
+        ) else {
+            return Ok(());
+        };
         let Some(AdmittedWindowFrame {
             surface,
             mut input,
             clock,
         }) = admitted
         else {
-            present_clear(window, gpu, frame, graphics.clear_color);
-            window.clear_compositor_layers(id, &mut self.app);
-            if suboptimal {
-                window.refresh_surface(gpu);
+            if let Some(clear_color) = window.gpu.as_ref().map(|graphics| graphics.clear_color)
+                && present_clear(window, gpu, frame, clear_color, scopes)?
+            {
+                window.clear_compositor_layers(id, &mut self.app);
             }
             return Ok(());
         };
@@ -679,10 +1001,6 @@ impl<A: HostApp> Driver<A> {
             .surfaces
             .get_mut(&surface)
             .ok_or(HostError::MissingSurface(surface))?;
-        let validation = (window.pending.is_some() || !window.revealed)
-            .then(|| gpu.device.push_error_scope(wgpu::ErrorFilter::Validation));
-        #[cfg(feature = "vello")]
-        let mut validation = validation;
         let screen = input.render_surface();
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let revision = ui.store.value_revision();
@@ -699,23 +1017,20 @@ impl<A: HostApp> Driver<A> {
             .get_or_insert_with(|| fret_wgpu::VelloLayerRenderer::new(&gpu.device, &gpu.queue))
             .begin_prepass();
         #[cfg(feature = "vello")]
-        self.app.vector_frame(
-            surface,
-            ui,
-            VectorFrame::new(&mut prepass, &mut encoder, screen)
-                .with_validation(&gpu.device, &mut validation),
-        )?;
+        {
+            let vector = VectorFrame::new(&mut prepass, &mut encoder, screen);
+            let vector = match scopes.as_mut() {
+                Some(scopes) => vector.with_validation(&gpu.device, &mut scopes.validation),
+                None => vector,
+            };
+            self.app.vector_frame(surface, ui, vector)?;
+        }
         ui.request_publication_after(revision);
+        #[cfg(feature = "devtools")]
+        let upload_start = ui.inspector.measure();
         gpu.sync_uploads(&host.rendering.uploads)?;
-        #[cfg(feature = "vello")]
-        let mut registry = gpu.renderer.texture_transaction();
-        #[cfg(feature = "vello")]
-        let prepass = prepass
-            .stage_registry(|layer, desc| registry.stage(fret_render::TextureId(layer.0), desc))?;
-        #[cfg(feature = "vello")]
-        let renderer = &mut registry;
-        #[cfg(not(feature = "vello"))]
-        let renderer = &mut gpu.renderer;
+        #[cfg(feature = "devtools")]
+        let upload = upload_start.map_or(Duration::ZERO, |start| start.elapsed());
         let result = step_window_frame(
             window,
             surface,
@@ -724,86 +1039,84 @@ impl<A: HostApp> Driver<A> {
             &mut host.text,
             (&mut input, clock),
         )?;
-        let graphics = window.gpu.as_mut().expect("acquired window surface");
+        let graphics = window
+            .gpu
+            .as_mut()
+            .ok_or(HostError::WindowUnavailable(id))?;
         let target = PassTargetKey::new(graphics.config.format);
         #[cfg(feature = "devtools")]
         let inspector_trace = ui.inspector_wants_batch_trace();
         #[cfg(not(feature = "devtools"))]
         let inspector_trace = false;
         let app_trace = self.app.wants_batch_trace(surface);
-        if inspector_trace || app_trace {
-            let (_, mut trace) = renderer.prepare_with_trace(
-                &mut graphics.pass,
-                &gpu.queue,
-                &ui.list,
-                target,
-                screen,
-                &host.text,
-            )?;
-            #[cfg(feature = "devtools")]
-            if inspector_trace && app_trace {
-                let batches: Vec<_> = trace.collect();
-                ui.inspector_batch_trace(batches.iter().copied());
-                self.app.batch_trace(surface, &mut batches.into_iter());
-            } else if inspector_trace {
-                ui.inspector_batch_trace(trace);
-            } else {
-                self.app.batch_trace(surface, &mut trace);
-            }
-            #[cfg(not(feature = "devtools"))]
-            self.app.batch_trace(surface, &mut trace);
-        } else {
-            renderer.prepare_with_resolver(
-                &mut graphics.pass,
-                &gpu.queue,
-                &ui.list,
-                target,
-                screen,
-                &host.text,
-            )?;
-        }
         let mut continuous =
             host.driver
                 .continues(surface, false, self.app.sim_clock_active(surface));
         window.compositor_frame.placements.clear();
-        graphics.record(
-            renderer,
-            &mut encoder,
-            &frame.texture,
+        let paper_white = graphics.paper_white;
+        let Some(submitted) = (WindowEncoder {
+            encoder,
+            scopes,
+            device: &gpu.device,
+            queue: &gpu.queue,
+            errors: &gpu.errors,
+            submissions: &mut gpu.submissions,
+            staging: &mut gpu.staging,
+        })
+        .record_and_submit(
+            &mut gpu.renderer,
+            #[cfg(feature = "vello")]
+            prepass,
+            WindowDraw {
+                pass: &mut graphics.pass,
+                texture: &frame.texture,
+                clear_color: graphics.clear_color,
+                list: &ui.list,
+                screen,
+                fonts: &host.text,
+            },
+            |staged| {
+                #[cfg(feature = "devtools")]
+                if inspector_trace {
+                    ui.inspector
+                        .batch_trace(&mut ui.tree, ui.root, staged.batch_trace());
+                }
+                if app_trace {
+                    self.app.batch_trace(surface, &mut staged.batch_trace());
+                }
+            },
             host.rendering.slots.same_pass_callback(
                 |id| Some((surface, id)),
                 target,
-                graphics.paper_white,
+                paper_white,
                 (&gpu.device, &gpu.queue),
                 &mut window.compositor_frame.placements,
                 |surface| continuous |= host.driver.continues(surface, true, false),
             ),
-        )?;
-        let stats = recorded_frame(&graphics.pass, &mut continuous);
-        let _submission = gpu.submissions.submit(&gpu.queue, encoder.finish());
-        // A rejected command buffer can still return a submission index.
-        if !validate_submission(&gpu.errors, || {
-            validation
-                .and_then(|scope| pollster::block_on(scope.pop()))
-                .map(gpu_error)
-        })? {
+        )?
+        else {
             return Ok(());
-        }
-        #[cfg(feature = "vello")]
-        {
-            registry.submitted(&_submission)?;
-            prepass.submitted(&_submission);
-        }
+        };
+        #[cfg(not(feature = "devtools"))]
+        let _ = submitted;
+        let stats = recorded_frame(&graphics.pass, &mut continuous);
         if gpu.errors.is_lost() {
             return Ok(());
         }
         window.window.pre_present_notify();
         gpu.queue.present(frame);
         window.texture_revision = host.rendering.uploads.revision();
-        host.driver.note_presented(Instant::now(), id, surface);
+        let presented_at = Instant::now();
+        host.driver.note_presented(presented_at, id, surface);
         ui.frame_stats = stats;
-        if suboptimal {
-            window.refresh_surface(gpu);
+        #[cfg(feature = "devtools")]
+        if let Some(start) = window.frame {
+            ui.inspector.record_presented(
+                upload + submitted.upload,
+                presented_at.saturating_duration_since(start),
+                window.pacing.refresh_period(),
+                submitted.reused_prepare,
+            );
         }
         if redraw_after_frame(ui, redraw, result) || continuous {
             window.request_redraw();
@@ -852,14 +1165,12 @@ impl<A: HostApp> Driver<A> {
                 damage: DamageRegion::EMPTY,
                 fonts: &host.text,
             };
-            window.cpu.as_mut().expect("CPU window presenter").present(
-                cpu,
-                None,
-                clear_color,
-                frame,
-                || true,
-            )?;
-            window.reveal_on_present();
+            window
+                .cpu
+                .as_mut()
+                .ok_or(HostError::WindowUnavailable(id))?
+                .present(cpu, None, clear_color, frame, || true)?;
+            window.reveal();
             return Ok(());
         };
         let (ui, _) = host
@@ -880,7 +1191,11 @@ impl<A: HostApp> Driver<A> {
             &mut host.text,
             (&mut input, clock),
         )?;
+        #[cfg(feature = "devtools")]
+        let upload_start = ui.inspector.measure();
         cpu.sync_uploads(&host.rendering.uploads)?;
+        #[cfg(feature = "devtools")]
+        let upload = upload_start.map_or(Duration::ZERO, |start| start.elapsed());
         let frame = PresentFrame {
             list: &ui.list,
             size,
@@ -888,16 +1203,30 @@ impl<A: HostApp> Driver<A> {
             damage: cpu_frame_damage(ui, result, input.force_extract || window.pending.is_some()),
             fonts: &host.text,
         };
-        let stats = window.cpu.as_mut().expect("CPU window presenter").present(
-            cpu,
-            Some(ui.paint_identity(surface)),
-            clear_color,
-            frame,
-            || true,
-        )?;
+        let stats = window
+            .cpu
+            .as_mut()
+            .ok_or(HostError::WindowUnavailable(id))?
+            .present(
+                cpu,
+                Some(ui.paint_identity(surface)),
+                clear_color,
+                frame,
+                || true,
+            )?;
         if stats.is_some() {
             window.texture_revision = host.rendering.uploads.revision();
-            host.driver.note_presented(Instant::now(), id, surface);
+            let presented_at = Instant::now();
+            host.driver.note_presented(presented_at, id, surface);
+            #[cfg(feature = "devtools")]
+            if let Some(start) = window.frame {
+                ui.inspector.record_presented(
+                    upload,
+                    presented_at.saturating_duration_since(start),
+                    crate::driver_core::PollPace::DEFAULT_REFRESH_PERIOD,
+                    false,
+                );
+            }
         }
         schedule_cpu_sim(
             window,
@@ -958,7 +1287,11 @@ impl<A: HostApp> Driver<A> {
                     Ok(app.before_cpu_frame(surface, ui, cpu, input, text))
                 },
             )?;
+            #[cfg(feature = "devtools")]
+            let upload_start = Instant::now();
             cpu.sync_uploads(&host.rendering.uploads)?;
+            #[cfg(feature = "devtools")]
+            let upload = upload_start.elapsed();
             let frame = PresentFrame {
                 list: &dock.list,
                 size: window.coordinates.pixels,
@@ -966,32 +1299,44 @@ impl<A: HostApp> Driver<A> {
                 damage: DamageRegion::FULL,
                 fonts: &host.text,
             };
-            let stats = window.cpu.as_mut().expect("CPU window presenter").present(
-                cpu,
-                None,
-                window.options.clear_color,
-                frame,
-                || true,
-            )?;
+            let stats = window
+                .cpu
+                .as_mut()
+                .ok_or(HostError::WindowUnavailable(HostWindowId::PRIMARY))?
+                .present(cpu, None, window.options.clear_color, frame, || true)?;
             schedule_cpu_sim(window, continuous);
             if stats.is_some() {
                 window.texture_revision = host.rendering.uploads.revision();
+                let presented_at = Instant::now();
                 host.driver.note_presented(
-                    Instant::now(),
+                    presented_at,
                     HostWindowId::PRIMARY,
                     window.active.unwrap_or(SurfaceId::ROOT),
                 );
+                #[cfg(feature = "devtools")]
+                if let Some(start) = window.frame {
+                    for pane in display.panes() {
+                        if let Some((ui, _)) = host.surfaces.get_mut(&dock.surface(pane.item)) {
+                            ui.inspector.record_presented(
+                                upload,
+                                presented_at.saturating_duration_since(start),
+                                crate::driver_core::PollPace::DEFAULT_REFRESH_PERIOD,
+                                false,
+                            );
+                        }
+                    }
+                }
             }
             Ok(stats.map(|stats| (PresentedFrame::Cpu(Some(stats)), siblings)))
         })
     }
 
     #[cfg(feature = "backend-wgpu")]
-    fn redraw_dock_gpu(
+    fn redraw_dock_wgpu(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         frame: wgpu::SurfaceTexture,
-        suboptimal: bool,
+        scopes: &mut Option<GpuErrorScopes>,
         commands: &mut Vec<HostCommand>,
     ) -> Result<(), HostError> {
         self.redraw_dock(event_loop, |host, app, display| {
@@ -1007,9 +1352,6 @@ impl<A: HostApp> Driver<A> {
                 .ok_or(HostError::BackendUnavailable)?;
             let screen = window.coordinates.surface();
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            let validation = Some(gpu.device.push_error_scope(wgpu::ErrorFilter::Validation));
-            #[cfg(feature = "vello")]
-            let mut validation = validation;
             #[cfg(feature = "vello")]
             let mut prepass = host
                 .rendering
@@ -1038,83 +1380,99 @@ impl<A: HostApp> Driver<A> {
                             .continues(surface, false, app.sim_clock_active(surface));
                     let requests = app.before_frame(surface, ui, gpu, &mut encoder, input, text);
                     #[cfg(feature = "vello")]
-                    app.vector_frame(
-                        surface,
-                        ui,
-                        VectorFrame::new(&mut prepass, &mut encoder, input.render_surface())
-                            .with_validation(&gpu.device, &mut validation),
-                    )?;
+                    {
+                        let vector =
+                            VectorFrame::new(&mut prepass, &mut encoder, input.render_surface());
+                        let vector = match scopes.as_mut() {
+                            Some(scopes) => {
+                                vector.with_validation(&gpu.device, &mut scopes.validation)
+                            }
+                            None => vector,
+                        };
+                        app.vector_frame(surface, ui, vector)?;
+                    }
                     Ok(requests)
                 },
             )?;
             if gpu.errors.is_lost() {
                 return Ok(None);
             }
+            #[cfg(feature = "devtools")]
+            let upload_start = Instant::now();
             gpu.sync_uploads(&host.rendering.uploads)?;
-            #[cfg(feature = "vello")]
-            let mut registry = gpu.renderer.texture_transaction();
-            #[cfg(feature = "vello")]
-            let prepass = prepass.stage_registry(|layer, desc| {
-                registry.stage(fret_render::TextureId(layer.0), desc)
-            })?;
-            #[cfg(feature = "vello")]
-            let renderer = &mut registry;
-            #[cfg(not(feature = "vello"))]
-            let renderer = &mut gpu.renderer;
-            let graphics = window.gpu.as_mut().expect("acquired window surface");
+            #[cfg(feature = "devtools")]
+            let upload = upload_start.elapsed();
+            let graphics = window
+                .gpu
+                .as_mut()
+                .ok_or(HostError::WindowUnavailable(HostWindowId::PRIMARY))?;
             let target = PassTargetKey::new(graphics.config.format);
-            renderer.prepare_with_resolver(
-                &mut graphics.pass,
-                &gpu.queue,
-                &dock.list,
-                target,
-                screen,
-                &host.text,
-            )?;
             window.compositor_frame.placements.clear();
-            graphics.record(
-                renderer,
-                &mut encoder,
-                &frame.texture,
+            let paper_white = graphics.paper_white;
+            let Some(submitted) = (WindowEncoder {
+                encoder,
+                scopes,
+                device: &gpu.device,
+                queue: &gpu.queue,
+                errors: &gpu.errors,
+                submissions: &mut gpu.submissions,
+                staging: &mut gpu.staging,
+            })
+            .record_and_submit(
+                &mut gpu.renderer,
+                #[cfg(feature = "vello")]
+                prepass,
+                WindowDraw {
+                    pass: &mut graphics.pass,
+                    texture: &frame.texture,
+                    clear_color: graphics.clear_color,
+                    list: &dock.list,
+                    screen,
+                    fonts: &host.text,
+                },
+                |_| {},
                 host.rendering.slots.same_pass_callback(
                     |id| dock.slot_placements.get(id as usize).copied(),
                     target,
-                    graphics.paper_white,
+                    paper_white,
                     (&gpu.device, &gpu.queue),
                     &mut window.compositor_frame.placements,
                     |surface| continuous |= host.driver.continues(surface, true, false),
                 ),
-            )?;
-            let stats = recorded_frame(&graphics.pass, &mut continuous);
-            let _submission = gpu.submissions.submit(&gpu.queue, encoder.finish());
-            if !validate_submission(&gpu.errors, || {
-                validation
-                    .and_then(|scope| pollster::block_on(scope.pop()))
-                    .map(gpu_error)
-            })? {
+            )?
+            else {
                 return Ok(None);
-            }
-            #[cfg(feature = "vello")]
-            {
-                registry.submitted(&_submission)?;
-                prepass.submitted(&_submission);
-            }
+            };
+            #[cfg(not(feature = "devtools"))]
+            let _ = submitted;
+            let stats = recorded_frame(&graphics.pass, &mut continuous);
             if gpu.errors.is_lost() {
                 return Ok(None);
             }
             window.window.pre_present_notify();
             gpu.queue.present(frame);
             window.texture_revision = host.rendering.uploads.revision();
+            let presented_at = Instant::now();
             host.driver.note_presented(
-                Instant::now(),
+                presented_at,
                 HostWindowId::PRIMARY,
                 window.active.unwrap_or(SurfaceId::ROOT),
             );
+            #[cfg(feature = "devtools")]
+            if let Some(start) = window.frame {
+                for pane in display.panes() {
+                    if let Some((ui, _)) = host.surfaces.get_mut(&dock.surface(pane.item)) {
+                        ui.inspector.record_presented(
+                            upload + submitted.upload,
+                            presented_at.saturating_duration_since(start),
+                            window.pacing.refresh_period(),
+                            submitted.reused_prepare,
+                        );
+                    }
+                }
+            }
             if continuous {
                 window.request_redraw();
-            }
-            if suboptimal {
-                window.refresh_surface(gpu);
             }
             Ok(Some((PresentedFrame::Wgpu(stats), siblings)))
         })
@@ -1159,12 +1517,12 @@ impl<A: HostApp> Driver<A> {
         self.session
             .windows
             .get_mut(&id)
-            .expect("presented dock window")
-            .reveal_on_present();
+            .ok_or(HostError::WindowUnavailable(id))?
+            .reveal();
         self.app.dock_presented(id, &solved);
-        let dock = self.session.dock.as_mut().expect("presented dock");
+        let dock = self.session.dock.as_mut().ok_or(HostError::Dock)?;
         for surface in std::mem::take(&mut dock.closing) {
-            let dock = self.session.dock.as_mut().expect("presented dock");
+            let dock = self.session.dock.as_mut().ok_or(HostError::Dock)?;
             let item = dock.item(surface);
             if !dock.is_item_open(item) {
                 dock.titles
@@ -1545,14 +1903,8 @@ impl<A: HostApp> Driver<A> {
             window.finish_ime_event_batch();
         }
         #[cfg(feature = "backend-wgpu")]
-        if let Some(gpu) = self
-            .session
-            .rendering
-            .gpu
-            .as_ref()
-            .filter(|gpu| !gpu.errors.is_lost())
-        {
-            let _ = gpu.device.poll(wgpu::PollType::Poll);
+        if let Some(gpu) = &mut self.session.rendering.gpu {
+            gpu.recall_staging();
         }
         #[cfg(feature = "backend-wgpu")]
         if let Err(error) = self.recover_gpu(Instant::now()) {
@@ -1619,6 +1971,8 @@ impl<A: HostApp> Driver<A> {
             let _ = self.cancel_dock_pointer(event_loop, HostWindowId::PRIMARY);
         }
         let host = &mut self.session;
+        #[cfg(feature = "backend-wgpu")]
+        let mut timer_frames = Vec::new();
         let mut expired_shortcuts = Vec::new();
         for (&id, window) in &host.windows {
             if window.retiring
@@ -1645,6 +1999,21 @@ impl<A: HostApp> Driver<A> {
                 || window.window.is_minimized() == Some(true)
             {
                 continue;
+            }
+            #[cfg(feature = "backend-wgpu")]
+            if !window.has_cpu_presenter() {
+                if host
+                    .rendering
+                    .gpu
+                    .as_ref()
+                    .is_none_or(|gpu| gpu.errors.is_lost())
+                {
+                    continue;
+                }
+                deadline = deadline.into_iter().chain(window.surface_wake(now)).min();
+                if window.surface_schedule.retry_at.is_some() {
+                    continue;
+                }
             }
             let surface = |id| host.surfaces.get(&id).map(|(ui, _)| ui.as_ref());
             let (timer_due, timer_deadline) = if id == HostWindowId::PRIMARY
@@ -1683,6 +2052,17 @@ impl<A: HostApp> Driver<A> {
                 .chain(window.redraw_before(now, timer_deadline))
                 .chain(window.redraw_before(now, caret_deadline))
                 .min();
+            #[cfg(feature = "backend-wgpu")]
+            if !window.has_cpu_presenter()
+                && let Some(at) = window.pacing.deadline(window.window.as_ref(), now)
+            {
+                if at <= now {
+                    window.pacing.timer_redraw();
+                    timer_frames.push(window.window.id());
+                } else {
+                    deadline = deadline.into_iter().chain(Some(at)).min();
+                }
+            }
         }
         for id in expired_shortcuts {
             self.advance_window_shortcut_clock(event_loop, id, now);
@@ -1691,6 +2071,18 @@ impl<A: HostApp> Driver<A> {
             {
                 deadline = deadline.into_iter().chain(ui.shortcut_deadline()).min();
             }
+        }
+        #[cfg(feature = "backend-wgpu")]
+        if !timer_frames.is_empty() {
+            for native in timer_frames {
+                self.route_window_event(
+                    event_loop,
+                    native,
+                    winit::event::WindowEvent::RedrawRequested,
+                );
+            }
+            // Timer frames can publish new animation or surface deadlines in this batch.
+            deadline = Some(now);
         }
         if raw_release_wait == RawReleaseWait::Poll {
             event_loop.set_control_flow(ControlFlow::Poll);
@@ -1706,7 +2098,8 @@ fn present_clear(
     gpu: &mut super::super::SharedGpuContext,
     frame: wgpu::SurfaceTexture,
     clear_color: wgpu::Color,
-) {
+    scopes: &mut Option<GpuErrorScopes>,
+) -> Result<bool, HostError> {
     let view = frame.texture.create_view(&Default::default());
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1721,9 +2114,21 @@ fn present_clear(
         })],
         ..Default::default()
     }));
-    gpu.submissions.submit(&gpu.queue, encoder.finish());
+    if submit_encoder(
+        &mut gpu.submissions,
+        (&gpu.device, &gpu.queue),
+        &gpu.errors,
+        scopes,
+        encoder,
+    )?
+    .is_none()
+        || !gpu.recall_staging()
+    {
+        return Ok(false);
+    }
     window.window.pre_present_notify();
     gpu.queue.present(frame);
+    Ok(true)
 }
 
 #[cfg(all(test, feature = "backend-wgpu"))]
@@ -1740,6 +2145,153 @@ mod tests {
     use fret_core::{
         GamepadRepeatSettings, InputEvent, NavDirection, NodeKind, NodeStyle, SeatId, UiTree,
     };
+
+    #[test]
+    fn native_redraw_catches_up_real_motion_after_a_pause_and_clamps_sim() {
+        use fret_core::ClockDomain;
+        use fret_core::layout::ViewportMetrics;
+
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+        let start = ui.clock.instant_at(Duration::ZERO).unwrap();
+        let mut previous = None;
+        let mut clipboard = super::super::super::ClipboardService::default();
+        let mut commands = Vec::new();
+        let mut actions = RedrawActions {
+            services: (&mut clipboard).into(),
+            commands: &mut commands,
+        };
+        let mut text = TextLayoutCache::new();
+        for now in [start, start + Duration::from_secs(3)] {
+            let (real, sim_step) = sample_frame_clock(&mut previous, now);
+            let input =
+                SurfaceFrameInput::new(root, ViewportMetrics::new([64.0; 2]), 1.0, sim_step);
+            let frame = actions
+                .admit(SurfaceId::ROOT, &mut ui, &mut (), &mut text, input, real)
+                .unwrap();
+            finish_surface_frame(&mut ui, SurfaceId::ROOT, input, frame, &mut text, &mut ())
+                .unwrap();
+        }
+        assert_eq!(
+            ui.tree.motion_time_in(ClockDomain::Real),
+            Duration::from_secs(3)
+        );
+        assert_eq!(ui.tree.motion_time_in(ClockDomain::Sim).as_secs_f32(), 0.1);
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    #[test]
+    fn rejected_window_submission_reuploads_glyphs_and_reuses_the_ring() {
+        use fret_render::{Color, Icon, IconPath, IconStyle, Rect, UiSurface};
+        use fret_wgpu::{StagingRing, WgpuUiRenderer};
+
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::NOOP;
+        descriptor.backend_options.noop = wgpu::NoopBackendOptions::enabled();
+        let adapter = pollster::block_on(
+            wgpu::Instance::new(descriptor).request_adapter(&Default::default()),
+        )
+        .unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut pass = renderer.create_pass_state();
+        let mut staging = StagingRing::new(&device);
+        let mut submissions = WindowSubmissions::default();
+        let errors = std::sync::Arc::new(DeviceErrorState::default());
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 32,
+                height: 32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let mut list = DrawList::new();
+        list.push_quad(
+            Rect::new(0.0, 0.0, 32.0, 32.0),
+            Color::BLACK,
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        let icon = Icon::new([IconPath::new("M0 0H24V24H0Z", IconStyle::Fill)]);
+        list.push_icon(&icon, Rect::new(4.0, 4.0, 24.0, 24.0), Color::WHITE);
+        let screen = UiSurface::Offscreen {
+            width: 32.0,
+            height: 32.0,
+            scale_factor: 1.0,
+        };
+        let fonts = TextLayoutCache::new();
+        let mut atlas_bytes = 0;
+        for (rejected, expect_upload) in [(true, true), (false, true), (false, false)] {
+            let mut scopes = Some(GpuErrorScopes::new(&device));
+            let mut encoder = device.create_command_encoder(&Default::default());
+            if rejected {
+                let buffer = |usage| {
+                    device.create_buffer(&wgpu::BufferDescriptor {
+                        label: None,
+                        size: 4,
+                        usage,
+                        mapped_at_creation: false,
+                    })
+                };
+                let source = buffer(wgpu::BufferUsages::COPY_SRC);
+                let destroyed = buffer(wgpu::BufferUsages::COPY_DST);
+                encoder.copy_buffer_to_buffer(&source, 0, &destroyed, 0, 4);
+                destroyed.destroy();
+            }
+            let result = WindowEncoder {
+                encoder,
+                scopes: &mut scopes,
+                device: &device,
+                queue: &queue,
+                errors: &errors,
+                submissions: &mut submissions,
+                staging: &mut staging,
+            }
+            .submit_ring(
+                &mut renderer,
+                WindowDraw {
+                    pass: &mut pass,
+                    texture: &texture,
+                    clear_color: wgpu::Color::BLACK,
+                    list: &list,
+                    screen,
+                    fonts: &fonts,
+                },
+                |frame| {
+                    let stats = frame.stats();
+                    assert_eq!(stats.glyph_instances, 1);
+                    assert_eq!(frame.batch_trace().count(), 1);
+                    if rejected {
+                        atlas_bytes = stats.atlas_upload_bytes;
+                        assert!(atlas_bytes > 0);
+                    }
+                    assert_eq!(
+                        stats.atlas_upload_bytes,
+                        if expect_upload { atlas_bytes } else { 0 }
+                    );
+                    assert_eq!(frame.reused_prepare(), !expect_upload);
+                },
+                |_, _| {},
+            );
+            if rejected {
+                assert!(matches!(result, Err(HostError::Gpu(_))));
+            } else {
+                assert!(result.unwrap().is_some());
+            }
+            assert!(!errors.is_lost());
+        }
+        assert!(staging.resident_chunks() <= 1);
+    }
 
     #[test]
     fn native_redraw_schedules_a_core_only_one_shot_deadline() {
