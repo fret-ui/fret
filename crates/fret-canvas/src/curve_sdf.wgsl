@@ -142,27 +142,29 @@ fn curve_at_query(points: CurvePoints, query: vec2<f32>) -> CurvePoints {
     return CurvePoints(points.start - query, points.first - query, points.second - query, points.end - query);
 }
 
-fn curve_distance(points: CurvePoints, radius: f32, cap: u32, scale: f32) -> f32 {
-    let chord = points.end - points.start;
-    let perpendicular = vec2<f32>(chord.y, -chord.x);
+fn curve_distance(original: CurvePoints, query: vec2<f32>, radius: f32, cap: u32, scale: f32) -> f32 {
+    let chord = original.end - original.start;
     let chord_squared = dot(chord, chord);
-    let first = points.first - points.start;
-    let second = points.second - points.start;
+    let first = original.first - original.start;
+    let second = original.second - original.start;
     let extension = select(0.0, radius, cap == 2u);
-    if chord_squared > 0.0 && dot(first, perpendicular) == 0.0 && dot(second, perpendicular) == 0.0 {
+    if chord_squared > 0.0 && first.x * chord.y == first.y * chord.x
+        && second.x * chord.y == second.y * chord.x {
         let a = dot(first, chord) / chord_squared;
         let b = dot(second, chord) / chord_squared;
         // The quadratic derivative stays nonnegative, so the geometry is a segment.
         if a >= 0.0 && b <= 1.0 && b - a >= -sqrt(a * (1.0 - b)) {
             let axis = chord * inverseSqrt(chord_squared);
-            let far = max(dot(points.start, axis), -dot(points.end, axis));
-            let across = abs(dot(points.start, vec2<f32>(axis.y, -axis.x)));
+            let start = original.start - query;
+            let far = max(dot(start, axis), -dot(original.end - query, axis));
+            let across = abs(dot(start, vec2<f32>(axis.y, -axis.x)));
             if cap == 0u { return length(vec2<f32>(max(far, 0.0), across)) - radius; }
             let edge = vec2<f32>(far - extension, across - radius);
             return length(max(edge, vec2<f32>(0.0))) + min(max(edge.x, edge.y), 0.0);
         }
     }
-    let third_difference = chord + 3.0 * (points.first - points.second);
+    let points = curve_at_query(original, query);
+    let third_difference = chord + 3.0 * (original.first - original.second);
     let estimate = pow(CURVE_ERROR * length(third_difference) * scale / CURVE_TOLERANCE, 1.0 / 3.0);
     let pieces = u32(clamp(ceil(estimate), 1.0, CURVE_MAX_PIECES));
     let endpoints = array(points.start, points.end);
@@ -238,7 +240,7 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     let first_pair = fret_material_payload_vec4(item, 0u);
     let second_pair = fret_material_payload_vec4(item, 1u);
     let stroke = item.payload[2u];
-    let points = curve_at_query(CurvePoints(first_pair.xy, first_pair.zw, second_pair.xy, second_pair.zw), input.point);
+    let points = CurvePoints(first_pair.xy, first_pair.zw, second_pair.xy, second_pair.zw);
     let dx = dpdx(input.point);
     let dy = dpdy(input.point);
     // The largest singular value of the inverse local-to-pixel transform bounds the AA fringe.
@@ -252,9 +254,9 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     let cap = stroke.y;
     var distance: f32;
     if cap == 3u {
-        distance = curve_join_distance(points);
+        distance = curve_join_distance(curve_at_query(points, input.point));
     } else {
-        distance = curve_distance(points, bitcast<f32>(stroke.x), cap, pixel / area);
+        distance = curve_distance(points, input.point, bitcast<f32>(stroke.x), cap, pixel / area);
     }
     let gradient = length(vec2<f32>(dpdx(distance), dpdy(distance)));
     let min_pixel = min(pixel, max(area / pixel, 1e-5));

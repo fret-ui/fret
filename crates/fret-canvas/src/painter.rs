@@ -1,14 +1,15 @@
 //! Vector recording in surface-local logical pixels, with positive Y down.
 
 use std::{
+    collections::BTreeMap,
     fmt::Write as _,
     ops::ControlFlow,
     sync::{Mutex, PoisonError},
 };
 
 use fret_render::{
-    BorderWidths, ClipPolygon, Color, Corners, DrawCmd, DrawList, Icon, IconPath, IconStyle,
-    MaterialId, QuadPaint, Rect,
+    BorderWidths, ClipPolygon, Color, Corners, DrawCmd, DrawList, Icon, IconMaskIdentity, IconPath,
+    IconStyle, MaterialId, QuadPaint, Rect,
 };
 
 use super::{
@@ -212,6 +213,7 @@ struct PathCache {
     tolerance: f64,
     entries: Vec<PathCacheEntry>,
     geometry_bytes: usize,
+    uncached_masks: BTreeMap<usize, IconMaskIdentity>,
 }
 
 const PATH_CACHE_ENTRIES: usize = 2048;
@@ -251,6 +253,7 @@ impl PathCache {
         self.entries.clear();
         self.entries.shrink_to(PATH_CACHE_RETAINED_SLOTS);
         self.geometry_bytes = 0;
+        self.uncached_masks.clear();
     }
 
     fn emit(
@@ -258,7 +261,7 @@ impl PathCache {
         next: &mut usize,
         out: &mut DrawList,
         color: Color,
-        build: impl FnOnce() -> Option<PathGeometry>,
+        build: impl FnOnce(Option<IconMaskIdentity>) -> Option<PathGeometry>,
     ) {
         // At a fixed tolerance, existing commands visit the same slots even after a push.
         let index = *next;
@@ -269,24 +272,28 @@ impl PathCache {
             }
             return;
         }
-        let geometry = build();
-        if let Some(geometry) = &geometry {
-            geometry.emit(out, color);
-        }
-        if index >= PATH_CACHE_ENTRIES {
-            return;
-        }
-        if index == self.entries.len() {
-            self.entries.push(PathCacheEntry::Uncached);
-        }
+        let geometry = build(self.uncached_masks.get(&index).copied());
         let bytes = self
             .geometry_bytes
             .saturating_add(geometry.as_ref().map_or(0, PathGeometry::heap_bytes));
         // Reserve the bounded slot array in the estimate, allowing later cheap slots to
         // enter the cache even when an earlier expensive path bypasses it.
-        if bytes <= PATH_CACHE_BYTES - PATH_CACHE_ENTRIES * size_of::<PathCacheEntry>() {
-            self.geometry_bytes = bytes;
-            self.entries[index] = PathCacheEntry::Cached(geometry);
+        let cache_payload = index < PATH_CACHE_ENTRIES
+            && bytes <= PATH_CACHE_BYTES - PATH_CACHE_ENTRIES * size_of::<PathCacheEntry>();
+        if !cache_payload && let Some(PathGeometry::Mask(icon)) = &geometry {
+            self.uncached_masks.insert(index, icon.mask_identity());
+        }
+        if let Some(geometry) = &geometry {
+            geometry.emit(out, color);
+        }
+        if index < PATH_CACHE_ENTRIES {
+            if index == self.entries.len() {
+                self.entries.push(PathCacheEntry::Uncached);
+            }
+            if cache_payload {
+                self.geometry_bytes = bytes;
+                self.entries[index] = PathCacheEntry::Cached(geometry);
+            }
         }
     }
 }
@@ -353,7 +360,7 @@ impl Painter2D {
 
     /// Emits stock SDF quads, polygon clips, and single-coverage path masks. Wrap the call in a
     /// pane clip if the strokes must stay within the viewport.
-    /// Repeated calls at the same tolerance reuse admitted path masks until [`Self::clear`].
+    /// Repeated calls at the same tolerance reuse path mask identities until [`Self::clear`].
     pub fn emit_draw_list(&self, out: &mut DrawList, tolerance: f32) {
         let mut scratch = self.stroke.lock().unwrap_or_else(PoisonError::into_inner);
         let StrokeScratch {
@@ -373,12 +380,13 @@ impl Painter2D {
                 if let Some(clip) = ClipPolygon::new(points) {
                     clipped_fill(out, clip, color);
                 } else {
-                    paths.emit(&mut next, out, color, || {
+                    paths.emit(&mut next, out, color, |previous| {
                         let outline = polygon_outline(points);
                         if let Some(clip) = ClipPolygon::new(&outline) {
                             Some(PathGeometry::Clip(clip))
                         } else if outline.len() >= 3 {
-                            path_mask(std::iter::once(outline.as_slice())).map(PathGeometry::Mask)
+                            path_mask(std::iter::once(outline.as_slice()), previous)
+                                .map(PathGeometry::Mask)
                         } else {
                             None
                         }
@@ -391,19 +399,24 @@ impl Painter2D {
                 closed,
                 union,
             } => {
-                paths.emit(&mut next, out, stroke.color, || {
+                paths.emit(&mut next, out, stroke.color, |previous| {
                     let mask = if let Some(triangles) =
                         union.joined_triangles(points, stroke, closed)
                     {
-                        path_mask(triangles.iter().map(|triangle| triangle.as_slice()))
+                        path_mask(
+                            triangles.iter().map(|triangle| triangle.as_slice()),
+                            previous,
+                        )
                     } else {
                         let mut data = String::new();
                         let bounds = union.visit_fallback_contours(points, closed, |contour| {
                             write_contour(&mut data, contour);
                         })?;
-                        Some(
-                            Icon::new([IconPath::new(data, IconStyle::Fill)]).with_view_box(bounds),
-                        )
+                        Some(Icon::new_with_mask_identity(
+                            [IconPath::new(data, IconStyle::Fill)],
+                            bounds,
+                            previous,
+                        ))
                     };
                     mask.map(PathGeometry::Mask)
                 });
@@ -784,13 +797,20 @@ fn polyline(
 
 /// A single nonzero fill accumulates geometric coverage before applying the tint. Shared mesh
 /// edges cancel within the compound path, including where multiple triangles meet one edge.
-fn path_mask<'points>(contours: impl Iterator<Item = &'points [Point]> + Clone) -> Option<Icon> {
+fn path_mask<'points>(
+    contours: impl Iterator<Item = &'points [Point]> + Clone,
+    previous: Option<IconMaskIdentity>,
+) -> Option<Icon> {
     let bounds = point_bounds(contours.clone().flatten().copied())?;
     let mut data = String::new();
     for contour in contours {
         write_contour(&mut data, contour);
     }
-    Some(Icon::new([IconPath::new(data, IconStyle::Fill)]).with_view_box(bounds))
+    Some(Icon::new_with_mask_identity(
+        [IconPath::new(data, IconStyle::Fill)],
+        bounds,
+        previous,
+    ))
 }
 
 fn write_contour(data: &mut String, contour: &[Point]) {
@@ -840,7 +860,7 @@ mod tests {
         let mut list = DrawList::new();
         let mut next = 0;
         let too_large = "M0 0H1V1H0Z ".repeat(PATH_CACHE_BYTES / 12 + 1);
-        cache.emit(&mut next, &mut list, Color::WHITE, || {
+        cache.emit(&mut next, &mut list, Color::WHITE, |_| {
             Some(PathGeometry::Mask(Icon::new([IconPath::new(
                 too_large,
                 IconStyle::Fill,
@@ -849,23 +869,53 @@ mod tests {
         assert!(matches!(cache.entries[0], PathCacheEntry::Uncached));
         assert_eq!(list.icons().len(), 1);
         let icon = Icon::new([IconPath::new("M0 0H1V1H0Z", IconStyle::Fill)]);
-        cache.emit(&mut next, &mut list, Color::WHITE, || {
+        cache.emit(&mut next, &mut list, Color::WHITE, |_| {
             Some(PathGeometry::Mask(icon.clone()))
         });
         while next <= PATH_CACHE_ENTRIES {
-            cache.emit(&mut next, &mut list, Color::WHITE, || None);
+            cache.emit(&mut next, &mut list, Color::WHITE, |_| None);
         }
         assert_eq!(cache.entries.len(), PATH_CACHE_ENTRIES);
         assert_eq!(cache.geometry_bytes, icon.estimated_heap_bytes());
         next = 1;
         list.clear();
-        cache.emit(&mut next, &mut list, Color::BLACK, || {
+        cache.emit(&mut next, &mut list, Color::BLACK, |_| {
             panic!("rebuild of cached path")
         });
         assert_eq!(icon_ids(&list), [icon.id()]);
         cache.clear();
         assert_eq!(cache.geometry_bytes, 0);
         assert!(cache.entries.capacity() <= PATH_CACHE_RETAINED_SLOTS);
+    }
+
+    #[test]
+    fn painter_reuses_mask_ids_beyond_the_payload_cache() {
+        let mut painter = Painter2D::new();
+        for index in 0..2101 {
+            let x = index as f32 * 8.0;
+            painter.push(CanvasCmd::Polyline {
+                points: vec![[x, 0.0], [x + 4.0, 0.0], [x + 4.0, 4.0]],
+                stroke_width: 1.0,
+                color: Color::WHITE,
+                closed: false,
+            });
+        }
+        let mut list = DrawList::new();
+        painter.emit_draw_list(&mut list, 0.25);
+        let expected = icon_ids(&list);
+        assert_eq!(expected.len(), 2101);
+        assert!(expected.windows(2).all(|pair| pair[0] != pair[1]));
+        for _ in 0..2 {
+            list.clear();
+            painter.emit_draw_list(&mut list, 0.25);
+            assert_eq!(icon_ids(&list), expected);
+        }
+        let scratch = painter.stroke.lock().unwrap();
+        assert_eq!(scratch.paths.entries.len(), PATH_CACHE_ENTRIES);
+        assert_eq!(
+            scratch.paths.uncached_masks.len(),
+            2101 - PATH_CACHE_ENTRIES
+        );
     }
 
     #[test]

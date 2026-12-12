@@ -345,6 +345,48 @@ fn lru_evicts_cold_masks_and_keeps_prepared_samples_alive() {
 }
 
 #[test]
+fn clipped_ink_respects_the_resident_byte_budget() {
+    let mut cache = CpuGlyphCache::new(CLIPPED_INK_ENTRY_BYTES);
+    let resolves = Cell::new(0);
+    let fonts = font_resolver(|_| {
+        resolves.set(resolves.get() + 1);
+        Some(source(AHEM))
+    });
+    let glyph = positioned(AHEM, 'A', 24, [0.0, 24.0]);
+    let clip = |cache: &mut CpuGlyphCache| {
+        assert!(
+            cache
+                .glyph_for_replay(
+                    SCOPE,
+                    glyph,
+                    ([0.0; 2], 0.0),
+                    (Affine2d::IDENTITY, 1.0, SnapMode::Preserve, [0.0; 2]),
+                    &fonts,
+                    Some(GlyphReplay {
+                        needed: &|_| false,
+                        probe_visible_pens: true
+                    }),
+                )
+                .unwrap()
+                .is_none()
+        );
+    };
+    clip(&mut cache);
+    clip(&mut cache);
+    assert_eq!(cache.resident_bytes(), CLIPPED_INK_ENTRY_BYTES);
+    assert_eq!(resolves.get(), 1);
+
+    cache.set_max_bytes(0);
+    assert!(cache.clipped_ink.is_empty());
+    clip(&mut cache);
+    clip(&mut cache);
+    assert!(cache.clipped_ink.is_empty());
+    assert_eq!(cache.resident_bytes(), 0);
+    assert_eq!(resolves.get(), 3);
+    assert_eq!(cache.rasterizations, 0);
+}
+
+#[test]
 fn empty_glyphs_share_the_byte_budget() {
     let mut cache = CpuGlyphCache::new(2 * ENTRY_OVERHEAD);
     let fonts = font_resolver(|_| Some(source(AHEM)));

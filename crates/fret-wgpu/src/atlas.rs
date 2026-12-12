@@ -23,6 +23,7 @@ use fret_render::{
         RasterContent, RasterImage, fit_image,
     },
 };
+pub(crate) use icon::{IconRasterCursor, IconRasterSource};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::renderer::RenderError;
@@ -106,12 +107,16 @@ pub(crate) struct GlyphInkCache {
     source: Option<(u64, FontScope, u64)>,
     pub(crate) public: ClippedInk,
     pub(crate) private: ClippedInk,
+    pub(crate) icons: IconRasterCursor,
 }
 
 impl GlyphInkCache {
     pub(crate) fn begin_frame(&mut self, draw: DrawListCacheKey, atlas_revision: u64) {
         let source = (draw.id, draw.font_scope, atlas_revision);
         let same_source = self.source.replace(source) == Some(source);
+        if !same_source {
+            self.icons = IconRasterCursor::default();
+        }
         // Re-extraction can change the revision on every retry. Keep room for one
         // measurement per glyph in each atlas, including on a large static draw.
         for ink in [&mut self.public, &mut self.private] {
@@ -199,6 +204,7 @@ pub(crate) struct GlyphAtlas {
     empty: FxHashSet<Variant>,
     empty_icons: FxHashSet<IconVariant>,
     empty_icon_order: VecDeque<IconVariant>,
+    icon_tile_revision: u64,
     pages: Vec<Option<Page>>,
     retired_pages: Vec<(Weak<page::PageLease>, u64)>,
     budget: GlyphAtlasBudget,
@@ -245,6 +251,7 @@ impl GlyphAtlas {
             empty: FxHashSet::default(),
             empty_icons: FxHashSet::default(),
             empty_icon_order: VecDeque::new(),
+            icon_tile_revision: 0,
             pages: Vec::new(),
             retired_pages: Vec::new(),
             budget: GlyphAtlasBudget::default(),
@@ -303,6 +310,7 @@ impl GlyphAtlas {
         self.empty.clear();
         self.empty_icons.clear();
         self.empty_icon_order.clear();
+        self.icon_tile_revision = self.icon_tile_revision.wrapping_add(1);
         if let Some(pages) = &mut self.append_pages {
             pages.fill(None);
         }
@@ -440,6 +448,9 @@ impl GlyphAtlas {
         let page = self.pages.get_mut(index)?.as_mut()?;
         for key in page.glyphs.drain(..) {
             self.entries.remove(&key);
+        }
+        if !page.icons.is_empty() {
+            self.icon_tile_revision = self.icon_tile_revision.wrapping_add(1);
         }
         for key in page.icons.drain(..) {
             self.icons.remove(&key);

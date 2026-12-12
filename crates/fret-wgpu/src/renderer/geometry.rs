@@ -27,7 +27,7 @@ pub(super) type GlyphCollection<'a> = (
     &'a mut GlyphInkCache,
 );
 use crate::TextureSamplerDesc;
-use crate::atlas::{GlyphAtlas, GlyphAtlasBudget, GlyphInkCache, GlyphPagePin};
+use crate::atlas::{GlyphAtlas, GlyphAtlasBudget, GlyphInkCache, GlyphPagePin, IconRasterSource};
 
 pub(super) fn quad_pipeline(effects: [f32; 4], gradient: Option<GradientPayloadIndex>) -> Pipeline {
     if gradient.is_some() {
@@ -119,6 +119,24 @@ impl WgpuUiRenderer {
         let (width, height) = pass.signature.logical_size;
         let scale = pass.signature.scale;
         let limits = pass.signature.admission;
+        if !list.icons().is_empty()
+            && let Some((_, sandbox, ink)) = &mut glyph_collection
+        {
+            let atlas = sandbox
+                .as_ref()
+                .map_or(&self.atlas, |sandbox| &sandbox.public);
+            atlas.begin_icon_frame(
+                &self.device,
+                &mut ink.icons,
+                Some(IconRasterSource {
+                    draw_list: pass.signature.draw_list,
+                    logical_size: (width, height),
+                    scale,
+                    world_space: pass.signature.world_space,
+                    pixel_extent: pass.pixel_extent,
+                }),
+            );
+        }
         let mut stats = FrameStats::default();
         geometry.batcher.begin();
         geometry.instances.clear();
@@ -587,7 +605,7 @@ impl WgpuUiRenderer {
                                 &self.device,
                                 icon,
                                 icon_bounds,
-                                pins,
+                                (pins, &mut ink.icons),
                                 |bounds| {
                                     clipped = clipped_bounds(geometry, bounds);
                                     clipped.is_some()

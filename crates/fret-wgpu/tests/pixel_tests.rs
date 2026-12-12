@@ -318,7 +318,7 @@ fn folded_curve_cap_distances_match_the_wgsl_oracle() {
         compilation_options: Default::default(),
         cache: None,
     });
-    const CASES: u32 = 18;
+    const CASES: u32 = 21;
     let size = u64::from(CASES) * size_of::<u32>() as u64;
     let output = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
