@@ -45,6 +45,7 @@ export component DateTimePicker(
                     color: $AppTokens.status.danger_ink,
                     role: .alert,
                     aria_live: .polite,
+                    overflow_wrap: .anywhere,
                     selectable: true,
                 ) as export part date_error: Skin<Paint, Typography>
             } else {
@@ -53,6 +54,7 @@ export component DateTimePicker(
                     color: $AppTokens.status.danger_ink,
                     role: .alert,
                     aria_live: .polite,
+                    overflow_wrap: .anywhere,
                     selectable: true,
                 ) as export part time_error: Skin<Paint, Typography>
             }

@@ -18,7 +18,9 @@ export skin GridTileSkin {
         border_color: $AppTokens.accent.selection
     }
     when .drop_target { border_color: $AppTokens.status.info }
-    when .active { outline: { width: 1px, offset: -1px, color: $AppTokens.border.strong } }
+    when .active && !.focus_visible {
+        outline: { width: 1px, offset: -1px, color: $AppTokens.border.strong }
+    }
 }
 
 export skin GridCategorySkin {
@@ -118,7 +120,7 @@ export component DataGrid(
                             as export part empty: Skin<Paint, Typography>
                     }
                 }
-                flow(w: 100%, dir: .row, wrap: true, gap: $AppTokens.space.xs) {
+                flow(w: 100%, h: .fit, dir: .row, wrap: true, gap: $AppTokens.space.xs) {
                     slot category
                     slot tile
                 }

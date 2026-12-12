@@ -32,6 +32,9 @@ export theme studio_high_contrast for StudioTokens {
     scrub {
         fill = #23364B
     }
+    control {
+        disabled_opacity = 1.0
+    }
     border {
         hairline = #52525E
         subtle = #747484
@@ -40,6 +43,7 @@ export theme studio_high_contrast for StudioTokens {
         control = #A8A8BA
         strong = #DCDCE8
         focus = #FFD43B
+        choice_focus_width = 4px
     }
     rim {
         highlight = #FFFFFF29

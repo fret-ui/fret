@@ -4,7 +4,7 @@
 
 import "@fret_ui/app" as app
 
-export import "./_themes.fret"
+export import "./support/themes/index.fret"
 
 // Enable this host path when all four option adapters and their collection models are supplied.
 extern readonly windowed: Bool? = "virtual_collections.enabled"

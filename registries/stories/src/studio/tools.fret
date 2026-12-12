@@ -99,7 +99,7 @@ export component Story() {
                 text("View", font_size: $studio::StudioTokens.font.size_sm, selectable: false)
             }
             fill items {
-                studio::Submenu(item: view_menu) {
+                studio::Submenu(item: view_menu, h: .fit) {
                     on select(key) => set selection = action_label(key)
                 }
             }

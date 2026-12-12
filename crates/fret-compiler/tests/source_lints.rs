@@ -87,6 +87,11 @@ fn every_layout_perf_and_a11y_lint_uses_manifest_levels() {
         ),
         (
             "layout",
+            "shrinkable_scroll_child",
+            "export component App() { scroll_view(axis: .y, h: 80dp) { col { text(\"Row\") } } }\n",
+        ),
+        (
+            "layout",
             "aspect_ratio_overconstrained",
             "export component App() { row(size: 100dp, aspect_ratio: 2.0) }\n",
         ),
@@ -107,6 +112,11 @@ fn every_layout_perf_and_a11y_lint_uses_manifest_levels() {
             "a11y",
             "redundant_accessible_role",
             "export component App() { row(role: .button) { row(role: .button) } }\n",
+        ),
+        (
+            "a11y",
+            "nested_interactive_control",
+            "export component App() { button { col { row(role: .link) } } }\n",
         ),
         (
             "a11y",
@@ -159,6 +169,81 @@ fn every_layout_perf_and_a11y_lint_uses_manifest_levels() {
             forbid.diagnostics
         );
     }
+}
+
+#[test]
+fn scroll_child_lint_checks_the_scroll_axes_through_layout_and_component_boundaries() {
+    let rule = "shrinkable_scroll_child";
+    for (axis, sizing, expected) in [
+        (".y", "w: 80dp", Some(Severity::Warning)),
+        (".x", "h: 80dp", Some(Severity::Warning)),
+        (".both", "w: .fit, h: 1fr", Some(Severity::Warning)),
+        (".both", "w: .fit, h: clamp(0dp, .fit, 240dp)", None),
+        (".y", "h: 120dp", None),
+        (".x", "w: 120dp", None),
+        (".y", "skin: ContentSizing", None),
+    ] {
+        let source = format!(
+            r#"
+skin ContentSizing {{ h: .fit }}
+component Content() {{ col({sizing}) {{ text("Content") }} }}
+component Viewport() {{ scroll_view(axis: {axis}, w: 80dp, h: 80dp) {{ slot }} }}
+export component App(show: Bool) {{
+    Viewport() {{
+        if show {{ row(display: .contents) {{ Content() }} }}
+        text("Intrinsic leaf")
+    }}
+}}
+"#
+        );
+        let output = check(&source, "");
+        assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
+        assert_eq!(
+            lint(&output, rule),
+            expected,
+            "{axis}, {sizing}: {:#?}",
+            output.diagnostics
+        );
+    }
+}
+
+#[test]
+fn nested_interactive_lint_follows_owners_across_branches_and_components() {
+    let rule = "nested_interactive_control";
+    let definitions = r#"
+component Action() wraps headless::Button { row { slot } }
+component Inner() { row { col(role: .link) } }
+component RoleAction() { row(role: .button) { slot } }
+"#;
+    for (nodes, count) in [
+        ("Action() { frame { if show { Inner() } } }", 1),
+        ("button { frame { if show { Action() } } }", 1),
+        ("row(role: .link) { col { button } }", 1),
+        ("RoleAction() { frame { row(role: .textarea) } }", 1),
+        ("button { col { row(role: .menu_item_checkbox) } }", 1),
+        ("col { button; row { Action() }; Inner() }", 0),
+        ("button { row(a11y: .decorative) { text(\"Icon\") } }", 0),
+    ] {
+        let source = format!("{definitions}\nexport component App(show: Bool) {{ {nodes} }}\n");
+        let output = check(&source, "");
+        assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
+        assert_eq!(
+            output
+                .diagnostics
+                .iter()
+                .filter(|item| item.code == rule)
+                .count(),
+            count,
+            "{nodes}: {:#?}",
+            output.diagnostics
+        );
+    }
+
+    let wrapped = check(
+        "export component App() wraps headless::Button { row { frame { button } } }",
+        "",
+    );
+    assert_eq!(lint(&wrapped, rule), Some(Severity::Warning));
 }
 
 #[test]
@@ -376,4 +461,318 @@ export component App() {
         "{:#?}",
         valid.diagnostics
     );
+}
+
+fn assert_lint_count(source: &str, rule: &str, count: usize) {
+    let output = check(source, "");
+    assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
+    assert_eq!(
+        output
+            .diagnostics
+            .iter()
+            .filter(|item| item.code == rule)
+            .count(),
+        count,
+        "{source}\n{:#?}",
+        output.diagnostics,
+    );
+}
+
+#[test]
+fn virtual_extent_owns_the_row_axes_but_eager_rows_and_nested_viewports_keep_their_checks() {
+    for (axis, options, item_body, count) in [
+        (".y", "extent: 24dp", "row { text(\"Row\") }", 0),
+        (
+            ".both",
+            "row_extent: 24dp, col_extent: 60dp",
+            "frame { text(\"Cell\") }",
+            0,
+        ),
+        (".y", "extent: 24dp", "VirtualRow()", 0),
+        (
+            ".y",
+            "extent: 24dp",
+            "row { scroll_view(h: 80dp) { col } }",
+            1,
+        ),
+    ] {
+        assert_lint_count(
+            &format!(
+                r#"
+component VirtualRow() {{ row {{ text("Wrapped row") }} }}
+export component App(adapter: VirtualAdapter<Int>) {{
+    scroll_view(axis: {axis}, w: 120dp, h: 80dp) {{
+        for item in @virtual(adapter, {options}) {{ {item_body} }}
+    }}
+}}
+"#
+            ),
+            "shrinkable_scroll_child",
+            count,
+        );
+    }
+    assert_lint_count(
+        "export component App() { scroll_view(h: 80dp) { for item in [1, 2] key item { row } } }",
+        "shrinkable_scroll_child",
+        1,
+    );
+}
+
+#[test]
+fn scroll_slot_context_follows_named_fills_branches_and_transparent_relays() {
+    let definitions = r#"
+component Viewport(show: Bool) {
+    col {
+        scroll_view(w: 100dp, h: 80dp) {
+            if show { row(display: .contents) { slot body } } else { slot body }
+        }
+        col(h: .fit) { slot footer }
+    }
+}
+component Relay(show: Bool) {
+    Viewport(show: show) {
+        fill body(relay: true) { slot content }
+        fill footer(relay: true) { slot footer }
+    }
+}
+component Transparent() { row(display: .contents) { slot } }
+component Wrap(...root: Props<Layout>) { col(...root) { slot } }
+component Forward(...root: Props<Layout>) {
+    Wrap(...root) { fill(relay: true) { slot } }
+}
+component LockDisplay(...root: Props<Layout>) {
+    col(...root, display: .auto, h: .fit) { slot }
+}
+"#;
+    for (content, count) in [
+        (
+            "Relay(show: show) { fill content { col }; fill footer { col } }",
+            1,
+        ),
+        (
+            "Relay(show: show) { fill content { col(h: .fit) }; fill footer { col } }",
+            0,
+        ),
+        ("scroll_view(h: 80dp) { Transparent() { col } }", 1),
+        (
+            "scroll_view(h: 80dp) { Wrap(display: .contents) { col } }",
+            1,
+        ),
+        (
+            "scroll_view(axis: .x, w: 80dp) { Forward(display: .contents) { col(h: 20dp) } }",
+            1,
+        ),
+        (
+            "scroll_view(axis: .x, w: 80dp) { Forward(display: .contents) { col(w: .fit) } }",
+            0,
+        ),
+        (
+            "scroll_view(h: 80dp) { LockDisplay(display: .contents) { col } }",
+            0,
+        ),
+    ] {
+        assert_lint_count(
+            &format!("{definitions}\nexport component App(show: Bool) {{ {content} }}"),
+            "shrinkable_scroll_child",
+            count,
+        );
+    }
+}
+
+#[test]
+fn scroll_sizing_resolves_axis_overrides_skins_ratios_and_minima() {
+    let definitions = r#"
+skin FitBlock { h: .fit }
+skin AutoBlock { h: .auto }
+skin Ratio { w: 100dp; aspect_ratio: 2.0 }
+skin SpreadRatio { ...Ratio }
+skin ClearRatio { aspect_ratio: null }
+skin SpreadClearRatio { ...Ratio; aspect_ratio: null }
+component Skinned(...root: Props<Layout, Paint>) { col(skin: AutoBlock, ...root) }
+component Pre(...root: Props<Layout>) { col(h: .fit, ...root) }
+component Lock(...root: Props<Layout>) { col(...root, h: .fit) }
+component Chain(...root: Props<Layout>) { Lock(...root) }
+component LockInline(...root: Props<Layout>) { col(...root, w: .fit) }
+component LockBoth(...root: Props<Layout>) { col(...root, size: .fit) }
+component RatioBox(...root: Props<Layout>) { col(w: 80dp, ...root, aspect_ratio: 2.0) }
+"#;
+    for (axis, content, count) in [
+        ("y", "Pre(h: .auto)", 1),
+        ("y", "Pre(size: .auto)", 1),
+        ("y", "Lock(h: .auto)", 0),
+        ("y", "Chain(size: .auto)", 0),
+        ("both", "LockInline(size: .auto)", 1),
+        ("both", "LockBoth(size: .auto)", 0),
+        ("y", "Skinned(skin: FitBlock)", 0),
+        ("y", "Skinned(skin: FitBlock, h: .auto)", 1),
+        ("y", "RatioBox()", 0),
+        ("y", "RatioBox(w: .fit)", 1),
+        ("y", "col(skin: Ratio)", 0),
+        ("y", "Skinned(skin: SpreadRatio)", 0),
+        ("y", "Skinned(skin: [Ratio, AutoBlock])", 0),
+        ("y", "Skinned(skin: [Ratio, ClearRatio])", 1),
+        ("y", "Skinned(skin: [ClearRatio, Ratio])", 0),
+        ("y", "col(skin: SpreadClearRatio)", 1),
+        ("y", "col(skin: Ratio, aspect_ratio: null)", 1),
+        ("y", "Skinned(skin: Ratio, aspect_ratio: null)", 1),
+        (
+            "y",
+            "Skinned(skin: [Ratio, ClearRatio], aspect_ratio: 2.0)",
+            0,
+        ),
+        ("y", "col(h: flex_fit(1.0))", 1),
+        ("y", "col(h: clamp(max(0px, 0dp), 1fr, .unbounded))", 1),
+        ("y", "col(h: clamp(max(2px, 0px), 1fr, .unbounded))", 0),
+        ("y", "col(h: clamp(max(0px, minimum), 1fr, .unbounded))", 0),
+    ] {
+        assert_lint_count(
+            &format!(
+                "{definitions}\nexport component App(minimum: Length) {{ scroll_view(axis: .{axis}, w: 100dp, h: 80dp) {{ {content} }} }}"
+            ),
+            "shrinkable_scroll_child",
+            count,
+        );
+    }
+}
+
+#[test]
+fn nested_control_lint_respects_fills_and_part_delegation_and_detects_composite_targets() {
+    let definitions = r#"
+component Face(...root: Props<Paint>) {
+    row(...root) {
+        row as export part face { slot inside }
+        slot sibling
+    }
+}
+component Delegate() wraps headless::Button {
+    Face() as part trigger = face {
+        fill inside(relay: true) { slot inside }
+        fill sibling(relay: true) { slot sibling }
+    }
+}
+component DefaultAction() { row { slot { button } } }
+component ReplaceDefault() { DefaultAction() { text("Passive") } }
+component Group() wraps headless::CheckboxGroup {
+    col(value: [1u64]) { row(item_key: 1u64) as part item }
+}
+"#;
+    for (content, count) in [
+        (
+            "Delegate() { fill inside { button }; fill sibling { button } }",
+            1,
+        ),
+        (
+            "Delegate() { fill inside { text(\"Caption\") }; fill sibling { button } }",
+            0,
+        ),
+        ("button { DefaultAction() { text(\"Passive\") } }", 0),
+        ("button { ReplaceDefault() }", 0),
+        ("button { DefaultAction() }", 1),
+        ("button { Group() }", 1),
+        (
+            "button { radio_group(value: 1u64) { row(item_key: 1u64) as part item } }",
+            1,
+        ),
+        (
+            "button { row(focus_mode: .all) { on press => emit self::act() } }",
+            1,
+        ),
+        ("toolbar { button }", 0),
+    ] {
+        assert_lint_count(
+            &format!("{definitions}\nexport component App() {{ event act()\n {content} }}"),
+            "nested_interactive_control",
+            count,
+        );
+    }
+}
+
+#[test]
+fn nested_control_lint_uses_explicit_native_and_slot_triggers() {
+    let definitions = r#"
+component Action() wraps headless::Button {
+    row {
+        slot action(part: trigger) { row }
+        slot other
+    }
+}
+component Relay() {
+    Action() {
+        fill action(relay: true) { slot action }
+        fill other(relay: true) { slot other }
+    }
+}
+"#;
+    for (content, count) in [
+        ("base_button { row as part trigger; row(role: .link) }", 0),
+        (
+            "base_button { row as part trigger { row(role: .link) }; row(role: .link) }",
+            1,
+        ),
+        ("base_button { base_button { row as part trigger } }", 1),
+        ("Action() { fill other { row(role: .link) } }", 0),
+        (
+            "Action() { fill action { row(role: .link) }; fill other { button } }",
+            0,
+        ),
+        (
+            "Action() { fill action { row { row(role: .link) } }; fill other { button } }",
+            1,
+        ),
+        (
+            "Relay() { fill action { row { button } }; fill other { button } }",
+            1,
+        ),
+    ] {
+        assert_lint_count(
+            &format!("{definitions}\nexport component App() {{ {content} }}"),
+            "nested_interactive_control",
+            count,
+        );
+    }
+}
+
+#[test]
+fn nested_control_lint_only_inherits_choice_ownership_within_items() {
+    for (controller, tag, value) in [
+        ("CheckboxGroup", "checkbox_group", "[1u64]"),
+        ("RadioGroup", "radio_group", "1u64"),
+        ("ToggleGroup", "toggle_group", "[1u64]"),
+    ] {
+        let definitions = format!(
+            r#"
+component Group() wraps headless::{controller} {{
+    col(value: {value}) {{
+        row(item_key: 1u64) as part item {{ slot content }}
+        slot other
+    }}
+}}
+"#
+        );
+        for (content, count) in [
+            (
+                format!(
+                    "{tag}(value: {value}) {{ row(item_key: 1u64) as part item {{ button }} }}"
+                ),
+                1,
+            ),
+            (
+                format!(
+                    "{tag}(value: {value}) {{ col {{ row(item_key: 1u64) as part item; button }} }}"
+                ),
+                0,
+            ),
+            (
+                "Group() { fill content { button }; fill other { button } }".into(),
+                1,
+            ),
+            ("Group() { fill other { button } }".into(), 0),
+        ] {
+            assert_lint_count(
+                &format!("{definitions}\nexport component App() {{ {content} }}"),
+                "nested_interactive_control",
+                count,
+            );
+        }
+    }
 }

@@ -96,7 +96,7 @@ export component RegistryStudio() {
             palette == .Light ? studio_light : palette == .Slate ? slate_dark : palette == .HighContrast ? studio_high_contrast : studio_dark,
             density == .Touch ? touch : density == .Comfortable ? studio_comfortable : compact,
         ]) {
-        col(w: 1fr, gap: 8dp) {
+        col(w: 1fr, h: .fit, gap: 8dp) {
             Gallery(w: 1fr, h: 740dp, palette <=> palette, density <=> density)
             MenuBar(menus: [{ id: 1u64, label: "File", items: [{ id: 2u64, label: "Open scene" }] }])
             Breadcrumb(items: [{ id: 1u64, label: "Scenes" }, { id: 2u64, label: "Observatory" }])

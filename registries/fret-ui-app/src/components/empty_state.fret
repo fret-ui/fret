@@ -25,8 +25,13 @@ export component EmptyState(
         a11y_label: title,
     ) as export part root: Skin<Paint, Typography> {
         if let glyph = icon {
-            frame(w: 40px, h: 40px, radius: $AppTokens.radius.md, bg: $AppTokens.surface.elevated)
-                as export part icon: Skin<Paint> {
+            frame(
+                w: 40px,
+                h: 40px,
+                radius: $AppTokens.radius.md,
+                bg: $AppTokens.surface.elevated,
+                a11y: .decorative,
+            ) as export part icon: Skin<Paint> {
                 Icon(
                     glyph: glyph,
                     size: 20px,

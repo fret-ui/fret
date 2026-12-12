@@ -5,7 +5,7 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
-import { IconButton } from "./icon_button.fret"
+import { StudioIconButtonSkin } from "./icon_button.fret"
 
 import { OutlinerItem, OutlinerPoolRow, OutlinerRow } from "./outliner_row.fret"
 
@@ -50,6 +50,12 @@ export(package) component TreeOutlinerPoolRow() {
     }
 }
 
+action outliner_visibility(String) = "studio.outliner.visibility"
+
+action outliner_lock(String) = "studio.outliner.lock"
+
+action outliner_layer(String) = "studio.outliner.layer"
+
 export(package) component WorkbenchOutlinerPoolRow() {
     state row_key: String = ""
     state label: String = ""
@@ -62,14 +68,22 @@ export(package) component WorkbenchOutlinerPoolRow() {
         export part input = input: Skin<Paint, Typography>
         export part label = label: Skin<Paint, Typography>
         fill accessories {
-            IconButton(
-                label: f"Hide {label}",
-                icon: $Icons.eye,
-                icon_color: $StudioTokens.text.secondary,
-            )
-            IconButton(label: f"Lock {label}", icon: $Icons.unlock)
-            IconButton(label: f"Change layer for {label}", icon: $Icons.layers)
-                as export part layer = trigger: Skin<Paint>
+            button(key: "visibility", skin: StudioIconButtonSkin, a11y_label: f"Hide {label}") {
+                on click => emit outliner_visibility(row_key)
+                icon($Icons.eye, size: 16px, anchor: .center, a11y: .decorative, hit: .none)
+            }
+            button(key: "lock", skin: StudioIconButtonSkin, a11y_label: f"Lock {label}") {
+                on click => emit outliner_lock(row_key)
+                icon($Icons.unlock, size: 16px, anchor: .center, a11y: .decorative, hit: .none)
+            }
+            button(
+                key: "layer",
+                skin: StudioIconButtonSkin,
+                a11y_label: f"Change layer for {label}",
+            ) as export part layer: Skin<Paint> {
+                on click => emit outliner_layer(row_key)
+                icon($Icons.layers, size: 16px, anchor: .center, a11y: .decorative, hit: .none)
+            }
         }
     }
 }
@@ -133,7 +147,7 @@ export component TreeOutliner(
     OutlinerTree &outline(
         label: label,
         selection <=>? selection,
-        row_template: items == null ? row_template : null,
+        row_template: items == null && !empty ? row_template : null,
         row_capacity: row_capacity,
         drag_kind: drag_kind,
         swipe_toggle: swipe_toggle,
@@ -174,24 +188,23 @@ export component TreeOutliner(
             focusable: false,
         ) as export part viewport: Skin<Paint> {
             if empty {
-                slot empty {
-                    text(
-                        empty_label,
-                        color: $StudioTokens.text.secondary,
-                        pad: $StudioTokens.space.sm,
-                        selectable: false,
-                    )
+                col(w: 1fr, h: .fit) as export part content: Skin<Layout, Paint> {
+                    slot empty {
+                        text(
+                            empty_label,
+                            color: $StudioTokens.text.secondary,
+                            pad: $StudioTokens.space.sm,
+                            selectable: false,
+                        )
+                    }
                 }
-            }
-            if let inline_items = items {
+            } else if let inline_items = items {
                 col(w: 1fr, h: .fit) as export part content: Skin<Layout, Paint> {
                     slot rows {
-                        if !empty {
-                            for item in inline_items key item.id {
-                                TreeOutlinerRow(item: item) as part item {
-                                    on rename(key, label) => emit self::rename(key, label)
-                                    on expand(key) => emit self::expand(key)
-                                }
+                        for item in inline_items key item.id {
+                            TreeOutlinerRow(item: item) as part item {
+                                on rename(key, label) => emit self::rename(key, label)
+                                on expand(key) => emit self::expand(key)
                             }
                         }
                     }

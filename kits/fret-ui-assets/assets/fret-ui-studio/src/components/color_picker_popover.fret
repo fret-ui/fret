@@ -227,6 +227,7 @@ component ColorPickerControls(
 
     col(
         w: 1fr,
+        h: .fit,
         gap: $StudioTokens.space.md,
         key: "color-picker-controls",
         picker_view <=>? picker_view,
@@ -558,6 +559,7 @@ export component ColorPickerPopover(
                             hex_error,
                             w: 1fr,
                             color: $StudioTokens.status.danger,
+                            overflow_wrap: .anywhere,
                             selectable: true,
                             a11y_role: .status,
                             aria_valuetext: hex_error,

@@ -18,6 +18,7 @@ export component Switch(
         gap: $AppTokens.space.md,
         align_y: .center,
         radius: $AppTokens.radius.sm,
+        cursor: .pointer,
         border: { width: 1px, color: #00000000 },
         skin: FocusSkin(invalid: aria_invalid),
         ...root,
@@ -28,6 +29,10 @@ export component Switch(
         when .hover && !.disabled { bg: $AppTokens.surface.hover }
         when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
         when aria_invalid || .invalid { border_color: $AppTokens.status.danger }
+        when .focus_visible && !.disabled && !aria_invalid && !.invalid {
+            border_color: $AppTokens.border.focus
+        }
+        when .disabled { opacity: 0.55; cursor: .auto }
         text(label, selectable: false) as export part label: Skin<Paint, Typography>
         row &track(
             key: "switch_track",

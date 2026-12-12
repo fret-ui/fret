@@ -4,7 +4,7 @@
 
 import "@fret_ui/app" as app
 
-export import "./_themes.fret"
+export import "./support/themes/index.fret"
 
 export component Story() {
     state page: Int = 1

@@ -462,7 +462,7 @@ pub(super) fn flow_roots(node: &SyntaxNode) -> Vec<ast::Node> {
                 }
             }
             K::IfNode | K::MatchNode => pending.extend(branches(&item).flatten()),
-            K::Body | K::NodeBody => pending.extend(item.children()),
+            K::ComponentBody | K::Body | K::NodeBody => pending.extend(item.children()),
             _ => {}
         }
     }

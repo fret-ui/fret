@@ -189,6 +189,11 @@ export skin ButtonSkin(variant: ButtonVariant = .Solid) {
         when .invalid && variant == .Destructive { border_color: $AppTokens.border.focus }
         when .invalid && variant == .DestructiveSolid {
             border_color: $AppTokens.status.danger_on_solid
+            outline: {
+                width: $AppTokens.focus.halo_width,
+                offset: 2px,
+                color: with_alpha($AppTokens.status.danger, $AppTokens.focus.halo_alpha),
+            }
         }
     }
 }

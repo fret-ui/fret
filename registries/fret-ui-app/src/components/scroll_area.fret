@@ -46,6 +46,8 @@ export component ScrollArea(
             a11y_label: label,
         ) as export part viewport: Skin<Paint> {
             flow(
+                w: orientation == "vertical" ? 100% : .fit,
+                h: orientation == "horizontal" ? 100% : .fit,
                 dir: orientation == "horizontal" ? .row : .col,
                 reverse: reverse,
                 cross_stretch: true,

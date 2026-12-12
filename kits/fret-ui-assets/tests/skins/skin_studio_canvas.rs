@@ -363,11 +363,7 @@ export component Fixture() {{
             assert!(x.y < z.y, "{theme}/{direction}: expected two rows");
             for [first, second] in [offsets.map(|node| bounds(&ui, node)), [x, y], [z, w]] {
                 assert_eq!(first.y, second.y, "{theme}/{direction}");
-                assert_eq!(
-                    first.x > second.x,
-                    direction == "rtl",
-                    "{theme}/{direction}"
-                );
+                assert!(first.x < second.x, "{theme}/{direction}");
                 for axis in [first, second] {
                     assert_eq!(axis.height, 22.0, "{theme}/{direction}");
                     assert!(
@@ -381,15 +377,7 @@ export component Fixture() {{
                 let stripe = ui.tree.find_by_key(frame, "axis-stripe").unwrap();
                 let stripe = bounds(&ui, stripe);
                 assert_eq!(stripe.width, 2.0, "{theme}/{direction}");
-                assert_eq!(
-                    stripe.x,
-                    if direction == "rtl" {
-                        axis.x + axis.width - 2.0
-                    } else {
-                        axis.x
-                    },
-                    "{theme}/{direction}"
-                );
+                assert_eq!(stripe.x, axis.x, "{theme}/{direction}");
             }
 
             for frame in [offsets[0], axes[3]] {

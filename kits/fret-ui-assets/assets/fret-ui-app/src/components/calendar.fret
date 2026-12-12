@@ -76,6 +76,7 @@ export component Calendar(
 ) wraps headless::Calendar {
     col(
         w: clamp(0dp, 100%, 352px),
+        h: .fit,
         gap: $AppTokens.space.sm,
         pad: embedded ? 0px : $AppTokens.space.sm,
         ...root,
@@ -232,7 +233,7 @@ export component CalendarBody(
                                     outline: {
                                         width: 2px,
                                         offset: -2px,
-                                        color: $AppTokens.border.focus,
+                                        color: day.is_selected || day.is_range_start || day.is_range_end ? $AppTokens.text.on_selection : $AppTokens.border.focus,
                                     }
                                 }
                             }

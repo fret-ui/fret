@@ -50,6 +50,9 @@ skin MenuEntrySkin {
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
     when .disabled { color: $AppTokens.text.disabled; cursor: .default }
+    when .focus_visible && .disabled {
+        outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
+    }
 }
 
 component MenuCaption(item: MenuItem, ...root: Props<Layout, Paint, Typography>) {
@@ -321,7 +324,9 @@ component MenuLeaves(items: List<MenuItem> = [], selected: RowKey?, close_on_sel
                     size: 14px,
                     color: $AppTokens.text.disabled,
                     a11y: .decorative,
-                )
+                ) {
+                    when .rtl { transform: { scale_x: -1.0 } }
+                }
             }
         } else {
             MenuEntry(item: item, selected: selected, close_on_select: close_on_select)

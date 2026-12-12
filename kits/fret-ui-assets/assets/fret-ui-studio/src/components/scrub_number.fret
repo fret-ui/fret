@@ -181,9 +181,14 @@ export(package) component ScrubField<Value>(
                 ) {}
             }
         }
-        text("", w: 1fr, display: .none, color: $StudioTokens.status.danger, selectable: true)
-            as part feedback
-            @visual_from(&scrub, .invalid) {
+        text(
+            "",
+            w: 1fr,
+            display: .none,
+            color: $StudioTokens.status.danger,
+            overflow_wrap: .anywhere,
+            selectable: true,
+        ) as part feedback @visual_from(&scrub, .invalid) {
             when .invalid { display: .auto }
         }
     }

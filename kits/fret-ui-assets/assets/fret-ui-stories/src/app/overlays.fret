@@ -4,7 +4,7 @@
 
 import "@fret_ui/app" as app
 
-export import "./_themes.fret"
+export import "./support/themes/index.fret"
 
 const commands: List<app::CommandItem> = [
     { id: 1u64, label: "Check project diagnostics", detail: "cargo check", shortcut: "Ctrl+K" },

@@ -126,7 +126,7 @@ export component InventoryGrid(
 ) {
     event activate(RowKey)
 
-    let card_width = 56dp * $GameViewportTokens.scale
+    let card_width = max(56dp, 4.5rem) * $GameViewportTokens.scale
     let gap = $GameTokens.space_sm * $GameViewportTokens.scale
     flow &inventory(
         dir: .row,

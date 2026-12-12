@@ -22,6 +22,7 @@ export component Stepper(
     flow(
         dir: .row,
         wrap: true,
+        align_y: .center,
         gap: $AppTokens.space.xs,
         ...root,
         role: .navigation,

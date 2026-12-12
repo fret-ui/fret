@@ -52,7 +52,7 @@ export component PreviewInspector(
     PropertyGroup(label: "Preview", ...root) as export part inspector = group: Skin<Paint> {
         fill {
             PropertyRow(label: "Preview Mesh", reason: reason) {
-                fill control(_, _, _, _) {
+                fill control {
                     AssetPickerPopover(
                         open <=>? open,
                         query <=>? query,
@@ -75,7 +75,7 @@ export component PreviewInspector(
                 }
             }
             PropertyRow(label: "Source Mesh", read_only: true) {
-                fill control(_, _, _, _) {
+                fill control {
                     text("Built-in", color: $StudioTokens.text.secondary, selectable: true)
                 }
             }

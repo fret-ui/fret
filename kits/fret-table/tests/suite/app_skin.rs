@@ -438,3 +438,73 @@ fn row_and_cell_selection_remain_distinct_from_hover_and_focus_in_each_palette()
         }
     }
 }
+
+#[test]
+fn elastic_header_reserves_the_full_hit_area_at_one_and_two_times_in_both_directions() {
+    use fret_core::layout::{Direction, ViewportMetrics};
+
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let (mut ui, mut tables) = mount(
+            "high_contrast",
+            r#"DataTable(w: 180px, columns: [{ id: 1u64, label: "Name" }, { id: 2u64, label: "Qty" }])"#,
+        );
+        ui.tree.set_root_language(direction, None);
+        let viewport = keyed(&ui, "data_table_viewport");
+        let header = keyed(&ui, "data_table_columns");
+        let table = tables.get_mut(viewport).unwrap();
+        table
+            .table
+            .set_columns([1, 2].map(|id| ColumnDef::new(column_key(id), 80.0)).into())
+            .unwrap();
+        table.table.set_rows([Row::new("first")].into()).unwrap();
+        let mut normal = 0.0;
+        for scale in [1.0, 2.0] {
+            let mut metrics = ViewportMetrics::new([200.0, 160.0]);
+            metrics.root_font_size *= scale;
+            ui.set_viewport(metrics);
+            ui.pump(Duration::ZERO).unwrap();
+            let bounds = ui.tree.bounds(viewport).unwrap();
+            let window = table.window(
+                &ui.tree,
+                WindowRequest {
+                    viewport: [f64::from(bounds.width), f64::from(bounds.height)],
+                    ..Default::default()
+                },
+            );
+            table
+                .reconcile_nodes(&mut ui.tree, &window, |_, _| {})
+                .unwrap();
+            ui.layout();
+            let reserved = ui.tree.bounds(header).unwrap();
+            if scale == 1.0 {
+                normal = reserved.height;
+                assert!(normal >= 30.0);
+            } else {
+                assert!(reserved.height > normal, "{direction:?}: {reserved:?}");
+            }
+            for id in [1, 2] {
+                let head = heading(&ui, id);
+                let clip = ui.tree.parent(head).unwrap();
+                let divider = ui.tree.find_by_key(clip, "data_table_resize").unwrap();
+                let grip = ui.tree.bounds(divider).unwrap();
+                assert_eq!(grip.height, reserved.height, "{direction:?}/{scale}");
+                let center = [grip.x + grip.width / 2.0, grip.y + grip.height / 2.0];
+                assert_eq!(
+                    ui.tree.hit_test(ui.root(), center),
+                    Some(divider),
+                    "{direction:?}/{scale}"
+                );
+                let cell = table
+                    .cell_node(&CellKey {
+                        row: "first".into(),
+                        column: column_key(id),
+                    })
+                    .unwrap();
+                let head = ui.tree.bounds(head).unwrap();
+                let cell = ui.tree.bounds(cell).unwrap();
+                assert_eq!((head.x, head.width), (cell.x, cell.width));
+                assert!(head.y + head.height <= cell.y);
+            }
+        }
+    }
+}

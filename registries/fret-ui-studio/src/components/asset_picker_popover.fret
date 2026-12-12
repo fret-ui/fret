@@ -49,9 +49,7 @@ export component AssetPickerRow(
         a11y_label: label,
     ) as export part item: Skin<Paint> {
         text(label, w: 1fr, truncate: true, selectable: false)
-            as export part label: Skin<Paint, Typography> {
-            when .disabled { color: $StudioTokens.text.disabled }
-        }
+            as export part label: Skin<Paint, Typography>
     }
 }
 
@@ -62,9 +60,7 @@ export(package) component AssetPickerPoolRow() {
     row(w: 1fr, align_y: .center, skin: AssetPickerOptionSkin, item_key: row_key, a11y_label: label)
         as export part item: Skin<Paint> {
         text(label, w: 1fr, truncate: true, selectable: false)
-            as export part label: Skin<Paint, Typography> {
-            when .disabled { color: $StudioTokens.text.disabled }
-        }
+            as export part label: Skin<Paint, Typography>
     }
 }
 

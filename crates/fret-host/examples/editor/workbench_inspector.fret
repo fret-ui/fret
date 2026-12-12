@@ -208,7 +208,7 @@ component ToggleField(
 }
 
 component VectorRow(path: String, label: String, size: Int, caps: NumericCaps, step: Number) {
-    grid(key: "axes", w: 1fr, cols: [1fr, 1fr], gap: $StudioTokens.space.xs)
+    grid(key: "axes", w: 1fr, cols: [1fr, 1fr], direction: .ltr, gap: $StudioTokens.space.xs)
         @container(axis: .inline) {
         when size == 3 { cols: [1fr, 1fr, 1fr] }
         when size == 4 && container.w >= 246dp { cols: [1fr, 1fr, 1fr, 1fr] }
@@ -317,7 +317,7 @@ export component PropertyInspector() {
                             ) {
                                 on reset => emit revert(item.id)
                                 on keyframe => emit keyframe(item.id)
-                                fill control(_, _, _, _) {
+                                fill control {
                                     row(w: .fill, align_y: .center, gap: $StudioTokens.space.xs) {
                                         if item.optional == true {
                                             button(
@@ -439,7 +439,7 @@ export component PropertyInspector() {
                             }
                         } else if item.role == "map-key" {
                             PropertyRow(label: "Key", label_indent: 8dp) {
-                                fill control(_, _, _, _) {
+                                fill control {
                                     row(w: .fill, gap: $StudioTokens.space.xs) {
                                         text_input(
                                             key: "map-key-edit",

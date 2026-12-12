@@ -62,6 +62,7 @@ export component Breadcrumb(
                     h: clamp(24dp, .fit, 56dp),
                     truncate: true,
                     color: $StudioTokens.text.primary,
+                    selectable: false,
                 ) as export part current: Skin<Paint, Typography>
             } else {
                 button(w: .fit, skin: BreadcrumbButtonSkin, a11y_label: item.label)

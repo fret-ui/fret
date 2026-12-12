@@ -12,6 +12,7 @@ use super::super::nodes::{Controller, RootController, controller_stale_config_al
 use super::{
     CAP_LAYOUT, CAP_TYPOGRAPHY, Source, actual, actual_value, branches, directives, dot,
     has_directive, key, literal, measure, milliseconds, name, named_argument, property_caps,
+    slots::{Fill, fills, flow_roots},
     ungroup,
 };
 
@@ -149,6 +150,7 @@ impl Axis {
 enum Sizing {
     Auto,
     Fit,
+    FlexFit,
     Stretch,
     Fixed,
     Relative,
@@ -160,6 +162,7 @@ struct Size {
     kind: Sizing,
     min: Option<(f64, &'static str)>,
     max: Option<(f64, &'static str)>,
+    zero_min: bool,
 }
 
 impl Size {
@@ -168,11 +171,23 @@ impl Size {
             kind,
             min: None,
             max: None,
+            zero_min: true,
         }
     }
 
     fn empty_stretch(self) -> bool {
         self.kind == Sizing::Stretch && self.min.is_none_or(|(min, _)| min <= 0.0)
+    }
+
+    fn shrinkable(self) -> bool {
+        matches!(self.kind, Sizing::Auto | Sizing::Stretch | Sizing::FlexFit) && self.zero_min
+    }
+
+    fn definite(self) -> bool {
+        matches!(
+            self.kind,
+            Sizing::Fixed | Sizing::Relative | Sizing::Stretch
+        )
     }
 
     fn short_touch_target(self) -> bool {
@@ -199,25 +214,26 @@ fn classify(source: Source<'_>, expression: Expr) -> Size {
             _ => Sizing::Unknown,
         });
     }
-    if let Expr::Call(call) = &expression
-        && call.name().map(name).as_deref() == Some("clamp")
-    {
-        let mut args = call.arguments().filter_map(|arg| arg.value());
-        let Some(minimum) = args.next() else {
-            return Size::plain(Sizing::Unknown);
-        };
-        let Some(preferred) = args.next() else {
-            return Size::plain(Sizing::Unknown);
-        };
-        let Some(maximum) = args.next() else {
-            return Size::plain(Sizing::Unknown);
-        };
-        // A nested clamp still uses the classification of its preferred term.
-        return Size {
-            kind: classify(source, preferred).kind,
-            min: measure(source, &minimum),
-            max: measure(source, &maximum),
-        };
+    if let Expr::Call(call) = &expression {
+        match call.name().map(name).as_deref() {
+            Some("flex_fit") => return Size::plain(Sizing::FlexFit),
+            Some("clamp") => {
+                let mut args = call.arguments().filter_map(|arg| arg.value());
+                if let (Some(minimum), Some(preferred), Some(maximum)) =
+                    (args.next(), args.next(), args.next())
+                {
+                    let min = measure(source, &minimum);
+                    let preferred = classify(source, preferred);
+                    return Size {
+                        kind: preferred.kind,
+                        min,
+                        max: measure(source, &maximum),
+                        zero_min: preferred.zero_min && nonpositive(source, &minimum),
+                    };
+                }
+            }
+            _ => {}
+        }
     }
     if let Some((value, unit)) = measure(source, &expression) {
         return match unit {
@@ -225,13 +241,13 @@ fn classify(source: Source<'_>, expression: Expr) -> Size {
             "%" => Size::plain(Sizing::Relative),
             "dp" | "px" | "rem" | "vw" | "vh" | "vmin" | "vmax" => Size {
                 kind: Sizing::Fixed,
-                min: None,
                 max: Some((value, unit)),
+                ..Size::plain(Sizing::Fixed)
             },
             "" if value == 0.0 => Size {
                 kind: Sizing::Fixed,
-                min: None,
                 max: Some((0.0, "dp")),
+                ..Size::plain(Sizing::Fixed)
             },
             _ => Size::plain(Sizing::Unknown),
         };
@@ -239,36 +255,68 @@ fn classify(source: Source<'_>, expression: Expr) -> Size {
     Size::plain(Sizing::Unknown)
 }
 
-fn skin_axis_size(source: Source<'_>, node: &ast::Node, axis: Axis) -> Option<Size> {
-    let skin_expr = actual(node, "skin")?;
-    let expr = ungroup(skin_expr)?;
-    let skin_name = match &expr {
-        Expr::Name(n) => name(n.name()?),
-        Expr::Call(call) => name(call.name()?),
-        _ => return None,
-    };
-    let (_, definition) = source.resolve(&skin_name)?;
-    if definition.kind() != K::Skin {
-        return None;
+fn nonpositive(source: Source<'_>, value: &Expr) -> bool {
+    measure(source, value).is_some_and(|(value, _)| value <= 0.0)
+        || matches!(ungroup(value.clone()), Some(Expr::Call(call))
+        if call.name().map(name).as_deref() == Some("max")
+            && call.arguments().filter_map(|arg| arg.value()).all(|arg| {
+                measure(source, &arg).is_some_and(|(value, _)| value <= 0.0)
+            }))
+}
+
+type SourcedValue<'a> = (Source<'a>, Expr);
+
+enum SkinValue<'a> {
+    Value(SourcedValue<'a>),
+    Unknown,
+}
+
+fn skin_expr_value<'a>(
+    source: Source<'a>,
+    value: Expr,
+    properties: &[&str],
+    budget: &mut usize,
+) -> Option<SkinValue<'a>> {
+    match ungroup(value)? {
+        Expr::Name(value) => skin_value(source, &name(value.name()?), properties, budget),
+        Expr::Call(value) => skin_value(source, &name(value.name()?), properties, budget),
+        Expr::List(list) => list
+            .items()
+            .filter_map(|item| match item {
+                ast::ListItem::Value(value) => skin_expr_value(source, value, properties, budget),
+                ast::ListItem::Spread(_) => Some(SkinValue::Unknown),
+            })
+            .last(),
+        Expr::Literal(value) if value.value().is_some_and(|token| token.text() == "null") => None,
+        _ => Some(SkinValue::Unknown),
     }
-    let mut resolved = None;
-    for child in definition.children() {
-        if child.kind() == K::Body || child.kind() == K::SkinBody {
-            for item in child.children() {
-                if let Some(prop) = ast::Property::cast(item)
-                    && let (Some(prop_key), Some(prop_val)) = (prop.key(), prop.value())
-                {
-                    let prop_name = key(Some(prop_key));
-                    if prop_name.as_deref() == Some(axis.key())
-                        || prop_name.as_deref() == Some("size")
-                    {
-                        resolved = Some(classify(source, prop_val));
-                    }
-                }
+}
+
+fn skin_value<'a>(
+    source: Source<'a>,
+    skin: &str,
+    properties: &[&str],
+    budget: &mut usize,
+) -> Option<SkinValue<'a>> {
+    if *budget == 0 {
+        return Some(SkinValue::Unknown);
+    }
+    *budget -= 1;
+    let (source, definition) = source.resolve(skin)?;
+    ast::Skin::cast(definition.clone())?
+        .body()?
+        .items()
+        .filter_map(|item| {
+            if let Some(spread) = ast::SkinSpread::cast(item.syntax().clone()) {
+                return skin_value(source, &name(spread.name()?), properties, budget);
             }
-        }
-    }
-    resolved
+            let property = ast::Property::cast(item.syntax().clone())?;
+            if !properties.contains(&key(property.key())?.as_str()) {
+                return None;
+            }
+            Some(SkinValue::Value((source, property.value()?)))
+        })
+        .last()
 }
 
 fn spacer_size(source: Source<'_>, node: &ast::Node) -> Size {
@@ -285,18 +333,113 @@ fn spacer_size(source: Source<'_>, node: &ast::Node) -> Size {
     }
 }
 
-fn node_size(source: Source<'_>, node: &ast::Node, axis: Axis, parent_main: Option<Axis>) -> Size {
-    if node.name().map(name).as_deref() == Some("spacer") && parent_main == Some(axis) {
-        return spacer_size(source, node);
+#[derive(Clone, Default)]
+struct LayoutProps<'a> {
+    axes: [Option<SourcedValue<'a>>; 2],
+    skin: Option<SourcedValue<'a>>,
+    anchor: Option<SourcedValue<'a>>,
+    aspect_ratio: Option<SourcedValue<'a>>,
+    display: Option<SourcedValue<'a>>,
+}
+
+impl<'a> LayoutProps<'a> {
+    fn resolve(source: Source<'a>, node: &ast::Node, caller: &Self) -> Self {
+        let mut props = Self::default();
+        for item in node.actuals().iter().flat_map(ast::Actuals::items) {
+            match item {
+                ast::PropertyArgument::Argument(arg) => {
+                    let (Some(property), Some(value)) = (key(arg.key()), actual_value(&arg)) else {
+                        continue;
+                    };
+                    let value = Some((source, value));
+                    match property.as_str() {
+                        "w" => props.axes[0] = value,
+                        "h" => props.axes[1] = value,
+                        "size" => props.axes = [value.clone(), value],
+                        "skin" => props.skin = value,
+                        "anchor" => props.anchor = value,
+                        "aspect_ratio" => props.aspect_ratio = value,
+                        "display" => props.display = value,
+                        _ => {}
+                    }
+                }
+                ast::PropertyArgument::Spread(_) => {
+                    for (axis, value) in props.axes.iter_mut().zip(&caller.axes) {
+                        if value.is_some() {
+                            axis.clone_from(value);
+                        }
+                    }
+                    for (property, value) in [
+                        (&mut props.skin, &caller.skin),
+                        (&mut props.anchor, &caller.anchor),
+                        (&mut props.aspect_ratio, &caller.aspect_ratio),
+                        (&mut props.display, &caller.display),
+                    ] {
+                        if value.is_some() {
+                            property.clone_from(value);
+                        }
+                    }
+                }
+            }
+        }
+        props
     }
-    if let Some(value) = actual(node, axis.key()).or_else(|| actual(node, "size")) {
-        classify(source, value)
-    } else if actual(node, "anchor").as_ref().and_then(dot).as_deref() == Some("fill") {
-        Size::plain(Sizing::Stretch)
-    } else if let Some(skin_size) = skin_axis_size(source, node, axis) {
-        skin_size
+
+    fn size(&self, axis: Axis) -> Size {
+        if let Some((source, value)) = &self.axes[axis as usize] {
+            classify(*source, value.clone())
+        } else if self
+            .anchor
+            .as_ref()
+            .and_then(|(_, value)| dot(value))
+            .as_deref()
+            == Some("fill")
+        {
+            Size::plain(Sizing::Stretch)
+        } else {
+            match self.skin_value(&[axis.key(), "size"]) {
+                Some(SkinValue::Value((source, value))) => classify(source, value),
+                Some(SkinValue::Unknown) => Size::plain(Sizing::Unknown),
+                None => Size::plain(Sizing::Auto),
+            }
+        }
+    }
+
+    fn skin_value(&self, properties: &[&str]) -> Option<SkinValue<'a>> {
+        let (source, value) = self.skin.as_ref()?;
+        skin_expr_value(*source, value.clone(), properties, &mut 1024)
+    }
+
+    fn aspect_ratio(&self) -> Option<SourcedValue<'a>> {
+        self.aspect_ratio
+            .clone()
+            .or_else(|| match self.skin_value(&["aspect_ratio"])? {
+                SkinValue::Value(ratio) => Some(ratio),
+                SkinValue::Unknown => None,
+            })
+    }
+
+    fn display(&self) -> Option<String> {
+        self.display.as_ref().and_then(|(_, value)| dot(value))
+    }
+}
+
+fn positive_aspect_ratio((source, value): &SourcedValue<'_>) -> bool {
+    measure(*source, value)
+        .is_some_and(|(value, unit)| unit.is_empty() && value.is_finite() && value > 0.0)
+}
+
+fn node_size(
+    source: Source<'_>,
+    node: &ast::Node,
+    props: &LayoutProps<'_>,
+    axis: Axis,
+    parent_main: Option<Axis>,
+) -> Size {
+    if node.name().map(name).as_deref() == Some("spacer") && parent_main == Some(axis) {
+        spacer_size(source, node)
     } else {
-        Size::plain(Sizing::Auto)
+        props.size(axis)
     }
 }
 
@@ -316,6 +459,61 @@ fn main_axis(node: &ast::Node) -> Option<Axis> {
         },
         _ => None,
     }
+}
+
+fn component_call<'a>(
+    source: Source<'a>,
+    node: &ast::Node,
+) -> Option<(Source<'a>, ast::Component)> {
+    let (source, definition) = source.resolve(&name(node.name()?))?;
+    Some((source, ast::Component::cast(definition.clone())?))
+}
+
+fn component_root(component: &ast::Component) -> Option<ast::Node> {
+    let mut roots = flow_roots(component.body()?.syntax());
+    if roots.len() == 1 { roots.pop() } else { None }
+}
+
+fn scroll_axes(node: &ast::Node) -> [bool; 2] {
+    match actual(node, "axis").as_ref().and_then(dot).as_deref() {
+        Some("x") => [true, false],
+        Some("y") => [false, true],
+        Some("both") => [true, true],
+        // A computed axis can scroll in either dimension. A missing axis defaults to y.
+        _ => [actual(node, "axis").is_some(), true],
+    }
+}
+
+fn shrinkable_scroll_child(mut source: Source<'_>, mut node: ast::Node, axes: [bool; 2]) -> bool {
+    let mut caller = LayoutProps::default();
+    for _ in 0..64 {
+        let props = LayoutProps::resolve(source, &node, &caller);
+        if let Some((callee_source, callee)) = component_call(source, &node) {
+            let Some(root) = component_root(&callee) else {
+                return false;
+            };
+            caller = props;
+            source = callee_source;
+            node = root;
+            continue;
+        }
+        let sizes = Axis::BOTH.map(|axis| props.size(axis));
+        return matches!(
+            node.name().map(name).as_deref(),
+            Some("row" | "col" | "flow" | "grid" | "stack" | "frame" | "box" | "scroll_view")
+        ) && !matches!(props.display().as_deref(), Some("contents" | "none"))
+            && sizes.iter().enumerate().any(|(axis, size)| {
+                axes[axis]
+                    && size.shrinkable()
+                    && !(size.kind == Sizing::Auto
+                        && sizes[1 - axis].definite()
+                        && props
+                            .aspect_ratio()
+                            .as_ref()
+                            .is_some_and(positive_aspect_ratio))
+            });
+    }
+    false
 }
 
 #[derive(Clone, Copy)]
@@ -532,7 +730,8 @@ fn sibling_supports(source: Source<'_>, child: &ast::Node, parent: &ast::Node, a
             {
                 return false;
             }
-            let size = node_size(source, &sibling, axis, main_axis(parent));
+            let props = LayoutProps::resolve(source, &sibling, &LayoutProps::default());
+            let size = node_size(source, &sibling, &props, axis, main_axis(parent));
             if size.kind == Sizing::Fixed || size.min.is_some_and(|(value, _)| value > 0.0) {
                 return true;
             }
@@ -602,18 +801,17 @@ fn builtin_role(tag: &str) -> Option<&'static str> {
     })
 }
 
-fn node_role(source: Source<'_>, node: &ast::Node) -> Option<String> {
-    let a11y = actual(node, "a11y");
-    if a11y.as_ref().and_then(dot).as_deref() == Some("decorative")
+fn decorative(node: &ast::Node) -> bool {
+    actual(node, "a11y").as_ref().and_then(dot).as_deref() == Some("decorative")
         || is_true(actual(node, "aria_hidden"))
-    {
-        return None;
-    }
-    let role = ["role", "aria_role", "a11y_role"]
+}
+
+fn explicit_role(node: &ast::Node) -> Option<String> {
+    ["role", "aria_role", "a11y_role"]
         .into_iter()
         .find_map(|property| actual(node, property))
         .or_else(|| {
-            let Expr::Record(record) = ungroup(a11y?)? else {
+            let Expr::Record(record) = ungroup(actual(node, "a11y")?)? else {
                 return None;
             };
             record
@@ -622,8 +820,14 @@ fn node_role(source: Source<'_>, node: &ast::Node) -> Option<String> {
                 .value()
         })
         .as_ref()
-        .and_then(dot);
-    if let Some(role) = role {
+        .and_then(dot)
+}
+
+fn node_role(source: Source<'_>, node: &ast::Node) -> Option<String> {
+    if decorative(node) {
+        return None;
+    }
+    if let Some(role) = explicit_role(node) {
         return builtin_role(&role).map(str::to_owned);
     }
     let tag = name(node.name()?);
@@ -652,9 +856,446 @@ fn pointer_handler(node: &ast::Node) -> bool {
         })
 }
 
+fn interactive_role(node: &ast::Node) -> bool {
+    explicit_role(node).is_some_and(|role| {
+        matches!(
+            role.as_str(),
+            "button"
+                | "link"
+                | "checkbox"
+                | "switch"
+                | "radio"
+                | "textbox"
+                | "textarea"
+                | "spinbutton"
+                | "spin_button"
+                | "slider"
+                | "splitter"
+                | "scrollbar"
+                | "combobox"
+                | "option"
+                | "tab"
+                | "menuitem"
+                | "menu_item"
+                | "menuitemcheckbox"
+                | "menu_item_checkbox"
+                | "menuitemradio"
+                | "menu_item_radio"
+        )
+    })
+}
+
+fn leaf_controller(controller: Option<Controller>) -> bool {
+    matches!(
+        controller,
+        Some(
+            Controller::Button
+                | Controller::HoldButton
+                | Controller::TextEdit
+                | Controller::Toggle
+                | Controller::Switch
+                | Controller::Checkbox
+                | Controller::ScrollBar
+                | Controller::MenuItem
+                | Controller::MenuItemCheckbox
+                | Controller::MenuItemRadio
+                | Controller::InputCapture
+        )
+    )
+}
+
+fn composite_target(controller: Option<Controller>) -> bool {
+    matches!(
+        controller,
+        Some(
+            Controller::Slider
+                | Controller::DragNumber
+                | Controller::PinInput
+                | Controller::Select
+                | Controller::Combobox
+                | Controller::Autocomplete
+                | Controller::CheckboxGroup
+                | Controller::RadioGroup
+                | Controller::ToggleGroup
+                | Controller::Tabs
+                | Controller::Listbox
+                | Controller::TreeView
+                | Controller::RadialMenu
+        )
+    )
+}
+
+fn native_controller(component: &ast::Component) -> Option<Controller> {
+    match RootController::declared(component)? {
+        RootController::Native(controller) => Some(controller),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+enum InteractivePart<T> {
+    #[default]
+    None,
+    Root,
+    Part(T),
+}
+
+impl InteractivePart<String> {
+    fn borrowed(&self) -> InteractivePart<&str> {
+        match self {
+            Self::None => InteractivePart::None,
+            Self::Root => InteractivePart::Root,
+            Self::Part(name) => InteractivePart::Part(name),
+        }
+    }
+}
+
+fn named_part(node: &ast::Node, part_name: &str) -> Option<InteractivePart<String>> {
+    for part in node.parts() {
+        if key(part.name()).as_deref() == Some(part_name) {
+            return Some(
+                key(part.inner_part()).map_or(InteractivePart::Root, InteractivePart::Part),
+            );
+        }
+    }
+    for part in node
+        .items()
+        .filter_map(|item| ast::ExportPart::cast(item.syntax().clone()))
+    {
+        if key(part.name()).as_deref() == Some(part_name) {
+            return key(part.inner_part()).map(InteractivePart::Part);
+        }
+    }
+    None
+}
+
+fn slot_has_part(slot: &ast::Slot, part: &str) -> bool {
+    slot.arguments().is_some_and(|args| {
+        args.arguments().any(|arg| {
+            key(arg.key()).as_deref() == Some("part") && key(arg.part()).as_deref() == Some(part)
+        })
+    })
+}
+
+fn has_child_trigger(source: Source<'_>, syntax: &SyntaxNode) -> bool {
+    if let Some(node) = ast::Node::cast(syntax.clone()) {
+        if named_part(&node, "trigger").is_some() {
+            return true;
+        }
+        let controller = component_call(source, &node).map_or_else(
+            || node.name().and_then(|tag| Controller::for_tag(&name(tag))),
+            |(_, component)| native_controller(&component),
+        );
+        return controller.is_none()
+            && node
+                .body()
+                .is_some_and(|body| has_child_trigger(source, body.syntax()));
+    }
+    ast::Slot::cast(syntax.clone()).is_some_and(|slot| slot_has_part(&slot, "trigger"))
+        || syntax
+            .children()
+            .any(|child| has_child_trigger(source, &child))
+}
+
+#[derive(Clone, Copy, Default)]
+struct ControlLocation<'a> {
+    wrapped_root: Option<Controller>,
+    part: InteractivePart<&'a str>,
+}
+
+impl ControlLocation<'_> {
+    fn owns_slot(self, slot: &ast::Slot) -> bool {
+        match self.part {
+            InteractivePart::None => false,
+            InteractivePart::Root => true,
+            InteractivePart::Part(part) => slot_has_part(slot, part),
+        }
+    }
+
+    fn with_slot_root(mut self, owns_root: bool) -> Self {
+        if owns_root {
+            self.part = InteractivePart::Root;
+        }
+        self
+    }
+}
+
+struct Interaction<'a> {
+    owner: bool,
+    target: bool,
+    forwarded: InteractivePart<String>,
+    descendants: ControlLocation<'a>,
+}
+
+fn interaction<'a>(
+    source: Source<'_>,
+    node: &ast::Node,
+    is_call: bool,
+    location: ControlLocation<'a>,
+) -> Interaction<'a> {
+    let native = location.wrapped_root.or_else(|| {
+        (!is_call)
+            .then(|| Controller::for_tag(&node.name().map(name)?))
+            .flatten()
+    });
+    let native_part = match native {
+        Some(Controller::CheckboxGroup | Controller::RadioGroup | Controller::ToggleGroup) => {
+            Some("item")
+        }
+        Some(
+            Controller::Button
+            | Controller::HoldButton
+            | Controller::Toggle
+            | Controller::Switch
+            | Controller::Checkbox
+            | Controller::InputCapture,
+        ) if named_part(node, "trigger").is_some()
+            || node
+                .body()
+                .is_some_and(|body| has_child_trigger(source, body.syntax())) =>
+        {
+            Some("trigger")
+        }
+        _ => None,
+    };
+    let assigned = match location.part {
+        InteractivePart::Root => Some(InteractivePart::Root),
+        InteractivePart::Part(part) => named_part(node, part),
+        InteractivePart::None => None,
+    }
+    .or_else(|| native_part.and_then(|part| named_part(node, part)));
+    let native_root_owner = native_part.is_none() && leaf_controller(native);
+    let focusable_action = !is_call
+        && pointer_handler(node)
+        && (is_true(actual(node, "focusable"))
+            || actual(node, "focus_mode")
+                .as_ref()
+                .and_then(dot)
+                .is_some_and(|mode| matches!(mode.as_str(), "all" | "click" | "accessibility")));
+    let exposed = !decorative(node) && !has_directive(node, BuiltinDirective::AttachTo);
+    let explicit_action = interactive_role(node) || focusable_action;
+    let owner = exposed
+        && (native_root_owner
+            || explicit_action
+            || matches!(assigned, Some(InteractivePart::Root)));
+    let forwarded = if is_call && exposed {
+        assigned.unwrap_or_else(|| match native_part {
+            Some(part) => InteractivePart::Part(part.to_owned()),
+            None if native_root_owner => InteractivePart::Root,
+            None => InteractivePart::None,
+        })
+    } else {
+        InteractivePart::None
+    };
+    let part = match (owner, native_part, native, location.part) {
+        (false, Some(part), _, _) | (false, None, None, InteractivePart::Part(part)) => {
+            InteractivePart::Part(part)
+        }
+        _ => InteractivePart::None,
+    };
+    Interaction {
+        owner,
+        target: exposed && (explicit_action || leaf_controller(native) || composite_target(native)),
+        forwarded,
+        descendants: ControlLocation {
+            wrapped_root: None,
+            part,
+        },
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct ChildContext {
+    scroll_axes: [bool; 2],
+    interactive_ancestor: bool,
+}
+
+impl ChildContext {
+    fn merge(&mut self, other: Self) {
+        self.interactive_ancestor |= other.interactive_ancestor;
+        for (axis, inherited) in self.scroll_axes.iter_mut().zip(other.scroll_axes) {
+            *axis |= inherited;
+        }
+    }
+
+    fn inside_native(mut self, node: &ast::Node, props: &LayoutProps<'_>) -> Self {
+        if props.display().as_deref() != Some("contents") {
+            self.scroll_axes = if node.name().map(name).as_deref() == Some("scroll_view") {
+                scroll_axes(node)
+            } else {
+                [false; 2]
+            };
+        }
+        self
+    }
+}
+
+fn virtual_loop(node: &SyntaxNode) -> bool {
+    ast::ForNode::cast(node.clone())
+        .and_then(|loop_node| loop_node.source())
+        .and_then(|source| source.virtualization())
+        .is_some()
+}
+
+struct FillScope<'a, 's> {
+    source: Source<'a>,
+    fills: &'s [Fill],
+    outer: Option<&'s Self>,
+    location: ControlLocation<'s>,
+    caller_props: &'s LayoutProps<'a>,
+}
+
+#[derive(Clone, Copy)]
+struct CompositionFlow<'a, 's> {
+    context: ChildContext,
+    location: ControlLocation<'s>,
+    caller_props: &'s LayoutProps<'a>,
+    find_target: bool,
+    depth: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct SlotContext {
+    inherited: ChildContext,
+    owns_root: bool,
+}
+
+struct Composition {
+    slots: BTreeMap<String, SlotContext>,
+    has_target: bool,
+    remaining: usize,
+}
+
+impl Composition {
+    fn inspect_component<'a>(
+        &mut self,
+        source: Source<'a>,
+        component: &ast::Component,
+        scope: &FillScope<'a, '_>,
+        mut flow: CompositionFlow<'a, '_>,
+    ) {
+        if flow.depth >= 64 {
+            return;
+        }
+        flow.depth += 1;
+        flow.location.wrapped_root = native_controller(component);
+        if let Some(body) = component.body() {
+            self.inspect(source, body.syntax(), scope, flow);
+        }
+    }
+
+    fn inspect<'a>(
+        &mut self,
+        source: Source<'a>,
+        syntax: &SyntaxNode,
+        scope: &FillScope<'a, '_>,
+        mut flow: CompositionFlow<'a, '_>,
+    ) {
+        let Some(remaining) = self.remaining.checked_sub(1) else {
+            return;
+        };
+        self.remaining = remaining;
+        match syntax.kind() {
+            K::Node => {
+                let Some(node) = ast::Node::cast(syntax.clone()) else {
+                    return;
+                };
+                if has_directive(&node, BuiltinDirective::Portal) {
+                    flow.context = ChildContext::default();
+                    flow.find_target = false;
+                }
+                let callee = component_call(source, &node);
+                let target = interaction(source, &node, callee.is_some(), flow.location);
+                self.has_target |= flow.find_target && target.target;
+                flow.context.interactive_ancestor |= target.owner;
+                flow.location = target.descendants;
+                if let Some((callee_source, callee)) = callee {
+                    let fills = fills(&node);
+                    if !fills.is_empty() || flow.find_target && !self.has_target {
+                        let nested = FillScope {
+                            source,
+                            fills: &fills,
+                            outer: Some(scope),
+                            location: flow.location,
+                            caller_props: flow.caller_props,
+                        };
+                        let props = LayoutProps::resolve(source, &node, flow.caller_props);
+                        self.inspect_component(
+                            callee_source,
+                            &callee,
+                            &nested,
+                            CompositionFlow {
+                                location: ControlLocation {
+                                    part: target.forwarded.borrowed(),
+                                    ..Default::default()
+                                },
+                                caller_props: &props,
+                                ..flow
+                            },
+                        );
+                    }
+                } else if let Some(body) = node.body() {
+                    let props = LayoutProps::resolve(source, &node, flow.caller_props);
+                    flow.context = flow.context.inside_native(&node, &props);
+                    self.inspect(source, body.syntax(), scope, flow);
+                }
+            }
+            K::Slot => {
+                let Some(slot) = ast::Slot::cast(syntax.clone()) else {
+                    return;
+                };
+                let owns_root = flow.location.owns_slot(&slot);
+                let name = key(slot.key()).unwrap_or_default();
+                if let Some(fill) = scope.fills.iter().find(|fill| fill.name == name) {
+                    if let Some(outer) = scope.outer {
+                        for syntax in &fill.nodes {
+                            self.inspect(
+                                scope.source,
+                                syntax,
+                                outer,
+                                CompositionFlow {
+                                    location: scope.location.with_slot_root(owns_root),
+                                    caller_props: scope.caller_props,
+                                    ..flow
+                                },
+                            );
+                        }
+                    } else {
+                        // The local walk diagnoses the caller's own nodes at their source sites.
+                        let context = self.slots.entry(name).or_default();
+                        context.inherited.merge(flow.context);
+                        context.owns_root |= owns_root;
+                    }
+                } else if let Some(body) = slot.body() {
+                    flow.location = flow.location.with_slot_root(owns_root);
+                    self.inspect(source, body.syntax(), scope, flow);
+                }
+            }
+            K::Body
+            | K::NodeBody
+            | K::ComponentBody
+            | K::IfNode
+            | K::ElseNode
+            | K::MatchNode
+            | K::NodeArm
+            | K::ForNode => {
+                if virtual_loop(syntax) {
+                    flow.context.scroll_axes = [false; 2];
+                }
+                for child in syntax.children() {
+                    self.inspect(source, &child, scope, flow);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Layout<'a> {
     parent: Option<Parent<'a>>,
+    context: ChildContext,
+    location: ControlLocation<'a>,
     rtl: bool,
     split: bool,
     component_has_open_dismiss: bool,
@@ -677,7 +1318,16 @@ impl Lints<'_, '_> {
                 | K::ForNode
                 | K::Slot
                 | K::FillSlot => {
-                    self.walk_layout(&child, layout);
+                    let mut child_layout = layout;
+                    if let Some(slot) = ast::Slot::cast(child.clone()) {
+                        child_layout.location = layout
+                            .location
+                            .with_slot_root(layout.location.owns_slot(&slot));
+                    }
+                    if virtual_loop(&child) {
+                        child_layout.context.scroll_axes = [false; 2];
+                    }
+                    self.walk_layout(&child, child_layout);
                 }
                 _ => {}
             }
@@ -688,13 +1338,16 @@ impl Lints<'_, '_> {
         let is_portal = has_directive(node, BuiltinDirective::Portal);
         if is_portal {
             layout.parent = None;
+            layout.context = ChildContext::default();
             layout.split = false;
         }
         let source = self.source;
         let tag = node.name().map(name).unwrap_or_default();
         let parent = layout.parent;
         let parent_main = parent.and_then(|parent| main_axis(parent.node));
-        let sizes = Axis::BOTH.map(|axis| node_size(source, node, axis, parent_main));
+        let caller_props = LayoutProps::default();
+        let props = LayoutProps::resolve(source, node, &caller_props);
+        let sizes = Axis::BOTH.map(|axis| node_size(source, node, &props, axis, parent_main));
         let mut definite = Axis::BOTH.map(|axis| match sizes[axis as usize].kind {
             Sizing::Fixed => true,
             Sizing::Stretch | Sizing::Relative => parent.is_none_or(|parent| parent.definite(axis)),
@@ -704,6 +1357,15 @@ impl Lints<'_, '_> {
             _ => false,
         });
         let site = node.syntax();
+        if layout.context.scroll_axes.into_iter().any(|axis| axis)
+            && shrinkable_scroll_child(source, node.clone(), layout.context.scroll_axes)
+        {
+            self.emit(
+                "shrinkable_scroll_child",
+                site,
+                "give this scroll content container .fit or a definite size on each scroll axis",
+            );
+        }
         if Controller::for_tag(&tag) == Some(Controller::SplitPane) && is_true(actual(node, "wrap"))
         {
             self.emit(
@@ -788,14 +1450,16 @@ impl Lints<'_, '_> {
                 );
             }
         }
-        if let Some(ratio) = actual(node, "aspect_ratio")
-            && !literal(&ratio).is_some_and(|value| value.text() == "null")
+        if let Some(ratio) = props.aspect_ratio()
+            && !literal(&ratio.1).is_some_and(|value| value.text() == "null")
         {
             if definite.into_iter().all(|v| v) {
-                self.emit("aspect_ratio_overconstrained", ratio.syntax(), "both axes already have definite sizes, so aspect_ratio cannot derive either axis");
-            } else if measure(source, &ratio)
-                .is_some_and(|(value, unit)| unit.is_empty() && value > 0.0)
-            {
+                let ratio_site = props
+                    .aspect_ratio
+                    .as_ref()
+                    .map_or(site, |(_, value)| value.syntax());
+                self.emit("aspect_ratio_overconstrained", ratio_site, "both axes already have definite sizes, so aspect_ratio cannot derive either axis");
+            } else if positive_aspect_ratio(&ratio) {
                 if definite[0] && sizes[1].kind == Sizing::Auto {
                     definite[1] = true;
                 }
@@ -912,7 +1576,52 @@ impl Lints<'_, '_> {
                 "this interactive target is smaller than 44dp on at least one axis",
             );
         }
-        if actual(node, "display").as_ref().and_then(dot).as_deref() != Some("contents") {
+        let callee = component_call(source, node);
+        let target = interaction(source, node, callee.is_some(), layout.location);
+        let find_target = layout.context.interactive_ancestor && !target.target;
+        let mut composition = Composition {
+            slots: BTreeMap::new(),
+            has_target: false,
+            remaining: 8192,
+        };
+        let supplied = callee.as_ref().map(|_| fills(node));
+        if let Some(((callee_source, callee), supplied)) = callee.as_ref().zip(supplied.as_deref())
+            && (find_target || !supplied.is_empty())
+        {
+            let mut context = layout.context;
+            context.interactive_ancestor |= target.owner;
+            composition.inspect_component(
+                *callee_source,
+                callee,
+                &FillScope {
+                    source,
+                    fills: supplied,
+                    outer: None,
+                    location: target.descendants,
+                    caller_props: &caller_props,
+                },
+                CompositionFlow {
+                    context,
+                    location: ControlLocation {
+                        part: target.forwarded.borrowed(),
+                        ..Default::default()
+                    },
+                    caller_props: &props,
+                    find_target,
+                    depth: 0,
+                },
+            );
+        }
+        if layout.context.interactive_ancestor && (target.target || composition.has_target) {
+            self.emit(
+                "nested_interactive_control",
+                site,
+                "place independent interactive controls beside the ancestor action or focus owner",
+            );
+        }
+        layout.location = target.descendants;
+        layout.context.interactive_ancestor |= target.owner;
+        if props.display().as_deref() != Some("contents") {
             let has_spread = node
                 .actuals()
                 .is_some_and(|actuals| actuals.spreads().next().is_some());
@@ -925,7 +1634,30 @@ impl Lints<'_, '_> {
                 has_grandparent: parent.is_some(),
             });
         }
-        if let Some(body) = node.body() {
+        if let Some(supplied) = supplied {
+            for fill in supplied {
+                let mut fill_layout = layout;
+                let context = composition
+                    .slots
+                    .get(&fill.name)
+                    .copied()
+                    .unwrap_or_default();
+                fill_layout.context = context.inherited;
+                fill_layout.location = layout.location.with_slot_root(context.owns_root);
+                for node in fill.nodes {
+                    if let Some(node) = ast::Node::cast(node.clone()) {
+                        self.node(&node, fill_layout);
+                    } else {
+                        let mut child_layout = fill_layout;
+                        if virtual_loop(&node) {
+                            child_layout.context.scroll_axes = [false; 2];
+                        }
+                        self.walk_layout(&node, child_layout);
+                    }
+                }
+            }
+        } else if let Some(body) = node.body() {
+            layout.context = layout.context.inside_native(node, &props);
             self.walk_layout(body.syntax(), layout);
         }
     }
@@ -1268,6 +2000,11 @@ pub(super) fn check_source_lints(
                         body.syntax(),
                         Layout {
                             parent: None,
+                            context: ChildContext::default(),
+                            location: ControlLocation {
+                                wrapped_root: native_controller(&component),
+                                ..Default::default()
+                            },
                             rtl,
                             split: false,
                             component_has_open_dismiss,

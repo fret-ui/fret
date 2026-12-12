@@ -26,6 +26,23 @@ export(package) skin ChoiceControlSkin(invalid: Bool = false) {
     ...FocusSkin(invalid: invalid)
 }
 
+export(package) skin ChoiceMarkSkin(invalid: Bool = false) {
+    size: 16px
+    anchor: .center
+    radius: $AppTokens.radius.xs
+    border: { width: 1px, color: $AppTokens.border.strong }
+    bg: $AppTokens.surface.input
+    a11y: .decorative
+    hit: .none
+    when .hover && !.disabled { border_color: $AppTokens.border.focus }
+    when .pressed && !.disabled { border_color: $AppTokens.accent.selection }
+    when .checked || .indeterminate {
+        bg: $AppTokens.accent.selection
+        border_color: $AppTokens.accent.selection
+    }
+    when invalid || .invalid { border_color: $AppTokens.status.danger }
+}
+
 export component Checkbox(
     inout checked: Bool? = false,
     label: String = "Show grid",
@@ -42,16 +59,7 @@ export component Checkbox(
         aria_invalid: aria_invalid,
     ) as export part trigger: Skin<Paint, Typography> {
         frame(w: 16px, h: max(16px, $AppTokens.font.size_md * 1.4), a11y: .decorative) {
-            stack(
-                key: "checkbox_mark",
-                size: 16px,
-                anchor: .center,
-                radius: $AppTokens.radius.xs,
-                border: { width: 1px, color: $AppTokens.border.strong },
-                bg: $AppTokens.surface.input,
-                a11y: .decorative,
-                hit: .none,
-            )
+            stack(key: "checkbox_mark", skin: ChoiceMarkSkin(invalid: aria_invalid))
                 as export part indicator: Skin<Paint>
                 @visual_from(
                     &trigger,
@@ -62,13 +70,6 @@ export component Checkbox(
                     .pressed,
                     .disabled,
                 ) {
-                when .hover && !.disabled { border_color: $AppTokens.border.focus }
-                when .pressed && !.disabled { border_color: $AppTokens.accent.selection }
-                when .checked || .indeterminate {
-                    bg: $AppTokens.accent.selection
-                    border_color: $AppTokens.accent.selection
-                }
-                when aria_invalid || .invalid { border_color: $AppTokens.status.danger }
                 icon(
                     $Icons.check,
                     key: "checkbox_glyph",

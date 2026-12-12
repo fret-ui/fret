@@ -41,32 +41,29 @@ export struct DevToolsNode {
     selected: Bool = false
 }
 
-export component DevToolsElement(
-    node: DevToolsNode = { id: 0u64, label: "Element" },
-    ...root: Props<Layout, Paint, A11y>,
+component DevToolsElementSelect(
+    node: DevToolsNode,
+    label: String,
+    description: String?,
+    tab_index: Int?,
+    focusable: Bool,
+    disabled: Bool,
 ) wraps headless::Button {
-    event select(key: RowKey)
-    event toggle_branch(key: RowKey)
+    event select()
 
     row(
-        w: 1fr,
+        w: 100%,
         align_y: .center,
         skin: StudioSelectionSkin(selected: node.selected),
-        ...root,
-        a11y_label: node.label,
+        a11y_label: label,
+        a11y_description: description,
+        tab_index: tab_index,
+        focusable: focusable,
+        disabled: disabled,
     ) as export part item: Skin<Paint> {
-        on press => emit self::select(node.id)
+        on press => emit self::select()
         spacer(node.indent)
-        if node.branch {
-            IconButton(
-                label: node.expanded ? f"Collapse {node.label}" : f"Expand {node.label}",
-                icon: node.expanded ? $Icons.chevron_down : $Icons.chevron_right,
-            ) {
-                on activate => emit self::toggle_branch(node.id)
-            }
-        } else {
-            spacer($StudioDensityTokens.density.row)
-        }
+        spacer($StudioDensityTokens.density.row)
         text(
             node.label,
             w: 1fr,
@@ -74,6 +71,47 @@ export component DevToolsElement(
             truncate: true,
             selectable: false,
         ) as export part label: Skin<Paint, Typography>
+    }
+}
+
+export component DevToolsElement(
+    node: DevToolsNode = { id: 0u64, label: "Element" },
+    a11y_label: String? = null,
+    a11y_description: String? = null,
+    tab_index: Int? = null,
+    focusable: Bool = true,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event select(key: RowKey)
+    event toggle_branch(key: RowKey)
+
+    stack(w: 1fr, h: .fit, ...root) {
+        DevToolsElementSelect(
+            node: node,
+            label: a11y_label ?? node.label,
+            description: a11y_description,
+            tab_index: tab_index,
+            focusable: focusable,
+            disabled: disabled,
+        ) as export part item = item: Skin<Paint> {
+            export part label = label
+            on select => emit self::select(node.id)
+        }
+        if node.branch {
+            IconButton(
+                label: node.expanded ? f"Collapse {node.label}" : f"Expand {node.label}",
+                icon: node.expanded ? $Icons.chevron_down : $Icons.chevron_right,
+                mirror_rtl: !node.expanded,
+                aria_expanded: node.expanded,
+                disabled: disabled,
+                anchor: .start,
+                margin_start: node.indent + 2 * $StudioTokens.space.sm,
+                z_index: 1,
+            ) {
+                on activate => emit self::toggle_branch(node.id)
+            }
+        }
     }
 }
 
@@ -201,6 +239,7 @@ export component DevTools(
                                     label: "Previous page",
                                     icon: $Icons.chevron_left,
                                     disabled: !can_page_back,
+                                    mirror_rtl: true,
                                 ) {
                                     on activate => emit self::store_page(false)
                                 }
@@ -216,6 +255,7 @@ export component DevTools(
                                     label: "Next page",
                                     icon: $Icons.chevron_right,
                                     disabled: !can_page_forward,
+                                    mirror_rtl: true,
                                 ) {
                                     on activate => emit self::store_page(true)
                                 }

@@ -147,7 +147,7 @@ export component NodeGraph(
                         bg: rejected ? $StudioTokens.status.danger_tint : $StudioTokens.status.success_tint,
                         a11y_role: .status,
                         a11y_live: .polite,
-                        selectable: false,
+                        selectable: true,
                     ) as export part connection_status: Skin<Paint, Typography>
                 }
             }

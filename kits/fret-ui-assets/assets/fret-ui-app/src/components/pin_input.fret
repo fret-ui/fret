@@ -18,6 +18,7 @@ component PinInputControl(
     autofocus: Bool,
 ) wraps headless::PinInput {
     event complete(String)
+    let digit_height = max(44px, $AppTokens.font.size_md * 1.4 + 2px + 2 * $AppTokens.space.xs)
     col(
         w: 100%,
         gap: $AppTokens.space.xs,
@@ -30,9 +31,15 @@ component PinInputControl(
         aria_invalid: invalid,
     ) {
         on complete => emit self::complete(value)
-        stack(w: 100%, h: 48dp, direction: .ltr, skin: FocusSkin)
+        stack(w: 100%, h: .fit, direction: .ltr, skin: FocusSkin)
             @visual_from(&pin_editor, .focus_visible, .invalid) {
-            row(gap: $AppTokens.space.xs, align_y: .center, a11y: .decorative, hit: .none) {
+            row(
+                w: 100%,
+                gap: $AppTokens.space.xs,
+                align_y: .center,
+                a11y: .decorative,
+                hit: .none,
+            ) {
                 for index in [
                     0,
                     1,
@@ -105,8 +112,10 @@ component PinInputControl(
                         }
                         text(
                             "",
-                            w: 36px,
-                            h: 44px,
+                            w: clamp(0px, 1fr, max(36px, 1.5rem)),
+                            h: clamp(digit_height, .fit, .unbounded),
+                            pad_x: 0px,
+                            pad_y: $AppTokens.space.xs,
                             text_align: .center,
                             font_numeric: .tabular,
                             skin: AppControl,

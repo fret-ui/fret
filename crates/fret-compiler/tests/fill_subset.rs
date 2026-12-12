@@ -38,6 +38,48 @@ fn zero_and_named_subset_fills_survive_payload_additions_and_reordering() {
 }
 
 #[test]
+fn registry_evolution_preserves_property_row_fill_callers() {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "fret.toml",
+        "[package]\nname = 'editor'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
+    );
+    fs.insert_text(
+        "src/main.fret",
+        r#"@fret(1)
+import { PropertyRow } from "./property_row.fret"
+export component App() {
+    col {
+        PropertyRow(label: "Position") { fill control { text("X") } }
+        PropertyRow(label: "Rotation") {
+            fill control(field_label: field_label) { text(field_label) }
+        }
+    }
+}
+"#,
+    );
+    for payload in [
+        "field_label: label, field_reason: \"\", field_disabled: false, field_readonly: false",
+        "field_label: label, field_reason: \"\", field_disabled: false, field_readonly: false, field_required: true",
+        "field_readonly: false, field_required: true, field_reason: \"\", field_label: label, field_disabled: false",
+    ] {
+        fs.insert_text(
+            "src/property_row.fret",
+            format!(
+                "@fret(1)\nexport component PropertyRow(label: String) {{ row {{ slot control({payload}) }} }}\n"
+            ),
+        );
+        let output = compile_package(&fs, "", None, &CompileOptions::default());
+        assert!(
+            output.diagnostics.is_empty(),
+            "{payload}: {:#?}",
+            output.diagnostics
+        );
+        assert!(output.fretb.is_some(), "{payload}");
+    }
+}
+
+#[test]
 fn invalid_fill_binders_are_rejected() {
     for (binders, code) in [
         ("(lable: _)", "E410"),

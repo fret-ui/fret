@@ -672,7 +672,7 @@ export component ScopedGridHints(
 }
 
 #[test]
-fn virtual_extents_must_fold_to_length_constants() {
+fn virtual_extents_require_a_proven_positive_length() {
     for options in [
         "extent: step",
         "row_extent: step, col_extent: 40dp",
@@ -694,6 +694,22 @@ fn virtual_extents_must_fold_to_length_constants() {
         );
         contains(&app(&source), "E205");
         clean(&app(&source.replace("extent: step", "extent: 8dp + 12dp")));
+    }
+
+    let source = r#"export component App(adapter: VirtualAdapter<Int>, rows: Int = 30) {
+    scroll_view(w: 120dp, h: 80dp, axis: .y) {
+        for item in @virtual(adapter, extent: max(1, rows) * 1px) {
+            frame(w: 16dp, h: 16dp)
+        }
+    }
+}"#;
+    clean(&app(source));
+    for extent in [
+        "max(0, rows) * 1px",
+        "rows * 1px",
+        "max(1, rows) * pct(1.0)",
+    ] {
+        contains(&app(&source.replace("max(1, rows) * 1px", extent)), "E205");
     }
 }
 

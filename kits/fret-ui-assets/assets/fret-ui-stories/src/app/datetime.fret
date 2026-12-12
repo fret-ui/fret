@@ -4,7 +4,7 @@
 
 import "@fret_ui/app"
 
-export import "./_themes.fret"
+export import "./support/themes/index.fret"
 
 // A live host publishes each view and routes the authored parts through DateTimeMount.
 extern readonly calendar_view: CalendarView? = "datetime.story.calendar"

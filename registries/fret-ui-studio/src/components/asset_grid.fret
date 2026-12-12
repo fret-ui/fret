@@ -159,6 +159,7 @@ component AssetTileGrid<Selection>(
 
     flow(
         w: 1fr,
+        h: .fit,
         dir: .row,
         wrap: true,
         gap: $StudioTokens.space.sm,
