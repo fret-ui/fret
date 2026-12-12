@@ -48,17 +48,7 @@ impl<A: HostApp> Driver<A> {
         event_loop: &dyn ActiveEventLoop,
         surface: SurfaceId,
     ) -> Result<(), HostError> {
-        if self.session.exiting || self.session.exit_pending.is_some() {
-            return Err(HostError::SessionClosing);
-        }
-        if self
-            .session
-            .modal_blocks_target(HostWindowId::PRIMARY, Some(surface))
-            || self.session.surface_modal_opening(surface).is_some()
-            || self.session.surface_is_closing(surface)
-        {
-            return Err(HostError::Dock);
-        }
+        self.session.check_pane_transfer(surface)?;
         let dock = self.session.dock.as_mut().ok_or(HostError::Dock)?;
         let item = dock.bound_item(surface).ok_or(HostError::Dock)?;
         let location = dock
@@ -206,18 +196,7 @@ impl<A: HostApp> Driver<A> {
         event_loop: &dyn ActiveEventLoop,
         surface: SurfaceId,
     ) -> Result<(), HostError> {
-        if self.session.exiting || self.session.exit_pending.is_some() {
-            return Err(HostError::SessionClosing);
-        }
-        if self.session.surface_modal_opening(surface).is_some()
-            || self.session.surface_is_closing(surface)
-            || self
-                .session
-                .window_for_surface(surface)
-                .is_some_and(|owner| self.session.modal_blocks_target(owner, Some(surface)))
-        {
-            return Err(HostError::Dock);
-        }
+        self.session.check_pane_transfer(surface)?;
         let previous = self.session.active_document_context();
         self.session
             .dock
@@ -306,6 +285,15 @@ impl<A: HostApp> Driver<A> {
         }
         self.session.revoke_window_close(id);
         if self.close_popup_at(event_loop, id) {
+            return;
+        }
+        if !self
+            .session
+            .windows
+            .iter()
+            .any(|(&other, window)| other != id && !window.retiring && window.popup.is_none())
+        {
+            self.force_shutdown(event_loop);
             return;
         }
         let surface = self

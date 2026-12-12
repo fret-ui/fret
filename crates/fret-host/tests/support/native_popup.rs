@@ -1,6 +1,6 @@
 use super::{
-    HostEnvironment, HostedSurface, InTreePopups, NativePopup, Target, anchor_bounds,
-    popup_dismissals, present_popup,
+    HostEnvironment, HostedSurface, InTreePopups, NativePopup, NativePopupPolicy, Target,
+    anchor_bounds, popup_dismissals, present_popup,
 };
 use crate::session::{
     HostApp, HostError, SurfaceCoordinates, UiSurfaceRuntime, driver::suspend_surface, frame_input,
@@ -460,6 +460,13 @@ fn unavailable_global_origin_opens_an_anchored_owner_layer_without_a_window() {
             style.height = Length::Px(40.0);
         }),
     );
+    let prior_focus = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| style.focus_mode = FocusMode::All),
+        )
+        .unwrap();
     let popup_focus = tree
         .spawn_child(
             fallback_root,
@@ -494,15 +501,15 @@ fn unavailable_global_origin_opens_an_anchored_owner_layer_without_a_window() {
         scale_factor: 1.0,
     };
     let mut window_creations = 0;
-    let mut open = |state: &mut (HostedSurface, InTreePopups), origin: Option<()>| {
+    let mut open = |state: &mut (HostedSurface, InTreePopups), policy| {
         present_popup(
             state,
-            origin,
-            |_, _| {
+            None,
+            |_, ()| {
                 window_creations += 1;
                 Ok(())
             },
-            |(ui, popups)| popups.open(ui, request),
+            |(ui, popups)| popups.open(ui, request, policy),
         )
         .unwrap();
     };
@@ -511,15 +518,15 @@ fn unavailable_global_origin_opens_an_anchored_owner_layer_without_a_window() {
         .0
         .step(frame_input(root, screen, 0.0), &mut text, None)
         .unwrap();
-    assert!(state.0.tree.set_focus_in(root, anchor));
+    assert!(state.0.tree.set_focus_in(root, prior_focus));
 
-    let escape = InputEvent::KeyDown {
+    let escape = || InputEvent::KeyDown {
         stroke: KeyStroke::logical(KeyCode::Escape, Default::default()),
         repeat: false,
     };
     let outside = |phase: PointerPhase| phase.at(PointerId::Mouse, [300.0, 200.0]);
     for (index, dismiss) in [
-        escape,
+        escape(),
         outside(PointerPhase::Up(PointerButton::Primary)),
         InputEvent::WindowFocus(false),
     ]
@@ -530,7 +537,7 @@ fn unavailable_global_origin_opens_an_anchored_owner_layer_without_a_window() {
             .0
             .tree
             .dispatch(root, InputEvent::WindowFocus(true), Default::default());
-        open(&mut state, None);
+        open(&mut state, NativePopupPolicy::Menu);
         let (ui, popups) = &mut state;
         ui.step(frame_input(root, screen, 0.0), &mut text, None)
             .unwrap();
@@ -577,11 +584,11 @@ fn unavailable_global_origin_opens_an_anchored_owner_layer_without_a_window() {
         .0
         .tree
         .dispatch(root, InputEvent::WindowFocus(true), Default::default());
-    open(&mut state, None);
+    open(&mut state, NativePopupPolicy::Menu);
     assert!(state.1.close(&mut state.0, request.surface));
     assert_eq!(state.0.tree.focused(), Some(anchor));
 
-    open(&mut state, None);
+    open(&mut state, NativePopupPolicy::Menu);
     assert!(state.1.close_all(Some(&mut state.0)));
     assert_eq!(state.0.tree.focused(), Some(anchor));
 
@@ -597,7 +604,7 @@ fn unavailable_global_origin_opens_an_anchored_owner_layer_without_a_window() {
         }
     }
 
-    open(&mut state, None);
+    open(&mut state, NativePopupPolicy::Menu);
     let (ui, popups) = &mut state;
     ui.step(frame_input(root, screen, 0.0), &mut text, None)
         .unwrap();
@@ -614,6 +621,26 @@ fn unavailable_global_origin_opens_an_anchored_owner_layer_without_a_window() {
     assert!(!popups.contains(ui, request.surface));
     assert_eq!(ui.tree.layer_surface(fallback_root), None);
     assert_eq!(ui.tree.focused(), Some(anchor));
+
+    assert!(state.0.tree.set_focus_in(root, prior_focus));
+    open(&mut state, NativePopupPolicy::NonActivating);
+    let (ui, popups) = &mut state;
+    ui.step(frame_input(root, screen, 0.0), &mut text, None)
+        .unwrap();
+    assert_eq!(ui.tree.focused(), Some(prior_focus));
+    for event in [
+        escape(),
+        outside(PointerPhase::Down(PointerButton::Primary)),
+        outside(PointerPhase::Up(PointerButton::Primary)),
+        InputEvent::WindowFocus(false),
+    ] {
+        let _ = ui.tree.dispatch(root, event, Default::default());
+        assert!(popups.contains(ui, request.surface));
+    }
+    assert!(!popups.sync_owner(Some(ui), true, Some(false)));
+    assert!(popups.contains(ui, request.surface));
+    assert!(popups.sync_owner(Some(ui), false, None));
+    assert!(!popups.contains(ui, request.surface));
     assert_eq!(window_creations, 0);
 }
 

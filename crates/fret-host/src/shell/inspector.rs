@@ -11,6 +11,8 @@ use fret_core::{
     paint::PaintExtractionStats,
 };
 use fret_data::{DataStore, frame::PublishedAction, store::StoreId};
+#[cfg(any(feature = "backend-wgpu", feature = "backend-cpu", test))]
+use fret_devtools::RendererPrepareFallback;
 use fret_devtools::{
     BatchTrace, DevTools, DevToolsAction, DevToolsError, DevToolsView, LatencyHistogram,
     OverlayDescriptor, StageTiming, TimingStage,
@@ -423,11 +425,11 @@ impl HostInspector {
         upload: Duration,
         latency: Duration,
         budget: Duration,
-        reused_prepare: bool,
+        prepare: Option<Result<(), RendererPrepareFallback>>,
     ) {
         if self.complete_frame(Some(upload)) {
-            if reused_prepare && let Some(tap) = self.tools.perf_tap() {
-                tap.attribution_mut().record_renderer_prepare(Ok(()));
+            if let (Some(outcome), Some(tap)) = (prepare, self.tools.perf_tap()) {
+                tap.attribution_mut().record_renderer_prepare(outcome);
             }
             if let Some(histogram) = &mut self.latency {
                 let micros =
@@ -507,6 +509,31 @@ impl HostInspector {
     }
 }
 
+#[cfg(feature = "backend-wgpu")]
+pub(super) fn renderer_prepare_attribution(
+    outcome: fret_wgpu::PrepareReuseOutcome,
+) -> Result<(), RendererPrepareFallback> {
+    use RendererPrepareFallback as Fallback;
+    use fret_wgpu::{PrepareFallbackReason as Reason, PrepareReuseOutcome};
+
+    let PrepareReuseOutcome::Miss(reason) = outcome else {
+        return Ok(());
+    };
+    Err(match reason {
+        Reason::NoPreviousFrame => Fallback::FirstFrame,
+        Reason::StagingNotSubmitted => Fallback::SubmissionUnconfirmed,
+        Reason::UnresolvedFont | Reason::DeferredGlyphs => Fallback::GlyphsPending,
+        Reason::UploadPathChanged | Reason::SurfaceChanged | Reason::TargetChanged => {
+            Fallback::TargetChanged
+        }
+        Reason::DrawListChanged => Fallback::DrawListChanged,
+        Reason::AdmissionChanged => Fallback::AdmissionChanged,
+        Reason::AtlasChanged | Reason::ResourcesChanged => Fallback::ResourceChanged,
+        Reason::ScrollOffsets => Fallback::ScrollStreamChanged,
+        _ => Fallback::UnsupportedFeature,
+    })
+}
+
 fn cpu_timing(cpu: Option<Duration>) -> StageTiming {
     StageTiming { cpu, gpu: None }
 }
@@ -528,6 +555,57 @@ mod tests {
     use super::super::{ClipboardService, driver::drain_actions, input::surface_input};
     use super::*;
     use crate::HostWindowId;
+
+    #[cfg(feature = "backend-wgpu")]
+    #[test]
+    fn presented_frames_attribute_renderer_hits_and_misses_and_leave_cpu_unsampled() {
+        use fret_wgpu::{PrepareFallbackReason, PrepareReuseOutcome};
+
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, Default::default());
+        let mut inspector = HostInspector::default();
+        inspector
+            .open(&mut tree, &mut DataStore::new(), root)
+            .unwrap();
+        let present = |inspector: &mut HostInspector, prepare| {
+            inspector.begin_frame();
+            inspector.record_presented(Duration::ZERO, Duration::ZERO, Duration::ZERO, prepare);
+        };
+        present(&mut inspector, None);
+        assert!(
+            !inspector
+                .tools
+                .perf_history()
+                .unwrap()
+                .attribution()
+                .renderer_prepare_sampled()
+        );
+
+        for outcome in [
+            PrepareReuseOutcome::Miss(PrepareFallbackReason::NoPreviousFrame),
+            PrepareReuseOutcome::Hit,
+            PrepareReuseOutcome::Miss(PrepareFallbackReason::StagingNotSubmitted),
+        ] {
+            present(&mut inspector, Some(renderer_prepare_attribution(outcome)));
+        }
+        present(&mut inspector, None);
+
+        let attribution = inspector.tools.perf_history().unwrap().attribution();
+        assert!(attribution.renderer_prepare_sampled());
+        assert_eq!(attribution.renderer_prepare_hits, 1);
+        for reason in RendererPrepareFallback::ALL {
+            let expected = u64::from(matches!(
+                reason,
+                RendererPrepareFallback::FirstFrame
+                    | RendererPrepareFallback::SubmissionUnconfirmed
+            ));
+            assert_eq!(
+                attribution.renderer_prepare_fallbacks(reason),
+                expected,
+                "{reason:?}"
+            );
+        }
+    }
 
     #[test]
     fn warmed_native_perf_recording_allocates_zero_bytes_across_wraparound() {
@@ -552,7 +630,7 @@ mod tests {
                 stage,
                 Duration::from_millis(18),
                 Duration::from_millis(16),
-                true,
+                Some(Ok(())),
             );
         };
         sample(&mut inspector);

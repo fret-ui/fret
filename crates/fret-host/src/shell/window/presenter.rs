@@ -86,6 +86,8 @@ const SCOPED_CONFIGURATION_ERROR: &str = "surface configuration failed: ";
 #[cfg(feature = "backend-wgpu")]
 const CONFIGURATION_WAIT_TIMEOUT: &str =
     "Failed to wait for GPU to come idle before reconfiguring the Surface";
+#[cfg(feature = "backend-wgpu")]
+const INVALID_SURFACE: &str = "Invalid surface";
 
 #[cfg(feature = "backend-wgpu")]
 pub(in crate::session) fn configuration_error_was_reported(error: &HostError) -> bool {
@@ -97,21 +99,27 @@ impl SurfaceSchedule {
     pub(in crate::session) fn finish_configuration<T>(
         &mut self,
         result: Result<Option<T>, GpuError>,
+        graphics: &mut Option<impl Sized>,
         now: Instant,
     ) -> Result<Option<T>, HostError> {
         self.reconfigure_at = None;
         match result {
-            Err(error)
-                if error.0.starts_with(SCOPED_CONFIGURATION_ERROR)
-                    && error
-                        .0
-                        .lines()
-                        .any(|line| line.trim() == CONFIGURATION_WAIT_TIMEOUT) =>
-            {
-                self.advance(SurfaceAcquireOutcome::Timeout, now);
-                Ok(None)
-            }
             Err(error) => {
+                if let Some(message) = error.0.strip_prefix(SCOPED_CONFIGURATION_ERROR) {
+                    for cause in message.lines().map(str::trim) {
+                        match cause {
+                            INVALID_SURFACE => {
+                                // wgpu-core folds swapchain surface loss into InvalidSurface.
+                                *graphics = None;
+                            }
+                            CONFIGURATION_WAIT_TIMEOUT => {}
+                            _ => continue,
+                        }
+                        // Both configuration failures need a timed wake, even on a static UI.
+                        self.advance(SurfaceAcquireOutcome::Timeout, now);
+                        return Ok(None);
+                    }
+                }
                 self.retry_at = None;
                 self.configuration_rejected = true;
                 Err(error.into())
@@ -235,16 +243,18 @@ impl NativeWindow {
                     self.resize(size, None);
                     return Ok(false);
                 }
-                let result = graphics.reconfigure(gpu, size.into(), policy);
-                if self
-                    .surface_schedule
-                    .finish_configuration(result.map(|ready| ready.then_some(())), Instant::now())?
-                    .is_none()
-                {
+                let result = graphics
+                    .reconfigure(gpu, size.into(), policy)
+                    .map(|ready| ready.then(|| configured_pixels(size, &graphics.config)));
+                let Some(pixels) = self.surface_schedule.finish_configuration(
+                    result,
+                    &mut self.gpu,
+                    Instant::now(),
+                )?
+                else {
                     return Ok(false);
-                }
+                };
                 self.inner_size = size;
-                let pixels = configured_pixels(size, &graphics.config);
                 if self.coordinates.pixels != pixels {
                     self.coordinates.pixels = pixels;
                     self.extracted = None;
@@ -372,6 +382,7 @@ mod tests {
     fn a_static_window_wakes_and_reconfigures_after_a_gpu_wait_timeout() {
         let now = Instant::now();
         let mut schedule = SurfaceSchedule::default();
+        let mut graphics = Some(());
         schedule.advance(SurfaceAcquireOutcome::Outdated, now);
         let timeout = || {
             GpuError(format!(
@@ -380,10 +391,11 @@ mod tests {
         };
         assert_eq!(
             schedule
-                .finish_configuration::<()>(Err(timeout()), now)
+                .finish_configuration::<()>(Err(timeout()), &mut graphics, now)
                 .unwrap(),
             None
         );
+        assert_eq!(graphics, Some(()));
         let mut redraws = 0;
         let first_retry = now + SurfaceBackoff::MIN_RETRY;
         assert_eq!(schedule.wake(now, || redraws += 1), Some(first_retry));
@@ -392,7 +404,7 @@ mod tests {
         assert_eq!(redraws, 1);
         assert_eq!(
             schedule
-                .finish_configuration(Ok(Some(())), first_retry)
+                .finish_configuration(Ok(Some(())), &mut graphics, first_retry)
                 .unwrap(),
             Some(())
         );
@@ -405,12 +417,50 @@ mod tests {
 
         let rejected = GpuError(format!("{SCOPED_CONFIGURATION_ERROR}Unsupported format"));
         let error = schedule
-            .finish_configuration::<()>(Err(rejected), now)
+            .finish_configuration::<()>(Err(rejected), &mut graphics, now)
             .unwrap_err();
         assert!(configuration_error_was_reported(&error));
         assert!(schedule.configuration_rejected);
         assert_eq!(schedule.wake(now, || redraws += 1), None);
         assert_eq!(redraws, 1);
+    }
+
+    #[test]
+    fn a_static_window_recreates_its_surface_after_invalid_configuration() {
+        let mut now = Instant::now();
+        let mut schedule = SurfaceSchedule::default();
+        let mut graphics = Some("stale surface");
+        let mut redraws = 0;
+        schedule.advance(SurfaceAcquireOutcome::Outdated, now);
+        for delay in [4, 8, 16, 32, 64, 128, 250, 250].map(Duration::from_millis) {
+            let error = GpuError(format!(
+                "{SCOPED_CONFIGURATION_ERROR}Validation Error\n\nCaused by:\n    Invalid surface\n"
+            ));
+            let result: Option<&str> = schedule
+                .finish_configuration(Err(error), &mut graphics, now)
+                .unwrap();
+            assert_eq!(result, None);
+            assert_eq!(graphics, None);
+            assert!(!schedule.configuration_rejected);
+            assert_eq!(schedule.reconfigure_at, None);
+            let next = now + delay;
+            let previous_redraws = redraws;
+            assert_eq!(schedule.wake(now, || redraws += 1), Some(next));
+            assert_eq!(redraws, previous_redraws);
+            assert_eq!(schedule.wake(next, || redraws += 1), None);
+            assert_eq!(redraws, previous_redraws + 1);
+            now = next;
+        }
+        graphics = schedule
+            .finish_configuration(Ok(Some("recreated surface")), &mut graphics, now)
+            .unwrap();
+        assert_eq!(graphics, Some("recreated surface"));
+        assert_eq!(
+            schedule.advance(SurfaceAcquireOutcome::Ok, now),
+            BackoffAction::Present
+        );
+        assert_eq!(schedule.wake(now, || redraws += 1), None);
+        assert_eq!(redraws, 8);
     }
 
     #[test]

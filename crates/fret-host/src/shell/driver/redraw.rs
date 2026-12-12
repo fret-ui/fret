@@ -366,7 +366,7 @@ struct SubmittedWindow {
     #[cfg(feature = "devtools")]
     upload: Duration,
     #[cfg(feature = "devtools")]
-    reused_prepare: bool,
+    prepare: Option<Result<(), fret_devtools::RendererPrepareFallback>>,
 }
 
 #[cfg(feature = "backend-wgpu")]
@@ -439,7 +439,9 @@ impl WindowEncoder<'_> {
             #[cfg(feature = "devtools")]
             let upload = upload_started.elapsed();
             #[cfg(feature = "devtools")]
-            let reused_prepare = staged.reused_prepare();
+            let prepare = staged
+                .prepare_reuse_outcome()
+                .map(super::super::inspector::renderer_prepare_attribution);
             trace(&staged);
             let index =
                 staged.submit_with_recording(|renderer, state| -> Result<_, HostError> {
@@ -468,7 +470,7 @@ impl WindowEncoder<'_> {
                         #[cfg(feature = "devtools")]
                         upload,
                         #[cfg(feature = "devtools")]
-                        reused_prepare,
+                        prepare,
                     },
                 )
             }))
@@ -995,9 +997,11 @@ impl<A: HostApp> Driver<A> {
             let size = window.window.surface_size();
             let result =
                 WindowGpu::new_with_policy(surface, gpu, size.into(), window.swapchain_policy());
-            let Some(graphics) = window
-                .surface_schedule
-                .finish_configuration(result, Instant::now())?
+            let Some(graphics) = window.surface_schedule.finish_configuration(
+                result,
+                &mut window.gpu,
+                Instant::now(),
+            )?
             else {
                 return Ok(());
             };
@@ -1200,7 +1204,7 @@ impl<A: HostApp> Driver<A> {
                 upload + submitted.upload,
                 presented_at.saturating_duration_since(latency.started),
                 latency.budget,
-                submitted.reused_prepare,
+                submitted.prepare,
             );
         }
         if redraw_after_frame(ui, redraw, result) || continuous {
@@ -1316,7 +1320,7 @@ impl<A: HostApp> Driver<A> {
                 upload,
                 presented_at.saturating_duration_since(latency.started),
                 latency.budget,
-                false,
+                None,
             );
         } else {
             #[cfg(feature = "devtools")]
@@ -1415,7 +1419,7 @@ impl<A: HostApp> Driver<A> {
                             upload,
                             presented_at.saturating_duration_since(latency.started),
                             latency.budget,
-                            false,
+                            None,
                         );
                     }
                 }
@@ -1559,7 +1563,7 @@ impl<A: HostApp> Driver<A> {
                         upload + submitted.upload,
                         presented_at.saturating_duration_since(latency.started),
                         latency.budget,
-                        submitted.reused_prepare,
+                        submitted.prepare,
                     );
                 }
             }
@@ -1582,10 +1586,9 @@ impl<A: HostApp> Driver<A> {
         let id = HostWindowId::PRIMARY;
         let previous_document = self.session.active_document_context();
         let host = &mut self.session;
-        let window = host
-            .windows
-            .get_mut(&id)
-            .ok_or(HostError::WindowUnavailable(id))?;
+        let Some(window) = live_window(&mut host.windows, id) else {
+            return Ok(());
+        };
         let mapping = window.coordinates.mapping();
         let dock = host.dock.as_mut().ok_or(HostError::Dock)?;
         let solved = dock.prepare(
@@ -1608,29 +1611,22 @@ impl<A: HostApp> Driver<A> {
         };
         let dock = self.session.dock.as_mut().ok_or(HostError::Dock)?;
         dock.commit_presentation(solved.clone(), mapping);
-        self.session
-            .windows
-            .get_mut(&id)
-            .ok_or(HostError::WindowUnavailable(id))?
-            .dock_mapping = Some(mapping);
+        let closing: Vec<_> = dock.closing.iter().copied().collect();
+        let Some(window) = live_window(&mut self.session.windows, id) else {
+            return Ok(());
+        };
+        window.dock_mapping = Some(mapping);
         self.commit_dock_focus(event_loop)?;
-        self.session
-            .windows
-            .get_mut(&id)
-            .ok_or(HostError::WindowUnavailable(id))?
-            .reveal();
+        let Some(window) = live_window(&mut self.session.windows, id) else {
+            return Ok(());
+        };
+        window.reveal();
         self.app.dock_presented(id, &solved);
-        let closing: Vec<_> = self
-            .session
-            .dock
-            .as_ref()
-            .ok_or(HostError::Dock)?
-            .closing
-            .iter()
-            .copied()
-            .collect();
-        for &surface in &closing {
+        for surface in closing {
             self.cancel_pane_captures(event_loop, surface);
+            if self.session.exiting || live_window(&mut self.session.windows, id).is_none() {
+                return Ok(());
+            }
             if self.session.window_for_surface(surface).is_none()
                 && let Some(dock) = &mut self.session.dock
                 && dock.closing.contains(&surface)
@@ -1639,22 +1635,26 @@ impl<A: HostApp> Driver<A> {
                 dock.titles
                     .remove(&mut self.session.text, dockspace::TabKey::Item(item));
                 self.destroy_surface(event_loop, surface);
-            }
-        }
-        if let Some(dock) = &mut self.session.dock {
-            for surface in closing {
-                dock.closing.remove(&surface);
+                if !self.session.surfaces.contains_key(&surface)
+                    && let Some(dock) = &mut self.session.dock
+                {
+                    dock.closing.remove(&surface);
+                }
+                if self.session.exiting || live_window(&mut self.session.windows, id).is_none() {
+                    return Ok(());
+                }
             }
         }
         self.publish_document_change(previous_document);
         self.publish_dock_accessibility(Instant::now());
-        if let Some(surface) = self.session.windows[&id].active {
+        let Some(window) = live_window(&mut self.session.windows, id) else {
+            return Ok(());
+        };
+        if let Some(surface) = window.active {
             self.finish_window_frame(event_loop, id, surface, siblings, stats);
         } else {
             #[cfg(feature = "backend-wgpu")]
-            if let Some(window) = live_window(&mut self.session.windows, id) {
-                window.clear_compositor_layers(id, &mut self.app);
-            }
+            window.clear_compositor_layers(id, &mut self.app);
         }
         Ok(())
     }
@@ -1663,8 +1663,10 @@ impl<A: HostApp> Driver<A> {
         let id = HostWindowId::PRIMARY;
         let modal_pane = self.session.dock_modal_pane();
         let host = &mut self.session;
+        let Some(window) = live_window(&mut host.windows, id) else {
+            return Ok(());
+        };
         let dock = host.dock.as_mut().ok_or(HostError::Dock)?;
-        let window = &host.windows[&id];
         let previous = window.active;
         let requested_pane = dock.presented_focus_request();
         dock.pending_focus = None;

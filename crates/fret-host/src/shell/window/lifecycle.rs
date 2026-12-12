@@ -134,15 +134,20 @@ impl HostSession {
             let surface = crate::surface::create_surface(instance, Arc::clone(&window.window))?;
             self.ensure_gpu(Some(&surface))?;
             let size = window.inner_size;
-            if let Some(gpu) = &self.rendering.gpu
-                && let Some(graphics) = WindowGpu::new_with_policy(
+            if let Some(gpu) = &self.rendering.gpu {
+                let result = WindowGpu::new_with_policy(
                     surface,
                     gpu,
                     size.into(),
                     window.swapchain_policy(),
-                )?
-            {
-                window.install_gpu(graphics, size);
+                );
+                if let Some(graphics) = window.surface_schedule.finish_configuration(
+                    result,
+                    &mut window.gpu,
+                    Instant::now(),
+                )? {
+                    window.install_gpu(graphics, size);
+                }
             }
             if self.windows.is_empty() && self.prefers_hardware_gpu() && self.lost_gpu().is_some() {
                 return Err(gpu_error("device lost during startup"));
