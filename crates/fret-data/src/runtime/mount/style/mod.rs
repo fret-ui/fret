@@ -4,13 +4,13 @@ mod computed;
 mod media;
 mod pass;
 mod props;
+mod semantics;
 mod text_reveal;
+mod theme_selection;
 
 use fret_core::{
     Direction, ModFrameUsage, NodeId, NodeStyle, PseudoState, Transform2d, UiTree,
-    layout::LayoutDirection,
-    semantics::{AriaCurrent, Orientation, SemanticsRole, SortDirection},
-    text::TextEditConfig,
+    layout::LayoutDirection, text::TextEditConfig,
 };
 use fret_loader::{
     EXTERN_FLAG_CONTAINS_SECRET, EXTERN_FLAG_IS_OUTER_SECRET, NULLABLE_TYPE_BIT, NominalTypeKind,
@@ -34,6 +34,22 @@ pub(super) use props::{
     container_layout, enum_value, is_query_layout, node_key, number, primitive, property_key,
     property_matches, text_editor_config, validate_override, variant,
 };
+
+impl MountedBundle {
+    pub(super) fn nearest_theme_index(&self, start: Option<usize>) -> Option<usize> {
+        std::iter::successors(start, |&index| self.nodes[index].theme_parent)
+            .find(|&index| self.nodes[index].theme_scope.is_some())
+    }
+
+    pub(super) fn sync_theme_parent(&self, index: usize, tree: &mut UiTree) {
+        let node = &self.nodes[index];
+        let lexical = node
+            .theme_parent
+            .map_or(self.root, |index| self.nodes[index].node);
+        let parent = (tree.parent(node.node) != Some(lexical)).then_some(lexical);
+        tree.set_node_theme_parent(node.node, parent);
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Image<'a> {
@@ -113,11 +129,9 @@ impl<'a> Inputs<'a> {
             container_units: false,
             override_guards: None,
             container: node
-                .zip(retained)
+                .filter(|_| retained.is_some())
                 .zip(tree)
-                .map_or([None; 2], |((index, node), tree)| {
-                    mount.queries.extents(index, node.identity, tree)
-                }),
+                .map_or([None; 2], |(index, tree)| mount.query_extents(index, tree)),
         }
     }
 
@@ -210,17 +224,12 @@ impl<'a> Inputs<'a> {
             }
             index = node.theme_parent;
         }
-        for name in self.mount.inherited_row_themes.iter().rev() {
-            if let Some(value) = self
-                .image
-                .pools
-                .themes
-                .get(name)
-                .filter(|theme| theme.schema == schema)
-                .and_then(|theme| theme.values.get(&slot))
-            {
-                return Some((*value, self.image.bundle, self.image.pools));
-            }
+        if let Some(value) = self
+            .image
+            .pools
+            .theme_override(&self.mount.inherited_row_themes, (schema, slot))
+        {
+            return Some((value, self.image.bundle, self.image.pools));
         }
         Some((
             self.image.pools.value(schema, slot, None)?,
@@ -240,22 +249,21 @@ impl vm::VmInputs for Inputs<'_> {
         let vm::Source {
             opcode, a, b, ty, ..
         } = source;
-        let instance = self
-            .instance
-            .and_then(|index| self.mount.instances.get(index));
-        if let Some(probe) = self.probe {
-            let value = probe.get(&(self.instance, opcode, a)).or_else(|| {
-                (opcode == OP_LOAD_STATE
-                    && instance.is_none_or(|frame| !frame.values.contains_key(&a)))
-                .then(|| probe.get(&(None, opcode, a)))
-                .flatten()
+        if matches!(opcode, OP_LOAD_STATE | OP_LOAD_PARAM)
+            && self.image.bundle.taint(ty) == Some(TAINT_PUBLIC)
+            && self
+                .mount
+                .diagnostic_input_path(self.instance, opcode, a)
+                .is_some_and(|path| self.store.privacy(path) == Some(PathPrivacy::Secret))
+        {
+            return None;
+        }
+        let slot = self.mount.value_slot(self.instance, opcode, a);
+        if let Some(value) = self.probe.and_then(|probe| probe.get(&slot)) {
+            return Some(vm::InputValue {
+                ty,
+                value: vm::Input::Stored(value),
             });
-            if let Some(value) = value {
-                return Some(vm::InputValue {
-                    ty,
-                    value: vm::Input::Stored(value),
-                });
-            }
         }
         let value = match opcode {
             OP_LOAD_EXTERN => {
@@ -313,7 +321,7 @@ impl vm::VmInputs for Inputs<'_> {
                         .map(|(_, value)| value)?;
                     vm::Input::Stored(value)
                 } else {
-                    let instance = instance?;
+                    let instance = &self.mount.instances[slot.0.or(self.instance)?];
                     let value = self
                         .instance
                         .and_then(|index| self.mount.backing_value(self.store, index, a))
@@ -336,14 +344,15 @@ impl vm::VmInputs for Inputs<'_> {
                         )
                     })
                     .or_else(|| {
-                        instance
-                            .and_then(|instance| instance.values.get(&a))
+                        slot.0
+                            .and_then(|frame| self.mount.instances[frame].values.get(&a))
                             .or_else(|| self.mount.global_value(self.store, a))
                     })?,
             ),
-            OP_LOAD_CONTEXT => vm::Input::Stored(instance?.contexts.get(&a)?),
+            OP_LOAD_CONTEXT => vm::Input::Stored(self.mount.instances[slot.0?].contexts.get(&a)?),
             OP_IS_PROVIDED => vm::Input::Bits(u64::from(
-                instance.is_some_and(|instance| instance.provided.contains(&a)),
+                self.instance
+                    .is_some_and(|instance| self.mount.provided(instance, a)),
             )),
             OP_LOAD_TOKEN if a < 2 => vm::Input::Bits(crate::environment::builtin_token(
                 self.environment,
@@ -432,13 +441,18 @@ fn pseudo_bits(tree: &UiTree, id: NodeId, state: PseudoState) -> u16 {
     if tree.state_attr(id, "data-disabled") == Some("true") {
         mask |= 1 << 4;
     }
+    if tree.state_attr(id, "data-tree-focused") == Some("true") {
+        mask |= 1 << 2;
+    }
     if tree.state_attr(id, "data-autoplay") == Some("paused") {
         mask |= 1 << 8;
     }
     if matches!(tree.state_attr(id, "data-state"), Some("visible" | "peek")) {
         mask |= 1 << 10;
     }
-    if tree.state_attr(id, "data-active") == Some("true") {
+    if tree.state_attr(id, "data-active") == Some("true")
+        || tree.state_attr(id, "data-state") == Some("pending")
+    {
         mask |= 1 << 11;
     }
     if tree.state_attr(id, "data-dragging") == Some("true")
@@ -469,12 +483,12 @@ fn visual_source_bits(tree: &UiTree, id: NodeId, state: PseudoState) -> u16 {
 fn visual_state_bits(mask: u16) -> PseudoState {
     const MAP: [(u16, PseudoState); 8] = [
         (1 << 0, PseudoState::HOVERED),
+        (1 << 1, PseudoState::ACTIVE),
         (1 << 2, PseudoState::FOCUS_WITHIN),
         (1 << 3, PseudoState::FOCUS_VISIBLE_WITHIN),
         (1 << 4, PseudoState::DISABLED),
         (1 << 7, PseudoState::SELECTED),
         (1 << 10, PseudoState::OPEN),
-        (1 << 11, PseudoState::ACTIVE),
         (1 << 14, PseudoState::INVALID),
     ];
     let mut states = PseudoState::empty();
@@ -573,7 +587,7 @@ fn pseudo_mask(state: PseudoState) -> u16 {
         P::CHECKED,
         P::INDETERMINATE,
         P::OPEN,
-        P::ACTIVE,
+        P::empty(),
         P::DRAGGING,
         P::DRAG_OVER,
         P::INVALID,
@@ -848,34 +862,12 @@ struct Projection<'a> {
     media: MediaProjection,
     material: Option<material::Projection>,
     transform: Option<Transform2d>,
-    semantic_role: Option<SemanticsRole>,
-    semantic_label: Option<Option<smol_str::SmolStr>>,
-    semantic_description: Option<Option<smol_str::SmolStr>>,
-    semantic_placeholder: Option<Option<smol_str::SmolStr>>,
-    semantic_test_id: Option<Option<smol_str::SmolStr>>,
-    semantic_value: Option<Option<smol_str::SmolStr>>,
+    semantics: semantics::Projection,
     seeded_pseudo_mask: PseudoState,
     seeded_pseudo_bits: PseudoState,
     preview_pseudo: bool,
     local_pseudo_mask: PseudoState,
     local_pseudo_bits: PseudoState,
-    semantic_range: [Option<Option<f64>>; 3],
-    labelled_by: Option<Option<NodeId>>,
-    described_by: Option<Option<NodeId>>,
-    forward_focus: Option<Option<NodeId>>,
-    clear_text: Option<Option<NodeId>>,
-    semantic_hidden: bool,
-    semantic_invalid: Option<bool>,
-    semantic_busy: Option<bool>,
-    semantic_live: Option<Option<fret_core::semantics::LiveRegion>>,
-    semantic_keyshortcuts: Option<Option<smol_str::SmolStr>>,
-    semantic_expanded: Option<Option<bool>>,
-    semantic_required: Option<Option<bool>>,
-    semantic_error_message: Option<Option<NodeId>>,
-    semantic_orientation: Option<Option<Orientation>>,
-    semantic_sort: Option<Option<SortDirection>>,
-    semantic_current: Option<Option<AriaCurrent>>,
-    semantic_role_description: Option<Option<smol_str::SmolStr>>,
     drag_properties: smallvec::SmallVec<[(smol_str::SmolStr, UiValue); 4]>,
     drag_preview: Option<NodeId>,
     properties: Option<Vec<PropertySample>>,

@@ -50,15 +50,36 @@ pub(super) struct Journal {
 pub(super) struct PublicationBatch {
     pub(super) id: PublishBatchId,
     pub(super) stage: PublicationStage,
+    pub(super) inputs_committed: bool,
     pub(super) new_mounts: FxHashSet<MountToken>,
     checkpoints: Vec<Journal>,
     pub(super) notifications: MountNotifications,
     pub(super) changed_at: FxHashMap<PathId, u64>,
     pub(super) revision: u64,
     pub(super) gpu: FxHashMap<MountToken, (NodeId, GpuAdmissionBudget)>,
-    row_overlay_growth: FxHashMap<(TreeId, NodeId), usize>,
+    overlays: FxHashMap<(TreeId, NodeId), OverlayReservation>,
+    joint_resources: bool,
+    row_themes: FxHashMap<TreeId, RowThemeReservations>,
     pub(super) action_projections: FxHashSet<PathId>,
     pub(super) closing_layers: SmallVec<[NodeId; 4]>,
+}
+
+#[derive(Default)]
+struct OverlayReservation {
+    openings: usize,
+    released: FxHashMap<NodeId, OverlayRelease>,
+}
+
+#[derive(Default)]
+struct RowThemeReservations {
+    count: usize,
+    containers: SmallVec<[NodeId; 2]>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OverlayRelease {
+    Remove,
+    Close,
 }
 
 impl Default for PublicationBatch {
@@ -66,13 +87,16 @@ impl Default for PublicationBatch {
         Self {
             id: PublishBatchId(0),
             stage: PublicationStage::PhaseAStaging,
+            inputs_committed: false,
             new_mounts: FxHashSet::default(),
             checkpoints: Vec::new(),
             notifications: FxHashMap::default(),
             changed_at: FxHashMap::default(),
             revision: 0,
             gpu: FxHashMap::default(),
-            row_overlay_growth: FxHashMap::default(),
+            overlays: FxHashMap::default(),
+            joint_resources: false,
+            row_themes: FxHashMap::default(),
             action_projections: FxHashSet::default(),
             closing_layers: SmallVec::new(),
         }
@@ -131,35 +155,230 @@ impl DataStore {
         let mut batch = mem::take(&mut self.batch_buffer);
         batch.id = PublishBatchId(next_id());
         batch.stage = PublicationStage::PhaseAStaging;
+        batch.inputs_committed = false;
         self.batch = Some(batch);
         Publication(self)
     }
 
-    pub(crate) fn admit_row_overlay_growth(
+    pub(crate) fn admit_overlay_growth(
         &mut self,
-        mount: (TreeId, NodeId),
-        growth: usize,
-        check: impl FnOnce(usize) -> Result<(), fret_core::TreeError>,
+        tree: &UiTree,
+        container: NodeId,
+        openings: usize,
+        retiring: impl Iterator<Item = NodeId> + Clone,
+        closing: &[NodeId],
     ) -> Result<(), fret_core::TreeError> {
-        let batch = self.batch.as_mut().expect("staged frame publication");
-        let total = batch
-            .row_overlay_growth
-            .get(&mount)
-            .copied()
-            .unwrap_or_default()
-            .saturating_add(growth);
-        check(total)?;
-        batch.row_overlay_growth.insert(mount, total);
+        if openings == 0 && retiring.clone().next().is_none() && closing.is_empty() {
+            return Ok(());
+        }
+        self.admit_overlay_changes(tree, container, openings, |layer| {
+            let removed = std::iter::successors(Some(layer), |&node| tree.parent(node))
+                .any(|node| retiring.clone().any(|root| root == node))
+                .then_some(OverlayRelease::Remove);
+            removed.or_else(|| closing.contains(&layer).then_some(OverlayRelease::Close))
+        })
+    }
+
+    pub(crate) fn admit_overlay_changes(
+        &mut self,
+        tree: &UiTree,
+        container: NodeId,
+        openings: usize,
+        release: impl Fn(NodeId) -> Option<OverlayRelease>,
+    ) -> Result<(), fret_core::TreeError> {
+        use fret_core::behaviors::ScopeKind;
+        use std::iter::successors;
+
+        let mut lineage = successors(Some(container), |&node| tree.parent(node));
+        let scopes = tree.scope_tree();
+        let Some(mount) = lineage
+            .clone()
+            .find(|&node| scopes.scope_for(node, ScopeKind::Mount).is_some())
+            .or_else(|| {
+                let layer = lineage.find(|&node| tree.layers().is_layer_root(node))?;
+                scopes.presentation_scope(layer)?.mount_scope
+            })
+        else {
+            return Ok(());
+        };
+        if openings != 0 && !tree.interaction_mount_live(container) {
+            return Err(fret_core::TreeError::MountRetired);
+        }
+        let released: SmallVec<[_; 4]> = tree
+            .layers()
+            .paint_order()
+            .filter_map(|layer| {
+                let release = release(layer.root)?;
+                let scope = scopes.presentation_scope(layer.root)?.mount_scope?;
+                Some(((tree.id(), scope), layer.root, release))
+            })
+            .collect();
+        let key = (tree.id(), mount);
+        if !self
+            .batch
+            .as_ref()
+            .is_some_and(|batch| batch.joint_resources)
+        {
+            let reservation = self
+                .batch
+                .as_ref()
+                .and_then(|batch| batch.overlays.get(&key));
+            let releases = released
+                .iter()
+                .filter(|(scope, node, _)| {
+                    *scope == key
+                        && reservation.is_none_or(|reserved| !reserved.released.contains_key(node))
+                })
+                .count();
+            let (other_openings, other_releases) = reservation.map_or((0, 0), |reserved| {
+                (reserved.openings, reserved.released.len())
+            });
+            let growth = openings
+                .saturating_add(other_openings)
+                .saturating_sub(releases + other_releases);
+            if growth != 0 {
+                tree.check_mount_overlay_growth(mount, growth)?;
+            }
+        }
+        if let Some(batch) = &mut self.batch {
+            if openings != 0 {
+                let reservation = batch.overlays.entry(key).or_default();
+                reservation.openings = reservation.openings.saturating_add(openings);
+            }
+            for (scope, layer, release) in released {
+                let entry = batch
+                    .overlays
+                    .entry(scope)
+                    .or_default()
+                    .released
+                    .entry(layer);
+                match release {
+                    OverlayRelease::Remove => {
+                        entry.insert_entry(release);
+                    }
+                    OverlayRelease::Close => {
+                        entry.or_insert(release);
+                    }
+                }
+            }
+        }
         Ok(())
+    }
+
+    pub(crate) fn admit_joint_resources(&mut self) {
+        self.batch
+            .as_mut()
+            .expect("staged publication")
+            .joint_resources = true;
+    }
+
+    pub(crate) fn validate_overlay_reservations(
+        &self,
+        tree: &UiTree,
+    ) -> Result<(), fret_core::TreeError> {
+        let batch = self.batch.as_ref().expect("staged publication");
+        for (&(tree_id, scope), reservation) in &batch.overlays {
+            let growth = reservation
+                .openings
+                .saturating_sub(reservation.released.len());
+            if tree_id == tree.id() && growth != 0 {
+                tree.check_mount_overlay_growth(scope, growth)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn release_reserved_overlays(&self, tree: &mut UiTree) {
+        let batch = self.batch.as_ref().expect("publishing batch");
+        if batch.overlays.is_empty() {
+            return;
+        }
+        let layers: SmallVec<[_; 4]> = tree
+            .layers()
+            .paint_order()
+            .rev()
+            .filter_map(|layer| {
+                let mount = tree
+                    .scope_tree()
+                    .presentation_scope(layer.root)?
+                    .mount_scope?;
+                let release = *batch
+                    .overlays
+                    .get(&(tree.id(), mount))?
+                    .released
+                    .get(&layer.root)?;
+                Some((layer.root, release))
+            })
+            .collect();
+        for (node, release) in layers {
+            match release {
+                OverlayRelease::Remove => {
+                    tree.close_layer_for_removal(node);
+                }
+                OverlayRelease::Close => {
+                    let _ = tree.retire_layer(node);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn admit_row_theme_growth(
+        &mut self,
+        tree: &mut UiTree,
+        container: NodeId,
+        count: usize,
+    ) -> Result<(), crate::BlueprintError> {
+        if count == 0 {
+            return Ok(());
+        }
+        let batch = self.batch.as_mut().expect("staged row publication");
+        let reservation = batch.row_themes.entry(tree.id()).or_default();
+        let total = reservation.count.saturating_add(count);
+        if !batch.joint_resources {
+            if tree.is_exiting_snapshot(container) {
+                return Err(crate::BlueprintError::new(
+                    SourceSpan::default(),
+                    "theme anchor is inside an exiting snapshot",
+                ));
+            }
+            if !tree.reserve_theme_scope_replacement(total, |_| false) {
+                return Err(crate::BlueprintError::new(
+                    SourceSpan::default(),
+                    "row theme scope capacity exceeded",
+                ));
+            }
+        }
+        reservation.count = total;
+        reservation.containers.push(container);
+        Ok(())
+    }
+
+    pub(crate) fn row_theme_reservations(&self, tree: TreeId) -> (usize, &[NodeId]) {
+        self.batch
+            .as_ref()
+            .expect("staged row publication")
+            .row_themes
+            .get(&tree)
+            .map_or((0, &[]), |rows| (rows.count, rows.containers.as_slice()))
     }
 
     pub(crate) fn start_atomic_publish(
         &mut self,
         closing_layers: impl IntoIterator<Item = NodeId>,
     ) {
+        self.start_projection(closing_layers);
+        self.commit_publication_inputs();
+    }
+
+    pub(crate) fn start_projection(&mut self, closing_layers: impl IntoIterator<Item = NodeId>) {
         let batch = self.batch.as_mut().expect("staged frame publication");
         batch.stage = PublicationStage::PhaseBAtomicPublish;
         batch.closing_layers.extend(closing_layers);
+    }
+
+    pub(crate) fn commit_publication_inputs(&mut self) {
+        let batch = self.batch.as_mut().expect("publishing batch");
+        batch.inputs_committed = true;
         let mut checkpoints = mem::take(&mut batch.checkpoints);
         let mut notifications = mem::take(&mut batch.notifications);
         for checkpoint in checkpoints.drain(..) {
@@ -247,7 +466,7 @@ impl DataStore {
             self.remove_mount(mount);
         }
         if let Some(ingress) = &mut self.ingress {
-            ingress.finish(batch.stage == PublicationStage::PhaseBAtomicPublish);
+            ingress.finish(false);
         }
         let id = batch.id;
         self.recycle_batch(batch);
@@ -258,7 +477,9 @@ impl DataStore {
         batch.notifications.clear();
         batch.changed_at.clear();
         batch.gpu.clear();
-        batch.row_overlay_growth.clear();
+        batch.overlays.clear();
+        batch.joint_resources = false;
+        batch.row_themes.clear();
         batch.action_projections.clear();
         batch.closing_layers.clear();
         batch.revision = 0;
@@ -361,7 +582,8 @@ impl DataStore {
     pub(crate) fn restart_mount_admission(&mut self) {
         let batch = self.batch.as_mut().expect("staged publication");
         batch.gpu.clear();
-        batch.row_overlay_growth.clear();
+        batch.overlays.clear();
+        batch.row_themes.clear();
     }
 
     pub(crate) fn staged_paths_since(&self, revision: u64) -> impl Iterator<Item = PathId> + '_ {
@@ -371,6 +593,12 @@ impl DataStore {
                 .iter()
                 .filter_map(move |(&path, &at)| (at > revision).then_some(path))
         })
+    }
+
+    pub(crate) fn staged_path_changed(&self, path: PathId) -> bool {
+        self.batch
+            .as_ref()
+            .is_some_and(|batch| batch.changed_at.contains_key(&path))
     }
 
     pub(crate) fn publish_mount<T>(
@@ -396,7 +624,7 @@ impl DataStore {
         let publication = self.publication.take().expect("active mount publication");
         self.publication = outer;
         for (path, (old, changed)) in publication.notifications {
-            if self.publication.is_some() {
+            if self.publication.is_some() || self.defers_publication_notifications() {
                 self.notify(path, Some(&old), changed);
                 continue;
             }
@@ -416,6 +644,12 @@ impl DataStore {
             self.notify_watches(path, changed, |token| token != owner);
         }
         result
+    }
+
+    pub(super) fn defers_publication_notifications(&self) -> bool {
+        self.batch.as_ref().is_some_and(|batch| {
+            batch.stage == PublicationStage::PhaseBAtomicPublish && !batch.inputs_committed
+        })
     }
 
     pub(crate) fn with_event_action_checkpoint<T>(

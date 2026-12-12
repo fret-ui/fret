@@ -322,6 +322,13 @@ impl<'mount> ControlMount<'mount> {
         }
     }
 
+    pub(crate) fn wrapped_controller(self, node: NodeId) -> Option<&'mount str> {
+        match self {
+            Self::Source(mount) => mount.wrapped_controller(node),
+            Self::Bundle(mount) => mount.wrapped_controller(node),
+        }
+    }
+
     fn spec(self, node: NodeId) -> Option<&'static ControlSpec> {
         match self {
             Self::Source(mount) => mounted_spec(mount, node),
@@ -519,6 +526,7 @@ pub struct BaseRuntime {
     controls: SlotMap<ControlId, ControlState>,
     roots: FxHashMap<NodeId, ControlId>,
     mount_controls: FxHashMap<InstanceId, MountedControls>,
+    publication_deltas: SmallVec<[(InstanceId, MountDelta); 4]>,
     pending_value_outputs: FxHashMap<InstanceId, FxHashSet<ControlId>>,
     value_output_work: Vec<ControlId>,
     value_output_seen: FxHashSet<ControlId>,
@@ -727,6 +735,56 @@ impl BaseRuntime {
             }
         }
         let instance = mount.root_instance();
+        let presence = mount.flush_with_controllers(
+            tree,
+            store,
+            self.bundle_tabs_pending(store, mount),
+            &|node, name| self.retained_controller_output(instance, node, name),
+            |store, candidate, edits| {
+                self.stage_tabs_candidate(
+                    store,
+                    instance,
+                    &candidate,
+                    candidate.bundle_parts(),
+                    edits,
+                );
+            },
+        )?;
+        self.finish_bundle_flush(tree, store, mount, &presence, &[]);
+        if mount.publish_resumed_bindings(tree, store)? {
+            self.sync_bundle_resumption(tree, store, mount);
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_bundle_flush(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBundle,
+        presence: &[NodeId],
+        settlements: &[EditSettlement],
+    ) {
+        self.clear_pending_value_outputs(mount.root_instance());
+        self.sync_mount_closures(tree, store, ControlMount::Bundle(mount), presence);
+        self.reconcile_bundle(tree, store, mount);
+        self.settle_bundle_edits(tree, store, mount, settlements);
+        self.sync_tabs_mount(ControlMount::Bundle(mount), store, true);
+    }
+
+    fn sync_bundle_resumption(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBundle,
+    ) {
+        let presence = mount.take_presence_changes();
+        self.sync_mount_closures(tree, store, ControlMount::Bundle(mount), &presence);
+        self.reconcile_bundle(tree, store, mount);
+    }
+
+    fn bundle_tabs_pending(&self, store: &DataStore, mount: &MountedBundle) -> bool {
+        let instance = mount.root_instance();
         let mut tabs_dirty = self.tabs_lifecycle.iter().any(|&id| {
             self.control_owned_by(id, instance)
                 && matches!(&self.controls[id].behavior, Behavior::Tabs(tabs)
@@ -746,28 +804,7 @@ impl BaseRuntime {
                 |_| tabs_dirty = true,
             );
         }
-        mount.flush_with_controllers(
-            tree,
-            store,
-            tabs_dirty,
-            &|node, name| self.retained_controller_output(instance, node, name),
-            |store, candidate, edits| {
-                self.stage_tabs_candidate(
-                    store,
-                    instance,
-                    &candidate,
-                    candidate.bundle_parts(),
-                    edits,
-                );
-            },
-        )?;
-        self.clear_pending_value_outputs(instance);
-        self.reconcile_bundle(tree, store, mount);
-        self.sync_tabs_mount(ControlMount::Bundle(mount), store, true);
-        if mount.publish_resumed_bindings(tree, store)? {
-            self.reconcile_bundle(tree, store, mount);
-        }
-        Ok(())
+        tabs_dirty
     }
 
     /// Applies the binary mount's latest committed changes to the attached controllers.
@@ -864,17 +901,53 @@ impl BaseRuntime {
         store: &mut DataStore,
         mount: MountedBundle,
     ) -> Result<(), BundleError> {
-        self.check_bundle_owner(tree, store, &mount)?;
+        self.check_bundle_owner_identity(tree, store, &mount)?;
         let instance = mount.root_instance();
         for node in mount.live_nodes() {
             self.authored_read_only.remove(&node);
         }
         mount.unmount(tree, store)?;
+        self.finish_bundle_retirement(tree, store, instance);
+        Ok(())
+    }
+
+    /// Releases a direct bundle and its controls once an enclosing subtree removes its root.
+    pub fn retire_bundle_if_root_lost(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBundle,
+    ) -> Result<bool, BundleError> {
+        self.check_bundle_owner_identity(tree, store, mount)?;
+        let retired = mount.retire_if_root_lost(tree, store)?;
+        if mount.root() == NodeId::default() {
+            self.reconcile_retired_bundle(tree, store, mount);
+        }
+        Ok(retired)
+    }
+
+    pub(super) fn reconcile_retired_bundle(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBundle,
+    ) {
+        for node in mount.take_delta().removed {
+            self.authored_read_only.remove(&node);
+        }
+        self.finish_bundle_retirement(tree, store, mount.root_instance());
+    }
+
+    fn finish_bundle_retirement(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        instance: InstanceId,
+    ) {
         self.retire_seat_scopes(tree, instance);
         let mut removed = SmallVec::new();
         self.retire_mounted_controls(tree, store, instance, &mut removed);
         self.publish_parts(removed, SmallVec::new());
-        Ok(())
     }
 
     /// Rejects an invalid source candidate before the retained tree or attachment is changed.
@@ -937,15 +1010,26 @@ impl BaseRuntime {
         mount: &MountedBlueprint,
         nodes: &[NodeId],
     ) {
+        self.sync_mount_closures(tree, store, ControlMount::Source(mount), nodes);
+    }
+
+    fn sync_mount_closures(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: ControlMount<'_>,
+        nodes: &[NodeId],
+    ) {
         for &node in nodes {
             let Some(id) = self.mount_control(mount.root_instance(), node) else {
                 continue;
             };
             let control = &self.controls[id];
-            if mount
-                .presence_value(store, node)
-                .and_then(|value| value.as_bool())
-                != Some(false)
+            let presence = match mount {
+                ControlMount::Source(mount) => mount.presence_value(store, node),
+                ControlMount::Bundle(mount) => mount.presence_value(store, node),
+            };
+            if presence.and_then(|value| value.as_bool()) != Some(false)
                 || !control
                     .part(registry::CONTENT)
                     .is_some_and(|content| tree.layers().contains(content))
@@ -954,7 +1038,7 @@ impl BaseRuntime {
             }
             match control.behavior {
                 Behavior::Layers(_) | Behavior::Menus(_) => {
-                    self.sync_port(tree, store, ControlMount::Source(mount), id, false, false);
+                    self.sync_port(tree, store, mount, id, false, false);
                     self.project(tree, id);
                 }
                 Behavior::Collection(_) => self.begin_controlled_collection_exit(tree, id),
@@ -1594,12 +1678,22 @@ impl BaseRuntime {
         store: &DataStore,
         mount: &MountedBundle,
     ) -> Result<(), BundleError> {
+        self.check_bundle_owner_identity(tree, store, mount)?;
+        mount.check_control_owner(tree, store)
+    }
+
+    fn check_bundle_owner_identity(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        mount: &MountedBundle,
+    ) -> Result<(), BundleError> {
         self.check_owner(tree, store)
             .map_err(|_| BundleError::Mount {
                 code: "E609",
                 message: "base runtime belongs to a different tree or store",
             })?;
-        mount.check_control_owner(tree, store)
+        mount.check_owner_identity(tree, store)
     }
 
     fn owns(&self, tree: &UiTree, store: &DataStore) -> bool {

@@ -18,6 +18,8 @@ pub(super) use scalar::{
     TrackValue,
 };
 pub(super) use text::{LocaleRequest, Localized, ResolveText, Scratch, Text, TextScratch};
+#[cfg(feature = "source")]
+pub(super) use value::straight as straight_color;
 pub(super) use value::{Input, InputValue, RichSpan, ValueRef};
 
 const OP_BYTES: usize = 8;
@@ -188,6 +190,29 @@ pub(super) fn accepts_ui<'a>(
         .ty(ty)
         .ok()
         .is_some_and(|ty| check(scope, ty, value, &mut 1_000_000, 0).is_some())
+}
+
+pub(super) fn with_ui_value<T>(
+    bundle: &FretBundle,
+    inputs: &dyn VmInputs,
+    ty: u16,
+    value: &UiValue,
+    use_value: impl FnOnce(ValueRef<'_>) -> T,
+) -> Option<T> {
+    let scope = Scope {
+        bundle,
+        inputs,
+        is_mod: false,
+        mod_hdr: false,
+    };
+    let ty = scope.ty(ty).ok()?;
+    let slot = ValSlot::new(ty, scope.ui(ty, value).ok()?);
+    let read = Read {
+        scope,
+        slots: &[],
+        pieces: &[],
+    };
+    Some(use_value(ValueRef::new(read, slot)))
 }
 
 /// Borrowed register view exposed only while evaluating a DAG at the leaf frame.

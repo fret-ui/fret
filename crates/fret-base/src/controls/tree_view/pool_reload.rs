@@ -357,17 +357,19 @@ impl BaseRuntime {
                 previous,
                 skin,
                 themes,
+                content.retained_ancestor(),
                 candidate.effective_rtl(tree, store, &content),
                 window,
                 seeds,
             ));
         }
-        for (anchor, previous, skin, themes, rtl, window, seeds) in candidates {
+        for (anchor, previous, skin, themes, container_anchor, rtl, window, seeds) in candidates {
             let pool = Rows::new_pool(mount.presenting_surface(), &skin);
             let prepared = pool
                 .prepare_initial_window(
                     tree,
                     store,
+                    container_anchor,
                     (themes, rtl),
                     seeds.iter().map(|(key, fields, fallback)| {
                         (

@@ -76,6 +76,8 @@ use crate::{
 };
 
 mod edits;
+#[doc(hidden)]
+pub use edits::PublishedInput;
 pub use edits::{
     AuthoredActionStamp, AuthoredEvent, AuthoredEventInput, AuthoredInputRoute, CompletionStamps,
     EditReceiptDependency, InputRoleBinding,

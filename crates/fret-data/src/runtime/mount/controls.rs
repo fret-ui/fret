@@ -1,11 +1,12 @@
 //! Controller attachment metadata for a verified mount.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fret_core::UiTree;
 use fret_core::input::{CueSpec, HapticKind};
 use fret_loader::blake3_64;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 
 use super::{BundleError, DataStore, MountedBundle, NodeId};
 use crate::{
@@ -18,9 +19,127 @@ pub(super) struct ControlChanges {
     nodes: FxHashMap<NodeId, u32>,
     spawned: BTreeSet<NodeId>,
     removed: BTreeSet<NodeId>,
+    removed_host_attachments: BTreeSet<NodeId>,
+    pub(super) structure: StructureChanges,
+    authored_ranks: FxHashMap<usize, usize>,
 }
 
 const LIVE: u32 = 1 << 31;
+
+#[derive(Debug, Default)]
+pub(crate) struct StructureChanges {
+    // Each entry carries the baseline and latest state across publications until drain.
+    parents: BTreeMap<NodeId, (Option<NodeId>, Option<NodeId>)>,
+    orders: BTreeMap<NodeId, (Vec<NodeId>, Vec<NodeId>)>,
+}
+
+impl StructureChanges {
+    pub(super) fn is_empty(&self) -> bool {
+        self.parents.is_empty() && self.orders.is_empty()
+    }
+
+    pub(super) fn record_parent(
+        &mut self,
+        child: NodeId,
+        original: Option<NodeId>,
+        current: Option<NodeId>,
+    ) {
+        if original != current {
+            self.parents.entry(child).or_insert((original, current)).1 = current;
+        }
+    }
+
+    pub(super) fn record_order(
+        &mut self,
+        parent: NodeId,
+        original: impl Iterator<Item = NodeId> + Clone,
+        current: impl Iterator<Item = NodeId> + Clone,
+    ) {
+        if !original.clone().eq(current.clone()) {
+            match self.orders.entry(parent) {
+                std::collections::btree_map::Entry::Occupied(mut order) => {
+                    let latest = &mut order.get_mut().1;
+                    latest.clear();
+                    latest.extend(current);
+                }
+                std::collections::btree_map::Entry::Vacant(order) => {
+                    order.insert((original.collect(), current.collect()));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn merge(&mut self, next: Self) {
+        for (child, (original, current)) in next.parents {
+            self.parents.entry(child).or_insert((original, current)).1 = current;
+        }
+        for (parent, (original, current)) in next.orders {
+            match self.orders.entry(parent) {
+                std::collections::btree_map::Entry::Occupied(mut order) => {
+                    order.get_mut().1 = current;
+                }
+                std::collections::btree_map::Entry::Vacant(order) => {
+                    order.insert((original, current));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn cancel_unpublished_removal(&mut self, child: NodeId) {
+        if self
+            .parents
+            .get(&child)
+            .is_some_and(|&(_, current)| current.is_none())
+        {
+            self.parents.remove(&child);
+            self.orders.remove(&child);
+        }
+    }
+
+    pub(crate) fn take(
+        &mut self,
+        is_present: impl Fn(NodeId) -> bool,
+        is_spawned: impl Fn(NodeId) -> bool,
+    ) -> (BTreeSet<NodeId>, BTreeSet<NodeId>) {
+        let Self { parents, orders } = std::mem::take(self);
+        let is_present = |parent| {
+            is_present(parent)
+                && parents
+                    .get(&parent)
+                    .is_none_or(|&(_, current)| current.is_some())
+        };
+        let mut dirty_parents = BTreeSet::new();
+        for &(original, current) in parents.values() {
+            if original != current {
+                dirty_parents.extend(
+                    original
+                        .into_iter()
+                        .chain(current)
+                        .filter(|&parent| is_present(parent) && !is_spawned(parent)),
+                );
+            }
+        }
+        let reordered = orders
+            .into_iter()
+            .filter_map(|(parent, (original, current))| {
+                if !is_present(parent)
+                    || original == current
+                    || original.len().min(current.len()) < 2
+                {
+                    return None;
+                }
+                // Entering and departing children affect membership. Compare only
+                // children that the parent owned at both drains to test order.
+                let old: FxHashSet<_> = original.iter().copied().collect();
+                let new: FxHashSet<_> = current.iter().copied().collect();
+                let before = original.into_iter().filter(|node| new.contains(node));
+                let after = current.into_iter().filter(|node| old.contains(node));
+                (!before.eq(after)).then_some(parent)
+            })
+            .collect();
+        (reordered, dirty_parents)
+    }
+}
 
 impl Default for ControlChanges {
     fn default() -> Self {
@@ -29,6 +148,9 @@ impl Default for ControlChanges {
             nodes: FxHashMap::default(),
             spawned: BTreeSet::new(),
             removed: BTreeSet::new(),
+            removed_host_attachments: BTreeSet::new(),
+            structure: StructureChanges::default(),
+            authored_ranks: FxHashMap::default(),
         }
     }
 }
@@ -110,8 +232,7 @@ impl MountedBundle {
             } else {
                 changes.spawned.insert(node);
             }
-        } else {
-            changes.spawned.remove(&node);
+        } else if !changes.spawned.remove(&node) {
             changes.removed.insert(node);
         }
     }
@@ -124,41 +245,144 @@ impl MountedBundle {
         }
     }
 
+    pub(super) fn retire_control_nodes(&mut self) {
+        let changes = &mut self.control_changes;
+        for (node, index) in changes.nodes.drain() {
+            if index & LIVE != 0 && !changes.spawned.remove(&node) {
+                changes.removed.insert(node);
+            }
+        }
+        changes.spawned.clear();
+        changes.structure = StructureChanges::default();
+        changes.authored_ranks.clear();
+    }
+
     #[cfg(feature = "source")]
     pub(super) fn clear_control_nodes(&mut self) {
         self.control_changes.nodes.clear();
         self.control_changes.spawned.clear();
         self.control_changes.removed.clear();
+        self.control_changes.removed_host_attachments.clear();
+        self.control_changes.structure = StructureChanges::default();
+        self.control_changes.authored_ranks.clear();
     }
 
     pub(super) fn inherit_control_changes(
         &mut self,
         previous: &mut Self,
         managed: &BTreeSet<NodeId>,
+        structure: StructureChanges,
+        removed_host_attachments: BTreeSet<NodeId>,
     ) {
         std::mem::swap(&mut self.control_changes, &mut previous.control_changes);
         let changes = &mut self.control_changes;
+        changes.structure.merge(structure);
         changes.nodes.retain(|node, index| {
             if managed.contains(node) {
                 return true;
             }
-            changes.spawned.remove(node);
-            if *index & LIVE != 0 {
+            let unpublished = changes.spawned.remove(node);
+            if unpublished && !removed_host_attachments.contains(node) {
+                changes.structure.cancel_unpublished_removal(*node);
+            } else if *index & LIVE != 0 {
                 changes.removed.insert(*node);
             }
             false
         });
+        changes
+            .removed_host_attachments
+            .extend(removed_host_attachments);
+        changes.authored_ranks.clear();
         self.reindex_nodes();
         self.changed_properties
             .extend(previous.changed_properties.drain());
         self.changed_parts.append(&mut previous.changed_parts);
         self.reset_sessions.append(&mut previous.reset_sessions);
+        std::mem::swap(&mut self.presence_changes, &mut previous.presence_changes);
+    }
+
+    /// Drains deduplicated authored presence changes for controller settlement.
+    #[doc(hidden)]
+    pub fn take_presence_changes(&mut self) -> SmallVec<[NodeId; 4]> {
+        let mut changed = std::mem::take(&mut self.presence_changes);
+        changed.sort_unstable();
+        changed.dedup();
+        changed
+    }
+
+    pub(crate) fn take_control_membership(
+        &mut self,
+    ) -> (BTreeSet<NodeId>, BTreeSet<NodeId>, BTreeSet<NodeId>) {
+        let changes = &mut self.control_changes;
+        (
+            std::mem::take(&mut changes.spawned),
+            std::mem::take(&mut changes.removed),
+            std::mem::take(&mut changes.removed_host_attachments),
+        )
+    }
+
+    #[cfg(feature = "source")]
+    pub(crate) fn take_structure_changes(&mut self) -> StructureChanges {
+        std::mem::take(&mut self.control_changes.structure)
+    }
+
+    pub(super) fn record_virtual_reorder(
+        &mut self,
+        parent: NodeId,
+        before: &[NodeId],
+        after: &[NodeId],
+    ) {
+        let changes = &mut self.control_changes;
+        let authored = |node: &NodeId| changes.nodes.contains_key(node);
+        changes.structure.record_order(
+            parent,
+            before.iter().copied().filter(authored),
+            after.iter().copied().filter(authored),
+        );
+        let ranks: SmallVec<[_; 32]> = before
+            .iter()
+            .zip(after)
+            .filter(|(old, new)| old != new)
+            .filter_map(|(&old, &new)| {
+                let old = changes.node_index(old)?;
+                let new = changes.node_index(new)?;
+                let rank = changes.authored_ranks.get(&old).copied().unwrap_or(old);
+                Some((new, rank))
+            })
+            .collect();
+        for (index, rank) in ranks {
+            if index == rank {
+                changes.authored_ranks.remove(&index);
+            } else {
+                changes.authored_ranks.insert(index, rank);
+            }
+        }
+    }
+
+    pub(super) fn has_authored_reorder(&self) -> bool {
+        !self.control_changes.authored_ranks.is_empty()
+    }
+
+    pub(super) fn authored_order_key(&self, index: usize) -> SmallVec<[usize; 8]> {
+        let ranks = &self.control_changes.authored_ranks;
+        let mut order: SmallVec<_> =
+            std::iter::successors(Some(index), |&index| self.nodes[index].parent)
+                .map(|index| ranks.get(&index).copied().unwrap_or(index))
+                .collect();
+        order.reverse();
+        order
     }
 
     /// Drains coalesced attachment and property changes in node ID order.
     pub fn take_delta(&mut self) -> MountDelta {
+        let (spawned, removed, _) = self.take_control_membership();
         let changes = &mut self.control_changes;
-        let spawned = std::mem::take(&mut changes.spawned);
+        let (reordered, dirty_parents) = changes.structure.take(
+            |node| {
+                (node == self.root || changes.nodes.contains_key(&node)) && !removed.contains(&node)
+            },
+            |node| spawned.contains(&node),
+        );
         let surviving = |node: &NodeId| {
             changes
                 .nodes
@@ -178,11 +402,12 @@ impl MountedBundle {
             .collect();
         MountDelta {
             spawned: spawned.into_iter().collect(),
-            removed: std::mem::take(&mut changes.removed).into_iter().collect(),
+            removed: removed.into_iter().collect(),
             props_changed,
             parts_changed,
             sessions_reset,
-            ..Default::default()
+            reordered: reordered.into_iter().collect(),
+            dirty_parents: dirty_parents.into_iter().collect(),
         }
     }
 

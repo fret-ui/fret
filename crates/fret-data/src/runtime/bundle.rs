@@ -184,7 +184,10 @@ impl std::error::Error for BundleError {
 /// Host identity, scoped bindings, interpreted ROM and schema records, and cumulative
 /// admission are checked by the mount against its current host and resource grants.
 #[derive(Clone)]
-pub struct FretBundle(Arc<OwnedBundle>);
+pub struct FretBundle(
+    Arc<OwnedBundle>,
+    #[cfg(feature = "source")] Option<Arc<GlobalSources>>,
+);
 
 pub(super) struct BundleImage(Weak<OwnedBundle>);
 
@@ -198,6 +201,45 @@ struct OwnedBundle {
     bytes: Vec<u8>,
     bundle: Range<usize>,
     verified: VerifiedBundle,
+}
+
+#[cfg(feature = "source")]
+struct GlobalSources {
+    modules: std::collections::BTreeMap<u16, smol_str::SmolStr>,
+    standalone: bool,
+}
+
+#[cfg(feature = "source")]
+impl FretBundle {
+    pub(crate) fn with_global_sources(
+        mut self,
+        modules: std::collections::BTreeMap<u16, smol_str::SmolStr>,
+        standalone: bool,
+    ) -> Self {
+        self.1 = Some(Arc::new(GlobalSources {
+            modules,
+            standalone,
+        }));
+        self
+    }
+
+    pub(super) fn refresh_global_sources(&mut self, source: &Self) {
+        self.1.clone_from(&source.1);
+    }
+
+    pub(super) fn declares_global(&self, owner: u16, module: &str) -> bool {
+        self.1
+            .as_ref()
+            .is_some_and(|sources| sources.standalone || self.global_module(owner) == Some(module))
+    }
+
+    pub(super) fn global_module(&self, owner: u16) -> Option<&str> {
+        Some(self.1.as_ref()?.modules.get(&owner)?.as_str())
+    }
+
+    pub(super) fn has_source_scopes(&self) -> bool {
+        self.1.is_some()
+    }
 }
 
 struct VerifiedBundle {
@@ -327,11 +369,15 @@ impl FretBundle {
         let mut owned = Vec::new();
         owned.try_reserve_exact(bytes.len()).map_err(|_| CAPACITY)?;
         owned.extend_from_slice(bytes);
-        Ok(Self(Arc::new(OwnedBundle {
-            bytes: owned,
-            bundle,
-            verified,
-        })))
+        Ok(Self(
+            Arc::new(OwnedBundle {
+                bytes: owned,
+                bundle,
+                verified,
+            }),
+            #[cfg(feature = "source")]
+            None,
+        ))
     }
 
     /// Returns the verified container header, including the signature verification result.
@@ -748,11 +794,14 @@ impl FretBundle {
             .fretb
             .ok_or(BundleError::Compile(output.diagnostics))?;
         let verified = VerifiedBundle::decode(&bytes, &options.mount_profile, None, |_, _| false)?;
-        Ok(Self(Arc::new(OwnedBundle {
-            bundle: 0..bytes.len(),
-            bytes,
-            verified,
-        })))
+        Ok(Self(
+            Arc::new(OwnedBundle {
+                bundle: 0..bytes.len(),
+                bytes,
+                verified,
+            }),
+            None,
+        ))
     }
 
     /// Compiles a self-contained source module as an in-memory App with the default profile.

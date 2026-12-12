@@ -56,6 +56,7 @@ const EXPANDED: ControlPortSpec = ControlPortSpec {
 };
 const TOAST_ATTRS: &[&str] = &[
     "data-state",
+    "data-active",
     "data-toast-id",
     "data-depth",
     "data-stack-depth",
@@ -97,7 +98,7 @@ pub(crate) const TOAST_VIEWPORT: ControlSpec = ControlSpec {
     projections: &[
         project(None, Role::Box, P::OPEN, &["data-state"]),
         project(Some(TRIGGER), Role::Button, P::OPEN, &["data-state"]),
-        project(Some(ITEM), Role::Status, P::ACTIVE, TOAST_ATTRS),
+        project(Some(ITEM), Role::Status, P::empty(), TOAST_ATTRS),
         project(
             Some(MESSAGE),
             Role::Text,
@@ -787,7 +788,6 @@ impl Deck {
                 && !self.queue.iter().any(|entry| entry.id == toast)
                 && let Some(owner) = tree.occupant_id(node)
             {
-                tree.set_pseudo_state(node, P::ACTIVE, false);
                 let deferred = pointer_dismissed
                     .filter(|&(dismissed, contact)| {
                         dismissed == toast && self.expanded && holds_slot(contact)
@@ -1059,13 +1059,6 @@ impl Deck {
             let mut next = Projection::default();
             match part {
                 ITEM => {
-                    tree.set_pseudo_state(
-                        node,
-                        P::ACTIVE,
-                        card.as_ref().is_some_and(|card| {
-                            card.node == Some(node) && matches!(card.timer, ToastTimer::Running(_))
-                        }),
-                    );
                     let Some(card) = card.filter(|card| card.node == Some(node)) else {
                         next.semantics.live_off = true;
                         if let Some(owner) = tree.occupant_id(node) {
@@ -1080,6 +1073,7 @@ impl Deck {
                         projector.project(tree, control.spec, node, Some(part), next);
                         continue;
                     };
+                    next.active = matches!(card.timer, ToastTimer::Running(_));
                     if card.toast.urgent {
                         // Urgent toasts are announced via their dedicated assertive alert node.
                         next.semantics.live_off = true;

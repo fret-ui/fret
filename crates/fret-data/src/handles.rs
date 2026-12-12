@@ -305,7 +305,7 @@ impl<T> ReadScopedPath<T> {
         node: NodeId,
     ) -> Option<PathId> {
         match self.scope {
-            TokenScope::Environment => mounted.surface_token_path(store, self.name),
+            TokenScope::Environment => mounted.surface_token_path(store, node, self.name),
             TokenScope::Theme { fallback } => {
                 mounted.design_token_path(store, node, self.name, fallback)
             }

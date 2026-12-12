@@ -230,6 +230,11 @@ impl MountedBlueprint {
         name: &str,
         clock: ClockDomain,
     ) -> bool {
+        #[cfg(feature = "source")]
+        if let Some(result) = self.set_bundle_choreography_clock(tree, store, instance, name, clock)
+        {
+            return result;
+        }
         let token = MountToken(self.root_instance().0);
         if tree.kind(self.root()).is_none() {
             return false;

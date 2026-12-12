@@ -935,6 +935,12 @@ impl UiTree {
         self.close_layer_internal(root, editing, ClosePhase::Immediate)
     }
 
+    /// Releases the layer before the admitted removal of its authored node.
+    #[doc(hidden)]
+    pub fn close_layer_for_removal(&mut self, root: NodeId) {
+        self.close_layer_with(root, LayerClose::Cancel);
+    }
+
     pub(super) fn finish_layer_exit(&mut self, root: NodeId) -> bool {
         self.close_layer_internal(root, LayerClose::Blur, ClosePhase::Complete(root))
     }
@@ -1249,7 +1255,7 @@ impl UiTree {
     }
 
     pub(crate) fn retire_layer_branch(&mut self, root: NodeId, retain_root: bool) {
-        let closing = self.layers_to_close(|tree, id| authored_within(tree, id, root));
+        let closing = self.layers_to_retire(root);
         let editing = self.layer_exit_editing(root);
         let recoveries = self.close_layer_set(
             closing,
@@ -1259,6 +1265,20 @@ impl UiTree {
         );
         self.detach_unbound_modal_openers(root);
         self.restore_layer_focus(recoveries, |tree, id| !authored_within(tree, id, root));
+    }
+
+    fn layers_to_retire(&self, root: NodeId) -> SmallVec<[NodeId; 4]> {
+        self.layers_to_close(|tree, id| authored_within(tree, id, root))
+    }
+
+    /// Child layers whose exit motion starts when this branch retires.
+    #[doc(hidden)]
+    pub fn child_layers_starting_exit(&self, root: NodeId) -> impl Iterator<Item = NodeId> {
+        self.layer_exit_presentations(&self.layers_to_retire(root), root, false)
+            .into_iter()
+            .filter_map(|(node, presentation)| {
+                (presentation == ExitPresentation::Start).then_some(node)
+            })
     }
 
     fn detach_unbound_modal_openers(&mut self, root: NodeId) {
@@ -2129,36 +2149,7 @@ impl UiTree {
         editing: LayerClose,
         recoveries: &mut LayerRecoveries,
     ) {
-        let policy = self
-            .layers
-            .layer(branch)
-            .map_or(ChildExitPolicy::default(), |layer| layer.child_exit_policy);
-        let explicit = self.has_explicit_exit_snapshot(branch);
-        let presentations: SmallVec<[_; 4]> = closing
-            .iter()
-            .rev()
-            .map(|&root| {
-                let presentation = if root == branch {
-                    if retain_branch {
-                        ExitPresentation::Keep
-                    } else {
-                        ExitPresentation::Close
-                    }
-                } else if policy == ChildExitPolicy::Immediate {
-                    ExitPresentation::Close
-                } else if self.scope_tree.presentation_is_exiting(root) {
-                    ExitPresentation::Keep
-                } else if self.can_start_exit_motion(root) {
-                    ExitPresentation::Start
-                } else if explicit && self.is_lexically_within(root, branch) {
-                    // Existing explicit snapshots include their lexical paint, even a layer with no tracks.
-                    ExitPresentation::Inherit
-                } else {
-                    ExitPresentation::Close
-                };
-                (root, presentation)
-            })
-            .collect();
+        let presentations = self.layer_exit_presentations(closing, branch, retain_branch);
         for &(root, presentation) in &presentations {
             if presentation == ExitPresentation::Start {
                 if let Some(entry) = self.layers.open_layer_mut(root) {
@@ -2195,6 +2186,44 @@ impl UiTree {
                 self.close_layer_at(index, recoveries, editing, phase, false);
             }
         }
+    }
+
+    fn layer_exit_presentations(
+        &self,
+        closing: &[NodeId],
+        branch: NodeId,
+        retain_branch: bool,
+    ) -> SmallVec<[(NodeId, ExitPresentation); 4]> {
+        let policy = self
+            .layers
+            .layer(branch)
+            .map_or(ChildExitPolicy::default(), |layer| layer.child_exit_policy);
+        let explicit = self.has_explicit_exit_snapshot(branch);
+        closing
+            .iter()
+            .rev()
+            .map(|&root| {
+                let presentation = if root == branch {
+                    if retain_branch {
+                        ExitPresentation::Keep
+                    } else {
+                        ExitPresentation::Close
+                    }
+                } else if policy == ChildExitPolicy::Immediate {
+                    ExitPresentation::Close
+                } else if self.scope_tree.presentation_is_exiting(root) {
+                    ExitPresentation::Keep
+                } else if self.can_start_exit_motion(root) {
+                    ExitPresentation::Start
+                } else if explicit && self.is_lexically_within(root, branch) {
+                    // Existing explicit snapshots include their lexical paint, even a layer with no tracks.
+                    ExitPresentation::Inherit
+                } else {
+                    ExitPresentation::Close
+                };
+                (root, presentation)
+            })
+            .collect()
     }
 
     pub(crate) fn command_overlay_closing(

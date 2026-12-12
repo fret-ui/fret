@@ -351,6 +351,81 @@ fn chip_click_and_empty_backspace_keep_editor_focus() {
 }
 
 #[test]
+fn tag_input_backspace_removes_only_the_last_rendered_selected_tag() {
+    let mut store = DataStore::new();
+    let [items, selected] = ["items", "selected"].map(|name| store.path(name));
+    let list = |keys: &[&str]| UiValue::List(keys.iter().copied().map(UiValue::from).collect());
+    assert!(store.set(items, list(&["one", "two", "three"])));
+    assert!(store.set(selected, list(&["one", "two", "three"])));
+    let mut fixture = Fixture::mount(
+        r#"@fret(1)
+extern readonly items: List<String>
+extern selected: List<String>
+component TagInput(items: List<String>, inout value: List<String> = []) wraps headless::Combobox {
+    col(key: "combo", w: 240px, multiple: true, value <=>? value) {
+        row {
+            for tag in value key tag {
+                for item in items key item {
+                    if item == tag {
+                        row(item_key: tag) as export part chip {
+                            text(item)
+                            frame(item_key: tag, visible: tag != "two", w: 20px, h: 20px) as export part chip_remove
+                        }
+                    }
+                }
+            }
+            text_input(key: "search", w: 160px, h: 24px) as export part input
+        }
+        col as export part content {
+            for item in items key item { text(item, item_key: item) as export part option }
+        }
+    }
+}
+export component Main() { TagInput(items: items, value <=> selected) }
+"#,
+        store,
+    );
+    let search = fixture.node("search");
+    assert!(fixture.tree.set_focus_in(fixture.mount.root(), search));
+    assert!(fixture.store.set(items, list(&["one", "two"])));
+    fixture.flush();
+    fixture.layout();
+    fixture.selected(&["one".into(), "two".into(), "three".into()]);
+
+    fixture.key(KeyCode::Backspace);
+    let key = fixture.commit_proposal(
+        selected,
+        "search",
+        ChangeSource::Keyboard,
+        &["one".into(), "three".into()],
+    );
+    let canonical = list(&["one", "three"]);
+    assert!(fixture.store.set(selected, canonical.clone()));
+    assert!(fixture.receipt(
+        key,
+        WriteOutcome::Accepted {
+            canonical,
+            revision: fixture.store.revision(selected).unwrap(),
+        }
+    ));
+    assert!(fixture.store.set(items, list(&[])));
+    fixture.flush();
+    fixture.layout();
+
+    fixture.key(KeyCode::Backspace);
+    fixture.selected(&["one".into(), "three".into()]);
+    assert_eq!(fixture.tree.focused(), Some(search));
+    assert!(
+        fixture
+            .store
+            .publish_frame(&mut fixture.tree, [])
+            .unwrap()
+            .actions
+            .is_empty()
+    );
+}
+
+#[test]
 fn closed_inline_combobox_backspaces_the_last_typed_key_without_opening() {
     let source = collection_source(INLINE, "value <=> selected", "")
         .replacen("@fret(1)", "@fret(1)\nextern selected: List<u64>", 1)

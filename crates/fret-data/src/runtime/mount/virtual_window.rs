@@ -21,7 +21,9 @@ use crate::{
     },
 };
 
-use super::{BundleError, MountedBundle, Retained, build::VirtualWindow, rom, style, tree_error};
+use super::{
+    BundleError, MountedBundle, Retained, build::VirtualWindow, rom, style, tree_error, vm,
+};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Occupant {
@@ -59,10 +61,7 @@ impl Occupant {
             return Ok(value.clone());
         };
         let column_index = self.column.ok_or(rom::INVALID)?;
-        let region = VirtualRegion::for_axes(
-            self.row < budget.frozen_rows,
-            column_index < budget.frozen_columns,
-        );
+        let region = self.region(budget).ok_or(rom::INVALID)?;
         let index = |index| {
             i64::try_from(index)
                 .map(UiValue::I64)
@@ -78,6 +77,13 @@ impl Occupant {
                 value.clone(),
             ]
             .into(),
+        ))
+    }
+
+    pub(super) fn region(&self, budget: WindowBudget) -> Option<VirtualRegion> {
+        Some(VirtualRegion::for_axes(
+            self.row < budget.frozen_rows,
+            self.column? < budget.frozen_columns,
         ))
     }
 }
@@ -363,6 +369,7 @@ struct Constraints {
 pub(super) struct WindowGeometry {
     revision: Option<VirtualRevision>,
     constraints: Option<Constraints>,
+    admitted_estimate: Option<[Option<f32>; 2]>,
     measured: BTreeMap<usize, f32>,
     adjustments: Vec<(usize, f64)>,
     provider_measurements: bool,
@@ -455,35 +462,45 @@ fn axis_count(snapshot: &VirtualAdapterSnapshot, axis: VirtualAxis) -> usize {
 }
 
 fn resolve_extent(
-    bits: Option<u64>,
+    length: Option<vm::LengthValue>,
     environment: Option<crate::SurfaceEnvironment>,
     size: [f32; 2],
 ) -> Result<Option<f32>, BundleError> {
-    let Some(bits) = bits else {
+    let Some(length) = length else {
         return Ok(None);
     };
+    if environment.is_none() && size == [0.0; 2] && length.terms().any(|(unit, _)| unit.viewport())
+    {
+        // Use the adapter estimate until the first layout supplies a viewport.
+        return Ok(None);
+    }
     let density = environment.map_or(1.0, |env| env.scale);
     let viewport = environment.map_or_else(
         || fret_core::layout::ViewportMetrics::new(size),
         |env| env.viewport,
     );
-    let [width, height] = viewport.size;
-    let extent = match super::pools::length(bits, density) {
-        Some(Length::Px(px)) => px,
-        Some(Length::Rem(rem)) => rem * viewport.root_font_size,
-        Some(Length::Vw(value)) => width * value / 100.0,
-        Some(Length::Vh(value)) => height * value / 100.0,
-        Some(Length::Vmin(value)) => width.min(height) * value / 100.0,
-        Some(Length::Vmax(value)) => width.max(height) * value / 100.0,
-        _ => return Err(geometry_error()),
-    };
-    if extent == 0.0 && size == [0.0; 2] {
-        return Ok(None);
-    }
+    let extent = length
+        .pixels(Some(viewport), density)
+        .map_err(|_| geometry_error())? as f32;
     if !extent.is_finite() || extent <= 0.0 {
         return Err(geometry_error());
     }
     Ok(Some(extent))
+}
+
+fn resolve_extents(
+    lengths: [Option<vm::LengthValue>; 2],
+    environment: Option<crate::SurfaceEnvironment>,
+    size: [f32; 2],
+) -> Result<[Option<f32>; 2], BundleError> {
+    let [row, column] = lengths.map(|length| resolve_extent(length, environment, size));
+    Ok([row?, column?])
+}
+
+fn viewport_size(tree: &UiTree, parent: NodeId) -> [f32; 2] {
+    tree.scroll_viewport_rect(parent)
+        .or_else(|| tree.local_bounds(parent))
+        .map_or([0.0; 2], |rect| [rect.width, rect.height])
 }
 
 impl WindowGeometry {
@@ -822,6 +839,25 @@ impl VirtualWindow {
 }
 
 impl MountedBundle {
+    pub(super) fn admit_virtual_extents(
+        &mut self,
+        tree: &UiTree,
+        retained_parent: impl Fn(usize) -> Option<NodeId>,
+    ) -> Result<(), BundleError> {
+        for window in self.virtual_windows.values_mut().flatten() {
+            let Some(parent) = window.parent else {
+                continue;
+            };
+            let size =
+                retained_parent(parent).map_or([0.0; 2], |parent| viewport_size(tree, parent));
+            // Reuse the admitted estimate on publication, even if the viewport's
+            // scroll configuration changes before its next layout.
+            window.geometry.admitted_estimate =
+                Some(resolve_extents(window.extents, self.environment, size)?);
+        }
+        Ok(())
+    }
+
     pub(super) fn refresh_virtual_geometry(
         &mut self,
         tree: &mut UiTree,
@@ -839,10 +875,7 @@ impl MountedBundle {
                     continue;
                 };
                 let scroll = tree.scroll_offset(parent);
-                let size = tree
-                    .scroll_viewport_rect(parent)
-                    .or_else(|| tree.local_bounds(parent))
-                    .map_or([0.0; 2], |rect| [rect.width, rect.height]);
+                let size = viewport_size(tree, parent);
                 let mut sample = Sample {
                     axes,
                     size,
@@ -869,15 +902,16 @@ impl MountedBundle {
                 let locale = tree
                     .root_locale()
                     .map(|locale| blake3_64(locale.as_bytes()));
-                let [row, column] = window
-                    .extents
-                    .map(|bits| resolve_extent(bits, environment, size));
+                let estimate = match geometry.admitted_estimate.take() {
+                    Some(estimate) => estimate,
+                    None => resolve_extents(window.extents, environment, size)?,
+                };
                 let constraints = Constraints {
                     cross,
                     scale: environment.map_or([1.0, 1.0, 16.0], |env| {
                         [env.scale, env.font_scale, env.viewport.root_font_size]
                     }),
-                    estimate: [row?, column?],
+                    estimate,
                     locale,
                     catalog: super::dirty::LocaleKey::sample(store),
                     direction: style::layout_direction(tree, parent),

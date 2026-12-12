@@ -3,33 +3,45 @@
 use fret_loader::schema::*;
 
 use super::*;
-use crate::emit::dag::{ARITH_MAX, ARITH_MUL};
+use crate::emit::dag::ARITH_PCT;
 
 const ANIMATION_DIRECTIONS: &[&str] = &["normal", "reverse", "alternate", "alternate_reverse"];
 
-fn positive_extent(value: &Expr) -> bool {
-    fn positive_length(value: &Expr) -> bool {
-        value.ty == TY_LENGTH_ID
-            && scalar(value).is_some_and(|bits| {
-                let (unit, size) = expr::length_parts(bits);
-                let size = f32::from_bits(size);
-                unit != expr::LENGTH_PERCENT && size.is_finite() && size > 0.0
-            })
-    }
-
-    fn positive_integer(value: &Expr) -> bool {
-        if value.ty != TY_INT_ID {
-            return false;
+fn valid_virtual_extent(value: &Expr) -> bool {
+    fn uses_percent_length(value: &Expr) -> bool {
+        if value.ty == TY_LENGTH_ID
+            && scalar(value).is_some_and(|bits| expr::length_parts(bits).0 == expr::LENGTH_PERCENT)
+        {
+            return true;
         }
-        scalar(value).is_some_and(|bits| bits as i64 > 0)
-            || matches!(&value.kind, ExprKind::Apply { opcode: OP_PURE_ARITH, mode: ARITH_MAX, args }
-                if args.iter().any(|arg| scalar(arg).is_some_and(|bits| bits as i64 > 0)))
+        match &value.kind {
+            ExprKind::Unary { value, .. } => uses_percent_length(value),
+            ExprKind::Binary { left, right, .. } | ExprKind::Coalesce { left, right } => {
+                uses_percent_length(left) || uses_percent_length(right)
+            }
+            ExprKind::Apply {
+                opcode: OP_PURE_ARITH,
+                mode: ARITH_PCT,
+                ..
+            } => true,
+            ExprKind::Apply { args, .. } => args.iter().any(uses_percent_length),
+            ExprKind::Branch { condition, yes, no } => {
+                uses_percent_length(condition)
+                    || uses_percent_length(yes)
+                    || uses_percent_length(no)
+            }
+            _ => false,
+        }
     }
 
-    positive_length(value)
-        || matches!(&value.kind, ExprKind::Binary { opcode: OP_PURE_ARITH, mode: ARITH_MUL, left, right }
-            if (positive_length(left) && positive_integer(right))
-                || (positive_integer(left) && positive_length(right)))
+    if value.ty != TY_LENGTH_ID || uses_percent_length(value) {
+        return false;
+    }
+    scalar(value).is_none_or(|bits| {
+        let (unit, size) = expr::length_parts(bits);
+        let size = f32::from_bits(size);
+        unit != expr::LENGTH_PERCENT && size.is_finite() && size > 0.0
+    })
 }
 
 fn keyword_domain(directive: &str, key: &str) -> Option<&'static [&'static str]> {
@@ -239,13 +251,13 @@ impl Checker<'_> {
                         continue;
                     }
                     if matches!(k.as_str(), "extent" | "row_extent" | "col_extent")
-                        && !positive_extent(&v)
+                        && !valid_virtual_extent(&v)
                     {
                         self.error(
                             site,
                             option.syntax(),
                             "E205",
-                            "virtual extent requires a provably positive non-percent length",
+                            "virtual extent requires a positive non-percent length",
                         );
                         continue;
                     }

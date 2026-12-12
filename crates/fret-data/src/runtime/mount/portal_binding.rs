@@ -142,6 +142,12 @@ impl MountedBundle {
             }
             let authored_open = self.portal_bool(index, "open", tree, store).unwrap_or(true);
             if !node.visible || !authored_open {
+                if let Some(PortalBinding::Open { opening, .. }) = self.portal_bindings.get(&id)
+                    && tree.opening_id(id) == Some(*opening)
+                {
+                    let _ = tree.retire_presentation(*opening);
+                    continue;
+                }
                 tree.park_layer(id).map_err(tree_error)?;
                 self.portal_bindings.insert(id, PortalBinding::Parked);
                 continue;
@@ -221,6 +227,51 @@ impl MountedBundle {
                         policy: Box::new(policy),
                     };
                 }
+            }
+        }
+        Ok(())
+    }
+
+    // Run before projecting the portal's properties or its children. The open
+    // expression stays live even while the rest of the subtree is frozen.
+    pub(super) fn settle_portal_presence(
+        &mut self,
+        index: usize,
+        tree: &mut UiTree,
+        store: &DataStore,
+    ) -> Result<(), BundleError> {
+        let node = &self.nodes[index];
+        let id = node.node;
+        let Some(PortalBinding::Open { opening, policy }) = self.portal_bindings.get(&id) else {
+            return Ok(());
+        };
+        let opening = *opening;
+        if node.exiting
+            || tree.retained_opening_id(id) != Some(opening)
+            || self.live_portal_seat_stamp(tree, index) != Some(policy.seat.stamp())
+        {
+            return Ok(());
+        }
+        let open = self.portal_bool(index, "open", tree, store).unwrap_or(true);
+        if !open && tree.opening_id(id) == Some(opening) {
+            let _ = tree.retire_presentation(opening);
+        } else if open && tree.pseudo_state(id).contains(PseudoState::EXITING) {
+            // A cascading exit can keep painting after its host or opener closes.
+            let opener = tree
+                .scope_tree()
+                .presentation_scope(id)
+                .and_then(|scope| scope.logical_opener);
+            if !policy.host.is_live(tree)
+                || opener
+                    .into_iter()
+                    .chain(policy.anchor)
+                    .any(|endpoint| !endpoint.is_live_in(tree) || !tree.is_available(endpoint.node))
+            {
+                return Ok(());
+            }
+            let reopened = tree.reopen_presentation(opening).map_err(tree_error)?;
+            if let Some(PortalBinding::Open { opening, .. }) = self.portal_bindings.get_mut(&id) {
+                *opening = reopened;
             }
         }
         Ok(())
@@ -528,7 +579,7 @@ impl PortalBinding {
             if let Ok(reopened) = tree.reopen_presentation(*opening) {
                 *opening = reopened;
             } else {
-                let _ = tree.park_layer(root);
+                let _ = tree.close_layer(root);
             }
         }
     }

@@ -64,6 +64,95 @@ fn overflowing_rows() -> UiValue {
 }
 
 #[test]
+fn mixed_publication_retires_nested_bundle_controls_parts_and_seat_claim_once() {
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    let (mut controls, mut tree, mut store, mut parent) = crate::common::mount(
+        r#"@fret(1)
+state attached: Bool = true
+export component Main() { col { if attached { host_slot(key: "child") } } }
+"#,
+        "Main",
+        DataStore::new(),
+    );
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+export component Main() {
+    toggle &toggle @input_seat(.editor) { row &trigger as export part trigger }
+}
+"#,
+    )
+    .unwrap();
+    let mut child = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                tags: CONTROL_TAGS,
+                capture_properties: true,
+                input_roles: &[("editor".into(), SeatId::PRIMARY)],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    tree.append_child(parent.host_slot("child").unwrap(), child.root())
+        .unwrap();
+    controls
+        .attach_bundle(&mut tree, &mut store, &child)
+        .unwrap();
+    let toggle = child.named_node("toggle").unwrap();
+    let trigger = child.named_node("trigger").unwrap();
+    let control = controls.control(toggle).unwrap();
+    assert_eq!(controls.part_owner(trigger).unwrap().control, control);
+    assert_eq!(tree.seat_default_scope(SeatId::PRIMARY), Some(toggle));
+    controls.take_delta();
+
+    let attached = parent.state_path(None, "attached").unwrap();
+    assert!(store.set(attached, false.into()));
+    let mut text = TextLayoutCache::new();
+    let mut paint_cache = PaintCache::new();
+    let mut draw_list = DrawList::new();
+    let batch = UiSurfaceRuntime::new(
+        SurfaceFrame {
+            tree: &mut tree,
+            store: &mut store,
+            text: &mut text,
+            paint_cache: &mut paint_cache,
+            draw_list: &mut draw_list,
+        },
+        &mut controls,
+    )
+    .publish_with_bundles([&mut parent], [&mut child], |_, _, _, _| {})
+    .unwrap();
+    assert!(batch.actions.is_empty());
+    assert!(parent.host_slot("child").is_none());
+    assert!(tree.kind(trigger).is_none());
+    assert!(controls.control(toggle).is_none());
+    assert!(controls.state(control).is_none());
+    assert!(controls.part_owner(trigger).is_none());
+    assert_eq!(tree.seat_default_scope(SeatId::PRIMARY), None);
+    assert_eq!(
+        controls
+            .take_delta()
+            .parts
+            .iter()
+            .filter(|part| matches!(part, PartDelta::Removed(binding) if binding.node == trigger))
+            .count(),
+        1
+    );
+    assert!(
+        !controls
+            .retire_bundle_if_root_lost(&mut tree, &mut store, &mut child)
+            .unwrap()
+    );
+    assert!(controls.take_delta().parts.is_empty());
+    controls
+        .unmount_bundle(&mut tree, &mut store, child)
+        .unwrap();
+}
+
+#[test]
 fn pooled_nodes_keep_keys_and_rotate_semantic_identity_on_rebind() {
     let mut tree = UiTree::new();
     let mut pool = NodePool::default();

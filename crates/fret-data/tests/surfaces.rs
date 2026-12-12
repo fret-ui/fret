@@ -53,6 +53,66 @@ export component Main() {
     assert_eq!(tree.text_content(b).unwrap().as_str(), "motion=true");
 }
 
+#[test]
+fn presenting_surface_without_environment_restores_the_hosts_geometry_and_motion_default() {
+    use fret_core::PseudoState;
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let viewport = ViewportMetrics::new([160.0, 80.0]);
+    let mut host = SurfaceEnvironment::new(viewport, 1.5, 1.5);
+    host.reduced_motion = Some(false);
+    let mut peer_environment = SurfaceEnvironment::new(viewport, 2.0, 2.0);
+    peer_environment.reduced_motion = Some(true);
+    let peer = tree.spawn(NodeKind::Box, Default::default());
+    let bare = tree.spawn(NodeKind::Box, Default::default());
+    store.set_surface_environment(&tree, peer, peer_environment);
+    let mut mount = parse_blueprint(
+        r#"@fret(1)
+export component Main() {
+    out reduced: Bool = $env.prefers_reduced_motion
+    col {
+        frame &card(w: 20dp, h: 10dp) @transition(prop: .opacity, duration: 200ms, curve: .linear) {
+            when .hover { opacity: 0.3 }
+        }
+    }
+}
+"#,
+    )
+    .unwrap()
+    .compile(&[])
+    .unwrap()
+    .mount(
+        &mut tree,
+        &mut store,
+        "Main",
+        MountOptions {
+            environment: EnvironmentScope::Initial(host),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let card = mount.named_node("card").unwrap();
+    let root = mount.root();
+    for (surface, width, reduced, hovered) in [
+        (bare, 30.0, false, true),
+        (peer, 40.0, true, false),
+        (bare, 30.0, false, true),
+        (peer, 40.0, true, false),
+    ] {
+        mount
+            .set_presentation_surface(&mut tree, &mut store, surface)
+            .unwrap();
+        assert_eq!(mount.presenting_surface(), surface);
+        assert_eq!(mount.output("reduced"), Some(&reduced.into()));
+        tree.layout(LayoutPass::new(viewport).for_root(root, RootSizing::Surface));
+        assert_eq!(tree.bounds(card).unwrap().width, width);
+        tree.set_pseudo_state(card, PseudoState::HOVERED, hovered);
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(tree.has_active_animations(), !reduced);
+        let _ = tree.tick_animations(1.0);
+    }
+}
+
 fn breakpoint(store: &DataStore, tree: &UiTree, root: fret_core::NodeId) -> fret_data::PathId {
     store
         .surface_environment_path(tree.id(), root, "$env.bp")

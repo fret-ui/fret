@@ -7,7 +7,6 @@ use std::{
 
 use fret_core::{
     NodeId, OccupantEpoch, OccupantId, TreeError, TreeId, UiAction, UiTree,
-    behaviors::ScopeKind,
     input::SurfaceOrigin,
     layout::{Display, FlexDirection, RootSizing},
 };
@@ -243,6 +242,27 @@ impl GuardedVirtualDrop {
 }
 
 impl VirtualWriteScope {
+    pub(crate) fn capture(
+        store: &DataStore,
+        lease: VirtualRowLease,
+        key: &VirtualItemKey,
+        fields: &[VirtualFieldSource],
+        writer: (NodeId, u64, PathId),
+    ) -> Option<Self> {
+        let (node, binding_generation, path) = writer;
+        let source = fields
+            .iter()
+            .find(|field| field.matches_path(store, path))?;
+        Some(Self {
+            lease,
+            key: key.clone(),
+            source: source.clone(),
+            node,
+            binding_generation,
+            path,
+        })
+    }
+
     /// Returns the stable key of the virtual item.
     pub fn key(&self) -> &VirtualItemKey {
         &self.key
@@ -294,19 +314,13 @@ impl VirtualOccupancy {
         binding_generation: u64,
         path: PathId,
     ) -> Option<VirtualWriteScope> {
-        let source = self
-            .row
-            .fields
-            .iter()
-            .find(|field| field.matches_path(store, path))?;
-        Some(VirtualWriteScope {
-            lease: self.lease,
-            key: self.row.key.clone(),
-            source: source.clone(),
-            node,
-            binding_generation,
-            path,
-        })
+        VirtualWriteScope::capture(
+            store,
+            self.lease,
+            &self.row.key,
+            &self.row.fields,
+            (node, binding_generation, path),
+        )
     }
 }
 
@@ -516,7 +530,6 @@ struct WindowScratch {
 struct WindowAssignment {
     slot: usize,
     rebind: bool,
-    values_changed: bool,
 }
 
 struct WindowRow<'values, K> {
@@ -1080,6 +1093,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             }
         };
         store.start_atomic_publish(prepared.closing_layers());
+        store.release_reserved_overlays(tree);
         if let Err(error) = self.publish_window_inner(tree, &mut store, prepared) {
             store.reject_publication(tree);
             return Err(error);
@@ -1219,7 +1233,6 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             scratch.assignments.push(WindowAssignment {
                 slot: index,
                 rebind: row.survivor.is_none(),
-                values_changed: false,
             });
         }
         let parked: SmallVec<[usize; 32]> = scratch
@@ -1230,13 +1243,12 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             .collect();
         store
             .prepare_mount(MountToken::default(), |store| {
-                for (assignment, row) in scratch.assignments.iter_mut().zip(&window) {
+                for (assignment, row) in scratch.assignments.iter().zip(&window) {
                     if let Some(slot) = self.slots.get(assignment.slot) {
                         if assignment.rebind {
                             slot.write(store, row.values);
                         } else if authoritative {
-                            assignment.values_changed =
-                                write_fields(store, &slot.fields, row.values);
+                            write_fields(store, &slot.fields, row.values);
                         }
                     }
                 }
@@ -1249,11 +1261,11 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         let mut changes = SmallVec::with_capacity(window.len());
         let mut scopes = 0;
         let mut overlays = 0usize;
+        let mut closing = SmallVec::<[NodeId; 4]>::new();
         for (assignment, row) in scratch.assignments.iter().zip(window) {
             let WindowAssignment {
                 slot: index,
                 rebind,
-                values_changed,
             } = *assignment;
             let WindowRow {
                 key,
@@ -1263,13 +1275,20 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             } = row;
             let change = if index < resident {
                 let slot = &self.slots[index];
-                let plan = slot.mount.prepare_pool_update(
+                // Admission may repeat after the row's field writes have already staged.
+                let values_changed = slot
+                    .fields
+                    .iter()
+                    .any(|&path| store.staged_path_changed(path));
+                let mut plan = slot.mount.prepare_pool_update(
                     tree,
                     store,
                     (slot.current_key.is_none(), rebind || values_changed),
                 )?;
-                overlays =
-                    overlays.saturating_add(plan.new_parent_overlays(&slot.mount, tree, rebind));
+                let (openings, releases) =
+                    plan.parent_overlay_changes(&slot.mount, tree, store, rebind);
+                overlays = overlays.saturating_add(openings);
+                closing.extend_from_slice(releases);
                 SlotChange::Existing {
                     key,
                     index,
@@ -1303,14 +1322,14 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             };
             changes.push(change);
         }
-        preflight_row_overlays(
+        store.admit_overlay_growth(
             tree,
-            store,
             container,
             overlays,
             retiring.iter().map(|&index| self.slots[index].mount.root()),
+            &closing,
         )?;
-        reserve_row_themes(tree, scopes)?;
+        store.admit_row_theme_growth(tree, container, scopes)?;
         Ok(PreparedRowWindow {
             owner,
             batch,
@@ -1434,6 +1453,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
     }
 
     /// Stages the initial slots for a new pool in the current parent publication.
+    /// `container_anchor` is the target container or its nearest retained ancestor.
     /// A row with no key is prebuilt and parked. The optional alternate value is
     /// used only when a supplied field cannot be stored in the declared field domain.
     #[doc(hidden)]
@@ -1441,6 +1461,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         &self,
         tree: &mut UiTree,
         store: &mut DataStore,
+        container_anchor: NodeId,
         (themes, rtl): (ThemeStack, bool),
         rows: impl IntoIterator<
             Item = (
@@ -1503,7 +1524,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 plan,
             });
         }
-        reserve_row_themes(tree, scopes)?;
+        store.admit_row_theme_growth(tree, container_anchor, scopes)?;
         Ok(prepared)
     }
 
@@ -1945,60 +1966,6 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         slot.mount.ensure_mounted(store).ok()?;
         Some(slot)
     }
-}
-
-fn reserve_row_themes(tree: &mut UiTree, count: usize) -> Result<(), VirtualRowPoolError> {
-    if count != 0 && !tree.reserve_theme_scope_replacement(count, |_| false) {
-        return Err(invalid(SourceSpan::default(), "row theme scope capacity exceeded").into());
-    }
-    Ok(())
-}
-
-fn preflight_row_overlays(
-    tree: &UiTree,
-    store: &mut DataStore,
-    container: NodeId,
-    demand: usize,
-    retiring: impl Iterator<Item = NodeId> + Clone,
-) -> Result<(), VirtualRowPoolError> {
-    if demand == 0 {
-        return Ok(());
-    }
-    let mut lineage = successors(Some(container), |&node| tree.parent(node));
-    let scopes = tree.scope_tree();
-    let mount = lineage
-        .clone()
-        .find(|&node| scopes.scope_for(node, ScopeKind::Mount).is_some())
-        .or_else(|| {
-            let routed_root = lineage.find(|&node| tree.layers().is_layer_root(node))?;
-            scopes.presentation_scope(routed_root)?.mount_scope
-        });
-    let Some(mount) = mount else {
-        return Ok(());
-    };
-    if !tree.interaction_mount_live(container) {
-        return Err(TreeError::MountRetired.into());
-    }
-    let released = tree
-        .layers()
-        .paint_order()
-        .filter(|layer| {
-            tree.scope_tree()
-                .presentation_scope(layer.root)
-                .and_then(|scope| scope.mount_scope)
-                == Some(mount)
-                && retiring.clone().any(|root| {
-                    successors(Some(layer.root), |&node| tree.parent(node)).any(|node| node == root)
-                })
-        })
-        .count();
-    let growth = demand.saturating_sub(released);
-    if growth != 0 {
-        store.admit_row_overlay_growth((tree.id(), mount), growth, |total| {
-            tree.check_mount_overlay_growth(container, total)
-        })?;
-    }
-    Ok(())
 }
 
 fn presenting_surface(tree: &UiTree, container: NodeId) -> NodeId {

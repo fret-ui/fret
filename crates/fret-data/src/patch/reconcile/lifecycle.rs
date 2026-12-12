@@ -30,7 +30,7 @@ impl MountedBlueprint {
         #[cfg(feature = "source")]
         if self.mounted_bundle.is_some() {
             return self
-                .apply_bundle(tree, store, None, false)
+                .apply_bundle(tree, store, None, Default::default(), Some(settle))
                 .map_err(Into::into);
         }
         let themes = self.next_theme_stack(

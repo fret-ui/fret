@@ -120,7 +120,7 @@ impl BaseRuntime {
             .part_owner(target)
             .is_some_and(|part| part.part == CHIP_REMOVE)
         {
-            let key = collection.chip_removals.get(&target)?.to_value();
+            let key = collection.chip_keys.get(&target)?.to_value();
             return self.remove_combobox_key(tree, store, id, origin, &key);
         }
         let click = |tree: &mut UiTree| {
@@ -683,7 +683,18 @@ impl BaseRuntime {
             && let Some(key) = self.controls[id]
                 .accepted_value()
                 .as_list()
-                .and_then(|keys| keys.last())
+                .and_then(|keys| {
+                    keys.iter().rev().find(|value| {
+                        !collection.parts.authored_chips
+                            || RowKey::from_value(value).is_some_and(|key| {
+                                collection.chip_keys.iter().any(|(&node, chip)| {
+                                    *chip == key
+                                        && input.tree.is_painted(node)
+                                        && !input.tree.is_exiting_snapshot(node)
+                                })
+                            })
+                    })
+                })
                 .cloned()
         {
             return self

@@ -34,7 +34,7 @@ pub use subscriptions::{BindingExpr, FlushStats};
 pub use types::{StoreError, StoreId};
 
 pub(crate) use eval::{Computed, StagedEvalError, eval_issue};
-pub(crate) use journal::{MountNotifications, StagedWrites};
+pub(crate) use journal::{MountNotifications, OverlayRelease, StagedWrites};
 pub(crate) use mounts::{Definitions, DroppedMounts, MountSources};
 pub(crate) use projections::{RowWatches, ValueField};
 pub(crate) use subscriptions::{BindingEffect, EffectRead, in_closing_layer};
@@ -146,6 +146,8 @@ pub struct DataStore {
     id: StoreId,
     value_revision: u64,
     pub(crate) bundle_changes: bundle_changes::BundleChanges,
+    pub(crate) compiled_texture_inputs:
+        FxHashMap<TreeId, Vec<std::sync::Weak<crate::runtime::mount::resources::TextureInputs>>>,
     privacy_generation: u64,
     evaluation_faults: EvaluationFaultCounts,
     materials: MaterialRegistry,
@@ -177,6 +179,7 @@ pub struct DataStore {
     publication: Option<MountPublication>,
     batch: Option<PublicationBatch>,
     batch_buffer: PublicationBatch,
+    pub(crate) mount_workspaces: Vec<crate::patch::MountWorkspace>,
     choreography_wakes: FxHashMap<(TreeId, MountToken), (NodeId, ScopedWakeLease)>,
     retired_deltas: FxHashMap<MountToken, crate::patch::MountDelta>,
     mounts: FxHashMap<MountToken, MountRuntime>,
@@ -191,11 +194,11 @@ impl Default for DataStore {
     accessors! {
         fn default() -> Self = Self {
             id: StoreId(next_id()), value_revision: 0, privacy_generation: 0, evaluation_faults: EvaluationFaultCounts::default(), trees: FxHashMap::default(), surface_env: BTreeMap::new(), surface_removals: FxHashMap::default(), scratch: EvalScratch::default(),
-            formatted: String::new(), parked_readers: ParkedReaders::default(), projection_work: SmallVec::new(), ingress: None, attributions: None, bundle_changes: Default::default(),
+            formatted: String::new(), parked_readers: ParkedReaders::default(), projection_work: SmallVec::new(), ingress: None, attributions: None, bundle_changes: Default::default(), compiled_texture_inputs: FxHashMap::default(),
             journal: None, publication: None, batch: None, choreography_wakes: FxHashMap::default(), retired_deltas: FxHashMap::default(), mounts: FxHashMap::default(), mount_roots: FxHashMap::default(), watches: FxHashMap::default(),
             row_watches: FxHashMap::default(), dropped_mounts: Arc::default(), local_edits: FxHashMap::default(), value_lenses: FxHashMap::default(), nested_vector_readers: FxHashMap::default(),
             retiring_projections: FxHashMap::default(), events: FxHashMap::default(),
-            touched_path_buffers: Vec::new(), batch_buffer: PublicationBatch::default(),
+            touched_path_buffers: Vec::new(), batch_buffer: PublicationBatch::default(), mount_workspaces: Vec::new(),
             published_begins: FxHashMap::default(), confirmation_decisions: Vec::new(),
             deferred_frame_actions: FxHashMap::default(),
             local_receipts: FxHashMap::default(),
@@ -813,7 +816,8 @@ impl DataStore {
     fn set_source(&mut self, path: PathId, value: UiValue) -> bool = self.set_source_from(path, value, None);
     fn set_source_from(&mut self, path: PathId, value: UiValue, source: Option<(WriteSource, Option<TransactionId>)>) -> bool = {
         let Some(index) = self.state.interner.index(path) else { return false; };
-        if path == PathId::LOCALE_REV || self.state.paths[index].computed.is_some() { return false; }
+        let slot = &self.state.paths[index];
+        if path == PathId::LOCALE_REV || slot.computed.is_some() || slot.bundle_readback { return false; }
         let Ok(value) = self.prepare_write_value(path, Cow::Owned(value)) else { return false; };
         let cause = self.source_write_attribution(path, source);
         self.publish_source(path, index, value.into_owned(), cause)

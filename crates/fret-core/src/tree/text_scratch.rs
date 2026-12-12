@@ -88,6 +88,18 @@ impl UiTree {
         self.check_mod_frame_quotas();
     }
 
+    /// Prepares scratch, exits and Mod quotas once for the given logical frame.
+    /// Repeated or older host epochs leave the current frame intact.
+    pub fn begin_frame_for_epoch(&mut self, epoch: u64) {
+        if self
+            .prepared_frame_epoch
+            .is_none_or(|previous| epoch > previous)
+        {
+            self.prepared_frame_epoch = Some(epoch);
+            self.begin_frame();
+        }
+    }
+
     /// Formats into the current frame's reusable UTF-8 buffer.
     pub fn format_into_scratch(&mut self, args: fmt::Arguments<'_>) -> Option<StrRef> {
         self.frame_scratch.write_fmt(args)

@@ -672,7 +672,7 @@ export component ScopedGridHints(
 }
 
 #[test]
-fn virtual_extents_require_a_proven_positive_length() {
+fn virtual_extents_accept_dynamic_lengths_and_reject_invalid_constants() {
     for options in [
         "extent: step",
         "row_extent: step, col_extent: 40dp",
@@ -692,8 +692,12 @@ fn virtual_extents_require_a_proven_positive_length() {
     }}
 }}"#
         );
-        contains(&app(&source), "E205");
+        clean(&app(&source));
         clean(&app(&source.replace("extent: step", "extent: 8dp + 12dp")));
+        for invalid in ["0dp", "-1dp", "50%"] {
+            let invalid = source.replace("extent: step", &format!("extent: {invalid}"));
+            contains(&app(&invalid), "E205");
+        }
     }
 
     let source = r#"export component App(adapter: VirtualAdapter<Int>, rows: Int = 30) {
@@ -704,13 +708,11 @@ fn virtual_extents_require_a_proven_positive_length() {
     }
 }"#;
     clean(&app(source));
-    for extent in [
-        "max(0, rows) * 1px",
-        "rows * 1px",
-        "max(1, rows) * pct(1.0)",
-    ] {
-        contains(&app(&source.replace("max(1, rows) * 1px", extent)), "E205");
-    }
+    clean(&app(&source.replace("max(1, rows) * 1px", "rows * 1px")));
+    contains(
+        &app(&source.replace("max(1, rows) * 1px", "max(1, rows) * pct(1.0)")),
+        "E205",
+    );
 }
 
 #[test]

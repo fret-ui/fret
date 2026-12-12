@@ -74,6 +74,55 @@ pub trait MountPublication {
         _settlements: &[crate::frame::EditSettlement],
     ) {
     }
+
+    fn stage_bundle(
+        &mut self,
+        _tree: &UiTree,
+        _store: &mut DataStore,
+        _mount: &crate::runtime::MountedBundle,
+        _settlements: &[crate::frame::EditSettlement],
+    ) {
+    }
+
+    #[cfg(feature = "source")]
+    fn pending_bundle(
+        &self,
+        _tree: &UiTree,
+        _store: &DataStore,
+        _mount: &crate::runtime::MountedBundle,
+    ) -> bool {
+        false
+    }
+
+    #[cfg(feature = "source")]
+    fn retained_bundle_output(
+        &self,
+        _mount: &crate::runtime::MountedBundle,
+        _node: NodeId,
+        _name: &str,
+    ) -> Option<UiValue> {
+        None
+    }
+
+    #[cfg(feature = "source")]
+    fn prepare_bundle_controller(
+        &mut self,
+        _store: &mut DataStore,
+        _mount: &crate::runtime::MountedBundle,
+        _candidate: ControllerCandidate<'_>,
+        _edits: &mut ControllerProjections<'_>,
+    ) {
+    }
+
+    fn commit_bundle(
+        &mut self,
+        _tree: &mut UiTree,
+        _store: &mut DataStore,
+        _mount: &mut crate::runtime::MountedBundle,
+        _presence: &[NodeId],
+        _settlements: &[crate::frame::EditSettlement],
+    ) {
+    }
 }
 
 impl MountPublication for () {}
@@ -227,7 +276,7 @@ impl ResidentMountCandidate<'_> {
                     self.mount,
                     self.program,
                     nodes,
-                    Some(self.mount.root()),
+                    (Some(self.mount.root()), self.mount.root()),
                     &[],
                 )
                 .rev()
@@ -379,6 +428,7 @@ fn bundle_source_span(
 pub struct ControllerCandidate<'a> {
     pub(super) site: CandidateSite<'a>,
     pub(super) previous: Option<NodeId>,
+    retained_ancestor: NodeId,
     program: Option<&'a CompiledModule>,
     pub(super) path: SmallVec<[usize; 8]>,
 }
@@ -416,7 +466,7 @@ impl<'a> ControllerCandidate<'a> {
         mount: &'a MountedBlueprint,
         program: &'a CompiledModule,
         nodes: &'a [Desired],
-        parent: Option<NodeId>,
+        (parent, retained_parent): (Option<NodeId>, NodeId),
         path: &[usize],
     ) -> impl DoubleEndedIterator<Item = Self> + 'a + use<'a> {
         let siblings = parent.map_or(&[][..], |parent| tree.children(parent));
@@ -467,6 +517,7 @@ impl<'a> ControllerCandidate<'a> {
             Self {
                 site: CandidateSite::Desired(node),
                 previous,
+                retained_ancestor: previous.unwrap_or(retained_parent),
                 program: Some(program),
                 path,
             }
@@ -486,7 +537,12 @@ impl<'a> ControllerCandidate<'a> {
         bundle: BundleCandidate<'a>,
         program: Option<&'a CompiledModule>,
     ) -> impl DoubleEndedIterator<Item = Self> + 'a {
-        Self::bundle_children(bundle, program, bundle.mount().root())
+        Self::bundle_children(
+            bundle,
+            program,
+            bundle.mount().root(),
+            bundle.retained_root(),
+        )
     }
 
     #[cfg(feature = "source")]
@@ -494,17 +550,22 @@ impl<'a> ControllerCandidate<'a> {
         bundle: BundleCandidate<'a>,
         program: Option<&'a CompiledModule>,
         parent: NodeId,
+        retained_parent: NodeId,
     ) -> impl DoubleEndedIterator<Item = Self> + 'a {
         bundle
             .tree()
             .children(parent)
             .iter()
             .filter(move |&&id| bundle.mount().is_live_node(id))
-            .map(move |&id| Self {
-                site: CandidateSite::Bundle(bundle, id),
-                previous: bundle.previous(id),
-                program,
-                path: SmallVec::new(),
+            .map(move |&id| {
+                let previous = bundle.previous(id);
+                Self {
+                    site: CandidateSite::Bundle(bundle, id),
+                    previous,
+                    retained_ancestor: previous.unwrap_or(retained_parent),
+                    program,
+                    path: SmallVec::new(),
+                }
             })
     }
 
@@ -608,7 +669,7 @@ impl<'a> ControllerCandidate<'a> {
                     mount,
                     self.source_program(),
                     &node.children,
-                    self.previous,
+                    (self.previous, self.retained_ancestor),
                     &self.path,
                 )
             })
@@ -617,9 +678,12 @@ impl<'a> ControllerCandidate<'a> {
         #[cfg(feature = "source")]
         let desired = desired.chain(
             match self.site {
-                CandidateSite::Bundle(bundle, id) => {
-                    Some(Self::bundle_children(bundle, self.program, id))
-                }
+                CandidateSite::Bundle(bundle, id) => Some(Self::bundle_children(
+                    bundle,
+                    self.program,
+                    id,
+                    self.retained_ancestor,
+                )),
                 CandidateSite::Desired(_) => None,
             }
             .into_iter()
@@ -641,6 +705,11 @@ impl<'a> ControllerCandidate<'a> {
 
     pub fn previous(&self) -> Option<NodeId> {
         self.previous
+    }
+
+    /// Returns this node's retained identity or its nearest retained candidate ancestor.
+    pub fn retained_ancestor(&self) -> NodeId {
+        self.retained_ancestor
     }
 
     pub fn anchor(&self) -> ControllerAnchor {
@@ -710,6 +779,7 @@ impl<'a> ControllerCandidate<'a> {
         let mut current = Self {
             site: self.site,
             previous: self.previous,
+            retained_ancestor: self.retained_ancestor,
             program: self.program,
             path: self.path.clone(),
         };
@@ -741,7 +811,7 @@ impl<'a> ControllerCandidate<'a> {
                     mount,
                     self.source_program(),
                     &desired.children,
-                    current.previous,
+                    (current.previous, current.retained_ancestor),
                     &current.path,
                 )
                 .nth(index)?;
@@ -751,6 +821,10 @@ impl<'a> ControllerCandidate<'a> {
     }
 
     pub fn has_output(&self, name: &str) -> bool {
+        #[cfg(feature = "source")]
+        if let CandidateSite::Bundle(bundle, id) = self.site {
+            return bundle.mount().has_controller_output(id, name);
+        }
         self.desired().is_some_and(|node| {
             node.node
                 .controller_outputs
@@ -773,6 +847,10 @@ impl<'a> ControllerCandidate<'a> {
     }
 
     pub fn read_binding(&self, name: &str) -> Option<&BindingExpr> {
+        #[cfg(feature = "source")]
+        if let CandidateSite::Bundle(bundle, id) = self.site {
+            return bundle.mount().read_binding(id, name);
+        }
         match self
             .desired()?
             .node
@@ -794,6 +872,10 @@ impl<'a> ControllerCandidate<'a> {
     }
 
     pub fn evaluated_properties(&self, store: &mut DataStore) -> SmallVec<[(&str, UiValue); 16]> {
+        #[cfg(feature = "source")]
+        if let CandidateSite::Bundle(bundle, id) = self.site {
+            return bundle.evaluated_properties(store, id);
+        }
         let Some(node) = self.desired() else {
             return SmallVec::new();
         };
@@ -829,6 +911,8 @@ pub struct ControllerProjections<'a> {
     pub(super) path: &'a [usize],
     #[cfg(feature = "source")]
     pub(super) bundle_overrides: &'a mut FxHashMap<u64, bool>,
+    #[cfg(feature = "source")]
+    pub(super) bundle_outputs: &'a mut SmallVec<[(NodeId, SmolStr, UiValue); 4]>,
 }
 
 impl std::fmt::Debug for ControllerProjections<'_> {
@@ -841,6 +925,13 @@ impl std::fmt::Debug for ControllerProjections<'_> {
 
 impl ControllerProjections<'_> {
     pub fn value(&mut self, name: &str, value: UiValue) {
+        #[cfg(feature = "source")]
+        if let CandidateSite::Bundle(bundle, id) = self.site {
+            if bundle.mount().has_controller_output(id, name) {
+                self.bundle_outputs.push((id, name.into(), value));
+            }
+            return;
+        }
         if let CandidateSite::Desired(node) = self.site
             && let Some((_, path)) = node
                 .node
@@ -902,9 +993,14 @@ impl crate::runtime::mount::PreparedReload {
         &self,
         current: &crate::runtime::MountedBundle,
         program: Option<&CompiledModule>,
-        mut prepare: impl FnMut(ControllerCandidate<'_>, &mut ControllerProjections<'_>),
-    ) -> Option<FxHashSet<u64>> {
+        store: &mut DataStore,
+        mut prepare: impl FnMut(&mut DataStore, ControllerCandidate<'_>, &mut ControllerProjections<'_>),
+    ) -> (
+        Option<FxHashSet<u64>>,
+        crate::runtime::mount::ControllerOutputs,
+    ) {
         let mut overrides = FxHashMap::default();
+        let mut outputs = SmallVec::new();
         let mut pending: SmallVec<[_; 16]> =
             ControllerCandidate::bundle_roots(self.controller_view(current), program)
                 .rev()
@@ -913,6 +1009,7 @@ impl crate::runtime::mount::PreparedReload {
             pending.extend(candidate.children_in(None).rev());
             let site = candidate.site;
             prepare(
+                store,
                 candidate,
                 &mut ControllerProjections {
                     site,
@@ -920,9 +1017,16 @@ impl crate::runtime::mount::PreparedReload {
                     outputs: &mut SmallVec::new(),
                     overrides: &mut FxHashMap::default(),
                     bundle_overrides: &mut overrides,
+                    bundle_outputs: &mut outputs,
                 },
             );
         }
-        self.next_dormancy(overrides)
+        let mut samples = crate::runtime::mount::ControllerOutputs::default();
+        let view = self.controller_view(current);
+        for (node, name, value) in outputs {
+            view.mount()
+                .stage_controller_output(&mut samples, store, node, name, &value);
+        }
+        (self.next_dormancy(overrides), samples)
     }
 }

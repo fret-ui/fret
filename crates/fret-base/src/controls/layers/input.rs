@@ -150,7 +150,7 @@ impl BaseRuntime {
                 continue;
             };
             // Observe departures and bridge crossings on motion routed to the engine.
-            if passive_motion && (!layers.hover_kind() || layers.close_delay.is_zero()) {
+            if passive_motion && !layers.hover_kind() {
                 continue;
             }
             if layers.at_edge() {

@@ -2,6 +2,9 @@
 
 #![cfg(feature = "source")]
 
+#[path = "property_projection_parity/builtin_props.rs"]
+mod builtin_props;
+
 use std::{collections::BTreeSet, fmt::Write};
 
 use fret_compiler::{
@@ -1623,6 +1626,575 @@ export component Main() {
             ),
             expected,
             "{width}x{height}, spacious={theme}"
+        );
+    }
+}
+
+#[test]
+fn authored_semantics_apply_and_release_each_field_without_erasing_host_feedback() {
+    use fret_core::semantics::{
+        AriaCurrent, ControlSemantics, LiveRegion, Orientation, SemanticsFlags, SortDirection,
+    };
+    let source = r#"@fret(1)
+state enabled: Bool = true
+state sample: String? = "typed label"
+export component Main() {
+    col {
+        text &label("Label")
+        text &hint("Description")
+        text_input &editor(value: "Draft") {
+            when (enabled) {
+                placeholder: sample
+                a11y_label: sample
+                a11y_description: "Author description"
+                aria_busy: true
+                aria_required: true
+                aria_invalid: true
+                aria_expanded: false
+                aria_valuenow: 6
+                aria_valuemin: 2
+                aria_valuemax: 10
+                aria_valuetext: "six"
+                aria_live: .polite
+                aria_orientation: .vertical
+                aria_sort: .ascending
+                aria_current: .step
+                aria_roledescription: "editor field"
+                aria_keyshortcuts: "Enter"
+                aria_errormessage: &hint
+                described_by: &hint
+                labelled_by: &label
+                role: .button
+                test_id: "editor-a"
+            }
+        }
+        row &hidden { when (enabled) { aria_hidden: true } }
+    }
+}
+"#;
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mount = fret_data::patch::mount_blueprint(
+        &mut tree,
+        &mut store,
+        fret_data::parse_blueprint(source).unwrap(),
+        "Main",
+        None,
+    )
+    .unwrap();
+    let [editor, label, hint, hidden] =
+        ["editor", "label", "hint", "hidden"].map(|name| mount.named_node(name).unwrap());
+    let enabled = mount.state_path(None, "enabled").unwrap();
+    let sample = mount.state_path(None, "sample").unwrap();
+    let feedback = ControlSemantics {
+        controls: vec![hint],
+        ..Default::default()
+    };
+    tree.set_control_semantics(editor, Some(feedback.clone()));
+    let assert_author = |tree: &UiTree| {
+        let view = tree.authored_semantics(editor).unwrap();
+        assert_eq!(view.placeholder.as_deref(), Some("typed label"));
+        assert_eq!(view.label.as_deref(), Some("typed label"));
+        assert_eq!(view.description.as_deref(), Some("Author description"));
+        assert_eq!(view.role, SemanticsRole::Button);
+        assert_eq!(view.labelled_by, Some(label));
+        assert_eq!(view.described_by, Some(hint));
+        assert_eq!(view.test_id.as_deref(), Some("editor-a"));
+        assert_eq!(view.live, Some(LiveRegion::Polite));
+        assert_eq!(view.orientation, Some(Orientation::Vertical));
+        let numeric = view.numeric.unwrap();
+        assert_eq!([numeric.value, numeric.min, numeric.max], [6.0, 2.0, 10.0]);
+        assert!(
+            view.flags
+                .contains(SemanticsFlags::INVALID | SemanticsFlags::COLLAPSED)
+        );
+        let props = view.properties.as_ref().unwrap();
+        assert_eq!(props.busy, Some(true));
+        assert_eq!(props.required, Some(true));
+        assert_eq!(props.valuetext.as_deref(), Some("six"));
+        assert_eq!(props.role_description.as_deref(), Some("editor field"));
+        assert_eq!(props.sort_direction, Some(SortDirection::Ascending));
+        assert_eq!(props.current, Some(AriaCurrent::Step));
+        assert_eq!(props.keyshortcuts.as_deref(), Some("Enter"));
+        assert_eq!(props.error_message, Some(hint));
+        assert!(tree.semantic_flags(hidden).contains(SemanticsFlags::HIDDEN));
+    };
+    let assert_restored = |tree: &UiTree| {
+        let view = tree.authored_semantics(editor).cloned().unwrap_or_default();
+        assert_eq!(
+            tree.semantic_node(editor).unwrap().role,
+            SemanticsRole::TextInput
+        );
+        assert!(view.label.is_none() && view.placeholder.is_none() && view.description.is_none());
+        assert!(view.live.is_none() && view.numeric.is_none() && view.orientation.is_none());
+        assert!(
+            view.labelled_by.is_none() && view.described_by.is_none() && view.test_id.is_none()
+        );
+        assert!(view.properties.is_none());
+        assert!(
+            !view
+                .flags
+                .intersects(SemanticsFlags::INVALID | SemanticsFlags::COLLAPSED)
+        );
+        assert!(!tree.semantic_flags(hidden).contains(SemanticsFlags::HIDDEN));
+        assert!(tree.control_semantics(editor) == Some(&feedback));
+        assert_eq!(tree.semantic_node(editor).unwrap().controls, [hint]);
+    };
+    assert_author(&tree);
+    assert!(store.set(sample, UiValue::Null));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let view = tree.authored_semantics(editor).unwrap();
+    assert!(view.placeholder.is_none() && view.label.is_none());
+    assert_eq!(view.described_by, Some(hint));
+    assert!(store.set(sample, "typed label".into()));
+    assert!(store.set(enabled, false.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_restored(&tree);
+    assert!(store.set(enabled, true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_author(&tree);
+    let replacement = r#"@fret(1)
+export component Main() {
+    col {
+        text &label("Label")
+        text &hint("Description")
+        text_input &editor(value: "Draft")
+        row &hidden
+    }
+}
+"#;
+    fret_data::patch::patch_blueprint(
+        &mut tree,
+        &mut store,
+        &mut mount,
+        fret_data::parse_blueprint(replacement).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(mount.named_node("editor"), Some(editor));
+    assert_restored(&tree);
+}
+
+#[test]
+fn lexical_tokens_match_primitives_actuals_slot_roots_and_schema_boundaries() {
+    use fret_core::runtime::TokenSchemaId;
+    use fret_data::{ReadScopedPath, parse_blueprint, patch::mount_blueprint};
+    let source = r##"@fret(1)
+tokens Palette { ink: Color = #000000; filled: Bool = false }
+tokens Density { span: Length = 10px }
+theme caller for Palette { ink = #ff0000; filled = true }
+theme inner for Palette { ink = #00ff00; filled = false }
+theme foundation for Palette { ink = #0000ff; filled = false }
+theme compact for Density { span = 20px }
+theme roomy for Density { span = 24px }
+state highlighted: Bool = true
+state dense: Bool = true
+component Chip(ink: Color, present: Bool = true) {
+    row(bg: ink) @theme(apply: inner) { if present { text("actual") } }
+}
+component SlotChip() { row(bg: $Palette.ink, w: $Density.span) }
+component Panel() {
+    col @theme(apply: inner) {
+        slot body
+    }
+}
+export component Main() {
+    col &base @theme(apply: foundation) {
+        col &outer @theme(apply: highlighted ? caller : Palette) {
+            row &primitive(bg: $Palette.ink)
+            Chip &actual(ink: $Palette.ink, present: $Palette.filled)
+            Panel &panel() { fill body { row &projected(bg: $Palette.ink); SlotChip &component() } }
+            col &boundary @theme(apply: dense ? compact : roomy) { row &nested(bg: $Palette.ink, w: $Density.span) }
+        }
+    }
+}
+"##;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = mount_blueprint(
+        &mut tree,
+        &mut store,
+        parse_blueprint(source).unwrap(),
+        "Main",
+        None,
+    )
+    .unwrap();
+    let [
+        base,
+        outer,
+        primitive,
+        actual,
+        panel,
+        projected,
+        component,
+        nested,
+    ] = [
+        "base",
+        "outer",
+        "primitive",
+        "actual",
+        "panel",
+        "projected",
+        "component",
+        "nested",
+    ]
+    .map(|name| mount.named_node(name).unwrap());
+    let probe = ReadScopedPath::<UiValue>::token("$Palette.ink", None);
+    let fallback = ReadScopedPath::<UiValue>::token("$Palette.missing", Some("$Palette.ink"));
+    assert_ne!(
+        tree.node_theme_scope(nested),
+        tree.node_theme_scope(primitive)
+    );
+    assert_eq!(
+        tree.style(nested).unwrap().w,
+        Some(AxisSizing::Fixed(Length::Px(20.0)))
+    );
+    assert_eq!(
+        tree.style(component).unwrap().w,
+        Some(AxisSizing::Fixed(Length::Px(10.0)))
+    );
+    let dense = mount.state_path(None, "dense").unwrap();
+    assert!(store.set(dense, false.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(
+        tree.style(nested).unwrap().w,
+        Some(AxisSizing::Fixed(Length::Px(24.0)))
+    );
+    let nested_context = tree.node_theme_context(nested).unwrap();
+    let base_context = tree.node_theme_context(base).unwrap();
+    assert_ne!(nested_context, base_context);
+    let state = mount.state_path(None, "highlighted").unwrap();
+    for (expected, children) in [(color("#ff0000"), 1), (color("#0000ff"), 0)] {
+        for node in [primitive, actual, projected, component, nested] {
+            assert_eq!(tree.style(node).unwrap().background, expected, "{node:?}");
+        }
+        for node in [primitive, projected, component, nested] {
+            let path = probe.id_at(&store, &mount, node).unwrap();
+            assert_eq!(fallback.id_at(&store, &mount, node), Some(path));
+            assert_eq!(store.get(path), Some(&UiValue::Color(expected)));
+            assert!(!store.set(path, UiValue::Color(Color::WHITE)));
+        }
+        assert_eq!(
+            probe.get_at(&store, &mount, panel),
+            Some(&UiValue::Color(color("#00ff00")))
+        );
+        assert_eq!(tree.children(actual).len(), children);
+        if children == 1 {
+            assert!(store.set(state, false.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+        }
+    }
+    assert_ne!(tree.node_theme_context(outer), Some(base_context));
+    assert_eq!(tree.node_theme_context(nested), Some(nested_context));
+    let mut contexts = [TokenSchemaId(2), TokenSchemaId(3)]
+        .map(|schema| tree.node_theme_context_for_schema(nested, schema).unwrap());
+    contexts.sort_by_key(|context| context.0);
+    let mut expected = [base_context, nested_context];
+    expected.sort_by_key(|context| context.0);
+    assert_eq!(contexts, expected);
+}
+
+#[test]
+fn declarative_portal_retires_freezes_and_resumes_the_same_node_on_reopen() {
+    use fret_core::behaviors::MotionProperty;
+    let bundle = app(r#"@fret(1)
+extern readonly shown: Bool
+extern readonly caption: String
+keyframes fade_in { from { opacity: 0 } to { opacity: 1 } }
+keyframes fade_out { from { opacity: 1 } to { opacity: 0 } }
+export component Main() {
+    col &host(w: 240px, h: 120px) @portal_host(space: .local, clip: .panel, modal: .local) {
+        frame &panel(open: shown, w: 40px, h: 20px) @portal(to: &host)
+            @animation(frames: fade_in, track: "show", duration: 100ms, curve: .linear, phase: .enter)
+            @animation(frames: fade_out, track: "hide", duration: 100ms, curve: .linear, phase: .exit) {
+            text &caption(caption)
+        }
+    }
+}
+"#);
+    let mut store = DataStore::new();
+    let shown = store.path("shown");
+    let caption = store.path("caption");
+    assert!(store.set(shown, false.into()));
+    assert!(store.set(caption, "original".into()));
+    let mut scene = Scene::new(
+        &bundle,
+        store,
+        BundleMountOptions {
+            extern_paths: &[shown, caption],
+            ..Default::default()
+        },
+    );
+    let panel = scene.node("panel");
+    let label = scene.node("caption");
+    assert!(scene.tree.opening_id(panel).is_none());
+    assert!(!scene.tree.is_exiting_snapshot(panel));
+    assert!(scene.store.set(shown, true.into()));
+    scene.flush();
+    scene.layout(240.0, 120.0);
+    let opening = scene.tree.opening_id(panel).unwrap();
+    let _ = scene.tree.tick_animations(0.12);
+    assert!(scene.store.set(shown, false.into()));
+    assert!(scene.store.set(caption, "new".into()));
+    scene.flush();
+    assert_eq!(scene.tree.retained_opening_id(panel), Some(opening));
+    assert!(scene.tree.opening_id(panel).is_none());
+    assert!(scene.tree.is_exiting_snapshot(panel));
+    assert_eq!(scene.tree.text_content(label).unwrap().as_str(), "original");
+    assert!(scene.tree.tick_animations(0.035));
+    let sample = |scene: &mut Scene| {
+        scene
+            .tree
+            .motion_sample(panel, MotionProperty::Opacity)
+            .unwrap()[0]
+    };
+    let exiting = sample(&mut scene);
+    assert!(0.0 < exiting && exiting < 1.0, "{exiting}");
+    assert!(scene.store.set(shown, true.into()));
+    scene.flush();
+    assert_ne!(scene.tree.opening_id(panel).unwrap(), opening);
+    assert!(!scene.tree.is_exiting_snapshot(panel));
+    assert!((sample(&mut scene) - exiting).abs() < 0.01);
+    assert_eq!(scene.tree.text_content(label).unwrap().as_str(), "new");
+    let _ = scene.tree.tick_animations(0.12);
+    assert_eq!(sample(&mut scene), 1.0);
+}
+
+#[test]
+fn visual_from_keeps_pressed_active_selected_and_tree_focus_independent() {
+    let mut scene = Scene::from_source(
+        r##"@fret(1)
+skin Readout {
+    when .pressed { bg: #ff0000 }
+    when .active { opacity: 0.5 }
+    when .selected && .focused { color: #00ff00 }
+    when .selected && !.focused { color: #0000ff }
+    when .focus_visible { border_width: 1px }
+}
+export component Main() {
+    row {
+        row &source
+        row &readout(skin: Readout) @visual_from(&source, .pressed, .active, .selected, .focused, .focus_visible)
+        button &outside
+    }
+}
+
+"##,
+    );
+    let source = scene.node("source");
+    let readout = scene.node("readout");
+    let outside = scene.node("outside");
+    let state = scene.tree.intern_state_attr_channel("test-controller");
+    for (pressed, active) in [(false, false), (true, false), (false, true), (true, true)] {
+        scene
+            .tree
+            .set_pseudo_state(source, PseudoState::ACTIVE, pressed);
+        scene
+            .tree
+            .set_state_attr(source, state, "data-active", active.then_some("true"));
+        scene.flush();
+        let style = scene.tree.style(readout).unwrap();
+        assert_eq!(
+            style.background,
+            if pressed {
+                color("#ff0000")
+            } else {
+                Color::TRANSPARENT
+            }
+        );
+        assert_eq!(style.opacity, if active { 0.5 } else { 1.0 });
+    }
+    assert!(scene.tree.set_focus_in(scene.mount.root(), outside));
+    scene
+        .tree
+        .set_pseudo_state(source, PseudoState::SELECTED, true);
+    for (focused, expected) in [(true, color("#00ff00")), (false, color("#0000ff"))] {
+        scene.tree.set_state_attr(
+            source,
+            state,
+            "data-tree-focused",
+            Some(if focused { "true" } else { "false" }),
+        );
+        scene.flush();
+        assert_eq!(scene.tree.style(readout).unwrap().text_color, expected);
+        assert!(
+            !scene
+                .tree
+                .pseudo_state(source)
+                .contains(PseudoState::FOCUSED)
+        );
+        assert_eq!(scene.tree.focused(), Some(outside));
+    }
+}
+
+#[test]
+fn authored_focus_forwarding_and_linked_clear_release_on_gate_and_reload() {
+    use fret_data::{
+        parse_blueprint,
+        patch::{mount_blueprint, patch_blueprint},
+    };
+
+    let source = r#"@fret(1)
+state enabled: Bool = true
+export component Main() {
+    col {
+        col &proxy(focusable: .all) {
+            when (enabled) { forward_focus: &editor }
+            text_input &editor(value: "Draft")
+        }
+        button &clear { when (enabled) { clear_text: &editor } }
+    }
+}
+"#;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = mount_blueprint(
+        &mut tree,
+        &mut store,
+        parse_blueprint(source).unwrap(),
+        "Main",
+        None,
+    )
+    .unwrap();
+    let [proxy, editor, clear] =
+        ["proxy", "editor", "clear"].map(|name| mount.named_node(name).unwrap());
+    let root = mount.root();
+    let enabled = mount.state_path(None, "enabled").unwrap();
+    let check = |tree: &mut UiTree, authored: bool| {
+        assert!(tree.set_focus_in(root, proxy));
+        assert_eq!(tree.focused(), Some(if authored { editor } else { proxy }));
+        assert!(tree.set_focus_in(root, editor));
+        tree.set_text_authoritative(editor, "Draft").unwrap();
+        assert_eq!(
+            tree.trigger(clear, &EventKind::Click, ChangeSource::Programmatic),
+            authored
+        );
+        assert_eq!(
+            tree.text_edit(editor).unwrap().draft(),
+            if authored { "" } else { "Draft" }
+        );
+    };
+    check(&mut tree, true);
+    assert!(store.set(enabled, false.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    check(&mut tree, false);
+    assert!(store.set(enabled, true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    check(&mut tree, true);
+    let replacement = source
+        .replace("when (enabled) { forward_focus: &editor }", "")
+        .replace(" { when (enabled) { clear_text: &editor } }", "");
+    patch_blueprint(
+        &mut tree,
+        &mut store,
+        &mut mount,
+        parse_blueprint(&replacement).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(mount.named_node("editor"), Some(editor));
+    check(&mut tree, false);
+}
+
+#[test]
+fn collaborator_reload_preserves_handle_anchored_draft_ime_and_keyed_actions() {
+    use fret_core::{InputEvent, text::Utf16Range};
+    use fret_data::{
+        parse_blueprint,
+        patch::{MountOptions, patch_blueprint},
+    };
+
+    let source = r#"@fret(1)
+extern readonly rows: List<RowKey>
+action activate(id: RowKey) = "workspace.activate"
+export component Main() {
+    col &workspace {
+        col &records {
+            for id in rows key id {
+                button { on click => emit activate(id: id) }
+            }
+        }
+        text_input &draft(value: "Saved")
+    }
+}
+"#;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let rows = store.path("rows");
+    let keys = [7, 8, (1 << 53) + 1, u64::MAX];
+    assert!(store.set(rows, UiValue::List(keys.map(UiValue::U64).into())));
+    let mut mount = parse_blueprint(source)
+        .unwrap()
+        .compile(&[])
+        .unwrap()
+        .mount(
+            &mut tree,
+            &mut store,
+            "Main",
+            MountOptions {
+                track_changes: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let root = mount.root();
+    let records = mount.named_node("records").unwrap();
+    let original = tree.children(records).to_vec();
+    assert_eq!(original.len(), keys.len());
+    let draft = mount.named_node("draft").unwrap();
+    let occupant = tree.occupant_id(draft).unwrap();
+    assert!(tree.set_focus_in(root, draft));
+    for event in [
+        InputEvent::TextCommit(" local draft".into()),
+        InputEvent::ImePreedit {
+            text: "入力".into(),
+            selection_utf16: Some(Utf16Range::new(1, 2)),
+        },
+    ] {
+        assert!(tree.dispatch(root, event, Default::default()).consumed);
+    }
+    let edit = tree.text_edit(draft).unwrap();
+    let text = edit.draft().to_owned();
+    let selection = edit.selection();
+    let marked = tree.marked_range_utf16(draft).unwrap();
+    let updated = source.replace(
+        "text_input &draft(value: \"Saved\")",
+        "row { text_input &draft(value: \"Saved\", w: 160px) }",
+    );
+    patch_blueprint(
+        &mut tree,
+        &mut store,
+        &mut mount,
+        parse_blueprint(&updated).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(mount.named_node("draft"), Some(draft));
+    assert!(occupant.is_live_in(&tree));
+    assert_eq!(tree.focused(), Some(draft));
+    assert_eq!(tree.marked_range_utf16(draft), Some(marked));
+    assert_eq!(tree.text_edit(draft).unwrap().draft(), text);
+    assert_eq!(tree.text_edit(draft).unwrap().selection(), selection);
+
+    let order = [3, 1, 0, 2];
+    assert!(store.set(
+        rows,
+        UiValue::List(order.map(|i| UiValue::U64(keys[i])).into())
+    ));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.children(records), order.map(|i| original[i]));
+    assert!(mount.take_delta(&mut store).reordered.contains(&records));
+    assert_eq!(tree.marked_range_utf16(draft), Some(marked));
+    for i in order {
+        assert_eq!(mount.authored_row_key(&store, original[i]), Some(keys[i]));
+        assert!(tree.trigger(original[i], &EventKind::Click, ChangeSource::Mouse));
+    }
+    let actions: Vec<_> = store
+        .publish_frame(&mut tree, [&mut mount])
+        .unwrap()
+        .into_actions()
+        .collect();
+    assert_eq!(actions.len(), keys.len());
+    for (action, i) in actions.into_iter().zip(order) {
+        assert!(
+            matches!(action, UiAction::Trigger { source, action, payload: Some(UiValue::Object(fields)), .. }
+            if source == original[i] && fields.get("id") == Some(&UiValue::U64(keys[i])) && fields.len() == 1
+                && store.action_interner().resolve(action) == Some("workspace.activate")),
+            "{i}"
         );
     }
 }

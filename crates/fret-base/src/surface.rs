@@ -8,8 +8,11 @@ use fret_core::{
 };
 use fret_data::{
     BlueprintError, DataStore,
-    frame::{PublishedBatch, SurfaceFrame, SurfaceFrameInput, SurfaceFrameResult},
+    frame::{
+        LayoutFeedbackMounts, PublishedBatch, SurfaceFrame, SurfaceFrameInput, SurfaceFrameResult,
+    },
     patch::{InstanceId, MountDelta, MountedBlueprint},
+    runtime::MountedBundle,
 };
 use smallvec::SmallVec;
 
@@ -24,6 +27,7 @@ pub struct UiSurfaceRuntime<'a> {
     pub controls: &'a mut BaseRuntime,
     advanced: bool,
     metrics: Option<SurfaceFrameInput>,
+    frame_epoch: Option<u64>,
     clock: Option<FrameClockSample>,
     publish_on_flush: bool,
     published: Option<PublishedBatch>,
@@ -37,6 +41,7 @@ impl<'a> UiSurfaceRuntime<'a> {
             controls,
             advanced: false,
             metrics: None,
+            frame_epoch: None,
             clock: None,
             publish_on_flush: false,
             published: None,
@@ -57,6 +62,7 @@ impl<'a> UiSurfaceRuntime<'a> {
             self.frame.tree.sample_frame_time(clock.monotonic_ns);
         }
         self.metrics = Some(input);
+        self.frame_epoch = input.frame_epoch();
     }
 
     /// Advances the control clock once for this frame. Call before `flush` when
@@ -133,6 +139,35 @@ impl<'a> UiSurfaceRuntime<'a> {
         )
     }
 
+    /// Flushes both mount kinds, settles container queries, and paints in one frame.
+    /// The supplied layout runs for the initial solve and any geometry corrections.
+    pub fn step_with_bundles<'mount>(
+        mut self,
+        input: SurfaceFrameInput,
+        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        bundles: impl IntoIterator<Item = &'mount mut MountedBundle>,
+        mut layout: impl FnMut(SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
+    ) -> Result<SurfaceFrameResult, BlueprintError> {
+        self.begin_step(input);
+        let mut mounts: SmallVec<[_; 16]> = mounts.into_iter().collect();
+        let mut bundles: SmallVec<[_; 16]> = bundles.into_iter().collect();
+        self.flush_tracking_publication(
+            (
+                mounts.iter_mut().map(|mount| &mut **mount),
+                bundles.iter_mut().map(|bundle| &mut **bundle),
+            ),
+            |_, _, _, _| {},
+            None,
+        )?;
+        self.finish_with_mount_context(
+            input,
+            (&mut mounts, &mut bundles),
+            (),
+            |(), input, tree, text| layout(input, tree, text),
+            |()| None,
+        )
+    }
+
     fn step_with_layout(
         mut self,
         input: SurfaceFrameInput,
@@ -140,9 +175,7 @@ impl<'a> UiSurfaceRuntime<'a> {
         mut layout: impl FnMut(SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
         overlay: Option<&mut dyn PaintOverlay>,
     ) -> Result<SurfaceFrameResult, BlueprintError> {
-        self.frame.tree.admit_anim_frame_requests(input.root);
-        self.set_frame_metrics(input);
-        self.advance(elapsed(input));
+        self.begin_step(input);
         flush(&mut self)?;
         Ok(self.finish_with_context(
             input,
@@ -150,6 +183,12 @@ impl<'a> UiSurfaceRuntime<'a> {
             |(), input, tree, text| layout(input, tree, text),
             |()| overlay,
         ))
+    }
+
+    fn begin_step(&mut self, input: SurfaceFrameInput) {
+        self.frame.tree.admit_anim_frame_requests(input.root);
+        self.set_frame_metrics(input);
+        self.advance(elapsed(input));
     }
 
     /// Runs an embedded frame and dispatches tracked changes before layout.
@@ -198,7 +237,7 @@ impl<'a> UiSurfaceRuntime<'a> {
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
         receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
     ) -> Result<(), BlueprintError> {
-        self.flush_tracking_publication(mounts, receive, None)
+        self.flush_tracking_publication((mounts, []), receive, None)
     }
 
     /// Joins a mount owned by an independently dispatched controller to this publication.
@@ -210,20 +249,23 @@ impl<'a> UiSurfaceRuntime<'a> {
     ) -> Result<(), BlueprintError> {
         let instance = mount.root_instance();
         self.flush_tracking_publication(
-            mounts.into_iter().chain(Some(mount)),
+            (mounts.into_iter().chain(Some(mount)), []),
             |_, _, _, _| {},
             Some((instance, controls)),
         )
     }
 
-    fn flush_tracking_publication<'mount>(
+    fn flush_tracking_publication<'mount, 'bundle>(
         &mut self,
-        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        (mounts, bundles): (
+            impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+            impl IntoIterator<Item = &'bundle mut MountedBundle>,
+        ),
         receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
         additional: Option<(InstanceId, &mut BaseRuntime)>,
     ) -> Result<(), BlueprintError> {
         let batch = self.flush_mounts(
-            mounts,
+            (mounts, bundles),
             receive,
             self.publish_on_flush,
             additional,
@@ -253,7 +295,24 @@ impl<'a> UiSurfaceRuntime<'a> {
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
         receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
     ) -> Result<PublishedBatch, BlueprintError> {
-        self.flush_mounts(mounts, receive, true, None, FrameStage::Publication)
+        self.flush_mounts((mounts, []), receive, true, None, FrameStage::Publication)
+    }
+
+    /// Publishes blueprint and direct bundle mounts with one admission and frame preparation.
+    /// Pass the bundles to [`Self::finish_with_bundles`] to settle post-layout readers.
+    pub fn publish_with_bundles<'mount>(
+        &mut self,
+        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        bundles: impl IntoIterator<Item = &'mount mut MountedBundle>,
+        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
+    ) -> Result<PublishedBatch, BlueprintError> {
+        self.flush_mounts(
+            (mounts, bundles),
+            receive,
+            true,
+            None,
+            FrameStage::Publication,
+        )
     }
 
     /// Publishes actions with a mount and its independently dispatched controller.
@@ -265,7 +324,7 @@ impl<'a> UiSurfaceRuntime<'a> {
     ) -> Result<PublishedBatch, BlueprintError> {
         let instance = mount.root_instance();
         self.flush_mounts(
-            mounts.into_iter().chain(Some(mount)),
+            (mounts.into_iter().chain(Some(mount)), []),
             |_, _, _, _| {},
             true,
             Some((instance, controls)),
@@ -296,7 +355,7 @@ impl<'a> UiSurfaceRuntime<'a> {
                 .sample_timer_time(self.frame.tree, clock.monotonic_ns);
         }
         self.flush_mounts(
-            mounts,
+            (mounts, []),
             |_, _, _, _| {},
             false,
             None,
@@ -328,9 +387,12 @@ impl<'a> UiSurfaceRuntime<'a> {
         self.frame.tree.reconcile_active_pointer_hover();
     }
 
-    fn flush_mounts<'mount>(
+    fn flush_mounts<'mount, 'bundle>(
         &mut self,
-        mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        (mounts, bundles): (
+            impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+            impl IntoIterator<Item = &'bundle mut MountedBundle>,
+        ),
         receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
         publish_actions: bool,
         additional: Option<(InstanceId, &mut BaseRuntime)>,
@@ -348,16 +410,18 @@ impl<'a> UiSurfaceRuntime<'a> {
         let epoch = self
             .clock
             .map(|clock| clock.frame_epoch)
-            .or_else(|| self.metrics.and_then(SurfaceFrameInput::frame_epoch));
+            .or(self.frame_epoch);
         let SurfaceFrame {
             tree, store, text, ..
         } = &mut self.frame;
-        let mut mounts: SmallVec<[_; 4]> = mounts.into_iter().collect();
+        let mut mounts: SmallVec<[_; 16]> = mounts.into_iter().collect();
+        let mut bundles: SmallVec<[_; 16]> = bundles.into_iter().collect();
         let mut publication = BasePublication::new(self.controls).with_additional(additional);
-        let batch = store.publish_mounts_with(
+        let batch = store.publish_mounts_and_bundles_for_frame(
             tree,
             mounts.iter_mut().map(|mount| &mut **mount),
-            self.metrics,
+            bundles.iter_mut().map(|bundle| &mut **bundle),
+            (self.metrics, epoch),
             publish_actions,
             &mut publication,
         );
@@ -405,12 +469,42 @@ impl<'a> UiSurfaceRuntime<'a> {
     /// Pooled trees use the last measured viewport. A viewport resize schedules
     /// a follow-up frame to update resident rows before painting them.
     pub fn finish_with_context<'overlay, T>(
+        self,
+        input: SurfaceFrameInput,
+        context: T,
+        layout: impl FnMut(&mut T, SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
+        overlay: impl FnOnce(T) -> Option<&'overlay mut dyn PaintOverlay>,
+    ) -> SurfaceFrameResult {
+        self.finish_with_mount_context(input, (&mut [], &mut []), context, layout, overlay)
+            .expect("an empty mount group has no layout feedback to publish")
+    }
+
+    /// Presents a split frame after [`Self::publish_with_bundles`].
+    /// Pass the same bundles and the layout procedure used to measure this surface.
+    pub fn finish_with_bundles<'mount>(
+        self,
+        input: SurfaceFrameInput,
+        bundles: impl IntoIterator<Item = &'mount mut MountedBundle>,
+        mut layout: impl FnMut(SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
+    ) -> Result<SurfaceFrameResult, BlueprintError> {
+        let mut bundles: SmallVec<[_; 16]> = bundles.into_iter().collect();
+        self.finish_with_mount_context(
+            input,
+            (&mut [], &mut bundles),
+            (),
+            |(), input, tree, text| layout(input, tree, text),
+            |()| None,
+        )
+    }
+
+    fn finish_with_mount_context<'overlay, T>(
         mut self,
         mut input: SurfaceFrameInput,
+        mounts: LayoutFeedbackMounts<'_, '_>,
         context: T,
         mut layout: impl FnMut(&mut T, SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
         overlay: impl FnOnce(T) -> Option<&'overlay mut dyn PaintOverlay>,
-    ) -> SurfaceFrameResult {
+    ) -> Result<SurfaceFrameResult, BlueprintError> {
         if let Some(clock) = self.clock.or(input.clock()) {
             self.clock = Some(clock);
             input = input.with_clock(clock);
@@ -418,18 +512,11 @@ impl<'a> UiSurfaceRuntime<'a> {
             self.advance(Duration::ZERO);
         }
         self.refresh_input_state();
-        let controls = self.controls;
-        SurfaceFrame {
-            tree: self.frame.tree,
-            store: self.frame.store,
-            text: self.frame.text,
-            paint_cache: self.frame.paint_cache,
-            draw_list: self.frame.draw_list,
-        }
-        .finish_with_context(
+        self.frame.finish_with_mount_context(
             input,
-            context,
-            |context, input, tree, text| {
+            mounts,
+            (self.controls, context),
+            |(controls, context), input, tree, text| {
                 solve_control_layout(controls, tree, text, input, |input, tree, text| {
                     layout(context, input, tree, text);
                 });
@@ -437,7 +524,16 @@ impl<'a> UiSurfaceRuntime<'a> {
                     tree.request_anim_frame(input.root);
                 }
             },
-            overlay,
+            |(controls, _), tree, store, (mounts, bundles)| {
+                let mut publication = BasePublication::new(controls);
+                store.publish_mount_layout_feedback(
+                    tree,
+                    mounts.iter_mut().map(|mount| &mut **mount),
+                    bundles.iter_mut().map(|bundle| &mut **bundle),
+                    &mut publication,
+                )
+            },
+            |(_, context)| overlay(context),
         )
     }
 }

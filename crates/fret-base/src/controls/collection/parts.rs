@@ -11,6 +11,7 @@ pub(super) struct CollectionParts {
     pub(super) empty: Option<NodeId>,
     pub(super) value_label: Option<NodeId>,
     pub(super) close: Option<NodeId>,
+    pub(super) authored_chips: bool,
 }
 
 impl BaseRuntime {
@@ -46,7 +47,10 @@ impl BaseRuntime {
         let Behavior::Collection(collection) = &mut control.behavior else {
             return;
         };
-        let mut parts = CollectionParts::default();
+        let mut parts = CollectionParts {
+            authored_chips: mount.wrapped_controller(control.root).is_some(),
+            ..Default::default()
+        };
         for binding in &control.parts {
             let slot = match binding.owner.part {
                 INPUT => &mut parts.input,
@@ -62,18 +66,23 @@ impl BaseRuntime {
         }
         collection.parts = parts;
         if collection.kind == ControlKind::Combobox {
-            let owner = PartOwner {
-                control: id,
-                part: CHIP_REMOVE,
-            };
+            let is_chip_part =
+                |owner: &PartOwner| owner.control == id && matches!(owner.part, CHIP | CHIP_REMOVE);
             collection
-                .chip_removals
-                .retain(|node, _| self.owners.get(node) == Some(&owner));
-            for binding in control.parts.iter().filter(|part| part.owner == owner) {
+                .chip_keys
+                .retain(|node, _| self.owners.get(node).is_some_and(is_chip_part));
+            for binding in control
+                .parts
+                .iter()
+                .filter(|part| is_chip_part(&part.owner))
+            {
                 let node = binding.node;
                 let key = mount
                     .active_prop(store, node, "item-key")
                     .or_else(|| {
+                        if binding.owner.part != CHIP_REMOVE {
+                            return None;
+                        }
                         let chip = successors(tree.parent(node), |&node| tree.parent(node))
                             .take_while(|&node| node != control.root)
                             .find(|ancestor| {
@@ -85,15 +94,16 @@ impl BaseRuntime {
                     })
                     .as_ref()
                     .and_then(RowKey::from_value);
-                if collection.chip_removals.get(&node) == key.as_ref() {
+                if collection.chip_keys.get(&node) == key.as_ref() {
                     continue;
                 }
-                if collection.chip_removals.remove(&node).is_some() {
+                if collection.chip_keys.remove(&node).is_some() && binding.owner.part == CHIP_REMOVE
+                {
                     tree.reset_interactive_state(node);
                     let _ = tree.retire_occupant(node);
                 }
                 if let Some(key) = key {
-                    collection.chip_removals.insert(node, key);
+                    collection.chip_keys.insert(node, key);
                 }
             }
         }

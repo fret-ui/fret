@@ -157,6 +157,7 @@ impl DataStore {
     /// Releases a retired tree's mounts, subscriptions, and pending binding work.
     pub fn remove_tree(&mut self, tree: TreeId) {
         self.trees.remove(&tree);
+        self.compiled_texture_inputs.remove(&tree);
         self.bundle_choreography.remove_tree(tree);
         self.material_paint_revisions.remove(&tree);
         self.choreography_wakes
@@ -250,6 +251,13 @@ impl DataStore {
         self.mount_roots.insert((mount.tree, root), token);
     }
 
+    pub(crate) fn set_bundle_publication_root(&mut self, token: MountToken, root: NodeId) {
+        self.mounts
+            .get_mut(&token)
+            .expect("active event scope")
+            .root = root;
+    }
+
     pub(crate) fn retain_published_mount(&mut self, token: MountToken) {
         if let Some(batch) = &mut self.batch {
             batch.new_mounts.remove(&token);
@@ -307,13 +315,28 @@ impl DataStore {
         token: MountToken,
         value: Option<UiValue>,
     ) -> PathId {
+        self.allocate_bundle_path(token, value, Local)
+    }
+
+    #[cfg(feature = "source")]
+    pub(crate) fn allocate_bundle_readback(&mut self, token: MountToken, value: UiValue) -> PathId {
+        self.allocate_bundle_path(token, Some(value), Token)
+    }
+
+    fn allocate_bundle_path(
+        &mut self,
+        token: MountToken,
+        value: Option<UiValue>,
+        origin: PathOrigin,
+    ) -> PathId {
         let (path, index) = self.state.interner.insert_anonymous();
         self.init_path_slot(
             path,
             index,
             PathState {
-                origin: Local,
+                origin,
                 initialized: value.is_some(),
+                bundle_readback: origin == Token,
                 ..Default::default()
             },
             value.unwrap_or_default(),
@@ -470,7 +493,10 @@ impl DataStore {
         self.watch(token, FxHashSet::default());
         self.watch_rows(token, RowWatches::default());
         let mount = self.mounts.remove(&token)?;
-        self.mount_roots.remove(&(mount.tree, mount.root));
+        let root = (mount.tree, mount.root);
+        if self.mount_roots.get(&root) == Some(&token) {
+            self.mount_roots.remove(&root);
+        }
         self.choreography.remove(mount.tree, token);
         self.choreography_wakes.remove(&(mount.tree, token));
         self.events.retain(|_, events| events.mount != token);

@@ -13,7 +13,7 @@ use crate::patch::{
 use crate::runtime::{
     BundleMountOptions,
     mount::{
-        PreparedReload,
+        BundleReconcile, PreparedReload, ReconcileAdmission,
         row_pool::{PreparedRowMount, RowSeed, theme_hashes},
     },
 };
@@ -49,24 +49,25 @@ impl PreparedPoolSlot {
         }
     }
 
-    pub(in crate::patch) fn new_parent_overlays(
-        &self,
+    pub(in crate::patch) fn parent_overlay_changes(
+        &mut self,
         slot: &MountedBlueprint,
         tree: &UiTree,
+        store: &DataStore,
         rebind: bool,
-    ) -> usize {
+    ) -> (usize, &[NodeId]) {
         #[cfg(feature = "source")]
         if let PoolUpdate::Bundle {
             prepared: Some(prepared),
             ..
-        } = &self.0
+        } = &mut self.0
             && let Some(mount) = &slot.mounted_bundle
         {
-            return prepared.new_row_parent_overlays(mount, tree, rebind);
+            return prepared.row_parent_overlay_changes(mount, tree, store, rebind);
         }
         #[cfg(not(feature = "source"))]
-        let _ = (slot, tree, rebind);
-        0
+        let _ = (slot, tree, store, rebind);
+        (0, &[])
     }
 }
 
@@ -468,7 +469,7 @@ impl MountedBlueprint {
                 (tree, store),
                 &self.program,
                 self.theme_overrides.names(&self.program),
-                admit_projection,
+                admit_projection.then_some(ReconcileAdmission::RowWindow),
             );
         }
         #[cfg(not(feature = "source"))]
@@ -509,7 +510,12 @@ impl MountedBlueprint {
         #[cfg(feature = "source")]
         if self.mounted_bundle.is_some() {
             return self
-                .prepare_bundle_pool_update((tree, store), &self.program, overrides, true)
+                .prepare_bundle_pool_update(
+                    (tree, store),
+                    &self.program,
+                    overrides,
+                    Some(ReconcileAdmission::Standalone),
+                )
                 .map(Some);
         }
         self.next_theme_stack(&self.program, store, overrides)
@@ -563,7 +569,12 @@ impl MountedBlueprint {
     ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
         #[cfg(feature = "source")]
         if self.mounted_bundle.is_some() {
-            return self.prepare_bundle_pool_update((tree, store), program, overrides, true);
+            return self.prepare_bundle_pool_update(
+                (tree, store),
+                program,
+                overrides,
+                Some(ReconcileAdmission::Standalone),
+            );
         }
         let themes = self.next_theme_stack(program, store, overrides);
         let mut plan = self
@@ -589,14 +600,19 @@ impl MountedBlueprint {
         (tree, store): (&mut UiTree, &mut DataStore),
         program: &CompiledModule,
         overrides: impl IntoIterator<Item = impl AsRef<str>>,
-        admit_projection: bool,
+        admission: Option<ReconcileAdmission>,
     ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
         let mount = self
             .mounted_bundle
             .as_ref()
             .ok_or(VirtualRowPoolError::Detached)?;
         let environment = store.surface_environment(self.tree, self.surface);
-        let prepared = if admit_projection {
+        let admission = admission.or_else(|| {
+            mount
+                .row_needs_portal_admission(tree, store, environment)
+                .then_some(ReconcileAdmission::RowWindow)
+        });
+        let prepared = if let Some(admission) = admission {
             let bundle = program
                 .bundle()
                 .ok_or(VirtualRowPoolError::IncompatibleTemplate)?;
@@ -616,7 +632,11 @@ impl MountedBlueprint {
                             &self.template,
                             (tree, store),
                             options,
-                            replacement,
+                            BundleReconcile {
+                                replacement,
+                                admission,
+                                ..Default::default()
+                            },
                         )
                     })
                     .map_err(|error| self.bundle_source_error(&program.source, error).into())

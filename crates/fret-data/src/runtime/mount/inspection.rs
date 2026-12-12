@@ -8,9 +8,7 @@ use fret_loader::{
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
-use super::{
-    BundleError, DataStore, LiveBinding, MountedBundle, UiValue, WriteTarget, ports, rom, style,
-};
+use super::{BundleError, DataStore, MountedBundle, UiValue, WriteTarget, ports, rom, style};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StyleOrigin {
@@ -39,6 +37,17 @@ pub(super) struct PropertySample {
     pub(super) published: PublishedValue,
 }
 
+impl PropertySample {
+    pub(super) fn active_values_match(previous: &[Self], current: &[Self]) -> bool {
+        previous.len() == current.len()
+            && previous.iter().zip(current).all(|(a, b)| {
+                a.key == b.key
+                    && a.published.value == b.published.value
+                    && a.published.known == b.published.known
+            })
+    }
+}
+
 #[derive(PartialEq)]
 pub(super) struct PublishedValue {
     pub(super) value: Option<UiValue>,
@@ -59,6 +68,7 @@ pub(super) struct Origins {
     pub(super) targets: SmallVec<[WriteTarget; 4]>,
     pub(super) native_outputs: SmallVec<[ports::PortSlot; 4]>,
     pub(super) virtual_rows: SmallVec<[usize; 4]>,
+    pub(super) theme_schemas: [u64; 4],
     known: bool,
 }
 
@@ -80,6 +90,114 @@ impl PublishedValue {
 }
 
 impl MountedBundle {
+    #[cfg(feature = "source")]
+    pub(crate) fn set_transition_value(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        node: NodeId,
+        property: &str,
+        value: Option<UiValue>,
+    ) -> bool {
+        use fret_loader::{
+            NULLABLE_TYPE_BIT, TY_ANGLE_ID, TY_COLOR_ID, TY_LENGTH_ID, TY_NUMBER_ID,
+            schema::AnimProp,
+        };
+        let Some(index) = self.live_node_index(node) else {
+            return false;
+        };
+        if tree.is_exiting_snapshot(node) || self.nodes[index].secret {
+            return false;
+        }
+        let property = crate::schema::canonical_property(&self.nodes[index].tag, property);
+        let property = match property {
+            "background" => "bg",
+            "text-color" | "text_color" => "color",
+            "border-color" => "border_color",
+            "box-shadow" => "box_shadow",
+            "scale-x" => "scale_x",
+            "scale-y" => "scale_y",
+            "origin-x" => "origin_x",
+            "origin-y" => "origin_y",
+            name => name,
+        };
+        let Some(prop) = AnimProp::from_name(property) else {
+            return false;
+        };
+        let next = if let Some(mut value) = value {
+            let ty = match prop {
+                AnimProp::Bg | AnimProp::BorderColor | AnimProp::Color | AnimProp::Tint => {
+                    TY_COLOR_ID
+                }
+                AnimProp::Rotate => TY_ANGLE_ID,
+                AnimProp::X | AnimProp::Y => {
+                    if let Some(px) = value.as_f64() {
+                        value = UiValue::Length(fret_core::layout::Length::Px(px as f32));
+                    }
+                    TY_LENGTH_ID
+                }
+                AnimProp::Transform | AnimProp::Pivot | AnimProp::BoxShadow => {
+                    let Some(ty) = self.nodes[index].props.iter().rev().find_map(|property| {
+                        (self.bundle.string(property.binding.name) == Some(prop.as_str()))
+                            .then(|| {
+                                self.bundle
+                                    .dag(property.binding.dag)
+                                    .map(|dag| dag.result_ty)
+                            })
+                            .flatten()
+                    }) else {
+                        return false;
+                    };
+                    ty
+                }
+                _ => TY_NUMBER_ID,
+            } | NULLABLE_TYPE_BIT;
+            if matches!(ty & !NULLABLE_TYPE_BIT, TY_NUMBER_ID | TY_ANGLE_ID)
+                && let Some(number) = value.as_f64()
+            {
+                value = UiValue::F64(number);
+            }
+            if !super::vm::accepts_ui(
+                &self.bundle,
+                &super::events::RecordFields(&self.record_fields),
+                ty,
+                &value,
+            ) {
+                return false;
+            }
+            Some((prop, ty, value))
+        } else {
+            None
+        };
+        match next {
+            Some(next) => {
+                let values = self.transition_values.entry(node).or_default();
+                if let Some(current) = values.iter_mut().find(|(key, _, _)| *key == prop) {
+                    if *current == next {
+                        return false;
+                    }
+                    *current = next;
+                } else {
+                    values.push(next);
+                }
+            }
+            None => {
+                use std::collections::hash_map::Entry;
+                let Entry::Occupied(mut entry) = self.transition_values.entry(node) else {
+                    return false;
+                };
+                let values = entry.get_mut();
+                let Some(position) = values.iter().position(|(key, _, _)| *key == prop) else {
+                    return false;
+                };
+                values.remove(position);
+                if values.is_empty() {
+                    entry.remove();
+                }
+            }
+        }
+        self.refresh_transition_node(tree, store, index).is_ok()
+    }
     #[cfg(feature = "source")]
     #[doc(hidden)]
     pub fn visit_pending_control_bindings(
@@ -158,19 +276,94 @@ impl MountedBundle {
                 .is_some_and(|prop| super::rom::literal(&self.bundle, prop.binding.dag).is_none())
         })
     }
+
+    #[cfg(feature = "source")]
+    pub(crate) fn control_property_names(&self, id: NodeId) -> impl Iterator<Item = &str> + '_ {
+        let captured = self.properties.get(&id);
+        let control = self
+            .control_properties
+            .get(&id)
+            .filter(|_| captured.is_none());
+        captured
+            .into_iter()
+            .flatten()
+            .map(|sample| sample.key.as_str())
+            .chain(
+                control
+                    .into_iter()
+                    .flatten()
+                    .filter(|sample| sample.active)
+                    .map(|sample| sample.key.as_str()),
+            )
+    }
     #[cfg(feature = "source")]
     pub(crate) fn virtual_row(
         &self,
         tree: &UiTree,
         node: NodeId,
     ) -> Option<(&str, u64, &crate::patch::VirtualItemKey)> {
+        let row = self.virtual_row_root(tree, node)?;
+        Some((&row.adapter, row.generation, &row.occupant.key))
+    }
+
+    #[cfg(feature = "source")]
+    fn virtual_row_root(
+        &self,
+        tree: &UiTree,
+        node: NodeId,
+    ) -> Option<&super::build::VirtualRowRoot> {
         let index = self.live_node_index(node)?;
         let parent = self.nodes[index]
             .parent
             .map_or(self.root, |index| self.nodes[index].node);
         (self.tree == tree.id() && tree.parent(node) == Some(parent)).then_some(())?;
-        let row = self.virtual_row_roots.get(&index)?;
-        Some((&row.adapter, row.generation, &row.key))
+        self.virtual_row_roots.get(&index)
+    }
+
+    #[cfg(feature = "source")]
+    pub(crate) fn virtual_cell_region(
+        &self,
+        tree: &UiTree,
+        node: NodeId,
+    ) -> Option<crate::patch::VirtualRegion> {
+        self.virtual_row_root(tree, node)?.region
+    }
+
+    #[cfg(feature = "source")]
+    pub(crate) fn node_write_bindings(
+        &self,
+        node: NodeId,
+    ) -> impl Iterator<Item = fret_core::WriteBinding> + '_ {
+        self.live_node_index(node)
+            .into_iter()
+            .flat_map(|index| &self.nodes[index].writebacks)
+            .filter_map(|(_, channel)| self.resolve_channel(channel))
+    }
+
+    #[cfg(feature = "source")]
+    pub(crate) fn virtual_write_scope(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        source: NodeId,
+        lease: crate::patch::VirtualRowLease,
+        path: PathId,
+    ) -> Option<crate::patch::VirtualWriteScope> {
+        (store.id() == self.store
+            && self
+                .node_write_bindings(source)
+                .any(|binding| binding.path == path))
+        .then_some(())?;
+        let row = self.virtual_row_root(tree, lease.occupant().node)?;
+        let snapshot = self.virtual_adapters.get(&row.adapter)?.as_window()?;
+        let fields = &snapshot.item(row.occupant.row, row.occupant.column)?.fields;
+        crate::patch::VirtualWriteScope::capture(
+            store,
+            lease,
+            &row.occupant.key,
+            fields,
+            (source, tree.occupant_epoch(source)?.get(), path),
+        )
     }
 
     #[cfg(feature = "source")]
@@ -244,6 +437,16 @@ impl MountedBundle {
         let published = self.active_sample(id, name)?;
         let (known, paths) = self.property_reads(&published.reads);
         published.public(store, known, &paths)
+    }
+
+    pub(super) fn published_presence(&self, index: usize) -> Option<bool> {
+        // The verified property sample is already projected when the replacement's
+        // Store paths are still being assigned. Compare those two published samples.
+        let sample = self.active_sample(self.nodes[index].node, self.presence_property(index)?)?;
+        sample
+            .known
+            .then_some(sample.value.as_ref()?.as_bool())
+            .flatten()
     }
 
     pub(super) fn candidate_property(
@@ -367,6 +570,7 @@ impl MountedBundle {
             targets: SmallVec::new(),
             native_outputs: SmallVec::new(),
             virtual_rows: SmallVec::new(),
+            theme_schemas: [0; 4],
             known: true,
         };
         let mut visited = SmallVec::<[_; 8]>::new();
@@ -381,6 +585,10 @@ impl MountedBundle {
             };
             origins.known &= dag.taint == TAINT_PUBLIC;
             for source in dag.sources() {
+                if source.opcode == OP_LOAD_TOKEN && (2..256).contains(&source.a) {
+                    let schema = usize::from(source.a);
+                    origins.theme_schemas[schema / 64] |= 1 << (schema % 64);
+                }
                 let known =
                     self.trace_source(instance, source.opcode, source.a, pending, &mut origins);
                 origins.known &= known;
@@ -401,7 +609,14 @@ impl MountedBundle {
         );
         self.port_schedule.watch_native(origins.native_outputs);
         self.structural_virtual_rows.extend(origins.virtual_rows);
+        self.extend_structural_theme_schemas(origins.theme_schemas);
         origins.targets.into_iter().collect()
+    }
+
+    pub(super) fn extend_structural_theme_schemas(&mut self, schemas: [u64; 4]) {
+        for (mask, schemas) in self.structural_theme_schemas.iter_mut().zip(schemas) {
+            *mask |= schemas;
+        }
     }
 
     fn trace_source(
@@ -425,6 +640,7 @@ impl MountedBundle {
             OP_LOAD_PARAM | OP_LOAD_STATE | OP_LOAD_CONTEXT => {}
             _ => return false,
         }
+        instance = self.value_slot(instance, opcode, slot).0;
         while let Some(index) = instance {
             let Some(frame) = self.instances.get(index) else {
                 return false;
@@ -464,10 +680,8 @@ impl MountedBundle {
                     }
                     return true;
                 }
-                if let Some(&(caller, _, binding)) =
-                    frame.actuals.iter().find(|(_, key, _)| *key == slot)
-                {
-                    pending.push((Some(caller), binding.dag));
+                if let Some(actual) = frame.actuals.iter().find(|actual| actual.slot == slot) {
+                    pending.push((Some(actual.source), actual.binding.dag));
                     return true;
                 }
                 if let Some(channel) = frame.channels.get(&slot)
@@ -493,35 +707,22 @@ impl MountedBundle {
                 if frame.host_parameters.contains(&slot) {
                     return true;
                 }
-            } else if let Some((origin, dag)) =
-                frame
-                    .live_bindings
-                    .iter()
-                    .find_map(|binding| match *binding {
-                        LiveBinding::Value(binding)
-                            if opcode == OP_LOAD_STATE && binding.slot == Some(slot) =>
-                        {
-                            Some((index, binding.dag))
-                        }
-                        LiveBinding::Context {
-                            slot: key,
-                            source,
-                            binding,
-                        } if opcode == OP_LOAD_CONTEXT && key == slot => {
-                            Some((source, binding.dag))
-                        }
-                        _ => None,
-                    })
+            } else if let Some(live) = frame
+                .live_bindings
+                .iter()
+                .copied()
+                .find(|binding| binding.target() == Some((opcode, slot)))
             {
-                pending.push((Some(origin), dag));
+                let (origin, _, binding) = live.input(Some(index));
+                pending.push((origin, binding.dag));
                 return true;
             }
-            if let Some(inputs) = &frame.loop_inputs {
-                instance = Some(inputs.parent);
-                continue;
-            }
-            if opcode == OP_LOAD_PARAM && self.absent_output(index, slot).is_some() {
-                return true;
+            if opcode == OP_LOAD_PARAM {
+                if let Some(parent) = frame.lexical_parent {
+                    instance = Some(parent);
+                    continue;
+                }
+                return self.absent_output(index, slot).is_some();
             }
             if opcode == OP_LOAD_STATE {
                 let owner = &self.rom.owners[&frame.owner];

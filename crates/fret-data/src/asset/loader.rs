@@ -1,6 +1,6 @@
 use std::{cell::RefCell, fmt, sync::Arc};
 
-use fret_compiler::{CompileOptions, PackageFs};
+use fret_compiler::{CompileOptions, MemoryPackageFs, PackageFs};
 use fret_syntax::ParseLimits;
 use rustc_hash::FxHashMap;
 
@@ -11,7 +11,7 @@ use super::{
 use crate::SandboxPolicy;
 use crate::blueprint::{
     BlueprintError, BlueprintNode, SourceSnapshot, SourceSpan, SourceStore, UiBlueprint, invalid,
-    source_compile::{document_manifest, finish_compilation, source_metadata},
+    source_compile::{document_manifest, finish_compilation, globals, source_metadata},
 };
 use crate::expr::LocalizationProfile;
 use crate::patch::CustomTagSpec;
@@ -308,6 +308,19 @@ fn load(
         });
     }
     let mut compilation = compilation?;
+    // The provenance probe uses the same source revisions as the admitted image.
+    let mut snapshots = MemoryPackageFs::new();
+    snapshots.insert_text(fret_compiler::MANIFEST_FILENAME, fs.manifest);
+    let module_paths = files
+        .iter()
+        .filter_map(|(path, index)| {
+            let file = &ready[(*index)?];
+            snapshots.insert_bytes(path.clone(), file.snapshot.bytes().to_vec());
+            Some(path.as_str())
+        })
+        .collect::<Vec<_>>();
+    compilation.global_sources =
+        globals::collect(&snapshots, "", &compilation.bytes, module_paths)?;
     let mut blueprint = UiBlueprint {
         package_roots: roots,
         ..UiBlueprint::default()

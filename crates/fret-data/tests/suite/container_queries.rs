@@ -118,6 +118,55 @@ export component Main() {
 }
 
 #[test]
+fn hot_reload_resolves_branches_and_paint_from_the_new_retained_container() {
+    let source = r#"@fret(1)
+export component Main() {
+    col &outer(w: 160px, h: 100px) @container(axis: .inline) {
+        col &inner(w: 80px, h: 60px) {
+            col &reader(w: 20px, h: 20px, opacity: container.w / 400px) {
+                if container.w > 100px { text &wide("Wide") }
+                else { text &narrow("Narrow") }
+            }
+        }
+    }
+}
+"#;
+    let replacement = app(&source.replace("h: 60px) {", "h: 60px) @container(axis: .inline) {"));
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let options = BundleMountOptions::default();
+    let mut mount = app(source)
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    let [outer, inner, reader] =
+        ["outer", "inner", "reader"].map(|name| mount.named_node(name).unwrap());
+    let pass = || LayoutPass::new(ViewportMetrics::new([200.0, 120.0]));
+    tree.layout(pass());
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.local_bounds(outer).unwrap().width, 160.0);
+    assert_eq!(tree.local_bounds(inner).unwrap().width, 80.0);
+    assert_eq!(tree.style(reader).unwrap().opacity, 0.4);
+    assert!(mount.named_node("wide").is_some());
+    assert!(mount.named_node("narrow").is_none());
+
+    mount
+        .reload(&replacement, "Main", &mut tree, &mut store, options)
+        .unwrap();
+    assert_eq!(
+        ["outer", "inner", "reader"].map(|name| mount.named_node(name).unwrap()),
+        [outer, inner, reader]
+    );
+    assert_eq!(tree.style(reader).unwrap().opacity, 0.2);
+    let narrow = mount.named_node("narrow").unwrap();
+    assert!(mount.named_node("wide").is_none());
+
+    tree.layout(pass());
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.style(reader).unwrap().opacity, 0.2);
+    assert_eq!(mount.named_node("narrow"), Some(narrow));
+    assert!(mount.named_node("wide").is_none());
+}
+
+#[test]
 fn structural_reload_reinstalls_only_its_live_query_scopes() {
     let bundle = app(r#"@fret(1)
 extern readonly extra: Bool = "extra"

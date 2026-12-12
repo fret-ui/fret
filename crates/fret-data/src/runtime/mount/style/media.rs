@@ -1,28 +1,37 @@
 //! Projects texture, icon, and compositing payloads.
 
-use fret_core::{NodeId, NodeKind, UiTree};
+use fret_core::{NodeId, NodeKind, TextureResolution, UiTree};
 use fret_loader::schema::{
     BuiltinProp, FitKeyword, NineSliceAxisKeyword, SamplingKeyword, insets_record,
 };
 use fret_render::{AxisStretchMode, Color, TextureFit};
 
-use super::super::{Binding, BundleError, FretBundle, paint, tree_error, vm};
+use super::super::{
+    Binding, BundleError, FretBundle, paint,
+    resources::{BackgroundImage, NodeTextures, TextureSample, ready_texture},
+    tree_error, vm,
+};
 use super::{
     Inputs,
     computed::PixelUnits,
     props::{enum_value, number, variant},
 };
 
-fn resolved_image(
-    bundle: &FretBundle,
-    input: &Inputs<'_>,
-    value: vm::ValueRef<'_>,
-) -> Option<fret_render::TextureId> {
-    let asset = bundle.asset(value.as_asset()?)?;
-    (asset.kind == 2)
-        .then(|| input.mount.textures.get(&asset.digest).copied())
-        .flatten()
-        .filter(|texture| texture.0 != 0)
+fn resolved_image(input: &Inputs<'_>, value: vm::ValueRef<'_>) -> Option<TextureSample> {
+    image_sample(input, value.as_asset()?)
+}
+
+fn image_sample(input: &Inputs<'_>, id: u32) -> Option<TextureSample> {
+    let (bundle, _) = input.image();
+    input.mount.resolve_image(
+        bundle,
+        input
+            .layer
+            .is_none()
+            .then_some(&input.image.pools.texture_paths),
+        input.store(),
+        id,
+    )
 }
 
 struct SpriteProjection {
@@ -51,37 +60,54 @@ impl Default for SpriteProjection {
     }
 }
 
-#[derive(Clone, Copy)]
-struct BgImageProjection {
-    texture: fret_render::TextureId,
-    tint: fret_render::Color,
-    fit: u8,
-    repeat: u8,
-    sampling: u8,
-    slice_insets: [f32; 4],
-}
-
 #[derive(Default)]
-struct TextureFallback {
-    texture: Option<Option<fret_render::TextureId>>,
-    color: Option<Option<fret_render::Color>>,
+struct TextureResourceProjection {
+    primary: Option<StoreTextureBinding>,
+    fallback_texture: Option<Option<fret_render::TextureId>>,
+    fallback_color: Option<Option<fret_render::Color>>,
 }
 
-const MEDIA_NINE_SLICE_STYLE: u8 = 1 << 0;
-const MEDIA_RADIAL_FILL: u8 = 1 << 1;
-const MEDIA_BG_IMAGE: u8 = 1 << 2;
-const MEDIA_COLOR_MATRIX: u8 = 1 << 3;
-const MEDIA_BACKDROP_SATURATION: u8 = 1 << 4;
-const MEDIA_FALLBACK_TEXTURE: u8 = 1 << 5;
-const MEDIA_FALLBACK_COLOR: u8 = 1 << 6;
-const MEDIA_INLINE_ICON: u8 = 1 << 7;
+struct StoreTextureBinding {
+    bundle: FretBundle,
+    path: u32,
+    resolution: TextureResolution,
+}
+
+impl StoreTextureBinding {
+    fn from_sample(bundle: &FretBundle, sample: TextureSample) -> Option<Self> {
+        let resolution = sample.published_resolution()?;
+        // Store-backed samples use the verified, canonical asset path. Keep
+        // its string pool alive through staging and publication.
+        let path = bundle.asset(sample.asset)?.path_id;
+        Some(Self {
+            bundle: bundle.clone(),
+            path,
+            resolution,
+        })
+    }
+
+    fn uri(&self) -> Option<&str> {
+        self.bundle.string(self.path)
+    }
+}
+
+const MEDIA_NINE_SLICE_STYLE: u16 = 1 << 0;
+const MEDIA_RADIAL_FILL: u16 = 1 << 1;
+const MEDIA_BG_IMAGE: u16 = 1 << 2;
+const MEDIA_COLOR_MATRIX: u16 = 1 << 3;
+const MEDIA_BACKDROP_SATURATION: u16 = 1 << 4;
+const MEDIA_FALLBACK_TEXTURE: u16 = 1 << 5;
+const MEDIA_FALLBACK_COLOR: u16 = 1 << 6;
+const MEDIA_INLINE_ICON: u16 = 1 << 7;
+const MEDIA_TEXTURE_RESOLUTION: u16 = 1 << 8;
 
 pub(super) struct MediaProjection {
+    pub(super) textures: NodeTextures,
     sprite: Option<SpriteProjection>,
     sprite_fit: fret_render::TextureFit,
     inline_icon: paint::InlineIcon,
-    texture_fallback: TextureFallback,
-    bg_image: Option<BgImageProjection>,
+    texture_resource: TextureResourceProjection,
+    bg_image: Option<(fret_render::TextureId, BackgroundImage)>,
     viewport: Option<(NodeKind, f32)>,
     color_matrix: Option<Option<fret_render::ColorMatrix>>,
     backdrop_saturation: Option<f32>,
@@ -90,10 +116,11 @@ pub(super) struct MediaProjection {
 impl MediaProjection {
     pub(super) fn new(kind: &NodeKind) -> Self {
         Self {
+            textures: NodeTextures::default(),
             sprite: matches!(kind, NodeKind::Sprite { .. }).then(SpriteProjection::default),
             sprite_fit: TextureFit::Fill,
             inline_icon: paint::InlineIcon::default(),
-            texture_fallback: TextureFallback::default(),
+            texture_resource: TextureResourceProjection::default(),
             bg_image: None,
             viewport: matches!(kind, NodeKind::Viewport { .. }).then(|| (kind.clone(), 1.0)),
             color_matrix: None,
@@ -102,10 +129,12 @@ impl MediaProjection {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.sprite.is_none()
+        self.textures.is_empty()
+            && self.sprite.is_none()
             && !self.inline_icon.has_icon()
-            && self.texture_fallback.texture.is_none()
-            && self.texture_fallback.color.is_none()
+            && self.texture_resource.fallback_texture.is_none()
+            && self.texture_resource.fallback_color.is_none()
+            && self.texture_resource.primary.is_none()
             && self.bg_image.is_none()
             && self.viewport.is_none()
             && self.color_matrix.is_none()
@@ -127,11 +156,23 @@ impl MediaProjection {
         if !matches!(tag, "image" | "icon") {
             return;
         }
-        let kind = if prop == BuiltinProp::Icon { 1 } else { 2 };
+        if prop != BuiltinProp::Icon {
+            self.textures.optional_sprite = true;
+            let texture = self.project_primary_texture(prop, input, value);
+            if texture.is_some() || self.texture_resource.primary.is_some() {
+                self.sprite.get_or_insert_default().texture =
+                    texture.unwrap_or(fret_render::TextureId(0));
+            } else {
+                self.sprite = None;
+            }
+            return;
+        }
+        self.textures.primary = None;
+        self.texture_resource.primary = None;
         let asset = value
             .as_asset()
             .and_then(|id| bundle.asset(id))
-            .filter(|asset| asset.kind == kind);
+            .filter(|asset| asset.kind == 1);
         if let Some(texture) =
             asset.and_then(|asset| input.mount.textures.get(&asset.digest).copied())
         {
@@ -139,11 +180,9 @@ impl MediaProjection {
             self.inline_icon.asset = None;
         } else {
             self.sprite = None;
-            if prop == BuiltinProp::Icon {
-                self.inline_icon.asset = asset
-                    .and_then(|asset| input.mount.icons.get(&asset.digest))
-                    .cloned();
-            }
+            self.inline_icon.asset = asset
+                .and_then(|asset| input.mount.icons.get(&asset.digest))
+                .cloned();
         }
     }
 
@@ -221,26 +260,34 @@ impl MediaProjection {
         }
     }
 
-    pub(super) fn project_fallback_texture(
-        &mut self,
-        bundle: &FretBundle,
-        input: &Inputs<'_>,
-        value: vm::ValueRef<'_>,
-    ) {
-        self.texture_fallback.texture = Some(resolved_image(bundle, input, value));
+    pub(super) fn project_fallback_texture(&mut self, input: &Inputs<'_>, value: vm::ValueRef<'_>) {
+        let sample = resolved_image(input, value);
+        self.textures.fallback = sample.filter(|_| input.layer.is_none());
+        self.texture_resource.fallback_texture =
+            Some(sample.and_then(|sample| ready_texture(sample.resolution)));
     }
 
     pub(super) fn project_fallback_color(&mut self, value: vm::ValueRef<'_>) {
-        self.texture_fallback.color = Some(value.as_color());
+        self.texture_resource.fallback_color = Some(value.as_color());
     }
 
-    pub(super) fn project_texture(
+    fn project_primary_texture(
         &mut self,
-        bundle: &FretBundle,
+        prop: BuiltinProp,
         input: &Inputs<'_>,
         value: vm::ValueRef<'_>,
-    ) {
-        let texture = resolved_image(bundle, input, value);
+    ) -> Option<fret_render::TextureId> {
+        let sample = resolved_image(input, value);
+        self.textures.primary = sample
+            .filter(|_| input.layer.is_none())
+            .map(|sample| (prop, sample));
+        self.texture_resource.primary =
+            sample.and_then(|sample| StoreTextureBinding::from_sample(input.image().0, sample));
+        sample.and_then(|sample| ready_texture(sample.resolution))
+    }
+
+    pub(super) fn project_texture(&mut self, input: &Inputs<'_>, value: vm::ValueRef<'_>) {
+        let texture = self.project_primary_texture(BuiltinProp::Texture, input, value);
         if let Some((
             NodeKind::Viewport {
                 texture: current, ..
@@ -264,6 +311,7 @@ impl MediaProjection {
             })
         })()
         .unwrap_or(fret_render::UvRect::FULL);
+        self.textures.sprite_uv = uv;
         if let Some((NodeKind::Viewport { uv: current, .. }, _)) = &mut self.viewport {
             *current = uv;
         } else if let Some(sprite) = &mut self.sprite {
@@ -381,19 +429,16 @@ impl MediaProjection {
     pub(super) fn project_background_image(
         &mut self,
         bundle: &FretBundle,
-        binding: Binding,
+        binding: Option<Binding>,
         input: &Inputs<'_>,
         value: vm::ValueRef<'_>,
         units: PixelUnits,
     ) {
-        if binding.pool == 4
+        if let Some(binding) = binding.filter(|binding| binding.pool == 4)
             && let Some(desc) = bundle.bg_image_template(binding.handle)
         {
-            let texture = bundle
-                .asset(desc.asset_id)
-                .filter(|asset| asset.kind == 2)
-                .and_then(|asset| input.mount.textures.get(&asset.digest).copied());
-            self.bg_image = texture.map(|texture| {
+            let sample = image_sample(input, desc.asset_id);
+            if let Some(sample) = sample {
                 let premultiplied = if let Some((schema, slot)) = desc.tint.as_token() {
                     input
                         .token(u16::from(schema), slot)
@@ -404,8 +449,7 @@ impl MediaProjection {
                 } else {
                     None
                 };
-                BgImageProjection {
-                    texture,
+                let image = BackgroundImage {
                     tint: premultiplied.map_or(Color::WHITE, straight_color),
                     fit: desc.fit,
                     repeat: desc.repeat,
@@ -416,12 +460,18 @@ impl MediaProjection {
                         desc.slice_start,
                         desc.slice_end,
                     ],
-                }
-            });
+                };
+                self.textures.background = input.layer.is_none().then_some((sample, image));
+                self.bg_image = ready_texture(sample.resolution).map(|texture| (texture, image));
+            } else {
+                self.textures.background = None;
+                self.bg_image = None;
+            }
         } else if value.is_null() == Ok(true) {
+            self.textures.background = None;
             self.bg_image = None;
         } else if let Some(count) = value.len() {
-            let mut texture = None;
+            let mut sample = None;
             let mut tint = Color::WHITE;
             let mut fit = 0;
             let mut repeat = 0;
@@ -429,7 +479,7 @@ impl MediaProjection {
             let mut slice_insets = [0.0; 4];
             for field in (0..count).filter_map(|index| value.field(index)) {
                 if field.as_asset().is_some() {
-                    texture = resolved_image(bundle, input, field);
+                    sample = resolved_image(input, field);
                 } else if let Some(color) = field.as_color() {
                     tint = color;
                 } else if let Some(mode) = field.as_u64().and_then(FitKeyword::from_hash) {
@@ -466,14 +516,27 @@ impl MediaProjection {
                     .map(edge);
                 }
             }
-            self.bg_image = texture.map(|texture| BgImageProjection {
-                texture,
+            let image = BackgroundImage {
                 tint,
                 fit,
                 repeat,
                 sampling,
                 slice_insets,
-            });
+            };
+            self.textures.background = sample
+                .filter(|_| input.layer.is_none())
+                .map(|sample| (sample, image));
+            self.bg_image = sample
+                .and_then(|sample| ready_texture(sample.resolution))
+                .map(|texture| (texture, image));
+        }
+    }
+
+    pub(super) fn texture_samples(&self) -> NodeTextures {
+        NodeTextures {
+            sprite_fit: self.sprite_fit,
+            fallback_color: self.texture_resource.fallback_color.flatten(),
+            ..self.textures
         }
     }
 
@@ -506,19 +569,19 @@ impl MediaProjection {
         self,
         tree: &mut UiTree,
         id: NodeId,
-        previous_mask: u8,
-    ) -> Result<u8, BundleError> {
+        previous_mask: u16,
+    ) -> Result<u16, BundleError> {
         let Self {
+            textures,
             sprite,
             sprite_fit,
             inline_icon,
-            texture_fallback,
+            texture_resource,
             bg_image,
             viewport,
             color_matrix,
             backdrop_saturation,
         } = self;
-        use slotmap::Key as _;
 
         if let Some((kind, shrink)) = viewport {
             if tree.kind(id) != Some(&kind) {
@@ -530,7 +593,7 @@ impl MediaProjection {
             tree.set_viewport_stretch_shrink(id, shrink)
                 .map_err(tree_error)?;
         }
-        let mut mask = 0u8;
+        let mut mask = 0u16;
         if inline_icon.has_icon() {
             inline_icon.publish(tree, id)?;
             mask |= MEDIA_INLINE_ICON;
@@ -590,30 +653,17 @@ impl MediaProjection {
                 .set_kind(NodeKind::Box)
                 .map_err(tree_error)?;
         }
-        mask |= texture_fallback.publish(tree, id, previous_mask)?;
-        if let Some(bg) = bg_image {
+        mask |= texture_resource.publish(tree, id, previous_mask)?;
+        // A tree-wide texture flush can fill these slots between mount projections.
+        if textures.primary.is_some_and(|(_, sample)| !sample.direct) {
+            mask |= MEDIA_TEXTURE_RESOLUTION;
+        }
+        if textures.background.is_some() {
             mask |= MEDIA_BG_IMAGE;
-            let slot = (id.data().as_ffi() as u32) & 0x3fff_ffff;
-            let template_id = fret_render::PaintTemplateId(0x8000_0000 | slot);
-            let ink_ref = fret_render::PaintInkRef(slot);
-            tree.set_themed_paint_ink(None, ink_ref, bg.tint);
-            tree.set_bg_image_template(
-                template_id,
-                fret_render::BgImageRomTemplate {
-                    asset_id: bg.texture.0,
-                    tint: ink_ref,
-                    fit: bg.fit,
-                    repeat: bg.repeat,
-                    sampling: bg.sampling,
-                    flags: 0,
-                    slice_insets: bg.slice_insets,
-                },
-            );
-            let themed = fret_core::ThemedBackground {
-                image: Some(template_id),
-                ..Default::default()
-            };
-            tree.set_node_themed_background(id, themed);
+        }
+        if let Some((texture, image)) = bg_image {
+            mask |= MEDIA_BG_IMAGE;
+            image.publish(tree, id, texture);
         } else if previous_mask & MEDIA_BG_IMAGE != 0 {
             tree.set_node_themed_background(id, fret_core::ThemedBackground::default());
         }
@@ -640,31 +690,46 @@ impl MediaProjection {
     }
 }
 
-impl TextureFallback {
-    pub(super) fn publish(
+impl TextureResourceProjection {
+    fn publish(
         self,
         tree: &mut UiTree,
         id: NodeId,
-        previous_mask: u8,
-    ) -> Result<u8, BundleError> {
+        previous_mask: u16,
+    ) -> Result<u16, BundleError> {
         let mut mask = 0;
-        if self.texture.is_some() {
+        if self.primary.is_some() {
+            mask |= MEDIA_TEXTURE_RESOLUTION;
+        }
+        if self.fallback_texture.is_some() {
             mask |= MEDIA_FALLBACK_TEXTURE;
         }
-        if self.color.is_some() {
+        if self.fallback_color.is_some() {
             mask |= MEDIA_FALLBACK_COLOR;
         }
-        let apply = (mask | previous_mask) & (MEDIA_FALLBACK_TEXTURE | MEDIA_FALLBACK_COLOR);
+        let apply = (mask | previous_mask)
+            & (MEDIA_FALLBACK_TEXTURE | MEDIA_FALLBACK_COLOR | MEDIA_TEXTURE_RESOLUTION);
         if apply != 0 {
             let mut resource = tree.texture_resource(id).copied().unwrap_or_default();
             if apply & MEDIA_FALLBACK_TEXTURE != 0 {
-                resource.fallback_texture = self.texture.flatten();
+                resource.fallback_texture = self.fallback_texture.flatten();
             }
             if apply & MEDIA_FALLBACK_COLOR != 0 {
-                resource.fallback_color = self.color.flatten();
+                resource.fallback_color = self.fallback_color.flatten();
             }
-            tree.set_texture_resource(id, resource)
+            if apply & MEDIA_TEXTURE_RESOLUTION != 0 {
+                let primary = self.primary.as_ref();
+                resource.resolution = primary.map(|binding| binding.resolution);
+                tree.set_texture_asset_resource(
+                    id,
+                    primary.and_then(StoreTextureBinding::uri),
+                    resource,
+                )
                 .map_err(tree_error)?;
+            } else {
+                tree.set_texture_resource(id, resource)
+                    .map_err(tree_error)?;
+            }
         }
         Ok(mask)
     }

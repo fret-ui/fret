@@ -725,12 +725,13 @@ fn settings_switch_writes_back_and_survives_reload() {
     let (mut runtime, mut tree, mut store, mut mount) =
         crate::common::mount(source, "Settings", store);
     let surface = mount.root();
+    let switch = mount.named_node("details").unwrap();
     let toggle = tree.find_by_key(surface, "details-toggle").unwrap();
     let status = tree.find_by_key(surface, "details-status").unwrap();
     let heading = tree.find_by_key(surface, "settings-heading").unwrap();
     let layout = || LayoutPass::new(ViewportMetrics::new([420.0, 260.0]));
     tree.layout(layout());
-    let id = runtime.control(toggle).unwrap();
+    let id = runtime.control(switch).unwrap();
     assert_eq!(
         runtime
             .state(id)
@@ -817,7 +818,7 @@ fn settings_switch_writes_back_and_survives_reload() {
         "Network settings"
     );
     assert_eq!(tree.focused(), Some(toggle));
-    assert_eq!(runtime.control(toggle), Some(id));
+    assert_eq!(runtime.control(switch), Some(id));
     assert_eq!(
         runtime.state(id).unwrap().accepted_value(),
         &UiValue::Bool(true)

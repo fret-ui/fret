@@ -347,7 +347,11 @@ impl CompiledModule {
                 &compilation.bytes,
                 &fret_loader::MountProfile::default(),
             )
-            .map_err(|error| invalid(Span::default(), error.to_string()))?;
+            .map_err(|error| invalid(Span::default(), error.to_string()))?
+            .with_global_sources(
+                compilation.global_sources.clone(),
+                compilation.standalone_file.is_some(),
+            );
             let bundle_entries = bundle
                 .source_entries()
                 .map_err(|error| invalid(Span::default(), error.to_string()))?

@@ -702,6 +702,12 @@ impl DataStore {
                 self.notify_watches(path, rows_changed, |token| token == owner);
                 return;
             }
+            if self.defers_publication_notifications() {
+                self.batch.as_mut().expect("projecting batch").notifications.entry(path)
+                    .and_modify(|(_, changed)| *changed |= rows_changed)
+                    .or_insert_with(|| (old.cloned().unwrap_or(Null), rows_changed));
+                return;
+            }
             self.trees.retain(|_, tree| {
                 let live = tree.removed.is_live();
                 if live { tree.subs.changed(path, old); }

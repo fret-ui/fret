@@ -49,7 +49,7 @@ data_records! {
     [Clone, Default] pub(crate) struct PathState {
         pub(super) computed: Option<Arc<Computed>>, pub(super) revision: u64, pub(super) rank_index: u32, pub(super) origin: PathOrigin,
         pub(super) initialized: bool, pub(super) queued: bool, pub(super) secret: Option<UiValue>, pub(super) extern_refs: Option<(Extern, u32)>, pub(super) local_kind: Option<LocalKind>, pub(super) local_type: Option<crate::lowering::types::LinkedType>,
-        pub(super) state_default: Option<Arc<Expr>>, pub(super) state_edited: bool, pub(super) input_generation: u64, pub(crate) fault: Option<crate::expr::EvalFault>,
+        pub(super) state_default: Option<Arc<Expr>>, pub(super) state_edited: bool, pub(super) bundle_readback: bool, pub(super) input_generation: u64, pub(crate) fault: Option<crate::expr::EvalFault>,
     }
 }
 

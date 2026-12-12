@@ -100,7 +100,11 @@ fn named_imports_keep_private_state_and_computed_values_separate() {
         r#"@fret(1)
 import { First } from "./first.fret"
 import { Second } from "./second.fret"
-export component Main() { First(); Second() }
+extern readonly expanded: Bool
+export component Main() {
+    First(); Second()
+    if expanded { frame &extra }
+}
 "#,
     );
     provider.insert(
@@ -123,9 +127,18 @@ export component Second() { button { on click => set count = count + 2; text(lab
     let blueprint = ready(load_blueprint(&mut provider, &uri).unwrap());
     let mut tree = fret_core::UiTree::new();
     let mut store = fret_data::DataStore::new();
+    let expanded = store.key::<bool>("expanded");
+    assert!(store.set_typed(expanded, false));
     let mut mounted =
         fret_data::patch::mount_blueprint(&mut tree, &mut store, blueprint, "Main", None).unwrap();
     let [first, second]: [_; 2] = tree.children(mounted.root()).try_into().unwrap();
+    let paths =
+        |mounted: &fret_data::patch::MountedBlueprint, store: &fret_data::DataStore, node| {
+            ["count", "label"].map(|name| mounted.module_local_path(store, node, name).unwrap())
+        };
+    let [first_paths, second_paths] = [first, second].map(|node| paths(&mounted, &store, node));
+    assert_ne!(first_paths[0], second_paths[0]);
+    assert_ne!(first_paths[1], second_paths[1]);
     for (clicked, expected) in [(first, ["1", "0"]), (second, ["1", "2"])] {
         assert!(tree.trigger(
             clicked,
@@ -143,6 +156,15 @@ export component Second() { button { on click => set count = count + 2; text(lab
             let text = tree.children(node)[0];
             assert_eq!(tree.text_content(text).unwrap().as_str(), label);
         }
+    }
+    assert!(store.set_typed(expanded, true));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    let extra = mounted.named_node("extra").unwrap();
+    assert_eq!(tree.children(mounted.root()), [first, second, extra]);
+    for (node, expected, count) in [(first, first_paths, 1_i64), (second, second_paths, 2)] {
+        assert_eq!(paths(&mounted, &store, node), expected);
+        assert_eq!(store.get(expected[0]), Some(&count.into()));
+        assert_eq!(store.get(expected[1]), Some(&count.to_string().into()));
     }
 }
 

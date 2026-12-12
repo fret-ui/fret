@@ -152,6 +152,426 @@ fn mount_binary_rows(
     (tree, store, mounted)
 }
 
+#[test]
+fn same_key_virtual_row_rebuilds_its_theme_selected_eager_loop() {
+    let snapshot = |revision, enabled: bool| {
+        VirtualAdapterSnapshot::new(
+            1,
+            revision,
+            vec![(ValueKey::U64(7), enabled.into())],
+            0..1,
+            VirtualRowSize::Fixed(24.0),
+        )
+        .unwrap()
+    };
+    let (mut tree, mut store, mut mount) = mount_binary_rows(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Bool>
+tokens Palette { expanded: Bool = false }
+theme expanded for Palette { expanded = true }
+export component Main() {
+    scroll_view &list(w: 120px, h: 80px) {
+        for item in @virtual(rows, extent: 24px, capacity: 1, overscan: 0) {
+            col @theme(apply: item ? expanded : Palette) {
+                for number in ($Palette.expanded ? [1, 2] : [1]) key number { text(f"{number}") }
+            }
+        }
+    }
+}
+"#,
+        snapshot(1, false),
+    );
+    let list = mount.named_node("list").unwrap();
+    let [row]: [_; 1] = tree.children(list).try_into().unwrap();
+    let occupant = tree.occupant_id(row).unwrap();
+    let first = tree.children(row)[0];
+    assert_eq!(rows(&tree, row), [(1, first)]);
+
+    for (revision, enabled) in [(2, true), (3, false)] {
+        mount
+            .set_virtual_adapter(&mut tree, &mut store, "rows", snapshot(revision, enabled))
+            .unwrap();
+        assert_eq!(tree.children(list), [row]);
+        assert_eq!(tree.occupant_id(row), Some(occupant));
+        assert_eq!(tree.children(row)[0], first);
+        let values = rows(&tree, row)
+            .into_iter()
+            .map(|(value, _)| value)
+            .collect::<Vec<_>>();
+        assert_eq!(values, if enabled { &[1, 2][..] } else { &[1][..] });
+    }
+}
+
+#[test]
+fn updating_a_virtual_extent_repositions_rows_and_changes_the_live_scroll_range() {
+    use fret_core::layout::Length;
+
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+extern readonly row_height: Length
+export component Main() {
+    scroll_view &list(w: 100px, h: 30px, axis: .y) {
+        for item in @virtual(rows, extent: row_height, capacity: 3, overscan: 0) { text(f"{item}") }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let height = store.path("row_height");
+    assert!(store.set(height, Length::Px(20.0).into()));
+    let mut adapters = VirtualAdapters::default();
+    adapters
+        .insert("rows", window(1, 1, 0..3, 0..3, vec![], vec![]))
+        .unwrap();
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[height],
+                virtual_adapters: Some(&adapters),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let list = mount.named_node("list").unwrap();
+    let initial = rows(&tree, list);
+    let last = initial[2].1;
+    let layout = || LayoutPass::new(ViewportMetrics::new([100.0, 30.0]));
+    for extent in [20.0, 28.0, 20.0] {
+        let _ = store.set(height, Length::Px(extent).into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        tree.layout(layout());
+        assert_eq!(rows(&tree, list), initial);
+        let bounds = tree.local_bounds(last).unwrap();
+        assert_eq!((bounds.y, bounds.height), (2.0 * extent, extent));
+        assert_eq!(tree.scroll_limit(list), [0.0, 3.0 * extent - 30.0]);
+        assert!(tree.set_scroll_offset(list, [0.0, f32::MAX]));
+        tree.layout(layout());
+        let view = tree.scroll_viewport_rect(list).unwrap();
+        let bounds = tree.visual_bounds(last).unwrap();
+        assert_eq!(bounds.y + bounds.height, view.y + view.height);
+        assert!(tree.set_scroll_offset(list, [0.0; 2]));
+    }
+}
+
+#[test]
+fn updating_virtual_grid_extents_repositions_cells_and_keeps_the_last_cell_reachable() {
+    use fret_core::layout::Length;
+
+    let bundle = FretBundle::compile_single_module(r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+extern readonly row_height: Length
+extern readonly col_width: Length
+export component Main() {
+    scroll_view &grid(w: 70px, h: 35px, axis: .both) {
+        for cell in @virtual(rows, row_extent: row_height, col_extent: col_width, capacity: 6, rows: 2, cols: 3, overscan: 0) {
+            text(f"{cell.value}")
+        }
+    }
+}
+"#).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let [height, width] = ["row_height", "col_width"].map(|name| store.path(name));
+    assert!(store.set(height, Length::Px(20.0).into()));
+    assert!(store.set(width, Length::Px(40.0).into()));
+    let mut adapters = VirtualAdapters::default();
+    adapters
+        .insert(
+            "rows",
+            grid_window(
+                1,
+                (0..2).map(ValueKey::U64).collect(),
+                (10..13).map(ValueKey::U64).collect(),
+                0..2,
+                0..3,
+            ),
+        )
+        .unwrap();
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[height, width],
+                virtual_adapters: Some(&adapters),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let grid = mount.named_node("grid").unwrap();
+    let initial = rows(&tree, grid);
+    let last = initial[5].1;
+    let layout = || LayoutPass::new(ViewportMetrics::new([70.0, 35.0]));
+    for (row_extent, col_extent) in [(20.0, 40.0), (30.0, 40.0), (30.0, 50.0), (20.0, 40.0)] {
+        let _ = store.set(height, Length::Px(row_extent).into());
+        let _ = store.set(width, Length::Px(col_extent).into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        tree.layout(layout());
+        assert_eq!(rows(&tree, grid), initial);
+        let bounds = tree.local_bounds(last).unwrap();
+        assert_eq!(
+            (bounds.x, bounds.y, bounds.width, bounds.height),
+            (2.0 * col_extent, row_extent, col_extent, row_extent)
+        );
+        assert_eq!(
+            tree.scroll_limit(grid),
+            [3.0 * col_extent - 70.0, 2.0 * row_extent - 35.0]
+        );
+        assert!(tree.set_scroll_offset(grid, [f32::MAX; 2]));
+        tree.layout(layout());
+        let view = tree.scroll_viewport_rect(grid).unwrap();
+        let bounds = tree.visual_bounds(last).unwrap();
+        assert_eq!(
+            [bounds.x + bounds.width, bounds.y + bounds.height],
+            [view.x + view.width, view.y + view.height]
+        );
+        assert!(tree.set_scroll_offset(grid, [0.0; 2]));
+    }
+}
+
+#[test]
+fn mixed_unit_virtual_extent_updates_with_the_binding_and_density() {
+    use fret_core::layout::Length;
+    use fret_data::SurfaceEnvironment;
+
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+extern readonly row_height: Length
+export component Main() {
+    scroll_view &list(w: 100px, h: 30px, axis: .y) {
+        for item in @virtual(rows, extent: row_height + 4dp, capacity: 3) { text(f"{item}") }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let height = store.path("row_height");
+    assert!(store.set(height, Length::Px(20.0).into()));
+    let mut adapters = VirtualAdapters::default();
+    adapters
+        .insert("rows", window(1, 1, 0..3, 0..3, vec![], vec![]))
+        .unwrap();
+    let viewport = ViewportMetrics::new([100.0, 30.0]);
+    let environment = |density| SurfaceEnvironment::new(viewport, 96.0, density);
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[height],
+                virtual_adapters: Some(&adapters),
+                environment: Some(environment(1.0)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let list = mount.named_node("list").unwrap();
+    let initial = rows(&tree, list);
+    let last = initial[2].1;
+    for (base, density, extent) in [(20.0, 1.0, 24.0), (28.0, 1.0, 32.0), (28.0, 2.0, 36.0)] {
+        let _ = store.set(height, Length::Px(base).into());
+        mount.set_surface_environment(environment(density));
+        mount.flush(&mut tree, &mut store).unwrap();
+        tree.layout(LayoutPass::new(viewport));
+        assert_eq!(rows(&tree, list), initial);
+        let bounds = tree.local_bounds(last).unwrap();
+        assert_eq!((bounds.y, bounds.height), (2.0 * extent, extent));
+        assert_eq!(tree.scroll_limit(list), [0.0, 3.0 * extent - 30.0]);
+    }
+
+    let before = tree.local_bounds(last);
+    for invalid in [
+        Length::Percent(10.0),
+        Length::Px(-8.0),
+        Length::Px(-9.0),
+        Length::Rem(f32::MAX),
+    ] {
+        assert!(store.set(height, invalid.into()));
+        assert!(mount.flush(&mut tree, &mut store).is_err(), "{invalid:?}");
+        assert_eq!(rows(&tree, list), initial);
+        assert_eq!(tree.local_bounds(last), before);
+        assert_eq!(tree.scroll_limit(list), [0.0, 78.0]);
+    }
+}
+
+#[test]
+fn invalid_viewport_relative_virtual_extent_rejects_the_frame_before_publication() {
+    use fret_core::layout::Length;
+
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+extern readonly row_height: Length
+extern readonly show_detail: Bool
+export component Main() {
+    scroll_view &list(w: 100px, h: 30px, axis: .y) {
+        for item in @virtual(rows, extent: row_height + 10vw, capacity: 3) { text(f"{item}") }
+    }
+    if show_detail { frame &detail }
+}
+"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let [height, show_detail] = ["row_height", "show_detail"].map(|name| store.path(name));
+    assert!(store.set(height, Length::Px(20.0).into()));
+    assert!(store.set(show_detail, false.into()));
+    let mut adapters = VirtualAdapters::default();
+    adapters
+        .insert("rows", window(1, 1, 0..3, 0..3, vec![], vec![]))
+        .unwrap();
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[height, show_detail],
+                virtual_adapters: Some(&adapters),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let list = mount.named_node("list").unwrap();
+    let layout = || LayoutPass::new(ViewportMetrics::new([100.0, 30.0]));
+    tree.layout(layout());
+    mount.flush(&mut tree, &mut store).unwrap();
+    tree.layout(layout());
+    let initial = rows(&tree, list);
+    let occupants: Vec<_> = initial
+        .iter()
+        .map(|&(_, node)| tree.occupant_id(node).unwrap())
+        .collect();
+    let last = initial[2].1;
+    let bounds = tree.local_bounds(last);
+    assert_eq!(bounds.unwrap().height, 30.0);
+    assert_eq!(tree.scroll_limit(list), [0.0, 60.0]);
+    assert!(tree.set_scroll_offset(list, [0.0, 15.0]));
+
+    let ingress = store.enable_ingress();
+    ingress.submit(show_detail, true.into());
+    let revision = store.value_revision();
+    let _ = mount.take_delta();
+    for invalid in [Length::Px(-20.0), Length::Px(-10.0), Length::Rem(f32::MAX)] {
+        ingress.submit(height, invalid.into());
+        let error = store
+            .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+            .unwrap_err();
+        assert!(
+            error.message.contains("invalid virtual grid geometry"),
+            "{error}"
+        );
+        assert!(mount.named_node("detail").is_none());
+        assert_eq!(mount.take_delta(), Default::default());
+        assert_eq!(store.value_revision(), revision);
+        assert_eq!(store.get(height), Some(&Length::Px(20.0).into()));
+        assert!(!ingress.is_empty());
+        tree.layout(layout());
+        assert_eq!(rows(&tree, list), initial);
+        assert!(occupants.iter().all(|id| id.is_live_in(&tree)));
+        assert_eq!(tree.local_bounds(last), bounds);
+        assert_eq!(tree.scroll_limit(list), [0.0, 60.0]);
+        assert_eq!(tree.scroll_offset(list), [0.0, 15.0]);
+    }
+
+    ingress.submit(height, Length::Px(24.0).into());
+    store
+        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+        .unwrap();
+    tree.layout(layout());
+    assert!(mount.named_node("detail").is_some());
+    assert_eq!(rows(&tree, list), initial);
+    assert_eq!(tree.local_bounds(last).unwrap().height, 34.0);
+    assert_eq!(tree.scroll_limit(list), [0.0, 72.0]);
+    assert!(ingress.is_empty());
+}
+
+#[test]
+fn mixed_unit_virtual_grid_extents_update_with_bindings_and_viewport_metrics() {
+    use fret_core::layout::Length;
+    use fret_data::SurfaceEnvironment;
+
+    let bundle = FretBundle::compile_single_module(r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+extern readonly row_height: Length
+extern readonly col_width: Length
+export component Main() {
+    scroll_view &grid(w: 70px, h: 35px, axis: .both) {
+        for cell in @virtual(rows, row_extent: row_height + 4dp, col_extent: col_width + 10vw, capacity: 6, rows: 2, cols: 3) {
+            text(f"{cell.value}")
+        }
+    }
+}
+"#).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let [height, width] = ["row_height", "col_width"].map(|name| store.path(name));
+    assert!(store.set(height, Length::Px(20.0).into()));
+    assert!(store.set(width, Length::Px(30.0).into()));
+    let mut adapters = VirtualAdapters::default();
+    adapters
+        .insert(
+            "rows",
+            grid_window(
+                1,
+                (0..2).map(ValueKey::U64).collect(),
+                (10..13).map(ValueKey::U64).collect(),
+                0..2,
+                0..3,
+            ),
+        )
+        .unwrap();
+    let environment = |view_width, density| {
+        SurfaceEnvironment::new(ViewportMetrics::new([view_width, 100.0]), 96.0, density)
+    };
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[height, width],
+                virtual_adapters: Some(&adapters),
+                environment: Some(environment(100.0, 1.0)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let grid = mount.named_node("grid").unwrap();
+    let initial = rows(&tree, grid);
+    let last = initial[5].1;
+    for (base_height, base_width, view_width, density, row_extent, col_extent) in [
+        (20.0, 30.0, 100.0, 1.0, 24.0, 40.0),
+        (24.0, 40.0, 100.0, 1.0, 28.0, 50.0),
+        (24.0, 40.0, 200.0, 1.0, 28.0, 60.0),
+        (24.0, 40.0, 200.0, 2.0, 32.0, 60.0),
+    ] {
+        let _ = store.set(height, Length::Px(base_height).into());
+        let _ = store.set(width, Length::Px(base_width).into());
+        let environment = environment(view_width, density);
+        mount.set_surface_environment(environment);
+        mount.flush(&mut tree, &mut store).unwrap();
+        tree.layout(LayoutPass::new(environment.viewport));
+        assert_eq!(rows(&tree, grid), initial);
+        let bounds = tree.local_bounds(last).unwrap();
+        assert_eq!(
+            (bounds.x, bounds.y, bounds.width, bounds.height),
+            (2.0 * col_extent, row_extent, col_extent, row_extent)
+        );
+        assert_eq!(
+            tree.scroll_limit(grid),
+            [3.0 * col_extent - 70.0, 2.0 * row_extent - 35.0]
+        );
+    }
+}
+
 #[derive(Debug)]
 struct AdvancingKeys {
     current: Mutex<Keys>,
@@ -1533,7 +1953,7 @@ component Portal() {
     state label: String = ""
     row {
         frame &panel @portal_host(modal: .local, space: .local, clip: .panel)
-        text(label) @portal(to: &panel)
+        text &popup(label, open: label != "closed") @portal(to: &panel)
     }
 }
 "#,
@@ -1599,6 +2019,21 @@ component Portal() {
     assert!(pool.accepts_slot_token_in(&tree, tokens[0]));
     assert!(!pool.accepts_slot_token_in(&tree, tokens[1]));
     assert_eq!(tree.layers().paint_order().count(), 1);
+
+    let popup = pool.row_mount(&3).unwrap().named_node("popup").unwrap();
+    let closed = [UiValue::from("closed")];
+    for (values, open) in [(&closed, false), (&next, true)] {
+        pool.reconcile_templated_authoritative(
+            &mut tree,
+            &mut store,
+            container,
+            [(1, "Plain", &next[..]), (3, "Portal", &values[..])],
+        )
+        .unwrap();
+        assert_eq!(pool.row_mount(&3).unwrap().named_node("popup"), Some(popup));
+        assert_eq!(tree.opening_id(popup).is_some(), open);
+        assert_eq!(tree.layers().paint_order().count(), usize::from(open));
+    }
 }
 
 #[test]

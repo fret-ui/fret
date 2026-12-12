@@ -435,6 +435,23 @@ pub(super) struct Handlers {
     stamps: SmallVec<[AuthoredActionStamp; 2]>,
 }
 
+/// The admitted input prefix held while mounts apply a frame publication.
+#[doc(hidden)]
+pub struct PublishedInput {
+    actions: Vec<UiAction>,
+    events: Vec<(usize, AuthoredEvent)>,
+    stamps: SmallVec<[AuthoredActionStamp; 2]>,
+}
+
+impl std::fmt::Debug for PublishedInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PublishedInput")
+            .field("actions", &self.actions.len())
+            .field("events", &self.events.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Handlers {
     pub(super) fn retain_actions(
         &mut self,
@@ -1150,6 +1167,47 @@ impl UiTree {
                 keep
             });
         }
+    }
+
+    /// Holds the admitted prefix apart from cancellation and input produced during projection.
+    #[doc(hidden)]
+    pub fn hold_published_input(&mut self, actions: usize, events: usize) -> PublishedInput {
+        let handlers = &mut self.input.handlers;
+        let held_events = handlers.pending.drain(..events).collect();
+        for (offset, _) in &mut handlers.pending {
+            *offset = offset.saturating_sub(actions);
+        }
+        let stamps = handlers
+            .stamps
+            .partition_point(|stamp| stamp.offset < actions);
+        let held_stamps = handlers.stamps.drain(..stamps).collect();
+        for stamp in &mut handlers.stamps {
+            stamp.offset -= actions;
+        }
+        PublishedInput {
+            actions: self.input.actions.drain(..actions).collect(),
+            events: held_events,
+            stamps: held_stamps,
+        }
+    }
+
+    /// Restores the prefix of a rejected publication in its original order.
+    #[doc(hidden)]
+    pub fn restore_published_input(&mut self, mut input: PublishedInput) {
+        let handlers = &mut self.input.handlers;
+        let actions = input.actions.len();
+        for (offset, _) in &mut handlers.pending {
+            *offset += actions;
+        }
+        for stamp in &mut handlers.stamps {
+            stamp.offset += actions;
+        }
+        input.actions.append(&mut self.input.actions);
+        input.events.append(&mut handlers.pending);
+        input.stamps.extend(handlers.stamps.drain(..));
+        self.input.actions = input.actions;
+        handlers.pending = input.events;
+        handlers.stamps = input.stamps;
     }
 
     /// Cancels deferred requests made by a retired control edit.

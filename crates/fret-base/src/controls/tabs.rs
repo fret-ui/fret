@@ -24,7 +24,7 @@ use smol_str::SmolStr;
 use crate::{
     ControlKind, ControlPartSpec, ControlPortSpec, ControlProjector, ControlReadView, ControlSpec,
     ControlState, EditKey, EditProposal, EffectOp, PartBinding, PartCardinality as Count, PortKind,
-    RowKey, StepOutput, ValuePort,
+    RowKey, StepOutput, ValuePort, WriteIssue,
     pending_intent::DeferredActivations,
     projector::{Projection, activatable, activation},
     registry::{
@@ -738,7 +738,12 @@ impl Tabs {
 
         let accepted = self.selected_key();
         let value = control.controlled_value();
-        let displayed = RowKey::from_value(value.draft.unwrap_or(value.accepted));
+        // A rejected receipt reopens the draft for retry. The header shows a
+        // pending selection again once the retry is submitted.
+        let preview = value
+            .draft
+            .filter(|_| !matches!(control.issue(), Some(WriteIssue::Rejected(_))));
+        let displayed = RowKey::from_value(preview.unwrap_or(value.accepted));
         let selected = self.selected_tab();
         if let Some(scope) = strip {
             // Core records focus within a roving scope from its member list. Keep the
