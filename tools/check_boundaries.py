@@ -1137,7 +1137,7 @@ def check_no_legacy_dsl(sources: dict[Path, str], errors: list[str]) -> None:
             for match in LEGACY_DSL_MARKER.finditer(fragment):
                 line = source.count("\n", 0, offset + match.start()) + 1
                 marker = match[0].rstrip()
-                errors.append(f"{path.relative_to(ROOT)}:{line}: forbidden v0 DSL marker {marker!r}. Use @fret(1) syntax.")
+                errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: forbidden v0 DSL marker {marker!r}. Use @fret(1) syntax.")
 
 
 def main() -> int:

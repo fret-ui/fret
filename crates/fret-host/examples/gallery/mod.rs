@@ -2637,7 +2637,19 @@ mod tests {
             ui.tree.semantic_node(viewport).map(|node| node.role),
             Some(SemanticsRole::Table)
         );
-        assert_eq!(ui.tree.children(headers).len(), 2);
+        let column_headers = ui
+            .tree
+            .children(headers)
+            .iter()
+            .filter(|&&child| {
+                ui.tree.children(child).iter().any(|&node| {
+                    ui.tree
+                        .semantic_node(node)
+                        .is_some_and(|node| node.role == SemanticsRole::ColumnHeader)
+                })
+            })
+            .count();
+        assert_eq!(column_headers, 2);
         let mut rows = 0;
         let mut pending = ui.tree.children(viewport).to_vec();
         while let Some(node) = pending.pop() {
