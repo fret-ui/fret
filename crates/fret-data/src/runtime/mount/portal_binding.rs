@@ -256,6 +256,18 @@ impl MountedBundle {
         if !open && tree.opening_id(id) == Some(opening) {
             let _ = tree.retire_presentation(opening);
         } else if open && tree.pseudo_state(id).contains(PseudoState::EXITING) {
+            // A cascading exit can keep painting after its opener has closed.
+            let opener = tree
+                .scope_tree()
+                .presentation_scope(id)
+                .and_then(|scope| scope.logical_opener);
+            if opener
+                .into_iter()
+                .chain(policy.anchor)
+                .any(|endpoint| !endpoint.is_live_in(tree) || !tree.is_available(endpoint.node))
+            {
+                return Ok(());
+            }
             let reopened = tree.reopen_presentation(opening).map_err(tree_error)?;
             if let Some(PortalBinding::Open { opening, .. }) = self.portal_bindings.get_mut(&id) {
                 *opening = reopened;

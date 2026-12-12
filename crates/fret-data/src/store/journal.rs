@@ -59,7 +59,7 @@ pub(super) struct PublicationBatch {
     pub(super) gpu: FxHashMap<MountToken, (NodeId, GpuAdmissionBudget)>,
     overlays: FxHashMap<(TreeId, NodeId), OverlayReservation>,
     joint_resources: bool,
-    row_theme_growth: FxHashMap<TreeId, usize>,
+    row_themes: FxHashMap<TreeId, RowThemeReservations>,
     pub(super) action_projections: FxHashSet<PathId>,
     pub(super) closing_layers: SmallVec<[NodeId; 4]>,
 }
@@ -68,6 +68,12 @@ pub(super) struct PublicationBatch {
 struct OverlayReservation {
     openings: usize,
     released: FxHashMap<NodeId, OverlayRelease>,
+}
+
+#[derive(Default)]
+struct RowThemeReservations {
+    count: usize,
+    containers: SmallVec<[NodeId; 2]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -90,7 +96,7 @@ impl Default for PublicationBatch {
             gpu: FxHashMap::default(),
             overlays: FxHashMap::default(),
             joint_resources: false,
-            row_theme_growth: FxHashMap::default(),
+            row_themes: FxHashMap::default(),
             action_projections: FxHashSet::default(),
             closing_layers: SmallVec::new(),
         }
@@ -314,28 +320,44 @@ impl DataStore {
         }
     }
 
-    pub(crate) fn admit_row_theme_growth(&mut self, tree: &mut UiTree, count: usize) -> bool {
+    pub(crate) fn admit_row_theme_growth(
+        &mut self,
+        tree: &mut UiTree,
+        container: Option<NodeId>,
+        count: usize,
+    ) -> Result<(), crate::BlueprintError> {
         if count == 0 {
-            return true;
+            return Ok(());
         }
         let batch = self.batch.as_mut().expect("staged row publication");
-        let growth = batch.row_theme_growth.entry(tree.id()).or_default();
-        let total = growth.saturating_add(count);
-        if !batch.joint_resources && !tree.reserve_theme_scope_replacement(total, |_| false) {
-            return false;
+        let reservation = batch.row_themes.entry(tree.id()).or_default();
+        let total = reservation.count.saturating_add(count);
+        if !batch.joint_resources {
+            if container.is_some_and(|node| tree.is_exiting_snapshot(node)) {
+                return Err(crate::BlueprintError::new(
+                    SourceSpan::default(),
+                    "theme anchor is inside an exiting snapshot",
+                ));
+            }
+            if !tree.reserve_theme_scope_replacement(total, |_| false) {
+                return Err(crate::BlueprintError::new(
+                    SourceSpan::default(),
+                    "row theme scope capacity exceeded",
+                ));
+            }
         }
-        *growth = total;
-        true
+        reservation.count = total;
+        reservation.containers.extend(container);
+        Ok(())
     }
 
-    pub(crate) fn row_theme_growth(&self, tree: TreeId) -> usize {
+    pub(crate) fn row_theme_reservations(&self, tree: TreeId) -> (usize, &[NodeId]) {
         self.batch
             .as_ref()
             .expect("staged row publication")
-            .row_theme_growth
+            .row_themes
             .get(&tree)
-            .copied()
-            .unwrap_or_default()
+            .map_or((0, &[]), |rows| (rows.count, rows.containers.as_slice()))
     }
 
     pub(crate) fn start_atomic_publish(
@@ -455,7 +477,7 @@ impl DataStore {
         batch.gpu.clear();
         batch.overlays.clear();
         batch.joint_resources = false;
-        batch.row_theme_growth.clear();
+        batch.row_themes.clear();
         batch.action_projections.clear();
         batch.closing_layers.clear();
         batch.revision = 0;
@@ -559,7 +581,7 @@ impl DataStore {
         let batch = self.batch.as_mut().expect("staged publication");
         batch.gpu.clear();
         batch.overlays.clear();
-        batch.row_theme_growth.clear();
+        batch.row_themes.clear();
     }
 
     pub(crate) fn staged_paths_since(&self, revision: u64) -> impl Iterator<Item = PathId> + '_ {

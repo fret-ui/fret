@@ -72,7 +72,7 @@ impl Collection {
                     let enabled = self.multi_combobox()
                         && self.selection_writable(tree, control)
                         && self
-                            .chip_removals
+                            .chip_keys
                             .get(&part.node)
                             .is_some_and(|key| self.selection.contains(key))
                         && !tree

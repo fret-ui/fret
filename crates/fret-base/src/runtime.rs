@@ -322,6 +322,13 @@ impl<'mount> ControlMount<'mount> {
         }
     }
 
+    pub(crate) fn wrapped_controller(self, node: NodeId) -> Option<&'mount str> {
+        match self {
+            Self::Source(mount) => mount.wrapped_controller(node),
+            Self::Bundle(mount) => mount.wrapped_controller(node),
+        }
+    }
+
     fn spec(self, node: NodeId) -> Option<&'static ControlSpec> {
         match self {
             Self::Source(mount) => mounted_spec(mount, node),

@@ -219,6 +219,19 @@ impl Queries {
         self.staged_extents = SettledExtents::default();
     }
 
+    pub(super) fn record_projected_layout(&mut self, tree: &UiTree) {
+        self.layout_revision = tree.settled_layout_revision();
+        for (&host, scope) in &mut self.scopes {
+            scope.mask = tree.container_query_matches(host);
+            if !scope.exact_readers.is_empty() {
+                scope.geometry_revision = tree.surface_geometry_revision(host);
+                scope.settled = tree
+                    .local_bounds(host)
+                    .map(|bounds| [bounds.width, bounds.height]);
+            }
+        }
+    }
+
     pub(super) fn has_subscribers(&self) -> bool {
         !self.subscribers.is_empty()
     }

@@ -139,6 +139,43 @@ export component Main() {
 }
 
 #[test]
+fn tree_flush_defers_texture_updates_under_suspended_ancestors() {
+    use fret_data::patch::{SubtreeBindings, mount_blueprint};
+
+    let source = blueprint(
+        r#"@fret(1)
+export component Main() {
+    col &panel { frame { image &photo("assets/first.png", size: 24px) } }
+    image &peer("assets/first.png", size: 24px)
+}
+"#,
+    );
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let uri = AssetUri::new(FIRST).unwrap();
+    let _ = store.set_texture_resolution(&uri, TextureResolution::Loading);
+    let mount = mount_blueprint(&mut tree, &mut store, source, "Main", None).unwrap();
+    let [panel, photo, peer] =
+        ["panel", "photo", "peer"].map(|name| mount.named_node(name).unwrap());
+    assert!(tree.is_painted(photo));
+    assert_eq!(tree.resource_status(photo), Some(ResourceStatus::Loading));
+    assert!(mount.set_subtree_bindings(&mut store, panel, SubtreeBindings::Suspend));
+    let ready = TextureResolution::Ready(TextureId(57));
+    assert!(store.set_texture_resolution(&uri, ready));
+    assert_eq!(store.flush(&mut tree).bindings_patched, 1);
+    assert_eq!(tree.resource_status(photo), Some(ResourceStatus::Loading));
+    assert_eq!(tree.texture_resource(peer).unwrap().resolution, Some(ready));
+    assert_eq!(store.flush(&mut tree).bindings_patched, 0);
+
+    assert!(mount.set_subtree_bindings(&mut store, panel, SubtreeBindings::FollowVisibility));
+    assert_eq!(store.flush(&mut tree).bindings_patched, 1);
+    assert_eq!(
+        tree.texture_resource(photo).unwrap().resolution,
+        Some(ready)
+    );
+    assert_eq!(store.flush(&mut tree).bindings_patched, 0);
+}
+
+#[test]
 fn store_texture_publication_visits_only_current_uri_readers() {
     let program = blueprint(r#"@fret(1)
 extern readonly alternate: Bool

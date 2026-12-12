@@ -214,7 +214,7 @@ impl Checker<'_> {
                     }
                     if matches!(k.as_str(), "extent" | "row_extent" | "col_extent")
                         && (v.ty != TY_LENGTH_ID
-                            || scalar(&v).is_none_or(|bits| {
+                            || scalar(&v).is_some_and(|bits| {
                                 let (unit, size) = expr::length_parts(bits);
                                 let size = f32::from_bits(size);
                                 unit == expr::LENGTH_PERCENT || !size.is_finite() || size <= 0.0
@@ -224,7 +224,7 @@ impl Checker<'_> {
                             site,
                             option.syntax(),
                             "E205",
-                            "virtual extent requires a static positive non-percent length",
+                            "virtual extent requires a positive non-percent length",
                         );
                         continue;
                     }

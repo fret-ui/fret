@@ -97,7 +97,12 @@ extern readonly alpha: Number
 tokens Palette { ink: Color = #121212 }
 theme light for Palette { ink = #eeeeee }
 skin Card { bg: $Palette.ink }
-export component Main() { frame &card(skin: Card, opacity: alpha) @theme(apply: light) }
+export component Main() {
+    frame &card(skin: Card, opacity: alpha) @theme(apply: light)
+    stack &host(w: 80px, h: 60px) @portal_host(space: .local, clip: .panel, modal: .local) {
+        frame &popup(w: 20px, h: 20px) @portal(to: &host)
+    }
+}
 "##;
     let (mut tree, mut store, mut controls) =
         (UiTree::new(), DataStore::new(), BaseRuntime::default());
@@ -131,6 +136,16 @@ export component Main() { frame &card(skin: Card, opacity: alpha) @theme(apply: 
                 .map(|mount| mount.named_node("card").unwrap()),
         )
         .collect();
+    let popups: Vec<_> = blueprints
+        .iter()
+        .map(|mount| mount.named_node("popup").unwrap())
+        .chain(
+            bundles
+                .iter()
+                .map(|mount| mount.named_node("popup").unwrap()),
+        )
+        .map(|popup| (popup, tree.opening_id(popup).unwrap()))
+        .collect();
     let (mut text, mut paint_cache, mut draw_list) =
         (TextLayoutCache::new(), PaintCache::new(), DrawList::new());
     let mut publish = |value: f64| {
@@ -149,6 +164,9 @@ export component Main() { frame &card(skin: Card, opacity: alpha) @theme(apply: 
             .publish_with_bundles(&mut blueprints, &mut bundles, |_, _, _, _| {})
             .unwrap();
         assert!(batch.actions.is_empty());
+        for &(popup, opening) in &popups {
+            assert_eq!(surface.frame.tree.opening_id(popup), Some(opening));
+        }
         for &node in &cards {
             assert_eq!(
                 surface.frame.tree.style(node).unwrap().opacity,

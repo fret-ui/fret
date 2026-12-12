@@ -2616,6 +2616,7 @@ impl Build<'_> {
             {
                 return Ok(Some(bits));
             }
+            self.loop_dags.push(LoopRead::new(site, binding.dag));
             let input = style::Inputs::app(
                 self.mount,
                 self.store,

@@ -672,7 +672,7 @@ export component ScopedGridHints(
 }
 
 #[test]
-fn virtual_extents_must_fold_to_length_constants() {
+fn virtual_extents_accept_dynamic_lengths_and_reject_invalid_constants() {
     for options in [
         "extent: step",
         "row_extent: step, col_extent: 40dp",
@@ -692,8 +692,12 @@ fn virtual_extents_must_fold_to_length_constants() {
     }}
 }}"#
         );
-        contains(&app(&source), "E205");
+        clean(&app(&source));
         clean(&app(&source.replace("extent: step", "extent: 8dp + 12dp")));
+        for invalid in ["0dp", "-1dp", "50%"] {
+            let invalid = source.replace("extent: step", &format!("extent: {invalid}"));
+            contains(&app(&invalid), "E205");
+        }
     }
 }
 

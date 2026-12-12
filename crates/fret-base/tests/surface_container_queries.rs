@@ -285,6 +285,49 @@ export component Main() {
 }
 
 #[test]
+fn paint_only_container_feedback_settles_a_single_mount_round_trip() {
+    let mut scene = Scene::default();
+    let mut bundle = scene.mount(
+        r##"@fret(1)
+export component Main() {
+    col(w: 100vw, h: 80px) @container(axis: .inline) {
+        frame &chip(w: 20px, h: 20px, bg: #000) {
+            when container.w > 100px { bg: #fff }
+        }
+    }
+}
+"##,
+        &[],
+    );
+    let root = bundle.root();
+    let chip = bundle.named_node("chip").unwrap();
+    for (index, (width, color)) in [
+        (80.0, Color::BLACK),
+        (160.0, Color::WHITE),
+        (80.0, Color::BLACK),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let input = SurfaceFrameInput::new(root, ViewportMetrics::new([width, 80.0]), 1.0, 0.0);
+        let mut layouts = 0;
+        scene
+            .surface()
+            .step_with_bundles(input, [], [&mut bundle], |input, tree, text| {
+                layouts += 1;
+                input.layout(tree, text);
+            })
+            .unwrap();
+        assert_eq!(layouts, 1);
+        assert_eq!(bundle.named_node("chip"), Some(chip));
+        assert_eq!(scene.tree.style(chip).unwrap().background, color);
+        if index == 0 {
+            bundle.flush(&mut scene.tree, &mut scene.store).unwrap();
+        }
+    }
+}
+
+#[test]
 fn surface_caps_bundle_corrections_if_host_geometry_changes_each_solve() {
     let mut scene = Scene::default();
     let mut mount = scene.mount(

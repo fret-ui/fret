@@ -140,7 +140,7 @@ impl<'tree, 'mount> TreeMounts<'tree, 'mount> {
         false
     }
 
-    fn reserve_theme_scopes(&mut self, resident_growth: usize) -> Checked<()> {
+    fn reserve_theme_scopes(&mut self, store: &DataStore) -> Checked<()> {
         let workspace = &mut self.workspace;
         workspace.order.clear();
         let roots = self
@@ -170,6 +170,7 @@ impl<'tree, 'mount> TreeMounts<'tree, 'mount> {
                 .iter()
                 .filter_map(|mount| Some((mount.index, workspace.structure(mount.index)?)))
         };
+        let (resident_growth, resident_containers) = store.row_theme_reservations(self.tree.id());
         let additions = structures().fold(resident_growth, |count, (_, plan)| {
             count.saturating_add(plan.theme_scope_additions())
         });
@@ -189,6 +190,10 @@ impl<'tree, 'mount> TreeMounts<'tree, 'mount> {
                 MountIndex::Bundle(index) => &*self.bundles[index],
             };
             plan.record_theme_topology(current, self.tree, &mut topology, order);
+        }
+        // A resident window attaches all new row anchors under its live container.
+        for &container in resident_containers {
+            topology.record_anchor(container, usize::MAX);
         }
         topology.validate(self.tree).map_err(binary::bundle_issue)?;
         if self
@@ -747,7 +752,7 @@ impl DataStore {
             if revision == self.staged_revision() {
                 result?;
                 for group in &mut *groups {
-                    group.reserve_theme_scopes(self.row_theme_growth(group.tree.id()))?;
+                    group.reserve_theme_scopes(self)?;
                     self.validate_overlay_reservations(group.tree)
                         .map_err(|error| {
                             binary::bundle_issue(crate::runtime::mount::sandbox_interaction_error(

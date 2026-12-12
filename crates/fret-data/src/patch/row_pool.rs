@@ -1323,7 +1323,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             overlays,
             retiring.iter().map(|&index| self.slots[index].mount.root()),
         )?;
-        reserve_row_themes(tree, store, scopes)?;
+        store.admit_row_theme_growth(tree, Some(container), scopes)?;
         Ok(PreparedRowWindow {
             owner,
             batch,
@@ -1516,7 +1516,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 plan,
             });
         }
-        reserve_row_themes(tree, store, scopes)?;
+        store.admit_row_theme_growth(tree, None, scopes)?;
         Ok(prepared)
     }
 
@@ -1958,17 +1958,6 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         slot.mount.ensure_mounted(store).ok()?;
         Some(slot)
     }
-}
-
-fn reserve_row_themes(
-    tree: &mut UiTree,
-    store: &mut DataStore,
-    count: usize,
-) -> Result<(), VirtualRowPoolError> {
-    if !store.admit_row_theme_growth(tree, count) {
-        return Err(invalid(SourceSpan::default(), "row theme scope capacity exceeded").into());
-    }
-    Ok(())
 }
 
 fn presenting_surface(tree: &UiTree, container: NodeId) -> NodeId {

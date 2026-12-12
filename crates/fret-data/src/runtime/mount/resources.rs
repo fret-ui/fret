@@ -77,6 +77,8 @@ struct TextureWork {
     readers: FxHashMap<PathId, SmallVec<[NodeId; 2]>>,
     bindings: FxHashMap<NodeId, TextureBinding>,
     pending: FxHashSet<NodeId>,
+    #[cfg(feature = "source")]
+    owner: Option<crate::store::MountToken>,
 }
 
 struct TextureBinding {
@@ -94,7 +96,11 @@ impl TextureInputs {
     ) -> Option<Arc<Self>> {
         let mut paths = mount.pools.texture_paths.bind(store);
         paths.sort_unstable();
-        let mut work = TextureWork::default();
+        let mut work = TextureWork {
+            #[cfg(feature = "source")]
+            owner: mount.binding_owner(),
+            ..Default::default()
+        };
         for (&node, textures) in &mount.published_textures {
             let binding_paths = textures.paths(&mount.pools.texture_paths, store);
             if let (Some(index), Some(occupant)) = (mount.node_index(node), tree.occupant_id(node))
@@ -133,6 +139,11 @@ impl TextureInputs {
 
     fn work(&self) -> MutexGuard<'_, TextureWork> {
         self.work.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(feature = "source")]
+    pub(super) fn set_binding_owner(&self, owner: crate::store::MountToken) {
+        self.work().owner = Some(owner);
     }
 
     pub(super) fn pending(&self) -> bool {
@@ -202,11 +213,18 @@ impl TextureInputs {
     }
 
     fn flush(&self, tree: &mut UiTree, store: &DataStore, stats: &mut FlushStats) {
+        let mut work = self.work();
+        #[cfg(feature = "source")]
+        let suspended = work
+            .owner
+            .and_then(|owner| store.mount_changes(owner))
+            .filter(|changes| changes.has_subtree_bindings());
         let TextureWork {
             readers,
             bindings,
             pending,
-        } = &mut *self.work();
+            ..
+        } = &mut *work;
         self.tree_changes.drain_paths(|path| {
             pending.extend(readers.get(&path).into_iter().flatten().copied());
         });
@@ -217,6 +235,13 @@ impl TextureInputs {
             else {
                 return false;
             };
+            #[cfg(feature = "source")]
+            if suspended.is_some_and(|changes| {
+                std::iter::successors(Some(*node), |&ancestor| tree.parent(ancestor))
+                    .any(|ancestor| changes.suspends_bindings(ancestor))
+            }) {
+                return true;
+            }
             if !tree.is_painted(*node)
                 || tree.is_exiting_snapshot(*node)
                 || crate::store::in_closing_layer(tree, *node, store.closing_layers())

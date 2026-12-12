@@ -816,6 +816,223 @@ export component Main() {
 }
 
 #[test]
+fn mixed_publication_rejects_theme_anchors_under_a_cascading_portal_exit() {
+    use fret_core::layout::{LayoutPass, ViewportMetrics};
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let [open, shown] = ["open", "shown"].map(|name| store.path(name));
+    assert!(store.set(open, true.into()));
+    assert!(store.set(shown, false.into()));
+    let mut source = mount(
+        &mut tree,
+        &mut store,
+        "nested_portals",
+        r#"@fret(1)
+extern readonly open: Bool
+extern readonly shown: Bool
+action clicked()
+keyframes fade { from { opacity: 1.0 }; to { opacity: 0.0 } }
+export component Main() {
+    button &button { on click => emit clicked() }
+    if shown { frame &detail }
+    stack &outer_host(w: 100px, h: 100px) @portal_host(space: .local, clip: .panel, modal: .local) {
+        frame &outer(w: 80px, h: 80px, open: open) @portal(to: &outer_host) {
+            frame &anchor(w: 20px, h: 20px)
+        }
+        col &inner(w: 40px, h: 40px) @portal(to: &outer_host) @anchor_to(&anchor)
+            @animation(frames: fade, duration: 100ms, track: "fade", phase: .exit)
+    }
+}
+"#,
+    );
+    let [outer, inner, button] =
+        ["outer", "inner", "button"].map(|name| source.named_node(name).unwrap());
+    let mut binary = FretBundle::compile_single_module(
+        r##"@fret(1)
+extern readonly shown: Bool
+tokens Palette { ink: Color = #000 }
+theme light for Palette { ink = #fff }
+export component Main() {
+    if shown { frame &detail(bg: $Palette.ink) @theme(apply: light) }
+}
+"##,
+    )
+    .unwrap()
+    .mount(
+        "Main",
+        &mut tree,
+        &mut store,
+        BundleMountOptions {
+            parent: Some(inner),
+            extern_paths: &[shown],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([120.0, 120.0])));
+    let _ = source.take_delta(&mut store);
+    let _ = binary.take_delta();
+    let openings = [outer, inner].map(|id| tree.opening_id(id).unwrap());
+    assert_eq!(
+        tree.presentation_layer(openings[1]).unwrap().parent_layer,
+        Some(outer)
+    );
+    assert!(!tree.can_retain_exit(outer));
+    assert!(tree.can_retain_exit(inner));
+    assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Mouse));
+    let ingress = store.enable_ingress();
+    ingress.submit(open, false.into());
+    ingress.submit(shown, true.into());
+    let parents = [source.root(), inner, binary.root()];
+    let children = parents.map(|node| tree.children(node).to_vec());
+    let revision = store.value_revision();
+
+    let error = store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("theme anchor is inside an exiting snapshot"),
+        "{error}"
+    );
+    assert_eq!(parents.map(|node| tree.children(node).to_vec()), children);
+    assert_eq!(
+        [outer, inner].map(|id| tree.opening_id(id).unwrap()),
+        openings
+    );
+    assert!(!tree.is_exiting_snapshot(inner));
+    assert_eq!(source.take_delta(&mut store), MountDelta::default());
+    assert_eq!(binary.take_delta(), MountDelta::default());
+    assert_eq!(store.value_revision(), revision);
+    assert_eq!(store.get(open), Some(&true.into()));
+    assert_eq!(store.get(shown), Some(&false.into()));
+    assert!(tree.has_input_output());
+    assert!(!ingress.is_empty());
+
+    ingress.submit(shown, false.into());
+    let published = store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap();
+    assert_eq!(published.actions.len(), 1);
+    assert!(tree.layer_surface(outer).is_none());
+    assert!(tree.is_exit_snapshot_root(inner));
+    assert!(ingress.is_empty());
+}
+
+#[test]
+fn resident_theme_rows_wait_for_their_exiting_container_to_reopen() {
+    use fret_data::{
+        BlueprintError, VirtualRowPool,
+        patch::{MountPublication, PreparedRowWindow, ResidentMountCandidate},
+    };
+    use smallvec::SmallVec;
+
+    struct Resident {
+        container: NodeId,
+        pool: VirtualRowPool<u32>,
+        plan: Option<PreparedRowWindow<u32>>,
+    }
+
+    impl MountPublication for Resident {
+        fn has_resident_mounts(&self, _: &MountedBlueprint, _: bool) -> bool {
+            true
+        }
+
+        fn prepare_resident_mounts(
+            &mut self,
+            tree: &mut UiTree,
+            store: &mut DataStore,
+            _: &MountedBlueprint,
+            _: &ResidentMountCandidate<'_>,
+        ) -> Result<SmallVec<[NodeId; 4]>, BlueprintError> {
+            self.plan = Some(
+                self.pool
+                    .prepare_window(
+                        tree,
+                        store,
+                        self.container,
+                        [(1, &[][..]), (2, &[][..])],
+                        false,
+                    )
+                    .map_err(|error| BlueprintError::new(Default::default(), error.to_string()))?,
+            );
+            Ok(SmallVec::new())
+        }
+
+        fn publish_resident_mounts(
+            &mut self,
+            tree: &mut UiTree,
+            store: &mut DataStore,
+            _: &MountedBlueprint,
+        ) {
+            self.pool
+                .publish_window(tree, store, self.plan.take().unwrap());
+        }
+    }
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut source = mount(
+        &mut tree,
+        &mut store,
+        "resident_themes",
+        r##"@fret(1)
+tokens Palette { ink: Color = #000 }
+theme light for Palette { ink = #fff }
+export component Row() { frame &card(bg: $Palette.ink) @theme(apply: light) }
+export component Main() { col &panel }
+"##,
+    );
+    let container = source.named_node("panel").unwrap();
+    let mut resident = Resident {
+        container,
+        pool: VirtualRowPool::new(source.module().clone(), "Row", 2, [] as [&str; 0]),
+        plan: None,
+    };
+    resident
+        .pool
+        .reconcile(&mut tree, &mut store, container, [(1, &[][..])])
+        .unwrap();
+    let first = resident.pool.slot_token(&1).unwrap();
+    let _ = source.take_delta(&mut store);
+    assert!(tree.reserve_exit_snapshots(1));
+    let exit = tree.begin_exit_snapshot(container, 1).unwrap();
+    let revision = store.value_revision();
+
+    let error = store
+        .publish_mounts_with(&mut tree, [&mut source], None, true, &mut resident)
+        .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("theme anchor is inside an exiting snapshot"),
+        "{error}"
+    );
+    assert_eq!(tree.children(container), [first.occupant().node]);
+    assert_eq!(resident.pool.slot_token(&1), Some(first));
+    assert!(resident.pool.slot_token(&2).is_none());
+    assert!(tree.is_exiting_snapshot(container));
+    assert_eq!(source.take_delta(&mut store), MountDelta::default());
+    assert_eq!(store.value_revision(), revision);
+
+    assert!(tree.cancel_exit_snapshot(exit));
+    store
+        .publish_mounts_with(&mut tree, [&mut source], None, true, &mut resident)
+        .unwrap();
+    assert_eq!(resident.pool.slot_token(&1), Some(first));
+    let second = resident.pool.row_mount(&2).unwrap();
+    assert_eq!(
+        tree.children(container),
+        [first.occupant().node, second.root()]
+    );
+    assert!(
+        tree.node_theme_scope(second.named_node("card").unwrap())
+            .is_some()
+    );
+}
+
+#[test]
 fn full_theme_pool_admits_mixed_additions_and_releases_in_either_parent_order() {
     use fret_core::runtime::ThemeContextId;
     use fret_data::runtime::{BundleMountOptions, FretBundle};
@@ -889,11 +1106,17 @@ export component Main() {
     }
 }
 "#;
-    let retained = APP.replace(
-        "if shown { frame &popup(w: 20px, h: 20px) @portal(to: &host) }",
-        "frame &popup(w: 20px, h: 20px, open: shown) @portal(to: &host)",
-    );
-    for (app, retains_node) in [(APP, false), (retained.as_str(), true)] {
+    let retained = |property| {
+        APP.replace(
+            "if shown { frame &popup(w: 20px, h: 20px) @portal(to: &host) }",
+            &format!("frame &popup(w: 20px, h: 20px, {property}: shown) @portal(to: &host)"),
+        )
+    };
+    for (app, retains_node) in [
+        (APP, false),
+        (retained("open").as_str(), true),
+        (retained("visible").as_str(), true),
+    ] {
         let (mut tree, mut store) = (UiTree::new(), DataStore::new());
         let [source_open, binary_open] = ["shown", "binary_shown"].map(|name| store.path(name));
         assert!(store.set(source_open, false.into()));
@@ -1232,6 +1455,150 @@ export component Main() {
     assert!(binary.named_node("detail").is_some());
     assert!(ingress.is_empty());
     assert!(!tree.has_input_output());
+}
+
+#[test]
+fn same_key_virtual_portal_opening_obeys_the_joint_overlay_limit() {
+    for portal in [
+        r#"frame(key: "popup", w: 20px, h: 20px, open: item) @portal(to: &host)"#,
+        r#"frame &anchor(w: 20px, h: 20px, disabled: !item)
+           frame(key: "popup", w: 20px, h: 20px) @portal(to: &host) @anchor_to(&anchor)"#,
+    ] {
+        assert_atomic_virtual_portal_opening(portal);
+    }
+}
+
+fn assert_atomic_virtual_portal_opening(portal: &str) {
+    use fret_data::{
+        ValueKey,
+        patch::{VirtualAdapterSnapshot, VirtualAdapters, VirtualRowSize},
+        runtime::{BundleMountOptions, FretBundle},
+    };
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let [busy, shown] = ["busy", "shown"].map(|name| store.path(name));
+    assert!(store.set(busy, false.into()));
+    assert!(store.set(shown, false.into()));
+    let snapshot = |revision, open: bool| {
+        VirtualAdapterSnapshot::new(
+            1,
+            revision,
+            vec![(ValueKey::U64(7), open.into())],
+            0..1,
+            VirtualRowSize::Fixed(20.0),
+        )
+        .unwrap()
+    };
+    let mut adapters = VirtualAdapters::default();
+    adapters.insert("rows", snapshot(1, false)).unwrap();
+    let app = r#"@fret(1)
+extern readonly rows: VirtualAdapter<Bool>
+action clicked()
+export component Main() {
+    button &button { on click => emit clicked() }
+    stack &host(w: 100px, h: 100px) @portal_host(space: .local, clip: .panel, modal: .local) {
+        scroll_view &list(w: 80px, h: 80px) {
+            for item in @virtual(rows, extent: 20px, capacity: 1, overscan: 0) {
+                row &row {
+                    $PORTAL
+                }
+            }
+        }
+    }
+}
+"#;
+    let mut source = parse_blueprint(&app.replace("$PORTAL", portal))
+        .unwrap()
+        .compile(&[])
+        .unwrap()
+        .mount_with_virtual_adapters(
+            &mut tree,
+            &mut store,
+            "Main",
+            MountOptions {
+                track_changes: true,
+                ..Default::default()
+            },
+            adapters,
+        )
+        .unwrap();
+    let mut binary = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly busy: Bool
+extern readonly shown: Bool
+export component Main() {
+    stack &host(w: 100px, h: 100px) @portal_host(space: .local, clip: .panel, modal: .local) {
+        frame &popup(w: 20px, h: 20px, open: busy) @portal(to: &host)
+        if shown { frame &detail }
+    }
+}
+"#,
+    )
+    .unwrap()
+    .mount(
+        "Main",
+        &mut tree,
+        &mut store,
+        BundleMountOptions {
+            extern_paths: &[busy, shown],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let lifetime = std::sync::Arc::new(());
+    tree.set_mount_interaction_limits(root, std::sync::Arc::downgrade(&lifetime), 1, 0)
+        .unwrap();
+    tree.append_child(root, source.root()).unwrap();
+    tree.append_child(root, binary.root()).unwrap();
+    assert!(store.set(busy, true.into()));
+    store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap();
+    let [list, button] = ["list", "button"].map(|name| source.named_node(name).unwrap());
+    let [row]: [_; 1] = tree.children(list).try_into().unwrap();
+    let popup = tree.find_by_key(row, "popup").unwrap();
+    let peer = binary.named_node("popup").unwrap();
+    let opening = tree.opening_id(peer).unwrap();
+    let occupant = tree.occupant_id(row).unwrap();
+    assert!(tree.opening_id(popup).is_none());
+    let _ = source.take_delta(&mut store);
+    let _ = binary.take_delta();
+    assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Mouse));
+    source
+        .set_virtual_adapter("rows", snapshot(2, true))
+        .unwrap();
+    let ingress = store.enable_ingress();
+    ingress.submit(shown, true.into());
+
+    let error = store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap_err();
+    assert!(
+        error.message.contains("Overlays limit of 1 exceeded"),
+        "{error}"
+    );
+    assert_eq!(tree.children(list), [row]);
+    assert_eq!(tree.occupant_id(row), Some(occupant));
+    assert_eq!(tree.opening_id(peer), Some(opening));
+    assert!(tree.opening_id(popup).is_none());
+    assert!(binary.named_node("detail").is_none());
+    assert_eq!(source.take_delta(&mut store), MountDelta::default());
+    assert_eq!(binary.take_delta(), MountDelta::default());
+    assert_eq!(store.get(shown), Some(&false.into()));
+    assert!(tree.has_input_output());
+    assert!(!ingress.is_empty());
+
+    ingress.submit(busy, false.into());
+    let published = store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap();
+    assert_eq!(published.actions.len(), 1);
+    assert_eq!(tree.occupant_id(row), Some(occupant));
+    assert!(tree.opening_id(popup).is_some());
+    assert!(tree.opening_id(peer).is_none());
+    assert!(binary.named_node("detail").is_some());
+    assert!(ingress.is_empty());
 }
 
 #[test]

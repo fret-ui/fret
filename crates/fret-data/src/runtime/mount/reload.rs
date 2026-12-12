@@ -90,6 +90,17 @@ pub(crate) struct ThemeTopology {
 }
 
 impl ThemeTopology {
+    pub(crate) fn record_anchor(&mut self, parent: NodeId, order: usize) {
+        self.anchors.push((parent, order));
+    }
+
+    fn record_exit(&mut self, node: NodeId, before: usize) {
+        self.entering
+            .entry(node)
+            .and_modify(|prior| *prior = (*prior).min(before))
+            .or_insert(before);
+    }
+
     fn is_exiting(&self, tree: &UiTree, node: NodeId, order: usize) -> bool {
         std::iter::successors(Some(node), |&node| {
             self.parents
@@ -99,7 +110,7 @@ impl ThemeTopology {
         })
         .any(|node| {
             tree.is_exit_snapshot_root(node) && !self.reopened.contains(&node)
-                || self.entering.get(&node).is_some_and(|&exit| exit < order)
+                || self.entering.get(&node).is_some_and(|&exit| exit <= order)
         })
     }
 
@@ -177,6 +188,13 @@ impl PreparedReload {
         order: usize,
     ) {
         topology.reopened.extend(&self.plan.reversing_exits);
+        // Pre-releasing a synchronous portal can start descendant exits before
+        // any mount installs its scopes, including the mount that closes it.
+        for &root in &self.plan.immediate_layer_closes {
+            for child in tree.child_layers_starting_exit(root) {
+                topology.record_exit(child, 0);
+            }
+        }
         // A parent mount can start an exit before its child mounts install scopes.
         // Within one mount, scope installation precedes exit projection.
         for node in self
@@ -186,7 +204,10 @@ impl PreparedReload {
             .map(|exit| exit.root)
             .chain(self.plan.entering_exits.iter().copied())
         {
-            topology.entering.entry(node).or_insert(order);
+            topology.record_exit(node, order + 1);
+            for child in tree.child_layers_starting_exit(node) {
+                topology.record_exit(child, order + 1);
+            }
         }
         let mut real_ancestors = Vec::with_capacity(self.candidate.nodes.len());
         for (index, node) in self.candidate.nodes.iter().enumerate() {
@@ -207,7 +228,7 @@ impl PreparedReload {
             if node.theme_scope.is_some()
                 && !(self.plan.same_schemas && prior.is_some_and(|old| old.theme_scope.is_some()))
             {
-                topology.anchors.push((ancestor, order));
+                topology.record_anchor(ancestor, order);
             }
         }
     }
@@ -241,12 +262,12 @@ impl PreparedReload {
                 .candidate
                 .portal_bool(index, "open", &mut self.staging, store)
                 == Some(false);
-            if tree.can_retain_exit(node) {
-                if hidden || closed {
+            if hidden || closed {
+                if tree.can_retain_exit(node) {
                     self.plan.entering_exits.push(node);
+                } else {
+                    closing.push(node);
                 }
-            } else if closed {
-                closing.push(node);
             }
         }
         if openings == 0 && closing.is_empty() && self.plan.retiring_nodes.is_empty() {
@@ -1308,8 +1329,8 @@ impl MountedBundle {
     }
 
     fn row_requires_readmission(&self, row: &VirtualRow) -> bool {
-        // Only a row whose input controls its topology needs ROM admission. Component
-        // parameters, event reads, motion, controls and drafts all use ordinary value edges.
+        // Admit inputs that control structure or a fallible projection before
+        // publishing any of the window's changes.
         self.sandbox.is_some()
             || self
                 .structural_virtual_rows
@@ -1782,6 +1803,10 @@ impl MountedBundle {
         prepared: &mut PreparedReload,
         admission: ReconcileAdmission,
     ) -> Result<(), BundleError> {
+        // The row window accounts for the enclosing interaction mount's overlays.
+        if admission == ReconcileAdmission::Standalone {
+            prepared.admit_overlays(self, tree, store)?;
+        }
         let additions = prepared.theme_scope_additions();
         if additions != 0 {
             let mut topology = ThemeTopology::default();
@@ -1793,10 +1818,6 @@ impl MountedBundle {
             if !tree.reserve_theme_scope_replacement(additions, |node| retiring.contains(&node)) {
                 return Err(super::theme_scope_quota());
             }
-        }
-        // The row window accounts for the enclosing interaction mount's overlays.
-        if admission == ReconcileAdmission::Standalone {
-            prepared.admit_overlays(self, tree, store)?;
         }
         self.admit_reconciliation(tree, store, prepared)
     }
@@ -2874,6 +2895,7 @@ impl MountedBundle {
             self.refresh_dirty(tree, store)?;
         } else {
             self.publish_nodes(tree, store)?;
+            self.queries.record_projected_layout(tree);
             self.activate_events(
                 tree,
                 store,

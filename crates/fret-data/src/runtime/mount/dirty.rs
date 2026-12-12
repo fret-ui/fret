@@ -1,4 +1,7 @@
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::{
+    collections::BTreeSet,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 use fret_core::{
     Direction, NodeId, OccupantId, RemovalCursor, SeatId, UiTree, layout::LayoutDirection,
@@ -145,6 +148,7 @@ struct Link<'a> {
     mount: &'a MountedBundle,
     slots: FxHashMap<ports::ProbeSlot, usize>,
     readers: Readers,
+    virtual_rows: BTreeSet<usize>,
 }
 
 fn push(list: &mut Edges, target: Target) {
@@ -206,6 +210,7 @@ impl Link<'_> {
         for origin in origins.targets {
             self.path(self.mount.diagnostic_target_path(origin), target);
         }
+        self.virtual_rows.extend(origins.virtual_rows);
         let mut visited = FxHashSet::default();
         let mut linked = SmallVec::<[_; 8]>::new();
         while let Some(input @ (frame, node, dag)) = pending.pop() {
@@ -697,6 +702,7 @@ impl BranchInputs {
         steps: &[ports::ValueStep],
         tree: &UiTree,
         store: &DataStore,
+        virtual_rows: &mut BTreeSet<usize>,
     ) -> Self {
         let mut link = Link {
             mount,
@@ -709,6 +715,7 @@ impl BranchInputs {
                 outputs: vec![Edges::new(); steps.len()],
                 ..Readers::default()
             },
+            virtual_rows: BTreeSet::new(),
         };
         for (index, &branch) in mount.branches.iter().enumerate() {
             link.structural_dags(
@@ -731,6 +738,7 @@ impl BranchInputs {
             rebuild,
         );
         link.theme_selectors(steps, rebuild);
+        virtual_rows.append(&mut link.virtual_rows);
         let readers = link.readers;
         let samples = readers
             .layout
@@ -1127,6 +1135,8 @@ impl ProjectionInputs {
         mount: &MountedBundle,
         steps: &[ports::ValueStep],
         slots: &FxHashMap<ports::ProbeSlot, usize>,
+        effects: &Effects,
+        virtual_rows: &mut BTreeSet<usize>,
     ) -> Self {
         let mut link = Link {
             mount,
@@ -1135,13 +1145,19 @@ impl ProjectionInputs {
                 outputs: vec![Edges::new(); steps.len()],
                 ..Readers::default()
             },
+            virtual_rows: BTreeSet::new(),
         };
         for (index, node) in mount.nodes.iter().enumerate() {
             let motion = node.features.has(Features::MOTION);
+            let portal = node.features.has(Features::PORTAL);
+            let endpoint = effects.portal_inputs.contains_key(&node.node);
             let mut dags = SmallVec::<[_; 8]>::new();
             for prop in &node.props {
                 let property = mount.bundle.string(prop.binding.name);
-                if !motion && !matches!(property, Some("@theme:apply" | "skin")) {
+                if !motion
+                    && !matches!(property, Some("@theme:apply" | "skin"))
+                    && !property.is_some_and(|name| portal_property(name, portal, endpoint))
+                {
                     continue;
                 }
                 let scope = if property == Some("@theme:apply") {
@@ -1176,7 +1192,7 @@ impl ProjectionInputs {
                     link.motion_tokens(track, Some(prop.instance), scope, 0);
                 }
             }
-            if !dags.is_empty() {
+            if !dags.is_empty() || endpoint {
                 dags.extend(
                     node.gates
                         .iter()
@@ -1184,8 +1200,29 @@ impl ProjectionInputs {
                 );
                 link.structural_dags(steps, dags, 0);
             }
+            let mut definitions = SmallVec::<[_; 4]>::new();
+            if let Some(tokens) = mount.queries.definition_inputs(mount, index, |frame, dag| {
+                definitions.push((Some(frame), Some(index), dag));
+            }) {
+                link.structural_dags(steps, definitions, 0);
+                for address in tokens {
+                    link.token(address, Some(index), 0);
+                }
+            }
         }
+        link.structural_dags(
+            steps,
+            mount.choreography_observers().map(|(frame, dag)| {
+                (
+                    frame,
+                    frame.and_then(|frame| mount.instances[frame].theme_parent),
+                    dag,
+                )
+            }),
+            0,
+        );
         link.theme_selectors(steps, 0);
+        virtual_rows.append(&mut link.virtual_rows);
         Self {
             paths: link.readers.paths.into_keys().collect(),
             pseudo: link.readers.pseudo.into_keys().collect(),
@@ -1195,6 +1232,20 @@ impl ProjectionInputs {
     }
 }
 
+fn portal_property(name: &str, portal: bool, endpoint: bool) -> bool {
+    endpoint
+        && matches!(
+            name,
+            "visible" | "display" | "disabled" | "aria_hidden" | "open" | "modal"
+        )
+        || name.starts_with("@portal_host:")
+        || portal
+            && (name.starts_with("@portal:")
+                || name.starts_with("@anchor_to:")
+                || matches!(name, "layer" | "role")
+                || name.starts_with("dismiss_on_"))
+}
+
 #[cfg(feature = "source")]
 struct ControlWork {
     seen: FxHashSet<NodeId>,
@@ -1202,7 +1253,7 @@ struct ControlWork {
 }
 
 impl Invalidation {
-    pub(super) fn build(mount: &MountedBundle, tree: &UiTree, store: &mut DataStore) -> Self {
+    pub(super) fn build(mount: &mut MountedBundle, tree: &UiTree, store: &mut DataStore) -> Self {
         let steps = mount.value_steps();
         let mut link = Link {
             mount,
@@ -1215,6 +1266,7 @@ impl Invalidation {
                 outputs: vec![Edges::new(); steps.len()],
                 ..Readers::default()
             },
+            virtual_rows: BTreeSet::new(),
         };
         for (index, &step) in steps.iter().enumerate() {
             let target = index as Target;
@@ -1347,7 +1399,10 @@ impl Invalidation {
                 part_nodes.entry(part).or_default().push(index as u32);
             }
         }
-        let admission = ProjectionInputs::build(mount, &steps, &link.slots);
+        let effects = Effects::new(mount, tree);
+        let mut virtual_rows = BTreeSet::new();
+        let admission =
+            ProjectionInputs::build(mount, &steps, &link.slots, &effects, &mut virtual_rows);
         let mut readers = link.readers;
         for &path in &admission.paths {
             readers.paths.entry(path).or_default();
@@ -1357,7 +1412,7 @@ impl Invalidation {
         let branches = if mount.branches.is_empty() && mount.loop_dags.is_empty() {
             None
         } else {
-            let inputs = BranchInputs::new(mount, &steps, tree, store);
+            let inputs = BranchInputs::new(mount, &steps, tree, store, &mut virtual_rows);
             for &path in inputs.readers.paths.keys() {
                 readers.paths.entry(path).or_default();
             }
@@ -1368,16 +1423,7 @@ impl Invalidation {
         for &path in &mount.structural_paths {
             readers.paths.entry(path).or_default();
         }
-        // An observer may read a path that no node property reads. Its transition
-        // still needs admission against the live tree's exclusive motion leases.
-        for observer in mount.choreography_observers() {
-            let mut reads = smallvec::smallvec![observer];
-            for origin in mount.walk_property_reads(&mut reads).targets {
-                if let Some(path) = mount.diagnostic_target_path(origin) {
-                    readers.paths.entry(path).or_default();
-                }
-            }
-        }
+        mount.structural_virtual_rows.append(&mut virtual_rows);
         let mut paths: Vec<_> = std::mem::take(&mut readers.paths).into_iter().collect();
         paths.sort_unstable_by_key(|&(path, _)| path);
         let (paths, path_readers): (_, _) = paths.into_iter().unzip();
@@ -1411,7 +1457,7 @@ impl Invalidation {
             prompts: SmallVec::new(),
             branches,
             admission,
-            effects: Effects::new(mount, tree),
+            effects,
             theme_generation: mount.motion_generation,
             material_revision: store.material_registry().revision(),
             removals,
@@ -1543,13 +1589,7 @@ impl Invalidation {
             || mount.queries.has_subscribers()
             || !mount.choreography.is_empty()
             || !mount.virtual_windows.is_empty())
-            && (self.binding_paths_changed()
-                || staged(&|path| {
-                    self.subscription
-                        .as_ref()
-                        .is_some_and(|sub| sub.reads(path))
-                })
-                || environment_changed
+            && (environment_changed
                 || self.environment_changed(mount, tree, store)
                 || tree.has_pending_selector_changes(|node| {
                     self.readers.pseudo.contains_key(node)
