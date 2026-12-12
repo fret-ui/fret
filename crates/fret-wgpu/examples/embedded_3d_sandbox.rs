@@ -2080,6 +2080,124 @@ mod native {
         );
     }
 
+    #[test]
+    fn choreography_marker_cue_fires_once_at_350ms_after_keyboard_click() {
+        use fret_core::{CueTrigger, InputEvent, KeyCode, KeyStroke, Modifiers, SeatId};
+        use fret_data::frame::{SurfaceFrame, SurfaceFrameInput};
+
+        const SOURCE: &str = r#"@fret(1)
+export component SandboxHud() {
+    state playing: Bool = false
+
+    choreography pulse(playing) {
+        from false -> true {
+            cue("sandbox/marker", param: 0.75) at 350ms
+        }
+    }
+
+    button(label: "Play pulse", w: 120px, h: 40px) {
+        on click => set playing = true
+    }
+}
+"#;
+        let (mut tree, mut store, mut mounted) =
+            mount_hud(SOURCE, [MaterialId(1), MaterialId(2)]).unwrap();
+        let root = mounted.root();
+        let mut text = ui_text();
+        let mut paint = PaintCache::new();
+        let mut list = DrawList::new();
+        let mut input = HudInput::default();
+        let surface = UiSurface::ScreenOverlay {
+            width: 960.0,
+            height: 600.0,
+            scale_factor: 1.0,
+        };
+        let mut step_frame = |tree: &mut UiTree,
+                              store: &mut DataStore,
+                              mounted: &mut MountedBundle,
+                              input: &mut HudInput,
+                              dt: f32| {
+            let _ = store.publish_frame(tree, []).unwrap();
+            mounted.flush(tree, store).unwrap();
+            let frame = SurfaceFrameInput::new(root, ViewportMetrics::new([960.0, 600.0]), 1.0, dt)
+                .for_surface(surface);
+            SurfaceFrame {
+                tree,
+                store,
+                text: &mut text,
+                paint_cache: &mut paint,
+                draw_list: &mut list,
+            }
+            .finish(frame, |layout, tree, text| {
+                layout.layout(tree, text);
+                None
+            });
+            input.collect_cues(tree);
+        };
+
+        step_frame(&mut tree, &mut store, &mut mounted, &mut input, 0.0);
+        let tab = KeyStroke {
+            key: KeyCode::Tab,
+            physical_key: None,
+            modifiers: Modifiers::default(),
+        };
+        let enter = KeyStroke {
+            key: KeyCode::Enter,
+            physical_key: None,
+            modifiers: Modifiers::default(),
+        };
+        assert!(
+            tree.dispatch(
+                root,
+                InputEvent::KeyDown {
+                    stroke: tab,
+                    repeat: false,
+                },
+                Default::default(),
+            )
+            .consumed
+        );
+        assert!(
+            tree.dispatch(
+                root,
+                InputEvent::KeyDown {
+                    stroke: enter.clone(),
+                    repeat: false,
+                },
+                Default::default(),
+            )
+            .consumed
+        );
+        let _ = tree.dispatch(
+            root,
+            InputEvent::KeyUp { stroke: enter },
+            Default::default(),
+        );
+
+        step_frame(&mut tree, &mut store, &mut mounted, &mut input, 0.0);
+        for _ in 1..=3 {
+            step_frame(&mut tree, &mut store, &mut mounted, &mut input, 0.1);
+        }
+        assert!(input.cues.is_empty(), "cue fired before 350ms marker");
+        for _ in 4..=11 {
+            step_frame(&mut tree, &mut store, &mut mounted, &mut input, 0.1);
+            let delivered: Vec<_> = input
+                .cues
+                .iter()
+                .map(|cue| (cue.seat, cue.cue.0.as_ref(), cue.trigger, cue.param))
+                .collect();
+            assert_eq!(
+                delivered,
+                [(
+                    SeatId::PRIMARY,
+                    "sandbox/marker",
+                    CueTrigger::AnimationMarker,
+                    Some(0.75),
+                )]
+            );
+        }
+    }
+
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn sample_gilrs(sandbox: &mut Sandbox, index: u32, pad: gilrs::Gamepad<'_>, focused: bool) {
         use gilrs::Axis::{LeftStickX, LeftStickY};

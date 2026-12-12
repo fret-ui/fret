@@ -268,6 +268,10 @@ impl BrowserInputProbe {
     }
 
     pub fn frame(&mut self, dt: f32) -> Result<(), JsError> {
+        let _ = self
+            .store
+            .publish_frame(&mut self.tree, [])
+            .map_err(js_error)?;
         self.mounted
             .flush(&mut self.tree, &mut self.store)
             .map_err(js_error)?;
