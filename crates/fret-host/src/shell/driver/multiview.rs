@@ -110,7 +110,7 @@ impl<A: HostApp> Driver<A> {
             .windows
             .get(&HostWindowId::PRIMARY)
             .ok_or(HostError::WindowUnavailable(HostWindowId::PRIMARY))?;
-        let work_areas = monitors(primary.window.as_ref());
+        let work_areas = monitors(host, primary.window.as_ref());
         let target_scale = primary.window.scale_factor();
         let positioned = placement.and_then(|placement| {
             let bounds = placement_desktop_bounds(placement, target_scale)?;
@@ -363,13 +363,15 @@ impl<A: HostApp> Driver<A> {
                         let stale: Vec<_> = self
                             .session
                             .deferred_pane_close
-                            .extract_if(|_, (_, plan)| {
-                                plan.scope == dockspace::CloseScope::Surface(surface)
+                            .extract_if(|_, pending| {
+                                pending.upstream.scope == dockspace::CloseScope::Surface(surface)
                             })
                             .collect();
-                        for (generation, (_, plan)) in stale {
-                            self.session.pane_close_during_exit.remove(&generation);
-                            let _ = dock.resolve_close(&plan, super::super::CloseDecision::Cancel);
+                        for (_, pending) in stale {
+                            let _ = dock.resolve_close(
+                                &pending.upstream,
+                                super::super::CloseDecision::Cancel,
+                            );
                         }
                         self.retire_transfer_input(event_loop, id, binding.pane.0);
                         self.session.retire(event_loop, id);
@@ -437,7 +439,7 @@ impl<A: HostApp> Driver<A> {
                             .session
                             .windows
                             .get(&HostWindowId::PRIMARY)
-                            .map(|primary| monitors(primary.window.as_ref()))
+                            .map(|primary| monitors(&self.session, primary.window.as_ref()))
                             .unwrap_or_default();
                         if let Some(window) = live_window(&mut self.session.windows, id) {
                             let target_scale = window.window.scale_factor();
@@ -613,7 +615,7 @@ impl HostSession {
             hovered_local_pos: hovered,
             over_foreign_window: hit.is_none() && client.contains(cursor),
             over_own_chrome: hit.is_some() && hovered.is_none(),
-            monitors: monitors(window.window.as_ref()),
+            monitors: monitors(self, window.window.as_ref()).to_vec(),
             viewports: vec![ViewportSnapshot {
                 surface: DOCK_SURFACE,
                 outer_bounds: outer,

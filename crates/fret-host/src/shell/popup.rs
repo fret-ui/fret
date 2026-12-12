@@ -1,20 +1,24 @@
 use std::iter::successors;
+use std::time::Instant;
 
+use dockspace::{MonitorWorkArea, PhysicalPoint, PhysicalRect};
 use fret_core::behaviors::{Layer, LayerKind, Placement, PopupHopCredential, compute_placement};
 use fret_core::layout::RootSizing;
 use fret_core::semantics::SemanticsFlags;
 use fret_core::{NodeId, OccupantId, PseudoState, TreeId};
 use fret_data::frame::SurfaceFrameInput;
-use fret_render::{Rect, UiSurface};
-use winit::dpi::{PhysicalPosition, PhysicalSize};
+use fret_render::{Rect, SurfaceMapping, UiSurface};
+use winit::dpi::PhysicalSize;
 use winit::event_loop::ActiveEventLoop;
-use winit::monitor::MonitorHandle;
 #[cfg(target_os = "windows")]
 use winit::window::Window;
 use winit::window::{WindowAttributes, WindowLevel};
 
+use super::docking::native_dock::{
+    WORK_AREA_REFRESH, client_bounds, desktop_position, desktop_size, monitors,
+};
 use super::driver::{Driver, remove_surface};
-use super::window::NativeWindow;
+use super::window::{NativeWindow, PlatformWindowSeam};
 use super::{
     HostApp, HostEnvironment, HostError, HostedSurface, SurfaceCoordinates, restore_surface,
 };
@@ -28,7 +32,8 @@ pub struct NativePopup {
     pub surface: SurfaceId,
     pub anchor: NodeId,
     pub placement: Placement,
-    /// Overrides the native popup's working area in desktop physical pixels.
+    /// Overrides the work area in the selected monitor's physical coordinates.
+    /// On macOS the origin and extent use that monitor's backing scale.
     pub working_area: Option<Rect>,
     /// Detached or parked popup content in the owner's active `UiTree`.
     /// Its actions and layout use the owner surface. The app retains the subtree for reuse.
@@ -36,16 +41,15 @@ pub struct NativePopup {
 }
 
 impl NativePopup {
-    fn frame_input(self, root: NodeId, area: Rect, scale: f32, dt: f32) -> SurfaceFrameInput {
+    fn frame_input(self, root: NodeId, target: Target, dt: f32) -> SurfaceFrameInput {
+        let [width, height] = target.logical_extent();
         let screen = UiSurface::ScreenOverlay {
-            width: area.width / scale,
-            height: area.height / scale,
-            scale_factor: scale,
+            width,
+            height,
+            scale_factor: target.scale * target.backing,
         };
         let mut input = super::frame_input(root, screen, dt);
-        let max =
-            self.placement
-                .max_size(Rect::new(0.0, 0.0, area.width / scale, area.height / scale));
+        let max = self.placement.max_size(Rect::new(0.0, 0.0, width, height));
         input.root_sizing = RootSizing::Intrinsic {
             max: Some(max.map(|cap| cap.unwrap_or(f32::INFINITY))),
         };
@@ -56,58 +60,101 @@ impl NativePopup {
         self,
         ui: &mut HostedSurface,
         app: &mut impl HostApp,
-        anchor: Rect,
-        area: Rect,
-        (environment, coordinates): (&HostEnvironment, SurfaceCoordinates),
+        target: Target,
+        (environment, zoom): (&HostEnvironment, f64),
         text: &mut fret_core::text::TextLayoutCache,
     ) -> Result<Frame, HostError> {
-        let mut input = self.frame_input(ui.root, area, coordinates.scale() as f32, 0.0);
-        environment.sync(self.surface, ui, app, &mut input, coordinates);
+        let mut input = self.frame_input(ui.root, target, 0.0);
+        let pixels = [target.area.width, target.area.height].map(|v| (v * target.backing) as u32);
+        let dpi = f64::from(target.scale * target.backing) / zoom;
+        environment.sync(
+            self.surface,
+            ui,
+            app,
+            &mut input,
+            SurfaceCoordinates::new(pixels, dpi, zoom),
+        );
         ui.flush_mounts_with_app(self.surface, Some(input), text, app)?;
-        self.measure_published(ui, app, anchor, area, input, text)
+        self.measure_published(ui, app, target, input, text)
     }
 
     fn measure_published(
         self,
         ui: &mut HostedSurface,
         app: &mut impl HostApp,
-        anchor: Rect,
-        area: Rect,
+        target: Target,
         input: SurfaceFrameInput,
         text: &mut fret_core::text::TextLayoutCache,
     ) -> Result<Frame, HostError> {
         ui.layout_with_app(self.surface, input, text, app);
         let size = ui.tree.bounds(ui.root).ok_or(HostError::PopupUnavailable)?;
-        popup_frame(
-            anchor,
-            [size.width, size.height],
-            area,
-            input.scale_factor(),
-            self.placement,
-        )
-        .ok_or(HostError::PopupUnavailable)
+        target
+            .frame([size.width, size.height], self.placement)
+            .ok_or(HostError::PopupUnavailable)
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Frame {
-    position: PhysicalPosition<i32>,
+    bounds: PhysicalRect,
     size: PhysicalSize<u32>,
 }
 
 impl Frame {
     fn needs_resize(self, previous: Self, size_after_dpi: Option<PhysicalSize<u32>>) -> bool {
-        self.size != previous.size || size_after_dpi.is_some_and(|size| size != self.size)
+        self.bounds.width() != previous.bounds.width()
+            || self.bounds.height() != previous.bounds.height()
+            || size_after_dpi.is_some_and(|size| size != self.size)
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct Target {
     anchor: Rect,
-    monitor: MonitorHandle,
-    monitor_bounds: Rect,
     area: Rect,
+    // Desktop units per Fret logical unit and backing pixels per desktop unit.
     scale: f32,
+    backing: f32,
+}
+
+impl Target {
+    fn logical_extent(self) -> [f32; 2] {
+        [self.area.width / self.scale, self.area.height / self.scale]
+    }
+
+    fn same_constraints(self, previous: Self) -> bool {
+        self.area == previous.area
+            && self.scale == previous.scale
+            && self.backing == previous.backing
+    }
+
+    fn frame(self, size: [f32; 2], mut placement: Placement) -> Option<Frame> {
+        if size.into_iter().any(|v| !v.is_finite() || v <= 0.0) {
+            return None;
+        }
+        placement.gap *= self.scale;
+        placement.margin *= self.scale;
+        let (rect, _) = compute_placement(
+            self.anchor,
+            size.map(|v| v * self.scale),
+            self.area,
+            placement,
+        );
+        let [width, height] = [rect.width, rect.height].map(|v| (v * self.backing).floor() as u32);
+        if width == 0 || height == 0 {
+            return None;
+        }
+        Some(Frame {
+            bounds: PhysicalRect::new(
+                f64::from(rect.x),
+                f64::from(rect.y),
+                f64::from(width) / f64::from(self.backing),
+                f64::from(height) / f64::from(self.backing),
+            )
+            .ok()?,
+            size: PhysicalSize::new(width, height),
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -410,12 +457,12 @@ impl<A: HostApp> Driver<A> {
             return self.open_in_tree_popup(request);
         }
         // Wayland reports an unavailable client origin for top-level windows.
-        let origin = super::window::surface_origin(owner.window.as_ref());
+        let client = client_bounds(owner.window.as_ref());
         present_popup(
             self,
-            origin,
-            |driver, origin| {
-                driver.open_positioned_popup(event_loop, request, owner_surface, origin)
+            client,
+            |driver, client| {
+                driver.open_positioned_popup(event_loop, request, owner_surface, client)
             },
             |driver| driver.open_in_tree_popup(request),
         )
@@ -437,7 +484,7 @@ impl<A: HostApp> Driver<A> {
         event_loop: &dyn ActiveEventLoop,
         request: NativePopup,
         owner_surface: SurfaceId,
-        origin: PhysicalPosition<i32>,
+        client: PhysicalRect,
     ) -> Result<(), HostError> {
         let host = &mut self.session;
         let owner = &host.windows[&request.owner];
@@ -448,14 +495,11 @@ impl<A: HostApp> Driver<A> {
             .0;
         let opener = popup_opener(owner_ui, request.anchor).ok_or(HostError::PopupUnavailable)?;
         let target = popup_target(
+            host,
             owner,
-            owner_ui,
-            origin,
+            client,
             request,
-            opener.0,
-            None,
-            #[cfg(target_os = "linux")]
-            host.x11.get().as_deref(),
+            live_opener_bounds(owner_ui, opener.0),
         )
         .ok_or(HostError::PopupUnavailable)?;
         let zoom = owner.coordinates.zoom();
@@ -473,19 +517,15 @@ impl<A: HostApp> Driver<A> {
         if !restore_surface(&mut self.app, &mut host.surfaces, request.surface) {
             return Err(HostError::PopupUnavailable);
         }
+        let (ui, _) = host
+            .surfaces
+            .get_mut(&request.surface)
+            .ok_or(HostError::PopupUnavailable)?;
         let frame = request.measure(
-            &mut host
-                .surfaces
-                .get_mut(&request.surface)
-                .expect("popup restored")
-                .0,
+            ui,
             &mut self.app,
-            target.anchor,
-            target.area,
-            (
-                &environment,
-                measurement_coordinates(target.area, target.monitor.scale_factor(), zoom),
-            ),
+            target,
+            (&environment, zoom),
             &mut host.text,
         );
         let id = HostWindowId(host.next_window);
@@ -517,8 +557,12 @@ impl<A: HostApp> Driver<A> {
             .session
             .windows
             .get_mut(&id)
-            .expect("popup window created");
-        let (ui, _) = &self.session.surfaces[&request.surface];
+            .ok_or(HostError::PopupUnavailable)?;
+        let (ui, _) = self
+            .session
+            .surfaces
+            .get(&request.surface)
+            .ok_or(HostError::PopupUnavailable)?;
         window.coordinates.set_zoom(zoom);
         window.popup = Some(PopupWindow {
             request,
@@ -528,6 +572,8 @@ impl<A: HostApp> Driver<A> {
             frame,
             dpi_resize_pending: false,
         });
+        self.popup_work_area_check
+            .get_or_insert_with(|| Instant::now() + WORK_AREA_REFRESH);
         self.check_popup_lifetimes = true;
         Ok(())
     }
@@ -661,6 +707,33 @@ impl<A: HostApp> Driver<A> {
         }
     }
 
+    pub(super) fn refresh_popup_work_areas(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        now: Instant,
+    ) {
+        if self
+            .popup_work_area_check
+            .is_none_or(|deadline| deadline > now)
+        {
+            return;
+        }
+        // Work areas can change without a winit monitor or window event.
+        let popups: Vec<_> = self
+            .session
+            .windows
+            .iter()
+            .filter_map(|(&id, window)| (!window.retiring && window.popup.is_some()).then_some(id))
+            .collect();
+        self.popup_work_area_check = None;
+        self.session.monitor_work_areas.invalidate();
+        for id in popups {
+            if self.sync_popup(event_loop, id, true) {
+                self.popup_work_area_check = Some(now + WORK_AREA_REFRESH);
+            }
+        }
+    }
+
     fn position_popup(&mut self, id: HostWindowId, placement_only: bool) -> Result<(), HostError> {
         let host = &mut self.session;
         let limit = host.max_surface_extent();
@@ -684,16 +757,13 @@ impl<A: HostApp> Driver<A> {
         {
             return Err(HostError::PopupUnavailable);
         }
+        let client = client_bounds(owner.window.as_ref()).ok_or(HostError::PopupUnavailable)?;
         let target = popup_target(
+            host,
             owner,
-            owner_ui,
-            super::window::surface_origin(owner.window.as_ref())
-                .ok_or(HostError::PopupUnavailable)?,
+            client,
             popup.request,
-            popup.hop.presentation.logical_opener,
-            Some(&popup.target),
-            #[cfg(target_os = "linux")]
-            host.x11.get().as_deref(),
+            live_opener_bounds(owner_ui, popup.hop.presentation.logical_opener),
         )
         .ok_or(HostError::PopupUnavailable)?;
         let zoom = owner.coordinates.zoom();
@@ -707,54 +777,46 @@ impl<A: HostApp> Driver<A> {
             .get_mut(&popup.request.surface)
             .ok_or(HostError::PopupUnavailable)?
             .0;
-        let target_unchanged =
-            target.area == popup.target.area && target.scale == popup.target.scale;
+        let target_unchanged = target.same_constraints(popup.target);
         let frame = if target_unchanged && (placement_only || !ui.tree.has_dirty_visuals()) {
             if target.anchor == popup.target.anchor {
                 popup.frame
             } else {
                 let bounds = ui.tree.bounds(ui.root).ok_or(HostError::PopupUnavailable)?;
-                popup_frame(
-                    target.anchor,
-                    [bounds.width, bounds.height],
-                    target.area,
-                    target.scale,
-                    popup.request.placement,
-                )
-                .ok_or(HostError::PopupUnavailable)?
+                target
+                    .frame([bounds.width, bounds.height], popup.request.placement)
+                    .ok_or(HostError::PopupUnavailable)?
             }
         } else if placement_only {
             window.extracted = None;
+            window.request_redraw();
             return Ok(());
         } else {
-            let mut input = popup
-                .request
-                .frame_input(ui.root, target.area, target.scale, 0.0);
+            let mut input = popup.request.frame_input(ui.root, target, 0.0);
             input.viewport.root_font_size = window.frame_input(ui, 0.0).viewport.root_font_size;
-            popup.request.measure_published(
-                ui,
-                &mut self.app,
-                target.anchor,
-                target.area,
-                input,
-                &mut host.text,
-            )?
+            popup
+                .request
+                .measure_published(ui, &mut self.app, target, input, &mut host.text)?
         };
         if window.coordinates.zoom() != zoom {
             window.coordinates.set_zoom(zoom);
             window.extracted = None;
         }
-        if target.scale != popup.target.scale || target.area != popup.target.area {
+        if !target_unchanged {
             window.extracted = None;
         }
-        if frame.position != popup.frame.position {
-            window.window.set_outer_position(frame.position.into());
+        if frame.bounds.min() != popup.frame.bounds.min() {
+            window
+                .window
+                .set_outer_position(desktop_position(frame.bounds));
         }
         let size_after_dpi = popup
             .dpi_resize_pending
             .then(|| window.window.surface_size());
         if frame.needs_resize(popup.frame, size_after_dpi)
-            && let Some(size) = window.window.request_surface_size(frame.size.into())
+            && let Some(size) = window
+                .window
+                .request_surface_size(desktop_size(frame.bounds))
         {
             window.resize(size, limit);
         }
@@ -766,10 +828,10 @@ impl<A: HostApp> Driver<A> {
     }
 }
 
-fn present_popup<T>(
+fn present_popup<T, C>(
     owner: &mut T,
-    origin: Option<PhysicalPosition<i32>>,
-    native: impl FnOnce(&mut T, PhysicalPosition<i32>) -> Result<(), HostError>,
+    origin: Option<C>,
+    native: impl FnOnce(&mut T, C) -> Result<(), HostError>,
     in_tree: impl FnOnce(&mut T) -> Result<(), HostError>,
 ) -> Result<(), HostError> {
     match origin {
@@ -801,10 +863,6 @@ fn sync_in_tree_popups(
     }
 }
 
-fn measurement_coordinates(area: Rect, dpi: f64, zoom: f64) -> SurfaceCoordinates {
-    SurfaceCoordinates::new([area.width as u32, area.height as u32], dpi, zoom)
-}
-
 fn popup_dismissals(
     popups: &[(HostWindowId, HostWindowId)],
     focused: Option<HostWindowId>,
@@ -828,82 +886,101 @@ fn popup_dismissals(
         .collect()
 }
 
-fn popup_frame(
-    anchor: Rect,
-    size: [f32; 2],
-    area: Rect,
-    scale: f32,
-    mut placement: Placement,
-) -> Option<Frame> {
-    if !scale.is_finite() || scale <= 0.0 || size.into_iter().any(|v| !v.is_finite() || v <= 0.0) {
-        return None;
-    }
-    placement.gap *= scale;
-    placement.margin *= scale;
-    let (rect, _) = compute_placement(anchor, size.map(|v| v * scale), area, placement);
-    (rect.width >= 1.0 && rect.height >= 1.0).then(|| Frame {
-        position: PhysicalPosition::new(rect.x.round() as i32, rect.y.round() as i32),
-        size: PhysicalSize::new(rect.width.floor() as u32, rect.height.floor() as u32),
-    })
-}
-
 fn popup_target(
+    host: &super::HostSession,
     owner: &NativeWindow,
-    ui: &HostedSurface,
-    origin: PhysicalPosition<i32>,
+    client: PhysicalRect,
     request: NativePopup,
-    logical_opener: OccupantId,
-    previous: Option<&Target>,
-    #[cfg(target_os = "linux")] x11: Option<&super::files::X11Connection>,
+    anchor: Option<Rect>,
 ) -> Option<Target> {
-    let mut anchor = live_opener_bounds(ui, logical_opener)?;
+    let mut anchor = anchor?;
     if let Some(pane) = owner.pane_placement {
         anchor = anchor.translated([pane.layout_bounds.x, pane.layout_bounds.y]);
         anchor = anchor.intersection(pane.clip)?;
     }
-    let monitor = owner
-        .window
-        .current_monitor()
-        .or_else(|| owner.window.available_monitors().next())?;
-    let anchor = owner
-        .input_mapping()
-        .physical_rect(anchor)
-        .translated([origin.x as f32, origin.y as f32]);
-    let center = [
-        anchor.x + anchor.width * 0.5,
-        anchor.y + anchor.height * 0.5,
-    ];
-    let monitor = owner
-        .window
-        .available_monitors()
-        .find(|monitor| {
-            monitor_bounds(monitor).is_some_and(|bounds| bounds.contains(center[0], center[1]))
-        })
-        .unwrap_or(monitor);
-    let monitor_bounds = monitor_bounds(&monitor)?;
-    let area = if let Some(area) = request.working_area {
-        area.intersection(monitor_bounds)?
-    } else if let Some(previous) = previous
-        .filter(|previous| previous.monitor == monitor && previous.monitor_bounds == monitor_bounds)
-    {
-        previous.area
-    } else {
-        working_area(
-            &monitor,
-            center,
-            #[cfg(target_os = "linux")]
-            x11,
+    let anchor = desktop_anchor(
+        anchor,
+        owner.input_mapping(),
+        client,
+        owner.window.desktop_scale(),
+    );
+    let monitors = monitors(host, owner.window.as_ref());
+    select_target(
+        anchor,
+        client,
+        &monitors,
+        request.working_area,
+        owner.coordinates.zoom(),
+    )
+}
+
+fn desktop_anchor(
+    anchor: Rect,
+    mapping: SurfaceMapping,
+    client: PhysicalRect,
+    backing: f64,
+) -> Rect {
+    let rect = mapping.physical_rect(anchor);
+    let backing = backing as f32;
+    Rect::new(
+        client.x() as f32 + rect.x / backing,
+        client.y() as f32 + rect.y / backing,
+        rect.width / backing,
+        rect.height / backing,
+    )
+}
+
+fn select_target(
+    anchor: Rect,
+    client: PhysicalRect,
+    monitors: &[MonitorWorkArea],
+    working_area: Option<Rect>,
+    zoom: f64,
+) -> Option<Target> {
+    let center = |rect: Rect| {
+        PhysicalPoint::new(
+            f64::from(rect.x) + f64::from(rect.width) * 0.5,
+            f64::from(rect.y) + f64::from(rect.height) * 0.5,
         )
-        .and_then(|area| area.intersection(monitor_bounds))
-        .unwrap_or(monitor_bounds)
+        .ok()
+    };
+    let find = |point| {
+        monitors
+            .iter()
+            .find(|monitor| monitor.bounds.contains(point))
+    };
+    let monitor = find(center(anchor)?)
+        .or_else(|| find(center(desktop_rect(client))?))
+        .or_else(|| monitors.iter().find(|monitor| monitor.is_primary))
+        .or_else(|| monitors.first())?;
+    let unit_scale = monitor.desktop_unit_scale.get();
+    let backing = (monitor.scale_factor.get() / unit_scale) as f32;
+    let area = if let Some(rect) = working_area {
+        Rect::new(
+            rect.x / backing,
+            rect.y / backing,
+            rect.width / backing,
+            rect.height / backing,
+        )
+        .intersection(desktop_rect(monitor.bounds))?
+    } else {
+        desktop_rect(monitor.work_area)
     };
     Some(Target {
         anchor,
         area,
-        scale: (monitor.scale_factor() * owner.coordinates.zoom()) as f32,
-        monitor,
-        monitor_bounds,
+        scale: (unit_scale * zoom) as f32,
+        backing,
     })
+}
+
+fn desktop_rect(bounds: PhysicalRect) -> Rect {
+    Rect::new(
+        bounds.x() as f32,
+        bounds.y() as f32,
+        bounds.width() as f32,
+        bounds.height() as f32,
+    )
 }
 
 fn anchor_bounds(ui: &HostedSurface, anchor: NodeId) -> Option<Rect> {
@@ -924,17 +1001,6 @@ fn anchor_bounds(ui: &HostedSurface, anchor: NodeId) -> Option<Rect> {
     tree.visual_bounds(anchor)
 }
 
-fn monitor_bounds(monitor: &MonitorHandle) -> Option<Rect> {
-    let position = monitor.position()?;
-    let size = monitor.current_video_mode()?.size();
-    Some(Rect::new(
-        position.x as f32,
-        position.y as f32,
-        size.width as f32,
-        size.height as f32,
-    ))
-}
-
 fn popup_attributes(
     frame: Frame,
     #[cfg(target_os = "windows")] owner: &dyn Window,
@@ -945,8 +1011,8 @@ fn popup_attributes(
         .with_decorations(false)
         .with_resizable(false)
         .with_window_level(WindowLevel::AlwaysOnTop)
-        .with_surface_size(frame.size)
-        .with_position(frame.position);
+        .with_surface_size(desktop_size(frame.bounds))
+        .with_position(desktop_position(frame.bounds));
     #[cfg(target_os = "windows")]
     {
         use winit::platform::windows::WindowAttributesWindows;
@@ -968,100 +1034,6 @@ fn popup_attributes(
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     attributes
-}
-
-#[cfg(target_os = "windows")]
-fn working_area(_monitor: &MonitorHandle, [x, y]: [f32; 2]) -> Option<Rect> {
-    use winsafe::{HMONITOR, POINT, co::MONITOR};
-    let monitor = HMONITOR::MonitorFromPoint(
-        POINT::with(x.round() as i32, y.round() as i32),
-        MONITOR::DEFAULTTONEAREST,
-    );
-    let area = monitor.GetMonitorInfo().ok()?.rcWork;
-    Some(Rect::new(
-        area.left as f32,
-        area.top as f32,
-        (area.right - area.left) as f32,
-        (area.bottom - area.top) as f32,
-    ))
-}
-
-#[cfg(target_os = "macos")]
-fn working_area(monitor: &MonitorHandle, _center: [f32; 2]) -> Option<Rect> {
-    use objc2_app_kit::NSScreen;
-    use objc2_foundation::{MainThreadMarker, NSNumber, NSString};
-    let screens = NSScreen::screens(MainThreadMarker::new()?);
-    let key = NSString::from_str("NSScreenNumber");
-    let screen = screens.iter().find(|screen| {
-        screen
-            .deviceDescription()
-            .objectForKey(&key)
-            .and_then(|value| value.downcast::<NSNumber>().ok())
-            .is_some_and(|number| u64::from(number.unsignedIntValue()) == monitor.native_id())
-    })?;
-    let frame = screen.frame();
-    let visible = screen.visibleFrame();
-    let scale = monitor.scale_factor();
-    let origin = monitor.position()?;
-    Some(Rect::new(
-        (f64::from(origin.x) + (visible.origin.x - frame.origin.x) * scale) as f32,
-        (f64::from(origin.y)
-            + (frame.origin.y + frame.size.height - visible.origin.y - visible.size.height) * scale)
-            as f32,
-        (visible.size.width * scale) as f32,
-        (visible.size.height * scale) as f32,
-    ))
-}
-
-#[cfg(target_os = "linux")]
-fn working_area(
-    _monitor: &MonitorHandle,
-    _center: [f32; 2],
-    x11: Option<&super::files::X11Connection>,
-) -> Option<Rect> {
-    use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
-    let (connection, index) = x11?;
-    let root = connection.setup().roots.get(*index)?.root;
-    let atom = |name| Some(connection.intern_atom(true, name).ok()?.reply().ok()?.atom);
-    let desktop = connection
-        .get_property(
-            false,
-            root,
-            atom(b"_NET_CURRENT_DESKTOP")?,
-            AtomEnum::CARDINAL,
-            0,
-            1,
-        )
-        .ok()?
-        .reply()
-        .ok()?
-        .value32()?
-        .next()?;
-    let area = connection
-        .get_property(
-            false,
-            root,
-            atom(b"_NET_WORKAREA")?,
-            AtomEnum::CARDINAL,
-            desktop.checked_mul(4)?,
-            4,
-        )
-        .ok()?
-        .reply()
-        .ok()?;
-    let mut values = area.value32()?;
-    Some(Rect::new(
-        values.next()? as i32 as f32,
-        values.next()? as i32 as f32,
-        values.next()? as f32,
-        values.next()? as f32,
-    ))
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-fn working_area(_monitor: &MonitorHandle, _center: [f32; 2]) -> Option<Rect> {
-    None
 }
 
 #[cfg(test)]

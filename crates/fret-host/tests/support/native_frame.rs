@@ -1414,6 +1414,9 @@ mod live {
                 Driver::<()>::native_drag_across_panes(events, &proxy);
                 Driver::<()>::native_close_approval(events, &proxy);
                 Driver::<()>::native_modal_blocks_background_close(events, &proxy);
+                nested_native_modal_owns_the_window_family(events, &proxy);
+                Driver::<()>::native_undocked_close_ownership(events, &proxy);
+                Driver::<()>::native_h1_dock_input(events, &proxy);
                 Driver::<()>::native_dock_ime(events, &proxy);
                 Driver::<()>::native_popup_retry(events, &proxy);
                 raw_release_split_by_redraw_preserves_window_release_and_cancels_when_lost(
@@ -2068,6 +2071,182 @@ export component Main() {
         );
     }
 
+    fn nested_native_modal_owns_the_window_family(
+        events: &dyn ActiveEventLoop,
+        proxy: &HostEventProxy,
+    ) {
+        use crate::session::{NativePopup, window::publish_accessibility};
+        use accesskit_xplat::WindowEvent::ActionRequested;
+        use fret_core::behaviors::{Layer, LayerKind, Placement};
+        use fret_core::semantics::{SemanticsNode, SemanticsRole};
+        use std::time::Instant;
+
+        let mut session = Driver::<App>::native_test_session(button());
+        for surface in [SIBLING, UTILITY] {
+            assert!(session.add_tab(surface, button(), KeepLifecycle::Keep));
+        }
+        let mut driver = Driver::open_native_test_window(session, App::default(), events, proxy);
+        driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+
+        let open_modal = |driver: &mut Driver<App>, window, surface| {
+            let ui = driver.session.surface_mut(surface).unwrap();
+            let modal = ui.tree.spawn(
+                NodeKind::Box,
+                NodeStyle::default().with(|style| {
+                    style.width = Length::Px(80.0);
+                    style.height = Length::Px(48.0);
+                    style.focus_mode = fret_core::FocusMode::All;
+                }),
+            );
+            ui.tree.set_click_action(modal, Some(CLICK));
+            let mut semantics = SemanticsNode::default();
+            semantics.role = SemanticsRole::Button;
+            ui.tree
+                .node_mut(modal)
+                .unwrap()
+                .set_semantics(Some(semantics))
+                .unwrap();
+            ui.tree
+                .open_layer(ui.root, Layer::new(modal, LayerKind::Modal))
+                .unwrap();
+            driver.native_test_event(events, window, WindowEvent::RedrawRequested);
+            modal
+        };
+        let open_popup = |driver: &mut Driver<App>, owner, owner_surface, surface, anchor| {
+            let fallback_root = driver
+                .session
+                .surface_mut(owner_surface)
+                .unwrap()
+                .tree
+                .spawn(NodeKind::Box, NodeStyle::default());
+            driver.native_test_command(
+                events,
+                HostCommand::OpenPopup(NativePopup {
+                    owner,
+                    surface,
+                    anchor,
+                    placement: Placement::default(),
+                    working_area: None,
+                    fallback_root,
+                }),
+            );
+            let window = driver.session.window_for_surface(surface).unwrap();
+            assert_ne!(window, owner);
+            driver.native_test_event(events, window, WindowEvent::RedrawRequested);
+            window
+        };
+
+        let outer = open_modal(&mut driver, PRIMARY, SURFACE);
+        let relay = open_popup(&mut driver, PRIMARY, SURFACE, SIBLING, outer);
+        let relay_root = driver.session.surfaces[&SIBLING].0.root;
+        let inner = open_popup(&mut driver, relay, SIBLING, UTILITY, relay_root);
+        let nested = open_modal(&mut driver, inner, UTILITY);
+
+        let access = |driver: &mut Driver<App>, window, surface, node| {
+            let host = &mut driver.session;
+            let native = host.windows.get_mut(&window).unwrap();
+            let target = &mut host.surfaces.get_mut(&surface).unwrap().0;
+            native.set_accessibility_active(true);
+            publish_accessibility(
+                &mut native.a11y,
+                Some((surface, target)),
+                native.coordinates,
+                (&mut host.text, &mut driver.app),
+                &mut None,
+                Instant::now(),
+                |update| {
+                    let _ = update();
+                },
+            );
+            let window_id = native.window.id();
+            let target_tree = target.tree_id;
+            let target_node = native.a11y.published_id(node).unwrap();
+            driver.handle_host_event(
+                events,
+                HostEvent::Accessibility {
+                    window_id,
+                    event: ActionRequested(ActionRequest {
+                        action: Action::Click,
+                        target_tree,
+                        target_node,
+                        data: None,
+                    }),
+                },
+            );
+        };
+        let input = |driver: &mut Driver<App>, window| {
+            driver.dispatch(
+                events,
+                window,
+                InputEvent::PointerMove {
+                    id: PointerId::Mouse,
+                    point: [20.0; 2],
+                    delta: [1.0; 2],
+                },
+            );
+            driver.route_key(
+                events,
+                window,
+                NativeKey {
+                    key: &Key::Named(NamedKey::ArrowRight),
+                    key_without_modifiers: None,
+                    physical_key: None,
+                    state: ElementState::Pressed,
+                    repeat: false,
+                    text: None,
+                    modifiers: Modifiers::default(),
+                    right_alt: false,
+                    is_synthetic: false,
+                },
+            );
+            driver.dispatch(
+                events,
+                window,
+                InputEvent::ExternalFileDrop {
+                    paths: vec![std::path::PathBuf::from("notes.fret")],
+                    point: [20.0; 2],
+                },
+            );
+        };
+
+        driver.app.input.clear();
+        input(&mut driver, PRIMARY);
+        input(&mut driver, relay);
+        assert!(driver.app.input.is_empty());
+        input(&mut driver, inner);
+        assert!(matches!(
+            driver.app.input.as_slice(),
+            [
+                (UTILITY, InputEvent::PointerMove { .. }),
+                (UTILITY, InputEvent::KeyDown { .. }),
+                (UTILITY, InputEvent::ExternalFileDrop { .. }),
+            ]
+        ));
+        access(&mut driver, PRIMARY, SURFACE, outer);
+        assert!(driver.app.clicks.is_empty());
+        access(&mut driver, inner, UTILITY, nested);
+        assert_eq!(driver.app.clicks, [UTILITY]);
+
+        driver.native_test_event(events, PRIMARY, WindowEvent::CloseRequested);
+        driver.native_test_event(events, relay, WindowEvent::CloseRequested);
+        assert!(!driver.session.exiting);
+        assert!(!driver.session.windows[&relay].retiring);
+        driver.native_test_event(events, inner, WindowEvent::CloseRequested);
+        assert!(driver.session.windows[&inner].retiring);
+        driver.app.input.clear();
+        input(&mut driver, PRIMARY);
+        assert!(
+            driver
+                .app
+                .input
+                .iter()
+                .all(|(surface, _)| *surface == SURFACE)
+        );
+        assert_eq!(driver.app.input.len(), 3);
+        access(&mut driver, PRIMARY, SURFACE, outer);
+        assert_eq!(driver.app.clicks, [UTILITY, SURFACE]);
+    }
+
     fn access_request(driver: &Driver<App>, surface: SurfaceId, action: Action) -> ActionRequest {
         let ui = &driver.session.surfaces[&surface].0;
         let bridge = &driver.session.dock.as_ref().unwrap().a11y.panes[&surface].bridge;
@@ -2410,9 +2589,12 @@ export component Main() {
         assert!(
             matches!(
                 driver.app.input.as_slice(),
-                [(SURFACE, InputEvent::PointerMove { .. }), (SURFACE, InputEvent::PointerUp {
-                    button: PointerButton::Middle, point, ..
-                })] if point[0] > origin.width
+                [
+                    (SURFACE, InputEvent::PointerMove { .. }),
+                    (SURFACE, InputEvent::PointerUp { button: PointerButton::Middle, point, .. }),
+                    (SURFACE, InputEvent::PointerLeave { .. }),
+                    (SIBLING, InputEvent::PointerMove { delta, .. }),
+                ] if point[0] > origin.width && *delta == [0.0; 2]
             ),
             "{:?}",
             driver.app.input
@@ -3909,6 +4091,131 @@ fn dock_chrome_publishes_tablist_tabs_close_and_overflow_actions() {
             Some(DockChromeAction::CloseTab { .. })
         )
     }));
+}
+
+#[test]
+fn dock_modal_projection_withdraws_background_panes_tabs_and_close_actions() {
+    use crate::session::{
+        HostSession, SurfaceCoordinates,
+        docking::{DockA11yChrome, DockChromeAction, DockModalScope},
+    };
+    use accesskit::{NodeId as AccessId, Role, TreeId};
+    use dockspace::{Axis, DockLayout, DockNode, ItemId, TabKey};
+    use fret_core::behaviors::KeepLifecycle;
+
+    let surface = || {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        HostedSurface::new(tree, Default::default(), Default::default(), root)
+    };
+    let [modal, hidden, background] = [SurfaceId::ROOT, SurfaceId(2), SurfaceId(3)];
+    let [modal_item, hidden_item, background_item] =
+        [modal, hidden, background].map(|s| ItemId::new(s.0));
+    let mut host = HostSession::new_with_fonts(
+        crate::HostConfig::default(),
+        surface(),
+        crate::FontPolicy::BundledOnly,
+    );
+    for id in [hidden, background] {
+        assert!(host.add_tab(id, surface(), KeepLifecycle::Keep));
+    }
+    host.set_dockspace(DockLayout::single(
+        DockNode::equal_split(
+            Axis::Horizontal,
+            [
+                DockNode::tabs([modal_item, hidden_item]),
+                DockNode::pane(background_item),
+            ],
+        )
+        .unwrap(),
+    ))
+    .unwrap();
+    let mapping = SurfaceCoordinates::new([800, 600], 1.0, 1.0).mapping();
+    let dock = host.dock.as_mut().unwrap();
+    let frame = dock
+        .prepare(&(), &mut host.text, mapping.logical_size(), 1.0)
+        .unwrap();
+    let tabs_node = frame.layout().all_tabs().next().unwrap().node;
+    let panes: Vec<_> = frame
+        .panes()
+        .iter()
+        .map(|&pane| (dock.surface(pane.item), pane))
+        .collect();
+    let activate = DockChromeAction::ActivateTab {
+        tabs_node,
+        key: TabKey::Item(hidden_item),
+    };
+    let close = DockChromeAction::CloseTab {
+        key: TabKey::Item(hidden_item),
+    };
+    let mut consumer = Consumer::default();
+    let mut node_ids = None;
+    dock.a11y.set_active(true);
+    for scope in [
+        DockModalScope::Open,
+        DockModalScope::Pane(modal),
+        DockModalScope::Blocked,
+        DockModalScope::Open,
+    ] {
+        dock.a11y.set_modal_scope(scope);
+        let mut root_nodes = Vec::new();
+        dock.a11y.publish_with_chrome(
+            (
+                &panes,
+                Some(DockA11yChrome {
+                    surface: &frame,
+                    dock: &dock.dock,
+                    bindings: &dock.bindings,
+                }),
+            ),
+            Some(background),
+            mapping,
+            (&mut host.surfaces, &mut host.text, &mut ()),
+            std::time::Instant::now(),
+            |update| {
+                if update.tree_id == TreeId::ROOT && !update.nodes.is_empty() {
+                    root_nodes = update
+                        .nodes
+                        .iter()
+                        .map(|(id, node)| (*id, node.role()))
+                        .collect();
+                }
+                consumer.deliver(update);
+            },
+        );
+        let open = scope == DockModalScope::Open;
+        assert_eq!(root_nodes.iter().any(|(_, role)| *role == Role::Tab), open);
+        assert_eq!(
+            root_nodes.iter().any(|(_, role)| *role == Role::Button),
+            open
+        );
+        assert_eq!(
+            root_nodes
+                .iter()
+                .any(|(id, _)| *id == AccessId(background.0)),
+            open
+        );
+        assert_eq!(dock.a11y.panes.contains_key(&background), open);
+        assert_eq!(
+            dock.a11y.panes.contains_key(&modal),
+            scope != DockModalScope::Blocked
+        );
+        let published = dock
+            .a11y
+            .published_chrome_node(activate)
+            .zip(dock.a11y.published_chrome_node(close));
+        if open {
+            assert_eq!(
+                *node_ids.get_or_insert(published.unwrap()),
+                published.unwrap()
+            );
+        } else {
+            assert!(published.is_none());
+            let (tab, close) = node_ids.unwrap();
+            assert!(dock.a11y.chrome_action(tab).is_none());
+            assert!(dock.a11y.chrome_action(close).is_none());
+        }
+    }
 }
 
 #[test]

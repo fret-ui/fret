@@ -12,6 +12,7 @@ use winit::{data_transfer::DataTransferId, dpi::PhysicalPosition, event_loop::As
 
 use super::FileDrag;
 use crate::SurfaceId;
+use crate::session::driver::FileDropTarget;
 use crate::session::input::surface_input;
 use crate::session::{HostApp, HostedSurface, SurfaceCoordinates, frame_input};
 
@@ -77,7 +78,7 @@ fn native_file_batch_drops_every_path_at_the_release_point_in_logical_pixels() {
     files.begin(id, request, Some(PhysicalPosition::new(240.0, 60.0)));
     files.received(id, request, || Ok(paths.to_vec()));
     let point = metrics.logical(files.cursor().unwrap().into());
-    let hover = files.drain(Some(point)).unwrap();
+    let hover = files.drain_hover(Some(point)).unwrap();
     assert_eq!(
         hover,
         InputEvent::ExternalFileHover {
@@ -89,12 +90,21 @@ fn native_file_batch_drops_every_path_at_the_release_point_in_logical_pixels() {
         dispatch(&mut ui, &mut text, metrics, hover).target,
         Some(zone)
     );
-    assert!(files.drain(Some(point)).is_none());
+    assert!(files.drain_hover(Some(point)).is_none());
 
     files.position(id, PhysicalPosition::new(60.0, 90.0));
-    files.drop_offer(id);
-    let point = metrics.logical(files.cursor().unwrap().into());
-    let event = files.drain(Some(point)).unwrap();
+    let cursor = files.drop_position(id).unwrap();
+    files.drop_offer(
+        id,
+        FileDropTarget::capture_test_window(&mut ui, metrics.mapping(), cursor),
+    );
+    let (target, paths_from_offer, hovered) = files.take_drop().unwrap();
+    assert!(hovered);
+    let point = target.point();
+    let event = InputEvent::ExternalFileDrop {
+        paths: paths_from_offer,
+        point,
+    };
     assert_eq!(point, [20.0, 30.0]);
     assert_eq!(
         dispatch(&mut ui, &mut text, metrics, event).target,
@@ -128,7 +138,7 @@ fn native_file_leave_clears_the_hover_without_dropping() {
     let request = AsyncRequestSerial::get();
     files.begin(id, request, Some(PhysicalPosition::new(36.0, 54.0)));
     files.received(id, request, || Ok(paths.to_vec()));
-    let hover = files.drain(Some([12.0, 18.0])).unwrap();
+    let hover = files.drain_hover(Some([12.0, 18.0])).unwrap();
     assert_eq!(
         dispatch(&mut ui, &mut text, metrics, hover).target,
         Some(zone)
@@ -136,16 +146,16 @@ fn native_file_leave_clears_the_hover_without_dropping() {
     assert!(ui.tree.pseudo_state(zone).contains(PseudoState::DRAG_OVER));
 
     files.leave_offer(id);
-    let leave = files.drain(None).unwrap();
+    let leave = files.drain_hover(None).unwrap();
     assert_eq!(leave, InputEvent::ExternalFileLeave);
     let _ = dispatch(&mut ui, &mut text, metrics, leave);
     assert!(!ui.tree.pseudo_state(zone).contains(PseudoState::DRAG_OVER));
 
-    files.drop_offer(id);
+    files.drop_offer(id, None);
     files.received(id, request, || {
         panic!("a retired transfer must not read its payload")
     });
-    assert!(files.drain(Some([12.0, 18.0])).is_none());
+    assert!(files.take_drop().is_none());
     assert!(ui.tree.drain_actions().next().is_none());
     assert!(!files.pending());
 }
@@ -162,26 +172,29 @@ fn native_file_drop_waits_for_its_matching_async_result() {
     files.begin(current, request, None);
     let position = PhysicalPosition::new(20.0, 30.0);
     files.position(current, position);
-    files.drop_offer(current);
+    let (mut ui, _) = file_drop_surface();
+    let mapping = SurfaceCoordinates::new([90, 60], 1.0, 1.0).mapping();
+    files.drop_offer(
+        current,
+        FileDropTarget::capture_test_window(&mut ui, mapping, position),
+    );
+    files.position(current, PhysicalPosition::new(65.0, 45.0));
     files.leave_offer(current);
     files.received(old, request, || panic!("wrong transfer"));
     files.received(current, stale, || panic!("wrong request"));
     files.received(current, request, || {
         Err(std::io::ErrorKind::WouldBlock.into())
     });
-    assert!(files.drain(Some([20.0, 30.0])).is_none());
-    assert_eq!(files.cursor(), Some(position));
+    assert!(files.take_drop().is_none());
+    assert!(files.cursor().is_none());
 
     let paths = vec![PathBuf::from("outline.fret")];
     files.received(current, request, || Ok(paths.clone()));
     files.received(current, request, || panic!("duplicate payload"));
-    assert_eq!(
-        files.drain(Some([20.0, 30.0])),
-        Some(InputEvent::ExternalFileDrop {
-            paths,
-            point: [20.0, 30.0]
-        })
-    );
+    let (target, received, hovered) = files.take_drop().unwrap();
+    assert_eq!(target.point(), [20.0, 30.0]);
+    assert_eq!(received, paths);
+    assert!(!hovered);
     assert!(!files.pending());
 }
 

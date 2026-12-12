@@ -98,6 +98,8 @@ pub(super) struct DockContainer {
     pub(super) dock: Dockspace,
     pub(super) chrome: DockChromeState,
     pub(super) input: DockInputController,
+    // Cancelling a dock manipulation must preserve another device's middle press.
+    pub(super) middle_input: DockInputController,
     pub(super) keys: Option<ItemKeyMap>,
     pub(super) bindings: HashMap<ItemId, SurfaceId>,
     items: HashMap<SurfaceId, ItemId>,
@@ -109,7 +111,7 @@ pub(super) struct DockContainer {
     pub(super) hovered: HashMap<DockContact, ItemId>,
     pub(super) captures: HashMap<DockContact, DockPaneCapture>,
     pub(super) dock_presses: HashSet<DockContact>,
-    pub(super) middle_presses: HashSet<DockContact>,
+    pub(super) middle_press: Option<DockContact>,
     pub(super) physical_presses: HashMap<DockContact, PhysicalPress>,
     pub(super) file_target: Option<(SurfaceId, [f32; 2])>,
     pub(super) scroll: super::driver::DockScroll,
@@ -156,6 +158,7 @@ impl DockContainer {
             dock,
             chrome: DockChromeState::new(),
             input: DockInputController::new(),
+            middle_input: DockInputController::new(),
             keys,
             bindings,
             items,
@@ -167,7 +170,7 @@ impl DockContainer {
             hovered: HashMap::new(),
             captures: HashMap::new(),
             dock_presses: HashSet::new(),
-            middle_presses: HashSet::new(),
+            middle_press: None,
             physical_presses: HashMap::new(),
             file_target: None,
             scroll: Default::default(),
@@ -186,6 +189,20 @@ impl DockContainer {
 
     pub(super) fn has_active_manipulation(&self) -> bool {
         self.input.has_active_gesture(&self.dock)
+    }
+
+    pub(super) fn forget_middle_press(&mut self, contact: DockContact) -> bool {
+        self.middle_input
+            .pointer_leave_for(DOCK_SURFACE, contact.0, contact.1);
+        self.middle_press
+            .take_if(|owner| *owner == contact)
+            .is_some()
+    }
+
+    pub(super) fn has_pointer_capture(&self, contact: DockContact) -> bool {
+        self.captures.contains_key(&contact)
+            || self.dock_presses.contains(&contact)
+            || self.middle_press == Some(contact)
     }
 
     pub(super) fn is_item_open(&self, item: ItemId) -> bool {
@@ -666,11 +683,34 @@ impl HostSession {
         {
             return dock.open_surfaces();
         }
-        self.windows
-            .get(&id)
-            .into_iter()
-            .flat_map(|window| window.pending.or(window.active))
-            .collect()
+        let Some(window) = self.windows.get(&id).filter(|window| !window.retiring) else {
+            return Vec::new();
+        };
+        self.window_tabs(id, window.active, window.pending)
+    }
+
+    pub(super) fn window_tabs(
+        &self,
+        id: HostWindowId,
+        active: Option<SurfaceId>,
+        pending: Option<SurfaceId>,
+    ) -> Vec<SurfaceId> {
+        let retained = self.tab_owners.iter().filter_map(|(&surface, &owner)| {
+            (owner == id
+                && self.surfaces.contains_key(&surface)
+                && self.window_for_surface(surface).is_none_or(|presenting| {
+                    presenting == id
+                        || self
+                            .windows
+                            .get(&presenting)
+                            .is_some_and(|w| w.popup.is_some())
+                }))
+            .then_some(surface)
+        });
+        let mut surfaces: Vec<_> = active.into_iter().chain(pending).chain(retained).collect();
+        surfaces.sort_unstable();
+        surfaces.dedup();
+        surfaces
     }
 }
 
@@ -692,10 +732,29 @@ pub(super) enum DockChromeAction {
 pub(super) struct DockAccessibility {
     pub(super) active: bool,
     pub(super) next_scroll_update: Option<Instant>,
+    modal_scope: DockModalScope,
     window_nodes: Vec<(accesskit::NodeId, accesskit::Node)>,
     focus: Option<(accesskit::NodeId, accesskit::TreeId)>,
     chrome_actions: HashMap<accesskit::NodeId, DockChromeAction>,
     pub(super) panes: HashMap<SurfaceId, PaneAccessibility>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum DockModalScope {
+    #[default]
+    Open,
+    Pane(SurfaceId),
+    Blocked,
+}
+
+impl DockModalScope {
+    pub(super) fn blocks(self, target: Option<SurfaceId>) -> bool {
+        match self {
+            Self::Open => false,
+            Self::Pane(allowed) => target != Some(allowed),
+            Self::Blocked => true,
+        }
+    }
 }
 
 fn dock_chrome_node_id(
@@ -756,8 +815,15 @@ impl DockAccessibility {
     pub(super) fn set_active(&mut self, active: bool) {
         *self = Self {
             active,
+            modal_scope: self.modal_scope,
             ..Default::default()
         };
+    }
+
+    pub(super) fn set_modal_scope(&mut self, scope: DockModalScope) -> bool {
+        let changed = self.modal_scope != scope;
+        self.modal_scope = scope;
+        self.active && changed
     }
 
     pub(super) fn chrome_action(&self, node: accesskit::NodeId) -> Option<DockChromeAction> {
@@ -810,8 +876,10 @@ impl DockAccessibility {
             return;
         }
         let root_id = NodeId(u64::MAX);
+        let scope = self.modal_scope;
         let visible: HashSet<_> = panes.iter().map(|(surface, _)| *surface).collect();
-        self.panes.retain(|surface, _| visible.contains(surface));
+        self.panes
+            .retain(|surface, _| visible.contains(surface) && !scope.blocks(Some(*surface)));
         self.chrome_actions.clear();
         let mut nodes = Vec::new();
         let mut children = Vec::new();
@@ -824,7 +892,7 @@ impl DockAccessibility {
             surface: dock_surface,
             dock,
             bindings,
-        }) = chrome
+        }) = chrome.filter(|_| !scope.blocks(None))
         {
             for solved_tabs in dock_surface.layout().all_tabs() {
                 let Some(strip) = dock_surface.strip(solved_tabs.node) else {
@@ -923,6 +991,9 @@ impl DockAccessibility {
             }
         }
         for &(surface, pane) in panes {
+            if scope.blocks(Some(surface)) {
+                continue;
+            }
             let Some((ui, _)) = surfaces.get_mut(&surface) else {
                 continue;
             };

@@ -10,6 +10,7 @@ mod redraw;
 
 pub(super) use drag::MouseDrag;
 pub(super) use input::DockScroll;
+pub(super) use input::FileDropTarget;
 
 use std::time::Instant;
 
@@ -20,9 +21,10 @@ use fret_data::frame::{PublishedAction, SurfaceFrameInput};
 use fret_render::DrawList;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
-use winit::event_loop::ActiveEventLoop;
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::{WindowAttributes, WindowId};
 
+use super::docking::DockModalScope;
 #[cfg(feature = "backend-wgpu")]
 use super::gpu::GpuRecovery;
 use super::window::{WindowOptions, live_window, window_attributes};
@@ -37,10 +39,51 @@ pub(super) struct Driver<A> {
     pub(super) session: HostSession,
     pub(super) app: A,
     pub(super) check_popup_lifetimes: bool,
+    pub(super) popup_work_area_check: Option<Instant>,
     dispatch_interrupted_by_redraw: bool,
     pending_raw_releases: Vec<input::PendingRawRelease>,
     #[cfg(feature = "backend-wgpu")]
     pub(super) gpu_recovery: GpuRecovery,
+}
+
+pub(super) struct ExitClose {
+    plan: ClosePlan,
+    reason: CloseReason,
+    decision: CloseDecision,
+}
+
+pub(super) struct PaneClose {
+    plan: ClosePlan,
+    upstream: dockspace::ClosePlan,
+    decision: CloseDecision,
+}
+
+impl ExitClose {
+    fn resolve(&mut self, decision: CloseDecision) {
+        if self.decision == CloseDecision::Defer {
+            self.decision = decision;
+        }
+    }
+
+    fn resume_window_close(self) -> Option<(ClosePlan, CloseDecision)> {
+        (self.reason == CloseReason::Window).then_some((self.plan, self.decision))
+    }
+
+    fn session_decision(pending: &[Self]) -> CloseDecision {
+        if pending
+            .iter()
+            .any(|close| close.decision == CloseDecision::Cancel)
+        {
+            CloseDecision::Cancel
+        } else if pending
+            .iter()
+            .all(|close| close.decision == CloseDecision::Allow)
+        {
+            CloseDecision::Allow
+        } else {
+            CloseDecision::Defer
+        }
+    }
 }
 
 impl<A> Driver<A> {
@@ -49,6 +92,7 @@ impl<A> Driver<A> {
             session,
             app,
             check_popup_lifetimes: false,
+            popup_work_area_check: None,
             dispatch_interrupted_by_redraw: false,
             pending_raw_releases: Vec::new(),
             #[cfg(feature = "backend-wgpu")]
@@ -66,27 +110,56 @@ struct ModalInputLock {
 impl ModalInputLock {
     fn blocks_window(
         self,
-        mut window: HostWindowId,
+        window: HostWindowId,
         authorized_popup_owner: impl Fn(HostWindowId) -> Option<(HostWindowId, SurfaceId)>,
     ) -> bool {
+        self.popup_depth(window, authorized_popup_owner).is_none()
+    }
+
+    fn popup_depth(
+        self,
+        mut window: HostWindowId,
+        authorized_popup_owner: impl Fn(HostWindowId) -> Option<(HostWindowId, SurfaceId)>,
+    ) -> Option<usize> {
+        let mut depth = 0;
         while window != self.window {
-            let Some((owner, owner_surface)) = authorized_popup_owner(window) else {
-                return true;
-            };
-            if owner == self.window {
-                return self.blocks_pane(owner, Some(owner_surface));
-            }
+            let (owner, owner_surface) = authorized_popup_owner(window)?;
             // A native popup is allocated after its owner.
-            if owner >= window {
-                return true;
+            if owner >= window || self.blocks_pane(owner, Some(owner_surface)) {
+                return None;
             }
+            depth += 1;
             window = owner;
         }
-        false
+        Some(depth)
+    }
+
+    fn innermost(
+        self,
+        candidates: impl Iterator<Item = (Self, u64)>,
+        owner: impl Fn(HostWindowId) -> Option<(HostWindowId, SurfaceId)>,
+    ) -> Self {
+        candidates
+            .filter_map(|(lock, opening)| {
+                let depth = self.popup_depth(lock.window, &owner)?;
+                Some(((depth, opening), lock))
+            })
+            .max_by_key(|&(order, _)| order)
+            .map_or(self, |(_, lock)| lock)
     }
 
     fn blocks_pane(self, window: HostWindowId, target: Option<SurfaceId>) -> bool {
-        self.window == window && self.pane.is_some_and(|pane| Some(pane) != target)
+        self.pane_scope(window).blocks(target)
+    }
+
+    fn pane_scope(self, window: HostWindowId) -> DockModalScope {
+        if self.window == window
+            && let Some(pane) = self.pane
+        {
+            DockModalScope::Pane(pane)
+        } else {
+            DockModalScope::Open
+        }
     }
 
     fn blocks_target(
@@ -95,74 +168,96 @@ impl ModalInputLock {
         window: HostWindowId,
         target: Option<SurfaceId>,
     ) -> bool {
-        self.blocks_pane(window, target.or_else(|| host.windows.get(&window)?.active))
-            || !host.popup_route_is_live(window)
-            || self.blocks_window(window, |window| host.authorized_popup_owner(window))
+        host.modal_window_blocked(window, Some(self))
+            || self.blocks_pane(window, target.or_else(|| host.windows.get(&window)?.active))
     }
 }
 
 impl HostSession {
-    fn surface_has_modal(&self, surface: SurfaceId) -> bool {
-        self.surfaces
-            .get(&surface)
-            .is_some_and(|(ui, _)| ui.tree.active_modal_for(ui.root, ui.root).is_some())
+    fn surface_modal_opening(&self, surface: SurfaceId) -> Option<u64> {
+        let (ui, _) = self.surfaces.get(&surface)?;
+        let modal = ui.tree.active_modal_for(ui.root, ui.root)?;
+        ui.tree.layer_open_generation(modal.root)
     }
 
     fn dock_modal_pane(&self) -> Option<SurfaceId> {
         let dock = self.dock.as_ref()?;
         let frame = dock.presented.as_ref()?;
-        let active = self.windows.get(&HostWindowId::PRIMARY)?.active;
-        active
-            .filter(|&surface| dock.placement(surface).is_some() && self.surface_has_modal(surface))
-            .or_else(|| {
-                frame
-                    .surface
-                    .panes()
-                    .iter()
-                    .filter(|pane| dock.is_primary_item(pane.item))
-                    .map(|pane| dock.surface(pane.item))
-                    .find(|&surface| self.surface_has_modal(surface))
+        frame
+            .surface
+            .panes()
+            .iter()
+            .filter(|pane| dock.is_primary_item(pane.item))
+            .filter_map(|pane| {
+                let surface = dock.surface(pane.item);
+                Some((self.surface_modal_opening(surface)?, surface))
             })
+            .max()
+            .map(|(_, surface)| surface)
     }
 
-    fn window_modal(&self, id: HostWindowId) -> Option<ModalInputLock> {
+    fn window_modal(&self, id: HostWindowId) -> Option<(ModalInputLock, u64)> {
         let window = self.windows.get(&id).filter(|window| !window.retiring)?;
-        if !self.popup_route_is_live(id) {
-            return None;
-        }
         let pane = if id == HostWindowId::PRIMARY && self.dock.is_some() {
             Some(self.dock_modal_pane()?)
-        } else if window
-            .active
-            .is_some_and(|surface| self.surface_has_modal(surface))
-        {
-            None
         } else {
-            return None;
+            None
         };
-        (window.window.is_minimized() != Some(true)).then_some(ModalInputLock { window: id, pane })
+        let opening = self.surface_modal_opening(pane.or(window.active)?)?;
+        (self.window_input_is_live(id)
+            && self.popup_route_is_live(id)
+            && window.window.is_minimized() != Some(true))
+        .then_some((ModalInputLock { window: id, pane }, opening))
     }
 
     fn modal_input_lock(&mut self) -> Option<ModalInputLock> {
-        let lock = self
+        let candidates = || self.windows.keys().filter_map(|&id| self.window_modal(id));
+        // Keep the outer modal as the family's owner while a descendant is active.
+        let outer = self
             .modal_lock_window_id
             .and_then(|id| self.window_modal(id))
-            .or_else(|| {
-                self.windows
-                    .keys()
-                    .filter_map(|&id| self.window_modal(id))
-                    .min_by_key(|lock| lock.window)
-            });
-        self.modal_lock_window_id = lock.map(|lock| lock.window);
+            .or_else(|| candidates().min_by_key(|&(_, opening)| opening));
+        let lock = outer
+            .map(|(outer, _)| outer.innermost(candidates(), |id| self.authorized_popup_owner(id)));
+        self.modal_lock_window_id = outer.map(|(lock, _)| lock.window);
+        let primary = HostWindowId::PRIMARY;
+        if self.dock.is_some() {
+            let scope = self.dock_modal_scope(lock);
+            if let Some(dock) = &mut self.dock
+                && dock.a11y.set_modal_scope(scope)
+                && let Some(window) = self.windows.get(&primary)
+            {
+                window.request_redraw();
+            }
+        }
         lock
     }
 
     fn modal_blocks_window(&mut self, id: HostWindowId) -> bool {
+        let lock = self.modal_input_lock();
+        self.modal_window_blocked(id, lock)
+    }
+
+    fn modal_window_blocked(&self, id: HostWindowId, lock: Option<ModalInputLock>) -> bool {
         !self.window_input_is_live(id)
             || !self.popup_route_is_live(id)
-            || self.modal_input_lock().is_some_and(|lock| {
+            || lock.is_some_and(|lock| {
                 lock.blocks_window(id, |window| self.authorized_popup_owner(window))
             })
+    }
+
+    fn modal_blocks_dock_chrome(&mut self) -> bool {
+        let lock = self.modal_input_lock();
+        self.dock_modal_scope(lock).blocks(None)
+    }
+
+    fn dock_modal_scope(&self, lock: Option<ModalInputLock>) -> DockModalScope {
+        let id = HostWindowId::PRIMARY;
+        if self.modal_window_blocked(id, lock) {
+            DockModalScope::Blocked
+        } else {
+            lock.map_or(DockModalScope::Open, |lock| lock.pane_scope(id))
+        }
     }
 
     pub(super) fn modal_blocks_target(
@@ -170,11 +265,10 @@ impl HostSession {
         id: HostWindowId,
         surface: Option<SurfaceId>,
     ) -> bool {
-        !self.window_input_is_live(id)
-            || !self.popup_route_is_live(id)
-            || self
-                .modal_input_lock()
-                .is_some_and(|lock| lock.blocks_target(self, id, surface))
+        match self.modal_input_lock() {
+            Some(lock) => lock.blocks_target(self, id, surface),
+            None => self.modal_window_blocked(id, None),
+        }
     }
 
     fn window_input_is_live(&self, id: HostWindowId) -> bool {
@@ -564,6 +658,16 @@ impl<A: HostApp> Driver<A> {
                 self.dock_native_pane(event_loop, surface)?;
             }
             Show(surface) => {
+                if host.exiting
+                    || host.dock.is_none()
+                        && host.exit_pending.as_ref().is_some_and(|pending| {
+                            !pending
+                                .iter()
+                                .any(|close| close.plan.surfaces.contains(&surface))
+                        })
+                {
+                    return Err(HostError::SessionClosing);
+                }
                 if let Some(id) = host.prepare_show(&mut self.app, surface)? {
                     let staged = !host.window_input_is_live(id);
                     let window = live_window(&mut host.windows, id)
@@ -745,7 +849,13 @@ impl<A: HostApp> Driver<A> {
             .session
             .deferred_pane_close
             .values()
-            .flat_map(|(_, pending)| pending.pending_items.iter().map(|entry| entry.item))
+            .flat_map(|pending| {
+                pending
+                    .upstream
+                    .pending_items
+                    .iter()
+                    .map(|entry| entry.item)
+            })
             .collect();
         let mut duplicate_plans = Vec::new();
         let mut plans = Vec::new();
@@ -754,7 +864,7 @@ impl<A: HostApp> Driver<A> {
                 .session
                 .deferred_pane_close
                 .values()
-                .any(|(_, pending)| pending.request_id == plan.request_id)
+                .any(|pending| pending.upstream.request_id == plan.request_id)
             {
                 continue;
             }
@@ -777,7 +887,7 @@ impl<A: HostApp> Driver<A> {
         for duplicate in duplicate_plans {
             let _ = dock.resolve_close(&duplicate, CloseDecision::Cancel);
         }
-        for (plan, surfaces) in plans {
+        for (upstream, surfaces) in plans {
             let window = surfaces
                 .first()
                 .and_then(|&surface| self.session.window_for_surface(surface))
@@ -787,12 +897,18 @@ impl<A: HostApp> Driver<A> {
                         .all(|&surface| self.session.window_for_surface(surface) == Some(window))
                 })
                 .unwrap_or(HostWindowId::PRIMARY);
-            let host_plan = self.make_close_plan(window, surfaces);
-            let decision = self.app.on_close(&host_plan, CloseReason::Window);
-            self.session
-                .deferred_pane_close
-                .insert(host_plan.generation, (host_plan.clone(), plan));
-            self.close(event_loop, host_plan, decision);
+            let plan = self.make_close_plan(window, surfaces);
+            let decision = self.app.on_close(&plan, CloseReason::Window);
+            let generation = plan.generation;
+            self.session.deferred_pane_close.insert(
+                generation,
+                PaneClose {
+                    plan,
+                    upstream,
+                    decision,
+                },
+            );
+            self.settle_pane_close(event_loop, generation);
         }
         self.run_dock_effects(event_loop, Vec::new());
         self.request_dock_redraw();
@@ -807,36 +923,16 @@ impl<A: HostApp> Driver<A> {
     ) {
         let host = &mut self.session;
         if let Some(waiting) = &mut host.exit_pending
-            && let Some((expected, previous)) = waiting.get_mut(&plan.window)
-            && *expected == plan
+            && let Some(close) = waiting.iter_mut().find(|close| close.plan == plan)
         {
-            *previous = decision;
+            close.resolve(decision);
             self.resolve_exit(event_loop);
             return;
         }
-        if let Some((expected, _)) = host.deferred_pane_close.get(&plan.generation) {
-            if *expected != plan || decision == CloseDecision::Defer {
-                return;
-            }
-            if host.exit_pending.is_some() {
-                host.pane_close_during_exit
-                    .insert(plan.generation, (plan, decision));
-                return;
-            }
-            let (_, upstream) = host
-                .deferred_pane_close
-                .remove(&plan.generation)
-                .expect("matched close plan");
-            let previous = host.active_document_context();
-            if let Some(dock) = &mut host.dock {
-                match dock.resolve_close(&upstream, decision) {
-                    Ok(()) => {
-                        self.run_dock_effects(event_loop, Vec::new());
-                        self.publish_document_change(previous);
-                        self.request_dock_redraw();
-                    }
-                    Err(error) => self.app.on_error(plan.window, &error.to_string()),
-                }
+        if let Some(pending) = host.deferred_pane_close.get_mut(&plan.generation) {
+            if pending.plan == plan && pending.decision == CloseDecision::Defer {
+                pending.decision = decision;
+                self.settle_pane_close(event_loop, plan.generation);
             }
             return;
         }
@@ -846,15 +942,50 @@ impl<A: HostApp> Driver<A> {
         {
             return;
         }
-        host.deferred_close.remove(&plan.window);
-        if decision == CloseDecision::Allow {
-            host.retire(event_loop, plan.window);
-            self.publish_document_context();
-            for surface in plan.surfaces {
-                self.destroy_surface(event_loop, surface);
-            }
-            self.sync_popups(event_loop, plan.window);
+        if let Some(plan) = host.deferred_close.remove(&plan.window)
+            && decision == CloseDecision::Allow
+        {
+            self.session.retire(event_loop, plan.window);
+            self.finish_window_close(event_loop, plan);
         }
+    }
+
+    fn settle_pane_close(&mut self, event_loop: &dyn ActiveEventLoop, generation: u64) {
+        use std::collections::hash_map::Entry;
+        let host = &mut self.session;
+        if host.exit_pending.is_some() {
+            return;
+        }
+        let Entry::Occupied(pending) = host.deferred_pane_close.entry(generation) else {
+            return;
+        };
+        if pending.get().decision == CloseDecision::Defer {
+            return;
+        }
+        let PaneClose {
+            plan,
+            upstream,
+            decision,
+        } = pending.remove();
+        let previous = host.active_document_context();
+        if let Some(dock) = &mut host.dock {
+            match dock.resolve_close(&upstream, decision) {
+                Ok(()) => {
+                    self.run_dock_effects(event_loop, Vec::new());
+                    self.publish_document_change(previous);
+                    self.request_dock_redraw();
+                }
+                Err(error) => self.app.on_error(plan.window, &error.to_string()),
+            }
+        }
+    }
+
+    fn finish_window_close(&mut self, event_loop: &dyn ActiveEventLoop, plan: ClosePlan) {
+        self.publish_document_context();
+        for surface in plan.surfaces {
+            self.destroy_surface(event_loop, surface);
+        }
+        self.sync_popups(event_loop, plan.window);
     }
 
     pub(super) fn remember_document(&mut self, window: HostWindowId, surface: SurfaceId) {
@@ -864,20 +995,26 @@ impl<A: HostApp> Driver<A> {
     }
 
     fn record_document(&mut self, window: HostWindowId, surface: SurfaceId) {
-        if self.app.surface_role(surface) == SurfaceRole::Document
-            && self
-                .session
-                .windows
-                .get(&window)
-                .is_some_and(|window| window.popup.is_none())
+        let host = &mut self.session;
+        if host
+            .windows
+            .get(&window)
+            .is_none_or(|window| window.popup.is_some())
         {
+            return;
+        }
+        if host.dock.is_none() {
+            host.tab_owners.insert(surface, window);
+        }
+        if self.app.surface_role(surface) == SurfaceRole::Document {
             let document = ActiveDocumentPane { window, surface };
-            self.session.documents.retain(|stored| *stored != document);
-            self.session.documents.push(document);
+            host.documents.retain(|stored| *stored != document);
+            host.documents.push(document);
         }
     }
 
     fn publish_document_change(&mut self, previous: Option<ActiveDocumentPane>) {
+        self.session.modal_input_lock();
         if self.session.active_document_context() != previous {
             self.publish_document_context();
         }
@@ -905,6 +1042,9 @@ impl<A: HostApp> Driver<A> {
             (id, surface),
             &mut host.text,
         );
+        if !host.surfaces.contains_key(&surface) {
+            host.tab_owners.remove(&surface);
+        }
         self.commands(event_loop, commands);
     }
 
@@ -916,7 +1056,14 @@ impl<A: HostApp> Driver<A> {
     }
 
     fn request_close(&mut self, event_loop: &dyn ActiveEventLoop, id: HostWindowId) {
-        if self.session.exiting || self.session.exit_pending.is_some() {
+        if self.session.exiting
+            || self.session.exit_pending.is_some()
+            || self
+                .session
+                .windows
+                .get(&id)
+                .is_none_or(|window| window.retiring)
+        {
             return;
         }
         if id == HostWindowId::PRIMARY {
@@ -932,7 +1079,7 @@ impl<A: HostApp> Driver<A> {
                 .session
                 .deferred_pane_close
                 .values()
-                .any(|(_, pending)| pending.scope == scope)
+                .any(|pending| pending.upstream.scope == scope)
             {
                 return;
             }
@@ -959,8 +1106,34 @@ impl<A: HostApp> Driver<A> {
             let surfaces = self.session.window_surfaces(id);
             let plan = self.make_close_plan(id, surfaces);
             let decision = self.app.on_close(&plan, CloseReason::Window);
-            self.session.deferred_close.insert(id, plan.clone());
-            self.close(event_loop, plan, decision);
+            match decision {
+                CloseDecision::Allow => {
+                    self.session.retire(event_loop, id);
+                    self.finish_window_close(event_loop, plan);
+                }
+                CloseDecision::Defer => {
+                    self.session.deferred_close.insert(id, plan);
+                }
+                CloseDecision::Cancel => {}
+            }
+        }
+    }
+
+    fn request_exit_close(&mut self, window: HostWindowId) -> ExitClose {
+        if let Some(plan) = self.session.deferred_close.remove(&window) {
+            ExitClose {
+                plan,
+                reason: CloseReason::Window,
+                decision: CloseDecision::Defer,
+            }
+        } else {
+            let plan = self.make_close_plan(window, self.session.window_surfaces(window));
+            let decision = self.app.on_close(&plan, CloseReason::SessionExit);
+            ExitClose {
+                plan,
+                reason: CloseReason::SessionExit,
+                decision,
+            }
         }
     }
 
@@ -979,41 +1152,52 @@ impl<A: HostApp> Driver<A> {
         windows.sort_unstable();
         let pending = windows
             .into_iter()
-            .map(|id| {
-                let (plan, decision) = if let Some(plan) = self.session.deferred_close.get(&id) {
-                    (plan.clone(), CloseDecision::Defer)
-                } else {
-                    let plan = self.make_close_plan(id, self.session.window_surfaces(id));
-                    let decision = self.app.on_close(&plan, CloseReason::SessionExit);
-                    (plan, decision)
-                };
-                (id, (plan, decision))
-            })
+            .map(|id| self.request_exit_close(id))
             .collect();
         self.session.exit_pending = Some(pending);
         self.resolve_exit(event_loop);
     }
 
     fn resolve_exit(&mut self, event_loop: &dyn ActiveEventLoop) {
-        let Some(pending) = &self.session.exit_pending else {
+        let Some(pending) = self.session.exit_pending.as_mut() else {
             return;
         };
-        if pending
-            .values()
-            .any(|(_, decision)| *decision == CloseDecision::Cancel)
-        {
+        let decision = ExitClose::session_decision(pending);
+        if decision == CloseDecision::Cancel {
+            let pending = std::mem::take(pending);
             self.session.exit_pending = None;
-            let mut decisions: Vec<_> = std::mem::take(&mut self.session.pane_close_during_exit)
-                .into_values()
+            let mut approvals: Vec<_> = self
+                .session
+                .deferred_pane_close
+                .iter()
+                .filter_map(|(&generation, pending)| {
+                    (pending.decision != CloseDecision::Defer).then_some(generation)
+                })
                 .collect();
-            decisions.sort_unstable_by_key(|(plan, _)| plan.generation);
-            for (plan, decision) in decisions {
-                self.close(event_loop, plan, decision);
+            approvals.sort_unstable();
+            let mut approved = Vec::new();
+            for (plan, decision) in pending
+                .into_iter()
+                .filter_map(ExitClose::resume_window_close)
+            {
+                match decision {
+                    CloseDecision::Defer => {
+                        self.session.deferred_close.insert(plan.window, plan);
+                    }
+                    CloseDecision::Allow => {
+                        self.session.retire(event_loop, plan.window);
+                        approved.push(plan);
+                    }
+                    CloseDecision::Cancel => {}
+                }
             }
-        } else if pending
-            .values()
-            .all(|(_, decision)| *decision == CloseDecision::Allow)
-        {
+            for plan in approved {
+                self.finish_window_close(event_loop, plan);
+            }
+            for generation in approvals {
+                self.settle_pane_close(event_loop, generation);
+            }
+        } else if decision == CloseDecision::Allow {
             self.force_shutdown(event_loop);
         }
     }
@@ -1025,7 +1209,6 @@ impl<A: HostApp> Driver<A> {
         self.session.exit_pending = None;
         self.session.deferred_close.clear();
         self.session.deferred_pane_close.clear();
-        self.session.pane_close_during_exit.clear();
         self.session.shutdown(event_loop);
         self.publish_document_context();
         let surfaces: Vec<_> = self.session.surfaces.keys().copied().collect();
@@ -1043,10 +1226,19 @@ impl<A: HostApp> Driver<A> {
                 let Some(&id) = self.session.native.get(&window_id) else {
                     return;
                 };
-                if matches!(event, AccessEventKind::ActionRequested(_))
-                    && self.session.modal_blocks_window(id)
-                {
-                    return;
+                if let AccessEventKind::ActionRequested(request) = &event {
+                    let blocked = if id == HostWindowId::PRIMARY && self.session.dock.is_some() {
+                        if request.target_tree == accesskit::TreeId::ROOT {
+                            self.session.modal_blocks_dock_chrome()
+                        } else {
+                            self.session.modal_blocks_window(id)
+                        }
+                    } else {
+                        self.session.modal_blocks_target(id, None)
+                    };
+                    if blocked {
+                        return;
+                    }
                 }
                 if id == HostWindowId::PRIMARY
                     && let Some(dock) = &mut self.session.dock
@@ -1064,10 +1256,6 @@ impl<A: HostApp> Driver<A> {
                                 else {
                                     return;
                                 };
-                                if self.session.dock_modal_pane().is_some() {
-                                    return;
-                                }
-                                let dock = self.session.dock.as_mut().expect("dock window");
                                 match (action, request.action) {
                                     (
                                         super::docking::DockChromeAction::ActivateTab {
@@ -1294,7 +1482,17 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
     }
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.refresh_popup_work_areas(event_loop, Instant::now());
         self.wait(event_loop);
+        if let Some(next) = self.popup_work_area_check {
+            match event_loop.control_flow() {
+                ControlFlow::Wait => event_loop.set_control_flow(ControlFlow::WaitUntil(next)),
+                ControlFlow::WaitUntil(deadline) if next < deadline => {
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -2134,6 +2332,83 @@ mod workspace_tests {
         assert!(blocked(q, &modal_ui, p_edge, q_edge));
         let reissued = credential(p, &parent_ui, &modal_ui, opener);
         assert!(!blocked(q, &modal_ui, reissued, q_edge));
+    }
+
+    #[test]
+    fn deepest_authorized_modal_owns_input_until_it_closes() {
+        use crate::session::popup::{NativePopupHop, authorizes_popup_hop, popup_opener};
+        use fret_core::behaviors::{Layer, LayerKind};
+        use fret_render::Rect;
+
+        let [parent, popup, inner, sibling] = [1, 2, 3, 4].map(HostWindowId);
+        let locks =
+            [parent, popup, inner, sibling].map(|window| ModalInputLock { window, pane: None });
+        let [mut parent_ui, popup_ui, mut inner_ui, mut sibling_ui] = std::array::from_fn(|_| {
+            let mut ui = surface();
+            ui.tree
+                .node_mut(ui.root)
+                .unwrap()
+                .set_bounds(Rect::new(0.0, 0.0, 80.0, 40.0))
+                .unwrap();
+            ui
+        });
+        let open = |ui: &mut HostedSurface| {
+            let modal = ui.tree.spawn(NodeKind::Box, NodeStyle::default());
+            ui.tree
+                .node_mut(modal)
+                .unwrap()
+                .set_bounds(Rect::new(0.0, 0.0, 80.0, 40.0))
+                .unwrap();
+            ui.tree
+                .open_layer(ui.root, Layer::new(modal, LayerKind::Modal))
+                .unwrap();
+            modal
+        };
+        let outer_modal = open(&mut parent_ui);
+        let issue = |id, child: &HostedSurface, owner: &HostedSurface, anchor| {
+            let mut edge = NativePopupHop::new(id, child, popup_opener(owner, anchor).unwrap());
+            edge.presentation.presented = true;
+            edge
+        };
+        let popup_hop = issue(popup, &popup_ui, &parent_ui, outer_modal);
+        let inner_hop = issue(inner, &inner_ui, &popup_ui, popup_ui.root);
+        let sibling_hop = issue(sibling, &sibling_ui, &popup_ui, popup_ui.root);
+        let winner = |inner_ui: &HostedSurface, sibling_ui: &HostedSurface| {
+            let authorized = |id| {
+                let (hop, child, owner, parent_id) = match id {
+                    id if id == popup => (popup_hop, &popup_ui, &parent_ui, parent),
+                    id if id == inner => (inner_hop, inner_ui, &popup_ui, popup),
+                    id if id == sibling => (sibling_hop, sibling_ui, &popup_ui, popup),
+                    _ => return None,
+                };
+                authorizes_popup_hop(hop, id, child, owner).then_some((parent_id, SurfaceId::ROOT))
+            };
+            let candidates = locks
+                .into_iter()
+                .zip([&parent_ui, &popup_ui, inner_ui, sibling_ui])
+                .filter_map(|(lock, ui)| {
+                    let modal = ui.tree.active_modal_for(ui.root, ui.root)?;
+                    Some((lock, ui.tree.layer_open_generation(modal.root)?))
+                });
+            let lock = locks[0].innermost(candidates, authorized);
+            for id in [parent, popup, inner, sibling] {
+                assert_eq!(
+                    lock.blocks_window(id, authorized),
+                    lock.window != parent && lock.window != id
+                );
+            }
+            lock.window
+        };
+
+        assert_eq!(winner(&inner_ui, &sibling_ui), parent);
+        let inner_modal = open(&mut inner_ui);
+        assert_eq!(winner(&inner_ui, &sibling_ui), inner);
+        let sibling_modal = open(&mut sibling_ui);
+        assert_eq!(winner(&inner_ui, &sibling_ui), sibling);
+        assert!(sibling_ui.tree.close_layer(sibling_modal));
+        assert_eq!(winner(&inner_ui, &sibling_ui), inner);
+        assert!(inner_ui.tree.close_layer(inner_modal));
+        assert_eq!(winner(&inner_ui, &sibling_ui), parent);
     }
 
     #[test]
