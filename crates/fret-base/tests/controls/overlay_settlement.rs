@@ -26,6 +26,85 @@ use fret_render::DrawList;
 const VIEWPORT: [f32; 2] = [480.0, 360.0];
 const SECOND: u64 = 1_000_000_000;
 
+#[test]
+fn direct_bundle_closures_drain_presence_before_switching_to_mixed_publication() {
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    let (mut tree, mut store, mut base) = (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let open = store.path("opened");
+    assert!(store.set(open, false.into()));
+    let mut mounted = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern opened: Bool
+export component Main() {
+    menu &menu(open: opened) {
+        row(w: 100px, h: 32px) as export part trigger
+        col &panel(w: 100px, h: 32px) as export part content {
+            menu_item(h: 32px) as export part entry
+        }
+    }
+}
+"#,
+    )
+    .unwrap()
+    .mount(
+        "Main",
+        &mut tree,
+        &mut store,
+        BundleMountOptions {
+            extern_paths: &[open],
+            tags: CONTROL_TAGS,
+            capture_properties: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    base.attach_bundle(&mut tree, &mut store, &mounted).unwrap();
+    let panel = mounted.named_node("panel").unwrap();
+    let root = mounted.root();
+    tree.layout(LayoutPass::new(ViewportMetrics::new(VIEWPORT)));
+    for desired in (0..32).map(|i| i % 2 == 0) {
+        assert!(store.set(open, desired.into()));
+        base.flush_bundle(&mut tree, &mut store, &mut mounted)
+            .unwrap();
+        base.sync_overlay_layout(&mut tree, root);
+        tree.layout(LayoutPass::new(ViewportMetrics::new(VIEWPORT)));
+        assert_eq!(tree.layer_open_generation(panel).is_some(), desired);
+        assert!(mounted.take_presence_changes().is_empty());
+    }
+    let mut blueprint = parse_blueprint("@fret(1)\nexport component Main() { frame }")
+        .unwrap()
+        .compile(&[])
+        .unwrap()
+        .mount(&mut tree, &mut store, "Main", Default::default())
+        .unwrap();
+    let (mut text, mut paint_cache, mut draw_list) =
+        (TextLayoutCache::new(), PaintCache::new(), DrawList::new());
+    for change in [None, Some(true), Some(false)] {
+        if let Some(desired) = change {
+            assert!(store.set(open, desired.into()));
+        }
+        let batch = UiSurfaceRuntime::new(
+            SurfaceFrame {
+                tree: &mut tree,
+                store: &mut store,
+                text: &mut text,
+                paint_cache: &mut paint_cache,
+                draw_list: &mut draw_list,
+            },
+            &mut base,
+        )
+        .publish_with_bundles([&mut blueprint], [&mut mounted], |_, _, _, _| {})
+        .unwrap();
+        assert!(batch.actions.is_empty());
+        assert_eq!(
+            tree.layer_open_generation(panel).is_some(),
+            change == Some(true)
+        );
+        assert!(mounted.take_presence_changes().is_empty());
+    }
+}
+
 struct Scene {
     tree: UiTree,
     store: DataStore,
@@ -143,7 +222,12 @@ impl Scene {
     }
 
     fn step(&mut self, epoch: u64, monotonic_ns: u64) {
-        let input = SurfaceFrameInput::new(self.root(), ViewportMetrics::new(VIEWPORT), 1.0, 0.001);
+        self.step_with_delta(epoch, monotonic_ns, 0.001);
+    }
+
+    fn step_with_delta(&mut self, epoch: u64, monotonic_ns: u64, dt_seconds: f32) {
+        let input =
+            SurfaceFrameInput::new(self.root(), ViewportMetrics::new(VIEWPORT), 1.0, dt_seconds);
         UiSurfaceRuntime::new(
             SurfaceFrame {
                 tree: &mut self.tree,
@@ -157,7 +241,7 @@ impl Scene {
         .with_clock(FrameClockSample {
             frame_epoch: epoch,
             monotonic_ns,
-            dt_seconds: 0.001,
+            dt_seconds,
         })
         .step(input, [&mut self.mount])
         .unwrap();
@@ -1203,4 +1287,106 @@ export component Main() {
     scene.advance(100);
     scene.layout();
     assert_eq!(scene.tree.local_bounds(panel).unwrap().height, 160.0);
+}
+
+#[test]
+fn zero_delay_tooltip_samples_exit_after_one_zero_duration_frame_and_reverses() {
+    use fret_core::behaviors::MotionProperty;
+    let mut scene = Scene::new(
+        r#"@fret(1)
+keyframes enter {
+    from { opacity: 0.0; transform: { x: 12px } }
+    to { opacity: 1.0; transform: { x: 0px } }
+}
+keyframes exit {
+    from { opacity: 1.0; transform: { x: 0px } }
+    to { opacity: 0.0; transform: { x: 12px } }
+}
+export component Main() {
+    col(pad: 24px) {
+        tooltip(delay: 0ms, close_delay: 0ms) {
+            row(key: "trigger", w: 90px, h: 30px) as export part trigger
+            text("Inspect", key: "panel", hit: .none, selectable: false)
+                @animation(frames: enter, duration: 120ms, track: "popup.enter", curve: .ease_out, phase: .enter)
+                @animation(frames: exit, duration: 100ms, track: "popup.exit", curve: .ease_in, phase: .exit)
+                as export part content
+        }
+    }
+}
+"#,
+    );
+    let trigger = scene.node("trigger");
+    let panel = scene.node("panel");
+    let at = scene.point("trigger");
+    let second = 8 * SECOND;
+    let outside = [470.0, 340.0];
+    scene.step_with_delta(1, second, 0.0);
+    scene.move_pointer(PointerId::Mouse, at);
+    scene.step_with_delta(2, second, 0.0);
+    scene.step_with_delta(3, second + 120_000_000, 0.12);
+    let opening = scene.tree.opening_id(panel).unwrap();
+    assert_eq!(
+        scene.tree.semantic_node(trigger).unwrap().described_by,
+        Some(panel)
+    );
+    scene.move_pointer(PointerId::Mouse, outside);
+    scene.step_with_delta(4, second + 120_000_000, 0.0);
+    assert_eq!(scene.tree.retained_opening_id(panel), Some(opening));
+    assert!(scene.tree.opening_id(panel).is_none());
+    scene.step_with_delta(5, second + 155_000_000, 0.035);
+    let exiting = scene
+        .tree
+        .motion_sample(panel, MotionProperty::Opacity)
+        .unwrap()[0];
+    assert!(exiting > 0.0 && exiting < 1.0, "exit sample was {exiting}");
+    let exiting_x = scene
+        .tree
+        .motion_sample(panel, MotionProperty::TranslateX)
+        .unwrap()[0];
+    assert!(
+        exiting_x > 0.0 && exiting_x < 12.0,
+        "exit translation was {exiting_x}"
+    );
+    scene.move_pointer(PointerId::Mouse, at);
+    scene.step_with_delta(6, second + 155_000_000, 0.0);
+    assert_ne!(scene.tree.opening_id(panel).unwrap(), opening);
+    let resumed = scene
+        .tree
+        .motion_sample(panel, MotionProperty::Opacity)
+        .unwrap()[0];
+    assert!((resumed - exiting).abs() < 0.01, "{resumed} vs {exiting}");
+    let resumed_x = scene
+        .tree
+        .motion_sample(panel, MotionProperty::TranslateX)
+        .unwrap()[0];
+    assert!(
+        (resumed_x - exiting_x).abs() < 0.01,
+        "{resumed_x} vs {exiting_x}"
+    );
+    scene.step_with_delta(7, second + 275_000_000, 0.12);
+    assert_eq!(scene.tree.style(panel).unwrap().opacity, 1.0);
+    assert_eq!(
+        scene
+            .tree
+            .motion_sample(panel, MotionProperty::TranslateX)
+            .unwrap()[0],
+        0.0
+    );
+    assert_eq!(
+        scene.tree.semantic_node(trigger).unwrap().described_by,
+        Some(panel)
+    );
+
+    let reopened = scene.tree.opening_id(panel).unwrap();
+    scene.move_pointer(PointerId::Mouse, outside);
+    scene.step_with_delta(8, second + 275_000_000, 0.0);
+    assert_eq!(scene.tree.retained_opening_id(panel), Some(reopened));
+    scene.step_with_delta(9, second + 395_000_000, 0.12);
+    scene.step_with_delta(10, second + 395_000_000, 0.0);
+    assert_eq!(scene.tree.retained_opening_id(panel), None);
+    assert_eq!(scene.tree.layer_surface(panel), None);
+    assert_eq!(
+        scene.tree.semantic_node(trigger).unwrap().described_by,
+        None
+    );
 }

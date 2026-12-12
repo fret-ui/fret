@@ -166,6 +166,12 @@ impl MountedBundle {
         crate::schema::registered_tag(&self.tags, &self.nodes[index].tag)?.presence_property()
     }
 
+    /// Returns the last published value of a registered controller presence port.
+    pub fn presence_value(&self, store: &DataStore, node: NodeId) -> Option<&crate::UiValue> {
+        let index = self.live_node_index(node)?;
+        self.active_property(store, node, self.presence_property(index)?)
+    }
+
     pub(super) fn layer_part_owner(&self, index: usize) -> Option<usize> {
         let node = &self.nodes[index];
         let part = node.part_name.as_deref()?;
@@ -258,7 +264,7 @@ impl MountedBundle {
         self.validate_portal_topology(tree, store)?;
         self.refresh_portals(tree, store)?;
         if previous.is_none() {
-            self.install_queries(tree, store, None)?;
+            self.install_queries(tree, store)?;
         }
         Ok(())
     }

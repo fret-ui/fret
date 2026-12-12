@@ -13,14 +13,14 @@ use crate::{DataStore, PathId, UiValue, patch::VirtualRowPoolError, store::Mount
 
 use super::{
     BundleError, BundleMountOptions, FretBundle, MountedBundle, PreparedReload, WriteTarget,
-    events, mount_error, reload::theme_schemas, rom, tree_error, vm,
+    events, mount_error, rom, tree_error, vm,
 };
 
 pub(crate) struct RowSeed<'a> {
     names: &'a [SmolStr],
     values: &'a [UiValue],
     fallback: Option<(usize, &'a UiValue)>,
-    defaults: SmallVec<[(SmolStr, UiValue); 4]>,
+    defaults: SmallVec<[(WriteTarget, UiValue); 4]>,
     pub(crate) used_fallback: bool,
     pub(crate) rejection: Option<VirtualRowPoolError>,
 }
@@ -76,7 +76,11 @@ impl<'a> RowSeed<'a> {
             } else {
                 return Err(self.reject(VirtualRowPoolError::InvalidValue(name.clone())));
             };
-            self.defaults.push((name.clone(), default.clone()));
+            let target = WriteTarget::State {
+                instance: mount.instances[instance].state_scope,
+                slot,
+            };
+            self.defaults.push((target, default.clone()));
             writes.push((global, slot, value));
         }
         for (global, slot, value) in writes {
@@ -100,7 +104,7 @@ pub(crate) struct PreparedRowMount {
     mount: MountedBundle,
     staging: UiTree,
     events: Option<events::PreparedEvents>,
-    defaults: SmallVec<[(SmolStr, UiValue); 4]>,
+    defaults: SmallVec<[(WriteTarget, UiValue); 4]>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -246,7 +250,6 @@ impl PreparedRowMount {
                 mount.update_choreography(tree, store, None)?;
             }
             mount.activate_events(tree, store, events, None, false, None);
-            mount.bind_structure_reads(store);
             mount.bind_invalidation(tree, store);
             if active {
                 mount.observe_focus_requests(tree, store);
@@ -254,8 +257,8 @@ impl PreparedRowMount {
             mount.publish_motion_faults(store);
             let mut fields = Vec::with_capacity(defaults.len());
             let mut reset = mount.bind_row_scope(tree, store, token).into_vec();
-            for (name, default) in defaults {
-                let path = mount.state_path(None, &name).ok_or(rom::INVALID)?;
+            for (target, default) in defaults {
+                let path = mount.diagnostic_target_path(target).ok_or(rom::INVALID)?;
                 let index = reset
                     .binary_search_by_key(&path.0, |(path, _)| path.0)
                     .map_err(|_| rom::INVALID)?;
@@ -281,6 +284,14 @@ impl PreparedRowMount {
 }
 
 impl MountedBundle {
+    pub(crate) fn inherited_themes(&self) -> &[u64] {
+        &self.inherited_row_themes
+    }
+
+    pub(crate) fn has_bundle_theme(&self, name: u64) -> bool {
+        self.pools.themes.contains_key(&name)
+    }
+
     pub(crate) fn row_has_pending_projection(
         &self,
         tree: &UiTree,
@@ -291,7 +302,7 @@ impl MountedBundle {
             || self
                 .invalidation
                 .as_ref()
-                .is_none_or(|dirty| dirty.has_pending_values(store))
+                .is_none_or(|dirty| dirty.has_pending_values(self, store))
             || tree.has_pending_selector_changes(|node| self.node_index(*node).is_some())
             || !self.portal_sites.is_empty()
             || !self.mods.is_empty()
@@ -324,7 +335,6 @@ impl MountedBundle {
         store: &DataStore,
     ) -> Result<(), BundleError> {
         let mut ids = BTreeMap::new();
-        let schemas = theme_schemas(self);
         for index in 0..self.nodes.len() {
             let parent = self.nodes[index]
                 .parent
@@ -334,6 +344,8 @@ impl MountedBundle {
             node.node = tree.spawn(node.defaults.kind.clone(), node.defaults.style.clone());
             node.host_slot_style = None;
             tree.append_child(parent, node.node).map_err(tree_error)?;
+            self.sync_theme_parent(index, tree);
+            let node = &mut self.nodes[index];
             if let Some(key) = staging.key(staged) {
                 tree.node_mut(node.node)
                     .map_err(tree_error)?
@@ -348,7 +360,7 @@ impl MountedBundle {
             }
             if node.theme_scope.is_some() {
                 node.theme_scope = Some(
-                    tree.mount_theme_scope(node.node, super::ThemeContextId(0), schemas)
+                    tree.mount_theme_scope(node.node, super::ThemeContextId(0), [0; 4])
                         .ok_or(rom::QUOTA)?,
                 );
                 node.themes.clear();
@@ -362,6 +374,7 @@ impl MountedBundle {
             node.text_reveal_mask = 0;
             node.media_mask = 0;
             node.authored_pseudo_mask = fret_core::PseudoState::empty();
+            node.authored_semantics_mask = 0;
             node.authored_display = None;
             node.projected_text_hash = None;
             node.motion = None;
@@ -504,18 +517,9 @@ impl MountedBundle {
         entry: &str,
         (tree, store): (&mut UiTree, &mut DataStore),
         options: BundleMountOptions<'_>,
-        replacement: bool,
+        reconcile: super::BundleReconcile<'_>,
     ) -> Result<Box<PreparedReload>, BundleError> {
-        self.prepare_reconciliation(
-            bundle,
-            entry,
-            (tree, store),
-            options,
-            super::BundleReconcile {
-                replacement,
-                ..Default::default()
-            },
-        )
+        self.prepare_reconciliation(bundle, entry, (tree, store), options, reconcile)
     }
     pub(crate) fn row_reload_compatible(&self, prepared: &PreparedReload) -> bool {
         let candidate = prepared.candidate();

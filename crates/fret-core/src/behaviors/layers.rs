@@ -935,6 +935,12 @@ impl UiTree {
         self.close_layer_internal(root, editing, ClosePhase::Immediate)
     }
 
+    /// Releases the layer before the admitted removal of its authored node.
+    #[doc(hidden)]
+    pub fn close_layer_for_removal(&mut self, root: NodeId) {
+        self.close_layer_with(root, LayerClose::Cancel);
+    }
+
     pub(super) fn finish_layer_exit(&mut self, root: NodeId) -> bool {
         self.close_layer_internal(root, LayerClose::Blur, ClosePhase::Complete(root))
     }

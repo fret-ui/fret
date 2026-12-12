@@ -17,6 +17,9 @@ use fret_render::BoxShadow;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
+#[cfg(feature = "source")]
+mod declarations;
+
 use crate::{
     UiValue,
     motion::{Effects, FINITE_EXIT_SECONDS, FINITE_MOTION_SECONDS},
@@ -30,6 +33,8 @@ use super::{
 };
 
 const EASE_OUT: Curve = Curve::CubicBezier(0.0, 0.0, 0.58, 1.0);
+
+pub(super) type TransitionValues = SmallVec<[(AnimProp, u16, UiValue); 2]>;
 
 const fn lanes(prop: AnimProp) -> &'static [MotionProperty] {
     use MotionProperty as P;
@@ -84,6 +89,8 @@ pub(super) struct Projection {
     cache: SmallVec<[Cached; 4]>,
     mod_claims: SmallVec<[(bool, u64); 4]>,
     pub(super) delay_faults: SmallVec<[DelayFault; 2]>,
+    #[cfg(feature = "source")]
+    declarations: SmallVec<[declarations::Declaration; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -160,6 +167,8 @@ impl Projection {
         {
             self.delay_faults.push(fault);
         }
+        #[cfg(feature = "source")]
+        self.record_declaration(owner, track, index, input, node, tree);
         if input.layer.is_some() {
             let claim = (track.transition(), track.key);
             if !self.mod_claims.contains(&claim) {

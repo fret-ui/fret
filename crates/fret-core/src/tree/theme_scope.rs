@@ -1,6 +1,7 @@
 use fret_render::Color;
 use rustc_hash::FxHashMap;
 use slotmap::{SlotMap, SparseSecondaryMap};
+use smallvec::SmallVec;
 
 use crate::layout::{Length, ViewportMetrics};
 use crate::runtime::{
@@ -109,6 +110,8 @@ pub(crate) struct ThemeScopes {
     scopes: ThemeScopePool,
     anchors: SparseSecondaryMap<NodeId, ThemeScopeId>,
     hosts: FxHashMap<ThemeScopeId, NodeId>,
+    lexical_parents: SparseSecondaryMap<NodeId, NodeId>,
+    lexical_children: SparseSecondaryMap<NodeId, SmallVec<[NodeId; 2]>>,
     metrics: TextMetricsPool,
     typography: SparseSecondaryMap<NodeId, Typography>,
     layout: SparseSecondaryMap<NodeId, [Option<(Token, Length)>; 6]>,
@@ -121,21 +124,42 @@ pub(crate) struct ThemeScopes {
     revisits: Vec<(NodeId, ThemeScopeId)>,
 }
 
-fn ancestry(links: &SlotMap<NodeId, NodeLinks>, id: NodeId) -> impl Iterator<Item = NodeId> {
-    std::iter::successors(Some(id), |&id| links.get(id)?.parent)
-}
-
 impl ThemeScopes {
+    fn parent(&self, id: NodeId, links: &SlotMap<NodeId, NodeLinks>) -> Option<NodeId> {
+        let physical = links.get(id)?.parent;
+        self.lexical_parents.get(id).copied().or(physical)
+    }
+
+    fn ancestry<'a>(
+        &'a self,
+        id: NodeId,
+        links: &'a SlotMap<NodeId, NodeLinks>,
+    ) -> impl Iterator<Item = NodeId> + 'a {
+        std::iter::successors(Some(id), |&id| self.parent(id, links)).take(links.len())
+    }
+
+    fn remove_lexical_parent(&mut self, id: NodeId) {
+        if let Some(parent) = self.lexical_parents.remove(id)
+            && let Some(children) = self.lexical_children.get_mut(parent)
+        {
+            children.retain(|&mut child| child != id);
+            if children.is_empty() {
+                self.lexical_children.remove(parent);
+            }
+        }
+    }
+
     fn scope(&self, id: NodeId, links: &SlotMap<NodeId, NodeLinks>) -> Option<ThemeScopeId> {
         (!self.anchors.is_empty()).then_some(())?;
-        ancestry(links, id).find_map(|node| self.anchors.get(node).copied())
+        self.ancestry(id, links)
+            .find_map(|node| self.anchors.get(node).copied())
     }
 
     fn inherited(&self, id: NodeId, links: &SlotMap<NodeId, NodeLinks>) -> NodeTypographySlots {
         if self.typography.is_empty() {
             return NodeTypographySlots::default();
         }
-        ancestry(links, id)
+        self.ancestry(id, links)
             .find_map(|node| self.typography.get(node).map(|entry| entry.effective))
             .unwrap_or_default()
     }
@@ -163,6 +187,19 @@ impl ThemeScopes {
             };
             id = parent;
         }
+    }
+
+    fn remove_anchor(&mut self, node: NodeId) -> bool {
+        let Some(scope) = self.anchors.remove(node) else {
+            return false;
+        };
+        if self.hosts.get(&scope) == Some(&node) {
+            self.hosts.remove(&scope);
+        } else {
+            self.scopes.release(scope);
+        }
+        self.release_scope(scope);
+        true
     }
 
     pub(crate) fn text_relative_lengths(
@@ -338,6 +375,9 @@ impl UiTree {
         retires: impl Fn(NodeId) -> bool,
     ) -> bool {
         let theme = &mut self.theme_scopes;
+        if count <= theme.scopes.available() {
+            return theme.scopes.reserve_replacement(count, |_| false, |_| 0);
+        }
         let mut released_refs = FxHashMap::<ThemeScopeId, u32>::default();
         for (node, &scope) in &theme.anchors {
             if theme.hosts.get(&scope) != Some(&node) && retires(node) {
@@ -346,9 +386,26 @@ impl UiTree {
         }
         theme.scopes.reserve_replacement(
             count,
-            |scope| theme.hosts.get(&scope).is_some_and(|&node| retires(node)),
+            |scope| theme.hosts.get(&scope).is_none_or(|&node| retires(node)),
             |scope| released_refs.get(&scope).copied().unwrap_or_default(),
         )
+    }
+
+    /// Releases an anchor already admitted for retirement in this publication.
+    #[doc(hidden)]
+    pub fn release_retiring_theme_anchor(&mut self, node: NodeId) {
+        if self.theme_scopes.remove_anchor(node) {
+            self.refresh_theme_subtree_if_used(node);
+        }
+    }
+
+    /// Checks that a theme boundary can be installed after releasing the mount's old anchor.
+    #[doc(hidden)]
+    pub fn can_replace_theme_anchor(&self, root: NodeId, previous: Option<ThemeScopeId>) -> bool {
+        self.links.contains_key(root)
+            && self.theme_scopes.anchors.get(root).is_none_or(|&scope| {
+                previous == Some(scope) && self.theme_scopes.hosts.get(&scope) == Some(&root)
+            })
     }
 
     /// Installs a theme boundary under the nearest enclosing lexical scope.
@@ -367,7 +424,8 @@ impl UiTree {
             return None;
         }
         let parent = self
-            .parent(root)
+            .theme_scopes
+            .parent(root, &self.links)
             .and_then(|node| self.node_theme_scope(node));
         let id = self.theme_scopes.scopes.insert(ThemeScopeEntry {
             ctx: context,
@@ -392,11 +450,36 @@ impl UiTree {
         if theme.hosts.get(&scope) != Some(&root) || self.is_exiting_snapshot(root) {
             return false;
         }
-        let theme = &mut self.theme_scopes;
-        theme.anchors.remove(root);
-        theme.hosts.remove(&scope);
-        theme.release_scope(scope);
+        self.theme_scopes.remove_anchor(root);
         self.refresh_theme_subtree(root);
+        true
+    }
+
+    /// Makes a projected root inherit themes from its authored parent. `None` restores
+    /// tree-parent inheritance. The link follows boundary installs and removals on the parent.
+    pub fn set_node_theme_parent(&mut self, root: NodeId, parent: Option<NodeId>) -> bool {
+        if !self.links.contains_key(root)
+            || self.is_exiting_snapshot(root)
+            || self.theme_scopes.lexical_parents.get(root).copied() == parent
+            || parent.or_else(|| self.parent(root)).is_some_and(|parent| {
+                !self.links.contains_key(parent)
+                    || self
+                        .theme_scopes
+                        .ancestry(parent, &self.links)
+                        .any(|id| id == root)
+            })
+        {
+            return false;
+        }
+        let theme = &mut self.theme_scopes;
+        theme.remove_lexical_parent(root);
+        if let Some(parent) = parent
+            && let Some(children) = theme.lexical_children.entry(parent)
+        {
+            children.or_default().push(root);
+            theme.lexical_parents.insert(root, parent);
+        }
+        self.refresh_theme_subtree_if_used(root);
         true
     }
 
@@ -791,7 +874,7 @@ impl UiTree {
 
     fn mark_theme_geometry_spine(&mut self, mut id: NodeId) {
         while self.theme_scopes.geometry_spines.insert(id) {
-            let Some(parent) = self.parent(id) else {
+            let Some(parent) = self.theme_scopes.parent(id, &self.links) else {
                 break;
             };
             id = parent;
@@ -831,7 +914,22 @@ impl UiTree {
         let Some(entry) = self.theme_scopes.scopes.get(scope) else {
             return false;
         };
-        if entry.ctx == next
+        self.update_theme_scope(scope, next, entry.overridden_schemas, diff)
+    }
+
+    /// Publishes a theme's token context and schema ownership in the same live scope.
+    pub fn update_theme_scope(
+        &mut self,
+        scope: ThemeScopeId,
+        next: ThemeContextId,
+        overridden_schemas: [u64; 4],
+        mut diff: ThemeScopeDiff,
+    ) -> bool {
+        let Some(entry) = self.theme_scopes.scopes.get(scope) else {
+            return false;
+        };
+        if overridden_schemas[0] & 3 != 0
+            || (entry.ctx == next && entry.overridden_schemas == overridden_schemas)
             || self
                 .theme_scopes
                 .hosts
@@ -840,13 +938,28 @@ impl UiTree {
         {
             return false;
         }
+        // A schema entering or leaving the mask may now resolve to a different ancestor.
+        for (lane, (&old, next)) in entry
+            .overridden_schemas
+            .iter()
+            .zip(overridden_schemas)
+            .enumerate()
+        {
+            let changed = old ^ next;
+            diff.paint |= changed != 0;
+            diff.layout[lane] |= changed;
+            diff.metrics[lane] |= changed;
+        }
         let _ = self.theme_scopes.scopes.switch_context(scope, next);
+        self.theme_scopes
+            .scopes
+            .set_overridden_schemas(scope, overridden_schemas);
         self.invalidate_global_paint();
         if diff.paint {
             self.dirty_visuals = true;
             self.layout.dirty_all_surfaces();
         }
-        if diff.has_geometry() {
+        if diff.has_geometry() && !self.theme_scopes.geometry_spines.0.is_empty() {
             // Frame entries can live in disjoint lexical branches. Each walk stops at the next
             // explicit frame entry and lets that entry resolve its own exact schema precedence.
             let mut anchors = std::mem::take(&mut self.theme_scopes.revisits);
@@ -925,13 +1038,26 @@ impl UiTree {
         let mut stack = std::mem::take(&mut self.theme_scopes.walk);
         stack.push((root, 0));
         while let Some((node, child)) = stack.last_mut() {
-            if let Some(&id) = self.children(*node).get(*child) {
+            let physical = self.children(*node);
+            let projected = self
+                .theme_scopes
+                .lexical_children
+                .get(*node)
+                .map_or(&[][..], |children| children.as_slice());
+            let id = if let Some(&id) = physical.get(*child) {
+                (!self.theme_scopes.lexical_parents.contains_key(id)).then_some(id)
+            } else {
+                projected.get(*child - physical.len()).copied()
+            };
+            if *child == physical.len() + projected.len() {
+                stack.pop();
+            } else {
                 *child += 1;
-                if enter(self, id) {
+                if let Some(id) = id.filter(|&id| id != root)
+                    && enter(self, id)
+                {
                     stack.push((id, 0));
                 }
-            } else {
-                stack.pop();
             }
         }
         self.theme_scopes.walk = stack;
@@ -942,12 +1068,20 @@ impl UiTree {
         if theme.anchors.is_empty() && theme.typography.is_empty() && theme.layout.is_empty() {
             return;
         }
+        // Physical moves can precede the authored reparent during reconciliation.
+        if !theme.lexical_parents.is_empty()
+            && theme
+                .parent(root, &self.links)
+                .is_some_and(|parent| theme.ancestry(parent, &self.links).any(|id| id == root))
+        {
+            return;
+        }
         self.refresh_theme_subtree(root);
     }
 
     fn refresh_theme_subtree(&mut self, root: NodeId) {
         if self.theme_scopes.geometry_spines.contains(root)
-            && let Some(parent) = self.parent(root)
+            && let Some(parent) = self.theme_scopes.parent(root, &self.links)
         {
             self.mark_theme_geometry_spine(parent);
         }
@@ -968,7 +1102,7 @@ impl UiTree {
         if self.theme_scopes.typography.is_empty() && self.theme_scopes.hosts.is_empty() {
             return;
         }
-        let parent = self.parent(id);
+        let parent = self.theme_scopes.parent(id, &self.links);
         let inherited = parent.map_or_else(NodeTypographySlots::default, |parent| {
             self.theme_scopes.inherited(parent, &self.links)
         });
@@ -976,12 +1110,17 @@ impl UiTree {
         let host = anchor.filter(|scope| self.theme_scopes.hosts.get(scope) == Some(&id));
         let parent_scope = parent.and_then(|parent| self.node_theme_scope(parent));
         let theme = &mut self.theme_scopes;
-        if let Some(host) = host {
-            theme.scopes.set_parent(host, parent_scope);
+        if let Some(host) = host
+            && let Some(previous) = theme.scopes.get(host).map(|scope| scope.parent)
+            && previous != parent_scope
+            && theme.scopes.set_parent(host, parent_scope)
+            && let Some(previous) = previous
+        {
+            theme.release_scope(previous);
         }
         let mut effective = inherited;
         if theme.typography.get(id).is_some_and(|entry| entry.reset) && host.is_none() {
-            let root = ancestry(&self.links, id).last().unwrap_or(id);
+            let root = theme.ancestry(id, &self.links).last().unwrap_or(id);
             effective = anchor
                 .or(parent_scope)
                 .and_then(|scope| theme.scopes.get(scope))
@@ -1027,21 +1166,28 @@ impl UiTree {
     }
 
     pub(super) fn remove_node_theme(&mut self, id: NodeId) {
+        let projections = self
+            .theme_scopes
+            .lexical_children
+            .remove(id)
+            .unwrap_or_default();
         if let Some(entry) = self.theme_scopes.typography.get(id) {
             self.release_projected_foreground(id, entry.own.color_ink);
         }
         let theme = &mut self.theme_scopes;
+        theme.remove_lexical_parent(id);
+        for &node in &projections {
+            theme.lexical_parents.remove(node);
+        }
         theme.typography.remove(id);
         theme.layout.remove(id);
         theme.frozen.remove(id);
         theme.geometry_spines.remove(id);
-        if let Some(scope) = theme.anchors.remove(id) {
-            if theme.hosts.get(&scope) == Some(&id) {
-                theme.hosts.remove(&scope);
-            } else {
-                theme.scopes.release(scope);
+        theme.remove_anchor(id);
+        for node in projections {
+            if !self.is_exiting_snapshot(node) && !self.is_lexically_within(node, id) {
+                self.refresh_theme_subtree_if_used(node);
             }
-            theme.release_scope(scope);
         }
     }
 

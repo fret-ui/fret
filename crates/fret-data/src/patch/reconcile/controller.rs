@@ -74,6 +74,55 @@ pub trait MountPublication {
         _settlements: &[crate::frame::EditSettlement],
     ) {
     }
+
+    fn stage_bundle(
+        &mut self,
+        _tree: &UiTree,
+        _store: &mut DataStore,
+        _mount: &crate::runtime::MountedBundle,
+        _settlements: &[crate::frame::EditSettlement],
+    ) {
+    }
+
+    #[cfg(feature = "source")]
+    fn pending_bundle(
+        &self,
+        _tree: &UiTree,
+        _store: &DataStore,
+        _mount: &crate::runtime::MountedBundle,
+    ) -> bool {
+        false
+    }
+
+    #[cfg(feature = "source")]
+    fn retained_bundle_output(
+        &self,
+        _mount: &crate::runtime::MountedBundle,
+        _node: NodeId,
+        _name: &str,
+    ) -> Option<UiValue> {
+        None
+    }
+
+    #[cfg(feature = "source")]
+    fn prepare_bundle_controller(
+        &mut self,
+        _store: &mut DataStore,
+        _mount: &crate::runtime::MountedBundle,
+        _candidate: ControllerCandidate<'_>,
+        _edits: &mut ControllerProjections<'_>,
+    ) {
+    }
+
+    fn commit_bundle(
+        &mut self,
+        _tree: &mut UiTree,
+        _store: &mut DataStore,
+        _mount: &mut crate::runtime::MountedBundle,
+        _presence: &[NodeId],
+        _settlements: &[crate::frame::EditSettlement],
+    ) {
+    }
 }
 
 impl MountPublication for () {}
@@ -751,6 +800,10 @@ impl<'a> ControllerCandidate<'a> {
     }
 
     pub fn has_output(&self, name: &str) -> bool {
+        #[cfg(feature = "source")]
+        if let CandidateSite::Bundle(bundle, id) = self.site {
+            return bundle.mount().has_controller_output(id, name);
+        }
         self.desired().is_some_and(|node| {
             node.node
                 .controller_outputs
@@ -773,6 +826,10 @@ impl<'a> ControllerCandidate<'a> {
     }
 
     pub fn read_binding(&self, name: &str) -> Option<&BindingExpr> {
+        #[cfg(feature = "source")]
+        if let CandidateSite::Bundle(bundle, id) = self.site {
+            return bundle.mount().read_binding(id, name);
+        }
         match self
             .desired()?
             .node
@@ -794,6 +851,10 @@ impl<'a> ControllerCandidate<'a> {
     }
 
     pub fn evaluated_properties(&self, store: &mut DataStore) -> SmallVec<[(&str, UiValue); 16]> {
+        #[cfg(feature = "source")]
+        if let CandidateSite::Bundle(bundle, id) = self.site {
+            return bundle.evaluated_properties(store, id);
+        }
         let Some(node) = self.desired() else {
             return SmallVec::new();
         };
@@ -829,6 +890,8 @@ pub struct ControllerProjections<'a> {
     pub(super) path: &'a [usize],
     #[cfg(feature = "source")]
     pub(super) bundle_overrides: &'a mut FxHashMap<u64, bool>,
+    #[cfg(feature = "source")]
+    pub(super) bundle_outputs: &'a mut SmallVec<[(NodeId, SmolStr, UiValue); 4]>,
 }
 
 impl std::fmt::Debug for ControllerProjections<'_> {
@@ -841,6 +904,13 @@ impl std::fmt::Debug for ControllerProjections<'_> {
 
 impl ControllerProjections<'_> {
     pub fn value(&mut self, name: &str, value: UiValue) {
+        #[cfg(feature = "source")]
+        if let CandidateSite::Bundle(bundle, id) = self.site {
+            if bundle.mount().has_controller_output(id, name) {
+                self.bundle_outputs.push((id, name.into(), value));
+            }
+            return;
+        }
         if let CandidateSite::Desired(node) = self.site
             && let Some((_, path)) = node
                 .node
@@ -902,9 +972,14 @@ impl crate::runtime::mount::PreparedReload {
         &self,
         current: &crate::runtime::MountedBundle,
         program: Option<&CompiledModule>,
-        mut prepare: impl FnMut(ControllerCandidate<'_>, &mut ControllerProjections<'_>),
-    ) -> Option<FxHashSet<u64>> {
+        store: &mut DataStore,
+        mut prepare: impl FnMut(&mut DataStore, ControllerCandidate<'_>, &mut ControllerProjections<'_>),
+    ) -> (
+        Option<FxHashSet<u64>>,
+        crate::runtime::mount::ControllerOutputs,
+    ) {
         let mut overrides = FxHashMap::default();
+        let mut outputs = SmallVec::new();
         let mut pending: SmallVec<[_; 16]> =
             ControllerCandidate::bundle_roots(self.controller_view(current), program)
                 .rev()
@@ -913,6 +988,7 @@ impl crate::runtime::mount::PreparedReload {
             pending.extend(candidate.children_in(None).rev());
             let site = candidate.site;
             prepare(
+                store,
                 candidate,
                 &mut ControllerProjections {
                     site,
@@ -920,9 +996,16 @@ impl crate::runtime::mount::PreparedReload {
                     outputs: &mut SmallVec::new(),
                     overrides: &mut FxHashMap::default(),
                     bundle_overrides: &mut overrides,
+                    bundle_outputs: &mut outputs,
                 },
             );
         }
-        self.next_dormancy(overrides)
+        let mut samples = crate::runtime::mount::ControllerOutputs::default();
+        let view = self.controller_view(current);
+        for (node, name, value) in outputs {
+            view.mount()
+                .stage_controller_output(&mut samples, store, node, name, &value);
+        }
+        (self.next_dormancy(overrides), samples)
     }
 }

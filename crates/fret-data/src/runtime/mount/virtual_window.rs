@@ -59,10 +59,7 @@ impl Occupant {
             return Ok(value.clone());
         };
         let column_index = self.column.ok_or(rom::INVALID)?;
-        let region = VirtualRegion::for_axes(
-            self.row < budget.frozen_rows,
-            column_index < budget.frozen_columns,
-        );
+        let region = self.region(budget).ok_or(rom::INVALID)?;
         let index = |index| {
             i64::try_from(index)
                 .map(UiValue::I64)
@@ -78,6 +75,13 @@ impl Occupant {
                 value.clone(),
             ]
             .into(),
+        ))
+    }
+
+    pub(super) fn region(&self, budget: WindowBudget) -> Option<VirtualRegion> {
+        Some(VirtualRegion::for_axes(
+            self.row < budget.frozen_rows,
+            self.column? < budget.frozen_columns,
         ))
     }
 }

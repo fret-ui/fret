@@ -12,6 +12,8 @@ use super::{BlueprintEntry, BlueprintManifest, BlueprintNode, Diagnostic, Parsed
 use super::{SourceSnapshot, SourceSpan, UiBlueprint, invalid, source_span};
 use crate::{UiValue, wire::write_json_string};
 
+pub(crate) mod globals;
+
 #[derive(Clone, PartialEq)]
 pub(crate) struct SourceCompilation {
     pub(crate) bytes: Arc<[u8]>,
@@ -20,6 +22,7 @@ pub(crate) struct SourceCompilation {
     pub(crate) declarations: Arc<[BlueprintNode]>,
     pub(crate) host_types: fret_compiler::HostTypes,
     pub(crate) node_sources: NodeSources,
+    pub(crate) global_sources: BTreeMap<u16, SmolStr>,
     pub(crate) row_templates: BTreeMap<(u32, SmolStr), SmolStr>,
     pub(crate) internal_row_entries: BTreeSet<SmolStr>,
     pub(crate) icons: Arc<[([u8; 16], fret_render::Icon)]>,
@@ -40,6 +43,7 @@ pub(crate) struct NodeSources(BTreeMap<u16, SourceLocations>);
 #[derive(Clone, PartialEq)]
 struct SourceLocations {
     file_id: u32,
+    module: SmolStr,
     checkpoints: Vec<SourceCheckpoint>,
     deltas: Vec<u8>,
 }
@@ -87,6 +91,7 @@ impl NodeSources {
                         first.owner,
                         SourceLocations {
                             file_id,
+                            module: SmolStr::new(&first.path),
                             checkpoints,
                             deltas,
                         },
@@ -94,6 +99,11 @@ impl NodeSources {
                 })
                 .collect(),
         )
+    }
+
+    pub(crate) fn module(&self, key: (u16, u32)) -> Option<&str> {
+        self.get(key)?;
+        Some(self.0.get(&key.0)?.module.as_str())
     }
 
     pub(crate) fn get(&self, (owner, target): (u16, u32)) -> Option<SourceSpan> {
@@ -262,6 +272,7 @@ pub(crate) fn finish_compilation<'a>(
         declarations: Arc::default(),
         host_types: output.host_types,
         node_sources: NodeSources::new(&output.node_sources, snapshot),
+        global_sources: BTreeMap::new(),
         row_templates,
         internal_row_entries,
         icons,

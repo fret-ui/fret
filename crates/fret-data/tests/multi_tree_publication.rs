@@ -1,8 +1,8 @@
 #![cfg(feature = "source")]
 
 use fret_core::{
-    ChangeSource, CommitPolicy, EditMode, EditPhase, EventKind, NodeKind, NodeStyle, UiAction,
-    UiTree, ValueEdit,
+    ChangeSource, CommitPolicy, EditMode, EditPhase, EventKind, NodeId, NodeKind, NodeStyle,
+    UiAction, UiTree, ValueEdit,
 };
 #[cfg(feature = "hot-reload")]
 use fret_data::patch::patch_blueprint;
@@ -370,4 +370,1106 @@ export component Main() {
             assert!(child.take_delta(&mut store).removed.is_empty());
         }
     }
+}
+
+#[test]
+fn direct_bundle_rejection_rolls_back_the_source_peer_ingress_and_queued_actions() {
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let rows = store.path("rows");
+    let initial = UiValue::from(vec![1_i64.into()]);
+    assert!(store.set(rows, initial.clone()));
+    let mut source = mount(
+        &mut tree,
+        &mut store,
+        "peer",
+        r#"@fret(1)
+extern readonly rows: List<Int>
+action source_clicked()
+export component Main() {
+    col &list { for row in rows key row { text(f"{row}") } }
+    button &button { on click => emit source_clicked() }
+}
+"#,
+    );
+    let mut binary = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: List<Int>
+action binary_clicked()
+export component Main() {
+    col &bounded {
+        for group in [0] key group {
+            for row in rows key row @bounded(max: 2) { text(f"{row}") }
+        }
+    }
+    button &button { on click => emit binary_clicked() }
+}
+"#,
+    )
+    .unwrap()
+    .mount(
+        "Main",
+        &mut tree,
+        &mut store,
+        BundleMountOptions {
+            extern_paths: &[rows],
+            actions: &["binary_clicked"],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let ingress = store.enable_ingress();
+    let source_list = source.named_node("list").unwrap();
+    let binary_list = binary.named_node("bounded").unwrap();
+    let original = [source_list, binary_list].map(|list| tree.children(list).to_vec());
+    let revision = store.value_revision();
+    ingress.submit(
+        rows,
+        UiValue::from(vec![1_i64.into(), 2_i64.into(), 3_i64.into()]),
+    );
+    for button in [
+        source.named_node("button").unwrap(),
+        binary.named_node("button").unwrap(),
+    ] {
+        assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Mouse));
+    }
+    let error = store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap_err();
+    assert!(error.to_string().contains("@bounded maximum"), "{error}");
+    assert_eq!(store.value_revision(), revision);
+    assert_eq!(store.get(rows), Some(&initial));
+    assert_eq!(
+        [source_list, binary_list].map(|list| tree.children(list).to_vec()),
+        original
+    );
+    assert!(tree.has_input_output());
+    assert!(!ingress.is_empty());
+
+    ingress.submit(rows, UiValue::from(vec![1_i64.into(), 2_i64.into()]));
+    let published = store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap();
+    let names: Vec<_> = published
+        .into_actions()
+        .map(|action| match action {
+            UiAction::Trigger { action, .. } => {
+                store.action_interner().resolve(action).unwrap().to_owned()
+            }
+            other => panic!("unexpected action {other:?}"),
+        })
+        .collect();
+    assert_eq!(names, ["source_clicked", "binary_clicked"]);
+    for (list, original) in [source_list, binary_list].into_iter().zip(original) {
+        assert_eq!(tree.children(list).len(), 2);
+        assert_eq!(&tree.children(list)[..1], original);
+    }
+    assert!(ingress.is_empty());
+    assert!(!tree.has_input_output());
+}
+
+#[test]
+fn mixed_scope_quota_rejection_keeps_both_mounts_and_their_input() {
+    use fret_core::runtime::ThemeContextId;
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    const APP: &str = r#"@fret(1)
+extern readonly shown: Bool
+action clicked()
+tokens Palette { enabled: Bool = false }
+theme active for Palette { enabled = true }
+export component Main() {
+    col &panel {
+        button &button { on click => emit clicked() }
+        if shown { frame &themed @theme(apply: active) }
+    }
+}
+"#;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let shown = store.path("shown");
+    let binary_shown = store.path("binary_shown");
+    assert!(store.set(shown, false.into()));
+    assert!(store.set(binary_shown, false.into()));
+    let mut source = mount(&mut tree, &mut store, "scope_quota", APP);
+    let mut binary = FretBundle::compile_single_module(&APP.replace("shown", "binary_shown"))
+        .unwrap()
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[binary_shown],
+                actions: &["clicked"],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut reserved = NodeId::default();
+    for _ in 0..u16::MAX {
+        reserved = tree.spawn(NodeKind::Box, NodeStyle::default());
+        assert!(
+            tree.mount_theme_scope(reserved, ThemeContextId(0), [0; 4])
+                .is_some()
+        );
+    }
+    assert!(tree.reserve_theme_scope_replacement(1, |_| false));
+    assert!(!tree.reserve_theme_scope_replacement(2, |_| false));
+    let _ = source.take_delta(&mut store);
+    let _ = binary.take_delta();
+
+    let panels = [
+        source.named_node("panel").unwrap(),
+        binary.named_node("panel").unwrap(),
+    ];
+    let before = panels.map(|panel| tree.children(panel).to_vec());
+    let buttons = [
+        source.named_node("button").unwrap(),
+        binary.named_node("button").unwrap(),
+    ];
+    for button in buttons {
+        assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Mouse));
+    }
+    let ingress = store.enable_ingress();
+    ingress.submit(shown, true.into());
+    ingress.submit(binary_shown, true.into());
+    let error = store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap_err();
+    assert!(error.to_string().contains("quota"), "{error}");
+    assert_eq!(panels.map(|panel| tree.children(panel).to_vec()), before);
+    assert!(source.named_node("themed").is_none());
+    assert!(binary.named_node("themed").is_none());
+    assert_eq!(source.take_delta(&mut store), MountDelta::default());
+    assert_eq!(binary.take_delta(), MountDelta::default());
+    assert_eq!(store.get(shown), Some(&false.into()));
+    assert_eq!(store.get(binary_shown), Some(&false.into()));
+    assert!(tree.has_input_output());
+    assert!(!ingress.is_empty());
+
+    assert!(tree.unmount_theme_scope(reserved));
+    let actions = store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap()
+        .into_actions()
+        .map(|action| match action {
+            UiAction::Trigger { source, action, .. } => {
+                assert_eq!(store.action_interner().resolve(action), Some("clicked"));
+                source
+            }
+            other => panic!("unexpected action {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(actions, buttons);
+    for node in [
+        source.named_node("themed").unwrap(),
+        binary.named_node("themed").unwrap(),
+    ] {
+        assert!(tree.node_theme_scope(node).is_some());
+    }
+    assert!(ingress.is_empty());
+    assert!(!tree.has_input_output());
+    assert!(
+        store
+            .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+            .unwrap()
+            .actions
+            .is_empty()
+    );
+
+    assert!(store.set(shown, false.into()));
+    store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap();
+    assert!(
+        tree.mount_theme_scope(reserved, ThemeContextId(0), [0; 4])
+            .is_some()
+    );
+    assert!(!tree.reserve_theme_scope_replacement(1, |_| false));
+    assert!(store.set(shown, true.into()));
+    assert!(store.set(binary_shown, false.into()));
+    store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap();
+    assert!(source.named_node("themed").is_some());
+    assert!(binary.named_node("themed").is_none());
+}
+
+#[test]
+fn mixed_publication_rejects_new_theme_anchors_under_a_live_exit_snapshot() {
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let shown = store.path("shown");
+    assert!(store.set(shown, false.into()));
+    let mut source = mount(
+        &mut tree,
+        &mut store,
+        "theme_peer",
+        r#"@fret(1)
+extern readonly shown: Bool
+action source_clicked() = "source.clicked"
+export component Main() {
+    button &button { on click => emit source_clicked() }
+    if shown { frame &detail }
+}
+"#,
+    );
+    let mut binary = FretBundle::compile_single_module(
+        r##"@fret(1)
+extern readonly shown: Bool
+action binary_clicked() = "binary.clicked"
+tokens Palette { ink: Color = #000 }
+theme light for Palette { ink = #fff }
+export component Main() {
+    button &button { on click => emit binary_clicked() }
+    col &panel {
+        if shown { frame &detail(bg: $Palette.ink) @theme(apply: light) }
+    }
+}
+"##,
+    )
+    .unwrap()
+    .mount(
+        "Main",
+        &mut tree,
+        &mut store,
+        BundleMountOptions {
+            extern_paths: &[shown],
+            actions: &["binary.clicked"],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let panel = binary.named_node("panel").unwrap();
+    let parents = [source.root(), binary.root(), panel];
+    let children = parents.map(|parent| tree.children(parent).to_vec());
+    assert!(tree.reserve_exit_snapshots(1));
+    let exit = tree.begin_exit_snapshot(panel, 1).unwrap();
+    let buttons = [
+        source.named_node("button").unwrap(),
+        binary.named_node("button").unwrap(),
+    ];
+    for button in buttons {
+        assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Mouse));
+    }
+    let queued = tree.pending_actions().len();
+    let occupants = buttons.map(|button| tree.occupant_id(button));
+    let _ = source.take_delta(&mut store);
+    let _ = binary.take_delta();
+    let ingress = store.enable_ingress();
+    ingress.submit(shown, true.into());
+    let revision = store.value_revision();
+
+    let error = store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("theme anchor is inside an exiting snapshot"),
+        "{error}"
+    );
+    assert_eq!(
+        parents.map(|parent| tree.children(parent).to_vec()),
+        children
+    );
+    assert_eq!(buttons.map(|button| tree.occupant_id(button)), occupants);
+    assert!(tree.is_exiting_snapshot(panel));
+    assert_eq!(source.named_node("detail"), None);
+    assert_eq!(binary.named_node("detail"), None);
+    assert_eq!(source.take_delta(&mut store), MountDelta::default());
+    assert_eq!(binary.take_delta(), MountDelta::default());
+    assert_eq!(store.publication_stage(), None);
+    assert_eq!(store.value_revision(), revision);
+    assert_eq!(store.get(shown), Some(&false.into()));
+    assert_eq!(tree.pending_actions().len(), queued);
+    assert!(tree.has_input_output());
+    assert!(!ingress.is_empty());
+
+    assert!(tree.cancel_exit_snapshot(exit));
+    let accepted = store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap();
+    let actions = accepted
+        .into_actions()
+        .map(|action| match action {
+            UiAction::Trigger { action, source, .. } => {
+                (source, store.action_interner().resolve(action).unwrap())
+            }
+            other => panic!("unexpected action {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actions,
+        [
+            (buttons[0], "source.clicked"),
+            (buttons[1], "binary.clicked")
+        ]
+    );
+    assert!(!tree.has_input_output());
+    assert!(ingress.is_empty());
+    assert!(source.named_node("detail").is_some());
+    assert!(
+        tree.node_theme_scope(binary.named_node("detail").unwrap())
+            .is_some()
+    );
+}
+
+#[test]
+fn mixed_publication_admits_new_theme_anchors_only_after_the_branch_reopens() {
+    use fret_core::layout::{LayoutPass, ViewportMetrics};
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let [shown, keep_panel] = ["shown", "keep_panel"].map(|name| store.path(name));
+    assert!(store.set(shown, false.into()));
+    assert!(store.set(keep_panel, true.into()));
+    let mut source = mount(
+        &mut tree,
+        &mut store,
+        "exiting_parent",
+        r#"@fret(1)
+extern readonly shown: Bool
+extern readonly keep_panel: Bool
+keyframes fade { from { opacity: 1.0 }; to { opacity: 0.0 } }
+export component Main() {
+    if keep_panel {
+        col &panel(w: 100px, h: 100px)
+            @animation(frames: fade, duration: 100ms, track: "fade", phase: .exit)
+    }
+    if shown { frame &detail }
+}
+"#,
+    );
+    let panel = source.named_node("panel").unwrap();
+    let mut binary = FretBundle::compile_single_module(
+        r##"@fret(1)
+extern readonly shown: Bool
+tokens Palette { ink: Color = #000 }
+theme light for Palette { ink = #fff }
+export component Main() {
+    if shown { col { frame &detail(bg: $Palette.ink) @theme(apply: light) } }
+}
+"##,
+    )
+    .unwrap()
+    .mount(
+        "Main",
+        &mut tree,
+        &mut store,
+        BundleMountOptions {
+            parent: Some(panel),
+            extern_paths: &[shown],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([120.0, 120.0])));
+    assert!(tree.bounds(panel).is_some());
+    assert!(tree.can_retain_exit(panel));
+    let _ = source.take_delta(&mut store);
+    let _ = binary.take_delta();
+    let ingress = store.enable_ingress();
+    ingress.submit(keep_panel, false.into());
+    ingress.submit(shown, true.into());
+
+    let error = store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap_err();
+    assert_eq!(source.named_node("panel"), Some(panel), "{error}");
+    assert!(
+        error
+            .message
+            .contains("theme anchor is inside an exiting snapshot"),
+        "{error}"
+    );
+    assert_eq!(source.named_node("detail"), None);
+    assert_eq!(binary.named_node("detail"), None);
+    assert!(tree.children(binary.root()).is_empty());
+    assert!(!tree.is_exiting_snapshot(panel));
+    assert_eq!(source.take_delta(&mut store), MountDelta::default());
+    assert_eq!(binary.take_delta(), MountDelta::default());
+    assert_eq!(store.get(shown), Some(&false.into()));
+    assert_eq!(store.get(keep_panel), Some(&true.into()));
+    assert!(!ingress.is_empty());
+
+    ingress.submit(shown, false.into());
+    store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap();
+    assert!(tree.is_exiting_snapshot(panel));
+    assert_eq!(tree.parent(binary.root()), Some(panel));
+    assert!(ingress.is_empty());
+
+    ingress.submit(keep_panel, true.into());
+    ingress.submit(shown, true.into());
+    store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap();
+    assert_eq!(source.named_node("panel"), Some(panel));
+    assert!(!tree.is_exiting_snapshot(panel));
+    assert_eq!(tree.parent(binary.root()), Some(panel));
+    assert!(source.named_node("detail").is_some());
+    let detail = binary.named_node("detail").unwrap();
+    assert!(tree.node_theme_scope(detail).is_some());
+    assert!(ingress.is_empty());
+}
+
+#[test]
+fn full_theme_pool_admits_mixed_additions_and_releases_in_either_parent_order() {
+    use fret_core::runtime::ThemeContextId;
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    const APP: &str = r##"@fret(1)
+extern readonly changed: Bool
+tokens Palette { ink: Color = #000 }
+theme tint for Palette { ink = #fff }
+export component Main() {
+    if changed { frame &added @theme(apply: tint) }
+}
+"##;
+    let donor = APP.replace("    if changed", "    if !changed {\n        frame &first @theme(apply: tint)\n        frame &second @theme(apply: tint)\n    }\n    if changed");
+    for source_first in [true, false] {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let changed = store.path("changed");
+        assert!(store.set(changed, false.into()));
+        let mut source = mount(&mut tree, &mut store, "scope_receiver", APP);
+        let mut binary = FretBundle::compile_single_module(&donor)
+            .unwrap()
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions {
+                    extern_paths: &[changed],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let before = ["first", "second"].map(|name| binary.named_node(name).unwrap());
+        let parent = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let later = if source_first {
+            binary.root()
+        } else {
+            source.root()
+        };
+        tree.append_child(parent, later).unwrap();
+        for _ in 0..(usize::from(u16::MAX) - 1) {
+            let node = tree.spawn(NodeKind::Box, NodeStyle::default());
+            assert!(
+                tree.mount_theme_scope(node, ThemeContextId(0), [0; 4])
+                    .is_some()
+            );
+        }
+        assert!(!tree.reserve_theme_scope_replacement(1, |_| false));
+        assert!(store.set(changed, true.into()));
+        store
+            .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+            .unwrap();
+        assert!(before.into_iter().all(|node| tree.kind(node).is_none()));
+        for node in [
+            source.named_node("added").unwrap(),
+            binary.named_node("added").unwrap(),
+        ] {
+            assert!(tree.node_theme_scope(node).is_some());
+        }
+        assert!(!tree.reserve_theme_scope_replacement(1, |_| false));
+    }
+}
+
+#[test]
+fn mixed_publication_swaps_portal_occupancy_at_quota_in_both_directions() {
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    const APP: &str = r#"@fret(1)
+extern readonly shown: Bool
+export component Main() {
+    stack &host(w: 100px, h: 100px) @portal_host(space: .local, clip: .panel, modal: .local) {
+        if shown { frame &popup(w: 20px, h: 20px) @portal(to: &host) }
+    }
+}
+"#;
+    let retained = APP.replace(
+        "if shown { frame &popup(w: 20px, h: 20px) @portal(to: &host) }",
+        "frame &popup(w: 20px, h: 20px, open: shown) @portal(to: &host)",
+    );
+    for (app, retains_node) in [(APP, false), (retained.as_str(), true)] {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let [source_open, binary_open] = ["shown", "binary_shown"].map(|name| store.path(name));
+        assert!(store.set(source_open, false.into()));
+        assert!(store.set(binary_open, false.into()));
+        let mut source = mount(&mut tree, &mut store, "overlay_swap", app);
+        let mut binary = FretBundle::compile_single_module(&app.replace("shown", "binary_shown"))
+            .unwrap()
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions {
+                    extern_paths: &[binary_open],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let lifetime = std::sync::Arc::new(());
+        tree.set_mount_interaction_limits(root, std::sync::Arc::downgrade(&lifetime), 1, 0)
+            .unwrap();
+        tree.append_child(root, source.root()).unwrap();
+        tree.append_child(root, binary.root()).unwrap();
+        let retained_nodes = [source.named_node("popup"), binary.named_node("popup")];
+        let ingress = store.enable_ingress();
+        for source_wins in [true, false, true] {
+            ingress.submit(source_open, source_wins.into());
+            ingress.submit(binary_open, (!source_wins).into());
+            store
+                .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+                .unwrap();
+            let nodes = [source.named_node("popup"), binary.named_node("popup")];
+            let winner = nodes[usize::from(!source_wins)].unwrap();
+            assert_eq!(tree.layer_surface(winner), Some(root));
+            assert!(tree.opening_id(winner).is_some());
+            assert_eq!(
+                tree.layers()
+                    .paint_order()
+                    .map(|layer| layer.root)
+                    .collect::<Vec<_>>(),
+                [winner]
+            );
+            if retains_node {
+                assert_eq!(nodes, retained_nodes);
+                let loser = nodes[usize::from(source_wins)].unwrap();
+                assert!(tree.opening_id(loser).is_none());
+            } else {
+                assert_eq!(nodes[usize::from(source_wins)], None);
+            }
+            assert!(ingress.is_empty());
+        }
+    }
+}
+
+#[test]
+fn mixed_publication_admits_openings_against_the_shared_mount_limit() {
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    const APP: &str = r#"@fret(1)
+extern readonly shown: Bool
+export component Main() {
+    stack &host(w: 100px, h: 100px) @portal_host(space: .local, clip: .panel, modal: .local) {
+        if shown { frame &popup(w: 20px, h: 20px) @portal(to: &host) }
+    }
+}
+"#;
+    let retained = APP.replace(
+        "if shown { frame &popup(w: 20px, h: 20px) @portal(to: &host) }",
+        "frame &popup(w: 20px, h: 20px, open: shown) @portal(to: &host)",
+    );
+    for (app, initially_present) in [(APP, false), (&retained, true)] {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let paths = ["shown", "binary_shown"].map(|name| store.path(name));
+        for path in paths {
+            assert!(store.set(path, false.into()));
+        }
+        let mut source = mount(&mut tree, &mut store, "overlay_quota", app);
+        let mut binary = FretBundle::compile_single_module(&app.replace("shown", "binary_shown"))
+            .unwrap()
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions {
+                    extern_paths: &paths[1..],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let lifetime = std::sync::Arc::new(());
+        tree.set_mount_interaction_limits(root, std::sync::Arc::downgrade(&lifetime), 1, 0)
+            .unwrap();
+        tree.append_child(root, source.root()).unwrap();
+        tree.append_child(root, binary.root()).unwrap();
+        let before = [source.named_node("popup"), binary.named_node("popup")];
+        assert_eq!(before.map(|node| node.is_some()), [initially_present; 2]);
+        let _ = source.take_delta(&mut store);
+        let _ = binary.take_delta();
+        let ingress = store.enable_ingress();
+        for path in paths {
+            ingress.submit(path, true.into());
+        }
+        let error = store
+            .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("Overlays limit of 1 exceeded"),
+            "{error}"
+        );
+        assert_eq!(source.take_delta(&mut store), MountDelta::default());
+        assert_eq!(binary.take_delta(), MountDelta::default());
+        assert!(tree.layers().paint_order().next().is_none());
+        assert_eq!(
+            [source.named_node("popup"), binary.named_node("popup")],
+            before
+        );
+        assert!(
+            paths
+                .into_iter()
+                .all(|path| store.get(path) == Some(&false.into()))
+        );
+        assert!(!ingress.is_empty());
+
+        tree.set_mount_interaction_limits(root, std::sync::Arc::downgrade(&lifetime), 2, 0)
+            .unwrap();
+        store
+            .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+            .unwrap();
+        assert!(ingress.is_empty());
+        let popups = [
+            source.named_node("popup").unwrap(),
+            binary.named_node("popup").unwrap(),
+        ];
+        for (node, previous) in popups.into_iter().zip(before) {
+            assert_eq!(tree.layer_surface(node), Some(root));
+            if let Some(previous) = previous {
+                assert_eq!(node, previous);
+            }
+        }
+    }
+}
+
+#[test]
+fn mixed_publication_checks_choreography_writers_before_projecting_peers() {
+    use fret_core::behaviors::MotionProperty;
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let [shown, playing] = ["shown", "playing"].map(|name| store.path(name));
+    assert!(store.set(shown, false.into()));
+    assert!(store.set(playing, false.into()));
+    let mut source = mount(
+        &mut tree,
+        &mut store,
+        "choreography_peer",
+        r#"@fret(1)
+extern readonly shown: Bool
+action clicked()
+export component Main() {
+    button &button { on click => emit clicked() }
+    if shown { frame &entered }
+}
+"#,
+    );
+    let mut binary = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly playing: Bool
+keyframes fade { from { opacity: 1.0 } to { opacity: 0.25 } }
+export component Main() {
+    choreography flow(playing) {
+        from false -> true { &card { play fade duration: 100ms curve: .linear } }
+    }
+    frame &card(opacity: 1.0)
+}
+"#,
+    )
+    .unwrap()
+    .mount(
+        "Main",
+        &mut tree,
+        &mut store,
+        BundleMountOptions {
+            extern_paths: &[playing],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let card = binary.named_node("card").unwrap();
+    let lease = tree
+        .lease_motion_sample(card, MotionProperty::Opacity)
+        .unwrap();
+    let button = source.named_node("button").unwrap();
+    assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Mouse));
+    let _ = source.take_delta(&mut store);
+    let _ = binary.take_delta();
+    let ingress = store.enable_ingress();
+    ingress.submit(shown, true.into());
+    ingress.submit(playing, true.into());
+    let error = store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap_err();
+    assert!(error.to_string().contains("exclusive writer"), "{error}");
+    assert_eq!(tree.children(source.root()), [button]);
+    assert_eq!(binary.named_node("card"), Some(card));
+    assert!(tree.motion_sample_lease_live(lease));
+    assert_eq!(source.take_delta(&mut store), MountDelta::default());
+    assert_eq!(binary.take_delta(), MountDelta::default());
+    assert!(tree.has_input_output());
+    assert!(!ingress.is_empty());
+    assert_eq!(store.get(shown), Some(&false.into()));
+    assert_eq!(store.get(playing), Some(&false.into()));
+
+    assert!(tree.release_motion_sample(lease));
+    let published = store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap();
+    assert_eq!(published.actions.len(), 1);
+    assert!(source.named_node("entered").is_some());
+    assert_eq!(binary.named_node("card"), Some(card));
+    assert!(ingress.is_empty());
+    assert!(!tree.has_input_output());
+}
+
+#[test]
+fn staged_window_swap_does_not_bypass_admission_of_other_dirty_bindings() {
+    use fret_core::behaviors::MotionProperty;
+    use fret_data::{
+        ValueKey,
+        patch::{VirtualAdapterSnapshot, VirtualAdapters, VirtualRowSize},
+        runtime::{BundleMountOptions, FretBundle},
+    };
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let [shown, playing] = ["shown", "playing"].map(|name| store.path(name));
+    assert!(store.set(shown, false.into()));
+    assert!(store.set(playing, false.into()));
+    let snapshot = |revision, keys: [u64; 2]| {
+        VirtualAdapterSnapshot::new(
+            1,
+            revision,
+            keys.into_iter()
+                .map(|key| (ValueKey::U64(key), i64::try_from(key).unwrap().into()))
+                .collect(),
+            0..2,
+            VirtualRowSize::Fixed(20.0),
+        )
+        .unwrap()
+    };
+    let mut adapters = VirtualAdapters::default();
+    adapters.insert("items", snapshot(1, [7, 8])).unwrap();
+    let mut source = parse_blueprint(
+        r#"@fret(1)
+extern readonly items: VirtualAdapter<Int>
+extern readonly playing: Bool
+action clicked()
+keyframes fade { from { opacity: 1.0 } to { opacity: 0.25 } }
+export component Main() {
+    choreography flow(playing) {
+        from false -> true { &card { play fade duration: 100ms curve: .linear } }
+    }
+    button &card(opacity: 1.0) { on click => emit clicked() }
+    scroll_view &list(w: 120px, h: 80px) {
+        for item in @virtual(items, extent: 20px, capacity: 2, overscan: 0) {
+            text(f"{item}")
+        }
+    }
+}
+"#,
+    )
+    .unwrap()
+    .compile(&[])
+    .unwrap()
+    .mount_with_virtual_adapters(
+        &mut tree,
+        &mut store,
+        "Main",
+        MountOptions {
+            track_changes: true,
+            ..Default::default()
+        },
+        adapters,
+    )
+    .unwrap();
+    let mut binary = FretBundle::compile_single_module(CONDITIONAL)
+        .unwrap()
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[shown],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    tree.append_child(binary.root(), source.root()).unwrap();
+    store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap();
+    let _ = source.take_delta(&mut store);
+    let _ = binary.take_delta();
+    let list = source.named_node("list").unwrap();
+    let [first, second]: [_; 2] = tree.children(list).try_into().unwrap();
+    let card = source.named_node("card").unwrap();
+    let lease = tree
+        .lease_motion_sample(card, MotionProperty::Opacity)
+        .unwrap();
+    assert!(tree.trigger(card, &EventKind::Click, ChangeSource::Mouse));
+    source
+        .set_virtual_adapter("items", snapshot(2, [8, 7]))
+        .unwrap();
+    let ingress = store.enable_ingress();
+    ingress.submit(shown, true.into());
+    ingress.submit(playing, true.into());
+
+    let error = store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap_err();
+    assert!(error.to_string().contains("exclusive writer"), "{error}");
+    assert_eq!(tree.children(list), [first, second]);
+    assert!(binary.named_node("detail").is_none());
+    assert_eq!(source.take_delta(&mut store), MountDelta::default());
+    assert_eq!(binary.take_delta(), MountDelta::default());
+    assert!(tree.has_input_output());
+    assert!(!ingress.is_empty());
+    assert_eq!(store.get(shown), Some(&false.into()));
+    assert_eq!(store.get(playing), Some(&false.into()));
+
+    assert!(tree.release_motion_sample(lease));
+    let published = store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap();
+    assert_eq!(published.actions.len(), 1);
+    assert_eq!(tree.children(list), [second, first]);
+    assert!(binary.named_node("detail").is_some());
+    assert!(ingress.is_empty());
+    assert!(!tree.has_input_output());
+}
+
+#[test]
+fn mixed_publication_checks_portals_against_the_live_interaction_mount() {
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let shown = store.path("shown");
+    assert!(store.set(shown, false.into()));
+    let mut source = mount(&mut tree, &mut store, "portal_peer", CONDITIONAL);
+    let mut binary = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly shown: Bool
+export component Main() {
+    stack &host(w: 100px, h: 100px) @portal_host(space: .local, clip: .panel, modal: .surface) {
+        if shown { frame &popup(w: 20px, h: 20px, layer: .modal) @portal(to: &host) }
+    }
+}
+"#,
+    )
+    .unwrap()
+    .mount(
+        "Main",
+        &mut tree,
+        &mut store,
+        BundleMountOptions {
+            extern_paths: &[shown],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let restricted = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let lifetime = std::sync::Arc::new(());
+    tree.set_mount_interaction_limits(restricted, std::sync::Arc::downgrade(&lifetime), 2, 0)
+        .unwrap();
+    tree.append_child(restricted, binary.root()).unwrap();
+    let _ = source.take_delta(&mut store);
+    let _ = binary.take_delta();
+    let ingress = store.enable_ingress();
+    ingress.submit(shown, true.into());
+
+    assert!(
+        store
+            .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+            .is_err()
+    );
+    assert_eq!(source.take_delta(&mut store), MountDelta::default());
+    assert_eq!(binary.take_delta(), MountDelta::default());
+    assert!(source.named_node("detail").is_none());
+    assert!(binary.named_node("popup").is_none());
+    assert!(tree.layers().paint_order().next().is_none());
+    assert_eq!(store.get(shown), Some(&false.into()));
+    assert!(!ingress.is_empty());
+
+    tree.detach_subtree(binary.root()).unwrap();
+    store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap();
+    assert!(source.named_node("detail").is_some());
+    assert_eq!(
+        tree.layer_surface(binary.named_node("popup").unwrap()),
+        Some(binary.root())
+    );
+    assert!(ingress.is_empty());
+}
+
+#[test]
+fn mixed_publication_installs_query_scopes_after_the_candidate_style() {
+    use fret_core::layout::{Display, LayoutPass, ViewportMetrics};
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let shown = store.path("shown");
+    assert!(store.set(shown, false.into()));
+    let mut source = mount(&mut tree, &mut store, "query_peer", CONDITIONAL);
+    let mut binary = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly shown: Bool
+export component Main() {
+    col &host(w: 120px, h: 80px) @container(axis: .inline) {
+        if shown {
+            frame &reader(w: 20px, h: 20px) {
+                when container.w > 100px { w: 44px }
+            }
+        }
+    }
+}
+"#,
+    )
+    .unwrap()
+    .mount(
+        "Main",
+        &mut tree,
+        &mut store,
+        BundleMountOptions {
+            extern_paths: &[shown],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let host = binary.named_node("host").unwrap();
+    tree.node_mut(host)
+        .unwrap()
+        .edit_style(|style| style.display = Display::Contents)
+        .unwrap();
+    assert_eq!(tree.layout_display(host), Some(Display::Contents));
+
+    let ingress = store.enable_ingress();
+    ingress.submit(shown, true.into());
+    store
+        .publish_frame_with_bundles(&mut tree, [&mut source], [&mut binary])
+        .unwrap();
+
+    assert!(ingress.is_empty());
+    assert!(source.named_node("detail").is_some());
+    assert_eq!(binary.named_node("host"), Some(host));
+    let reader = binary.named_node("reader").unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([240.0, 120.0])));
+    assert_eq!(tree.container_query_matches(host), Some(1));
+    assert_eq!(tree.bounds(reader).unwrap().width, 44.0);
+}
+
+#[test]
+fn direct_bundle_batch_keeps_the_frame_mod_quota_diagnostic() {
+    use fret_core::{
+        ModFrameUsage,
+        runtime::{ModRuntimeState, ModRuntimeUsage},
+    };
+    use fret_data::runtime::FretBundle;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let bundle =
+        FretBundle::compile_single_module("@fret(1)\nexport component Main() { frame }").unwrap();
+    let mut first = bundle
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let mut second = bundle
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let mod_id = tree.register_mod_runtime(ModFrameUsage::default());
+    let usage = ModFrameUsage {
+        resources: ModRuntimeUsage {
+            offscreen_layers: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(
+        tree.record_mod_runtime_usage(mod_id, usage),
+        Some(ModRuntimeState::Quarantined)
+    );
+    store
+        .publish_frame_with_bundles(&mut tree, [], [&mut first, &mut second])
+        .unwrap();
+    let diagnostics = tree.last_mod_frame_diagnostics();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].mod_id, mod_id);
+    assert_eq!(diagnostics[0].diagnostic.code, "W603");
+    assert!(tree.kind(first.root()).is_some());
+    assert!(tree.kind(second.root()).is_some());
+}
+
+#[test]
+fn parent_slot_removal_retires_a_direct_bundle_once() {
+    use fret_data::runtime::{BundleError, BundleMountOptions, FretBundle};
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut parent = mount(
+        &mut tree,
+        &mut store,
+        "parent",
+        r#"@fret(1)
+state shown: Bool = true
+component Pane() { col { host_slot(key: "child") } }
+export component Main() {
+    col { Pane &first(); if shown { Pane &second() } }
+}
+"#,
+    );
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+action clicked()
+component Pane() { col { host_slot(key: "child") } }
+export component Main() {
+    col { Pane &first(); Pane &second(); button &button { on click => emit clicked() } }
+}
+"#,
+    )
+    .unwrap();
+    let mut child = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                actions: &["clicked"],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let parent_owner = parent.named_node("second").unwrap();
+    let parent_slot = parent.host_slot_in(parent_owner, "child").unwrap();
+    assert_eq!(parent.host_slots("child").len(), 2);
+    tree.append_child(parent_slot, child.root()).unwrap();
+    let [first, second, button] =
+        ["first", "second", "button"].map(|name| child.named_node(name).unwrap());
+    let a = tree.children(first)[0];
+    let b = tree.children(second)[0];
+    assert_eq!(child.host_slot("child"), Some(a));
+    assert_eq!(child.host_slots("child"), [a, b]);
+    assert_eq!(child.host_slot_in(second, "child"), Some(b));
+    assert_eq!(child.host_slot_in(parent_owner, "child"), None);
+    child.take_delta();
+    assert!(!child.retire_if_root_lost(&mut tree, &mut store).unwrap());
+    let foreign_tree = child.retire_if_root_lost(&mut UiTree::new(), &mut store);
+    let foreign_store = child.retire_if_root_lost(&mut tree, &mut DataStore::new());
+    for error in [foreign_tree, foreign_store] {
+        assert!(
+            matches!(error, Err(BundleError::Mount { code: "E609", .. })),
+            "{error:?}"
+        );
+    }
+    let shown = parent.state_path(None, "shown").unwrap();
+    assert!(store.set(shown, false.into()));
+    parent.flush(&mut tree, &mut store).unwrap();
+    assert!(tree.kind(button).is_none());
+    assert!(child.retire_if_root_lost(&mut tree, &mut store).unwrap());
+    let mut removed = child.take_delta().removed;
+    removed.sort_unstable();
+    let mut expected = [a, b, first, second, button];
+    expected.sort_unstable();
+    assert!(
+        expected
+            .iter()
+            .all(|node| removed.binary_search(node).is_ok())
+    );
+    assert!(!child.retire_if_root_lost(&mut tree, &mut store).unwrap());
+    assert!(child.take_delta().removed.is_empty());
+    assert!(child.host_slots("child").is_empty());
+    assert_eq!(parent.host_slots("child").len(), 1);
+    child.unmount(&mut tree, &mut store).unwrap();
 }

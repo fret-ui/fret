@@ -67,6 +67,44 @@ struct Scope {
     needs_refresh: bool,
 }
 
+impl Scope {
+    fn exact_sample(&self, tree: &UiTree, host: NodeId) -> Option<(u64, Option<[f32; 2]>)> {
+        if self.exact_readers.is_empty() {
+            return None;
+        }
+        let geometry = tree.surface_geometry_revision(host);
+        (self.geometry_revision != geometry || self.settled.is_none()).then(|| {
+            let size = tree
+                .local_bounds(host)
+                .map(|bounds| [bounds.width, bounds.height]);
+            (geometry, size)
+        })
+    }
+
+    fn changed_axes(&self, next: Option<[f32; 2]>) -> u8 {
+        [0, 1].into_iter().fold(0u8, |bits, axis| {
+            bits | (u8::from(self.settled.map(|size| size[axis]) != next.map(|size| size[axis]))
+                << axis)
+        })
+    }
+
+    fn changed_breakpoints(&self, mask: u8) -> u8 {
+        self.mask.map_or(u8::MAX, |previous| previous ^ mask)
+    }
+
+    fn has_pending_readers(&self, tree: &UiTree, host: NodeId) -> bool {
+        self.exact_sample(tree, host).is_some_and(|(_, next)| {
+            let axes = self.changed_axes(next);
+            self.exact_readers.iter().any(|&(_, mask)| mask & axes != 0)
+        }) || tree.container_query_matches(host).is_some_and(|mask| {
+            let changed = self.changed_breakpoints(mask);
+            self.subscribers
+                .iter()
+                .any(|subscriber| subscriber.bits & changed != 0)
+        })
+    }
+}
+
 #[derive(Default)]
 struct Definition {
     scope: ContainerQueryScope,
@@ -120,8 +158,61 @@ impl Queries {
             .collect()
     }
 
-    pub(super) fn clear_staging_scopes(&mut self) {
-        *self = Self::with_settled_extents(std::mem::take(&mut self.staged_extents));
+    pub(super) fn rebind(
+        &mut self,
+        ids: &BTreeMap<NodeId, NodeId>,
+        previous: &Self,
+        tree: &mut UiTree,
+    ) -> Result<Vec<NodeId>, BundleError> {
+        for subscriber in self.subscribers.values_mut() {
+            subscriber.hosts = subscriber.hosts.map(|host| host.map(|host| ids[&host]));
+            for declaration in &mut subscriber.declarations {
+                declaration.conjunction_host = declaration.conjunction_host.map(|host| ids[&host]);
+            }
+        }
+        let mut install = Vec::new();
+        for (staged, mut scope) in std::mem::take(&mut self.scopes) {
+            let host = ids[&staged];
+            if let Some(definition) = &mut scope.definition {
+                for rule in &mut definition.rules {
+                    rule.target = ids[&rule.target];
+                }
+            }
+            if let Some(prior) = previous.scopes.get(&host) {
+                scope.settled = prior.settled;
+                scope.geometry_revision = prior.geometry_revision;
+                if scope.definition == prior.definition {
+                    scope.mask = prior.mask;
+                    self.scopes.insert(host, scope);
+                    continue;
+                }
+            }
+            install.push(host);
+            self.scopes.insert(host, scope);
+        }
+        for (&host, prior) in &previous.scopes {
+            if prior.definition.is_some()
+                && tree.kind(host).is_some()
+                && self.scopes.get(&host).map(|scope| &scope.definition) != Some(&prior.definition)
+            {
+                tree.set_container_query_scope(host, None)
+                    .map_err(tree_error)?;
+            }
+        }
+        self.layout_revision = previous.layout_revision;
+        Ok(install)
+    }
+
+    pub(super) fn publish_rebound(
+        &self,
+        tree: &mut UiTree,
+        hosts: Vec<NodeId>,
+    ) -> Result<(), BundleError> {
+        for host in hosts {
+            tree.set_container_query_scope(host, self.scopes[&host].definition.clone())
+                .map_err(tree_error)?;
+        }
+        Ok(())
     }
 
     pub(super) fn clear_staged_extents(&mut self) {
@@ -153,8 +244,8 @@ impl Queries {
         let matched = declaration
             .conjunction_host
             .and_then(|host| tree.container_query_matches(host))
-            .is_some_and(|mask| mask & (1 << projection.breakpoint) != 0);
-        (projection.native_layout, Some(matched))
+            .map(|mask| mask & (1 << projection.breakpoint) != 0);
+        (projection.native_layout, matched)
     }
 
     pub(super) fn extents(&self, index: usize, identity: u64, tree: &UiTree) -> [Option<f32>; 2] {
@@ -178,19 +269,9 @@ impl Queries {
         }
         self.layout_revision = revision;
         for (&host, scope) in &mut self.scopes {
-            let geometry = tree.surface_geometry_revision(host);
-            if !scope.exact_readers.is_empty()
-                && (scope.geometry_revision != geometry || scope.settled.is_none())
-            {
+            if let Some((geometry, next)) = scope.exact_sample(tree, host) {
+                let axes = scope.changed_axes(next);
                 scope.geometry_revision = geometry;
-                let next = tree
-                    .local_bounds(host)
-                    .map(|bounds| [bounds.width, bounds.height]);
-                let axes = [0, 1].into_iter().fold(0u8, |bits, axis| {
-                    bits | (u8::from(
-                        scope.settled.map(|size| size[axis]) != next.map(|size| size[axis]),
-                    ) << axis)
-                });
                 scope.settled = next;
                 for &(node, mask) in &scope.exact_readers {
                     if axes & mask != 0 {
@@ -201,7 +282,8 @@ impl Queries {
             let Some(mask) = tree.container_query_matches(host) else {
                 continue;
             };
-            let changed = scope.mask.replace(mask).map_or(u8::MAX, |old| old ^ mask);
+            let changed = scope.changed_breakpoints(mask);
+            scope.mask = Some(mask);
             for subscriber in &scope.subscribers {
                 if subscriber.bits & changed != 0 {
                     dirty.mark_node(subscriber.node);
@@ -215,7 +297,7 @@ impl Queries {
         mount: &MountedBundle,
         index: usize,
         mut link: impl FnMut(usize, u32),
-    ) -> Option<bool> {
+    ) -> Option<SmallVec<[pools::Address; 2]>> {
         let subscriber = self.subscribers.get(&index)?;
         let node = &mount.nodes[index];
         let mut alignment = false;
@@ -248,12 +330,17 @@ impl Queries {
                 }
             }
         }
-        Some(subscriber.declarations.iter().any(|declaration| {
-            declaration
-                .tests
+        Some(
+            subscriber
+                .declarations
                 .iter()
-                .any(|test| matches!(test.threshold, Threshold::Token { .. }))
-        }))
+                .flat_map(|declaration| &declaration.tests)
+                .filter_map(|test| match test.threshold {
+                    Threshold::Token { schema, slot } => Some((schema, slot)),
+                    _ => None,
+                })
+                .collect(),
+        )
     }
 
     pub(super) fn invalidate_definitions(&mut self, index: usize) {
@@ -482,11 +569,22 @@ fn container_axes(bundle: &FretBundle, dag: u32) -> u8 {
 }
 
 impl MountedBundle {
+    pub(crate) fn has_pending_container_feedback(&self, tree: &UiTree, surface: NodeId) -> bool {
+        self.tree == tree.id()
+            && self.queries.layout_revision != tree.settled_layout_revision()
+            && self.queries.scopes.iter().any(|(&host, scope)| {
+                tree.kind(host).is_some()
+                    && scope.has_pending_readers(tree, host)
+                    && (tree.interaction_root(host) == surface
+                        || std::iter::successors(Some(host), |&node| tree.parent(node))
+                            .any(|node| node == surface))
+            })
+    }
+
     pub(super) fn install_queries(
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        previous: Option<&Self>,
     ) -> Result<(), BundleError> {
         let mut queries = Queries::default();
         let mut branch_axes = FxHashMap::<usize, u8>::default();
@@ -595,8 +693,7 @@ impl MountedBundle {
                 );
             }
         }
-        // Only records from this mount's live registry can keep or clear a core scope.
-        let prev_queries = previous.map_or(&self.queries, |previous| &previous.queries);
+        let prev_queries = &self.queries;
         queries.layout_revision = prev_queries.layout_revision;
         for (&host, previous) in &prev_queries.scopes {
             if let Some(scope) = queries.scopes.get_mut(&host) {

@@ -40,7 +40,22 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl BundleChanges {
+    #[cfg(all(test, feature = "source"))]
+    pub(crate) fn has_readers(&self, path: PathId) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|readers| lock(readers).contains_key(&path))
+    }
+
     pub(crate) fn subscribe(&mut self, paths: Vec<PathId>) -> Option<Subscription> {
+        self.subscribe_filtered(paths, |_| true)
+    }
+
+    pub(crate) fn subscribe_filtered(
+        &mut self,
+        paths: Vec<PathId>,
+        mut active: impl FnMut(PathId) -> bool,
+    ) -> Option<Subscription> {
         if paths.is_empty() {
             return None;
         }
@@ -53,10 +68,12 @@ impl BundleChanges {
         drop(lock(&inbox));
         let mut readers = lock(source);
         for (index, &path) in paths.iter().enumerate() {
-            readers.entry(path).or_default().push(Reader {
-                inbox: Arc::downgrade(&inbox),
-                index,
-            });
+            if active(path) {
+                readers.entry(path).or_default().push(Reader {
+                    inbox: Arc::downgrade(&inbox),
+                    index,
+                });
+            }
         }
         Some(Subscription {
             source: Arc::downgrade(source),
@@ -77,7 +94,38 @@ impl BundleChanges {
 }
 
 impl Subscription {
-    #[cfg(feature = "source")]
+    pub(crate) fn set_active(&self, path: PathId, active: bool) {
+        let Some(source) = self.source.upgrade() else {
+            return;
+        };
+        let mut readers = lock(&source);
+        if active {
+            if let Ok(index) = self.paths.binary_search(&path) {
+                readers.entry(path).or_default().push(Reader {
+                    inbox: Arc::downgrade(&self.inbox),
+                    index,
+                });
+            }
+        } else {
+            self.remove_reader(&mut readers, path);
+        }
+    }
+
+    pub(crate) fn drain_paths(&self, mut consume: impl FnMut(PathId)) {
+        self.drain(|index| consume(self.paths[index]));
+    }
+
+    fn remove_reader(&self, readers: &mut FxHashMap<PathId, SmallVec<[Reader; 1]>>, path: PathId) {
+        if let std::collections::hash_map::Entry::Occupied(mut entry) = readers.entry(path) {
+            entry
+                .get_mut()
+                .retain(|reader| reader.inbox.as_ptr() != Arc::as_ptr(&self.inbox));
+            if entry.get().is_empty() {
+                entry.remove();
+            }
+        }
+    }
+
     pub(crate) fn reads(&self, path: PathId) -> bool {
         self.paths.binary_search(&path).is_ok()
     }
@@ -113,15 +161,8 @@ impl Drop for Subscription {
             return;
         };
         let mut readers = lock(&source);
-        for path in &self.paths {
-            if let std::collections::hash_map::Entry::Occupied(mut entry) = readers.entry(*path) {
-                entry
-                    .get_mut()
-                    .retain(|reader| reader.inbox.as_ptr() != Arc::as_ptr(&self.inbox));
-                if entry.get().is_empty() {
-                    entry.remove();
-                }
-            }
+        for &path in &self.paths {
+            self.remove_reader(&mut readers, path);
         }
     }
 }

@@ -1036,7 +1036,9 @@ export component Main() {
     mounted.flush(&mut tree, &mut store).unwrap();
     assert_eq!(mounted.tag(second), None);
     assert_eq!(mounted.active_prop(&store, second, "z-index"), None);
-    assert_eq!(mounted.take_delta(&mut store).removed, [second]);
+    let delta = mounted.take_delta(&mut store);
+    assert_eq!(delta.removed, [second]);
+    assert_eq!(delta.dirty_parents, [mounted.root()]);
     assert_eq!(mounted.unmount(&mut tree, &mut store).removed, [id]);
 }
 
@@ -2681,7 +2683,9 @@ export component Main() { frame &tools }"#,
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(mount.take_delta(&mut store).removed, [slot]);
+    let delta = mount.take_delta(&mut store);
+    assert_eq!(delta.removed, [slot]);
+    assert_eq!(delta.dirty_parents, [mount.root()]);
     assert!(tree.kind(child).is_none());
     assert!(tree.kind(slot).is_none());
     assert!(mount.check_ownership(&tree).next().is_none());
@@ -4077,7 +4081,7 @@ fn authored_hud_can_pass_through_and_style_a_composite_press() {
             r##"@fret(1)
 action wheel() = "hud.wheel"
 action activate() = "hud.activate"
-skin Trigger {{ when .active {{ bg: #336699 }} }}
+skin Trigger {{ when .pressed {{ bg: #336699 }} }}
 export component Main() {{
     col &hud(w: 100px, h: 60px, hit: .passthrough) {{
         on wheel => emit wheel()

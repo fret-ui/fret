@@ -1,5 +1,7 @@
 //! Hostless frame processing shared by embedded surfaces and headless harnesses.
 
+use std::convert::Infallible;
+
 use fret_core::{
     ActionId, AuthoredEvent, ChangeReason, CoreEditProposal, EditMode, EditPhase, NodeId, NodeKind,
     OccupantId, SurfaceMapping, TransactionId, UiAction, UiTree, WriterAuthority,
@@ -15,6 +17,7 @@ use smol_str::SmolStr;
 use crate::{
     BlueprintError, DataStore, SurfaceEnvironment,
     patch::{MountedBlueprint, PublicationStage, PublishBatchId},
+    runtime::MountedBundle,
 };
 
 /// Actions ready for host delivery after a successful atomic publication.
@@ -29,6 +32,13 @@ pub struct PublishedBatch {
     /// Terminal edit outcomes published by settlement.
     pub settlements: Vec<EditSettlement>,
 }
+
+/// Source and direct mounts participating in post-layout publication.
+#[doc(hidden)]
+pub type LayoutFeedbackMounts<'a, 'mount> = (
+    &'a mut [&'mount mut MountedBlueprint],
+    &'a mut [&'mount mut MountedBundle],
+);
 
 impl PublishedBatch {
     /// Returns the stage assigned to a published batch.
@@ -486,15 +496,81 @@ impl SurfaceFrame<'_> {
         })
     }
 
+    /// Presents already published bundles with bounded layout feedback before paint.
+    /// The integration reconciles the bundle group and synchronizes its controllers.
+    #[doc(hidden)]
+    pub fn finish_with_bundle_context<'overlay, T>(
+        self,
+        input: SurfaceFrameInput,
+        bundles: &mut [&mut MountedBundle],
+        context: T,
+        layout: impl FnMut(&mut T, SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
+        mut publish: impl FnMut(
+            &mut T,
+            &mut UiTree,
+            &mut DataStore,
+            &mut [&mut MountedBundle],
+        ) -> Result<(), BlueprintError>,
+        overlay: impl FnOnce(T) -> Option<&'overlay mut dyn PaintOverlay>,
+    ) -> Result<SurfaceFrameResult, BlueprintError> {
+        self.finish_with_mount_context(
+            input,
+            (&mut [], bundles),
+            context,
+            layout,
+            |context, tree, store, (_, bundles)| publish(context, tree, store, bundles),
+            overlay,
+        )
+    }
+
+    /// Presents already published mounts with bounded layout feedback before paint.
+    #[doc(hidden)]
+    pub fn finish_with_mount_context<'overlay, T>(
+        self,
+        input: SurfaceFrameInput,
+        mounts: LayoutFeedbackMounts<'_, '_>,
+        mut context: T,
+        mut layout: impl FnMut(&mut T, SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
+        publish: impl FnMut(
+            &mut T,
+            &mut UiTree,
+            &mut DataStore,
+            LayoutFeedbackMounts<'_, '_>,
+        ) -> Result<(), BlueprintError>,
+        overlay: impl FnOnce(T) -> Option<&'overlay mut dyn PaintOverlay>,
+    ) -> Result<SurfaceFrameResult, BlueprintError> {
+        self.try_finish_with_layout(input, |frame| {
+            layout(&mut context, input, frame.tree, frame.text);
+            settle_layout_feedback(
+                (frame.tree, frame.store, frame.text),
+                input,
+                mounts,
+                &mut context,
+                layout,
+                publish,
+            )?;
+            Ok(overlay(context))
+        })
+    }
+
     fn finish_with_layout<'overlay>(
-        mut self,
+        self,
         input: SurfaceFrameInput,
         layout: impl FnOnce(&mut Self) -> Option<&'overlay mut dyn PaintOverlay>,
     ) -> SurfaceFrameResult {
+        self.try_finish_with_layout(input, |frame| Ok::<_, Infallible>(layout(frame)))
+            .unwrap_or_else(|never| match never {})
+    }
+
+    fn try_finish_with_layout<'overlay, E>(
+        mut self,
+        input: SurfaceFrameInput,
+        layout: impl FnOnce(&mut Self) -> Result<Option<&'overlay mut dyn PaintOverlay>, E>,
+    ) -> Result<SurfaceFrameResult, E> {
         use fret_core::{FrameStage, WakeDemand};
 
         self.store.advance_frame(self.tree, input);
-        let overlay = layout(&mut self);
+        let overlay = layout(&mut self)?;
         self.store.sync_material_paint(self.tree);
         self.tree.reconcile_active_pointer_hover();
         let now = self.tree.frame_monotonic_ns();
@@ -541,11 +617,11 @@ impl SurfaceFrame<'_> {
             self.tree
                 .flush_diagnostics(epoch, FrameStage::ProjectionAndPresent);
         }
-        SurfaceFrameResult {
+        Ok(SurfaceFrameResult {
             repainted,
             motion_busy: wake.demand == WakeDemand::ContinuousFrame,
             wake: wake.demand,
-        }
+        })
     }
 
     /// Settles proved layout dependencies, then delivers focus requests against the final geometry.
@@ -566,18 +642,69 @@ fn settle_container_metrics(
     input: SurfaceFrameInput,
     mut layout: impl FnMut(SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
 ) {
-    if store.pending_layout_feedback(tree, input.root, true) {
-        // Each binding consumes an individual metric at most once per independent layout revision.
-        // Restricted mounts have already reserved the paint demand of every possible declaration.
-        for _ in 0..store.layout_feedback_bound(tree) {
-            store.flush(tree);
-            layout(input, tree, text);
-            if !store.pending_layout_feedback(tree, input.root, true) {
-                break;
+    settle_layout_feedback(
+        (tree, store, text),
+        input,
+        (&mut [], &mut []),
+        &mut (),
+        |(), input, tree, text| layout(input, tree, text),
+        |(), _, _, _| Ok::<_, Infallible>(()),
+    )
+    .unwrap_or_else(|never| match never {});
+}
+
+const BUNDLE_LAYOUT_FEEDBACK_LIMIT: usize = 4;
+
+fn settle_layout_feedback<T, E>(
+    (tree, store, text): (&mut UiTree, &mut DataStore, &mut TextLayoutCache),
+    input: SurfaceFrameInput,
+    (mounts, bundles): LayoutFeedbackMounts<'_, '_>,
+    context: &mut T,
+    mut layout: impl FnMut(&mut T, SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
+    mut publish: impl FnMut(
+        &mut T,
+        &mut UiTree,
+        &mut DataStore,
+        LayoutFeedbackMounts<'_, '_>,
+    ) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut binding_passes = None;
+    let mut bundle_passes = 0;
+    loop {
+        let pending = mounts
+            .iter()
+            .any(|mount| mount.has_pending_container_feedback(tree, input.root))
+            || bundles
+                .iter()
+                .any(|bundle| bundle.has_pending_container_feedback(tree, input.root));
+        let project = pending && bundle_passes < BUNDLE_LAYOUT_FEEDBACK_LIMIT;
+        let mut relayout = false;
+        if project {
+            tree.with_layout_feedback(|tree| publish(context, tree, store, (mounts, bundles)))?;
+            text.prune_removed(tree);
+            bundle_passes += 1;
+            relayout = !tree.has_settled_surface_layout(input.root);
+        }
+
+        if store.pending_layout_feedback(tree, input.root, true) {
+            // Each binding consumes a metric at most once per independent layout revision.
+            let remaining = binding_passes.get_or_insert_with(|| store.layout_feedback_bound(tree));
+            if *remaining != 0 {
+                *remaining -= 1;
+                store.flush(tree);
+                relayout = true;
             }
         }
+        if !relayout {
+            if pending && !project {
+                tree.request_anim_frame(input.root);
+            }
+            break;
+        }
+        layout(context, input, tree, text);
     }
     store.settle_focus_requests(tree, Some(input.root));
+    Ok(())
 }
 
 #[cfg(test)]

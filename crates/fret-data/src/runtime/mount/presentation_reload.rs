@@ -337,7 +337,7 @@ impl MountedBundle {
         if entry != self.entry.name
             || !self.same_mount_options(options)
             || !self.same_linkage(bundle)
-            || dirty.paths_changed()
+            || dirty.paths_changed(self)
             || self.has_structure && dirty.structure_inputs_changed(self, tree)
             || !self.pseudo_previews.is_empty()
             || self.bus.externs.values().any(|external| {
@@ -776,13 +776,17 @@ impl MountedBundle {
         self.bundle = bundle;
         if let Some(pools) = pools {
             self.pools = pools;
+            #[cfg(feature = "source")]
+            if let Some(owner) = self.publication_owner() {
+                self.refresh_token_readbacks(store, owner);
+            }
         } else if let Some(base) = static_ink_base {
             Arc::make_mut(&mut self.pools).counts.static_ink_base = base;
         }
         if let Some(base) = static_ink_base {
             self.end.static_ink_base = base;
         }
-        self.publish_presentation_nodes(tree, nodes)?;
+        self.publish_presentation_nodes(tree, store, nodes)?;
         self.publish_motion_faults(store);
         if relink {
             let previous = self.invalidation.take();

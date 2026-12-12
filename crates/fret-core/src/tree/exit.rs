@@ -232,7 +232,13 @@ impl UiTree {
     pub fn is_exiting_snapshot(&self, id: NodeId) -> bool {
         !self.exit_snapshots.roots.is_empty()
             && std::iter::successors(Some(id), |&node| self.parent(node))
-                .any(|node| self.exit_snapshots.roots.contains_key(node))
+                .any(|node| self.is_exit_snapshot_root(node))
+    }
+
+    /// Tests the node itself when admitting a change to its ancestor chain.
+    #[doc(hidden)]
+    pub fn is_exit_snapshot_root(&self, id: NodeId) -> bool {
+        self.exit_snapshots.roots.contains_key(id)
     }
 
     /// Frozen layout-space bounds for an exit presentation root or its separately presented portal.

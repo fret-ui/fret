@@ -206,7 +206,7 @@ impl Projection<'_> {
     pub(super) fn apply_builtin(
         &mut self,
         prop: BuiltinProp,
-        binding: Binding,
+        binding: Option<Binding>,
         input: &Inputs<'_>,
         node: &Retained,
         value: vm::ValueRef<'_>,
@@ -276,32 +276,34 @@ impl Projection<'_> {
             }
             SplitScope => self.split = self.split_config(value),
             Role | A11yRole => {
-                self.semantic_role = authored_name(value, SemanticsRole::AUTHORED_NAMES)
-                    .and_then(SemanticsRole::from_name)
-                    .or_else(|| {
-                        enum_value(
-                            value,
-                            &[
-                                ("column_header", SemanticsRole::ColumnHeader),
-                                ("list_item", SemanticsRole::ListItem),
-                                ("tree_item", SemanticsRole::TreeItem),
-                                ("grid_cell", SemanticsRole::GridCell),
-                                ("menu_bar", SemanticsRole::MenuBar),
-                                ("menu_item", SemanticsRole::MenuItem),
-                                ("menu_item_checkbox", SemanticsRole::MenuItemCheckBox),
-                                ("menu_item_radio", SemanticsRole::MenuItemRadio),
-                                ("radio_group", SemanticsRole::RadioGroup),
-                                ("tab_list", SemanticsRole::Tabs),
-                                ("tab_panel", SemanticsRole::TabPanel),
-                                ("spin_button", SemanticsRole::SpinButton),
-                                ("alert_dialog", SemanticsRole::AlertDialog),
-                                ("progress_bar", SemanticsRole::ProgressIndicator),
-                            ],
-                        )
-                    });
+                self.semantics.role = Some(
+                    authored_name(value, SemanticsRole::AUTHORED_NAMES)
+                        .and_then(SemanticsRole::from_name)
+                        .or_else(|| {
+                            enum_value(
+                                value,
+                                &[
+                                    ("column_header", SemanticsRole::ColumnHeader),
+                                    ("list_item", SemanticsRole::ListItem),
+                                    ("tree_item", SemanticsRole::TreeItem),
+                                    ("grid_cell", SemanticsRole::GridCell),
+                                    ("menu_bar", SemanticsRole::MenuBar),
+                                    ("menu_item", SemanticsRole::MenuItem),
+                                    ("menu_item_checkbox", SemanticsRole::MenuItemCheckBox),
+                                    ("menu_item_radio", SemanticsRole::MenuItemRadio),
+                                    ("radio_group", SemanticsRole::RadioGroup),
+                                    ("tab_list", SemanticsRole::Tabs),
+                                    ("tab_panel", SemanticsRole::TabPanel),
+                                    ("spin_button", SemanticsRole::SpinButton),
+                                    ("alert_dialog", SemanticsRole::AlertDialog),
+                                    ("progress_bar", SemanticsRole::ProgressIndicator),
+                                ],
+                            )
+                        }),
+                );
             }
             A11yLabel | AriaLabel => {
-                self.semantic_label = Some(
+                self.semantics.label = Some(
                     value
                         .as_text()
                         .and_then(|text| text.resolve(tree, bundle.text_bytes()))
@@ -309,7 +311,7 @@ impl Projection<'_> {
                 );
             }
             A11yDescription | Description => {
-                self.semantic_description = Some(
+                self.semantics.description = Some(
                     value
                         .as_text()
                         .and_then(|text| text.resolve(tree, bundle.text_bytes()))
@@ -317,7 +319,7 @@ impl Projection<'_> {
                 );
             }
             TestId => {
-                self.semantic_test_id = Some(
+                self.semantics.test_id = Some(
                     value
                         .as_text()
                         .and_then(|text| text.resolve(tree, bundle.text_bytes()))
@@ -328,7 +330,7 @@ impl Projection<'_> {
                 self.project_pseudo(authored_state(prop).ok_or(rom::INVALID)?, value.as_bool());
             }
             A11yKeyshortcuts | AriaKeyshortcuts => {
-                self.semantic_keyshortcuts = Some(
+                self.semantics.keyshortcuts = Some(
                     value
                         .as_text()
                         .and_then(|text| text.resolve(tree, bundle.text_bytes()))
@@ -337,21 +339,21 @@ impl Projection<'_> {
             }
             A11yLive | AriaLive => {
                 use fret_core::semantics::LiveRegion as L;
-                self.semantic_live = enum_value(
+                self.semantics.live = Some(enum_value(
                     value,
                     &[
                         ("off", None),
                         ("polite", Some(L::Polite)),
                         ("assertive", Some(L::Assertive)),
                     ],
-                );
+                ));
             }
-            AriaBusy => self.semantic_busy = value.as_bool(),
-            AriaExpanded => self.semantic_expanded = Some(value.as_bool()),
-            AriaRequired => self.semantic_required = Some(value.as_bool()),
-            AriaErrormessage => self.semantic_error_message = Some(input.handle(value)),
+            AriaBusy => self.semantics.busy = Some(value.as_bool()),
+            AriaExpanded => self.semantics.expanded = Some(value.as_bool()),
+            AriaRequired => self.semantics.required = Some(value.as_bool()),
+            AriaErrormessage => self.semantics.error_message = Some(input.handle(value)),
             AriaOrientation => {
-                self.semantic_orientation = Some(enum_value(
+                self.semantics.orientation = Some(enum_value(
                     value,
                     &[
                         ("horizontal", Orientation::Horizontal),
@@ -360,7 +362,7 @@ impl Projection<'_> {
                 ));
             }
             AriaSort => {
-                self.semantic_sort = Some(enum_value(
+                self.semantics.sort = Some(enum_value(
                     value,
                     &[
                         ("none", SortDirection::None),
@@ -371,7 +373,7 @@ impl Projection<'_> {
                 ));
             }
             AriaCurrent => {
-                self.semantic_current = Some(
+                self.semantics.current = Some(
                     value
                         .as_bool()
                         .map(|current| {
@@ -396,7 +398,7 @@ impl Projection<'_> {
                 );
             }
             AriaRoledescription => {
-                self.semantic_role_description = Some(
+                self.semantics.role_description = Some(
                     value
                         .as_text()
                         .and_then(|text| text.resolve(tree, bundle.text_bytes()))
@@ -404,7 +406,7 @@ impl Projection<'_> {
                 );
             }
             AriaValuetext => {
-                self.semantic_value = Some(
+                self.semantics.value = Some(
                     value
                         .as_text()
                         .and_then(|text| text.resolve(tree, bundle.text_bytes()))
@@ -419,26 +421,27 @@ impl Projection<'_> {
                 } else {
                     2
                 };
-                self.semantic_range[index] = Some(
+                self.semantics.range[index] = Some(
                     value
                         .as_f64()
                         .or_else(|| value.as_i64().map(|value| value as f64))
                         .filter(|value| value.is_finite()),
                 );
             }
-            A11y => self.semantic_hidden = variant(value, "decorative"),
+            A11y => self.semantics.hidden = Some(Some(variant(value, "decorative"))),
             LabelledBy | AriaLabelledBy | AriaLabelledby => {
-                self.labelled_by = Some(input.handle(value))
+                self.semantics.labelled_by = Some(input.handle(value))
             }
             DescribedBy | AriaDescribedBy | AriaDescribedby => {
-                self.described_by = Some(input.handle(value))
+                self.semantics.described_by = Some(input.handle(value))
             }
-            ForwardFocus => self.forward_focus = Some(input.handle(value)),
-            ClearText => self.clear_text = Some(input.handle(value)),
-            AriaHidden => self.semantic_hidden = value.as_bool().unwrap_or(false),
+            ForwardFocus => self.semantics.forward_focus = Some(input.handle(value)),
+            ClearText => self.semantics.clear_text = Some(input.handle(value)),
+            AriaHidden => self.semantics.hidden = Some(value.as_bool()),
             AriaInvalid | A11yInvalid => {
-                self.semantic_invalid = value.as_bool();
-                self.project_pseudo(PseudoState::INVALID, self.semantic_invalid);
+                let invalid = value.as_bool();
+                self.semantics.invalid = Some(invalid);
+                self.project_pseudo(PseudoState::INVALID, invalid);
             }
             Color => {
                 let flag = fret_core::runtime::LayoutNodeFlags::OVERRIDE_COLOR;
@@ -1011,7 +1014,7 @@ impl Projection<'_> {
             }
             FontFamily | FontSize | FontWeight | LineHeight | TextAlign | FontStyle
             | FontNumeric | LetterSpacing | Lang | OverflowWrap | TextStyle => {
-                if binding.pool != 5 {
+                if binding.is_none_or(|binding| binding.pool != 5) {
                     self.typography
                         .evaluated(prop, value, bundle, self.units, tree);
                 }
@@ -1037,9 +1040,9 @@ impl Projection<'_> {
                 }
             }
             Fit => self.media.project_fit(value),
-            FallbackTexture => self.media.project_fallback_texture(bundle, input, value),
+            FallbackTexture => self.media.project_fallback_texture(input, value),
             FallbackColor => self.media.project_fallback_color(value),
-            Texture => self.media.project_texture(bundle, input, value),
+            Texture => self.media.project_texture(input, value),
             Uv => self.media.project_uv(value),
             Interactive => self.media.project_interactive(value),
             StretchShrink => self.media.project_stretch_shrink(value),
@@ -1064,7 +1067,7 @@ impl Projection<'_> {
             Layer | DismissOnEscape | DismissOnBackdrop | DismissOnBlur | DismissOnWheel => (),
             Placeholder => {
                 if self.editor.is_some() {
-                    self.semantic_placeholder = Some(
+                    self.semantics.placeholder = Some(
                         value
                             .as_text()
                             .and_then(|text| text.resolve(tree, bundle.text_bytes()))

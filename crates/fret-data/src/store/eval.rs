@@ -364,6 +364,7 @@ impl DataStore {
                 stats.accumulate(caught_up);
                 revealed = next;
             }
+            self.flush_compiled_textures(tree, &mut stats);
             stats
         };
         pub(crate) fn settle(&mut self, validate: Option<&FxHashSet<PathId>>) -> Checked<usize> = self.settle_on(validate, None);

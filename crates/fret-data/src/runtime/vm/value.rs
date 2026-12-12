@@ -830,7 +830,7 @@ pub(in crate::runtime) struct RichSpan<'a> {
     pub(in crate::runtime) inline_size: Option<[f32; 2]>,
 }
 
-pub(super) fn straight([r, g, b, a]: [f32; 4]) -> Color {
+pub(in crate::runtime) fn straight([r, g, b, a]: [f32; 4]) -> Color {
     if a > 0.0 {
         Color::from_linear(r / a, g / a, b / a, a)
     } else {

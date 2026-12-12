@@ -24,7 +24,7 @@ const THEME_LAYOUT: u8 = 4;
 const THEME_GEOMETRY: u8 = THEME_METRICS | THEME_LAYOUT;
 const THEME_ALL: u8 = THEME_PAINT | THEME_GEOMETRY;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Token {
     pub(super) tag: u8,
     pub(super) words: [u32; 4],
@@ -50,7 +50,7 @@ impl Token {
     }
 }
 
-type Address = (u16, u16);
+pub(super) type Address = (u16, u16);
 
 #[derive(Debug, Clone)]
 pub(super) struct Theme {
@@ -78,7 +78,10 @@ impl Theme {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Pools {
+    pub(super) texture_paths: super::resources::TexturePaths,
     pub(super) tokens: BTreeMap<Address, Token>,
+    #[cfg(feature = "source")]
+    pub(super) token_names: BTreeMap<String, Address>,
     pub(super) themes: BTreeMap<u64, Theme>,
     pub(super) exported: BTreeMap<u64, (Address, u8, u64)>,
     pub(super) imports: BTreeMap<u16, ImportedTokenSlotDesc>,
@@ -88,6 +91,57 @@ pub(super) struct Pools {
 }
 
 impl Pools {
+    pub(super) fn theme_override(&self, names: &[u64], (schema, slot): Address) -> Option<Token> {
+        names.iter().rev().find_map(|name| {
+            let theme = self.themes.get(name)?;
+            (theme.schema == schema)
+                .then(|| theme.values.get(&slot).copied())
+                .flatten()
+        })
+    }
+
+    #[cfg(feature = "source")]
+    pub(super) fn paint_theme_delta(
+        &self,
+        bundle: &FretBundle,
+        before: &[u64],
+        after: &[u64],
+    ) -> Option<smallvec::SmallVec<[Address; 8]>> {
+        let mut addresses: smallvec::SmallVec<[_; 8]> = before
+            .iter()
+            .chain(after)
+            .filter_map(|name| self.themes.get(name))
+            .flat_map(|theme| theme.values.keys().map(|&slot| (theme.schema, slot)))
+            .collect();
+        addresses.sort_unstable();
+        addresses.dedup();
+        addresses.retain(|address| {
+            let resolve = |names: &[u64]| {
+                self.theme_override(names, *address)
+                    .or_else(|| self.tokens.get(address).copied())
+            };
+            resolve(before) != resolve(after)
+        });
+        if addresses.iter().any(|&address| {
+            self.theme_override(after, address)
+                .or_else(|| self.tokens.get(&address).copied())
+                .or_else(|| self.theme_override(before, address))
+                .is_some_and(|token| token.theme_diff(bundle) != THEME_PAINT)
+        }) {
+            return None;
+        }
+        Some(addresses)
+    }
+
+    pub(super) fn theme_coverage(&self, names: &[u64]) -> [u64; 4] {
+        let mut mask = [0; 4];
+        for theme in names.iter().filter_map(|name| self.themes.get(name)) {
+            let schema = usize::from(theme.schema);
+            mask[schema / 64] |= 1 << (schema % 64);
+        }
+        mask
+    }
+
     pub(super) fn changed_tokens(&self, next: &Self) -> Option<Vec<Address>> {
         let mut changed = Vec::new();
         compare_tokens(&self.tokens, &next.tokens, |address, before, after| {
@@ -137,6 +191,7 @@ impl Pools {
         let metrics = counters::<1>(bundle, SectionKind::TextMetricsPool);
         let resources = counters::<2>(bundle, SectionKind::AssetAndFontTable);
         let mut pools = Self {
+            texture_paths: super::resources::TexturePaths::read(bundle),
             counts: PoolRelocationBase {
                 static_ink_base: paint[0],
                 static_grad_base: paint[1],
@@ -257,6 +312,10 @@ impl Pools {
                 let ty_hash = field.quad(8)?;
                 if tag > 12 || field.byte(7)? != 0 {
                     return Err(TOKEN_ABI);
+                }
+                #[cfg(feature = "source")]
+                if let Some(name) = name {
+                    self.token_names.insert(format!("{name}{path}"), (id, slot));
                 }
                 if let Some(name) = name.filter(|_| flags == 1) {
                     let path_hash = blake3_64(format!("{name}{path}").as_bytes());

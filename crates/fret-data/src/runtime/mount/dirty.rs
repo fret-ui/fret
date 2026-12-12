@@ -11,7 +11,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use super::{
-    DataStore, FretBundle, ModLayer, MountedBundle, Property, ports, rom, style, typography,
+    DataStore, FretBundle, ModLayer, MountedBundle, Property, pools::Address, ports, rom, style,
+    typography,
 };
 use crate::{PathId, SurfaceEnvironment, store::bundle_changes::Subscription};
 
@@ -115,6 +116,12 @@ impl OrderedBits {
 type Target = u32;
 type Edges = SmallVec<[Target; 2]>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TokenReader {
+    scope: Option<usize>,
+    target: Target,
+}
+
 #[derive(Default)]
 struct Readers {
     paths: FxHashMap<PathId, Edges>,
@@ -122,6 +129,7 @@ struct Readers {
     motion_preference: Edges,
     theme: FxHashMap<usize, Edges>,
     tokens: Edges,
+    token_readers: FxHashMap<Address, SmallVec<[TokenReader; 2]>>,
     frame: Edges,
     direction: FxHashMap<NodeId, Edges>,
     layout: FxHashMap<usize, Edges>,
@@ -146,18 +154,64 @@ fn push(list: &mut Edges, target: Target) {
 }
 
 impl Link<'_> {
-    fn branch(&mut self, steps: &[ports::ValueStep], branch: super::build::Branch, target: Target) {
-        let mut pending: SmallVec<[_; 8]> = branch
-            .dags(self.mount)
-            .map(|dag| (Some(branch.instance), branch.parent, dag))
-            .collect();
-        let mut visited = SmallVec::<[_; 8]>::new();
-        let mut linked = SmallVec::<[_; 8]>::new();
-        while let Some(input @ (frame, node, dag)) = pending.pop() {
-            if visited.contains(&input) {
+    fn theme_selectors(&mut self, steps: &[ports::ValueStep], target: Target) {
+        let mount = self.mount;
+        let mut scopes: Vec<_> = self.readers.theme.keys().copied().collect();
+        let mut linked = FxHashSet::default();
+        while let Some(index) = scopes.pop() {
+            if !linked.insert(index) {
                 continue;
             }
-            visited.push(input);
+            let node = &mount.nodes[index];
+            let dags = node
+                .props
+                .iter()
+                .filter(|prop| mount.bundle.string(prop.binding.name) == Some("@theme:apply"))
+                .flat_map(|prop| {
+                    prop.guards
+                        .iter()
+                        .map(|guard| (Some(guard.instance), Some(index), guard.dag))
+                        .chain(std::iter::once((
+                            Some(prop.instance),
+                            node.theme_parent,
+                            prop.binding.dag,
+                        )))
+                });
+            let previous = self.readers.theme.len();
+            self.structural_dags(steps, dags, target);
+            if self.readers.theme.len() != previous {
+                scopes.extend(
+                    self.readers
+                        .theme
+                        .keys()
+                        .filter(|index| !linked.contains(*index)),
+                );
+            }
+        }
+    }
+
+    fn structural_dags(
+        &mut self,
+        steps: &[ports::ValueStep],
+        dags: impl IntoIterator<Item = (Option<usize>, Option<usize>, u32)>,
+        target: Target,
+    ) {
+        let mut pending: SmallVec<[_; 8]> = dags.into_iter().collect();
+        let origins = self.mount.walk_property_reads(
+            &mut pending
+                .iter()
+                .map(|&(frame, _, dag)| (frame, dag))
+                .collect(),
+        );
+        for origin in origins.targets {
+            self.path(self.mount.diagnostic_target_path(origin), target);
+        }
+        let mut visited = FxHashSet::default();
+        let mut linked = SmallVec::<[_; 8]>::new();
+        while let Some(input @ (frame, node, dag)) = pending.pop() {
+            if !visited.insert(input) {
+                continue;
+            }
             self.dag(dag, frame, node, target);
             let Some(dag) = self.mount.bundle.dag(dag) else {
                 continue;
@@ -169,12 +223,8 @@ impl Link<'_> {
                 ) {
                     continue;
                 }
-                let key = (frame, source.opcode, source.a);
-                let mut next = self.slots.get(&key).copied().or_else(|| {
-                    (source.opcode == OP_LOAD_STATE)
-                        .then(|| self.slots.get(&(None, source.opcode, source.a)).copied())
-                        .flatten()
-                });
+                let key = self.mount.value_slot(frame, source.opcode, source.a);
+                let mut next = self.slots.get(&key).copied();
                 while let Some(index) = next {
                     if linked.contains(&index) {
                         break;
@@ -190,15 +240,6 @@ impl Link<'_> {
                         .and_then(|slot| self.slots.get(&slot).copied());
                 }
             }
-        }
-        let origins = self.mount.walk_property_reads(
-            &mut branch
-                .dags(self.mount)
-                .map(|dag| (Some(branch.instance), dag))
-                .collect(),
-        );
-        for origin in origins.targets {
-            self.path(self.mount.diagnostic_target_path(origin), target);
         }
     }
 
@@ -247,6 +288,105 @@ impl Link<'_> {
                 push(self.readers.theme.entry(index).or_default(), target);
             }
             scope = node.theme_parent;
+        }
+    }
+
+    fn token(&mut self, address: Address, scope: Option<usize>, target: Target) {
+        self.theme(scope, target);
+        let readers = self.readers.token_readers.entry(address).or_default();
+        let reader = TokenReader { scope, target };
+        if readers.last() != Some(&reader) {
+            readers.push(reader);
+        }
+    }
+
+    fn pooled_tokens(&mut self, binding: super::Binding, scope: Option<usize>, target: Target) {
+        let bundle = &self.mount.bundle;
+        for address in typography::metric_tokens(bundle, binding) {
+            self.token(address, scope, target);
+        }
+        if binding.pool == 4
+            && let Some((schema, slot)) = bundle
+                .bg_image_template(binding.handle)
+                .and_then(|image| image.tint.as_token())
+        {
+            self.token((u16::from(schema), slot), scope, target);
+        }
+    }
+
+    fn skin_choices(&mut self, dag: u32, scope: Option<usize>, target: Target) {
+        use crate::runtime::bundle::ConstantValue::Bits;
+        use fret_loader::{OP_CONST_SCALAR, TY_U64_ID};
+
+        let bundle = &self.mount.bundle;
+        let Some(dag) = bundle.dag(dag) else { return };
+        // The compiler encodes every admitted skin choice as a literal skin ID.
+        let mut skins: SmallVec<[_; 4]> = dag
+            .ops
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .filter_map(|&[op, _, lo, hi, ..]| {
+                if op != OP_CONST_SCALAR {
+                    return None;
+                }
+                let constant =
+                    bundle.constant(dag.const_base + u32::from(u16::from_le_bytes([lo, hi])))?;
+                let (TY_U64_ID, Bits(bits)) = (constant.ty, constant.value) else {
+                    return None;
+                };
+                u32::try_from(bits).ok()
+            })
+            .collect();
+        let mut seen = SmallVec::<[_; 4]>::new();
+        while let Some(id) = skins.pop() {
+            let Some(skin) = self.mount.rom.skins.get(&id) else {
+                continue;
+            };
+            if seen.contains(&id) {
+                continue;
+            }
+            seen.push(id);
+            let owner = &self.mount.rom.owners[&skin.owner];
+            for &binding in &owner.bindings {
+                self.dag(binding.dag, None, scope, target);
+                self.pooled_tokens(binding, scope, target);
+            }
+            for record in &owner.records {
+                match (record.tag, owner.payload(record)) {
+                    (rom::WHEN, [dag, ..]) => self.dag(*dag, None, scope, target),
+                    (rom::SKIN_SPREAD, [id]) => skins.push(*id),
+                    _ => {}
+                }
+            }
+            for track in owner.motion.values() {
+                self.motion_tokens(track, None, scope, target);
+            }
+        }
+    }
+
+    fn motion_tokens(
+        &mut self,
+        track: &rom::MotionTrack,
+        frame: Option<usize>,
+        scope: Option<usize>,
+        target: Target,
+    ) {
+        for dag in [
+            track.duration_dag,
+            track.delay_dag,
+            track.iterations_dag,
+            track.curve_dag,
+            track.restart_dag,
+        ] {
+            self.dag(dag, frame, scope, target);
+        }
+        if !track.transition()
+            && let Some(owner) = self.mount.rom.owners.get(&track.frames)
+        {
+            for binding in &owner.bindings {
+                self.dag(binding.dag, None, scope, target);
+            }
         }
     }
 
@@ -302,7 +442,7 @@ impl Link<'_> {
                         push(&mut self.readers.motion_preference, target);
                     }
                 }
-                OP_LOAD_TOKEN => self.theme(node, target),
+                OP_LOAD_TOKEN => self.token((source.a, source.b), node, target),
                 OP_LOAD_CONTAINER => {
                     if let Some(node) = node {
                         push(self.readers.layout.entry(node).or_default(), target);
@@ -317,15 +457,16 @@ impl Link<'_> {
                 _ => {}
             }
             match source.opcode {
-                OP_LOAD_STATE => {
-                    self.slot((frame, source.opcode, source.a), target);
-                    if frame.is_some() {
-                        self.slot((None, source.opcode, source.a), target);
-                    }
+                OP_LOAD_STATE | OP_LOAD_CONTEXT => {
+                    self.slot(
+                        self.mount.value_slot(frame, source.opcode, source.a),
+                        target,
+                    );
                 }
                 OP_LOAD_PARAM => {
-                    self.slot((frame, source.opcode, source.a), target);
-                    if let Some(frame) = frame
+                    let key = self.mount.value_slot(frame, source.opcode, source.a);
+                    self.slot(key, target);
+                    if let Some(frame) = key.0
                         && self.mount.instances[frame]
                             .loop_inputs
                             .is_some_and(|inputs| {
@@ -341,7 +482,6 @@ impl Link<'_> {
                         );
                     }
                 }
-                OP_LOAD_CONTEXT => self.slot((frame, source.opcode, source.a), target),
                 _ => {}
             }
         }
@@ -571,8 +711,26 @@ impl BranchInputs {
             },
         };
         for (index, &branch) in mount.branches.iter().enumerate() {
-            link.branch(steps, branch, index as u32);
+            link.structural_dags(
+                steps,
+                branch
+                    .dags(mount)
+                    .map(|dag| (Some(branch.instance), branch.theme_parent, dag)),
+                index as Target,
+            );
         }
+        // Loop inputs and lexical theme selections require a fresh expansion.
+        // Branch probes can only test branches against the published theme stack.
+        let rebuild = mount.branches.len() as Target;
+        link.structural_dags(
+            steps,
+            mount
+                .loop_dags
+                .iter()
+                .map(|read| (Some(read.instance), read.theme_parent, read.dag)),
+            rebuild,
+        );
+        link.theme_selectors(steps, rebuild);
         let readers = link.readers;
         let samples = readers
             .layout
@@ -609,7 +767,7 @@ impl BranchInputs {
             prompts: SmallVec::new(),
             probes,
             readers,
-            queue: OrderedBits::new(mount.branches.len()),
+            queue: OrderedBits::new(mount.branches.len() + 1),
         }
     }
 
@@ -678,7 +836,6 @@ impl BranchInputs {
                 false
             });
         }
-        #[cfg(feature = "source")]
         for path in store.staged_paths_since(0) {
             if let Some(readers) = self.readers.paths.get(&path) {
                 mark(readers);
@@ -690,6 +847,9 @@ impl BranchInputs {
             }
             false
         });
+        if self.queue.first(0, mount.branches.len()).is_some() {
+            return false;
+        }
         while let Some(index) = self.queue.pop_from(0) {
             let Some(probes) = &self.probes else {
                 return mount.branch_probe.matches(mount, store, tree, environment);
@@ -942,6 +1102,7 @@ pub(super) struct Invalidation {
     locale: Option<LocaleKey>,
     prompts: PromptSamples,
     branches: Option<Mutex<BranchInputs>>,
+    admission: ProjectionInputs,
     effects: Effects,
     theme_generation: u64,
     material_revision: u64,
@@ -952,6 +1113,86 @@ pub(super) struct Invalidation {
     control_readers: FxHashMap<PathId, Vec<(NodeId, smol_str::SmolStr)>>,
     #[cfg(feature = "source")]
     control_work: Mutex<ControlWork>,
+}
+
+struct ProjectionInputs {
+    paths: FxHashSet<PathId>,
+    pseudo: FxHashSet<NodeId>,
+    environment: bool,
+    locale: bool,
+}
+
+impl ProjectionInputs {
+    fn build(
+        mount: &MountedBundle,
+        steps: &[ports::ValueStep],
+        slots: &FxHashMap<ports::ProbeSlot, usize>,
+    ) -> Self {
+        let mut link = Link {
+            mount,
+            slots: slots.clone(),
+            readers: Readers {
+                outputs: vec![Edges::new(); steps.len()],
+                ..Readers::default()
+            },
+        };
+        for (index, node) in mount.nodes.iter().enumerate() {
+            let motion = node.features.has(Features::MOTION);
+            let mut dags = SmallVec::<[_; 8]>::new();
+            for prop in &node.props {
+                let property = mount.bundle.string(prop.binding.name);
+                if !motion && !matches!(property, Some("@theme:apply" | "skin")) {
+                    continue;
+                }
+                let scope = if property == Some("@theme:apply") {
+                    node.theme_parent
+                } else {
+                    Some(index)
+                };
+                dags.push((Some(prop.instance), scope, prop.binding.dag));
+                dags.extend(
+                    prop.guards
+                        .iter()
+                        .map(|guard| (Some(guard.instance), Some(index), guard.dag)),
+                );
+                if property == Some("skin") {
+                    link.skin_choices(prop.binding.dag, scope, 0);
+                }
+                if let Some(track) = prop.directive.and_then(|record| {
+                    mount.rom.owners[&mount.instances[prop.instance].owner]
+                        .motion
+                        .get(&record)
+                }) {
+                    dags.extend(
+                        [
+                            track.duration_dag,
+                            track.delay_dag,
+                            track.iterations_dag,
+                            track.curve_dag,
+                            track.restart_dag,
+                        ]
+                        .map(|dag| (Some(prop.instance), scope, dag)),
+                    );
+                    link.motion_tokens(track, Some(prop.instance), scope, 0);
+                }
+            }
+            if !dags.is_empty() {
+                dags.extend(
+                    node.gates
+                        .iter()
+                        .map(|guard| (Some(guard.instance), Some(index), guard.dag)),
+                );
+                link.structural_dags(steps, dags, 0);
+            }
+        }
+        link.theme_selectors(steps, 0);
+        Self {
+            paths: link.readers.paths.into_keys().collect(),
+            pseudo: link.readers.pseudo.into_keys().collect(),
+            environment: !link.readers.env.is_empty() || !link.readers.direction.is_empty(),
+            locale: !link.readers.locale.is_empty(),
+        }
+    }
 }
 
 #[cfg(feature = "source")]
@@ -1001,14 +1242,12 @@ impl Invalidation {
             let target = (steps.len() + index) as Target;
             let scope = Some(index);
             let query = (steps.len() + mount.nodes.len() + index) as Target;
-            if let Some(uses_tokens) =
-                mount.queries.definition_inputs(mount, index, |frame, dag| {
-                    link.dag(dag, Some(frame), scope, query);
-                })
-            {
+            if let Some(tokens) = mount.queries.definition_inputs(mount, index, |frame, dag| {
+                link.dag(dag, Some(frame), scope, query);
+            }) {
                 push(&mut link.readers.env, query);
-                if uses_tokens {
-                    link.theme(scope, query);
+                for address in tokens {
+                    link.token(address, scope, query);
                 }
             }
             for guard in &node.gates {
@@ -1020,6 +1259,17 @@ impl Invalidation {
                 }
                 link.dag(prop.binding.dag, Some(prop.instance), scope, target);
                 link.material(prop.binding, target);
+                link.pooled_tokens(prop.binding, scope, target);
+                if mount.bundle.string(prop.binding.name) == Some("skin") {
+                    link.skin_choices(prop.binding.dag, scope, target);
+                }
+                if let Some(track) = prop.directive.and_then(|record| {
+                    mount.rom.owners[&mount.instances[prop.instance].owner]
+                        .motion
+                        .get(&record)
+                }) {
+                    link.motion_tokens(track, Some(prop.instance), scope, target);
+                }
                 if mount.bundle.string(prop.binding.name) == Some("@theme:apply") {
                     for guard in &prop.guards {
                         link.dag(guard.dag, Some(guard.instance), node.theme_parent, target);
@@ -1039,30 +1289,34 @@ impl Invalidation {
                 {
                     push(&mut link.readers.env, target);
                 }
-                if typography::metric_tokens(&mount.bundle, prop.binding)
-                    .next()
-                    .is_some()
-                {
-                    link.theme(scope, target);
-                }
             }
             for caller in mount.caller_styles.get(&index).into_iter().flatten() {
                 let owner = &mount.rom.owners[&mount.instances[caller.instance].owner];
                 for record in &owner.records[caller.record..owner.records[caller.record].end] {
                     for binding in owner.refs(record) {
                         link.material(binding, target);
+                        link.pooled_tokens(binding, caller.theme_parent, target);
                         link.dag(
                             binding.dag,
                             Some(caller.instance),
                             caller.theme_parent,
                             target,
                         );
+                        if mount.bundle.string(binding.name) == Some("skin") {
+                            link.skin_choices(binding.dag, caller.theme_parent, target);
+                        }
                     }
                     if record.tag == rom::WHEN
                         && let Some(&dag) = owner.payload(record).first()
                     {
                         link.dag(dag, Some(caller.instance), caller.theme_parent, target);
                     }
+                }
+                for (_, track) in owner
+                    .motion
+                    .range(caller.record..owner.records[caller.record].end)
+                {
+                    link.motion_tokens(track, Some(caller.instance), caller.theme_parent, target);
                 }
                 link.pseudo(index, target, true);
                 link.theme(caller.theme_parent, target);
@@ -1093,10 +1347,14 @@ impl Invalidation {
                 part_nodes.entry(part).or_default().push(index as u32);
             }
         }
+        let admission = ProjectionInputs::build(mount, &steps, &link.slots);
         let mut readers = link.readers;
+        for &path in &admission.paths {
+            readers.paths.entry(path).or_default();
+        }
         let direction = Directions::new(tree, readers.direction.keys().copied());
         let locale = (!readers.locale.is_empty()).then(|| LocaleKey::sample(store));
-        let branches = if mount.branches.is_empty() {
+        let branches = if mount.branches.is_empty() && mount.loop_dags.is_empty() {
             None
         } else {
             let inputs = BranchInputs::new(mount, &steps, tree, store);
@@ -1109,6 +1367,16 @@ impl Invalidation {
         };
         for &path in &mount.structural_paths {
             readers.paths.entry(path).or_default();
+        }
+        // An observer may read a path that no node property reads. Its transition
+        // still needs admission against the live tree's exclusive motion leases.
+        for observer in mount.choreography_observers() {
+            let mut reads = smallvec::smallvec![observer];
+            for origin in mount.walk_property_reads(&mut reads).targets {
+                if let Some(path) = mount.diagnostic_target_path(origin) {
+                    readers.paths.entry(path).or_default();
+                }
+            }
         }
         let mut paths: Vec<_> = std::mem::take(&mut readers.paths).into_iter().collect();
         paths.sort_unstable_by_key(|&(path, _)| path);
@@ -1142,6 +1410,7 @@ impl Invalidation {
             locale,
             prompts: SmallVec::new(),
             branches,
+            admission,
             effects: Effects::new(mount, tree),
             theme_generation: mount.motion_generation,
             material_revision: store.material_registry().revision(),
@@ -1190,6 +1459,20 @@ impl Invalidation {
         })
     }
 
+    pub(super) fn extend_structural_paths(&self, paths: &mut impl Extend<PathId>) {
+        if let Some(branches) = &self.branches {
+            paths.extend(
+                branches
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .readers
+                    .paths
+                    .keys()
+                    .copied(),
+            );
+        }
+    }
+
     // Presentation reload can carry pending work only while the current shape is settled.
     pub(super) fn structure_inputs_changed(&self, mount: &MountedBundle, tree: &UiTree) -> bool {
         self.view != Self::view(mount, tree)
@@ -1202,7 +1485,15 @@ impl Invalidation {
             })
     }
 
-    pub(super) fn paths_changed(&self) -> bool {
+    pub(super) fn paths_changed(&self, mount: &MountedBundle) -> bool {
+        self.binding_paths_changed()
+            || mount
+                .texture_inputs
+                .as_ref()
+                .is_some_and(|textures| textures.pending())
+    }
+
+    fn binding_paths_changed(&self) -> bool {
         self.subscription
             .as_ref()
             .is_some_and(|subscription| subscription.any_pending(|_| true))
@@ -1219,6 +1510,69 @@ impl Invalidation {
             || self
                 .locale
                 .is_some_and(|locale| locale != LocaleKey::sample(store))
+    }
+
+    pub(super) fn needs_projection_admission(
+        &self,
+        mount: &MountedBundle,
+        tree: &UiTree,
+        store: &DataStore,
+        environment: Option<SurfaceEnvironment>,
+    ) -> bool {
+        let environment_changed = environment.or(mount.host_environment) != mount.environment;
+        let staged = |includes: &dyn Fn(PathId) -> bool| store.staged_paths_since(0).any(includes);
+        let pending = |includes: &dyn Fn(PathId) -> bool| {
+            self.subscription
+                .as_ref()
+                .is_some_and(|sub| sub.any_pending(includes))
+        };
+        let admission_paths = |path| self.admission.paths.contains(&path);
+        if staged(&admission_paths)
+            || pending(&admission_paths)
+            || self.admission.environment
+                && (environment_changed || self.view != Self::view(mount, tree))
+            || self.admission.locale
+                && self
+                    .locale
+                    .is_some_and(|locale| locale != LocaleKey::sample(store))
+            || tree.has_pending_selector_changes(|node| self.admission.pseudo.contains(node))
+        {
+            return true;
+        }
+        (!mount.portal_sites.is_empty()
+            || mount.queries.has_subscribers()
+            || !mount.choreography.is_empty()
+            || !mount.virtual_windows.is_empty())
+            && (self.binding_paths_changed()
+                || staged(&|path| {
+                    self.subscription
+                        .as_ref()
+                        .is_some_and(|sub| sub.reads(path))
+                })
+                || environment_changed
+                || self.environment_changed(mount, tree, store)
+                || tree.has_pending_selector_changes(|node| {
+                    self.readers.pseudo.contains_key(node)
+                        || tree.is_exiting_snapshot(*node) && mount.node_index(*node).is_some()
+                })
+                || mount.has_resumed_exit_bindings(tree)
+                || mount.has_pending_container_feedback(tree, tree.interaction_root(mount.root))
+                || self.effects.portal_queue.first(0, 0).is_some()
+                || (!self.effects.portal_inputs.is_empty()
+                    && (self.effects.command_revision != tree.context_menu_publication_revision()
+                        || tree.dirty_nodes().iter().any(|&node| {
+                            self.effects
+                                .portal_inputs
+                                .get(&node)
+                                .is_some_and(|(sample, _)| Endpoint::sample(tree, node) != *sample)
+                        })))
+                || self
+                    .effects
+                    .seat_inputs
+                    .iter()
+                    .any(|(&seat, (generation, _, _))| {
+                        *generation != tree.input_seat_generation(seat)
+                    }))
     }
 
     #[cfg(feature = "source")]
@@ -1264,16 +1618,14 @@ impl Invalidation {
     }
 
     #[cfg(feature = "source")]
-    pub(super) fn has_pending_values(&self, store: &DataStore) -> bool {
-        self.paths_changed()
+    pub(super) fn has_pending_values(&self, mount: &MountedBundle, store: &DataStore) -> bool {
+        self.paths_changed(mount)
             || self
                 .locale
                 .is_some_and(|locale| locale != LocaleKey::sample(store))
-            || self.subscription.as_ref().is_some_and(|subscription| {
-                store
-                    .staged_paths_since(0)
-                    .any(|path| subscription.reads(path))
-            })
+            || store
+                .staged_paths_since(0)
+                .any(|path| mount.reads_path(path))
     }
 
     pub(super) fn inherit_pending(&mut self, previous: Self) {
@@ -1298,6 +1650,9 @@ impl Invalidation {
         self.theme_generation = mount.motion_generation;
         if let Some(subscription) = &self.subscription {
             subscription.drain(|index| self.work.extend(&self.path_readers[index]));
+        }
+        if let Some(textures) = &mount.texture_inputs {
+            textures.collect(|index| self.work.nodes.insert(index));
         }
         let view = Self::view(mount, tree);
         let layout = tree.settled_layout_revision();
@@ -1380,7 +1735,7 @@ impl Invalidation {
     }
 
     pub(super) fn watch_state_attrs(&self, tree: &mut UiTree) {
-        const ATTRS: [&str; 8] = [
+        const ATTRS: [&str; 9] = [
             "data-active",
             "data-dragging",
             "data-scrubbing",
@@ -1389,6 +1744,7 @@ impl Invalidation {
             "data-disabled",
             "data-state",
             "data-autoplay",
+            "data-tree-focused",
         ];
         for &node in self.readers.pseudo.keys() {
             tree.watch_state_attrs(node, ATTRS);
@@ -1473,6 +1829,30 @@ impl Invalidation {
             let branches = branches.get_mut().unwrap_or_else(PoisonError::into_inner);
             for &branch in branches.readers.theme.get(&index).into_iter().flatten() {
                 branches.queue.insert(branch as usize);
+            }
+        }
+    }
+
+    #[cfg(feature = "source")]
+    pub(super) fn inherited_theme_changed(&mut self, mount: &MountedBundle, changed: &[Address]) {
+        for &address in changed {
+            for &TokenReader { scope, target } in self
+                .readers
+                .token_readers
+                .get(&address)
+                .into_iter()
+                .flatten()
+            {
+                let masked = std::iter::successors(scope, |&index| mount.nodes[index].theme_parent)
+                    .any(|index| {
+                        mount
+                            .pools
+                            .theme_override(&mount.nodes[index].themes, address)
+                            .is_some()
+                    });
+                if !masked {
+                    self.work.extend(std::slice::from_ref(&target));
+                }
             }
         }
     }

@@ -7,7 +7,6 @@ use std::{
 
 use fret_core::{
     NodeId, OccupantEpoch, OccupantId, TreeError, TreeId, UiAction, UiTree,
-    behaviors::ScopeKind,
     input::SurfaceOrigin,
     layout::{Display, FlexDirection, RootSizing},
 };
@@ -243,6 +242,27 @@ impl GuardedVirtualDrop {
 }
 
 impl VirtualWriteScope {
+    pub(crate) fn capture(
+        store: &DataStore,
+        lease: VirtualRowLease,
+        key: &VirtualItemKey,
+        fields: &[VirtualFieldSource],
+        writer: (NodeId, u64, PathId),
+    ) -> Option<Self> {
+        let (node, binding_generation, path) = writer;
+        let source = fields
+            .iter()
+            .find(|field| field.matches_path(store, path))?;
+        Some(Self {
+            lease,
+            key: key.clone(),
+            source: source.clone(),
+            node,
+            binding_generation,
+            path,
+        })
+    }
+
     /// Returns the stable key of the virtual item.
     pub fn key(&self) -> &VirtualItemKey {
         &self.key
@@ -294,19 +314,13 @@ impl VirtualOccupancy {
         binding_generation: u64,
         path: PathId,
     ) -> Option<VirtualWriteScope> {
-        let source = self
-            .row
-            .fields
-            .iter()
-            .find(|field| field.matches_path(store, path))?;
-        Some(VirtualWriteScope {
-            lease: self.lease,
-            key: self.row.key.clone(),
-            source: source.clone(),
-            node,
-            binding_generation,
-            path,
-        })
+        VirtualWriteScope::capture(
+            store,
+            self.lease,
+            &self.row.key,
+            &self.row.fields,
+            (node, binding_generation, path),
+        )
     }
 }
 
@@ -1303,14 +1317,13 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             };
             changes.push(change);
         }
-        preflight_row_overlays(
+        store.admit_overlay_growth(
             tree,
-            store,
             container,
             overlays,
             retiring.iter().map(|&index| self.slots[index].mount.root()),
         )?;
-        reserve_row_themes(tree, scopes)?;
+        reserve_row_themes(tree, store, scopes)?;
         Ok(PreparedRowWindow {
             owner,
             batch,
@@ -1503,7 +1516,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 plan,
             });
         }
-        reserve_row_themes(tree, scopes)?;
+        reserve_row_themes(tree, store, scopes)?;
         Ok(prepared)
     }
 
@@ -1947,56 +1960,13 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
     }
 }
 
-fn reserve_row_themes(tree: &mut UiTree, count: usize) -> Result<(), VirtualRowPoolError> {
-    if count != 0 && !tree.reserve_theme_scope_replacement(count, |_| false) {
-        return Err(invalid(SourceSpan::default(), "row theme scope capacity exceeded").into());
-    }
-    Ok(())
-}
-
-fn preflight_row_overlays(
-    tree: &UiTree,
+fn reserve_row_themes(
+    tree: &mut UiTree,
     store: &mut DataStore,
-    container: NodeId,
-    demand: usize,
-    retiring: impl Iterator<Item = NodeId> + Clone,
+    count: usize,
 ) -> Result<(), VirtualRowPoolError> {
-    if demand == 0 {
-        return Ok(());
-    }
-    let mut lineage = successors(Some(container), |&node| tree.parent(node));
-    let scopes = tree.scope_tree();
-    let mount = lineage
-        .clone()
-        .find(|&node| scopes.scope_for(node, ScopeKind::Mount).is_some())
-        .or_else(|| {
-            let routed_root = lineage.find(|&node| tree.layers().is_layer_root(node))?;
-            scopes.presentation_scope(routed_root)?.mount_scope
-        });
-    let Some(mount) = mount else {
-        return Ok(());
-    };
-    if !tree.interaction_mount_live(container) {
-        return Err(TreeError::MountRetired.into());
-    }
-    let released = tree
-        .layers()
-        .paint_order()
-        .filter(|layer| {
-            tree.scope_tree()
-                .presentation_scope(layer.root)
-                .and_then(|scope| scope.mount_scope)
-                == Some(mount)
-                && retiring.clone().any(|root| {
-                    successors(Some(layer.root), |&node| tree.parent(node)).any(|node| node == root)
-                })
-        })
-        .count();
-    let growth = demand.saturating_sub(released);
-    if growth != 0 {
-        store.admit_row_overlay_growth((tree.id(), mount), growth, |total| {
-            tree.check_mount_overlay_growth(container, total)
-        })?;
+    if !store.admit_row_theme_growth(tree, count) {
+        return Err(invalid(SourceSpan::default(), "row theme scope capacity exceeded").into());
     }
     Ok(())
 }

@@ -14,13 +14,27 @@ use smallvec::SmallVec;
 use smol_str::SmolStr;
 
 use super::{
-    Binding, BundleError, DataStore, Guard, LiveBinding, MountedBundle, NodeId, UiTree, UiValue,
-    events, mount_error, rom, style, vm,
+    Binding, BundleError, DataStore, Guard, LiveBinding, MountedBundle, NodeId, ParameterBinding,
+    UiTree, UiValue, WriteChannel, events, mount_error, rom, style, vm,
 };
 use crate::{PathId, schema::OutputOwner, store::MountToken};
 
 type Slot = (usize, u8, u16);
+type LexicalDag = (Option<usize>, Option<usize>, u32);
 pub(super) type PortSlot = (usize, u16);
+
+fn lexical_read(
+    mount: &MountedBundle,
+    reads: &BTreeMap<PortSlot, Read>,
+    mut key: PortSlot,
+) -> Option<PortSlot> {
+    loop {
+        if reads.contains_key(&key) {
+            return Some(key);
+        }
+        key.0 = mount.instances.get(key.0)?.lexical_parent?;
+    }
+}
 
 pub(super) struct Read {
     pub(super) instance: usize,
@@ -57,10 +71,14 @@ pub(super) struct Native {
     prior_sample: Option<NativeSample>,
 }
 
-struct NativeSample {
+#[derive(Clone, PartialEq)]
+pub(crate) struct NativeSample {
     value: UiValue,
     observed: Option<UiValue>,
 }
+
+#[cfg(feature = "source")]
+pub(crate) type ControllerOutputs = FxHashMap<(u64, SmolStr), NativeSample>;
 
 impl Native {
     pub(super) fn reads<'a>(
@@ -177,6 +195,80 @@ impl Native {
 pub(super) type ProbeSlot = (Option<usize>, u8, u16);
 pub(super) type ProbeValues = FxHashMap<ProbeSlot, UiValue>;
 
+impl MountedBundle {
+    pub(super) fn lexical_value_frame(
+        &self,
+        mut frame: usize,
+        opcode: u8,
+        slot: u16,
+    ) -> Option<usize> {
+        loop {
+            let instance = self.instances.get(frame)?;
+            let declared = match opcode {
+                OP_LOAD_STATE => instance.values.contains_key(&slot),
+                OP_LOAD_CONTEXT => instance.contexts.contains_key(&slot),
+                OP_LOAD_PARAM => {
+                    instance.parameters.contains_key(&slot)
+                        || instance.channels.contains_key(&slot)
+                        || instance.actuals.iter().any(|actual| actual.slot == slot)
+                        || self.port_schedule.read(frame, slot).is_some()
+                }
+                _ => return Some(frame),
+            };
+            if declared {
+                return Some(frame);
+            }
+            frame = instance.lexical_parent?;
+        }
+    }
+
+    pub(super) fn channel(&self, index: usize, slot: u16) -> Option<&WriteChannel> {
+        std::iter::successors(self.instances.get(index), |frame| {
+            self.instances.get(frame.lexical_parent?)
+        })
+        .find_map(|frame| frame.channels.get(&slot))
+    }
+
+    pub(super) fn provided(&self, index: usize, slot: u16) -> bool {
+        std::iter::successors(self.instances.get(index), |frame| {
+            self.instances.get(frame.lexical_parent?)
+        })
+        .any(|frame| frame.provided.contains(&slot))
+    }
+
+    pub(super) fn value_slot(&self, frame: Option<usize>, opcode: u8, slot: u16) -> ProbeSlot {
+        (
+            frame.and_then(|frame| self.lexical_value_frame(frame, opcode, slot)),
+            opcode,
+            slot,
+        )
+    }
+}
+
+impl LiveBinding {
+    pub(super) fn target(self) -> Option<(u8, u16)> {
+        match self {
+            Self::Value { binding, .. } => Some((OP_LOAD_STATE, binding.slot?)),
+            Self::Context { slot, .. } => Some((OP_LOAD_CONTEXT, slot)),
+        }
+    }
+
+    pub(super) fn input(self, target: Option<usize>) -> (Option<usize>, Option<usize>, Binding) {
+        match self {
+            Self::Value {
+                binding,
+                theme_parent,
+            } => (target, theme_parent, binding),
+            Self::Context {
+                source,
+                theme_parent,
+                binding,
+                ..
+            } => (Some(source), theme_parent, binding),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct BranchProbe {
     order: Vec<(ProbeSlot, Value)>,
@@ -231,6 +323,7 @@ impl BranchProbe {
                     }));
                 }
                 Step::Load((frame, opcode, slot)) => {
+                    let (frame, opcode, slot) = mount.value_slot(frame, opcode, slot);
                     let read = frame
                         .filter(|_| opcode == OP_LOAD_PARAM)
                         .and_then(|frame| mount.port_schedule.read(frame, slot));
@@ -238,23 +331,18 @@ impl BranchProbe {
                         let instance = &mount.instances[frame];
                         match opcode {
                             OP_LOAD_PARAM if read.is_some() => Some(Value::Output),
-                            OP_LOAD_PARAM => {
-                                instance
-                                    .actuals
-                                    .iter()
-                                    .find_map(|&(source, target, binding)| {
-                                        (target == slot).then_some(Value::Actual(source, binding))
-                                    })
-                            }
-                            _ => instance.live_bindings.iter().find_map(|&binding| {
-                                let target = match binding {
-                                    LiveBinding::Value(binding) => (OP_LOAD_STATE, binding.slot),
-                                    LiveBinding::Context { slot, .. } => {
-                                        (OP_LOAD_CONTEXT, Some(slot))
-                                    }
-                                };
-                                (target == (opcode, Some(slot))).then_some(Value::Live(binding))
-                            }),
+                            OP_LOAD_PARAM => instance
+                                .actuals
+                                .iter()
+                                .find(|actual| actual.slot == slot)
+                                .copied()
+                                .map(Value::Actual),
+                            _ => instance
+                                .live_bindings
+                                .iter()
+                                .copied()
+                                .find(|binding| binding.target() == Some((opcode, slot)))
+                                .map(Value::Live),
                         }
                     });
                     let (frame, value) = if let Some(value) = local {
@@ -262,7 +350,13 @@ impl BranchProbe {
                     } else if opcode == OP_LOAD_STATE
                         && let Some(&binding) = globals.get(&slot)
                     {
-                        (None, Value::Live(LiveBinding::Value(binding)))
+                        (
+                            None,
+                            Value::Live(LiveBinding::Value {
+                                binding,
+                                theme_parent: None,
+                            }),
+                        )
                     } else {
                         continue;
                     };
@@ -274,21 +368,16 @@ impl BranchProbe {
                         return Err(mount_error("E216", "cyclic structural dependency"));
                     }
                     pending.push(Step::Finish(key, value));
-                    if let Some(frame) = frame {
-                        pending.extend(
-                            value
-                                .dags(mount, frame, read)
-                                .into_iter()
-                                .map(|(frame, dag)| Step::Dag(Some(frame), dag)),
-                        );
-                        pending.extend(
-                            Value::output_slot(read).map(|(frame, opcode, slot)| {
-                                Step::Load((Some(frame), opcode, slot))
-                            }),
-                        );
-                    } else if let Value::Live(LiveBinding::Value(binding)) = value {
-                        pending.push(Step::Dag(None, binding.dag));
-                    }
+                    pending.extend(
+                        value
+                            .inputs(mount, frame, read)
+                            .into_iter()
+                            .map(|(frame, _, dag)| Step::Dag(frame, dag)),
+                    );
+                    pending.extend(
+                        Value::output_slot(read)
+                            .map(|(frame, opcode, slot)| Step::Load((Some(frame), opcode, slot))),
+                    );
                 }
                 Step::Finish(key, value) => {
                     visiting.remove(&key);
@@ -343,24 +432,35 @@ impl BranchProbe {
         let mut values = self.values.lock().unwrap_or_else(PoisonError::into_inner);
         values.clear();
         for &(key @ (frame, _, slot), value) in &self.order {
-            let evaluate = |tree: &mut vm::Scratch<'_>, frame: Option<usize>, dag| {
-                let scope = frame.and_then(|index| mount.instances[index].theme_parent);
+            let scope =
+                |frame: Option<usize>| frame.and_then(|index| mount.instances[index].theme_parent);
+            let evaluate = |tree: &mut vm::Scratch<'_>, frame, scope, dag| {
                 let input = style::Inputs::app(mount, store, frame, scope, Some(tree.tree()))
                     .with_structure_inputs(environment, Some(&values));
                 style::owned_in(&mount.bundle, dag, &input, tree)
             };
             let next = match value {
-                Value::Live(LiveBinding::Value(binding)) => evaluate(tree, frame, binding.dag),
-                Value::Live(LiveBinding::Context {
-                    source, binding, ..
-                })
-                | Value::Actual(source, binding) => evaluate(tree, Some(source), binding.dag),
+                Value::Live(live) => {
+                    let (source, theme_parent, binding) = live.input(frame);
+                    evaluate(tree, source, theme_parent, binding.dag)
+                }
+                Value::Actual(actual) => evaluate(
+                    tree,
+                    Some(actual.source),
+                    actual.theme_parent,
+                    actual.binding.dag,
+                ),
                 Value::Output => frame.and_then(|frame| {
                     let read = mount.port_schedule.read(frame, slot)?;
                     if read.ty & NULLABLE_TYPE_BIT != 0
                         && !read.guards.iter().all(|guard| {
-                            evaluate(tree, Some(guard.instance), guard.dag)
-                                .and_then(|value| value.as_bool())
+                            evaluate(
+                                tree,
+                                Some(guard.instance),
+                                scope(Some(guard.instance)),
+                                guard.dag,
+                            )
+                            .and_then(|value| value.as_bool())
                                 == Some(guard.sense)
                         })
                     {
@@ -389,7 +489,7 @@ impl BranchProbe {
 #[derive(Clone, Copy)]
 enum Value {
     Live(LiveBinding),
-    Actual(usize, Binding),
+    Actual(ParameterBinding),
     Output,
 }
 
@@ -404,30 +504,9 @@ impl ValueStep {
         self,
         mount: &MountedBundle,
     ) -> impl Iterator<Item = (Option<usize>, Option<usize>, u32)> {
-        let (frame, _, _) = self.target;
-        let read = self.read(mount);
-        let node = read.and_then(|read| match &read.output {
-            Output::Native(native) => Some(native.node),
-            Output::Component(_) => None,
-        });
-        let mut dags = SmallVec::<[_; 4]>::new();
-        if let Some(frame) = frame {
-            dags.extend(
-                self.value
-                    .dags(mount, frame, read)
-                    .into_iter()
-                    .map(|(source, dag)| {
-                        (
-                            Some(source),
-                            node.or(mount.instances[source].theme_parent),
-                            dag,
-                        )
-                    }),
-            );
-        } else if let Value::Live(LiveBinding::Value(binding)) = self.value {
-            dags.push((None, None, binding.dag));
-        }
-        dags.into_iter()
+        self.value
+            .inputs(mount, self.target.0, self.read(mount))
+            .into_iter()
     }
 
     fn read(self, mount: &MountedBundle) -> Option<&Read> {
@@ -456,10 +535,12 @@ impl ValueStep {
                 let next = mount.linked_parameter(value, self.read(mount), store, tree);
                 mount.instances[frame].parameters.insert(slot, next);
             }
-            (None, Value::Live(LiveBinding::Value(binding))) => {
+            (None, Value::Live(LiveBinding::Value { binding, .. })) => {
                 let input = style::Inputs::app(mount, store, None, None, Some(tree));
                 let next = style::owned(&mount.bundle, binding, &input, tree).unwrap_or_default();
                 mount.globals.insert(slot, next);
+                #[cfg(feature = "source")]
+                mount.computed_readbacks_dirty.push(slot);
             }
             _ => return,
         }
@@ -468,26 +549,38 @@ impl ValueStep {
 }
 
 impl Value {
-    fn dags(
+    fn inputs(
         self,
         mount: &MountedBundle,
-        instance: usize,
+        frame: Option<usize>,
         read: Option<&Read>,
-    ) -> SmallVec<[(usize, u32); 4]> {
+    ) -> SmallVec<[LexicalDag; 4]> {
         let mut dags = SmallVec::new();
         match self {
-            Self::Live(LiveBinding::Value(binding)) => dags.push((instance, binding.dag)),
-            Self::Live(LiveBinding::Context {
-                source, binding, ..
-            })
-            | Self::Actual(source, binding) => dags.push((source, binding.dag)),
+            Self::Live(live) => {
+                let (source, theme_parent, binding) = live.input(frame);
+                dags.push((source, theme_parent, binding.dag));
+            }
+            Self::Actual(actual) => {
+                dags.push((Some(actual.source), actual.theme_parent, actual.binding.dag));
+            }
             Self::Output => {
                 if let Some(read) = read {
                     if read.ty & NULLABLE_TYPE_BIT != 0 {
-                        dags.extend(read.guards.iter().map(|guard| (guard.instance, guard.dag)));
+                        dags.extend(read.guards.iter().map(|guard| {
+                            (
+                                Some(guard.instance),
+                                mount.instances[guard.instance].theme_parent,
+                                guard.dag,
+                            )
+                        }));
                     }
                     if let Output::Native(output) = &read.output {
-                        dags.extend(output.reads(mount));
+                        dags.extend(
+                            output
+                                .reads(mount)
+                                .map(|(frame, dag)| (Some(frame), Some(output.node), dag)),
+                        );
                     }
                 }
             }
@@ -648,6 +741,15 @@ pub(super) fn link_native(
                     Some(NativeSample { value, observed })
                 })
         });
+        #[cfg(feature = "source")]
+        let prior_sample = prior
+            .and_then(|prior| {
+                prior
+                    .controller_outputs?
+                    .get(&(retained.identity, name.clone()))
+            })
+            .cloned()
+            .or(prior_sample);
         let output = Native {
             node,
             name,
@@ -700,29 +802,33 @@ pub(super) fn refresh_cold_dag(
                         .map(|source| Step::Load((instance, source.opcode, source.a))),
                 );
             }
-            Step::Load(slot @ (instance, opcode, id)) => {
-                let frame = &mount.instances[instance];
-                let read = (opcode == OP_LOAD_PARAM)
-                    .then(|| reads.get(&(instance, id)))
+            Step::Load((instance, opcode, id)) => {
+                let outer = (opcode == OP_LOAD_PARAM)
+                    .then(|| lexical_read(mount, reads, (instance, id)))
                     .flatten();
+                let Some(instance) = outer
+                    .map(|(frame, _)| frame)
+                    .or_else(|| mount.lexical_value_frame(instance, opcode, id))
+                else {
+                    continue;
+                };
+                let slot = (instance, opcode, id);
+                let frame = &mount.instances[instance];
+                let read = outer.and_then(|key| reads.get(&key));
                 let value = match opcode {
                     OP_LOAD_PARAM if read.is_some() => Some(Value::Output),
-                    OP_LOAD_PARAM => frame.actuals.iter().find_map(|&(caller, key, binding)| {
-                        (key == id).then_some(Value::Actual(caller, binding))
-                    }),
-                    OP_LOAD_STATE | OP_LOAD_CONTEXT => {
-                        frame.live_bindings.iter().find_map(|&binding| {
-                            let matches = match binding {
-                                LiveBinding::Value(binding) => {
-                                    opcode == OP_LOAD_STATE && binding.slot == Some(id)
-                                }
-                                LiveBinding::Context { slot, .. } => {
-                                    opcode == OP_LOAD_CONTEXT && slot == id
-                                }
-                            };
-                            matches.then_some(Value::Live(binding))
-                        })
-                    }
+                    OP_LOAD_PARAM => frame
+                        .actuals
+                        .iter()
+                        .find(|actual| actual.slot == id)
+                        .copied()
+                        .map(Value::Actual),
+                    OP_LOAD_STATE | OP_LOAD_CONTEXT => frame
+                        .live_bindings
+                        .iter()
+                        .copied()
+                        .find(|binding| binding.target() == Some((opcode, id)))
+                        .map(Value::Live),
                     _ => None,
                 };
                 let Some(value) = value else {
@@ -740,9 +846,9 @@ pub(super) fn refresh_cold_dag(
                 pending.push(Step::Evaluate(slot, value));
                 pending.extend(
                     value
-                        .dags(mount, instance, read)
+                        .inputs(mount, Some(instance), read)
                         .into_iter()
-                        .map(|(instance, dag)| Step::Dag(instance, dag)),
+                        .filter_map(|(instance, _, dag)| Some(Step::Dag(instance?, dag))),
                 );
                 pending.extend(Value::output_slot(read).map(Step::Load));
             }
@@ -750,8 +856,8 @@ pub(super) fn refresh_cold_dag(
                 if let Value::Live(binding) = value {
                     mount.evaluate_live(instance, binding, store, tree);
                 } else {
-                    let value =
-                        mount.linked_parameter(value, reads.get(&(instance, id)), store, tree);
+                    let read = reads.get(&(instance, id));
+                    let value = mount.linked_parameter(value, read, store, tree);
                     mount.instances[instance].parameters.insert(id, value);
                 }
                 seen.insert(slot, true);
@@ -794,20 +900,20 @@ impl Schedule {
         }
         let mut values = BTreeMap::new();
         for (index, instance) in mount.instances.iter().enumerate() {
-            for &(caller, slot, binding) in &instance.actuals {
-                values.insert((index, OP_LOAD_PARAM, slot), Value::Actual(caller, binding));
+            for &actual in &instance.actuals {
+                values.insert((index, OP_LOAD_PARAM, actual.slot), Value::Actual(actual));
             }
             for &binding in &instance.live_bindings {
-                let (opcode, slot) = match binding {
-                    LiveBinding::Value(binding) => (OP_LOAD_STATE, binding.slot),
-                    LiveBinding::Context { slot, .. } => (OP_LOAD_CONTEXT, Some(slot)),
-                };
-                if let Some(slot) = slot {
+                if let Some((opcode, slot)) = binding.target() {
                     values.insert((index, opcode, slot), Value::Live(binding));
                 }
             }
         }
-        for &(index, slot) in reads.keys() {
+        let mut schedule = Self {
+            reads,
+            ..Self::default()
+        };
+        for &(index, slot) in schedule.reads.keys() {
             if values
                 .insert((index, OP_LOAD_PARAM, slot), Value::Output)
                 .is_some()
@@ -821,18 +927,29 @@ impl Schedule {
         for (&slot, &value) in &values {
             let (index, opcode, id) = slot;
             let read = (opcode == OP_LOAD_PARAM)
-                .then(|| reads.get(&(index, id)))
+                .then(|| schedule.read(index, id))
                 .flatten();
             let mut dependencies = Vec::new();
-            for (instance, dag) in value.dags(mount, index, read) {
+            for (instance, _, dag) in value.inputs(mount, Some(index), read) {
                 for source in mount.bundle.dag(dag).ok_or(rom::INVALID)?.sources() {
-                    if source.opcode == OP_LOAD_PARAM
-                        && let Some(read) = reads.get(&(instance, source.a))
+                    let Some(instance) = instance else { continue };
+                    // An outer output has one publisher. Only an actual DAG read
+                    // adds an edge to that publisher's slot.
+                    let outer = (source.opcode == OP_LOAD_PARAM)
+                        .then(|| lexical_read(mount, &schedule.reads, (instance, source.a)))
+                        .flatten();
+                    if let Some(read) = outer.and_then(|key| schedule.reads.get(&key))
                         && read.ty != source.ty
                     {
                         return Err(rom::INVALID.into());
                     }
-                    let input = (instance, source.opcode, source.a);
+                    let Some(origin) = outer
+                        .map(|(frame, _)| frame)
+                        .or_else(|| mount.lexical_value_frame(instance, source.opcode, source.a))
+                    else {
+                        continue;
+                    };
+                    let input = (origin, source.opcode, source.a);
                     if values.contains_key(&input) {
                         dependencies.push(input);
                     }
@@ -864,10 +981,10 @@ impl Schedule {
         if ordered.len() != values.len() {
             return Err(mount_error("E216", "cyclic component output dependency"));
         }
-        let mut native = FxHashMap::default();
-        for (&slot, read) in &reads {
+        for (&slot, read) in &schedule.reads {
             if let Output::Native(output) = &read.output
-                && native
+                && schedule
+                    .native
                     .insert(
                         (mount.nodes[output.node].identity, output.name.clone()),
                         slot,
@@ -877,12 +994,8 @@ impl Schedule {
                 return Err(rom::INVALID.into());
             }
         }
-        Ok(Self {
-            reads,
-            ordered,
-            native,
-            structural_native: BTreeSet::new(),
-        })
+        schedule.ordered = ordered;
+        Ok(schedule)
     }
 }
 
@@ -898,27 +1011,22 @@ impl MountedBundle {
                 owner.refs(declaration).filter_map(move |binding| {
                     (!matches!(declaration.tag, rom::EXTERN | rom::STATE)).then_some(ValueStep {
                         target: (None, OP_LOAD_STATE, binding.slot?),
-                        value: Value::Live(LiveBinding::Value(binding)),
+                        value: Value::Live(LiveBinding::Value {
+                            binding,
+                            theme_parent: None,
+                        }),
                     })
                 })
             })
             .collect();
         if self.port_schedule.is_empty() {
             for (frame, instance) in self.instances.iter().enumerate() {
-                steps.extend(
-                    instance
-                        .actuals
-                        .iter()
-                        .map(|&(source, slot, binding)| ValueStep {
-                            target: (Some(frame), OP_LOAD_PARAM, slot),
-                            value: Value::Actual(source, binding),
-                        }),
-                );
+                steps.extend(instance.actuals.iter().map(|&actual| ValueStep {
+                    target: (Some(frame), OP_LOAD_PARAM, actual.slot),
+                    value: Value::Actual(actual),
+                }));
                 steps.extend(instance.live_bindings.iter().filter_map(|&binding| {
-                    let (opcode, slot) = match binding {
-                        LiveBinding::Value(binding) => (OP_LOAD_STATE, binding.slot?),
-                        LiveBinding::Context { slot, .. } => (OP_LOAD_CONTEXT, slot),
-                    };
+                    let (opcode, slot) = binding.target()?;
                     Some(ValueStep {
                         target: (Some(frame), opcode, slot),
                         value: Value::Live(binding),
@@ -986,6 +1094,27 @@ impl MountedBundle {
         self.native_output(node, name).is_some()
     }
 
+    #[cfg(feature = "source")]
+    pub(crate) fn stage_controller_output(
+        &self,
+        outputs: &mut ControllerOutputs,
+        store: &DataStore,
+        node: NodeId,
+        name: SmolStr,
+        value: &UiValue,
+    ) {
+        if let Some((_, ty)) = self.native_output(node, &name)
+            && let Some(value) = self.native_output_value(ty, value)
+        {
+            let index = self.live_node_index(node).expect("live controller output");
+            let observed = self.active_property(store, node, &name).cloned();
+            outputs.insert(
+                (self.nodes[index].identity, name),
+                NativeSample { value, observed },
+            );
+        }
+    }
+
     /// Publishes a typed, accepted controller value for the next mount evaluation.
     pub fn publish_controller_output(
         &self,
@@ -1033,10 +1162,15 @@ impl MountedBundle {
     ) -> UiValue {
         match step {
             Value::Live(_) => None,
-            Value::Actual(source, binding) => {
-                let scope = self.instances[source].theme_parent;
-                let inputs = style::Inputs::app(self, store, Some(source), scope, Some(tree));
-                style::owned(&self.bundle, binding, &inputs, tree)
+            Value::Actual(actual) => {
+                let inputs = style::Inputs::app(
+                    self,
+                    store,
+                    Some(actual.source),
+                    actual.theme_parent,
+                    Some(tree),
+                );
+                style::owned(&self.bundle, actual.binding, &inputs, tree)
             }
             Value::Output => read.and_then(|read| {
                 if read.ty & NULLABLE_TYPE_BIT != 0

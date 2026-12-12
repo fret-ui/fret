@@ -97,7 +97,11 @@ impl MountedBlueprint {
                 tree,
                 store,
                 replacement.map(|(program, _)| program),
-                matches!(mode, ApplyMode::Reset),
+                crate::runtime::mount::BundleReconcile {
+                    reset: matches!(mode, ApplyMode::Reset),
+                    ..Default::default()
+                },
+                presence,
             );
         }
         let mut publication = store.begin_publication();

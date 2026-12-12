@@ -13,7 +13,7 @@ use crate::patch::{
 use crate::runtime::{
     BundleMountOptions,
     mount::{
-        PreparedReload,
+        BundleReconcile, PreparedReload, ReconcileAdmission,
         row_pool::{PreparedRowMount, RowSeed, theme_hashes},
     },
 };
@@ -468,7 +468,7 @@ impl MountedBlueprint {
                 (tree, store),
                 &self.program,
                 self.theme_overrides.names(&self.program),
-                admit_projection,
+                admit_projection.then_some(ReconcileAdmission::RowWindow),
             );
         }
         #[cfg(not(feature = "source"))]
@@ -509,7 +509,12 @@ impl MountedBlueprint {
         #[cfg(feature = "source")]
         if self.mounted_bundle.is_some() {
             return self
-                .prepare_bundle_pool_update((tree, store), &self.program, overrides, true)
+                .prepare_bundle_pool_update(
+                    (tree, store),
+                    &self.program,
+                    overrides,
+                    Some(ReconcileAdmission::Standalone),
+                )
                 .map(Some);
         }
         self.next_theme_stack(&self.program, store, overrides)
@@ -563,7 +568,12 @@ impl MountedBlueprint {
     ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
         #[cfg(feature = "source")]
         if self.mounted_bundle.is_some() {
-            return self.prepare_bundle_pool_update((tree, store), program, overrides, true);
+            return self.prepare_bundle_pool_update(
+                (tree, store),
+                program,
+                overrides,
+                Some(ReconcileAdmission::Standalone),
+            );
         }
         let themes = self.next_theme_stack(program, store, overrides);
         let mut plan = self
@@ -589,14 +599,14 @@ impl MountedBlueprint {
         (tree, store): (&mut UiTree, &mut DataStore),
         program: &CompiledModule,
         overrides: impl IntoIterator<Item = impl AsRef<str>>,
-        admit_projection: bool,
+        admission: Option<ReconcileAdmission>,
     ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
         let mount = self
             .mounted_bundle
             .as_ref()
             .ok_or(VirtualRowPoolError::Detached)?;
         let environment = store.surface_environment(self.tree, self.surface);
-        let prepared = if admit_projection {
+        let prepared = if let Some(admission) = admission {
             let bundle = program
                 .bundle()
                 .ok_or(VirtualRowPoolError::IncompatibleTemplate)?;
@@ -616,7 +626,11 @@ impl MountedBlueprint {
                             &self.template,
                             (tree, store),
                             options,
-                            replacement,
+                            BundleReconcile {
+                                replacement,
+                                admission,
+                                ..Default::default()
+                            },
                         )
                     })
                     .map_err(|error| self.bundle_source_error(&program.source, error).into())

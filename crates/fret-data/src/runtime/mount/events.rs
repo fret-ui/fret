@@ -27,15 +27,21 @@ use crate::{
 };
 
 use super::{
-    BundleError, DataStore, FretBundle, Instance, LiveBinding, MountedBundle, Pools, UiTree,
-    UiValue, WriteChannel, WriteTarget, pools, rom, vm,
+    BundleError, DataStore, FretBundle, Instance, MountedBundle, Pools, UiTree, UiValue,
+    WriteChannel, WriteTarget, pools, rom, vm,
 };
 
 type Effects = SmallVec<[UiAction; 4]>;
 type Cell = (usize, u8, u16);
 type Values = BTreeMap<Cell, UiValue>;
 type Lenses = BTreeMap<WriteTarget, BTreeMap<SmallVec<[ValueField; 2]>, PathId>>;
-type ThemeScopes = BTreeMap<usize, SmallVec<[u64; 4]>>;
+type ThemeScopes = BTreeMap<usize, ThemeScope>;
+
+#[derive(Debug)]
+struct ThemeScope {
+    parent: Option<usize>,
+    themes: SmallVec<[u64; 4]>,
+}
 
 const MAX_OPERATIONS: usize = 1024;
 const MAX_DEPTH: usize = 96;
@@ -47,7 +53,6 @@ pub(super) struct Scope {
     image: Arc<Image>,
 }
 
-#[cfg(feature = "source")]
 impl Scope {
     pub(super) fn token(&self) -> MountToken {
         self.registration.token
@@ -72,6 +77,7 @@ type Signature = Vec<(Option<SmolStr>, u16)>;
 struct Handler {
     kind: EventKind,
     frame: usize,
+    theme_parent: Option<usize>,
     body: usize,
     signature: Option<Signature>,
 }
@@ -99,12 +105,14 @@ struct Image {
     fields: Arc<BTreeMap<u16, Vec<SmolStr>>>,
     globals: RwLock<BTreeMap<u16, UiValue>>,
     global_state: BTreeMap<u16, PathId>,
+    #[cfg(feature = "source")]
+    global_computed: BTreeMap<u16, PathId>,
     state: BTreeMap<(usize, u16), PathId>,
     backing: BTreeMap<(usize, u16), PathId>,
     lenses: Lenses,
     frames: RwLock<Vec<Frame>>,
     theme_scopes: RwLock<ThemeScopes>,
-    inherited_themes: SmallVec<[u64; 4]>,
+    inherited_themes: RwLock<SmallVec<[u64; 4]>>,
     environment: RwLock<Option<SurfaceEnvironment>>,
     input_roles: RwLock<Vec<(SmolStr, SeatId)>>,
     presentation_seat: RwLock<SeatId>,
@@ -449,6 +457,8 @@ impl RouteFingerprint<'_> {
 struct Frame {
     owner: u16,
     caller: Option<(usize, usize)>,
+    lexical_parent: Option<usize>,
+    entry_theme_scope: Option<usize>,
     state_scope: usize,
     parameters: BTreeMap<u16, UiValue>,
     host_parameters: SmallVec<[u16; 4]>,
@@ -456,34 +466,48 @@ struct Frame {
     values: BTreeMap<u16, UiValue>,
     contexts: BTreeMap<u16, UiValue>,
     channels: BTreeMap<u16, WriteChannel>,
-    computed: BTreeMap<(u8, u16), (usize, u32)>,
+    computed: BTreeMap<(u8, u16), Expression>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Expression {
+    frame: usize,
+    dag: u32,
+    theme_scope: Option<usize>,
 }
 
 impl Frame {
-    fn from_instance(index: usize, instance: &Instance) -> Self {
+    fn from_instance(mount: &MountedBundle, index: usize, instance: &Instance) -> Self {
         let mut computed = BTreeMap::new();
         for &live in &instance.live_bindings {
-            match live {
-                LiveBinding::Value(binding) => {
-                    if let Some(slot) = binding.slot {
-                        computed.insert((OP_LOAD_STATE, slot), (index, binding.dag));
-                    }
-                }
-                LiveBinding::Context {
-                    slot,
-                    source,
-                    binding,
-                } => {
-                    computed.insert((OP_LOAD_CONTEXT, slot), (source, binding.dag));
-                }
+            let (source, theme_parent, binding) = live.input(Some(index));
+            if let Some((target, frame)) = live.target().zip(source) {
+                computed.insert(
+                    target,
+                    Expression {
+                        frame,
+                        dag: binding.dag,
+                        theme_scope: mount.nearest_theme_index(theme_parent),
+                    },
+                );
             }
         }
-        for &(source, slot, binding) in &instance.actuals {
-            computed.insert((OP_LOAD_PARAM, slot), (source, binding.dag));
+        for actual in &instance.actuals {
+            computed.insert(
+                (OP_LOAD_PARAM, actual.slot),
+                Expression {
+                    frame: actual.source,
+                    dag: actual.binding.dag,
+                    theme_scope: mount.nearest_theme_index(actual.theme_parent),
+                },
+            );
         }
         Self {
             owner: instance.owner,
             caller: instance.caller,
+            lexical_parent: instance.lexical_parent,
+            entry_theme_scope: mount
+                .nearest_theme_index(mount.instances[instance.state_scope].theme_parent),
             state_scope: instance.state_scope,
             computed,
             parameters: instance.parameters.clone(),
@@ -502,6 +526,29 @@ impl Frame {
     }
 }
 
+fn lexical_cell(frames: &[Frame], key @ (mut frame, opcode, slot): Cell) -> Cell {
+    loop {
+        let instance = &frames[frame];
+        let declared = match opcode {
+            OP_LOAD_STATE => instance.values.contains_key(&slot),
+            OP_LOAD_CONTEXT => instance.contexts.contains_key(&slot),
+            OP_LOAD_PARAM => {
+                instance.parameters.contains_key(&slot)
+                    || instance.channels.contains_key(&slot)
+                    || instance.computed.contains_key(&(opcode, slot))
+            }
+            _ => return key,
+        };
+        if declared {
+            return (frame, opcode, slot);
+        }
+        let Some(parent) = instance.lexical_parent else {
+            return key;
+        };
+        frame = parent;
+    }
+}
+
 fn refresh_slots(slots: &mut BTreeMap<u16, UiValue>, source: &BTreeMap<u16, UiValue>) {
     // Slot membership stays fixed for the lifetime of the instantiated ROM.
     for (&slot, value) in source {
@@ -513,25 +560,34 @@ fn refresh_slots(slots: &mut BTreeMap<u16, UiValue>, source: &BTreeMap<u16, UiVa
 pub(crate) struct BundleEventRoute {
     kind: EventKind,
     node: NodeId,
-    theme_path: Arc<[usize]>,
+    theme_scope: Option<usize>,
     image: Arc<Image>,
     frame: usize,
     handler: usize,
     signature: Option<Signature>,
-    readbacks: Arc<BTreeMap<SmolStr, (usize, u32)>>,
+    readbacks: Arc<BTreeMap<SmolStr, Expression>>,
     reachable: OnceLock<bool>,
 }
 
 pub(super) struct Site {
     pub(super) node: usize,
     pub(super) frame: usize,
+    pub(super) theme_parent: Option<usize>,
     pub(super) body: usize,
     pub(super) native: Option<u16>,
 }
 
 impl MountedBundle {
+    pub(crate) fn publication_owner(&self) -> Option<MountToken> {
+        self.event_scope.as_ref().map(Scope::token)
+    }
     #[cfg(feature = "source")]
-    pub(crate) fn state_path(&self, node: Option<NodeId>, name: &str) -> Option<PathId> {
+    pub(crate) fn state_path(
+        &self,
+        node: Option<NodeId>,
+        name: &str,
+        module: Option<&str>,
+    ) -> Option<PathId> {
         let index = match node {
             Some(node) => self.nodes[self.node_index(node)?].instance,
             None => 0,
@@ -545,6 +601,7 @@ impl MountedBundle {
             .find(|binding| self.bundle.string(binding.name) == Some(name));
         let image = &self.event_scope.as_ref()?.image;
         if let Some(binding) = binding {
+            (binding.taint == TAINT_PUBLIC).then_some(())?;
             return image
                 .state
                 .get(&(self.instances[index].state_scope, binding.slot?))
@@ -561,23 +618,12 @@ impl MountedBundle {
         {
             return Some(path);
         }
-        self.rom.globals.iter().find_map(|owner| {
-            let owner = self.rom.owners.get(owner)?;
-            let record = owner
-                .records
-                .first()
-                .filter(|record| record.tag == rom::STATE)?;
-            let slot = owner
-                .refs(record)
-                .find(|binding| self.bundle.string(binding.name) == Some(name))?
-                .slot?;
-            image.global_state.get(&slot).copied()
-        })
+        self.global_path(module?, name, false)
     }
 
     #[cfg(feature = "source")]
     pub(crate) fn public_binding_path(&self, node: NodeId, name: &str) -> Option<PathId> {
-        let retained = &self.nodes[self.node_index(node)?];
+        let retained = &self.nodes[self.live_node_index(node)?];
         let property = crate::schema::canonical_property(&retained.tag, name);
         let declaration = retained.props.iter().rev().find(|prop| {
             self.bundle
@@ -591,6 +637,34 @@ impl MountedBundle {
         let source = dag.sources().next()?;
         (dag.reg_types.len() == 1).then_some(())?;
         self.diagnostic_input_path(Some(declaration.instance), source.opcode, source.a)
+    }
+
+    #[cfg(feature = "source")]
+    pub(crate) fn read_binding(
+        &self,
+        node: NodeId,
+        name: &str,
+    ) -> Option<&crate::store::BindingExpr> {
+        let path = self.public_binding_path(node, name)?;
+        self.direct_binding_exprs
+            .get_or_init(|| {
+                let image = self.event_scope.as_ref().map(|scope| &scope.image);
+                self.bus
+                    .externs
+                    .values()
+                    .map(|entry| entry.path)
+                    .chain(image.into_iter().flat_map(|image| {
+                        image
+                            .state
+                            .values()
+                            .chain(image.backing.values())
+                            .chain(image.global_state.values())
+                            .copied()
+                    }))
+                    .map(|path| (path, crate::store::BindingExpr::Direct(path)))
+                    .collect()
+            })
+            .get(&path)
     }
 
     pub(super) fn diagnostic_target_path(&self, target: WriteTarget) -> Option<PathId> {
@@ -640,6 +714,16 @@ impl MountedBundle {
             .collect();
     }
 
+    pub(super) fn watch_structure_reads(&self, store: &mut DataStore) {
+        if let Some(owner) = self.publication_owner() {
+            #[cfg(feature = "source")]
+            if self.binding_mount.is_some() {
+                return;
+            }
+            store.watch(owner, self.structural_paths.iter().copied().collect());
+        }
+    }
+
     #[cfg(feature = "source")]
     pub(crate) fn bind_event_input(
         &mut self,
@@ -649,6 +733,7 @@ impl MountedBundle {
     ) {
         self.binding_mount = Some(input_mount);
         if let Some(scope) = &self.event_scope {
+            store.watch(scope.token(), FxHashSet::default());
             store.link_bundle_mount(scope.token(), input_mount);
             for site in &self.event_sites {
                 let node = &self.nodes[site.node];
@@ -690,18 +775,23 @@ impl MountedBundle {
                 !matches!(write.target, WriteTarget::Extern(_)) || !write.fields.is_empty()
             })
         });
-        let has_state =
-            self.rom
-                .globals
-                .iter()
-                .copied()
-                .chain(self.instances.iter().map(|instance| instance.owner))
-                .any(|id| {
-                    let owner = &self.rom.owners[&id];
-                    owner.records.iter().any(|record| {
-                        record.tag == rom::STATE && owner.refs(record).next().is_some()
-                    })
-                });
+        #[cfg(feature = "source")]
+        let readbacks = self.bundle.has_source_scopes();
+        #[cfg(not(feature = "source"))]
+        let readbacks = false;
+        let has_state = self
+            .rom
+            .globals
+            .iter()
+            .copied()
+            .chain(self.instances.iter().map(|instance| instance.owner))
+            .any(|id| {
+                let owner = &self.rom.owners[&id];
+                owner.records.iter().any(|record| {
+                    (record.tag == rom::STATE || readbacks && record.tag == rom::COMPUTED)
+                        && owner.refs(record).next().is_some()
+                })
+            });
         let has_backing = self.instances.iter().enumerate().any(|(index, instance)| {
             instance.channels.iter().any(|(&slot, channel)| {
                 channel.target
@@ -718,6 +808,7 @@ impl MountedBundle {
             && !has_state
             && !has_backing
             && !self.port_schedule.has_native_outputs()
+            && !self.has_scoped_token_readbacks()
         {
             return Ok(None);
         }
@@ -726,6 +817,7 @@ impl MountedBundle {
         for &Site {
             node,
             frame,
+            theme_parent,
             body,
             native,
         } in &self.event_sites
@@ -745,6 +837,7 @@ impl MountedBundle {
                     handlers.push(Handler {
                         kind,
                         frame,
+                        theme_parent,
                         body: handler,
                         signature,
                     });
@@ -781,6 +874,8 @@ impl MountedBundle {
         reset: bool,
         preserved: Option<&PreservedRoutes>,
     ) {
+        #[cfg(feature = "source")]
+        self.direct_binding_exprs.take();
         let Some(PreparedEvents {
             registration,
             sites,
@@ -791,6 +886,9 @@ impl MountedBundle {
             return;
         };
         let token = registration.token;
+        store.set_bundle_publication_root(token, self.root);
+        #[cfg(feature = "source")]
+        self.refresh_token_readbacks(store, token);
         store.set_bundle_action_confirmations(token, &self.bus.action_prompts);
         for external in self.bus.externs.values() {
             store.retain_bundle_extern(token, external.path, external.contract.clone());
@@ -798,13 +896,14 @@ impl MountedBundle {
         let previous = previous
             .filter(|mount| mount.event_scope.is_some())
             .map(super::reload::PriorState::new);
+        let prior_scope = previous
+            .as_ref()
+            .and_then(|prior| prior.mount().event_scope.as_ref());
         let bind_state =
             |store: &mut DataStore, old: Option<PathId>, value: &UiValue, secret: bool| {
-                if let Some((path, scope)) = old.zip(
-                    previous
-                        .as_ref()
-                        .and_then(|prior| prior.mount().event_scope.as_ref()),
-                ) && (store.privacy(path) == Some(PathPrivacy::Secret)) == secret
+                // The host may have tightened the privacy of a surviving slot.
+                if let Some((path, scope)) = old.zip(prior_scope)
+                    && (!secret || store.privacy(path) == Some(PathPrivacy::Secret))
                     && store.transfer_bundle_state(scope.registration.token, token, path)
                 {
                     if reset {
@@ -881,9 +980,38 @@ impl MountedBundle {
             }
         }
         let mut global_state = BTreeMap::new();
+        #[cfg(feature = "source")]
+        let mut global_computed = BTreeMap::new();
+        #[cfg(feature = "source")]
+        let prior_computed =
+            prior_scope.filter(|scope| self.bundle.same_image(&scope.image.bundle));
         for &id in &self.rom.globals {
             let owner = &self.rom.owners[&id];
             let declaration = &owner.records[0];
+            #[cfg(feature = "source")]
+            if self.bundle.has_source_scopes() && declaration.tag == rom::COMPUTED {
+                for binding in owner
+                    .refs(declaration)
+                    .filter(|binding| binding.taint == TAINT_PUBLIC)
+                {
+                    if let Some(slot) = binding.slot
+                        && let Some(value) = self.globals.get(&slot)
+                    {
+                        let path = if let Some(scope) = prior_computed
+                            && let Some(&path) = scope.image.global_computed.get(&slot)
+                            && store.transfer_bundle_state(scope.registration.token, token, path)
+                        {
+                            if store.get(path) != Some(value) {
+                                store.set_bundle_sample_slot(path, Some(value.clone()));
+                            }
+                            path
+                        } else {
+                            store.allocate_bundle_readback(token, value.clone())
+                        };
+                        global_computed.insert(slot, path);
+                    }
+                }
+            }
             if declaration.tag != rom::STATE {
                 continue;
             }
@@ -928,6 +1056,8 @@ impl MountedBundle {
                 BTreeMap::new()
             }),
             global_state,
+            #[cfg(feature = "source")]
+            global_computed,
             state,
             backing,
             lenses: Lenses::new(),
@@ -935,22 +1065,37 @@ impl MountedBundle {
                 self.instances
                     .iter()
                     .enumerate()
-                    .map(|(index, instance)| Frame::from_instance(index, instance))
+                    .map(|(index, instance)| Frame::from_instance(self, index, instance))
                     .collect()
             } else {
                 Vec::new()
             }),
-            theme_scopes: RwLock::new(ThemeScopes::new()),
-            inherited_themes: self.inherited_row_themes.iter().rev().copied().collect(),
+            theme_scopes: RwLock::new(if has_handlers {
+                self.nodes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, node)| {
+                        node.theme_scope.map(|_| {
+                            (
+                                index,
+                                ThemeScope {
+                                    parent: self.nearest_theme_index(node.theme_parent),
+                                    themes: node.themes.clone(),
+                                },
+                            )
+                        })
+                    })
+                    .collect()
+            } else {
+                ThemeScopes::new()
+            }),
+            inherited_themes: RwLock::new(self.inherited_row_themes.clone()),
             environment: RwLock::new(self.environment),
             input_roles: RwLock::new(self.input_roles.clone()),
             presentation_seat: RwLock::new(self.presentation_seat),
             allow_mod_hdr_headroom: self.profile.allow_mod_hdr_headroom,
         };
         let mut prior_lenses = BTreeMap::new();
-        let prior_scope = previous
-            .as_ref()
-            .and_then(|prior| prior.mount().event_scope.as_ref());
         if let Some(prior) = prior_scope {
             for (&target, fields) in &prior.image.lenses {
                 if let Some(base) = prior.image.path(target) {
@@ -989,32 +1134,11 @@ impl MountedBundle {
                 paths.insert(channel.fields.clone(), path);
             }
         }
-        let theme_paths: BTreeMap<_, Arc<[usize]>> = sites
-            .keys()
-            .map(|&index| {
-                let mut path = Vec::new();
-                let scopes = image
-                    .theme_scopes
-                    .get_mut()
-                    .unwrap_or_else(PoisonError::into_inner);
-                let mut cursor = Some(index);
-                while let Some(scope) = cursor {
-                    let current = &self.nodes[scope];
-                    if current.theme_scope.is_some() {
-                        scopes
-                            .entry(scope)
-                            .or_insert_with(|| current.themes.clone());
-                        path.push(scope);
-                    }
-                    cursor = current.theme_parent;
-                }
-                (index, path.into())
-            })
-            .collect();
         let image = Arc::new(image);
         let lifetime = Arc::new(());
         for (retained_index, handlers) in sites {
             let node = &self.nodes[retained_index];
+            let theme_scope = self.nearest_theme_index(Some(retained_index));
             let readbacks = Arc::new(
                 node.props
                     .iter()
@@ -1025,15 +1149,21 @@ impl MountedBundle {
                     })
                     .filter_map(|prop| {
                         let name = self.bundle.string(prop.binding.name)?;
-                        Some((SmolStr::new(name), (prop.instance, prop.binding.dag)))
+                        Some((
+                            SmolStr::new(name),
+                            Expression {
+                                frame: prop.instance,
+                                dag: prop.binding.dag,
+                                theme_scope,
+                            },
+                        ))
                     })
                     .collect::<BTreeMap<_, _>>(),
             );
-            let theme_path = &theme_paths[&retained_index];
             let routes = handlers.into_iter().map(|handler| BundleEventRoute {
                 kind: handler.kind,
                 node: node.node,
-                theme_path: theme_path.clone(),
+                theme_scope: self.nearest_theme_index(handler.theme_parent),
                 image: image.clone(),
                 frame: handler.frame,
                 handler: handler.body,
@@ -1061,6 +1191,17 @@ impl MountedBundle {
         self.bind_native_outputs(store, token);
         self.install_write_bindings(tree);
         store.retain_published_mount(token);
+    }
+
+    fn has_scoped_token_readbacks(&self) -> bool {
+        #[cfg(feature = "source")]
+        {
+            self.bundle.has_source_scopes() && !self.pools.token_names.is_empty()
+        }
+        #[cfg(not(feature = "source"))]
+        {
+            false
+        }
     }
 
     pub(super) fn deactivate_events(&mut self, tree: &mut UiTree, store: &mut DataStore) {
@@ -1217,6 +1358,43 @@ impl MountedBundle {
         }
     }
 
+    #[cfg(feature = "source")]
+    pub(super) fn global_readback_path(&self, slot: u16) -> Option<PathId> {
+        let image = &self.event_scope.as_ref()?.image;
+        image
+            .global_state
+            .get(&slot)
+            .or_else(|| image.global_computed.get(&slot))
+            .copied()
+    }
+
+    #[cfg(feature = "source")]
+    pub(super) fn publish_computed_readbacks(&mut self, store: &mut DataStore, full: bool) {
+        if let Some(scope) = &self.event_scope {
+            let paths = &scope.image.global_computed;
+            let changed = |slot: u16| paths.get(&slot).map(|&path| (slot, path));
+            let mut publish = |(slot, path)| {
+                if let Some(value) = self.globals.get(&slot)
+                    && store.get(path) != Some(value)
+                {
+                    store.set_bundle_sample_slot(path, Some(value.clone()));
+                }
+            };
+            if full {
+                paths
+                    .iter()
+                    .for_each(|(&slot, &path)| publish((slot, path)));
+            } else {
+                self.computed_readbacks_dirty
+                    .iter()
+                    .copied()
+                    .filter_map(changed)
+                    .for_each(publish);
+            }
+        }
+        self.computed_readbacks_dirty.clear();
+    }
+
     pub(super) fn refresh_event_environment(&self) {
         if let Some(scope) = self.event_scope.as_ref().filter(|scope| scope.has_handlers) {
             *scope
@@ -1236,7 +1414,19 @@ impl MountedBundle {
                 .unwrap_or_else(PoisonError::into_inner)
                 .get_mut(&index)
         {
-            themes.clone_from(&self.nodes[index].themes);
+            themes.themes.clone_from(&self.nodes[index].themes);
+        }
+    }
+
+    #[cfg(feature = "source")]
+    pub(super) fn refresh_event_inherited_themes(&self) {
+        if let Some(scope) = &self.event_scope {
+            scope
+                .image
+                .inherited_themes
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone_from(&self.inherited_row_themes);
         }
     }
 
@@ -1370,7 +1560,7 @@ impl BundleEventRoute {
             tree,
             node: Some(self.node),
             themes: &themes,
-            theme_path: &self.theme_path,
+            theme_scope: self.theme_scope,
             environment,
             input_roles: &input_roles,
             presentation_seat,
@@ -1410,7 +1600,12 @@ impl BundleEventRoute {
         if staged.is_empty() {
             return false;
         }
-        let Some(&(frame, dag)) = self.readbacks.get(prop) else {
+        let Some(&Expression {
+            frame,
+            dag,
+            theme_scope,
+        }) = self.readbacks.get(prop)
+        else {
             return false;
         };
         let frames = self
@@ -1452,7 +1647,7 @@ impl BundleEventRoute {
             tree: &tree,
             node: None,
             themes: &themes,
-            theme_path: &self.theme_path,
+            theme_scope,
             environment,
             input_roles: &input_roles,
             presentation_seat,
@@ -1491,7 +1686,7 @@ struct Script<'a> {
     tree: &'a UiTree,
     node: Option<NodeId>,
     themes: &'a ThemeScopes,
-    theme_path: &'a [usize],
+    theme_scope: Option<usize>,
     environment: Option<SurfaceEnvironment>,
     input_roles: &'a [(SmolStr, SeatId)],
     presentation_seat: SeatId,
@@ -1688,7 +1883,11 @@ impl<'a> Script<'a> {
                 self.image.forwarded_handler(self.frames, frame, event_name)
             {
                 let values: SmallVec<[_; 4]> = values.into_iter().map(|(_, value)| value).collect();
-                self.handler(caller, handler, Payload::Forwarded(&values), depth)?;
+                let theme_scope =
+                    std::mem::replace(&mut self.theme_scope, self.frames[frame].entry_theme_scope);
+                let result = self.handler(caller, handler, Payload::Forwarded(&values), depth);
+                self.theme_scope = theme_scope;
+                result?;
             }
             return Some(());
         }
@@ -1801,7 +2000,10 @@ impl<'a> Script<'a> {
                     break path;
                 }
                 OP_LOAD_CONTEXT | OP_LOAD_PARAM if intent => {
-                    let channel = frame.channels.get(&a)?;
+                    let channel = std::iter::successors(Some(frame), |frame| {
+                        self.frames.get(frame.lexical_parent?)
+                    })
+                    .find_map(|frame| frame.channels.get(&a))?;
                     prefix = &channel.fields;
                     break self.image.path(channel.target)?;
                 }
@@ -1864,8 +2066,11 @@ impl<'a> Script<'a> {
     ) -> Option<UiValue> {
         let mut cache = Values::new();
         self.eval_with(
-            frame,
-            id,
+            Expression {
+                frame,
+                dag: id,
+                theme_scope: self.theme_scope,
+            },
             &mut cache,
             &mut BTreeSet::new(),
             0,
@@ -1874,11 +2079,13 @@ impl<'a> Script<'a> {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn eval_with(
         &mut self,
-        frame: usize,
-        id: u32,
+        Expression {
+            frame,
+            dag: id,
+            theme_scope,
+        }: Expression,
         cache: &mut Values,
         pending: &mut BTreeSet<Cell>,
         depth: usize,
@@ -1895,17 +2102,17 @@ impl<'a> Script<'a> {
             return None;
         }
         for source in dag.sources() {
-            let key = (frame, source.opcode, source.a);
-            if cache.contains_key(&key) || self.captures.contains_key(&key) {
+            let local = (frame, source.opcode, source.a);
+            let key = lexical_cell(self.frames, local);
+            if cache.contains_key(&key) || self.captures.contains_key(&local) {
                 continue;
             }
-            if let Some(&(frame, dag)) = slot.computed.get(&(source.opcode, source.a)) {
+            if let Some(&expression) = self.frames[key.0].computed.get(&(source.opcode, source.a)) {
                 if !pending.insert(key) {
                     return None;
                 }
                 let value = self.eval_with(
-                    frame,
-                    dag,
+                    expression,
                     cache,
                     pending,
                     depth + 1,
@@ -1927,8 +2134,8 @@ impl<'a> Script<'a> {
             store: self.store,
             tree: self.tree,
             themes: self.themes,
-            theme_path: self.theme_path,
-            frame: slot,
+            theme_scope,
+            frames: self.frames,
             globals: self.globals,
             environment: self.environment,
             input_roles: self.input_roles,
@@ -2154,8 +2361,8 @@ struct Inputs<'a> {
     store: &'a DataStore,
     tree: &'a UiTree,
     themes: &'a ThemeScopes,
-    theme_path: &'a [usize],
-    frame: &'a Frame,
+    theme_scope: Option<usize>,
+    frames: &'a [Frame],
     globals: &'a BTreeMap<u16, UiValue>,
     environment: Option<SurfaceEnvironment>,
     input_roles: &'a [(SmolStr, SeatId)],
@@ -2170,26 +2377,38 @@ struct Inputs<'a> {
 }
 
 impl<'a> Inputs<'a> {
+    fn local_value(&self, path: PathId, ty: u16) -> Option<&UiValue> {
+        if self.image.bundle.taint(ty) == Some(TAINT_PUBLIC)
+            && self.store.privacy(path) == Some(PathPrivacy::Secret)
+        {
+            return None;
+        }
+        self.locals.get(path).or_else(|| self.store.get(path))
+    }
+
     fn token(&self, schema: u16, slot: u16) -> Option<pools::Token> {
-        let names = self
-            .theme_path
-            .iter()
-            .filter_map(|scope| self.themes.get(scope))
-            .flat_map(|themes| themes.iter().rev())
-            .chain(&self.image.inherited_themes);
-        for &name in names {
+        let scopes = std::iter::successors(
+            self.theme_scope.and_then(|scope| self.themes.get(&scope)),
+            |scope| self.themes.get(&scope.parent?),
+        );
+        for scope in scopes {
             if let Some(value) = self
                 .image
                 .pools
-                .themes
-                .get(&name)
-                .filter(|theme| theme.schema == schema)
-                .and_then(|theme| theme.values.get(&slot))
+                .theme_override(&scope.themes, (schema, slot))
             {
-                return Some(*value);
+                return Some(value);
             }
         }
-        self.image.pools.value(schema, slot, None)
+        let inherited = self
+            .image
+            .inherited_themes
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.image
+            .pools
+            .theme_override(&inherited, (schema, slot))
+            .or_else(|| self.image.pools.value(schema, slot, None))
     }
 }
 
@@ -2198,9 +2417,11 @@ impl vm::VmInputs for Inputs<'_> {
         let vm::Source {
             opcode, a, b, ty, ..
         } = source;
-        let frame = self.frame;
+        let frame = &self.frames[self.index];
         let key = (self.index, opcode, a);
-        let value = if let Some(value) = self.captures.get(&key).or_else(|| self.cache.get(&key)) {
+        let cell = lexical_cell(self.frames, key);
+        let declaration = &self.frames[cell.0];
+        let value = if let Some(value) = self.captures.get(&key).or_else(|| self.cache.get(&cell)) {
             vm::Input::Stored(value)
         } else {
             match opcode {
@@ -2238,17 +2459,17 @@ impl vm::VmInputs for Inputs<'_> {
                         None => return None,
                     }
                 }
-                OP_LOAD_PARAM if frame.host_parameters.contains(&a) => {
-                    vm::Input::Ui(frame.parameters.get(&a)?)
+                OP_LOAD_PARAM if declaration.host_parameters.contains(&a) => {
+                    vm::Input::Ui(declaration.parameters.get(&a)?)
                 }
                 OP_LOAD_PARAM => vm::Input::Stored(
-                    self.image
-                        .backing
-                        .get(&(frame.state_scope, a))
-                        .and_then(|&path| self.locals.get(path).or_else(|| self.store.get(path)))
-                        .or_else(|| frame.parameters.get(&a))?,
+                    if let Some(&path) = self.image.backing.get(&(declaration.state_scope, a)) {
+                        self.local_value(path, ty)?
+                    } else {
+                        declaration.parameters.get(&a)?
+                    },
                 ),
-                OP_LOAD_CONTEXT => vm::Input::Stored(frame.contexts.get(&a)?),
+                OP_LOAD_CONTEXT => vm::Input::Stored(declaration.contexts.get(&a)?),
                 OP_LOAD_STATE => vm::Input::Stored(
                     if let Some(&path) = self
                         .image
@@ -2256,12 +2477,20 @@ impl vm::VmInputs for Inputs<'_> {
                         .get(&(frame.state_scope, a))
                         .or_else(|| self.image.global_state.get(&a))
                     {
-                        self.locals.get(path).or_else(|| self.store.get(path))?
+                        self.local_value(path, ty)?
                     } else {
-                        frame.values.get(&a).or_else(|| self.globals.get(&a))?
+                        declaration
+                            .values
+                            .get(&a)
+                            .or_else(|| self.globals.get(&a))?
                     },
                 ),
-                OP_IS_PROVIDED => vm::Input::Bits(u64::from(frame.provided.contains(&a))),
+                OP_IS_PROVIDED => vm::Input::Bits(u64::from(
+                    std::iter::successors(Some(frame), |frame| {
+                        self.frames.get(frame.lexical_parent?)
+                    })
+                    .any(|frame| frame.provided.contains(&a)),
+                )),
                 OP_LOAD_TOKEN if a < 2 => vm::Input::Bits(crate::environment::builtin_token(
                     self.environment,
                     a,

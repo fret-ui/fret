@@ -4,7 +4,6 @@ use fret_core::{
     ModFrameUsage, NodeId, NodeKind, NodeStyle, PseudoState, Transform2d, UiTree,
     behaviors::MotionProperty,
     layout::{DisplayMode, LayoutDirection, Length},
-    semantics::{SemanticsFlags, SemanticsNumeric},
 };
 use fret_loader::{
     OP_LOAD_PSEUDO_STATE, OP_LOAD_TOKEN, TAINT_PUBLIC, blake3_64, schema::BuiltinProp,
@@ -33,6 +32,12 @@ use super::{
     visual_state_bits,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refresh {
+    Frame,
+    Bindings,
+}
+
 impl MountedBundle {
     pub(in crate::runtime::mount) fn style_image(&self) -> Image<'_> {
         Image {
@@ -47,14 +52,11 @@ impl MountedBundle {
         instance: usize,
         hash: u64,
     ) -> Option<NodeId> {
-        let frame = self.instances.get(instance)?;
-        let handles = &frame.handles;
-        let outer =
-            (frame.state_scope != instance).then(|| &self.instances[frame.state_scope].handles);
-        handles
-            .iter()
-            .chain(outer.into_iter().flatten())
-            .find_map(|(name, &id)| (blake3_64(name.as_bytes()) == hash).then_some(id))
+        std::iter::successors(self.instances.get(instance), |frame| {
+            self.instances.get(frame.lexical_parent?)
+        })
+        .flat_map(|frame| &frame.handles)
+        .find_map(|(name, &id)| (blake3_64(name.as_bytes()) == hash).then_some(id))
     }
 
     pub(in crate::runtime::mount) fn refresh_globals(
@@ -111,7 +113,7 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Result<(), BundleError> {
-        self.publish_projection(tree, store, None)?;
+        self.publish_projection(tree, store, None, Refresh::Frame)?;
         self.refresh_event_inputs();
         Ok(())
     }
@@ -185,6 +187,7 @@ impl MountedBundle {
     pub(in crate::runtime::mount) fn publish_presentation_nodes(
         &mut self,
         tree: &mut UiTree,
+        store: &DataStore,
         nodes: Vec<PreparedNode>,
     ) -> Result<(), BundleError> {
         self.last_flush_nodes = nodes.len();
@@ -281,6 +284,9 @@ impl MountedBundle {
                 tree.clear_node_text_leaf_options(id);
             }
             node.text_reveal_mask = text_reveal.publish(tree, id, node.text_reveal_mask)?;
+            let textures = media
+                .as_ref()
+                .map_or_else(Default::default, |media| media.texture_samples());
             node.media_mask = match media {
                 Some(media) => media.publish(tree, id, node.media_mask)?,
                 None if node.media_mask != 0 => {
@@ -308,13 +314,16 @@ impl MountedBundle {
             }
             if !properties.is_empty() || self.properties.contains_key(&id) {
                 let previous = self.properties.remove(&id).unwrap_or_default();
-                if self.capture_properties && previous != properties {
+                if self.capture_properties
+                    && !PropertySample::active_values_match(&previous, &properties)
+                {
                     self.changed_properties.insert(id);
                 }
                 if !properties.is_empty() {
                     self.properties.insert(id, properties);
                 }
             }
+            self.publish_texture_sample(index, tree, store, textures);
         }
         Ok(())
     }
@@ -352,7 +361,15 @@ impl MountedBundle {
         store: &mut DataStore,
     ) {
         self.sync_visual_links(tree);
+        let textures = super::super::resources::TextureInputs::new(self, tree, store);
+        if let (Some(next), Some(previous)) = (&textures, &self.texture_inputs) {
+            next.inherit_pending(previous);
+        }
+        self.texture_inputs = textures;
+        self.bind_structure_reads(store);
         let invalidation = Invalidation::build(self, tree, store);
+        invalidation.extend_structural_paths(&mut self.structural_paths);
+        self.watch_structure_reads(store);
         invalidation.watch_state_attrs(tree);
         self.invalidation = Some(invalidation);
         self.presentation_sites = super::super::presentation_reload::Sites::build(self);
@@ -395,10 +412,56 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) -> Result<(), BundleError> {
+        self.refresh_dirty_projection(tree, store, Refresh::Frame)
+    }
+
+    #[cfg(feature = "source")]
+    pub(in crate::runtime::mount) fn refresh_resumed_nodes(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) -> Result<(), BundleError> {
+        self.refresh_dirty_projection(tree, store, Refresh::Bindings)
+    }
+
+    #[cfg(feature = "source")]
+    pub(in crate::runtime::mount) fn refresh_transition_node(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        index: usize,
+    ) -> Result<(), BundleError> {
+        let mut usage = std::mem::take(&mut self.mod_frame_usage);
+        let mut computed = std::mem::take(&mut self.computed_styles);
+        let result = self.refresh_one_node(
+            index,
+            tree,
+            store,
+            (&mut usage, &mut computed, &mut PropertyReads::new()),
+            Refresh::Bindings,
+        );
+        self.mod_frame_usage = usage;
+        self.computed_styles = computed;
+        result
+    }
+
+    fn refresh_dirty_projection(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        refresh: Refresh,
+    ) -> Result<(), BundleError> {
         let Some(mut dirty) = self.invalidation.take() else {
             self.refresh_values(tree, store)?;
-            self.update_choreography(tree, store, None)?;
-            return self.publish_nodes(tree, store);
+            #[cfg(feature = "source")]
+            self.publish_computed_readbacks(store, true);
+            if refresh == Refresh::Frame {
+                self.update_choreography(tree, store, None)?;
+                return self.publish_nodes(tree, store);
+            }
+            self.publish_projection(tree, store, None, refresh)?;
+            self.refresh_event_inputs();
+            return Ok(());
         };
         let nodes = &self.control_changes;
         self.frozen_bindings.retain(|&node| {
@@ -436,13 +499,23 @@ impl MountedBundle {
         dirty.collect(self, store, tree);
         self.queries.collect_matches(tree, &mut dirty);
         dirty.update_values(self, store, tree);
-        let result = self.update_choreography(tree, store, None).and_then(|()| {
+        let result = (|| {
+            if refresh == Refresh::Frame {
+                self.update_choreography(tree, store, None)?;
+            }
             dirty.collect_pseudo(self, tree);
-            self.publish_projection(tree, store, Some(&mut dirty))?;
-            dirty.collect_query_definitions(&mut self.queries);
-            self.refresh_query_scopes(tree, store, |index| dirty.mark_node(index))
-        });
+            self.publish_projection(tree, store, Some(&mut dirty), refresh)?;
+            if refresh == Refresh::Frame {
+                dirty.collect_query_definitions(&mut self.queries);
+                self.refresh_query_scopes(tree, store, |index| dirty.mark_node(index))?;
+            }
+            Ok(())
+        })();
         self.invalidation = Some(dirty);
+        #[cfg(feature = "source")]
+        if result.is_ok() {
+            self.publish_computed_readbacks(store, false);
+        }
         result
     }
 
@@ -451,10 +524,11 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
         dirty: Option<&mut Invalidation>,
+        refresh: Refresh,
     ) -> Result<(), BundleError> {
         let mut usage = std::mem::take(&mut self.mod_frame_usage);
         let mut computed = std::mem::take(&mut self.computed_styles);
-        let result = self.refresh_nodes(tree, store, &mut usage, &mut computed, dirty);
+        let result = self.refresh_nodes(tree, store, &mut usage, &mut computed, dirty, refresh);
         self.closing_layers.clear();
         self.mod_frame_usage = usage;
         self.computed_styles = computed;
@@ -473,6 +547,7 @@ impl MountedBundle {
         usage: &mut [ModFrameUsage],
         computed: &mut ComputedStyles,
         mut dirty: Option<&mut Invalidation>,
+        refresh: Refresh,
     ) -> Result<(), BundleError> {
         for (layer, sample) in self.mods.iter().zip(usage.iter_mut()) {
             *sample = ModFrameUsage::default();
@@ -492,11 +567,13 @@ impl MountedBundle {
             let previous = &self.nodes[index];
             let (visible, context) = (previous.visible, previous.theme_context);
             let previous_direction = tree.authored_layout_direction(previous.node);
-            self.refresh_one_node(index, tree, store, usage, computed, &mut reads)?;
+            let exiting =
+                previous.features.has(Features::PORTAL) && tree.is_exiting_snapshot(previous.node);
+            self.refresh_one_node(index, tree, store, (usage, computed, &mut reads), refresh)?;
             if let Some(dirty) = &mut dirty {
                 let node = &self.nodes[index];
                 dirty.mark_effects(node, index);
-                if node.visible != visible {
+                if node.visible != visible || exiting && !tree.is_exiting_snapshot(node.node) {
                     for (child, _) in self
                         .nodes
                         .iter()
@@ -531,9 +608,12 @@ impl MountedBundle {
         index: usize,
         tree: &mut UiTree,
         store: &DataStore,
-        usage: &mut [ModFrameUsage],
-        computed: &mut ComputedStyles,
-        reads: &mut PropertyReads,
+        (usage, computed, reads): (
+            &mut [ModFrameUsage],
+            &mut ComputedStyles,
+            &mut PropertyReads,
+        ),
+        refresh: Refresh,
     ) -> Result<(), BundleError> {
         let node = self.nodes.get(index).ok_or(rom::INVALID)?.node;
         #[cfg(feature = "source")]
@@ -547,9 +627,13 @@ impl MountedBundle {
             return Ok(());
         }
         if tree.kind(node).is_none() {
+            self.publish_texture_sample(index, tree, store, Default::default());
             self.node_cursors.remove(&node);
             self.record_control_node(node, index, false);
             return Ok(());
+        }
+        if refresh == Refresh::Frame && self.nodes[index].features.has(Features::PORTAL) {
+            self.settle_portal_presence(index, tree, store)?;
         }
         if !self.nodes[index].exiting && tree.is_exiting_snapshot(node)
             || crate::store::in_closing_layer(tree, node, &self.closing_layers)
@@ -567,16 +651,21 @@ impl MountedBundle {
             }
             return Ok(());
         }
-        if self.nodes[index]
+        let retained = &self.nodes[index];
+        let hidden_by_parent = retained
             .parent
-            .is_some_and(|parent| !self.nodes[parent].visible)
+            .is_some_and(|parent| !self.nodes[parent].visible);
+        if hidden_by_parent
+            && (retained.exiting || !super::super::resources::is_texture_primitive(&retained.tag))
         {
             self.nodes[index].visible = false;
             self.node_cursors.remove(&node);
             self.record_control_node(node, index, true);
             return Ok(());
         }
-        let present = gates_pass(self, &self.nodes[index].gates, store, tree, index);
+        // Texture samples stay current in a hidden subtree. Run the same cascade
+        // as for a visible texture node with its presentation suppressed.
+        let present = !hidden_by_parent && gates_pass(self, &retained.gates, store, tree, index);
         if self.nodes[index].features.has(Features::COMMAND_CONTEXT) {
             self.refresh_command_context(index, tree, store, present);
         }
@@ -610,15 +699,7 @@ impl MountedBundle {
         }
         self.record_control_node(node, index, true);
         self.refresh_theme(index, store, tree)?;
-        let open = if tree.layers().paint_order().next().is_some() {
-            self.presence_property(index).filter(|&property| {
-                self.active_property(store, node, property)
-                    .and_then(UiValue::as_bool)
-                    == Some(true)
-            })
-        } else {
-            None
-        };
+        let previous_presence = self.published_presence(index);
         let retained = &self.nodes[index];
         let control = (retained.host_container && retained.host_slot.is_none())
             || retained.part_name.is_some();
@@ -659,7 +740,9 @@ impl MountedBundle {
             material,
             text_reveal_mask,
             media_mask,
+            textures,
             authored_pseudo_mask,
+            authored_semantics_mask,
             authored_display,
             projected_text_hash,
             motion,
@@ -667,6 +750,7 @@ impl MountedBundle {
             properties,
             host_slot_style,
         } = result?;
+        self.publish_texture_sample(index, tree, store, textures);
         if ensure_visible.is_some() || self.scroll_reveals.contains_key(&node) {
             self.update_scroll_reveal(tree, node, ensure_visible);
         }
@@ -677,7 +761,10 @@ impl MountedBundle {
         }
         if capture {
             let mut previous = self.properties.insert(node, properties).unwrap_or_default();
-            if self.capture_properties && previous != self.properties[&node] {
+            // Read references use frame ordinals, which can change when keyed rows move.
+            if self.capture_properties
+                && !PropertySample::active_values_match(&previous, &self.properties[&node])
+            {
                 self.changed_properties.insert(node);
             }
             previous.clear();
@@ -685,14 +772,13 @@ impl MountedBundle {
                 self.property_scratch = previous;
             }
         }
-        if open.is_some_and(|property| {
-            self.active_property(store, node, property)
-                .and_then(UiValue::as_bool)
-                == Some(false)
-        }) {
-            // The controller owns the close and its focus recovery. Its payload
-            // stays frozen until that close has settled.
-            self.freeze_closing_layers(tree, index);
+        let next_presence = self.published_presence(index);
+        if previous_presence != next_presence {
+            let closing = previous_presence == Some(true) && next_presence == Some(false);
+            self.presence_changes.push(node);
+            if closing {
+                self.freeze_closing_layers(tree, index);
+            }
         }
         if drag != DragConfig::default() || self.drag.contains_key(&node) {
             let previous = self.drag.remove(&node).unwrap_or_default();
@@ -714,6 +800,7 @@ impl MountedBundle {
         node.text_reveal_mask = text_reveal_mask;
         node.media_mask = media_mask;
         node.authored_pseudo_mask = authored_pseudo_mask;
+        node.authored_semantics_mask = authored_semantics_mask;
         node.authored_display = Some(authored_display);
         node.projected_text_hash = projected_text_hash;
         if let Some(style) = host_slot_style {
@@ -731,19 +818,24 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         let instance = self.instances.get(index).ok_or(rom::INVALID)?;
         for ordinal in 0..instance.actuals.len() {
-            let &(caller, slot, binding) = self
+            let actual = *self
                 .instances
                 .get(index)
                 .and_then(|i| i.actuals.get(ordinal))
                 .ok_or(rom::INVALID)?;
-            let scope = self.instances[caller].theme_parent;
-            let inputs = Inputs::app(self, store, Some(caller), scope, Some(tree));
-            let value = owned(&self.bundle, binding, &inputs, tree).unwrap_or_default();
+            let inputs = Inputs::app(
+                self,
+                store,
+                Some(actual.source),
+                actual.theme_parent,
+                Some(tree),
+            );
+            let value = owned(&self.bundle, actual.binding, &inputs, tree).unwrap_or_default();
             self.instances
                 .get_mut(index)
                 .ok_or(rom::INVALID)?
                 .parameters
-                .insert(slot, value);
+                .insert(actual.slot, value);
         }
         let instance = self.instances.get(index).ok_or(rom::INVALID)?;
         for ordinal in 0..instance.live_bindings.len() {
@@ -764,20 +856,14 @@ impl MountedBundle {
         store: &DataStore,
         tree: &mut UiTree,
     ) {
-        let (source, binding, slot, context) = match live {
-            LiveBinding::Value(binding) => (target, binding, binding.slot, false),
-            LiveBinding::Context {
-                slot,
-                source,
-                binding,
-            } => (source, binding, Some(slot), true),
+        let Some((opcode, slot)) = live.target() else {
+            return;
         };
-        let Some(slot) = slot else { return };
-        let scope = self.instances[source].theme_parent;
-        let inputs = Inputs::app(self, store, Some(source), scope, Some(tree));
+        let (source, theme_parent, binding) = live.input(Some(target));
+        let inputs = Inputs::app(self, store, source, theme_parent, Some(tree));
         let value = owned(&self.bundle, binding, &inputs, tree).unwrap_or_default();
         let instance = &mut self.instances[target];
-        if context {
+        if opcode == fret_loader::OP_LOAD_CONTEXT {
             instance.contexts.insert(slot, value);
         } else {
             instance.values.insert(slot, value);
@@ -791,9 +877,9 @@ impl MountedBundle {
         tree: &mut UiTree,
     ) -> Result<(), BundleError> {
         let node = self.nodes.get(index).ok_or(rom::INVALID)?;
-        let Some(scope) = node.theme_scope else {
+        if node.theme_scope.is_none() {
             return Ok(());
-        };
+        }
         let mut themes = smallvec::SmallVec::new();
         for prop in &node.props {
             if self.bundle.string(prop.binding.name) != Some("@theme:apply")
@@ -830,21 +916,9 @@ impl MountedBundle {
         if themes == node.themes {
             return Ok(());
         }
-        let mut diff = super::super::ThemeScopeDiff::default();
-        for name in themes.iter().chain(&node.themes) {
-            if let Some(theme) = self.pools.themes.get(name) {
-                theme.include_diff(&mut diff);
-            }
-        }
-        let node = self.nodes.get_mut(index).ok_or(rom::INVALID)?;
-        node.themes = themes;
-        node.theme_context = node.theme_context.wrapping_add(1).max(1);
+        let previous_coverage = self.pools.theme_coverage(&node.themes);
+        self.nodes[index].publish_theme_selection(themes, &self.pools, previous_coverage, tree)?;
         self.motion_generation = self.motion_generation.wrapping_add(1);
-        tree.switch_theme_scope(
-            scope,
-            super::super::ThemeContextId(node.theme_context),
-            diff,
-        );
         self.refresh_event_theme(index);
         Ok(())
     }
@@ -1079,6 +1153,18 @@ impl MountedBundle {
                 }
             }
         }
+        if !projection.inspect_only
+            && let Some(values) = self.transition_values.get(&node.node)
+        {
+            for (prop, ty, value) in values {
+                let builtin = BuiltinProp::from_name(prop.as_str()).ok_or(rom::INVALID)?;
+                if let Some(result) = vm::with_ui_value(bundle, &scope, *ty, value, |value| {
+                    projection.apply_builtin(builtin, None, &scope, node, value, tree)
+                }) {
+                    result?;
+                }
+            }
+        }
         let visible =
             present && !projection.hidden && projection.style.display_mode != DisplayMode::None;
         if !visible {
@@ -1120,11 +1206,25 @@ impl MountedBundle {
         if !self
             .invalidation
             .as_ref()
-            .is_some_and(|dirty| dirty.has_pending_values(store))
+            .is_some_and(|dirty| dirty.has_pending_values(self, store))
         {
             return self.active_property(store, node, name).cloned();
         }
         let retained = &self.nodes[index];
+        // A direct Boolean control input needs no speculative VM or cascade pass
+        // when the node has no other source of declarations for that property.
+        if retained.gates.is_empty()
+            && self.mods.is_empty()
+            && !self.caller_styles.contains_key(&index)
+            && retained.props.iter().all(|prop| {
+                prop.guards.is_empty() && self.bundle.string(prop.binding.name) != Some("skin")
+            })
+            && let Some(path) = self.public_binding_path(node, name)
+            && !store.is_diagnostic_redacted(path)
+            && let Some(UiValue::Bool(value)) = store.public_value(path)
+        {
+            return Some(UiValue::Bool(*value));
+        }
         let mut dags = Vec::new();
         for property in &retained.props {
             dags.push((property.instance, property.binding.dag));
@@ -1367,8 +1467,10 @@ struct Published {
     gradient: bool,
     material: bool,
     text_reveal_mask: u8,
-    media_mask: u8,
+    media_mask: u16,
+    textures: super::super::resources::NodeTextures,
     authored_pseudo_mask: PseudoState,
+    authored_semantics_mask: u32,
     authored_display: DisplayMode,
     projected_text_hash: Option<u64>,
     motion: motion::Projection,
@@ -1489,34 +1591,12 @@ impl<'a> Projection<'a> {
             media: MediaProjection::new(&node.defaults.kind),
             material: None,
             transform: None,
-            semantic_role: None,
-            semantic_label: None,
-            semantic_description: None,
-            semantic_placeholder: None,
-            semantic_test_id: None,
-            semantic_value: None,
+            semantics: Default::default(),
             seeded_pseudo_mask: PseudoState::empty(),
             seeded_pseudo_bits: PseudoState::empty(),
             preview_pseudo: false,
             local_pseudo_mask: PseudoState::empty(),
             local_pseudo_bits: PseudoState::empty(),
-            semantic_range: [None; 3],
-            labelled_by: None,
-            described_by: None,
-            forward_focus: None,
-            clear_text: None,
-            semantic_hidden: false,
-            semantic_invalid: None,
-            semantic_busy: None,
-            semantic_live: None,
-            semantic_keyshortcuts: None,
-            semantic_expanded: None,
-            semantic_required: None,
-            semantic_error_message: None,
-            semantic_orientation: None,
-            semantic_sort: None,
-            semantic_current: None,
-            semantic_role_description: None,
             drag_properties: Default::default(),
             drag_preview: None,
             properties,
@@ -1705,7 +1785,7 @@ impl<'a> Projection<'a> {
         if let Some(prop) = BuiltinProp::from_name(name)
             .or_else(|| (name == "aria_description").then_some(BuiltinProp::A11yDescription))
         {
-            self.apply_builtin(prop, binding, input, node, value, tree)?;
+            self.apply_builtin(prop, Some(binding), input, node, value, tree)?;
         } else if name == "@split_scope:apply" {
             self.split = self.split_config(value);
         } else if let Some(config) = &mut self.editor {
@@ -2217,133 +2297,7 @@ impl<'a> Projection<'a> {
                 tree.set_pseudo_state(node, flag, false);
             }
         }
-        if let Some(target) = self.forward_focus {
-            tree.set_forward_focus(node, target.map(fret_core::behaviors::NavTarget::Node));
-        }
-        if let Some(target) = self.clear_text {
-            tree.set_text_clear_target(node, target);
-        }
-        tree.set_aria_hidden(node, self.semantic_hidden);
-        if self.semantic_role.is_some()
-            || self.semantic_label.is_some()
-            || self.semantic_description.is_some()
-            || self.semantic_placeholder.is_some()
-            || self.semantic_test_id.is_some()
-            || self.semantic_value.is_some()
-            || self.semantic_range.iter().any(Option::is_some)
-            || self.semantic_invalid.is_some()
-            || cleared_pseudo.contains(PseudoState::INVALID)
-            || self.semantic_busy.is_some()
-            || self.semantic_live.is_some()
-            || self.semantic_keyshortcuts.is_some()
-            || self.semantic_expanded.is_some()
-            || self.semantic_required.is_some()
-            || self.semantic_error_message.is_some()
-            || self.semantic_orientation.is_some()
-            || self.semantic_sort.is_some()
-            || self.semantic_current.is_some()
-            || self.semantic_role_description.is_some()
-            || self.labelled_by.is_some()
-            || self.described_by.is_some()
-        {
-            let mut semantics = tree.authored_semantics(node).cloned().unwrap_or_default();
-            if let Some(role) = self.semantic_role {
-                semantics.role = role;
-            }
-            if let Some(label) = self.semantic_label {
-                semantics.label = label;
-            }
-            if let Some(description) = self.semantic_description {
-                semantics.description = description;
-            }
-            if let Some(placeholder) = self.semantic_placeholder {
-                semantics.placeholder = placeholder;
-            }
-            if let Some(test_id) = self.semantic_test_id {
-                semantics.test_id = test_id;
-            }
-            if let Some(value) = self.semantic_value {
-                semantics.properties_mut().valuetext = value;
-            }
-            if let Some(busy) = self.semantic_busy {
-                semantics.properties_mut().busy = Some(busy);
-            }
-            if let Some(shortcuts) = self.semantic_keyshortcuts {
-                semantics.properties_mut().keyshortcuts = shortcuts;
-            }
-            if let Some(expanded) = self.semantic_expanded {
-                semantics
-                    .flags
-                    .set(SemanticsFlags::EXPANDED, expanded == Some(true));
-                semantics
-                    .flags
-                    .set(SemanticsFlags::COLLAPSED, expanded == Some(false));
-            }
-            if let Some(required) = self.semantic_required {
-                semantics.properties_mut().required = required;
-            }
-            if let Some(message) = self.semantic_error_message {
-                semantics.properties_mut().error_message = message;
-            }
-            if let Some(orientation) = self.semantic_orientation {
-                semantics.orientation = orientation;
-            }
-            if let Some(sort) = self.semantic_sort {
-                semantics.properties_mut().sort_direction = sort;
-            }
-            if let Some(current) = self.semantic_current {
-                semantics.properties_mut().current = current;
-            }
-            if let Some(description) = self.semantic_role_description {
-                semantics.properties_mut().role_description = description;
-            }
-            if let Some(live) = self.semantic_live {
-                semantics.live = live;
-                semantics
-                    .flags
-                    .set(SemanticsFlags::LIVE_OFF, live.is_none());
-            }
-            let [value, min, max] = self.semantic_range;
-            if value.is_some() || min.is_some() || max.is_some() {
-                let baseline = retained
-                    .defaults
-                    .semantics
-                    .as_ref()
-                    .and_then(|node| node.numeric);
-                let value = value.unwrap_or_else(|| baseline.map(|range| range.value));
-                let min = min
-                    .flatten()
-                    .or_else(|| baseline.map(|range| range.min))
-                    .unwrap_or(0.0);
-                let max = max
-                    .flatten()
-                    .or_else(|| baseline.map(|range| range.max))
-                    .unwrap_or(100.0);
-                semantics.numeric = value.filter(|_| min <= max).map(|value| SemanticsNumeric {
-                    value: value.clamp(min, max),
-                    min,
-                    max,
-                    step: baseline.map_or(0.0, |range| range.step),
-                });
-            }
-            if let Some(invalid) = self.semantic_invalid.or_else(|| {
-                cleared_pseudo
-                    .contains(PseudoState::INVALID)
-                    .then_some(false)
-            }) {
-                semantics.flags.set(SemanticsFlags::INVALID, invalid);
-            }
-            if let Some(label) = self.labelled_by {
-                semantics.labelled_by = label;
-            }
-            if let Some(description) = self.described_by {
-                semantics.described_by = description;
-            }
-            tree.node_mut(node)
-                .map_err(tree_error)?
-                .set_semantics(Some(semantics))
-                .map_err(tree_error)?;
-        }
+        let authored_semantics_mask = self.semantics.publish(tree, retained)?;
         if self.max_lines.is_some() || self.truncate {
             let text = fret_core::runtime::TextLeafPayload {
                 max_lines: self.max_lines,
@@ -2357,6 +2311,7 @@ impl<'a> Projection<'a> {
         let text_reveal_mask = self
             .text_reveal
             .publish(tree, node, retained.text_reveal_mask)?;
+        let textures = self.media.texture_samples();
         let media_mask = self.media.publish(tree, node, retained.media_mask)?;
         if !retained.visible {
             motion.set_transitions(tree, node, &empty);
@@ -2383,7 +2338,9 @@ impl<'a> Projection<'a> {
             material,
             text_reveal_mask,
             media_mask,
+            textures,
             authored_pseudo_mask: self.local_pseudo_mask,
+            authored_semantics_mask,
             authored_display,
             projected_text_hash: self.projected_text_hash,
             motion: self.motion,

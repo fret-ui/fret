@@ -1533,7 +1533,7 @@ component Portal() {
     state label: String = ""
     row {
         frame &panel @portal_host(modal: .local, space: .local, clip: .panel)
-        text(label) @portal(to: &panel)
+        text &popup(label, open: label != "closed") @portal(to: &panel)
     }
 }
 "#,
@@ -1599,6 +1599,21 @@ component Portal() {
     assert!(pool.accepts_slot_token_in(&tree, tokens[0]));
     assert!(!pool.accepts_slot_token_in(&tree, tokens[1]));
     assert_eq!(tree.layers().paint_order().count(), 1);
+
+    let popup = pool.row_mount(&3).unwrap().named_node("popup").unwrap();
+    let closed = [UiValue::from("closed")];
+    for (values, open) in [(&closed, false), (&next, true)] {
+        pool.reconcile_templated_authoritative(
+            &mut tree,
+            &mut store,
+            container,
+            [(1, "Plain", &next[..]), (3, "Portal", &values[..])],
+        )
+        .unwrap();
+        assert_eq!(pool.row_mount(&3).unwrap().named_node("popup"), Some(popup));
+        assert_eq!(tree.opening_id(popup).is_some(), open);
+        assert_eq!(tree.layers().paint_order().count(), usize::from(open));
+    }
 }
 
 #[test]

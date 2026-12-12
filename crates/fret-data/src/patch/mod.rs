@@ -35,7 +35,6 @@ pub use crate::schema::canonical_property;
 pub(crate) use crate::schema::is_text_tag;
 pub use analysis::StaticAnalysis;
 pub use instances::InstanceId;
-pub(crate) use reconcile::MountChanges;
 #[cfg(feature = "hot-reload")]
 pub use reconcile::patch_blueprint;
 pub use reconcile::pool::{RowTemplateCandidate, RowTemplatePart};
@@ -43,6 +42,7 @@ pub use reconcile::{
     ControllerAnchor, ControllerCandidate, ControllerProjections, MountAdmission, MountPublication,
     MountedBlueprint, ResidentMountCandidate, SubtreeBindings,
 };
+pub(crate) use reconcile::{MountChanges, MountWorkspace};
 pub use reconcile::{mount_blueprint, mount_blueprint_with_tags};
 pub(crate) use reconcile::{mount_internal, patch_draft};
 pub use row_pool::{

@@ -240,7 +240,7 @@ pub struct AtlasTextureDescriptor<'asset> {
 }
 
 impl<'asset> AtlasTextureDescriptor<'asset> {
-    /// Returns the URI of the packed page image.
+    /// Returns the authored texture URI used to bind this region.
     pub fn uri(&self) -> &'asset AssetUri {
         self.uri
     }
@@ -433,6 +433,25 @@ impl ResourceMap {
         Ok(descriptor)
     }
 
+    /// Resolves a named sprite for an authored texture URI, including bundle-relative assets.
+    /// The caller registers the packed page before publishing its texture handle.
+    pub fn sprite_texture<'asset>(
+        &'asset self,
+        uri: &'asset AssetUri,
+        key: &str,
+    ) -> Result<AtlasTextureDescriptor<'asset>, AtlasError> {
+        let sprite = self
+            .sprite(key)
+            .ok_or_else(|| AtlasError::Invalid(format!("unknown sprite `{key}`")))?;
+        let page = &self.pages[usize::from(sprite.page)];
+        Ok(AtlasTextureDescriptor {
+            uri,
+            page,
+            region: sprite.region(page.size),
+            compression: None,
+        })
+    }
+
     fn texture_descriptor<'asset>(
         &'asset self,
         uri: &'asset AssetUri,
@@ -444,16 +463,7 @@ impl ResourceMap {
                 "`{uri}` must use `{scheme}://`"
             )));
         }
-        let sprite = self
-            .sprite(key)
-            .ok_or_else(|| AtlasError::Invalid(format!("unknown sprite `{key}`")))?;
-        let page = &self.pages[usize::from(sprite.page)];
-        Ok(AtlasTextureDescriptor {
-            uri,
-            page,
-            region: sprite.region(page.size),
-            compression: None,
-        })
+        self.sprite_texture(uri, key)
     }
 
     /// Places the visible pixels within `destination`, the bounds of the original source image.

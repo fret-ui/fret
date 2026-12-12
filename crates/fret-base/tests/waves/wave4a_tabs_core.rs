@@ -239,6 +239,112 @@ export component Main() {
 }
 
 #[test]
+fn pending_header_projects_logical_active_before_selection_without_keyboard_focus() {
+    let mut ui = TestUi::new(
+        r#"@fret(1)
+state selected: String = "first"
+action select(String)
+skin Tab {
+    when .active && !.selected { opacity: 0.5 }
+    when .selected { opacity: 0.75 }
+    when .focus_visible { border_width: 3px }
+}
+export component Main() {
+    col {
+        button(key: "outside")
+        tabs(key: "tabs", value: selected, activation: .manual) {
+            on change(key) => emit select(key)
+            row(key: "first", skin: Tab) as part tab
+            row(key: "second", skin: Tab) as part tab
+            row(key: "first-panel", item_key: "first") as part panel
+            row(key: "second-panel", item_key: "second") as part panel
+        }
+    }
+}
+"#,
+    );
+    let [first, second, outside] = ["first", "second", "outside"].map(|name| ui.node(name));
+    ui.focus("outside");
+    assert_eq!(ui.tree.style(first).unwrap().opacity, 0.75);
+    assert_eq!(ui.tree.style(second).unwrap().opacity, 1.0);
+    let request_selection = |ui: &mut TestUi| {
+        assert!(
+            ui.base
+                .handle(
+                    &mut ui.tree,
+                    &mut ui.store,
+                    ui.mount.root(),
+                    ControlInput {
+                        target: second,
+                        seat: SeatId::PRIMARY,
+                        source: ChangeSource::Programmatic,
+                        event: ControlEvent::Activate,
+                    }
+                )
+                .is_some()
+        );
+        ui.base
+            .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
+            .unwrap();
+    };
+    request_selection(&mut ui);
+    assert_eq!(ui.tree.state_attr(second, "data-state"), Some("pending"));
+    assert!(
+        !ui.tree
+            .pseudo_state(second)
+            .intersects(PseudoState::SELECTED | PseudoState::FOCUS_VISIBLE | PseudoState::ACTIVE)
+    );
+    assert_eq!(ui.tree.focused(), Some(outside));
+    assert_eq!(ui.tree.style(second).unwrap().opacity, 0.5);
+    assert_eq!(ui.tree.style(first).unwrap().opacity, 0.75);
+    let rejected = ui.actions();
+    assert!(
+        matches!(rejected.as_slice(), [UiAction::Trigger { payload: Some(value), .. }] if value.as_str() == Some("second"))
+    );
+    let rejected = ui.base.edit_key_for_action(&rejected[0]).unwrap();
+    assert!(ui.base.acknowledge_write(
+        &mut ui.tree,
+        &mut ui.store,
+        rejected,
+        WriteOutcome::Rejected(WriteRejection {
+            code: "veto".into(),
+            message: "Selection not accepted".into(),
+        }),
+    ));
+    ui.base
+        .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
+        .unwrap();
+    assert_eq!(ui.value(), &UiValue::from("first"));
+    let tabs = ui.base.state(rejected.control).unwrap();
+    assert_eq!(tabs.draft_value(), Some(&UiValue::from("second")));
+    let retry = tabs.edit_key().unwrap();
+    assert_ne!(retry, rejected);
+    assert!(matches!(
+        tabs.issue(),
+        Some(fret_base::WriteIssue::Rejected(_))
+    ));
+    ui.assert_selected("first", "first-panel");
+    assert_eq!(ui.tree.state_attr(second, "data-state"), Some("idle"));
+    assert_eq!(ui.tree.style(first).unwrap().opacity, 0.75);
+    assert_eq!(ui.tree.style(second).unwrap().opacity, 1.0);
+    assert_eq!(ui.tree.focused(), Some(outside));
+    assert!(ui.actions().is_empty());
+
+    request_selection(&mut ui);
+    assert_eq!(ui.tree.state_attr(second, "data-state"), Some("pending"));
+    let retried = ui.actions();
+    assert!(
+        matches!(retried.as_slice(), [UiAction::Trigger { payload: Some(value), .. }] if value.as_str() == Some("second"))
+    );
+    assert_eq!(ui.base.edit_key_for_action(&retried[0]), Some(retry));
+    ui.set("selected", "second");
+    ui.assert_selected("second", "second-panel");
+    assert_eq!(ui.tree.style(second).unwrap().opacity, 0.75);
+    assert_eq!(ui.tree.style(first).unwrap().opacity, 1.0);
+    assert_eq!(ui.tree.focused(), Some(outside));
+}
+
+#[test]
 fn activating_a_numeric_tab_while_previewing_another_header_emits_the_typed_key() {
     let source = r#"@fret(1)
 action select(Key)

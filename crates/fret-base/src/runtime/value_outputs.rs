@@ -6,6 +6,7 @@ use fret_data::{
         ControllerCandidate, ControllerProjections, MountAdmission, MountDelta, MountPublication,
         ResidentMountCandidate,
     },
+    runtime::MountedBundle,
 };
 use smallvec::SmallVec;
 
@@ -105,12 +106,13 @@ pub(crate) struct BasePublication<'a> {
 
 impl<'a> BasePublication<'a> {
     pub(crate) fn new(controls: &'a mut BaseRuntime) -> Self {
+        let deltas = std::mem::take(&mut controls.publication_deltas);
         Self {
             controls,
             additional: None,
             admission: None,
             admitted: SmallVec::new(),
-            deltas: SmallVec::new(),
+            deltas,
             resident_reloads: SmallVec::new(),
             replacement_pools: SmallVec::new(),
             candidate_tree_views: SmallVec::new(),
@@ -151,31 +153,117 @@ impl<'a> BasePublication<'a> {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mounts: impl Iterator<Item = &'mount MountedBlueprint> + Clone,
+        mounts: impl Iterator<Item = &'mount MountedBlueprint>,
         mut receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
     ) {
         self.controls.floating.refresh(tree);
         if let Some((_, controls)) = &mut self.additional {
             controls.floating.refresh(tree);
         }
-        for (instance, delta) in std::mem::take(&mut self.deltas) {
-            if let Some(mount) = mounts
-                .clone()
-                .find(|mount| mount.root_instance() == instance)
-            {
+        for mount in mounts {
+            if let Some(delta) = self.take_delta(mount) {
                 // A bound row skin can become available while the parent is publishing.
                 // Its pool needs its own admission once the parent transaction has finished.
                 self.controls_for_mut(mount)
                     .settle_published_tree_skins(tree, store, mount);
                 receive(tree, store, mount, &delta);
                 self.controls_for_mut(mount)
-                    .recycle_mount_delta(instance, delta);
+                    .recycle_mount_delta(mount.root_instance(), delta);
             }
         }
     }
 }
 
+impl Drop for BasePublication<'_> {
+    fn drop(&mut self) {
+        while let Some((instance, delta)) = self.deltas.pop() {
+            let controls = match &mut self.additional {
+                Some((owner, controls)) if *owner == instance => controls,
+                _ => &mut self.controls,
+            };
+            controls.recycle_mount_delta(instance, delta);
+        }
+        self.controls.publication_deltas = std::mem::take(&mut self.deltas);
+    }
+}
+
 impl MountPublication for BasePublication<'_> {
+    fn stage_bundle(
+        &mut self,
+        _tree: &UiTree,
+        store: &mut DataStore,
+        mount: &MountedBundle,
+        _settlements: &[EditSettlement],
+    ) {
+        if let Some(pending) = self
+            .controls
+            .pending_value_outputs
+            .get(&mount.root_instance())
+        {
+            for &id in pending {
+                if let Some(control) = self.controls.controls.get(id)
+                    && let Some(port) = control.spec.value_port()
+                {
+                    mount.publish_controller_output(
+                        store,
+                        control.root,
+                        port.name,
+                        control.accepted_value(),
+                    );
+                }
+            }
+        }
+    }
+
+    fn pending_bundle(&self, _tree: &UiTree, store: &DataStore, mount: &MountedBundle) -> bool {
+        self.controls.bundle_tabs_pending(store, mount)
+    }
+
+    fn retained_bundle_output(
+        &self,
+        mount: &MountedBundle,
+        node: NodeId,
+        name: &str,
+    ) -> Option<UiValue> {
+        self.controls
+            .retained_controller_output(mount.root_instance(), node, name)
+    }
+
+    fn prepare_bundle_controller(
+        &mut self,
+        store: &mut DataStore,
+        mount: &MountedBundle,
+        candidate: ControllerCandidate<'_>,
+        edits: &mut ControllerProjections<'_>,
+    ) {
+        self.controls.stage_tabs_candidate(
+            store,
+            mount.root_instance(),
+            &candidate,
+            candidate.bundle_parts(),
+            edits,
+        );
+    }
+
+    fn commit_bundle(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBundle,
+        presence: &[NodeId],
+        settlements: &[EditSettlement],
+    ) {
+        let controls = &mut self.controls;
+        if mount.root() == NodeId::default() {
+            controls.reconcile_retired_bundle(tree, store, mount);
+            return;
+        }
+        controls.finish_bundle_flush(tree, store, mount, presence, settlements);
+        if mount.commit_resumed_bindings(tree, store) {
+            controls.sync_bundle_resumption(tree, store, mount);
+        }
+    }
+
     fn retained_output(
         &self,
         mount: &MountedBlueprint,
@@ -304,9 +392,9 @@ impl MountPublication for BasePublication<'_> {
                 let authored = match &control.port {
                     ValuePort::Local(_) if control.local_edited => None,
                     ValuePort::Local(_) => port.default_prop.and_then(|name| {
-                        mount.evaluate_controller_property(store, control.root, name)
+                        mount.project_controller_property(tree, store, control.root, name)
                     }),
-                    _ => mount.evaluate_controller_property(store, control.root, port.name),
+                    _ => mount.project_controller_property(tree, store, control.root, port.name),
                 };
                 authored
                     .filter(|value| applied || *value != control.observed)
@@ -496,7 +584,7 @@ impl MountPublication for BasePublication<'_> {
         controls.retire_stale_edits(tree);
         controls.settle_logical_focus(tree);
         controls.sync_tabs_mount(ControlMount::Source(mount), store, true);
-        if mount.publish_resumed_bindings(tree, store) {
+        if mount.commit_resumed_bindings(tree, store) {
             let resumed = mount.take_delta(store);
             controls.reconcile(tree, store, mount, &resumed);
             for (changed, resumed) in [

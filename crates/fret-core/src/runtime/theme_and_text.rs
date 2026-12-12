@@ -450,14 +450,17 @@ enum ThemeScopeSlot {
 }
 
 impl ThemeScopePool {
+    pub(crate) fn available(&self) -> usize {
+        u16::MAX as usize + 1 - self.entries.len() + self.free_count
+    }
+
     pub(crate) fn reserve_replacement(
         &mut self,
         count: usize,
         released_host: impl Fn(ThemeScopeId) -> bool,
         released_refs: impl Fn(ThemeScopeId) -> u32,
     ) -> bool {
-        const CAPACITY: usize = u16::MAX as usize + 1;
-        let available = CAPACITY - self.entries.len() + self.free_count;
+        let available = self.available();
         let mut reclaimed = 0;
         if count > available {
             // Surviving holders keep their scopes and every parent scope live.
@@ -568,6 +571,12 @@ impl ThemeScopePool {
             return None;
         };
         Some(core::mem::replace(&mut entry.ctx, next))
+    }
+
+    pub(crate) fn set_overridden_schemas(&mut self, id: ThemeScopeId, schemas: [u64; 4]) {
+        if let Some(ThemeScopeSlot::Live { entry, .. }) = self.entries.get_mut(usize::from(id.0)) {
+            entry.overridden_schemas = schemas;
+        }
     }
 
     /// Stores the typography computed at the boundary after resolving its own style.
