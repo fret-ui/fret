@@ -354,6 +354,10 @@ impl PerfHistory {
             .find_map(|frame| frame.duration(series))
     }
 
+    pub(crate) fn latest_frame_duration(&self, series: TimingSeries) -> Option<Duration> {
+        self.frames.back()?.duration(series)
+    }
+
     /// Appends one series in logical pixels. A missing sample breaks the line.
     pub fn paint_sparkline(
         &self,

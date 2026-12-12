@@ -29,7 +29,7 @@ use super::super::{
 use super::dock_paint::{DockPalette, Painter, compose_pane, compose_surface};
 use super::drag::MOUSE_CANCEL;
 use super::input::{RawReleaseWait, apply_input_lock, redraw_after_input};
-use super::{ActionServices, Driver, deliver_host_effects, publish_host_effects};
+use super::{ActionDelivery, ActionServices, Driver, deliver_host_effects, publish_host_effects};
 #[cfg(feature = "backend-cpu")]
 use crate::cpu::PresentFrame;
 #[cfg(feature = "backend-wgpu")]
@@ -52,6 +52,13 @@ struct AdmittedWindowFrame {
     surface: SurfaceId,
     input: SurfaceFrameInput,
     clock: FrameClockSample,
+}
+
+#[cfg(feature = "devtools")]
+#[derive(Clone, Copy)]
+struct FrameLatency {
+    started: Instant,
+    budget: Duration,
 }
 
 impl HostSession {
@@ -116,11 +123,13 @@ impl RedrawActions<'_> {
                 let (commands, error) = deliver_host_effects(
                     app,
                     self.services.reborrow(),
-                    surface,
-                    ui,
-                    None,
-                    &mut response,
-                    text,
+                    ActionDelivery {
+                        surface,
+                        ui,
+                        event: None,
+                        response: &mut response,
+                        text,
+                    },
                     effects,
                 );
                 self.commands.extend(commands);
@@ -180,6 +189,8 @@ fn compose_dock<A: HostApp>(
                     let (ui, _) = surfaces
                         .get_mut(&surface)
                         .ok_or(HostError::MissingSurface(surface))?;
+                    #[cfg(feature = "devtools")]
+                    ui.inspector.clear_batches(&mut ui.tree, ui.root);
                     let _ = ui.tree.take_anim_frame_request();
                     if window.active == Some(surface) {
                         window.caret_clock.tick(ui, now);
@@ -248,9 +259,6 @@ fn finish_surface_frame(
     app: &mut impl HostApp,
 ) -> Result<SurfaceFrameResult, HostError> {
     let input = input.with_wall_clock(clock);
-    #[cfg(feature = "devtools")]
-    return ui.finish_measured_frame(surface, input, clock, text, app);
-    #[cfg(not(feature = "devtools"))]
     ui.finish_app_frame(surface, input, clock, text, app)
 }
 
@@ -522,7 +530,9 @@ fn validate_scopes(
     errors: &std::sync::Arc<DeviceErrorState>,
     scopes: GpuErrorScopes,
 ) -> Result<bool, HostError> {
-    validate_submission(errors, || match scopes.resolve() {
+    // Release the scopes in stack order even when loss suppresses the result.
+    let error = scopes.resolve();
+    validate_submission(errors, || match error {
         Some(wgpu::Error::OutOfMemory { .. }) => {
             errors.request_recovery("out of memory while encoding or submitting a window frame");
             None
@@ -544,12 +554,14 @@ fn acquire_window_texture(
     // wgpu reports acquisition OOM through the error scope and device loss via its observer.
     let mut scopes = Some(GpuErrorScopes::new(&gpu.device));
     let acquired = graphics.surface.get_current_texture();
-    let error = (!matches!(acquired, Acquire::Success(_) | Acquire::Suboptimal(_))
-        && !gpu.errors.is_lost())
-    .then(|| scopes.take().and_then(GpuErrorScopes::resolve))
-    .flatten();
+    let error = (!matches!(acquired, Acquire::Success(_) | Acquire::Suboptimal(_)))
+        .then(|| scopes.take().and_then(GpuErrorScopes::resolve))
+        .flatten();
     let (outcome, frame) = match (acquired, error) {
-        _ if gpu.errors.is_lost() => (SurfaceAcquireOutcome::DeviceLost, None),
+        _ if gpu.errors.is_lost() => {
+            let _ = scopes.take().and_then(GpuErrorScopes::resolve);
+            (SurfaceAcquireOutcome::DeviceLost, None)
+        }
         (_, Some(wgpu::Error::OutOfMemory { .. })) => (SurfaceAcquireOutcome::OutOfMemory, None),
         (_, Some(error)) => return Err(gpu_error(error)),
         (Acquire::Success(frame), None) => (SurfaceAcquireOutcome::Ok, Some(frame)),
@@ -714,6 +726,7 @@ impl<A: HostApp> Driver<A> {
         id: HostWindowId,
         surface: SurfaceId,
     ) -> bool {
+        let previous_document = self.session.active_document_context();
         let activate = match self.accept_dock_window_frame(id, surface) {
             Ok(activate) => activate,
             Err(error) => {
@@ -745,7 +758,10 @@ impl<A: HostApp> Driver<A> {
             if let Some(previous) = previous.filter(|previous| *previous != surface) {
                 self.suspend(event_loop, previous);
             }
-            self.remember_document(id, surface);
+            self.record_surface_presented(id, surface);
+            self.record_document_activation(id, surface);
+            self.publish_document_change(previous_document);
+            self.activate_presented_popup(id);
             self.sync_window_input(event_loop, id);
         }
         true
@@ -756,6 +772,14 @@ impl<A: HostApp> Driver<A> {
         event_loop: &dyn ActiveEventLoop,
         id: HostWindowId,
     ) {
+        if self
+            .session
+            .windows
+            .get(&id)
+            .is_some_and(|window| window.pending.is_some())
+        {
+            self.session.revoke_window_close(id);
+        }
         if self.recover_dock_window_frame(event_loop, id) {
             return;
         }
@@ -801,9 +825,10 @@ impl<A: HostApp> Driver<A> {
         #[cfg(feature = "backend-wgpu")]
         if !software {
             let now = Instant::now();
-            if window.surface_schedule.retry_at.is_some_and(|at| at > now)
+            if window.surface_schedule.configuration_rejected
+                || window.surface_schedule.retry_at.is_some_and(|at| at > now)
                 || window.window.is_minimized() == Some(true)
-                || !window.pacing.admit(window.window.as_ref(), now)
+                || !window.admit_redraw(now)
             {
                 return Ok(());
             }
@@ -812,8 +837,18 @@ impl<A: HostApp> Driver<A> {
         if !self.sync_popup(event_loop, id, true) {
             return Ok(());
         }
+        #[cfg(feature = "devtools")]
+        let measured_surface = self.session.windows.get(&id).and_then(|window| {
+            (id != HostWindowId::PRIMARY || self.session.dock.is_none())
+                .then(|| window.pending.or(window.active))
+                .flatten()
+        });
         let mut commands = Vec::new();
         let result = self.redraw_admitted(event_loop, id, software, &mut commands);
+        #[cfg(feature = "devtools")]
+        if let Some((ui, _)) = measured_surface.and_then(|id| self.session.surfaces.get_mut(&id)) {
+            ui.inspector.abandon_frame();
+        }
         self.commands(event_loop, commands);
         let blocked = self.session.modal_blocks_target(id, None);
         let host = &mut self.session;
@@ -848,10 +883,17 @@ impl<A: HostApp> Driver<A> {
         software: bool,
         commands: &mut Vec<HostCommand>,
     ) -> Result<(), HostError> {
+        #[cfg(feature = "devtools")]
+        let started = Instant::now();
         let host = &mut self.session;
         let is_dock = id == HostWindowId::PRIMARY && host.dock.is_some();
         let Some(window) = live_window(&mut host.windows, id) else {
             return Ok(());
+        };
+        #[cfg(feature = "devtools")]
+        let latency = FrameLatency {
+            started,
+            budget: window.update_refresh(started),
         };
         let frame = if let Some(surface) = window.pending.or(window.active).filter(|_| !is_dock) {
             let (ui, _) = host
@@ -899,12 +941,26 @@ impl<A: HostApp> Driver<A> {
         };
         #[cfg(feature = "backend-cpu")]
         if software {
-            return self.redraw_cpu(event_loop, id, frame, commands);
+            return self.redraw_cpu(
+                event_loop,
+                id,
+                frame,
+                commands,
+                #[cfg(feature = "devtools")]
+                latency,
+            );
         }
         #[cfg(not(feature = "backend-cpu"))]
         let _ = software;
         #[cfg(feature = "backend-wgpu")]
-        return self.redraw_gpu(event_loop, id, frame, commands);
+        return self.redraw_gpu(
+            event_loop,
+            id,
+            frame,
+            commands,
+            #[cfg(feature = "devtools")]
+            latency,
+        );
         #[cfg(not(feature = "backend-wgpu"))]
         {
             let _ = frame;
@@ -919,6 +975,7 @@ impl<A: HostApp> Driver<A> {
         id: HostWindowId,
         mut admitted: Option<AdmittedWindowFrame>,
         commands: &mut Vec<HostCommand>,
+        #[cfg(feature = "devtools")] latency: FrameLatency,
     ) -> Result<(), HostError> {
         let host = &mut self.session;
         let (Some(window), Some(gpu)) = (
@@ -936,11 +993,15 @@ impl<A: HostApp> Driver<A> {
                 .ok_or(HostError::BackendUnavailable)?;
             let surface = crate::surface::create_surface(instance, window.window.clone())?;
             let size = window.window.surface_size();
-            if let Some(graphics) =
-                WindowGpu::new_with_policy(surface, gpu, size.into(), window.swapchain_policy())?
-            {
-                window.install_gpu(graphics, size);
-            }
+            let result =
+                WindowGpu::new_with_policy(surface, gpu, size.into(), window.swapchain_policy());
+            let Some(graphics) = window
+                .surface_schedule
+                .finish_configuration(result, Instant::now())?
+            else {
+                return Ok(());
+            };
+            window.install_gpu(graphics, size);
         }
         if !window.configure_surface(gpu, Instant::now())? {
             return Ok(());
@@ -957,9 +1018,24 @@ impl<A: HostApp> Driver<A> {
         let errors = gpu.errors.clone();
         let mut scopes = Some(scopes);
         let result = if id == HostWindowId::PRIMARY && host.dock.is_some() {
-            self.redraw_dock_wgpu(event_loop, frame, &mut scopes, commands)
+            self.redraw_dock_wgpu(
+                event_loop,
+                frame,
+                &mut scopes,
+                commands,
+                #[cfg(feature = "devtools")]
+                latency,
+            )
         } else {
-            self.redraw_wgpu(event_loop, id, admitted, frame, &mut scopes)
+            self.redraw_wgpu(
+                event_loop,
+                id,
+                admitted,
+                frame,
+                &mut scopes,
+                #[cfg(feature = "devtools")]
+                latency,
+            )
         };
         // A renderer or application error can discard the encoder before submission.
         if !validate_encoding(&errors, &mut scopes)? {
@@ -976,6 +1052,7 @@ impl<A: HostApp> Driver<A> {
         admitted: Option<AdmittedWindowFrame>,
         frame: wgpu::SurfaceTexture,
         scopes: &mut Option<GpuErrorScopes>,
+        #[cfg(feature = "devtools")] latency: FrameLatency,
     ) -> Result<(), HostError> {
         let host = &mut self.session;
         let (Some(window), Some(gpu)) = (
@@ -1049,6 +1126,7 @@ impl<A: HostApp> Driver<A> {
         #[cfg(not(feature = "devtools"))]
         let inspector_trace = false;
         let app_trace = self.app.wants_batch_trace(surface);
+        window.batch_candidate.clear();
         let mut continuous =
             host.driver
                 .continues(surface, false, self.app.sim_clock_active(surface));
@@ -1076,13 +1154,12 @@ impl<A: HostApp> Driver<A> {
                 fonts: &host.text,
             },
             |staged| {
-                #[cfg(feature = "devtools")]
-                if inspector_trace {
-                    ui.inspector
-                        .batch_trace(&mut ui.tree, ui.root, staged.batch_trace());
-                }
                 if app_trace {
-                    self.app.batch_trace(surface, &mut staged.batch_trace());
+                    window.batch_candidate.extend(staged.batch_trace());
+                } else if inspector_trace {
+                    window
+                        .batch_candidate
+                        .extend(staged.batch_trace().take(512));
                 }
             },
             host.rendering.slots.same_pass_callback(
@@ -1109,12 +1186,20 @@ impl<A: HostApp> Driver<A> {
         let presented_at = Instant::now();
         host.driver.note_presented(presented_at, id, surface);
         ui.frame_stats = stats;
+        if app_trace {
+            self.app
+                .batch_trace(surface, &mut window.batch_candidate.iter().cloned());
+        }
         #[cfg(feature = "devtools")]
-        if let Some(start) = window.frame {
+        {
+            if inspector_trace {
+                ui.inspector
+                    .publish_batches(&mut ui.tree, ui.root, &window.batch_candidate);
+            }
             ui.inspector.record_presented(
                 upload + submitted.upload,
-                presented_at.saturating_duration_since(start),
-                window.pacing.refresh_period(),
+                presented_at.saturating_duration_since(latency.started),
+                latency.budget,
                 submitted.reused_prepare,
             );
         }
@@ -1138,9 +1223,15 @@ impl<A: HostApp> Driver<A> {
         id: HostWindowId,
         admitted: Option<AdmittedWindowFrame>,
         commands: &mut Vec<HostCommand>,
+        #[cfg(feature = "devtools")] latency: FrameLatency,
     ) -> Result<(), HostError> {
         if id == HostWindowId::PRIMARY && self.session.dock.is_some() {
-            return self.redraw_dock_cpu(event_loop, commands);
+            return self.redraw_dock_cpu(
+                event_loop,
+                commands,
+                #[cfg(feature = "devtools")]
+                latency,
+            );
         }
         let host = &mut self.session;
         let (Some(window), Some(cpu)) = (
@@ -1177,6 +1268,8 @@ impl<A: HostApp> Driver<A> {
             .surfaces
             .get_mut(&surface)
             .ok_or(HostError::MissingSurface(surface))?;
+        #[cfg(feature = "devtools")]
+        ui.inspector.clear_batches(&mut ui.tree, ui.root);
         let revision = ui.store.value_revision();
         let FrameRequests { redraw, siblings } =
             self.app
@@ -1219,14 +1312,15 @@ impl<A: HostApp> Driver<A> {
             let presented_at = Instant::now();
             host.driver.note_presented(presented_at, id, surface);
             #[cfg(feature = "devtools")]
-            if let Some(start) = window.frame {
-                ui.inspector.record_presented(
-                    upload,
-                    presented_at.saturating_duration_since(start),
-                    crate::driver_core::PollPace::DEFAULT_REFRESH_PERIOD,
-                    false,
-                );
-            }
+            ui.inspector.record_presented(
+                upload,
+                presented_at.saturating_duration_since(latency.started),
+                latency.budget,
+                false,
+            );
+        } else {
+            #[cfg(feature = "devtools")]
+            ui.inspector.complete_frame(Some(upload));
         }
         schedule_cpu_sim(
             window,
@@ -1251,6 +1345,7 @@ impl<A: HostApp> Driver<A> {
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         commands: &mut Vec<HostCommand>,
+        #[cfg(feature = "devtools")] latency: FrameLatency,
     ) -> Result<(), HostError> {
         self.redraw_dock(event_loop, |host, app, display| {
             let window = host
@@ -1314,16 +1409,14 @@ impl<A: HostApp> Driver<A> {
                     window.active.unwrap_or(SurfaceId::ROOT),
                 );
                 #[cfg(feature = "devtools")]
-                if let Some(start) = window.frame {
-                    for pane in display.panes() {
-                        if let Some((ui, _)) = host.surfaces.get_mut(&dock.surface(pane.item)) {
-                            ui.inspector.record_presented(
-                                upload,
-                                presented_at.saturating_duration_since(start),
-                                crate::driver_core::PollPace::DEFAULT_REFRESH_PERIOD,
-                                false,
-                            );
-                        }
+                for pane in display.panes() {
+                    if let Some((ui, _)) = host.surfaces.get_mut(&dock.surface(pane.item)) {
+                        ui.inspector.record_presented(
+                            upload,
+                            presented_at.saturating_duration_since(latency.started),
+                            latency.budget,
+                            false,
+                        );
                     }
                 }
             }
@@ -1338,6 +1431,7 @@ impl<A: HostApp> Driver<A> {
         frame: wgpu::SurfaceTexture,
         scopes: &mut Option<GpuErrorScopes>,
         commands: &mut Vec<HostCommand>,
+        #[cfg(feature = "devtools")] latency: FrameLatency,
     ) -> Result<(), HostError> {
         self.redraw_dock(event_loop, |host, app, display| {
             let window = host
@@ -1459,16 +1553,14 @@ impl<A: HostApp> Driver<A> {
                 window.active.unwrap_or(SurfaceId::ROOT),
             );
             #[cfg(feature = "devtools")]
-            if let Some(start) = window.frame {
-                for pane in display.panes() {
-                    if let Some((ui, _)) = host.surfaces.get_mut(&dock.surface(pane.item)) {
-                        ui.inspector.record_presented(
-                            upload + submitted.upload,
-                            presented_at.saturating_duration_since(start),
-                            window.pacing.refresh_period(),
-                            submitted.reused_prepare,
-                        );
-                    }
+            for pane in display.panes() {
+                if let Some((ui, _)) = host.surfaces.get_mut(&dock.surface(pane.item)) {
+                    ui.inspector.record_presented(
+                        upload + submitted.upload,
+                        presented_at.saturating_duration_since(latency.started),
+                        latency.budget,
+                        submitted.reused_prepare,
+                    );
                 }
             }
             if continuous {
@@ -1503,6 +1595,14 @@ impl<A: HostApp> Driver<A> {
             mapping.scale(),
         )?;
         let result = render(host, &mut self.app, &solved);
+        #[cfg(feature = "devtools")]
+        if let Some(dock) = &host.dock {
+            for pane in solved.panes() {
+                if let Some((ui, _)) = host.surfaces.get_mut(&dock.surface(pane.item)) {
+                    ui.inspector.abandon_frame();
+                }
+            }
+        }
         let Some((stats, siblings)) = result? else {
             return Ok(());
         };
@@ -1520,15 +1620,30 @@ impl<A: HostApp> Driver<A> {
             .ok_or(HostError::WindowUnavailable(id))?
             .reveal();
         self.app.dock_presented(id, &solved);
-        let dock = self.session.dock.as_mut().ok_or(HostError::Dock)?;
-        for surface in std::mem::take(&mut dock.closing) {
-            let dock = self.session.dock.as_mut().ok_or(HostError::Dock)?;
-            let item = dock.item(surface);
-            if !dock.is_item_open(item) {
+        let closing: Vec<_> = self
+            .session
+            .dock
+            .as_ref()
+            .ok_or(HostError::Dock)?
+            .closing
+            .iter()
+            .copied()
+            .collect();
+        for &surface in &closing {
+            self.cancel_pane_captures(event_loop, surface);
+            if self.session.window_for_surface(surface).is_none()
+                && let Some(dock) = &mut self.session.dock
+                && dock.closing.contains(&surface)
+            {
+                let item = dock.item(surface);
                 dock.titles
                     .remove(&mut self.session.text, dockspace::TabKey::Item(item));
-                self.cancel_pane_captures(event_loop, surface);
                 self.destroy_surface(event_loop, surface);
+            }
+        }
+        if let Some(dock) = &mut self.session.dock {
+            for surface in closing {
+                dock.closing.remove(&surface);
             }
         }
         self.publish_document_change(previous_document);
@@ -1599,7 +1714,7 @@ impl<A: HostApp> Driver<A> {
             self.settle_surface_drag(event_loop, previous);
         }
         if let Some(surface) = target {
-            self.record_document(id, surface);
+            self.record_document_activation(id, surface);
             self.sync_window_input(event_loop, id);
         }
     }
@@ -1613,12 +1728,7 @@ impl<A: HostApp> Driver<A> {
         let Some(window) = live_window(&mut host.windows, HostWindowId::PRIMARY) else {
             return;
         };
-        if !dock.a11y.active
-            || !dock
-                .presented
-                .as_ref()
-                .is_some_and(|frame| frame.surface.matches(&dock.dock))
-        {
+        if !dock.a11y.active {
             return;
         }
         let Some(frame) = dock.presented.as_ref() else {
@@ -1628,6 +1738,7 @@ impl<A: HostApp> Driver<A> {
             .surface
             .panes()
             .iter()
+            .filter(|pane| dock.is_primary_item(pane.item))
             .map(|&pane| (dock.surface(pane.item), pane))
             .collect();
         dock.a11y.publish_with_chrome(
@@ -1640,7 +1751,7 @@ impl<A: HostApp> Driver<A> {
                 }),
             ),
             window.active.filter(|_| window.has_focus()),
-            window.input_mapping(),
+            frame.mapping,
             (&mut host.surfaces, &mut host.text, &mut self.app),
             now,
             |update| window.accesskit.update_if_active(|| update),
@@ -1734,6 +1845,18 @@ impl<A: HostApp> Driver<A> {
     }
 
     pub(super) fn finish_retirement(&mut self, id: HostWindowId) {
+        if !self
+            .session
+            .windows
+            .get(&id)
+            .is_some_and(|window| window.retiring)
+        {
+            return;
+        }
+        self.session.revoke_window_close(id);
+        self.session
+            .documents
+            .retain(|document| document.window != id);
         if let Some(window) = self
             .session
             .windows
@@ -1826,6 +1949,7 @@ impl<A: HostApp> Driver<A> {
     }
 
     pub(super) fn wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.resolve_exit(event_loop);
         self.flush_mouse_motion(event_loop);
         self.flush_dock_desktop_motion(event_loop);
         let now = Instant::now();
@@ -1840,6 +1964,7 @@ impl<A: HostApp> Driver<A> {
             self.request_dock_redraw();
         }
         self.run_dock_effects(event_loop, Vec::new());
+        self.focus_visible_popup();
         // A popup can gain focus in the same event batch that its owner loses it.
         // Use native focus here even if the app intercepted the focus event.
         if std::mem::take(&mut self.check_popup_lifetimes) {
@@ -1871,7 +1996,7 @@ impl<A: HostApp> Driver<A> {
             .session
             .dock
             .as_ref()
-            .is_some_and(|dock| dock.a11y.next_scroll_update.is_some())
+            .is_some_and(|dock| dock.a11y.needs_publish())
         {
             self.publish_dock_accessibility(now);
         }
@@ -1971,8 +2096,6 @@ impl<A: HostApp> Driver<A> {
             let _ = self.cancel_dock_pointer(event_loop, HostWindowId::PRIMARY);
         }
         let host = &mut self.session;
-        #[cfg(feature = "backend-wgpu")]
-        let mut timer_frames = Vec::new();
         let mut expired_shortcuts = Vec::new();
         for (&id, window) in &host.windows {
             if window.retiring
@@ -2007,6 +2130,7 @@ impl<A: HostApp> Driver<A> {
                     .gpu
                     .as_ref()
                     .is_none_or(|gpu| gpu.errors.is_lost())
+                    || window.surface_schedule.configuration_rejected
                 {
                     continue;
                 }
@@ -2054,11 +2178,11 @@ impl<A: HostApp> Driver<A> {
                 .min();
             #[cfg(feature = "backend-wgpu")]
             if !window.has_cpu_presenter()
-                && let Some(at) = window.pacing.deadline(window.window.as_ref(), now)
+                && let Some(at) = window.redraw_deadline(now)
             {
                 if at <= now {
                     window.pacing.timer_redraw();
-                    timer_frames.push(window.window.id());
+                    self.timer_frames.push(window.window.id());
                 } else {
                     deadline = deadline.into_iter().chain(Some(at)).min();
                 }
@@ -2073,14 +2197,13 @@ impl<A: HostApp> Driver<A> {
             }
         }
         #[cfg(feature = "backend-wgpu")]
-        if !timer_frames.is_empty() {
-            for native in timer_frames {
-                self.route_window_event(
-                    event_loop,
-                    native,
-                    winit::event::WindowEvent::RedrawRequested,
-                );
-            }
+        if self.drain_timer_frames(|driver, native| {
+            driver.route_window_event(
+                event_loop,
+                native,
+                winit::event::WindowEvent::RedrawRequested,
+            );
+        }) {
             // Timer frames can publish new animation or surface deadlines in this batch.
             deadline = Some(now);
         }
@@ -2089,6 +2212,22 @@ impl<A: HostApp> Driver<A> {
         } else {
             super::super::window::wait_until(event_loop, now, deadline);
         }
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    fn drain_timer_frames(
+        &mut self,
+        mut redraw: impl FnMut(&mut Self, winit::window::WindowId),
+    ) -> bool {
+        if self.timer_frames.is_empty() {
+            return false;
+        }
+        let mut pending = std::mem::take(&mut self.timer_frames);
+        for native in pending.drain(..) {
+            redraw(self, native);
+        }
+        self.timer_frames = pending;
+        true
     }
 }
 
@@ -2145,6 +2284,37 @@ mod tests {
     use fret_core::{
         GamepadRepeatSettings, InputEvent, NavDirection, NodeKind, NodeStyle, SeatId, UiTree,
     };
+
+    #[cfg(feature = "backend-wgpu")]
+    #[test]
+    fn warmed_timer_redraw_dispatch_reuses_its_window_queue() {
+        use crate::session::{HostConfig, HostSession};
+        use winit::window::WindowId;
+
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+        let session =
+            HostSession::new_with_fonts(HostConfig::default(), ui, crate::FontPolicy::BundledOnly);
+        let mut driver = Driver::new(session, ());
+        let windows = [1, 2, 3].map(WindowId::from_raw);
+        let tick = |driver: &mut Driver<()>| {
+            driver.timer_frames.extend(windows);
+            let mut dispatched = 0;
+            assert!(driver.drain_timer_frames(|_, id| {
+                assert_eq!(id, windows[dispatched]);
+                dispatched += 1;
+            }));
+            assert_eq!(dispatched, windows.len());
+        };
+        tick(&mut driver);
+        let allocations = allocation_counter::measure(|| {
+            for _ in 0..1_000 {
+                tick(&mut driver);
+            }
+        });
+        assert_eq!(allocations.count_total, 0);
+    }
 
     #[test]
     fn native_redraw_catches_up_real_motion_after_a_pause_and_clamps_sim() {

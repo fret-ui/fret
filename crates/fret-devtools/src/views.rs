@@ -331,7 +331,7 @@ pub(crate) fn perf(history: &PerfHistory, counters: Option<FrameCounters>) -> Ui
                     (
                         "latest_ms",
                         history
-                            .latest(series)
+                            .latest_frame_duration(series)
                             .map_or(UiValue::Null, |time| (time.as_secs_f64() * 1000.0).into()),
                     ),
                 ])
@@ -420,8 +420,50 @@ fn fast_paths(stats: &FastPathAttribution) -> UiValue {
 #[cfg(test)]
 mod perf_tests {
     use super::*;
+    use crate::{StageTiming, TimingStage};
     use fret_core::paint::PaintExtractionStats;
     use std::num::NonZeroUsize;
+    use std::time::Duration;
+
+    #[test]
+    fn perf_view_keeps_missing_stages_empty_in_the_latest_frame() {
+        let mut history = PerfHistory::new(NonZeroUsize::MIN.saturating_add(1));
+        let timing = |ms| StageTiming {
+            cpu: Some(Duration::from_millis(ms)),
+            gpu: None,
+        };
+        history.record_stages(
+            0,
+            &[
+                (TimingStage::Bindings, timing(1)),
+                (TimingStage::Layout, timing(2)),
+                (TimingStage::Paint, timing(3)),
+                (TimingStage::Upload, timing(4)),
+            ],
+        );
+        history.record_stages(
+            1,
+            &[
+                (TimingStage::Bindings, timing(10)),
+                (TimingStage::Layout, timing(20)),
+                (TimingStage::Paint, timing(30)),
+            ],
+        );
+        let model = perf(&history, None);
+        let series: std::collections::BTreeMap<_, _> = model.as_object().unwrap()["series"]
+            .as_list()
+            .unwrap()
+            .iter()
+            .map(|series| {
+                let series = series.as_object().unwrap();
+                (series["id"].as_str().unwrap(), &series["latest_ms"])
+            })
+            .collect();
+        assert_eq!(series["Bindings-Cpu"].as_f64(), Some(10.0));
+        assert_eq!(series["Layout-Cpu"].as_f64(), Some(20.0));
+        assert_eq!(series["Paint-Cpu"].as_f64(), Some(30.0));
+        assert_eq!(series["Upload-Cpu"], &UiValue::Null);
+    }
 
     #[test]
     fn unsampled_fast_paths_are_distinct_from_measured_zero_hits() {

@@ -114,6 +114,12 @@ impl PlatformWindowSeam for dyn Window + '_ {
     }
 
     fn focused(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        if let Some(hwnd) = win32_handle(self) {
+            // An owned popup can receive keyboard focus without the non-client
+            // activation message that winit uses to mark it focused.
+            return winsafe::HWND::GetFocus().is_some_and(|focused| focused.ptr() as isize == hwnd);
+        }
         self.has_focus()
     }
 
@@ -212,25 +218,44 @@ pub(in crate::session) fn surface_origin(window: &dyn Window) -> Option<Physical
 
 #[cfg(target_os = "windows")]
 pub(in crate::session) fn surface_origin(window: &dyn Window) -> Option<PhysicalPosition<i32>> {
+    // Winit beta.4 returns the GetClientRect origin, which omits the title bar and frame.
+    let point = win32_window(window)?
+        .ClientToScreen(winsafe::POINT::default())
+        .ok()?;
+    Some(PhysicalPosition::new(point.x, point.y))
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn focus_on_window_thread(window: &dyn Window) {
+    if let Some(hwnd) = win32_window(window) {
+        let _ = hwnd.SetForegroundWindow();
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn win32_handle(window: &dyn Window) -> Option<isize> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use winsafe::{EnumThreadWindows, GetCurrentThreadId, POINT};
 
     let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
         return None;
     };
-    // Winit beta.4 returns the GetClientRect origin, which omits the title bar and frame.
-    let mut origin = None;
+    Some(handle.hwnd.get())
+}
+
+#[cfg(target_os = "windows")]
+fn win32_window(window: &dyn Window) -> Option<winsafe::HWND> {
+    use winsafe::{EnumThreadWindows, GetCurrentThreadId};
+
+    let handle = win32_handle(window)?;
+    let mut found = None;
     let _ = EnumThreadWindows(GetCurrentThreadId(), |hwnd| {
-        if hwnd.ptr() as isize != handle.hwnd.get() {
+        if hwnd.ptr() as isize != handle {
             return true;
         }
-        origin = hwnd
-            .ClientToScreen(POINT::default())
-            .ok()
-            .map(|point| PhysicalPosition::new(point.x, point.y));
+        found = Some(hwnd);
         false
     });
-    origin
+    found
 }
 
 pub(in crate::session) fn wait_until(

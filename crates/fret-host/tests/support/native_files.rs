@@ -98,8 +98,7 @@ fn native_file_batch_drops_every_path_at_the_release_point_in_logical_pixels() {
         id,
         FileDropTarget::capture_test_window(&mut ui, metrics.mapping(), cursor),
     );
-    let (target, paths_from_offer, hovered) = files.take_drop().unwrap();
-    assert!(hovered);
+    let (target, paths_from_offer) = files.take_drop().unwrap();
     let point = target.point();
     let event = InputEvent::ExternalFileDrop {
         paths: paths_from_offer,
@@ -110,6 +109,7 @@ fn native_file_batch_drops_every_path_at_the_release_point_in_logical_pixels() {
         dispatch(&mut ui, &mut text, metrics, event).target,
         Some(zone)
     );
+    assert_eq!(files.drain_hover(None), Some(InputEvent::ExternalFileLeave));
     assert!(!files.pending());
     let actions = ui.tree.drain_actions().collect::<Vec<_>>();
     assert_eq!(
@@ -173,10 +173,11 @@ fn native_file_drop_waits_for_its_matching_async_result() {
     let position = PhysicalPosition::new(20.0, 30.0);
     files.position(current, position);
     let (mut ui, _) = file_drop_surface();
-    let mapping = SurfaceCoordinates::new([90, 60], 1.0, 1.0).mapping();
+    let metrics = SurfaceCoordinates::new([90, 60], 1.0, 1.0);
+    layout_file_drop_surface(&mut ui, metrics);
     files.drop_offer(
         current,
-        FileDropTarget::capture_test_window(&mut ui, mapping, position),
+        FileDropTarget::capture_test_window(&mut ui, metrics.mapping(), position),
     );
     files.position(current, PhysicalPosition::new(65.0, 45.0));
     files.leave_offer(current);
@@ -191,11 +192,65 @@ fn native_file_drop_waits_for_its_matching_async_result() {
     let paths = vec![PathBuf::from("outline.fret")];
     files.received(current, request, || Ok(paths.clone()));
     files.received(current, request, || panic!("duplicate payload"));
-    let (target, received, hovered) = files.take_drop().unwrap();
+    let (target, received) = files.take_drop().unwrap();
     assert_eq!(target.point(), [20.0, 30.0]);
     assert_eq!(received, paths);
-    assert!(!hovered);
     assert!(!files.pending());
+}
+
+#[test]
+fn overlapping_native_file_drops_settle_independently() {
+    for in_same_batch in [false, true] {
+        let mut files = FileDrag::default();
+        let (mut ui, _) = file_drop_surface();
+        let metrics = SurfaceCoordinates::new([90, 60], 1.0, 1.0);
+        layout_file_drop_surface(&mut ui, metrics);
+        let id = DataTransferId::from_raw(1);
+        let first = AsyncRequestSerial::get();
+        let second = AsyncRequestSerial::get();
+        let mut submit = |files: &mut FileDrag, serial, x| {
+            let position = PhysicalPosition::new(x, 20.0);
+            files.begin(id, serial, Some(position));
+            files.drop_offer(
+                id,
+                FileDropTarget::capture_test_window(&mut ui, metrics.mapping(), position),
+            );
+        };
+        submit(&mut files, first, 16.0);
+        if in_same_batch {
+            files.received(id, first, || Ok(vec!["first.fret".into()]));
+        }
+        submit(&mut files, second, 24.0);
+        files.received(id, second, || Ok(vec!["second.fret".into()]));
+        let mut settle = |name: &str, x| {
+            let (target, paths) = files.take_drop().unwrap();
+            assert_eq!(paths, [PathBuf::from(name)]);
+            assert_eq!(target.point(), [x, 20.0]);
+        };
+        if in_same_batch {
+            settle("first.fret", 16.0);
+        }
+        settle("second.fret", 24.0);
+        if !in_same_batch {
+            assert!(files.take_drop().is_none());
+            files.received(id, first, || Ok(vec!["first.fret".into()]));
+            let (target, paths) = files.take_drop().unwrap();
+            assert_eq!(target.point(), [16.0, 20.0]);
+            assert_eq!(paths, [PathBuf::from("first.fret")]);
+        }
+        files.received(id, first, || {
+            panic!("a completed request must not read again")
+        });
+        assert!(files.take_drop().is_none());
+    }
+}
+
+fn layout_file_drop_surface(ui: &mut HostedSurface, metrics: SurfaceCoordinates) {
+    let event = InputEvent::ExternalFileHover {
+        paths: Vec::new(),
+        point: [0.0; 2],
+    };
+    dispatch(ui, &mut TextLayoutCache::new(), metrics, event);
 }
 
 #[cfg(unix)]

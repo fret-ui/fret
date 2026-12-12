@@ -178,22 +178,33 @@ fn query_monitors(_host: &HostSession, _window: &dyn Window) -> Vec<MonitorWorkA
     #[cfg(not(target_os = "macos"))]
     {
         #[cfg(target_os = "linux")]
-        let desktop_work_area = super::super::files::xid(_window)
-            .and_then(|_| _host.x11.get())
-            .and_then(|connection| x11_work_area(&connection));
+        let x11 = super::super::files::xid(_window).and_then(|_| _host.x11.get());
+        #[cfg(target_os = "linux")]
+        let desktop_work_area = x11.as_deref().and_then(x11_work_area);
         let primary = _window.primary_monitor();
         _window
             .available_monitors()
             .filter_map(|monitor| {
-                let position = monitor.position()?;
-                let size = monitor.current_video_mode()?.size();
-                let bounds = PhysicalRect::new(
-                    position.x.into(),
-                    position.y.into(),
-                    size.width.into(),
-                    size.height.into(),
-                )
-                .ok()?;
+                let mode_bounds = || {
+                    let position = monitor.position()?;
+                    let size = monitor.current_video_mode()?.size();
+                    PhysicalRect::new(
+                        position.x.into(),
+                        position.y.into(),
+                        size.width.into(),
+                        size.height.into(),
+                    )
+                    .ok()
+                };
+                #[cfg(target_os = "linux")]
+                let bounds = x11
+                    .as_deref()
+                    .and_then(|(connection, _)| {
+                        x11_crtc_bounds(connection, u32::try_from(monitor.native_id()).ok()?)
+                    })
+                    .or_else(mode_bounds)?;
+                #[cfg(not(target_os = "linux"))]
+                let bounds = mode_bounds()?;
                 #[cfg(target_os = "windows")]
                 let work_area = windows_work_area(bounds);
                 #[cfg(target_os = "linux")]
@@ -209,6 +220,47 @@ fn query_monitors(_host: &HostSession, _window: &dyn Window) -> Vec<MonitorWorkA
             })
             .collect()
     }
+}
+
+#[cfg(target_os = "linux")]
+fn x11_crtc_bounds(
+    connection: &x11rb::rust_connection::RustConnection,
+    crtc: u32,
+) -> Option<PhysicalRect> {
+    use std::io::IoSlice;
+    use x11rb::connection::RequestConnection;
+
+    // RandR GetCrtcInfo. The CRTC reply gives the rotated desktop extent.
+    let extension = connection.extension_information("RANDR").ok()??;
+    let mut request = [extension.major_opcode, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    request[2..4].copy_from_slice(&3_u16.to_ne_bytes());
+    request[4..8].copy_from_slice(&crtc.to_ne_bytes());
+    request[8..12].copy_from_slice(&x11rb::CURRENT_TIME.to_ne_bytes());
+    let reply = connection
+        .send_request_with_reply::<u32>(&[IoSlice::new(&request)], Vec::new())
+        .ok()?
+        .raw_reply()
+        .ok()?;
+    crtc_reply_bounds(&reply)
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(in crate::session) fn crtc_reply_bounds(reply: &[u8]) -> Option<PhysicalRect> {
+    let [1, 0, .., x0, x1, y0, y1, w0, w1, h0, h1] = *reply.get(..20)? else {
+        return None;
+    };
+    let width = u16::from_ne_bytes([w0, w1]);
+    let height = u16::from_ne_bytes([h0, h1]);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    PhysicalRect::new(
+        i16::from_ne_bytes([x0, x1]).into(),
+        i16::from_ne_bytes([y0, y1]).into(),
+        width.into(),
+        height.into(),
+    )
+    .ok()
 }
 
 fn monitor_area(bounds: PhysicalRect, work_area: Option<PhysicalRect>) -> PhysicalRect {

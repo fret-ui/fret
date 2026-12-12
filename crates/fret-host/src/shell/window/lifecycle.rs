@@ -201,6 +201,7 @@ impl HostSession {
 
     records! {
         pub(in crate::session) fn retire(&mut self, event_loop: &dyn ActiveEventLoop, id: HostWindowId) {
+            self.revoke_window_close(id);
             self.clear_drag(event_loop, Some(id));
             self.drag.native.forget_window(id);
             let Some(window) = live_window(&mut self.windows, id) else { return; };

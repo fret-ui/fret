@@ -9,7 +9,7 @@ use fret_core::InputResponse;
 use fret_dockspace::native::{fit_to_monitors, native_pane, standalone_item};
 use winit::{
     event_loop::ActiveEventLoop,
-    window::{WindowAttributes, WindowId, WindowLevel},
+    window::{WindowAttributes, WindowLevel},
 };
 
 use super::super::docking::{
@@ -21,7 +21,7 @@ use super::super::docking::{
     },
 };
 use super::super::window::{WindowOptions, live_window, native_drop_target, window_attributes};
-use super::super::{HostApp, HostError, HostSession, restore_surface};
+use super::super::{HostApp, HostError, HostSession};
 use super::Driver;
 use crate::{HostWindowId, SurfaceId};
 
@@ -54,6 +54,8 @@ impl<A: HostApp> Driver<A> {
         if self
             .session
             .modal_blocks_target(HostWindowId::PRIMARY, Some(surface))
+            || self.session.surface_modal_opening(surface).is_some()
+            || self.session.surface_is_closing(surface)
         {
             return Err(HostError::Dock);
         }
@@ -103,9 +105,7 @@ impl<A: HostApp> Driver<A> {
             .ok_or(HostError::Dock)?;
         let item = standalone_item(&dock.dock, surface).ok_or(HostError::Dock)?;
         let surface = dock.surface(item);
-        if !restore_surface(&mut self.app, &mut host.surfaces, surface) {
-            return Err(HostError::MissingSurface(surface));
-        }
+        host.restore_surface(&mut self.app, surface)?;
         let primary = host
             .windows
             .get(&HostWindowId::PRIMARY)
@@ -141,14 +141,17 @@ impl<A: HostApp> Driver<A> {
             window.window.set_maximized(true);
         }
         window.pending = Some(surface);
-        let mut binding = DockWindowBinding::staging(
-            dock_surface,
-            host.surfaces[&surface].0.paint_identity(surface),
-        );
+        let (ui, _) = host
+            .surfaces
+            .get_mut(&surface)
+            .ok_or(HostError::MissingSurface(surface))?;
+        #[cfg(feature = "devtools")]
+        ui.inspector.clear_batches(&mut ui.tree, ui.root);
+        let mut binding = DockWindowBinding::staging(dock_surface, ui.paint_identity(surface));
         binding.activate = activate;
         host.dock
             .as_mut()
-            .expect("installed dock workspace")
+            .ok_or(HostError::Dock)?
             .native
             .windows
             .insert(id, binding);
@@ -203,6 +206,18 @@ impl<A: HostApp> Driver<A> {
         event_loop: &dyn ActiveEventLoop,
         surface: SurfaceId,
     ) -> Result<(), HostError> {
+        if self.session.exiting || self.session.exit_pending.is_some() {
+            return Err(HostError::SessionClosing);
+        }
+        if self.session.surface_modal_opening(surface).is_some()
+            || self.session.surface_is_closing(surface)
+            || self
+                .session
+                .window_for_surface(surface)
+                .is_some_and(|owner| self.session.modal_blocks_target(owner, Some(surface)))
+        {
+            return Err(HostError::Dock);
+        }
         let previous = self.session.active_document_context();
         self.session
             .dock
@@ -230,6 +245,8 @@ impl<A: HostApp> Driver<A> {
         self.settle_surface_drag(event_loop, surface);
         let host = &mut self.session;
         if let Some((ui, _)) = host.surfaces.get_mut(&surface) {
+            #[cfg(feature = "devtools")]
+            ui.inspector.clear_batches(&mut ui.tree, ui.root);
             ui.tree.suspend_input_for_window_transfer(ui.root);
             ui.active_touches.clear();
         }
@@ -278,20 +295,17 @@ impl<A: HostApp> Driver<A> {
         }
     }
 
-    pub(super) fn dock_window_destroyed(
-        &mut self,
-        event_loop: &dyn ActiveEventLoop,
-        native: WindowId,
-    ) {
-        let Some(&id) = self.session.native.get(&native) else {
-            return;
-        };
+    pub(super) fn window_destroyed(&mut self, event_loop: &dyn ActiveEventLoop, id: HostWindowId) {
         if self
             .session
             .windows
             .get(&id)
             .is_none_or(|window| window.retiring)
         {
+            return;
+        }
+        self.session.revoke_window_close(id);
+        if self.close_popup_at(event_loop, id) {
             return;
         }
         let surface = self
@@ -302,6 +316,11 @@ impl<A: HostApp> Driver<A> {
             .map(|binding| binding.surface);
         if let Some(surface) = surface {
             self.recover_dock_window(event_loop, surface, HostError::WindowUnavailable(id));
+        } else {
+            let previous = self.session.active_document_context();
+            self.session.retire(event_loop, id);
+            self.sync_popups(event_loop, id);
+            self.publish_document_change(previous);
         }
     }
 
@@ -343,11 +362,9 @@ impl<A: HostApp> Driver<A> {
                     }
                 }
                 DockEffect::CloseSurface { surface } => {
-                    let dock = self
-                        .session
-                        .dock
-                        .as_mut()
-                        .expect("installed dock workspace");
+                    let Some(dock) = &mut self.session.dock else {
+                        break;
+                    };
                     dock.native.previews.remove(&surface);
                     let binding = dock
                         .native
@@ -393,24 +410,17 @@ impl<A: HostApp> Driver<A> {
                     if let Ok(window) =
                         event_loop.create_window(apply_bounds(attributes, bounds, true))
                         && window.set_cursor_hittest(false).is_ok()
+                        && let Some(dock) = &mut self.session.dock
                     {
                         move_preview(window.as_ref(), bounds);
                         window.set_visible(true);
-                        self.session
-                            .dock
-                            .as_mut()
-                            .expect("installed dock workspace")
-                            .native
-                            .previews
-                            .insert(surface, window);
+                        dock.native.previews.insert(surface, window);
                     }
                 }
                 DockEffect::MoveSurface { surface, bounds } => {
-                    let dock = self
-                        .session
-                        .dock
-                        .as_ref()
-                        .expect("installed dock workspace");
+                    let Some(dock) = &self.session.dock else {
+                        break;
+                    };
                     if let Some(window) = dock.native.previews.get(&surface) {
                         move_preview(window.as_ref(), bounds);
                     } else if let Some(id) = dock.native.window(surface)
@@ -431,9 +441,7 @@ impl<A: HostApp> Driver<A> {
                         .session
                         .dock
                         .as_ref()
-                        .expect("installed dock workspace")
-                        .native
-                        .window(surface);
+                        .and_then(|dock| dock.native.window(surface));
                     if let Some(id) = id {
                         let work_areas = self
                             .session
@@ -474,12 +482,12 @@ impl<A: HostApp> Driver<A> {
                     }
                 }
                 DockEffect::SetSurfaceVisible { surface, visible } => {
-                    let dock = self
+                    if let Some(window) = self
                         .session
                         .dock
                         .as_ref()
-                        .expect("installed dock workspace");
-                    if let Some(window) = dock.native.previews.get(&surface) {
+                        .and_then(|dock| dock.native.previews.get(&surface))
+                    {
                         window.set_visible(visible);
                     }
                 }
@@ -487,12 +495,12 @@ impl<A: HostApp> Driver<A> {
                     surface,
                     passthrough,
                 } => {
-                    let dock = self
+                    if let Some(window) = self
                         .session
                         .dock
                         .as_ref()
-                        .expect("installed dock workspace");
-                    if let Some(window) = dock.native.previews.get(&surface) {
+                        .and_then(|dock| dock.native.previews.get(&surface))
+                    {
                         let _ = window.set_cursor_hittest(!passthrough);
                     }
                 }
@@ -503,11 +511,9 @@ impl<A: HostApp> Driver<A> {
                     surface: DOCK_SURFACE,
                     item,
                 } => {
-                    self.session
-                        .dock
-                        .as_mut()
-                        .expect("installed dock workspace")
-                        .pending_focus = Some(item);
+                    if let Some(dock) = &mut self.session.dock {
+                        dock.pending_focus = Some(item);
+                    }
                 }
                 DockEffect::FocusItem { surface, item } => {
                     if self.session.dock.as_ref().is_some_and(|dock| {

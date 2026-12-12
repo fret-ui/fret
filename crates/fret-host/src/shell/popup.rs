@@ -19,9 +19,7 @@ use super::docking::native_dock::{
 };
 use super::driver::{Driver, remove_surface};
 use super::window::{NativeWindow, PlatformWindowSeam};
-use super::{
-    HostApp, HostEnvironment, HostError, HostedSurface, SurfaceCoordinates, restore_surface,
-};
+use super::{HostApp, HostEnvironment, HostError, HostedSurface, SurfaceCoordinates};
 use crate::{HostWindowId, SurfaceId};
 
 /// Presents a popup in a borderless window when global positioning is available.
@@ -38,6 +36,17 @@ pub struct NativePopup {
     /// Detached or parked popup content in the owner's active `UiTree`.
     /// Its actions and layout use the owner surface. The app retains the subtree for reuse.
     pub fallback_root: NodeId,
+}
+
+/// Activation and dismissal behavior of a popup in a native window.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum NativePopupPolicy {
+    /// Captures keyboard navigation and dismisses on Escape or an outside press.
+    #[default]
+    Menu,
+    /// Opens without requesting focus and stays open while its owner is eligible.
+    /// A presented modal layer can still take native focus.
+    NonActivating,
 }
 
 impl NativePopup {
@@ -160,16 +169,31 @@ impl Target {
 #[derive(Debug)]
 pub(super) struct PopupWindow {
     request: NativePopup,
+    policy: NativePopupPolicy,
     owner_surface: SurfaceId,
     hop: NativePopupHop,
     target: Target,
     frame: Frame,
+    focus_when_visible: bool,
     pub(super) dpi_resize_pending: bool,
 }
 
 impl PopupWindow {
     pub(super) fn mark_presented(&mut self, id: HostWindowId, ui: &HostedSurface) {
         self.hop.presentation.presented = matches_popup_surface(self.hop.presentation, id, ui);
+    }
+}
+
+impl NativeWindow {
+    pub(super) fn activate_popup_owner(&mut self) {
+        if let Some(popup) = &mut self.popup {
+            // X11 acknowledges mapping after the first frame reveals the window.
+            popup.focus_when_visible = self.window.is_visible() == Some(false);
+            if popup.focus_when_visible {
+                return;
+            }
+        }
+        self.focus_popup_family();
     }
 }
 
@@ -242,6 +266,31 @@ pub(super) fn popup_opener(
 }
 
 impl super::HostSession {
+    fn popup_ancestors(&self, window: HostWindowId) -> impl Iterator<Item = HostWindowId> + '_ {
+        successors(Some(window), |&window| {
+            self.authorized_popup_owner(window)
+                .and_then(|(owner, _)| (owner < window).then_some(owner))
+        })
+    }
+
+    pub(super) fn popup_keyboard_target(&mut self, from: HostWindowId) -> HostWindowId {
+        let modal = self.modal_input_lock();
+        self.windows
+            .iter()
+            .filter(|&(id, window)| {
+                window
+                    .popup
+                    .as_ref()
+                    .is_some_and(|popup| popup.policy == NativePopupPolicy::Menu)
+                    && self.popup_route_is_live(*id)
+                    && !modal.is_some_and(|lock| lock.blocks_target(self, *id, window.active))
+                    && self.popup_ancestors(*id).any(|owner| owner == from)
+            })
+            .map(|(&id, _)| id)
+            .max_by_key(|&id| (self.popup_ancestors(id).count(), id))
+            .unwrap_or(from)
+    }
+
     pub(super) fn authorized_popup_owner(
         &self,
         id: HostWindowId,
@@ -412,12 +461,14 @@ impl<A: HostApp> Driver<A> {
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         request: NativePopup,
+        policy: NativePopupPolicy,
     ) -> Result<(), HostError> {
         if self.session.modal_blocks_target(request.owner, None) {
             return Err(HostError::PopupUnavailable);
         }
         let host = &self.session;
-        if host.window_for_surface(request.surface).is_some()
+        if host.surface_is_closing(request.surface)
+            || host.window_for_surface(request.surface).is_some()
             || host.windows.iter().any(|(&id, window)| {
                 window
                     .popup
@@ -462,7 +513,7 @@ impl<A: HostApp> Driver<A> {
             self,
             client,
             |driver, client| {
-                driver.open_positioned_popup(event_loop, request, owner_surface, client)
+                driver.open_positioned_popup(event_loop, request, policy, owner_surface, client)
             },
             |driver| driver.open_in_tree_popup(request),
         )
@@ -483,6 +534,7 @@ impl<A: HostApp> Driver<A> {
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         request: NativePopup,
+        policy: NativePopupPolicy,
         owner_surface: SurfaceId,
         client: PhysicalRect,
     ) -> Result<(), HostError> {
@@ -514,9 +566,7 @@ impl<A: HostApp> Driver<A> {
         #[cfg(target_os = "windows")]
         let owner_window = owner.window.clone();
         let registered = host.surfaces.contains_key(&request.surface);
-        if !restore_surface(&mut self.app, &mut host.surfaces, request.surface) {
-            return Err(HostError::PopupUnavailable);
-        }
+        host.restore_surface(&mut self.app, request.surface)?;
         let (ui, _) = host
             .surfaces
             .get_mut(&request.surface)
@@ -566,10 +616,12 @@ impl<A: HostApp> Driver<A> {
         window.coordinates.set_zoom(zoom);
         window.popup = Some(PopupWindow {
             request,
+            policy,
             owner_surface,
             hop: NativePopupHop::new(id, ui, opener),
             target,
             frame,
+            focus_when_visible: false,
             dpi_resize_pending: false,
         });
         self.popup_work_area_check
@@ -607,6 +659,21 @@ impl<A: HostApp> Driver<A> {
         event_loop: &dyn ActiveEventLoop,
         id: HostWindowId,
     ) -> bool {
+        self.retire_popup(event_loop, id, true)
+    }
+
+    fn retire_popup(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        restore_focus: bool,
+    ) -> bool {
+        let authorized = self.session.popup_route_is_live(id);
+        let focused = self
+            .session
+            .windows
+            .get(&id)
+            .is_some_and(|window| window.window.focused());
         let Some(popup) = self
             .session
             .windows
@@ -619,11 +686,127 @@ impl<A: HostApp> Driver<A> {
         self.session.retire(event_loop, id);
         self.suspend(event_loop, popup.request.surface);
         self.sync_popups(event_loop, id);
+        self.session.modal_input_lock();
+        if restore_focus && authorized && (focused || popup.policy == NativePopupPolicy::Menu) {
+            self.restore_popup_opener(popup, focused);
+        }
         self.check_popup_lifetimes = true;
         true
     }
 
+    fn restore_popup_opener(&mut self, popup: PopupWindow, activate: bool) {
+        let owner = popup.request.owner;
+        if self
+            .session
+            .modal_blocks_target(owner, Some(popup.owner_surface))
+            || self
+                .session
+                .popup_parent(&popup)
+                .is_none_or(|parent| !popup.hop.opener_is_current(parent))
+            || self.session.popup_keyboard_target(owner) != owner
+        {
+            return;
+        }
+        if let Some((window, surface, ui, _)) = self.session.active_mut(owner)
+            && surface == popup.owner_surface
+        {
+            let _ = ui
+                .tree
+                .set_focus_in(ui.root, popup.hop.presentation.logical_opener.node);
+            if activate && !window.window.focused() {
+                window.focus_popup_family();
+            }
+            window.request_redraw();
+        }
+    }
+
+    pub(super) fn activate_presented_popup(&mut self, id: HostWindowId) {
+        let modal = self.session.modal_input_lock();
+        if self.session.popup_route_is_live(id)
+            && !modal.is_some_and(|lock| {
+                lock.window == id || lock.blocks_target(&self.session, id, None)
+            })
+            && let Some(window) = self.session.windows.get_mut(&id)
+            && window
+                .popup
+                .as_ref()
+                .is_some_and(|popup| popup.policy == NativePopupPolicy::Menu)
+        {
+            window.activate_popup_owner();
+        }
+    }
+
+    pub(super) fn focus_visible_popup(&mut self) {
+        let pending = self
+            .session
+            .windows
+            .iter()
+            .filter_map(|(&id, window)| {
+                let popup = window.popup.as_ref()?;
+                (popup.focus_when_visible && window.window.is_visible() != Some(false))
+                    .then_some((id, popup.request.owner))
+            })
+            .max();
+        let Some((id, owner)) = pending else { return };
+        let modal = self.session.modal_input_lock();
+        let focus = self.session.popup_route_is_live(id)
+            && !modal.is_some_and(|lock| lock.blocks_target(&self.session, id, None))
+            && (modal.is_some_and(|lock| lock.window == id)
+                || self.session.popup_keyboard_target(owner) == id);
+        if let Some(window) = self.session.windows.get_mut(&id)
+            && let Some(popup) = &mut window.popup
+        {
+            popup.focus_when_visible = false;
+            if focus && !window.window.focused() {
+                window.focus_popup_family();
+            }
+        }
+    }
+
+    pub(super) fn dismiss_popup_on_escape(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+    ) -> bool {
+        self.session.windows.get(&id).is_some_and(|window| {
+            window
+                .popup
+                .as_ref()
+                .is_some_and(|popup| popup.policy == NativePopupPolicy::Menu)
+        }) && self.close_popup_at(event_loop, id)
+    }
+
+    pub(super) fn dismiss_popups_outside_press(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        hit: HostWindowId,
+    ) {
+        let mut dismiss: Vec<_> = self
+            .session
+            .windows
+            .iter()
+            .filter_map(|(&id, window)| {
+                let popup = window.popup.as_ref()?;
+                (popup.policy == NativePopupPolicy::Menu
+                    && !window.retiring
+                    && !self
+                        .session
+                        .popup_ancestors(hit)
+                        .any(|ancestor| ancestor == id))
+                .then_some((id, popup.request.owner == hit))
+            })
+            .collect();
+        // Children have greater ids than their parents and retire first.
+        dismiss.sort_unstable_by_key(|&(id, _)| std::cmp::Reverse(id));
+        for (id, restore_focus) in dismiss {
+            self.retire_popup(event_loop, id, restore_focus);
+        }
+    }
+
     pub(super) fn dismiss_inactive_popups(&mut self, event_loop: &dyn ActiveEventLoop) {
+        #[cfg(target_os = "windows")]
+        self.sync_native_popup_focus(event_loop);
+        let modal_owner = self.session.modal_input_lock().map(|lock| lock.window);
         for window in self.session.windows.values_mut() {
             sync_in_tree_popups(window, &mut self.session.surfaces, true);
         }
@@ -640,13 +823,49 @@ impl<A: HostApp> Driver<A> {
         }
         let focused = windows
             .iter()
-            .find_map(|(&id, window)| (!window.retiring && window.has_focus()).then_some(id));
-        for id in popup_dismissals(&popups, focused, |owner| {
-            windows
-                .get(&owner)
-                .is_some_and(|owner| !owner.retiring && owner.window.is_minimized() != Some(true))
-        }) {
-            self.close_popup_at(event_loop, id);
+            .find_map(|(&id, window)| (!window.retiring && window.window.focused()).then_some(id));
+        let dismiss = popup_dismissals(
+            &popups,
+            focused,
+            |owner| {
+                windows.get(&owner).is_some_and(|owner| {
+                    !owner.retiring && owner.window.is_minimized() != Some(true)
+                })
+            },
+            |id| {
+                windows
+                    .get(&id)
+                    .and_then(|window| window.popup.as_ref())
+                    .is_some_and(|popup| {
+                        popup.policy == NativePopupPolicy::Menu
+                            && !modal_owner.is_some_and(|modal| {
+                                self.session.popup_ancestors(modal).any(|owner| owner == id)
+                            })
+                    })
+            },
+        );
+        for id in dismiss {
+            self.retire_popup(event_loop, id, false);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn sync_native_popup_focus(&mut self, event_loop: &dyn ActiveEventLoop) {
+        let changed: Vec<_> = self
+            .session
+            .windows
+            .iter()
+            .filter(|(_, window)| window.popup.is_some() && !window.retiring)
+            .filter_map(|(&id, window)| {
+                let focused = window.window.focused();
+                (focused != window.has_focus()).then_some((id, focused))
+            })
+            .collect();
+        for (id, focused) in changed {
+            if let Some(window) = self.session.windows.get_mut(&id).filter(|w| !w.retiring) {
+                window.set_focused(focused);
+                self.focus_changed(event_loop, id, focused);
+            }
         }
     }
 
@@ -867,6 +1086,7 @@ fn popup_dismissals(
     popups: &[(HostWindowId, HostWindowId)],
     focused: Option<HostWindowId>,
     owner_available: impl Fn(HostWindowId) -> bool,
+    dismiss_on_blur: impl Fn(HostWindowId) -> bool,
 ) -> Vec<HostWindowId> {
     let ancestors = |window| {
         successors(Some(window), |&window| {
@@ -880,8 +1100,9 @@ fn popup_dismissals(
         .iter()
         .filter_map(|&(popup, owner)| {
             let mut owners = ancestors(owner);
-            (owners.clone().last() != focused_owner || !owners.all(&owner_available))
-                .then_some(popup)
+            (dismiss_on_blur(popup) && owners.clone().last() != focused_owner
+                || !owners.all(&owner_available))
+            .then_some(popup)
         })
         .collect()
 }
@@ -911,6 +1132,16 @@ fn popup_target(
         &monitors,
         request.working_area,
         owner.coordinates.zoom(),
+        || {
+            #[cfg(target_os = "linux")]
+            {
+                let monitor = owner.window.current_monitor()?;
+                let position = monitor.position()?;
+                PhysicalPoint::new(position.x.into(), position.y.into()).ok()
+            }
+            #[cfg(not(target_os = "linux"))]
+            None
+        },
     )
 }
 
@@ -936,6 +1167,7 @@ fn select_target(
     monitors: &[MonitorWorkArea],
     working_area: Option<Rect>,
     zoom: f64,
+    current_monitor_origin: impl FnOnce() -> Option<PhysicalPoint>,
 ) -> Option<Target> {
     let center = |rect: Rect| {
         PhysicalPoint::new(
@@ -951,6 +1183,12 @@ fn select_target(
     };
     let monitor = find(center(anchor)?)
         .or_else(|| find(center(desktop_rect(client))?))
+        .or_else(|| {
+            let origin = current_monitor_origin()?;
+            monitors
+                .iter()
+                .find(|monitor| monitor.bounds.min() == origin)
+        })
         .or_else(|| monitors.iter().find(|monitor| monitor.is_primary))
         .or_else(|| monitors.first())?;
     let unit_scale = monitor.desktop_unit_scale.get();

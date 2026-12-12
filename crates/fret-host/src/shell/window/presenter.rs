@@ -6,6 +6,8 @@ use winit::{dpi::PhysicalSize, event::SurfaceSizeWriter, window::Theme};
 use super::super::HostConfig;
 #[cfg(feature = "backend-wgpu")]
 use super::super::{HostError, SharedGpuContext};
+#[cfg(feature = "backend-wgpu")]
+use super::PlatformWindowSeam;
 #[cfg(all(test, feature = "backend-wgpu"))]
 use super::SurfaceCoordinates;
 use super::{NativeWindow, window_seam::clamped_pixels};
@@ -13,7 +15,7 @@ use super::{NativeWindow, window_seam::clamped_pixels};
 pub(in crate::session) use crate::surface::WindowGpu;
 #[cfg(feature = "backend-wgpu")]
 use crate::surface::{
-    BackoffAction, GpuOptions, SurfaceAcquireOutcome, SurfaceBackoff, SwapchainPolicy,
+    BackoffAction, GpuError, GpuOptions, SurfaceAcquireOutcome, SurfaceBackoff, SwapchainPolicy,
 };
 use fret_core::{UiScalePolicy, UiScaleSnap};
 
@@ -75,10 +77,69 @@ pub(in crate::session) struct SurfaceSchedule {
     backoff: SurfaceBackoff,
     pub(in crate::session) retry_at: Option<Instant>,
     pub(in crate::session) reconfigure_at: Option<Instant>,
+    pub(in crate::session) configuration_rejected: bool,
+}
+
+// WindowGpu currently flattens wgpu's scoped error into GpuError and broadcasts it.
+#[cfg(feature = "backend-wgpu")]
+const SCOPED_CONFIGURATION_ERROR: &str = "surface configuration failed: ";
+#[cfg(feature = "backend-wgpu")]
+const CONFIGURATION_WAIT_TIMEOUT: &str =
+    "Failed to wait for GPU to come idle before reconfiguring the Surface";
+
+#[cfg(feature = "backend-wgpu")]
+pub(in crate::session) fn configuration_error_was_reported(error: &HostError) -> bool {
+    matches!(error, HostError::Gpu(message) if message.starts_with(SCOPED_CONFIGURATION_ERROR))
 }
 
 #[cfg(feature = "backend-wgpu")]
 impl SurfaceSchedule {
+    pub(in crate::session) fn finish_configuration<T>(
+        &mut self,
+        result: Result<Option<T>, GpuError>,
+        now: Instant,
+    ) -> Result<Option<T>, HostError> {
+        self.reconfigure_at = None;
+        match result {
+            Err(error)
+                if error.0.starts_with(SCOPED_CONFIGURATION_ERROR)
+                    && error
+                        .0
+                        .lines()
+                        .any(|line| line.trim() == CONFIGURATION_WAIT_TIMEOUT) =>
+            {
+                self.advance(SurfaceAcquireOutcome::Timeout, now);
+                Ok(None)
+            }
+            Err(error) => {
+                self.retry_at = None;
+                self.configuration_rejected = true;
+                Err(error.into())
+            }
+            result => Ok(result?),
+        }
+    }
+
+    fn wake(&mut self, now: Instant, mut request: impl FnMut()) -> Option<Instant> {
+        if self.configuration_rejected {
+            return None;
+        }
+        if let Some(at) = self.retry_at {
+            if at > now {
+                return Some(at);
+            }
+            self.retry_at = None;
+            request();
+        }
+        if let Some(at) = self.reconfigure_at {
+            if at > now {
+                return Some(at);
+            }
+            request();
+        }
+        None
+    }
+
     pub(in crate::session) fn advance(
         &mut self,
         outcome: SurfaceAcquireOutcome,
@@ -167,15 +228,19 @@ impl NativeWindow {
         if self.surface_dirty || scheduled {
             let policy = self.swapchain_policy();
             if let Some(graphics) = &mut self.gpu {
-                // Consume the timed wake once. Retain dirty state until configuration succeeds.
-                self.surface_schedule.reconfigure_at = None;
                 self.surface_dirty = true;
                 let size = self.window.surface_size();
                 if size.width == 0 || size.height == 0 {
+                    self.surface_schedule.reconfigure_at = None;
                     self.resize(size, None);
                     return Ok(false);
                 }
-                if !graphics.reconfigure(gpu, size.into(), policy)? {
+                let result = graphics.reconfigure(gpu, size.into(), policy);
+                if self
+                    .surface_schedule
+                    .finish_configuration(result.map(|ready| ready.then_some(())), Instant::now())?
+                    .is_none()
+                {
                     return Ok(false);
                 }
                 self.inner_size = size;
@@ -192,21 +257,9 @@ impl NativeWindow {
 
     #[cfg(feature = "backend-wgpu")]
     pub(in crate::session) fn surface_wake(&mut self, now: Instant) -> Option<Instant> {
-        match self.surface_schedule.retry_at {
-            Some(at) if at > now => return Some(at),
-            Some(_) => {
-                self.surface_schedule.retry_at = None;
-                self.request_redraw();
-            }
-            None => {}
-        }
-        if let Some(at) = self.surface_schedule.reconfigure_at {
-            if at > now {
-                return Some(at);
-            }
-            self.request_redraw();
-        }
-        None
+        self.surface_schedule.wake(now, || {
+            self.pacing.request(now, || self.window.redraw());
+        })
     }
 
     pub(in crate::session) fn scale_factor_changed(
@@ -215,6 +268,7 @@ impl NativeWindow {
         mut surface_size_writer: SurfaceSizeWriter,
         limit: Option<u32>,
     ) {
+        self.invalidate_display_refresh();
         let limit = if let Some(popup) = &mut self.popup {
             popup.dpi_resize_pending = true;
             None
@@ -312,6 +366,51 @@ mod tests {
         );
         assert_eq!((schedule.retry_at, schedule.reconfigure_at), (None, None));
         assert_eq!(schedule.advance(Outcome::Ok, now + delay * 2), Present);
+    }
+
+    #[test]
+    fn a_static_window_wakes_and_reconfigures_after_a_gpu_wait_timeout() {
+        let now = Instant::now();
+        let mut schedule = SurfaceSchedule::default();
+        schedule.advance(SurfaceAcquireOutcome::Outdated, now);
+        let timeout = || {
+            GpuError(format!(
+                "{SCOPED_CONFIGURATION_ERROR}Validation Error\n\nCaused by:\n    {CONFIGURATION_WAIT_TIMEOUT}\n"
+            ))
+        };
+        assert_eq!(
+            schedule
+                .finish_configuration::<()>(Err(timeout()), now)
+                .unwrap(),
+            None
+        );
+        let mut redraws = 0;
+        let first_retry = now + SurfaceBackoff::MIN_RETRY;
+        assert_eq!(schedule.wake(now, || redraws += 1), Some(first_retry));
+        assert_eq!(redraws, 0);
+        assert_eq!(schedule.wake(first_retry, || redraws += 1), None);
+        assert_eq!(redraws, 1);
+        assert_eq!(
+            schedule
+                .finish_configuration(Ok(Some(())), first_retry)
+                .unwrap(),
+            Some(())
+        );
+        assert_eq!(
+            schedule.advance(SurfaceAcquireOutcome::Ok, first_retry),
+            BackoffAction::Present
+        );
+        assert_eq!(schedule.wake(first_retry, || redraws += 1), None);
+        assert_eq!(redraws, 1);
+
+        let rejected = GpuError(format!("{SCOPED_CONFIGURATION_ERROR}Unsupported format"));
+        let error = schedule
+            .finish_configuration::<()>(Err(rejected), now)
+            .unwrap_err();
+        assert!(configuration_error_was_reported(&error));
+        assert!(schedule.configuration_rejected);
+        assert_eq!(schedule.wake(now, || redraws += 1), None);
+        assert_eq!(redraws, 1);
     }
 
     #[test]
