@@ -19,6 +19,12 @@ pub(crate) use mask::PlacedMask;
 
 const DEFAULT_MAX_BYTES: usize = 8 * 1024 * 1024;
 const ENTRY_OVERHEAD: usize = size_of::<(MaskKey, Entry)>() + 2 * size_of::<usize>();
+const MAX_CLIPPED_INK: usize = 256;
+
+pub(crate) struct GlyphReplay<'a> {
+    pub needed: &'a dyn Fn(Rect) -> bool,
+    pub probe_visible_pens: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GlyphError {
@@ -50,6 +56,7 @@ impl Entry {
 /// after eviction, so prepared draws remain valid even with a very small budget.
 pub struct CpuGlyphCache {
     entries: FxHashMap<MaskKey, Entry>,
+    clipped_ink: FxHashMap<MaskKey, Rect>,
     oldest: Option<MaskKey>,
     newest: Option<MaskKey>,
     max_bytes: usize,
@@ -82,6 +89,7 @@ impl CpuGlyphCache {
     pub fn new(max_bytes: usize) -> Self {
         Self {
             entries: FxHashMap::default(),
+            clipped_ink: FxHashMap::default(),
             oldest: None,
             newest: None,
             max_bytes,
@@ -112,6 +120,7 @@ impl CpuGlyphCache {
     /// Drops cached masks and forgets cached font identities.
     pub fn clear(&mut self) {
         self.entries = FxHashMap::default();
+        self.clipped_ink = FxHashMap::default();
         self.oldest = None;
         self.newest = None;
         self.resident_bytes = 0;
@@ -137,7 +146,7 @@ impl CpuGlyphCache {
         (offset, stroke_width): ([f32; 2], f32),
         (transform, scale, snap, origin): (Affine2d, f32, SnapMode, [f32; 2]),
         fonts: &dyn FontResolver,
-        needed: Option<&dyn Fn(Rect) -> bool>,
+        replay: Option<GlyphReplay<'_>>,
     ) -> Result<Option<PlacedMask>, GlyphError> {
         let glyph = PositionedGlyph {
             x: glyph.x + offset[0],
@@ -153,7 +162,9 @@ impl CpuGlyphCache {
         let key = MaskKey::Text(scope, placement.variant);
         let unhinted = MaskKey::Text(scope, placement.variant.unhinted());
         let mask_needed = |mask: Option<&PlacedMask>| {
-            needed.is_none_or(|needed| mask.is_some_and(|m| needed(placement.bounds(m.bounds))))
+            replay.as_ref().is_none_or(|replay| {
+                mask.is_some_and(|m| (replay.needed)(placement.bounds(m.bounds)))
+            })
         };
         let mask = if let Some(mask) = self.cached(key, mask_needed) {
             mask
@@ -165,6 +176,12 @@ impl CpuGlyphCache {
         }) {
             self.cached(unhinted, mask_needed).flatten()
         } else {
+            let known_ink = self.clipped_ink.get(&key);
+            if let Some((replay, &ink)) = replay.as_ref().zip(known_ink)
+                && !(replay.needed)(placement.bounds(ink))
+            {
+                return Ok(None);
+            }
             let font_id = placement.variant.glyph.font_id;
             let source = fonts
                 .resolve_font(font_id)
@@ -174,9 +191,12 @@ impl CpuGlyphCache {
                 .scale(scope, source, placement.variant, MAX_MASK_EXTENT)
                 .ok_or(GlyphError::InvalidFont(font_id))?;
             // Hinted outlines and skewed strokes can extend beyond the unhinted probe.
-            if let Some(needed) = needed
+            if let Some(replay) = &replay
+                && known_ink.is_none()
                 && !placement.variant.hint_mode
                 && (placement.variant.stroke_q4 == 0 || source.skew_degrees.is_none())
+                && (replay.probe_visible_pens
+                    || !(replay.needed)(placement.bounds(Rect::new(0.0, 0.0, 1.0, 1.0))))
             {
                 let mut ink = None;
                 scaler.ink_may_reach_clip(|bounds| {
@@ -184,7 +204,13 @@ impl CpuGlyphCache {
                     true
                 });
                 // Bitmap, color, and unmeasurable outlines can leave the probe without a bound.
-                if ink.is_some_and(|bounds| !needed(placement.bounds(bounds))) {
+                if let Some(ink) = ink
+                    && !(replay.needed)(placement.bounds(ink))
+                {
+                    if self.clipped_ink.len() == MAX_CLIPPED_INK {
+                        self.clipped_ink.clear();
+                    }
+                    self.clipped_ink.insert(key, ink);
                     return Ok(None);
                 }
             }

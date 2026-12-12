@@ -63,13 +63,14 @@ fn curve_quadratic_interior_distance(
     );
     let extrema = curve_extrema(coefficients);
     let cuts = vec4<f32>(0.0, extrema, 1.0);
+    let end_stationary = 2.0 * dot(end / scale, (end - control) / scale);
     var best = 3.402823e38;
     for (var interval = 0u; interval < 3u; interval += 1u) {
         var low = cuts[interval];
         var high = cuts[interval + 1u];
         if low >= high || (excluded_ends.x && low == 0.0) || (excluded_ends.y && high == 1.0)
             || curve_stationary(coefficients, low) >= 0.0
-            || curve_stationary(coefficients, high) <= 0.0 {
+            || select(curve_stationary(coefficients, high), end_stationary, high == 1.0) <= 0.0 {
             continue;
         }
         // Between consecutive extrema the stationarity polynomial is monotonic.
@@ -142,10 +143,28 @@ fn curve_at_query(points: CurvePoints, query: vec2<f32>) -> CurvePoints {
 }
 
 fn curve_distance(points: CurvePoints, radius: f32, cap: u32, scale: f32) -> f32 {
-    let third_difference = (points.end - points.start) + 3.0 * (points.first - points.second);
+    let chord = points.end - points.start;
+    let perpendicular = vec2<f32>(chord.y, -chord.x);
+    let chord_squared = dot(chord, chord);
+    let first = points.first - points.start;
+    let second = points.second - points.start;
+    let extension = select(0.0, radius, cap == 2u);
+    if chord_squared > 0.0 && dot(first, perpendicular) == 0.0 && dot(second, perpendicular) == 0.0 {
+        let a = dot(first, chord) / chord_squared;
+        let b = dot(second, chord) / chord_squared;
+        // The quadratic derivative stays nonnegative, so the geometry is a segment.
+        if a >= 0.0 && b <= 1.0 && b - a >= -sqrt(a * (1.0 - b)) {
+            let axis = chord * inverseSqrt(chord_squared);
+            let far = max(dot(points.start, axis), -dot(points.end, axis));
+            let across = abs(dot(points.start, vec2<f32>(axis.y, -axis.x)));
+            if cap == 0u { return length(vec2<f32>(max(far, 0.0), across)) - radius; }
+            let edge = vec2<f32>(far - extension, across - radius);
+            return length(max(edge, vec2<f32>(0.0))) + min(max(edge.x, edge.y), 0.0);
+        }
+    }
+    let third_difference = chord + 3.0 * (points.first - points.second);
     let estimate = pow(CURVE_ERROR * length(third_difference) * scale / CURVE_TOLERANCE, 1.0 / 3.0);
     let pieces = u32(clamp(ceil(estimate), 1.0, CURVE_MAX_PIECES));
-    let extension = select(0.0, radius, cap == 2u);
     let endpoints = array(points.start, points.end);
     var tangents = array(vec2<f32>(0.0), vec2<f32>(0.0));
     if cap != 0u {

@@ -505,7 +505,7 @@ fn disabled_screen_glass_encodes_no_captures_copies_or_filters() {
             .prepare(&mut state, &queue, &list, TARGET, surface)
             .unwrap();
         assert_eq!(state.backdrop_count(), usize::from(enabled));
-        assert_eq!(stats.draw_calls, 1 + u32::from(enabled));
+        assert_eq!(stats.draw_calls, 1 + 2 * u32::from(enabled));
         let mut encoder = device.create_command_encoder(&Default::default());
         // An active pass locks its encoder. Any copy or filter recorded by a disabled
         // prepare invalidates the encoder and this submission's readback fails.

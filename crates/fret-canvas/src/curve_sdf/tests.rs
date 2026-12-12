@@ -62,6 +62,36 @@ fn folded_quadratic_keeps_interior_ink_past_either_end_cap() {
 }
 
 #[test]
+fn monotone_cubics_with_stationary_ends_respect_both_caps() {
+    for (mut points, mut outside) in [
+        (
+            [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [12.0, 0.0]],
+            [-1.0, 0.0],
+        ),
+        ([[0.0, 0.0], [2.0, 0.0], [3.0, 0.0], [3.0, 0.0]], [4.0, 0.0]),
+    ] {
+        for _ in 0..2 {
+            for (cap, expected) in [(StrokeLineCap::Butt, 1.0), (StrokeLineCap::Square, -1.0)] {
+                let stroke = SdfCurveInstance::new(points, 4.0, cap, Color::WHITE).unwrap();
+                for scale in [0.5, 1.0, 2.0, 4.0] {
+                    assert_eq!(
+                        stroke.signed_distance(outside, scale),
+                        expected,
+                        "{points:?}, {cap:?}"
+                    );
+                }
+            }
+            // Reflect the shape so the stationary end also goes through the other endpoint test.
+            points.reverse();
+            for point in &mut points {
+                point[0] = -point[0];
+            }
+            outside[0] = -outside[0];
+        }
+    }
+}
+
+#[test]
 fn a_fold_covering_the_butt_face_has_no_aa_seam() {
     let points = [[0.0, 0.0], [20.0, 0.0], [0.0, 1.0], [-60.0, 3.0]];
     let stroke = SdfCurveInstance::new(points, 4.0, StrokeLineCap::Butt, Color::WHITE).unwrap();

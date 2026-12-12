@@ -26,6 +26,8 @@ pub struct TextureTransaction<'a> {
     renderer: &'a mut WgpuUiRenderer,
     changes: Vec<TextureChange>,
     aborted: bool,
+    #[cfg(feature = "vello")]
+    ring_recording: bool,
 }
 
 const MAX_TEXTURE_CHANGE_SCRATCH_CAP: usize = 64;
@@ -45,6 +47,8 @@ impl WgpuUiRenderer {
             renderer: self,
             changes,
             aborted: false,
+            #[cfg(feature = "vello")]
+            ring_recording: false,
         }
     }
 }
@@ -77,6 +81,10 @@ impl TextureTransaction<'_> {
         if self.aborted {
             return Err(RenderError::TextureTransactionAborted);
         }
+        if let Err(error) = self.renderer.check_texture_mutation(id) {
+            self.abort();
+            return Err(error);
+        }
         let validated = if let Some(desc) = desc {
             match self.renderer.validate_external_texture(id, desc).await {
                 Ok(binding) => Some(binding),
@@ -89,16 +97,20 @@ impl TextureTransaction<'_> {
             None
         };
         let original = self.renderer.textures.remove(&id);
-        let change = if let Some(change) = self.changes.iter_mut().find(|change| change.id == id) {
-            change
-        } else {
-            self.changes.push(TextureChange {
-                id,
-                original,
-                candidate: None,
+        let index = self
+            .changes
+            .iter()
+            .position(|change| change.id == id)
+            .unwrap_or_else(|| {
+                let index = self.changes.len();
+                self.changes.push(TextureChange {
+                    id,
+                    original,
+                    candidate: None,
+                });
+                index
             });
-            self.changes.last_mut().expect("just staged texture change")
-        };
+        let change = &mut self.changes[index];
         let previous = change.candidate.take();
         if let Some(candidate) = &previous {
             candidate.invalidate();
@@ -135,6 +147,7 @@ impl TextureTransaction<'_> {
                 displaced.push(old);
             }
         }
+        self.release_ring_ids();
         self.changes.clear();
         drop(displaced);
         Ok(())
@@ -143,6 +156,24 @@ impl TextureTransaction<'_> {
     /// Publishes the recorded bindings after submitting their producer commands.
     pub fn submitted(self, _submission: &wgpu::SubmissionIndex) -> Result<(), RenderError> {
         self.commit()
+    }
+
+    #[cfg(feature = "vello")]
+    pub(super) fn ring_renderer(&mut self) -> &mut WgpuUiRenderer {
+        self.renderer
+            .ring_texture_ids
+            .extend(self.changes.iter().map(|change| change.id));
+        self.ring_recording = true;
+        self.renderer
+    }
+
+    fn release_ring_ids(&mut self) {
+        #[cfg(feature = "vello")]
+        if std::mem::take(&mut self.ring_recording) {
+            for change in &self.changes {
+                self.renderer.ring_texture_ids.remove(&change.id);
+            }
+        }
     }
 
     /// Prepares a frame with the staged views available for sampling.
@@ -225,6 +256,7 @@ impl TextureTransaction<'_> {
                 displaced_slots.push(slot);
             }
         }
+        self.release_ring_ids();
         self.changes.clear();
         drop(displaced_slots);
         drop(displaced_bindings);

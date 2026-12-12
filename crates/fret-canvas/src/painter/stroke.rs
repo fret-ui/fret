@@ -1,7 +1,11 @@
 use super::{
-    Point, Stroke,
-    geometry::{Segment, turn},
+    Point, Rect, Stroke,
+    geometry::{Segment, point_bounds, turn},
 };
+
+const MAX_UNION_WORK: usize = 1_048_576;
+const MAX_UNION_EVENTS: usize = 65_536;
+const MAX_UNION_TRIANGLES: usize = 65_536;
 
 #[derive(Debug, Default)]
 pub(super) struct StrokeUnion {
@@ -26,7 +30,7 @@ impl StrokeUnion {
         points: &[Point],
         stroke: Stroke,
         closed: bool,
-    ) -> &[[Point; 3]] {
+    ) -> Option<&[[Point; 3]]> {
         let Self {
             segments,
             edges,
@@ -45,29 +49,51 @@ impl StrokeUnion {
             segments.push(Segment::new(points[points.len() - 1], points[0], stroke));
         }
 
-        for segment in segments.iter().flatten() {
-            add_contour(edges, segment.corners);
+        visit_contours(segments, points, closed, |contour| {
+            add_contour(edges, contour)
+        });
+        tessellate_union(edges, events, active, triangles)?;
+        Some(triangles)
+    }
+
+    /// Emits the original clockwise segment rectangles and bevel wedges when the union
+    /// exceeds its tessellation budget. A nonzero mask applies the tint once at crossings.
+    pub(super) fn visit_fallback_contours(
+        &self,
+        points: &[Point],
+        closed: bool,
+        visit: impl FnMut(&[Point]),
+    ) -> Option<Rect> {
+        let bounds = point_bounds(self.segments.iter().flatten().flat_map(|s| s.corners))?;
+        visit_contours(&self.segments, points, closed, visit);
+        Some(bounds)
+    }
+}
+
+fn visit_contours(
+    segments: &[Option<Segment>],
+    points: &[Point],
+    closed: bool,
+    mut visit: impl FnMut(&[Point]),
+) {
+    for segment in segments.iter().flatten() {
+        visit(&segment.corners);
+    }
+    for index in 0..segments.len() {
+        let next = (index + 1) % segments.len();
+        if next == 0 && !closed {
+            break;
         }
-        for index in 0..segments.len() {
-            let next = (index + 1) % segments.len();
-            if next == 0 && !closed {
-                break;
-            }
-            let (Some(incoming), Some(outgoing)) = (segments[index], segments[next]) else {
-                continue;
-            };
-            let joint = points[next];
-            let previous = points[index];
-            let following = points[(next + 1) % points.len()];
-            let direction = turn(previous, joint, following);
-            if direction > 0.0 {
-                add_contour(edges, [joint, incoming.corners[1], outgoing.corners[0]]);
-            } else if direction < 0.0 {
-                add_contour(edges, [joint, outgoing.corners[3], incoming.corners[2]]);
-            }
+        let (Some(incoming), Some(outgoing)) = (segments[index], segments[next]) else {
+            continue;
+        };
+        let joint = points[next];
+        let direction = turn(points[index], joint, points[(next + 1) % points.len()]);
+        if direction > 0.0 {
+            visit(&[joint, incoming.corners[1], outgoing.corners[0]]);
+        } else if direction < 0.0 {
+            visit(&[joint, outgoing.corners[3], incoming.corners[2]]);
         }
-        tessellate_union(edges, events, active, triangles);
-        triangles
     }
 }
 
@@ -107,8 +133,8 @@ impl Edge {
     }
 }
 
-fn add_contour<const SIZE: usize>(edges: &mut Vec<Edge>, points: [Point; SIZE]) {
-    for (from, to) in points.into_iter().zip(points.into_iter().cycle().skip(1)) {
+fn add_contour(edges: &mut Vec<Edge>, points: &[Point]) {
+    for (&from, &to) in points.iter().zip(points.iter().cycle().skip(1)) {
         if from[0] < to[0] {
             edges.push(Edge {
                 left: from.map(f64::from),
@@ -132,19 +158,29 @@ fn tessellate_union(
     events: &mut Vec<f64>,
     active: &mut Vec<Edge>,
     triangles: &mut Vec<[Point; 3]>,
-) {
-    edges.sort_unstable_by(|first, second| first.left[0].total_cmp(&second.left[0]));
+) -> Option<()> {
     events.clear();
     active.clear();
     triangles.clear();
+    if edges.len() > MAX_UNION_EVENTS / 2 {
+        return None;
+    }
+    edges.sort_unstable_by(|first, second| first.left[0].total_cmp(&second.left[0]));
+    let mut remaining_work = MAX_UNION_WORK;
     for (index, &edge) in edges.iter().enumerate() {
         events.extend([edge.left[0], edge.right[0]]);
-        events.extend(
-            edges[index + 1..]
-                .iter()
-                .take_while(|other| other.left[0] < edge.right[0])
-                .filter_map(|&other| edge.crossing(other)),
-        );
+        for &other in edges[index + 1..]
+            .iter()
+            .take_while(|other| other.left[0] < edge.right[0])
+        {
+            remaining_work = remaining_work.checked_sub(1)?;
+            if let Some(crossing) = edge.crossing(other) {
+                events.push(crossing);
+            }
+        }
+        if events.len() > MAX_UNION_EVENTS {
+            return None;
+        }
     }
     events.sort_unstable_by(f64::total_cmp);
     events.dedup();
@@ -156,6 +192,10 @@ fn tessellate_union(
         while let Some(edge) = remaining.next_if(|edge| edge.left[0] <= left) {
             active.push(edge);
         }
+        // Charge for both the active-edge scan and the size of its sort.
+        let count = active.len();
+        let sort_steps = count.checked_ilog2().unwrap_or(0) as usize;
+        remaining_work = remaining_work.checked_sub(count * (1 + sort_steps))?;
         let middle = left.midpoint(right);
         active.sort_unstable_by(|first, second| {
             first
@@ -174,9 +214,13 @@ fn tessellate_union(
                 && let Some(top) = top.take()
             {
                 append_trapezoid(triangles, left, right, top, edge);
+                if triangles.len() > MAX_UNION_TRIANGLES {
+                    return None;
+                }
             }
         }
     }
+    Some(())
 }
 
 fn append_trapezoid(

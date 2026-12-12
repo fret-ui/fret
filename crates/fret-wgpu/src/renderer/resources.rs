@@ -14,6 +14,7 @@ use fret_render::{
     AlphaMode, ColorTransfer,
     capacity::{CapacityWindow, trim_target},
 };
+use wgpu::util::DeviceExt;
 
 use super::{
     RenderError, UiPassState,
@@ -311,26 +312,49 @@ pub(super) fn sampled_texture_layout(
     device: &wgpu::Device,
     dimension: wgpu::TextureViewDimension,
 ) -> wgpu::BindGroupLayout {
+    texture_bind_group_layout(device, dimension, false)
+}
+
+pub(super) fn image_texture_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    texture_bind_group_layout(device, wgpu::TextureViewDimension::D2, true)
+}
+
+fn texture_bind_group_layout(
+    device: &wgpu::Device,
+    dimension: wgpu::TextureViewDimension,
+    sampling_params: bool,
+) -> wgpu::BindGroupLayout {
+    let entries = [
+        wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: dimension,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: NonZeroU64::new(16),
+            },
+            count: None,
+        },
+    ];
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Fret texture layout"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: dimension,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-        ],
+        entries: &entries[..2 + usize::from(sampling_params)],
     })
 }
 
@@ -343,17 +367,24 @@ pub(crate) fn texture_binding(
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Fret texture binding"),
         layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ],
+        entries: &sampled_texture_entries(sampler, view),
     })
+}
+
+fn sampled_texture_entries<'a>(
+    sampler: &'a wgpu::Sampler,
+    view: &'a wgpu::TextureView,
+) -> [wgpu::BindGroupEntry<'a>; 2] {
+    [
+        wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(view),
+        },
+        wgpu::BindGroupEntry {
+            binding: 1,
+            resource: wgpu::BindingResource::Sampler(sampler),
+        },
+    ]
 }
 
 /// Addressing and filtering for a registered 2D texture view.
@@ -420,6 +451,56 @@ impl TextureSamplerDesc {
             mipmap_filter: self.mipmap_filter,
             anisotropy_clamp: self.anisotropy_clamp,
             ..Default::default()
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ImageSampler {
+    pub sampler: wgpu::Sampler,
+    params: wgpu::Buffer,
+}
+
+impl ImageSampler {
+    pub fn new(device: &wgpu::Device, desc: TextureSamplerDesc) -> Self {
+        // Matches the addressing and filtering bits in the private image shader ABI.
+        let filters = u32::from(desc.mag_filter == wgpu::FilterMode::Linear)
+            | (u32::from(desc.min_filter == wgpu::FilterMode::Linear) << 1)
+            | (u32::from(desc.mipmap_filter == wgpu::MipmapFilterMode::Linear) << 2);
+        let params = [
+            desc.address_mode_u as u32,
+            desc.address_mode_v as u32,
+            filters,
+            u32::from(desc.anisotropy_clamp),
+        ];
+        Self {
+            sampler: desc.create(device),
+            params: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Fret image sampler parameters"),
+                contents: bytemuck::bytes_of(&params),
+                usage: wgpu::BufferUsages::UNIFORM,
+            }),
+        }
+    }
+
+    pub fn bind(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        view: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        let [texture, sampler] = sampled_texture_entries(&self.sampler, view);
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Fret image binding"),
+            layout,
+            entries: &[
+                texture,
+                sampler,
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: self.params.as_entire_binding(),
+                },
+            ],
         })
     }
 }
@@ -694,9 +775,10 @@ impl TextureSlot {
         }
     }
 
-    pub(super) fn replace_binding(&self, binding: TextureBinding) {
-        let published = self.published_binding().expect("committed texture binding");
+    pub(super) fn replace_binding(&self, binding: TextureBinding) -> Result<(), ()> {
+        let published = self.published_binding().ok_or(())?;
         drop(replace_texture_binding(&published, binding));
+        Ok(())
     }
 
     pub(super) fn publish(&self, original: Option<&Self>) -> Option<TextureBinding> {
@@ -704,13 +786,12 @@ impl TextureSlot {
             return None;
         };
         let mut candidate = candidate.lock().unwrap_or_else(PoisonError::into_inner);
-        if !matches!(*candidate, CandidateBinding::Pending(_)) {
-            return None;
-        }
-        let CandidateBinding::Pending(binding) =
-            std::mem::replace(&mut *candidate, CandidateBinding::Invalidated)
-        else {
-            unreachable!("pending candidate checked above");
+        let binding = match std::mem::replace(&mut *candidate, CandidateBinding::Invalidated) {
+            CandidateBinding::Pending(binding) => binding,
+            other => {
+                *candidate = other;
+                return None;
+            }
         };
         if let Some(shared) = original
             .filter(|slot| slot.geometry_revision == self.geometry_revision)

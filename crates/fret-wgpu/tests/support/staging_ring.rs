@@ -5,8 +5,8 @@ use fret_render::{
     PaintThemeContextId, Rect, font_resolver,
 };
 use fret_wgpu::{
-    AsyncReadbackQueue, FrameRingUpload, ReadbackError, RenderError, StagingRing, UiRenderPass,
-    WgpuUiRenderer, submit_checked,
+    AsyncReadbackQueue, FrameRingUpload, PrepareFallbackReason, PrepareReuseOutcome, ReadbackError,
+    RenderError, StagingRing, UiRenderPass, WgpuUiRenderer, submit_checked,
 };
 
 use super::{
@@ -75,6 +75,182 @@ fn ring_uploads_odd_r8_and_rgba8_rows_from_nonzero_offsets() {
     }
     ring.recall().unwrap();
     assert_eq!(ring.resident_chunks(), 1);
+}
+
+#[test]
+fn fractional_dpi_ring_prepare_admits_exact_extent_and_keys_reuse_on_it() {
+    use fret_render::{DrawCmd, UiSurface};
+    use fret_wgpu::{GpuAdmissionLimits, GpuAdmissionResource};
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut ring = StagingRing::new(&device);
+    let scale = 1.15_f32;
+    let width = 1920.0 / scale;
+    assert_eq!((width * scale).ceil(), 1921.0);
+    let surface = UiSurface::Offscreen {
+        width,
+        height: 64.0 / scale,
+        scale_factor: scale,
+    };
+    let mut list = DrawList::new();
+    list.push(DrawCmd::BackdropBlur {
+        bounds: Rect::new(8.0, 8.0, 24.0, 24.0),
+        corners: Default::default(),
+        radius: 2.0,
+        opacity: 1.0,
+        saturation: 1.0,
+    });
+    let mut limits = GpuAdmissionLimits::default();
+    limits.max_attachment_dimension = 1920;
+    renderer.set_gpu_admission_limits(limits);
+    for (extent, expected) in [
+        (
+            [1920, 64],
+            PrepareReuseOutcome::Miss(PrepareFallbackReason::NoPreviousFrame),
+        ),
+        ([1920, 64], PrepareReuseOutcome::Hit),
+        (
+            [1919, 64],
+            PrepareReuseOutcome::Miss(PrepareFallbackReason::SurfaceChanged),
+        ),
+    ] {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        ring.begin_frame().unwrap();
+        let token = renderer
+            .prepare_with_ring_for_attachment(
+                &mut state,
+                &list,
+                (TARGET, surface, extent),
+                &font_resolver(|_| None),
+                FrameRingUpload {
+                    encoder: &mut encoder,
+                    ring: &mut ring,
+                },
+            )
+            .unwrap();
+        assert_eq!(token.prepare_reuse_outcome(), Some(expected));
+        assert_eq!(token.stats().draw_calls, 2);
+        ring.finish(&mut encoder).unwrap();
+        token.submitted(&pollster::block_on(submit_checked(&device, &queue, encoder)).unwrap());
+        ring.recall().unwrap();
+    }
+    let mut encoder = device.create_command_encoder(&Default::default());
+    ring.begin_frame().unwrap();
+    assert!(matches!(
+        renderer.prepare_with_ring_for_attachment(
+            &mut state,
+            &list,
+            (TARGET, surface, [1921, 64]),
+            &font_resolver(|_| None),
+            FrameRingUpload {
+                encoder: &mut encoder,
+                ring: &mut ring
+            },
+        ),
+        Err(RenderError::GpuAdmissionExceeded {
+            resource: GpuAdmissionResource::AttachmentDimension,
+            ..
+        })
+    ));
+    assert_eq!(
+        state.prepare_reuse_outcome(),
+        Some(PrepareReuseOutcome::Miss(
+            PrepareFallbackReason::SurfaceChanged
+        ))
+    );
+    ring.abort_unsubmitted();
+}
+
+#[test]
+fn rejected_combined_recording_keeps_staged_state_dirty_after_a_swap() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let spare = renderer.create_pass_state();
+    let mut list = DrawList::new();
+    list.push(super::quad(Rect::new(0.0, 0.0, 32.0, 32.0), Color::WHITE));
+    let mut ring = StagingRing::new(&device);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    ring.begin_frame().unwrap();
+    let token = renderer
+        .prepare_with_ring(
+            &mut state,
+            &list,
+            TARGET,
+            SURFACE,
+            &font_resolver(|_| None),
+            FrameRingUpload {
+                encoder: &mut encoder,
+                ring: &mut ring,
+            },
+        )
+        .unwrap();
+    let result = token
+        .submit_with_recording::<RenderError>(|renderer, staged| {
+            let mut local = staged.state();
+            let mut alternate = &spare;
+            // Only the references can be exchanged. The compile-fail example on
+            // StagedRecording also rejects swapping the actual UiPassState values.
+            std::mem::swap(&mut local, &mut alternate);
+            assert!(std::ptr::eq(local, &spare));
+            let _ = record_pixels(&device, &mut encoder, TARGET, None, |pass| {
+                renderer
+                    .render_screen(alternate, &mut UiRenderPass::new(pass, [SIDE; 2]))
+                    .unwrap();
+            });
+            Ok(None)
+        })
+        .unwrap();
+    assert!(result.is_none());
+    drop(encoder);
+    ring.abort_unsubmitted();
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let _ = record_pixels(&device, &mut encoder, TARGET, None, |pass| {
+        assert!(matches!(
+            renderer.render_screen(&state, &mut UiRenderPass::new(pass, [SIDE; 2])),
+            Err(RenderError::StagingUploadNotSubmitted)
+        ));
+    });
+    drop(encoder);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    ring.begin_frame().unwrap();
+    let retry = renderer
+        .prepare_with_ring(
+            &mut state,
+            &list,
+            TARGET,
+            SURFACE,
+            &font_resolver(|_| None),
+            FrameRingUpload {
+                encoder: &mut encoder,
+                ring: &mut ring,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        retry.prepare_reuse_outcome(),
+        Some(PrepareReuseOutcome::Miss(
+            PrepareFallbackReason::StagingNotSubmitted
+        ))
+    );
+    assert!(retry.stats().instance_upload_bytes > 0);
+    let index = pollster::block_on(retry.submit_with_recording_async::<RenderError>(
+        async |renderer, staged| {
+            ring.finish(&mut encoder)?;
+            let pixels = record_pixels(&device, &mut encoder, TARGET, None, |pass| {
+                renderer
+                    .render_screen(staged.state(), &mut UiRenderPass::new(pass, [SIDE; 2]))
+                    .unwrap();
+            });
+            let index = submit_checked(&device, &queue, encoder).await.unwrap();
+            let pixels = read_pixels(&device, index.clone(), &pixels);
+            assert_eq!(at(&pixels, 8, 8), [255; 4]);
+            Ok(Some(index))
+        },
+    ));
+    assert!(index.unwrap().is_some());
 }
 
 #[test]

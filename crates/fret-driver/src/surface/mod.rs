@@ -241,6 +241,7 @@ impl SurfaceRuntime {
 
     /// Runs an admitted GPU frame. The callback can acquire the driver-owned swapchain or
     /// record into an engine attachment. Retained pixels are replayed before the callback.
+    /// Use [`Self::frame_gpu_async`] on browser WebGPU.
     pub fn frame_gpu<T>(
         &mut self,
         id: SurfaceId,
@@ -263,6 +264,30 @@ impl SurfaceRuntime {
             self.attachments.get_mut(&id),
             &mut self.slots,
         )))
+    }
+
+    /// Runs an admitted GPU frame after awaiting validation of retained uploads.
+    /// The callback can await its producer and submission validation on browser WebGPU.
+    pub async fn frame_gpu_async<T>(
+        &mut self,
+        id: SurfaceId,
+        demand: WakeDemand,
+        monotonic_ns: u64,
+        frame: impl AsyncFnOnce(&mut SharedGpuContext, Option<&mut WindowGpu>, &mut RenderSlots) -> T,
+    ) -> Result<Option<T>, TextureUploadError> {
+        if self.gpu_suspended || !HostSessionDriver::should_present(demand, monotonic_ns) {
+            return Ok(None);
+        }
+        let Some(gpu) = self.gpu.as_mut().filter(|gpu| !gpu.errors.is_lost()) else {
+            return Ok(None);
+        };
+        gpu.sync_uploads_async(&self.uploads).await?;
+        if gpu.errors.is_lost() {
+            return Ok(None);
+        }
+        Ok(Some(
+            frame(gpu, self.attachments.get_mut(&id), &mut self.slots).await,
+        ))
     }
 }
 

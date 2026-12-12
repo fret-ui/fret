@@ -151,47 +151,58 @@ fn apply_color_matrix(color: vec4<f32>, handle: u32, clip: f32) -> vec4<f32> {
     return fret_premultiply(vec4<f32>(mapped.rgb, clipped_alpha));
 }
 
-fn external_sample(input: FretVertex, flags: u32) -> vec4<f32> {
-    let rect = fret_float_word(input.instance + 2u);
-    var uv = mix(rect.xy, rect.zw, input.unit);
-    let dx = dpdx(uv);
-    let dy = dpdy(uv);
-    if (flags & (1u << 11u)) != 0u {
-        return fret_sample_nearest_region(image, image_sampler, uv, rect);
+fn sample_layer_texture(rect: vec4<f32>, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(image));
+    let half_texel = 0.5 / size;
+    let coord = clamp(uv, rect.xy + half_texel, rect.zw - half_texel);
+    if (fret_globals.flags & FRET_WORLD_RASTER_FILTER) != 0u {
+        return fret_sample_raster_tile(image, image_sampler, coord * size, rect.xy * size, rect.zw * size,
+                                       dx * size, dy * size);
     }
-    if (flags & FRET_LAYER_IMAGE) != 0u {
-        let size = vec2<f32>(textureDimensions(image));
-        let half_texel = 0.5 / size;
-        uv = clamp(uv, rect.xy + half_texel, rect.zw - half_texel);
-        if (fret_globals.flags & FRET_WORLD_RASTER_FILTER) != 0u {
-            return fret_sample_raster_tile(image, image_sampler, uv * size, rect.xy * size, rect.zw * size,
-                                           dx * size, dy * size);
-        }
-        // Cropped isolated layers map back to the same physical pixel grid.
-        // Read the corresponding texel directly when the projection preserves it.
-        let pixel = uv * size;
-        let epsilon = vec2<f32>(0.0001);
-        if all(abs(dx * size - vec2<f32>(1.0, 0.0)) < epsilon) &&
-           all(abs(dy * size - vec2<f32>(0.0, 1.0)) < epsilon) &&
-           all(abs(fract(pixel) - 0.5) < epsilon) {
-            return textureLoad(image, vec2<i32>(pixel), 0);
-        }
+    // Read directly when a cropped layer maps to the same physical pixel grid.
+    let pixel = coord * size;
+    let epsilon = vec2<f32>(0.0001);
+    if all(abs(dx * size - vec2<f32>(1.0, 0.0)) < epsilon) &&
+       all(abs(dy * size - vec2<f32>(0.0, 1.0)) < epsilon) &&
+       all(abs(fract(pixel) - 0.5) < epsilon) {
+        return textureLoad(image, vec2<i32>(pixel), 0);
     }
-    return textureSampleGrad(image, image_sampler, uv, dx, dy);
+    return textureSampleGrad(image, image_sampler, coord, dx, dy);
 }
 
-fn external_color(input: FretVertex) -> vec4<f32> {
+@fragment
+fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     let word = input.instance;
     let refs = fret_instances[word + 3u];
-    let texel = layer_sample(input, refs);
+    let rect = fret_float_word(word + 2u);
+    let uv = fret_mix_uv(rect, input.unit);
+    let dx = dpdx(uv);
+    let dy = dpdy(uv);
+    var texel: vec4<f32>;
+    if (refs.y & FRET_LAYER_IMAGE) != 0u {
+        texel = filter_layer_sample(input, refs, sample_layer_texture(rect, uv, dx, dy));
+    } else {
+        let atlas_rect = select(FRET_FULL_UV, rect, (refs.y & (1u << 11u)) != 0u);
+        texel = fret_sample_image(image, image_sampler, uv, atlas_rect, dx, dy, refs.y);
+    }
+    let color = external_color(input, refs, texel);
+    return fret_dither_sdr(fret_discard_transparent(color), input.position.xy);
+}
+
+fn external_color(input: FretVertex, refs: vec4<u32>, texel: vec4<f32>) -> vec4<f32> {
     let coverage = fret_clip_coverage(input, refs.x);
     if coverage == 0.0 { discard; }
-    let color = fret_sampled_linear(texel, fret_float_word(word + 1u), refs.y);
+    let color = texel * fret_premultiply(fret_float_word(input.instance + 1u));
     return fret_target_color(converge_highlights(color, 1.0)) * coverage;
 }
 
 fn layer_sample(input: FretVertex, refs: vec4<u32>) -> vec4<f32> {
-    let texel = external_sample(input, refs.y);
+    let rect = fret_float_word(input.instance + 2u);
+    let uv = mix(rect.xy, rect.zw, input.unit);
+    return filter_layer_sample(input, refs, sample_layer_texture(rect, uv, dpdx(uv), dpdy(uv)));
+}
+
+fn filter_layer_sample(input: FretVertex, refs: vec4<u32>, texel: vec4<f32>) -> vec4<f32> {
     if FRET_COLOR_MATRIX {
         return apply_color_matrix(texel, refs.z, fret_clip_coverage(input, refs.w));
     }
@@ -199,13 +210,9 @@ fn layer_sample(input: FretVertex, refs: vec4<u32>) -> vec4<f32> {
 }
 
 @fragment
-fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
-    return fret_dither_sdr(external_color(input), input.position.xy);
-}
-
-@fragment
 fn fs_darken(input: FretVertex) -> @location(0) vec4<f32> {
-    let color = external_color(input);
+    let refs = fret_instances[input.instance + 3u];
+    let color = external_color(input, refs, layer_sample(input, refs));
     if color.a == 0.0 { discard; }
     return fret_dither_sdr(color, input.position.xy);
 }

@@ -92,6 +92,13 @@ pub(super) fn plain_quad_style(opacity: f32) -> [f32; 4] {
     ]
 }
 
+#[derive(Default)]
+pub(super) struct QuadRasterStyle {
+    pub snap: Option<PixelSnap>,
+    pub projected: bool,
+    pub indexed_gradient: bool,
+}
+
 #[inline]
 pub(super) fn pack_quad_style(
     border_color: Color,
@@ -99,8 +106,11 @@ pub(super) fn pack_quad_style(
     corners: Corners,
     opacity: f32,
     decoration: Option<(QuadDecorationView<'_>, bool)>,
-    snap: Option<PixelSnap>,
-    projected: bool,
+    QuadRasterStyle {
+        snap,
+        projected,
+        indexed_gradient,
+    }: QuadRasterStyle,
 ) -> PackedQuadStyle<'_> {
     let opacity = unit_opacity(opacity);
     let widths = border_width.0.map(|width| finite_length(width).max(0.0));
@@ -170,11 +180,12 @@ pub(super) fn pack_quad_style(
         }
     }
     let has_contour = widths != [0.0; 4] || radii != [0.0; 4];
+    let analytic = has_contour || extra.is_some() || indexed_gradient;
     // An unsnapped contour can cover a pixel whose center lies outside the quad.
-    if !projected && (pad > 0.0 || flags & RING_FLAG != 0 || snap.is_none() && has_contour) {
+    if !projected && (pad > 0.0 || flags & RING_FLAG != 0 || snap.is_none() && analytic) {
         flags |= OUTSET_AA_FLAG;
     }
-    if !projected && extra.is_none() && !has_contour {
+    if !projected && !analytic {
         flags |= SIMPLE_PRIMITIVE_FLAG;
     }
     PackedQuadStyle {
@@ -381,8 +392,7 @@ mod tests {
             Corners::default(),
             1.0,
             Some((decoration.as_view(), true)),
-            None,
-            false,
+            QuadRasterStyle::default(),
         )
         .decoration
         {
@@ -571,8 +581,7 @@ mod tests {
                 Corners::default(),
                 1.0,
                 Some((decoration.as_view(), true)),
-                None,
-                false,
+                QuadRasterStyle::default(),
             )
         }
         let packed = pack(&decoration);
@@ -604,8 +613,10 @@ mod tests {
                 Corners::default(),
                 1.0,
                 Some((decoration.as_view(), true)),
-                scale.and_then(|scale| PixelSnap::new(scale, Affine2d::IDENTITY)),
-                false,
+                QuadRasterStyle {
+                    snap: scale.and_then(|scale| PixelSnap::new(scale, Affine2d::IDENTITY)),
+                    ..Default::default()
+                },
             );
             let ring = style.has_ring();
             let decoration = style.decoration.unwrap();

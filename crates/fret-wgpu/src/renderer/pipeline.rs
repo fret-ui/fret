@@ -43,10 +43,7 @@ impl PipelineSet {
                 (
                     entry,
                     Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    match kind {
-                        IndexedPaint::Gradient => coverage_constants(target),
-                        IndexedPaint::BgImage => &[],
-                    },
+                    coverage_constants(target),
                 ),
             )
         })
@@ -109,16 +106,17 @@ impl BuiltinShaders {
     pub(super) fn new(
         device: &wgpu::Device,
         frame: &wgpu::BindGroupLayout,
-        textures: &wgpu::BindGroupLayout,
+        images: &wgpu::BindGroupLayout,
+        glyphs: &wgpu::BindGroupLayout,
         distance: &wgpu::BindGroupLayout,
     ) -> Self {
-        let layouts = [Some(frame), Some(textures)];
         let shaders = std::array::from_fn(|index| {
             let (label, _) = Self::SOURCES[index];
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
                 source: wgpu::ShaderSource::Wgsl(Self::source(index).into()),
             });
+            let layouts = [Some(frame), Some(if index == 2 { glyphs } else { images })];
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts: &layouts[..if index == 0 { 1 } else { 2 }],
@@ -151,10 +149,7 @@ impl BuiltinShaders {
                 (
                     entry,
                     Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    match index {
-                        0 | 2 => coverage_constants(target),
-                        _ => &[],
-                    },
+                    coverage_constants(target),
                 ),
             )
         };

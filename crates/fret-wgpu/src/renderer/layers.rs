@@ -17,7 +17,7 @@ use super::snap::screen_plane;
 use super::{
     BackdropSource, BatchKey, BatchResources, Bounds, ClipState, Geometry, IDENTITY, Matrix,
     PassTargetKey, Pipeline, PreparedPass, RenderError, TextureSamplerDesc, UiPassState,
-    WgpuUiRenderer, mul, ortho_projection, texture_binding,
+    WgpuUiRenderer, mul, ortho_projection,
 };
 use crate::{FrameRingUpload, UiRenderPass, batch::Batch};
 
@@ -748,7 +748,7 @@ impl WgpuUiRenderer {
             && state
                 .prepared
                 .as_ref()
-                .is_some_and(|frame| frame.whole_prepare_hit)
+                .is_some_and(|frame| frame.reuse == super::PrepareReuseOutcome::Hit)
             && state
                 .layers
                 .as_ref()
@@ -1044,10 +1044,9 @@ impl WgpuUiRenderer {
                 );
                 let view = texture.create_view(&Default::default());
                 let bind = |view: &wgpu::TextureView| {
-                    texture_binding(
+                    self.samplers[&TextureSamplerDesc::LINEAR].bind(
                         &self.device,
-                        &self.textures_layout,
-                        &self.samplers[&TextureSamplerDesc::LINEAR],
+                        &self.images_layout,
                         view,
                     )
                 };

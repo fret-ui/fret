@@ -9,7 +9,7 @@ use std::{
 use fret_render::{ColorTransfer, MaterialId, TextureId};
 use wgpu::{ErrorFilter, TextureDimension, TextureFormat, TextureUsages};
 
-use super::resources::{TextureBinding, texture_binding};
+use super::resources::{ImageSampler, TextureBinding};
 use super::{
     ExternalTextureDesc, Material, MaterialDesc, PassTargetKey, RenderError, TextureSlot,
     WgpuUiRenderer,
@@ -34,9 +34,11 @@ impl WgpuUiRenderer {
         id: TextureId,
         desc: ExternalTextureDesc,
     ) -> Result<(), RenderError> {
+        self.check_texture_mutation(id)?;
         let (flags, binding) = self.validate_external_texture(id, desc).await?;
         if let Some(slot) = self.textures.get(&id).filter(|slot| slot.flags == flags) {
-            slot.replace_binding(binding);
+            slot.replace_binding(binding)
+                .map_err(|()| RenderError::PendingTextureMutation(id))?;
         } else {
             let geometry_revision = self.next_registration();
             self.textures.insert(
@@ -74,13 +76,8 @@ impl WgpuUiRenderer {
             .samplers
             .get(&sampler_desc)
             .cloned()
-            .unwrap_or_else(|| sampler_desc.create(&self.device));
-        let group = texture_binding(
-            &self.device,
-            &self.textures_layout,
-            &sampler,
-            &desc.resolve_view(),
-        );
+            .unwrap_or_else(|| ImageSampler::new(&self.device, sampler_desc));
+        let group = sampler.bind(&self.device, &self.images_layout, &desc.resolve_view());
         // Pop every scope before yielding. A pending validation must leave the caller's
         // error stack intact even when the future is canceled.
         let validation = validation.pop();
@@ -117,6 +114,7 @@ impl WgpuUiRenderer {
         id: TextureId,
         desc: ExternalTextureDesc,
     ) -> Result<bool, RenderError> {
+        self.check_texture_mutation(id)?;
         if !self.textures.contains_key(&id) {
             return Ok(false);
         }
@@ -127,6 +125,9 @@ impl WgpuUiRenderer {
     /// Signals an in-place texture write so the next prepare can refresh cached composites.
     /// The registration, view and prepared instances keep their current bindings.
     pub fn mark_texture_updated(&self, id: TextureId) -> bool {
+        if self.check_texture_mutation(id).is_err() {
+            return false;
+        }
         self.textures.get(&id).is_some_and(|slot| {
             slot.mark_updated();
             true
@@ -134,9 +135,19 @@ impl WgpuUiRenderer {
     }
 
     /// Removes the registry entry. Previously prepared states may still draw it.
+    /// Returns false when the ID is absent or owned by a staged producer transaction.
     #[must_use]
     pub fn unregister_external_texture(&mut self, id: TextureId) -> bool {
-        self.textures.remove(&id).is_some()
+        self.check_texture_mutation(id).is_ok() && self.textures.remove(&id).is_some()
+    }
+
+    pub(super) fn check_texture_mutation(&self, id: TextureId) -> Result<(), RenderError> {
+        #[cfg(feature = "vello")]
+        if self.ring_texture_ids.contains(&id) {
+            return Err(RenderError::PendingTextureMutation(id));
+        }
+        let _ = id;
+        Ok(())
     }
 
     /// Returns the number of texture IDs in this renderer's registry.
