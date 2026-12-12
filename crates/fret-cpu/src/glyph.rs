@@ -4,9 +4,10 @@ mod mask;
 
 use std::fmt;
 
+#[cfg(test)]
+use fret_render::FontSource;
 use fret_render::{
-    Affine2d, FontResolver, FontScope, FontSource, Icon, IconId, PixelSnap, PositionedGlyph, Rect,
-    SnapMode,
+    Affine2d, FontResolver, FontScope, Icon, IconId, PixelSnap, PositionedGlyph, Rect, SnapMode,
     raster::{
         GlyphRaster, GlyphRasterizer, GlyphVariant, IconRasterSize, IconRasterizer,
         MAX_MASK_EXTENT, RasterImage, fit_image,
@@ -56,6 +57,8 @@ pub struct CpuGlyphCache {
     rasterizer: GlyphRasterizer,
     icon_rasterizer: IconRasterizer,
     scratch: RasterImage,
+    #[cfg(test)]
+    pub(crate) rasterizations: usize,
 }
 
 impl fmt::Debug for CpuGlyphCache {
@@ -86,6 +89,8 @@ impl CpuGlyphCache {
             rasterizer: GlyphRasterizer::default(),
             icon_rasterizer: IconRasterizer::default(),
             scratch: RasterImage::new(),
+            #[cfg(test)]
+            rasterizations: 0,
         }
     }
 
@@ -113,13 +118,26 @@ impl CpuGlyphCache {
         self.rasterizer = GlyphRasterizer::default();
     }
 
-    pub(crate) fn glyph(
+    #[cfg(test)]
+    fn glyph(
+        &mut self,
+        scope: FontScope,
+        glyph: PositionedGlyph,
+        paint: ([f32; 2], f32),
+        transform: (Affine2d, f32, SnapMode, [f32; 2]),
+        fonts: &dyn FontResolver,
+    ) -> Result<Option<PlacedMask>, GlyphError> {
+        self.glyph_for_replay(scope, glyph, paint, transform, fonts, None)
+    }
+
+    pub(crate) fn glyph_for_replay(
         &mut self,
         scope: FontScope,
         glyph: PositionedGlyph,
         (offset, stroke_width): ([f32; 2], f32),
         (transform, scale, snap, origin): (Affine2d, f32, SnapMode, [f32; 2]),
         fonts: &dyn FontResolver,
+        needed: Option<&dyn Fn(Rect) -> bool>,
     ) -> Result<Option<PlacedMask>, GlyphError> {
         let glyph = PositionedGlyph {
             x: glyph.x + offset[0],
@@ -134,7 +152,10 @@ impl CpuGlyphCache {
         };
         let key = MaskKey::Text(scope, placement.variant);
         let unhinted = MaskKey::Text(scope, placement.variant.unhinted());
-        let mask = if let Some(mask) = self.cached(key) {
+        let mask_needed = |mask: Option<&PlacedMask>| {
+            needed.is_none_or(|needed| mask.is_some_and(|m| needed(placement.bounds(m.bounds))))
+        };
+        let mask = if let Some(mask) = self.cached(key, mask_needed) {
             mask
         } else if self.entries.get(&unhinted).is_some_and(|entry| {
             entry
@@ -142,13 +163,41 @@ impl CpuGlyphCache {
                 .as_ref()
                 .is_some_and(|mask| mask.hint_independent)
         }) {
-            self.cached(unhinted).flatten()
+            self.cached(unhinted, mask_needed).flatten()
         } else {
             let font_id = placement.variant.glyph.font_id;
             let source = fonts
                 .resolve_font(font_id)
                 .ok_or(GlyphError::MissingFont(font_id))?;
-            let mask = self.rasterize_glyph(scope, placement.variant, source)?;
+            let mut scaler = self
+                .rasterizer
+                .scale(scope, source, placement.variant, MAX_MASK_EXTENT)
+                .ok_or(GlyphError::InvalidFont(font_id))?;
+            // Hinted outlines and skewed strokes can extend beyond the unhinted probe.
+            if let Some(needed) = needed
+                && !placement.variant.hint_mode
+                && (placement.variant.stroke_q4 == 0 || source.skew_degrees.is_none())
+            {
+                let mut ink = None;
+                scaler.ink_may_reach_clip(|bounds| {
+                    ink = Some(bounds);
+                    true
+                });
+                // Bitmap, color, and unmeasurable outlines can leave the probe without a bound.
+                if ink.is_some_and(|bounds| !needed(placement.bounds(bounds))) {
+                    return Ok(None);
+                }
+            }
+            #[cfg(test)]
+            {
+                self.rasterizations += 1;
+            }
+            let mask = scaler.render_into(&mut self.scratch).map(|bitmap| {
+                fit_image(&mut self.scratch, MAX_MASK_EXTENT);
+                let mut mask = PlacedMask::from_image(&self.scratch, bitmap.bounds);
+                mask.hint_independent = bitmap.hint_independent;
+                mask
+            });
             if mask.as_ref().is_some_and(|mask| mask.hint_independent) {
                 if let Some(resident) = self
                     .entries
@@ -157,7 +206,7 @@ impl CpuGlyphCache {
                 {
                     resident.hint_independent = true;
                     return Ok(self
-                        .cached(unhinted)
+                        .cached(unhinted, mask_needed)
                         .flatten()
                         .and_then(|mask| mask.place_glyph(placement)));
                 }
@@ -194,7 +243,7 @@ impl CpuGlyphCache {
         };
         let size = IconRasterSize::new(icon, bounds, density, MAX_MASK_EXTENT)?;
         let key = MaskKey::Icon(icon.id(), size.pixels());
-        let mask = if let Some(mask) = self.cached(key) {
+        let mask = if let Some(mask) = self.cached(key, |_| true) {
             mask
         } else {
             let mask = self
@@ -207,36 +256,21 @@ impl CpuGlyphCache {
         mask.placed(size.paint_bounds(bounds))
     }
 
-    fn rasterize_glyph(
+    fn cached(
         &mut self,
-        scope: FontScope,
-        variant: GlyphVariant,
-        source: FontSource<'_>,
-    ) -> Result<Option<PlacedMask>, GlyphError> {
-        let mut scaler = self
-            .rasterizer
-            .scale(scope, source, variant, MAX_MASK_EXTENT)
-            .ok_or(GlyphError::InvalidFont(variant.glyph.font_id))?;
-        let Some(bitmap) = scaler.render_into(&mut self.scratch) else {
-            return Ok(None);
-        };
-        fit_image(&mut self.scratch, MAX_MASK_EXTENT);
-        let mut mask = PlacedMask::from_image(&self.scratch, bitmap.bounds);
-        mask.hint_independent = bitmap.hint_independent;
-        Ok(Some(mask))
-    }
-
-    fn cached(&mut self, key: MaskKey) -> Option<Option<PlacedMask>> {
+        key: MaskKey,
+        needed: impl FnOnce(Option<&PlacedMask>) -> bool,
+    ) -> Option<Option<PlacedMask>> {
         let entry = self.entries.get(&key)?;
+        if !needed(entry.mask.as_ref()) {
+            return Some(None);
+        }
         let mask = entry.mask.clone();
         if entry.newer.is_some() {
             let (older, newer) = (entry.older, entry.newer);
             self.unlink(older, newer);
             let older = self.append_newest(key);
-            let entry = self
-                .entries
-                .get_mut(&key)
-                .expect("linked raster cache entry");
+            let entry = self.entries.get_mut(&key)?;
             entry.older = older;
             entry.newer = None;
         }
@@ -263,11 +297,10 @@ impl CpuGlyphCache {
 
     fn trim_to(&mut self, bytes: usize) {
         while self.resident_bytes > bytes {
-            let key = self.oldest.expect("resident raster cache entry");
-            let entry = self
-                .entries
-                .remove(&key)
-                .expect("linked raster cache entry");
+            let Some(entry) = self.oldest.and_then(|key| self.entries.remove(&key)) else {
+                self.clear();
+                return;
+            };
             self.unlink(entry.older, entry.newer);
             self.resident_bytes -= Entry::bytes(entry.mask.as_ref());
         }
@@ -275,31 +308,23 @@ impl CpuGlyphCache {
 
     fn append_newest(&mut self, key: MaskKey) -> Option<MaskKey> {
         let older = self.newest.replace(key);
-        if let Some(older) = older {
-            self.entries
-                .get_mut(&older)
-                .expect("linked raster cache entry")
-                .newer = Some(key);
+        if let Some(entry) = older.and_then(|older| self.entries.get_mut(&older)) {
+            entry.newer = Some(key);
+            older
         } else {
             self.oldest = Some(key);
+            None
         }
-        older
     }
 
     fn unlink(&mut self, older: Option<MaskKey>, newer: Option<MaskKey>) {
-        if let Some(older) = older {
-            self.entries
-                .get_mut(&older)
-                .expect("linked raster cache entry")
-                .newer = newer;
+        if let Some(entry) = older.and_then(|key| self.entries.get_mut(&key)) {
+            entry.newer = newer;
         } else {
             self.oldest = newer;
         }
-        if let Some(newer) = newer {
-            self.entries
-                .get_mut(&newer)
-                .expect("linked raster cache entry")
-                .older = older;
+        if let Some(entry) = newer.and_then(|key| self.entries.get_mut(&key)) {
+            entry.older = older;
         } else {
             self.newest = older;
         }

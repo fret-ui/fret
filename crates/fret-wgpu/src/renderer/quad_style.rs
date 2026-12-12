@@ -169,15 +169,17 @@ pub(super) fn pack_quad_style(
             });
         }
     }
-    if !projected && (pad > 0.0 || flags & RING_FLAG != 0) {
+    let has_contour = widths != [0.0; 4] || radii != [0.0; 4];
+    // An unsnapped contour can cover a pixel whose center lies outside the quad.
+    if !projected && (pad > 0.0 || flags & RING_FLAG != 0 || snap.is_none() && has_contour) {
         flags |= OUTSET_AA_FLAG;
     }
-    if !projected && extra.is_none() && widths == [0.0; 4] && radii == [0.0; 4] {
+    if !projected && extra.is_none() && !has_contour {
         flags |= SIMPLE_PRIMITIVE_FLAG;
     }
     PackedQuadStyle {
         effects: [0.0, f32::from_bits(flags), opacity, pad],
-        contour: (widths != [0.0; 4] || radii != [0.0; 4]).then_some(QuadContour {
+        contour: has_contour.then_some(QuadContour {
             border_color: border_color.to_array(),
             widths,
             radii,

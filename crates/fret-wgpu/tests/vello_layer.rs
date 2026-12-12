@@ -848,6 +848,96 @@ fn vello_layer_clear_and_reset_return_retired_ids_and_allow_reuse() {
 }
 
 #[test]
+fn vello_conversion_eviction_preserves_recorded_content_and_output_identity() {
+    let (adapter, device, queue) = device_and_queue();
+    let mut layers = VelloLayerRenderer::new(&device, &queue);
+    let mut ui = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let bindings = TextureBindings::new();
+    let green = [0, 255, 0, 255];
+    let red = [255, 0, 0, 255];
+    let first = solid_scene(19, 17, green);
+    let second = solid_scene(19, 17, red);
+    let owner = std::sync::Arc::new(());
+    let lease = std::sync::Arc::downgrade(&owner);
+    let original_view = {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut prepass = layers.begin_prepass();
+        assert!(
+            prepass
+                .render(&mut encoder, ID, 1, &second, &bindings, Default::default())
+                .unwrap()
+        );
+        let desc = prepass.external_texture(ID).unwrap();
+        let view = desc.view().unwrap().clone();
+        ui.register_external_texture(TEXTURE, desc.clone().with_owner(owner))
+            .unwrap();
+        prepass.submitted(&queue.submit([encoder.finish()]));
+        view
+    };
+
+    let mut list = DrawList::new();
+    list.push(layer_draw(
+        TEXTURE,
+        Rect::new(0.0, 0.0, SIZE, SIZE),
+        layers.uv_rect(ID).unwrap(),
+    ));
+    let mut state = ui.create_pass_state();
+    ui.prepare(&mut state, &queue, &list, TARGET, offscreen_surface())
+        .unwrap();
+    let projection = ortho_projection(SIZE, SIZE);
+
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut prepass = layers.begin_prepass();
+    assert!(
+        !prepass
+            .render(&mut encoder, ID, 2, &first, &bindings, Default::default())
+            .unwrap()
+    );
+    // This 4096x2048 HDR output takes 64 MiB on its own, leaving no space for cached sources.
+    let pressure_id = VelloLayerId(2);
+    assert!(
+        prepass
+            .render(
+                &mut encoder,
+                pressure_id,
+                1,
+                &Scene::new(2049, 1025),
+                &bindings,
+                VelloLayerOptions {
+                    format: VelloLayerFormat::Rgba16Float,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    );
+    let before = record_composite(&device, &mut encoder, &ui, &state, projection, None);
+    assert!(
+        !prepass
+            .render(&mut encoder, ID, 3, &second, &bindings, Default::default())
+            .unwrap()
+    );
+    assert_eq!(
+        *prepass.external_texture(ID).unwrap().view().unwrap(),
+        original_view
+    );
+    let after = record_composite(&device, &mut encoder, &ui, &state, projection, None);
+    assert!(prepass.remove(pressure_id));
+    let mut changes = 0;
+    let staged = prepass
+        .stage_registry(|_, _| {
+            changes += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(changes, 0);
+    let submission = queue.submit([encoder.finish()]);
+    staged.submitted(&submission);
+    assert_pixels(&device, &submission, &before, &[(32, 32, green)]);
+    assert_pixels(&device, &submission, &after, &[(32, 32, red)]);
+    assert!(lease.upgrade().is_some());
+}
+
+#[test]
 fn vello_layer_srgb_and_hdr_outputs_keep_premultiplied_color_with_depth() {
     let (adapter, device, queue) = device_and_queue();
     let mut layers = VelloLayerRenderer::new(&device, &queue);

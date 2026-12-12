@@ -289,6 +289,104 @@ fn backdrop_replays_only_the_slot_prefix_and_preserves_scissor_and_scene_source(
 }
 
 #[test]
+fn backdrop_preserves_live_slot_color_on_single_and_multi_sample_targets() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            r"
+            @vertex fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+                let corner = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+                return vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
+            }
+            @fragment fn fs_main() -> @location(0) vec4<f32> {
+                return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+            }
+        "
+            .into(),
+        ),
+    });
+    let layout = device.create_pipeline_layout(&Default::default());
+    let mut list = DrawList::new();
+    list.push(quad(Rect::new(0.0, 0.0, SIDE as f32, SIDE as f32), BLUE));
+    list.push(DrawCmd::RenderSlot {
+        id: 7,
+        bounds: Rect::new(16.0, 16.0, 64.0, 64.0),
+    });
+    list.push(DrawCmd::BackdropBlur {
+        bounds: Rect::new(32.0, 32.0, 64.0, 64.0),
+        corners: Default::default(),
+        radius: 8.0,
+        opacity: 0.1,
+        saturation: 1.0,
+    });
+    let [single, multi] = [1, 4].map(|samples| {
+        let target = TARGET.with_sample_count(samples, &renderer).unwrap();
+        let slot = pipeline(
+            &device,
+            &layout,
+            &shader,
+            target,
+            wgpu::PrimitiveTopology::TriangleList,
+            wgpu::BlendState::REPLACE,
+        );
+        renderer
+            .prepare(&mut state, &queue, &list, target, SURFACE)
+            .unwrap();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        renderer
+            .prepare_layers(
+                &mut state,
+                &mut encoder,
+                [SIDE; 2],
+                BackdropSource::Clear(wgpu::Color::TRANSPARENT),
+            )
+            .unwrap();
+        let readback = record_pixels(&device, &mut encoder, target, None, |pass| {
+            renderer
+                .render_screen_with_slots(
+                    &state,
+                    &mut UiRenderPass::new(pass, [SIDE; 2]),
+                    |call, pass| {
+                        assert_eq!(call.id, 7);
+                        assert!(!call.backdrop_prefix);
+                        pass.set_pipeline(&slot);
+                        pass.draw(0..3, 0..1);
+                    },
+                )
+                .unwrap();
+        });
+        read_pixels::<[u8; 4]>(&device, queue.submit([encoder.finish()]), &readback)
+    });
+    for pixels in [&single, &multi] {
+        assert_eq!(at(pixels, 24, 48), [255, 0, 0, 255]);
+        assert_eq!(at(pixels, 88, 48), [0, 0, 255, 255]);
+        assert!(
+            at(pixels, 48, 48)
+                .into_iter()
+                .zip([230, 0, 26, 255])
+                .all(|(actual, expected)| actual.abs_diff(expected) <= 1)
+        );
+    }
+    assert!(
+        single
+            .iter()
+            .zip(&multi)
+            .all(|(a, b)| (0..4).all(|i| a[i].abs_diff(b[i]) <= 1))
+    );
+    if std::env::var_os("FRET_GOLDEN_ARTIFACT_DIR").is_some() {
+        let diff: Vec<_> = single
+            .iter()
+            .zip(&multi)
+            .map(|(a, b)| std::array::from_fn(|i| a[i].abs_diff(b[i])))
+            .collect();
+        super::paint_slots::write_parity_artifacts("live-slot-backdrop", &single, &multi, &diff);
+    }
+}
+
+#[test]
 fn render_slots_interleave_scene_draws_and_restore_ui_and_caller_state() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();

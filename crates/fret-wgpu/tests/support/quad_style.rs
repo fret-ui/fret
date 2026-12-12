@@ -11,6 +11,108 @@ use super::{
 };
 
 #[test]
+fn preserved_styled_quad_edges_match_cpu_at_quarter_pixel_offsets() {
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+    use fret_render::{DamageRegion, SnapMode, font_resolver};
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut cpu = CpuUiRenderer::new();
+    let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
+    for dpi in [1.0_f32, 1.5] {
+        let logical = SIDE as f32 / dpi;
+        let surface = UiSurface::Offscreen {
+            width: logical,
+            height: logical,
+            scale_factor: dpi,
+        };
+        let mut list = DrawList::new();
+        // Composite onto black so the readbacks have the same alpha representation.
+        list.push_quad(
+            Rect::new(0.0, 0.0, logical, logical),
+            Color::BLACK,
+            BorderWidths::default(),
+            1.0,
+            QuadPaint::default(),
+        );
+        list.push_transform_with_snap(super::IDENTITY, SnapMode::Preserve);
+        for (row, offset) in [0.25, 0.5, 0.75].into_iter().enumerate() {
+            list.push_quad(
+                Rect::new(
+                    (16.0 + offset) / dpi,
+                    (16.0 + row as f32 * 32.0 + offset) / dpi,
+                    24.0 / dpi,
+                    24.0 / dpi,
+                ),
+                GREEN,
+                BorderWidths::all(2.0 / dpi),
+                1.0,
+                QuadPaint {
+                    border_color: RED,
+                    corners: Corners::all(4.0 / dpi),
+                    ..Default::default()
+                },
+            );
+        }
+        list.push(DrawCmd::PopTransform);
+        renderer
+            .prepare(&mut state, &queue, &list, target, surface)
+            .unwrap();
+        let gpu = render_pixels(
+            &device,
+            &queue,
+            &renderer,
+            &state,
+            [ortho_projection(logical, logical)],
+            (target, None),
+        );
+        let mut software = vec![[0_u8; 4]; gpu.len()];
+        cpu.render(
+            &list,
+            CpuTarget {
+                pixels: software.as_flattened_mut(),
+                width: SIDE,
+                height: SIDE,
+                stride: SIDE as usize * 4,
+                format: CpuPixelFormat::Rgba8Srgb,
+                scale_factor: dpi,
+            },
+            DamageRegion::FULL,
+            &font_resolver(|_| None),
+        )
+        .unwrap();
+        for (row, left, right) in [(0, 225, 137), (1, 188, 188), (2, 137, 225)] {
+            let y = 28 + row * 32;
+            assert!(
+                at(&gpu, 16, y)[0].abs_diff(left) <= 1,
+                "{dpi}× row {row} left edge"
+            );
+            assert!(
+                at(&gpu, 40, y)[0].abs_diff(right) <= 1,
+                "{dpi}× row {row} right edge"
+            );
+        }
+        let diff: Vec<_> = gpu
+            .iter()
+            .zip(&software)
+            .map(|(a, b)| std::array::from_fn::<_, 4, _>(|i| a[i].abs_diff(b[i])))
+            .collect();
+        super::paint_slots::write_parity_artifacts(
+            &format!("preserved-quad-{dpi}"),
+            &gpu,
+            &software,
+            &diff,
+        );
+        assert!(
+            diff.iter().flatten().all(|&channel| channel <= 2),
+            "{dpi}× maximum pixel delta {:?}",
+            diff.iter().flatten().max()
+        );
+    }
+}
+
+#[test]
 fn stacked_outer_shadows_and_one_logical_pixel_inset_bevels_are_sharp_at_each_dpi() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();

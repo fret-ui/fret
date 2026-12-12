@@ -43,7 +43,10 @@ impl PipelineSet {
                 (
                     entry,
                     Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    false,
+                    match kind {
+                        IndexedPaint::Gradient => coverage_constants(target),
+                        IndexedPaint::BgImage => &[],
+                    },
                 ),
             )
         })
@@ -51,6 +54,23 @@ impl PipelineSet {
 }
 
 const COLOR_MATRIX_CONSTANTS: &[(&str, f64)] = &[("FRET_COLOR_MATRIX", 1.0)];
+const COVERAGE_CONSTANTS: &[(&str, f64)] = &[("FRET_DISCARD_TRANSPARENT", 1.0)];
+
+pub(super) fn color_matrix_constants(filtered: bool) -> &'static [(&'static str, f64)] {
+    if filtered {
+        COLOR_MATRIX_CONSTANTS
+    } else {
+        &[]
+    }
+}
+
+fn coverage_constants(target: PassTargetKey) -> &'static [(&'static str, f64)] {
+    if target.writes_depth_stencil() {
+        COVERAGE_CONSTANTS
+    } else {
+        &[]
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct LayerBlendPipelines {
@@ -131,7 +151,10 @@ impl BuiltinShaders {
                 (
                     entry,
                     Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    false,
+                    match index {
+                        0 | 2 => coverage_constants(target),
+                        _ => &[],
+                    },
                 ),
             )
         };
@@ -171,7 +194,7 @@ impl BuiltinShaders {
             (
                 "fs_distance",
                 Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                false,
+                coverage_constants(target),
             ),
         )
     }
@@ -207,7 +230,7 @@ impl BuiltinShaders {
                         color: weight,
                         alpha: weight,
                     }),
-                    filtered,
+                    color_matrix_constants(filtered),
                 ),
             )
         };
@@ -249,7 +272,11 @@ impl BuiltinShaders {
                 label,
                 key,
                 "vs_main",
-                (entry, Some(BlendState { color, alpha }), filtered),
+                (
+                    entry,
+                    Some(BlendState { color, alpha }),
+                    color_matrix_constants(filtered),
+                ),
             )
         };
         let over_alpha = blend(F::One, F::OneMinusSrcAlpha);
@@ -549,7 +576,7 @@ pub(super) fn pipeline(
     label: &str,
     target: PassTargetKey,
     vertex_entry: &str,
-    (fragment_entry, blend, filtered): (&str, Option<wgpu::BlendState>, bool),
+    (fragment_entry, blend, constants): (&str, Option<wgpu::BlendState>, &[(&str, f64)]),
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -574,11 +601,7 @@ pub(super) fn pipeline(
             module,
             entry_point: Some(fragment_entry),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: if filtered {
-                    COLOR_MATRIX_CONSTANTS
-                } else {
-                    &[]
-                },
+                constants,
                 ..Default::default()
             },
             targets: &[Some(wgpu::ColorTargetState {

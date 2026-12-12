@@ -126,14 +126,6 @@ fn backdrop_target_color(color: vec4<f32>) -> vec4<f32> {
 }
 
 @fragment
-fn fs_backdrop(input: FretVertex) -> @location(0) vec4<f32> {
-    let coverage = backdrop_coverage(input);
-    if coverage == 0.0 { discard; }
-    let pixel = input.position.xy - blur_params.offset;
-    return backdrop_target_color(mix(load_linear(vec2<i32>(pixel)), filtered_backdrop(pixel), coverage));
-}
-
-@fragment
 fn fs_backdrop_source(input: FretVertex) -> @location(0) vec4<f32> {
     let coverage = backdrop_coverage(input);
     if coverage == 0.0 { discard; }
@@ -165,7 +157,7 @@ fn external_sample(input: FretVertex, flags: u32) -> vec4<f32> {
     let dx = dpdx(uv);
     let dy = dpdy(uv);
     if (flags & (1u << 11u)) != 0u {
-        return fret_load_nearest_region(image, uv, rect);
+        return fret_sample_nearest_region(image, image_sampler, uv, rect);
     }
     if (flags & FRET_LAYER_IMAGE) != 0u {
         let size = vec2<f32>(textureDimensions(image));

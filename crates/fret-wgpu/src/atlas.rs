@@ -196,6 +196,7 @@ pub(crate) struct GlyphAtlas {
     icons: FxHashMap<IconVariant, Tile>,
     icon_rasterizer: IconRasterizer,
     empty: FxHashSet<Variant>,
+    empty_icons: FxHashSet<IconVariant>,
     pages: Vec<Option<Page>>,
     retired_pages: Vec<(Weak<page::PageLease>, u64)>,
     budget: GlyphAtlasBudget,
@@ -209,7 +210,7 @@ pub(crate) struct GlyphAtlas {
     pub(crate) max_new_glyphs: u32,
     pub(crate) max_evictions: u32,
     pub(crate) max_page_extent: u32,
-    pub(crate) append_pages: Option<[Option<usize>; 3]>,
+    pub(crate) append_pages: Option<[Option<usize>; PageKind::COUNT]>,
     rasterizer: GlyphRasterizer,
     distance_field: edt::DistanceField,
     scratch: RasterImage,
@@ -240,6 +241,7 @@ impl GlyphAtlas {
             icons: FxHashMap::default(),
             icon_rasterizer: IconRasterizer::default(),
             empty: FxHashSet::default(),
+            empty_icons: FxHashSet::default(),
             pages: Vec::new(),
             retired_pages: Vec::new(),
             budget: GlyphAtlasBudget::default(),
@@ -296,6 +298,7 @@ impl GlyphAtlas {
         self.entries.clear();
         self.icons.clear();
         self.empty.clear();
+        self.empty_icons.clear();
         if let Some(pages) = &mut self.append_pages {
             pages.fill(None);
         }
@@ -766,6 +769,13 @@ impl GlyphAtlas {
             let remaining = self.budget.max_bytes.saturating_sub(bytes);
             let extent = extent.min(extent_for_bytes(remaining, kind, device));
             if pages < self.budget.max_pages && extent >= min_extent {
+                if !self.pages.iter().flatten().any(|page| page.kind == kind) {
+                    // Leave room for other page kinds while fitting the first tile.
+                    let kinds = self.budget.max_pages.min(PageKind::COUNT) as u64;
+                    let initial_extent =
+                        extent_for_bytes(self.budget.max_bytes / kinds, kind, device);
+                    break Some(extent.min(initial_extent.max(min_extent)));
+                }
                 break Some(extent);
             }
             if self.evictions >= self.max_evictions {
@@ -947,6 +957,73 @@ mod tests {
     use super::*;
     use fret_render::{DrawList, GlyphKey};
     use skrifa::{FontRef, MetadataProvider};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn small_byte_budget_fits_color_and_coverage_glyphs_in_either_order() {
+        let (adapter, device, _) = crate::renderer::noop_device();
+        let renderer = crate::WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let budget = GlyphAtlasBudget {
+            max_pages: 4,
+            max_bytes: 4 * 1024 * 1024,
+        };
+        let sources = [font_test_data::AHEM, font_test_data::CBDT].map(|data| FontSource {
+            data,
+            index: 0,
+            normalized_coords: &[],
+            embolden: false,
+            skew_degrees: None,
+        });
+        let glyph = |font_id, ch| PositionedGlyph {
+            key: GlyphKey {
+                font_id,
+                glyph_id: FontRef::from_index(sources[font_id as usize].data, 0)
+                    .unwrap()
+                    .charmap()
+                    .map(ch)
+                    .unwrap()
+                    .to_u32() as u16,
+                size_px_q4: 24 * 16,
+            },
+            x: 8.0,
+            y: 32.0,
+        };
+        let text = (glyph(0, 'A'), GlyphMaskKind::MonochromeText);
+        let emoji = (glyph(1, '😀'), GlyphMaskKind::ColorBitmap);
+        let raster = GlyphRaster::screen(1.0, fret_render::Affine2d::IDENTITY).unwrap();
+
+        let usage = [[emoji, text], [text, emoji]].map(|order| {
+            let mut atlas = renderer.empty_glyph_atlas();
+            atlas.set_budget(budget);
+            atlas.begin_frame();
+            let mut pins = Vec::new();
+            let mut ink = ClippedInk::default();
+            for (glyph, mask_kind) in order {
+                let tile = atlas
+                    .tile(
+                        &device,
+                        (FontScope::new(1, 0), glyph, 0.0),
+                        (raster, GlyphDistance::Upright, fret_render::SnapMode::Pixel),
+                        &|font_id| sources.get(font_id as usize).copied(),
+                        (&mut pins, &mut ink),
+                        |_| true,
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(tile.mask.kind(), mask_kind);
+            }
+            assert_eq!(pins.len(), 2);
+            assert_eq!(
+                (atlas.rasterizations, atlas.deferred, atlas.evictions),
+                (2, 0, 0)
+            );
+            let (pages, bytes) = atlas.usage();
+            assert_eq!(pages, 2);
+            assert!(bytes <= budget.max_bytes);
+            bytes
+        });
+        assert_eq!(usage[0], usage[1]);
+    }
 
     #[test]
     fn reextracted_draw_retains_ink_within_each_atlas_working_set() {
