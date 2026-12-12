@@ -99,7 +99,7 @@ fn mixed_dpi_anchors_select_the_display_in_global_desktop_points() {
             client,
             owner_dpi,
         );
-        let target = super::select_target(anchor, client, &monitors, None, 1.0).unwrap();
+        let target = super::select_target(anchor, client, &monitors, None, 1.0, || None).unwrap();
         assert_eq!(target.area, super::desktop_rect(other));
         let frame = target.frame([80.0, 45.0], Placement::default()).unwrap();
         assert_eq!(frame_position(frame), expected);
@@ -109,6 +109,48 @@ fn mixed_dpi_anchors_select_the_display_in_global_desktop_points() {
             PhysicalSize::new((80.0 * other_dpi) as u32, (45.0 * other_dpi) as u32)
         );
     }
+}
+
+#[test]
+fn a_lower_half_x11_anchor_stays_on_the_portrait_secondary_monitor() {
+    use crate::session::docking::native_dock::crtc_reply_bounds;
+    use dockspace::{MonitorWorkArea, PhysicalRect, ScaleFactor};
+
+    let rect = |x, y, w, h| PhysicalRect::new(x, y, w, h).unwrap();
+    let primary = rect(0.0, 0.0, 1920.0, 1080.0);
+    let mode = rect(-1080.0, 0.0, 1920.0, 1080.0);
+    let mut reply = [0; 32];
+    reply[0] = 1;
+    reply[12..14].copy_from_slice(&(-1080_i16).to_ne_bytes());
+    reply[16..18].copy_from_slice(&1080_u16.to_ne_bytes());
+    reply[18..20].copy_from_slice(&1920_u16.to_ne_bytes());
+    let portrait = crtc_reply_bounds(&reply).unwrap();
+    assert_eq!(portrait, rect(-1080.0, 0.0, 1080.0, 1920.0));
+    let client = rect(-900.0, 1400.0, 600.0, 400.0);
+    let anchor = Rect::new(-700.0, 1640.0, 48.0, 20.0);
+    let monitors = |secondary| {
+        [primary, secondary].map(|bounds| {
+            MonitorWorkArea::physical(
+                bounds,
+                bounds,
+                ScaleFactor::new(1.0).unwrap(),
+                bounds == primary,
+            )
+        })
+    };
+    let target = super::select_target(anchor, client, &monitors(portrait), None, 1.0, || {
+        panic!("CRTC bounds should contain the anchor")
+    })
+    .unwrap();
+    assert_eq!(target.area, super::desktop_rect(portrait));
+    let frame = target.frame([100.0, 60.0], Placement::default()).unwrap();
+    assert_eq!(frame_position(frame), [-700, 1660]);
+
+    let fallback = super::select_target(anchor, client, &monitors(mode), None, 1.0, || {
+        Some(mode.min())
+    })
+    .unwrap();
+    assert_eq!(fallback.area, super::desktop_rect(mode));
 }
 
 #[test]
@@ -126,8 +168,9 @@ fn a_work_area_change_invalidates_popup_placement_at_the_same_dpi_and_resolution
         scale,
         false,
     );
-    let [before, after] = [before, after]
-        .map(|monitor| super::select_target(anchor, client, &[monitor], None, 1.0).unwrap());
+    let [before, after] = [before, after].map(|monitor| {
+        super::select_target(anchor, client, &[monitor], None, 1.0, || None).unwrap()
+    });
     assert!(!after.same_constraints(before));
     let placement = Placement::default();
     let frames = [before, after].map(|target| target.frame([120.0, 70.0], placement).unwrap());
@@ -585,16 +628,16 @@ fn native_popup_family_survives_focus_entering_the_popup_until_focus_leaves() {
 
     for focused in [owner, popup, submenu] {
         assert_eq!(
-            popup_dismissals(&popups, Some(focused), |_| true),
+            popup_dismissals(&popups, Some(focused), |_| true, |_| true),
             [other_popup]
         );
     }
     assert_eq!(
-        popup_dismissals(&popups, Some(other), |_| true),
+        popup_dismissals(&popups, Some(other), |_| true, |_| true),
         [popup, submenu]
     );
     assert_eq!(
-        popup_dismissals(&popups, None, |_| true),
+        popup_dismissals(&popups, None, |_| true, |_| true),
         [popup, submenu, other_popup]
     );
 }
@@ -605,9 +648,12 @@ fn minimizing_the_owner_dismisses_even_its_focused_popup_descendants() {
     let popup = HostWindowId(2);
     let submenu = HostWindowId(3);
     assert_eq!(
-        popup_dismissals(&[(popup, owner), (submenu, popup)], Some(submenu), |id| {
-            id != owner
-        }),
+        popup_dismissals(
+            &[(popup, owner), (submenu, popup)],
+            Some(submenu),
+            |id| id != owner,
+            |id| id != popup
+        ),
         [popup, submenu]
     );
 }
@@ -762,6 +808,7 @@ impl super::Driver<()> {
         assert!(session.add_tab(POPUP, popup_content, KeepLifecycle::Keep));
         let mut driver = Driver::open_native_test_window(session, App::default(), events, proxy);
         driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+        driver.native_test_event(events, PRIMARY, WindowEvent::Focused(true));
         let document = Some(ActiveDocumentPane {
             window: PRIMARY,
             surface: SurfaceId::ROOT,

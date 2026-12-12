@@ -64,8 +64,9 @@ impl DockPaneCapture {
 }
 
 pub(super) fn dock_metrics() -> StaticMetrics {
-    StaticMetrics::with_min_pane_size(
-        LogicalSize::new(96.0, 68.0).expect("valid minimum dock pane size"),
+    LogicalSize::new(96.0, 68.0).map_or_else(
+        |_| StaticMetrics::default(),
+        StaticMetrics::with_min_pane_size,
     )
 }
 
@@ -104,6 +105,8 @@ pub(super) struct DockContainer {
     pub(super) bindings: HashMap<ItemId, SurfaceId>,
     items: HashMap<SurfaceId, ItemId>,
     pub(super) presented: Option<DockPresentation>,
+    pane_presentations: HashMap<ItemId, PanePresentation>,
+    presentation_epoch: u64,
     pub(super) list: DrawList,
     pub(super) titles: TabTextNodes,
     pub(super) epoch: u64,
@@ -130,6 +133,12 @@ pub(super) struct DockContainer {
 pub(super) struct DockPresentation {
     pub(super) surface: SolvedSurface,
     pub(super) mapping: SurfaceMapping,
+}
+
+struct PanePresentation {
+    placement: PanePlacement,
+    generation: u64,
+    last_seen: u64,
 }
 
 impl DockContainer {
@@ -163,6 +172,8 @@ impl DockContainer {
             bindings,
             items,
             presented: None,
+            pane_presentations: HashMap::new(),
+            presentation_epoch: 0,
             list: DrawList::new(),
             titles: TabTextNodes::new(),
             epoch: 0,
@@ -354,7 +365,7 @@ impl DockContainer {
         self.dock.item_location(item).map(|loc| loc.node)
     }
 
-    fn default_float_bounds(&self) -> LogicalRect {
+    fn default_float_bounds(&self) -> Result<LogicalRect, HostError> {
         let (w, h) = self
             .presented
             .as_ref()
@@ -367,8 +378,7 @@ impl DockContainer {
         let fh = (h * 0.55).clamp(160.0, h.max(160.0));
         let fx = ((w - fw) * 0.5).max(16.0);
         let fy = ((h - fh) * 0.5).max(16.0);
-        LogicalRect::new(fx, fy, fw, fh)
-            .unwrap_or_else(|_| LogicalRect::new(48.0, 48.0, 420.0, 300.0).expect("float rect"))
+        LogicalRect::new(fx, fy, fw, fh).map_err(|_| HostError::Dock)
     }
 
     pub(super) fn show(&mut self, surface: SurfaceId) -> Result<(), HostError> {
@@ -421,7 +431,7 @@ impl DockContainer {
         } else {
             DragSource::Pane(loc.node)
         };
-        let bounds = self.default_float_bounds();
+        let bounds = self.default_float_bounds()?;
         self.dock.float_source(source, DOCK_SURFACE, bounds, None)?;
         self.pending_focus = Some(item);
         Ok(())
@@ -569,7 +579,34 @@ impl DockContainer {
     }
 
     pub(super) fn commit_presentation(&mut self, surface: SolvedSurface, mapping: SurfaceMapping) {
+        self.presentation_epoch = self.presentation_epoch.wrapping_add(1);
+        let epoch = self.presentation_epoch;
+        let scale_changed = self
+            .presented
+            .as_ref()
+            .is_some_and(|frame| frame.mapping.scale() != mapping.scale());
+        for &placement in surface.panes() {
+            let pane = self
+                .pane_presentations
+                .entry(placement.item)
+                .or_insert(PanePresentation {
+                    placement,
+                    generation: epoch,
+                    last_seen: epoch,
+                });
+            if scale_changed || pane.placement != placement {
+                pane.placement = placement;
+                pane.generation = epoch;
+            }
+            pane.last_seen = epoch;
+        }
+        self.pane_presentations
+            .retain(|_, pane| pane.last_seen == epoch);
         self.presented = Some(DockPresentation { surface, mapping });
+    }
+
+    pub(super) fn pane_presentation(&self, pane: PanePlacement) -> Option<u64> {
+        Some(self.pane_presentations.get(&pane.item)?.generation)
     }
 }
 
@@ -732,6 +769,7 @@ pub(super) enum DockChromeAction {
 pub(super) struct DockAccessibility {
     pub(super) active: bool,
     pub(super) next_scroll_update: Option<Instant>,
+    projection_dirty: bool,
     modal_scope: DockModalScope,
     window_nodes: Vec<(accesskit::NodeId, accesskit::Node)>,
     focus: Option<(accesskit::NodeId, accesskit::TreeId)>,
@@ -815,15 +853,21 @@ impl DockAccessibility {
     pub(super) fn set_active(&mut self, active: bool) {
         *self = Self {
             active,
+            projection_dirty: active,
             modal_scope: self.modal_scope,
             ..Default::default()
         };
     }
 
     pub(super) fn set_modal_scope(&mut self, scope: DockModalScope) -> bool {
-        let changed = self.modal_scope != scope;
+        let changed = self.active && self.modal_scope != scope;
         self.modal_scope = scope;
-        self.active && changed
+        self.projection_dirty |= changed;
+        changed
+    }
+
+    pub(super) fn needs_publish(&self) -> bool {
+        self.active && (self.projection_dirty || self.next_scroll_update.is_some())
     }
 
     pub(super) fn chrome_action(&self, node: accesskit::NodeId) -> Option<DockChromeAction> {
@@ -1080,5 +1124,6 @@ impl DockAccessibility {
                 focus: focus.map_or(root_id, |(id, _)| id),
             });
         }
+        self.projection_dirty = false;
     }
 }

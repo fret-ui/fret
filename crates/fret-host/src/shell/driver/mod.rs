@@ -27,11 +27,11 @@ use winit::window::{WindowAttributes, WindowId};
 use super::docking::DockModalScope;
 #[cfg(feature = "backend-wgpu")]
 use super::gpu::GpuRecovery;
-use super::window::{WindowOptions, live_window, window_attributes};
+use super::window::{PlatformWindowSeam, WindowOptions, live_window, window_attributes};
 use super::{
     ActiveDocumentPane, ClipboardService, CloseDecision, ClosePlan, CloseReason, HostApp,
-    HostCommand, HostError, HostEvent, HostSession, HostedSurface, SurfaceRole, Surfaces,
-    restore_surface,
+    HostCommand, HostError, HostEvent, HostSession, HostedSurface, NativePopupPolicy, SurfaceRole,
+    Surfaces,
 };
 use crate::{HostWindowId, SurfaceId};
 
@@ -40,10 +40,13 @@ pub(super) struct Driver<A> {
     pub(super) app: A,
     pub(super) check_popup_lifetimes: bool,
     pub(super) popup_work_area_check: Option<Instant>,
+    popup_escape: bool,
     dispatch_interrupted_by_redraw: bool,
     pending_raw_releases: Vec<input::PendingRawRelease>,
     #[cfg(feature = "backend-wgpu")]
     pub(super) gpu_recovery: GpuRecovery,
+    #[cfg(feature = "backend-wgpu")]
+    timer_frames: Vec<winit::window::WindowId>,
 }
 
 pub(super) struct ExitClose {
@@ -59,6 +62,10 @@ pub(super) struct PaneClose {
 }
 
 impl ExitClose {
+    pub(super) fn covers(&self, surface: SurfaceId) -> bool {
+        self.plan.surfaces.contains(&surface)
+    }
+
     fn resolve(&mut self, decision: CloseDecision) {
         if self.decision == CloseDecision::Defer {
             self.decision = decision;
@@ -93,17 +100,20 @@ impl<A> Driver<A> {
             app,
             check_popup_lifetimes: false,
             popup_work_area_check: None,
+            popup_escape: false,
             dispatch_interrupted_by_redraw: false,
             pending_raw_releases: Vec::new(),
             #[cfg(feature = "backend-wgpu")]
             gpu_recovery: Default::default(),
+            #[cfg(feature = "backend-wgpu")]
+            timer_frames: Vec::new(),
         }
     }
 }
 
 #[derive(Clone, Copy)]
-struct ModalInputLock {
-    window: HostWindowId,
+pub(super) struct ModalInputLock {
+    pub(super) window: HostWindowId,
     pane: Option<SurfaceId>,
 }
 
@@ -162,7 +172,7 @@ impl ModalInputLock {
         }
     }
 
-    fn blocks_target(
+    pub(super) fn blocks_target(
         self,
         host: &HostSession,
         window: HostWindowId,
@@ -174,6 +184,29 @@ impl ModalInputLock {
 }
 
 impl HostSession {
+    fn owns_close_plan(&self, plan: &ClosePlan) -> bool {
+        if self
+            .windows
+            .get(&plan.window)
+            .is_none_or(|window| window.retiring)
+        {
+            return false;
+        }
+        let owned = self.window_surfaces(plan.window);
+        owned == plan.surfaces
+            || owned.len() == plan.surfaces.len()
+                && owned.iter().all(|surface| plan.surfaces.contains(surface))
+    }
+
+    pub(super) fn revoke_window_close(&mut self, window: HostWindowId) {
+        self.deferred_close.remove(&window);
+        if let Some(pending) = &mut self.exit_pending
+            && let Some(close) = pending.iter_mut().find(|close| close.plan.window == window)
+        {
+            close.decision = CloseDecision::Cancel;
+        }
+    }
+
     fn surface_modal_opening(&self, surface: SurfaceId) -> Option<u64> {
         let (ui, _) = self.surfaces.get(&surface)?;
         let modal = ui.tree.active_modal_for(ui.root, ui.root)?;
@@ -210,7 +243,7 @@ impl HostSession {
         .then_some((ModalInputLock { window: id, pane }, opening))
     }
 
-    fn modal_input_lock(&mut self) -> Option<ModalInputLock> {
+    pub(super) fn modal_input_lock(&mut self) -> Option<ModalInputLock> {
         let candidates = || self.windows.keys().filter_map(|&id| self.window_modal(id));
         // Keep the outer modal as the family's owner while a descendant is active.
         let outer = self
@@ -220,6 +253,20 @@ impl HostSession {
         let lock = outer
             .map(|(outer, _)| outer.innermost(candidates(), |id| self.authorized_popup_owner(id)));
         self.modal_lock_window_id = outer.map(|(lock, _)| lock.window);
+        let focus = lock.and_then(|lock| {
+            let window = self.windows.get(&lock.window)?;
+            Some((lock.window, window.popup.is_some()))
+        });
+        if focus != self.modal_focus_owner {
+            let previous = std::mem::replace(&mut self.modal_focus_owner, focus);
+            if let Some((owner, popup)) = focus
+                && (popup || previous.is_some_and(|(_, popup)| popup))
+                && let Some(window) = self.windows.get_mut(&owner)
+                && !window.window.focused()
+            {
+                window.activate_popup_owner();
+            }
+        }
         let primary = HostWindowId::PRIMARY;
         if self.dock.is_some() {
             let scope = self.dock_modal_scope(lock);
@@ -429,11 +476,13 @@ pub(super) fn drain_actions<'a>(
     let (commands, error) = deliver_host_effects(
         app,
         services.into(),
-        surface,
-        ui,
-        event,
-        response,
-        text,
+        ActionDelivery {
+            surface,
+            ui,
+            event,
+            response,
+            text,
+        },
         effects,
     );
     if let Some(error) = error {
@@ -446,15 +495,24 @@ pub(super) fn drain_actions<'a>(
     commands
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ActionDelivery<'a> {
+    surface: SurfaceId,
+    ui: &'a mut HostedSurface,
+    event: Option<&'a InputEvent>,
+    response: &'a mut InputResponse,
+    text: &'a mut fret_core::text::TextLayoutCache,
+}
+
 fn deliver_host_effects(
     app: &mut impl HostApp,
     services: ActionServices<'_>,
-    surface: SurfaceId,
-    ui: &mut HostedSurface,
-    event: Option<&InputEvent>,
-    response: &mut InputResponse,
-    text: &mut fret_core::text::TextLayoutCache,
+    ActionDelivery {
+        surface,
+        ui,
+        event,
+        response,
+        text,
+    }: ActionDelivery<'_>,
     effects: PostPublishHostEffects,
 ) -> (Vec<HostCommand>, Option<HostError>) {
     let PostPublishHostEffects {
@@ -524,7 +582,19 @@ fn preempt_edit_leases(
             error: None,
         };
         commands.extend(
-            deliver_host_effects(app, services, surface, ui, None, response, text, effects).0,
+            deliver_host_effects(
+                app,
+                services,
+                ActionDelivery {
+                    surface,
+                    ui,
+                    event: None,
+                    response,
+                    text,
+                },
+                effects,
+            )
+            .0,
         );
     }
     commands
@@ -575,11 +645,13 @@ pub(super) fn suspend_surface<'a>(
             deliver_host_effects(
                 app,
                 services.reborrow(),
-                surface,
-                ui,
-                None,
-                &mut InputResponse::default(),
-                text,
+                ActionDelivery {
+                    surface,
+                    ui,
+                    event: None,
+                    response: &mut InputResponse::default(),
+                    text,
+                },
                 effects,
             )
             .0,
@@ -658,16 +730,6 @@ impl<A: HostApp> Driver<A> {
                 self.dock_native_pane(event_loop, surface)?;
             }
             Show(surface) => {
-                if host.exiting
-                    || host.dock.is_none()
-                        && host.exit_pending.as_ref().is_some_and(|pending| {
-                            !pending
-                                .iter()
-                                .any(|close| close.plan.surfaces.contains(&surface))
-                        })
-                {
-                    return Err(HostError::SessionClosing);
-                }
                 if let Some(id) = host.prepare_show(&mut self.app, surface)? {
                     let staged = !host.window_input_is_live(id);
                     let window = live_window(&mut host.windows, id)
@@ -695,7 +757,8 @@ impl<A: HostApp> Driver<A> {
                 }
             }
             CloseTab(surface) => self.close_tab(event_loop, surface)?,
-            OpenPopup(popup) => self.open_popup(event_loop, popup)?,
+            OpenPopup(popup) => self.open_popup(event_loop, popup, NativePopupPolicy::Menu)?,
+            OpenPopupWithPolicy { popup, policy } => self.open_popup(event_loop, popup, policy)?,
             ClosePopup(surface) => self.close_popup(event_loop, surface),
             Zoom { window: id, factor } => {
                 if let Some(window) = live_window(&mut host.windows, id)
@@ -790,12 +853,10 @@ impl<A: HostApp> Driver<A> {
         if host.exiting || host.exit_pending.is_some() {
             return Err(HostError::SessionClosing);
         }
-        if host.window_for_surface(surface).is_some() {
+        if host.surface_is_closing(surface) || host.window_for_surface(surface).is_some() {
             return Err(HostError::SurfaceAlreadyPresented(surface));
         }
-        if !restore_surface(&mut self.app, &mut host.surfaces, surface) {
-            return Err(HostError::MissingSurface(surface));
-        }
+        host.restore_surface(&mut self.app, surface)?;
         host.open(event_loop, id, attributes, options)?;
         let window = host
             .windows
@@ -922,6 +983,14 @@ impl<A: HostApp> Driver<A> {
         decision: CloseDecision,
     ) {
         let host = &mut self.session;
+        let decision = if decision == CloseDecision::Allow
+            && !host.deferred_pane_close.contains_key(&plan.generation)
+            && !host.owns_close_plan(&plan)
+        {
+            CloseDecision::Cancel
+        } else {
+            decision
+        };
         if let Some(waiting) = &mut host.exit_pending
             && let Some(close) = waiting.iter_mut().find(|close| close.plan == plan)
         {
@@ -945,8 +1014,7 @@ impl<A: HostApp> Driver<A> {
         if let Some(plan) = host.deferred_close.remove(&plan.window)
             && decision == CloseDecision::Allow
         {
-            self.session.retire(event_loop, plan.window);
-            self.finish_window_close(event_loop, plan);
+            self.finish_window_closes(event_loop, vec![plan]);
         }
     }
 
@@ -980,31 +1048,67 @@ impl<A: HostApp> Driver<A> {
         }
     }
 
-    fn finish_window_close(&mut self, event_loop: &dyn ActiveEventLoop, plan: ClosePlan) {
-        self.publish_document_context();
-        for surface in plan.surfaces {
-            self.destroy_surface(event_loop, surface);
+    fn finish_window_closes(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        mut plans: Vec<ClosePlan>,
+    ) {
+        plans.retain(|plan| self.session.owns_close_plan(plan));
+        for plan in &plans {
+            self.session
+                .closing_surfaces
+                .extend(plan.surfaces.iter().map(|&surface| (surface, plan.window)));
         }
-        self.sync_popups(event_loop, plan.window);
+        for plan in &plans {
+            self.session.retire(event_loop, plan.window);
+        }
+        self.publish_document_context();
+        for plan in &plans {
+            for &surface in &plan.surfaces {
+                if self.session.closing_surfaces.get(&surface) == Some(&plan.window)
+                    && self.session.window_for_surface(surface).is_none()
+                {
+                    self.destroy_surface(event_loop, surface);
+                }
+            }
+            self.sync_popups(event_loop, plan.window);
+        }
+        for plan in plans {
+            for surface in plan.surfaces {
+                self.session.closing_surfaces.remove(&surface);
+            }
+        }
     }
 
     pub(super) fn remember_document(&mut self, window: HostWindowId, surface: SurfaceId) {
         let previous = self.session.active_document_context();
-        self.record_document(window, surface);
+        self.record_document_activation(window, surface);
         self.publish_document_change(previous);
     }
 
-    fn record_document(&mut self, window: HostWindowId, surface: SurfaceId) {
+    fn record_surface_presented(&mut self, window: HostWindowId, surface: SurfaceId) {
         let host = &mut self.session;
-        if host
-            .windows
-            .get(&window)
-            .is_none_or(|window| window.popup.is_some())
+        if host.dock.is_none()
+            && host
+                .windows
+                .get(&window)
+                .is_some_and(|window| window.popup.is_none())
+        {
+            host.tab_owners.insert(surface, window);
+        }
+    }
+
+    fn record_document_activation(&mut self, window: HostWindowId, surface: SurfaceId) {
+        let host = &mut self.session;
+        if !host.window_input_is_live(window)
+            || host.windows.get(&window).is_none_or(|window| {
+                window.popup.is_some()
+                    || window.retiring
+                    || !window.has_focus()
+                    || window.active != Some(surface)
+            })
         {
             return;
-        }
-        if host.dock.is_none() {
-            host.tab_owners.insert(surface, window);
         }
         if self.app.surface_role(surface) == SurfaceRole::Document {
             let document = ActiveDocumentPane { window, surface };
@@ -1083,17 +1187,13 @@ impl<A: HostApp> Driver<A> {
             {
                 return;
             }
-            if self
+            if let Some(dock) = self
                 .session
                 .dock
-                .as_ref()
-                .is_some_and(|dock| dock.native.route_is_live(id))
+                .as_mut()
+                .filter(|dock| dock.native.route_is_live(id))
             {
-                let result = self
-                    .session
-                    .dock
-                    .as_mut()
-                    .expect("detached dock pane")
+                let result = dock
                     .request_close_scope(scope)
                     .and_then(|()| self.approve_dock_closes(event_loop));
                 if let Err(error) = result {
@@ -1108,8 +1208,7 @@ impl<A: HostApp> Driver<A> {
             let decision = self.app.on_close(&plan, CloseReason::Window);
             match decision {
                 CloseDecision::Allow => {
-                    self.session.retire(event_loop, id);
-                    self.finish_window_close(event_loop, plan);
+                    self.finish_window_closes(event_loop, vec![plan]);
                 }
                 CloseDecision::Defer => {
                     self.session.deferred_close.insert(id, plan);
@@ -1159,13 +1258,19 @@ impl<A: HostApp> Driver<A> {
     }
 
     fn resolve_exit(&mut self, event_loop: &dyn ActiveEventLoop) {
-        let Some(pending) = self.session.exit_pending.as_mut() else {
+        let Some(pending) = self.session.exit_pending.as_ref() else {
             return;
         };
-        let decision = ExitClose::session_decision(pending);
+        let mut decision = ExitClose::session_decision(pending);
+        if decision == CloseDecision::Allow
+            && !pending
+                .iter()
+                .all(|close| self.session.owns_close_plan(&close.plan))
+        {
+            decision = CloseDecision::Cancel;
+        }
         if decision == CloseDecision::Cancel {
-            let pending = std::mem::take(pending);
-            self.session.exit_pending = None;
+            let pending = self.session.exit_pending.take().unwrap_or_default();
             let mut approvals: Vec<_> = self
                 .session
                 .deferred_pane_close
@@ -1182,17 +1287,18 @@ impl<A: HostApp> Driver<A> {
             {
                 match decision {
                     CloseDecision::Defer => {
-                        self.session.deferred_close.insert(plan.window, plan);
+                        if self.session.owns_close_plan(&plan) {
+                            self.session.deferred_close.insert(plan.window, plan);
+                        }
                     }
                     CloseDecision::Allow => {
-                        self.session.retire(event_loop, plan.window);
                         approved.push(plan);
                     }
                     CloseDecision::Cancel => {}
                 }
             }
-            for plan in approved {
-                self.finish_window_close(event_loop, plan);
+            if !approved.is_empty() {
+                self.finish_window_closes(event_loop, approved);
             }
             for generation in approvals {
                 self.settle_pane_close(event_loop, generation);
@@ -1354,11 +1460,22 @@ impl<A: HostApp> Driver<A> {
                             }
                             let focus = request.action == accesskit::Action::Focus;
                             let host = &mut self.session;
-                            let bridge = &host.dock.as_ref().expect("dock window").a11y.panes
-                                [&surface]
-                                .bridge;
-                            let (ui, _) = host.surfaces.get_mut(&surface).expect("published pane");
-                            if !ui.accessibility_action(surface, &mut self.app, bridge, request) {
+                            let Some(pane) = host
+                                .dock
+                                .as_ref()
+                                .and_then(|dock| dock.a11y.panes.get(&surface))
+                            else {
+                                return;
+                            };
+                            let Some((ui, _)) = host.surfaces.get_mut(&surface) else {
+                                return;
+                            };
+                            if !ui.accessibility_action(
+                                surface,
+                                &mut self.app,
+                                &pane.bridge,
+                                request,
+                            ) {
                                 return;
                             }
                             if focus {

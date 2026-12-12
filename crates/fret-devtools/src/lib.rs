@@ -201,8 +201,8 @@ impl fmt::Debug for DevTools {
 impl Default for DevTools {
     fn default() -> Self {
         Self::new(
-            NonZeroUsize::new(512).unwrap(),
-            NonZeroUsize::new(240).unwrap(),
+            NonZeroUsize::MIN.saturating_add(511),
+            NonZeroUsize::MIN.saturating_add(239),
         )
     }
 }
@@ -711,6 +711,13 @@ impl DevTools {
             && !session.picking
         {
             session.overlays.set_batches(batches);
+        }
+    }
+
+    /// Clears the published batch overlay when the presentation path changes.
+    pub fn clear_batches(&mut self) {
+        if let Some(session) = &mut self.session {
+            session.overlays.set_batches(std::iter::empty());
         }
     }
 

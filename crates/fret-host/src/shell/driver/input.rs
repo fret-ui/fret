@@ -10,8 +10,8 @@ use fret_core::input::{
 #[cfg(test)]
 use fret_core::text::TextLayoutCache;
 use fret_core::{
-    CursorIcon, DropDestination, FrameStage, InputEvent, InputOrigin, InputResponse,
-    InputRoutePolicy, InputSample, Modifiers, NodeId, OccupantId, PointerButton, PointerId, UiTree,
+    CursorIcon, DropDestination, FrameStage, InputEvent, InputOrigin, InputResponse, InputSample,
+    Modifiers, NodeId, OccupantId, PointerButton, PointerId, UiTree,
 };
 use fret_dockspace::{
     DockInputOutcome, DockPointerButton, PaneCapture, PanePlacement, PointerClearance,
@@ -605,7 +605,7 @@ mod scroll_source_tests {
 struct FileDropHit {
     surface: SurfaceId,
     point: [f32; 2],
-    mapping: SurfaceMapping,
+    window_mapping: Option<SurfaceMapping>,
     pane: Option<(u64, PanePlacement)>,
 }
 
@@ -621,17 +621,18 @@ impl FileDropHit {
             Some(dock) => {
                 let frame = dock.presented.as_ref()?;
                 let (surface, point) = dock.mouse_pane_hit(frame.mapping.hit_point(physical)?)?;
+                let pane = dock.placement(surface)?;
                 Some(Self {
                     surface,
                     point,
-                    mapping: frame.mapping,
-                    pane: Some((frame.surface.version(), dock.placement(surface)?)),
+                    window_mapping: None,
+                    pane: Some((dock.pane_presentation(pane)?, pane)),
                 })
             }
             None => Some(Self {
                 surface: active?,
                 point: mapping.hit_point(physical)?,
-                mapping,
+                window_mapping: Some(mapping),
                 pane: None,
             }),
         }
@@ -639,22 +640,14 @@ impl FileDropHit {
 }
 
 #[derive(Debug)]
-struct FileDropNode {
-    occupant: OccupantId,
-    destination: DropDestination,
-    opening: Option<u64>,
-    bounds: Option<Rect>,
-    eligible: bool,
-    policy: InputRoutePolicy,
-}
-
-#[derive(Debug)]
 pub(in crate::session) struct FileDropTarget {
     cursor: PhysicalPosition<f64>,
     hit: FileDropHit,
     root: OccupantId,
-    geometry: u64,
-    route: Vec<FileDropNode>,
+    occupant: OccupantId,
+    destination: DropDestination,
+    opening: Option<(NodeId, u64)>,
+    bounds: Option<Rect>,
 }
 
 impl FileDropTarget {
@@ -673,22 +666,30 @@ impl FileDropTarget {
         self.hit.point
     }
 
-    fn route(ui: &HostedSurface, point: [f32; 2]) -> impl Iterator<Item = NodeId> + '_ {
-        successors(ui.tree.hit_test(ui.root, point), |&node| {
-            (node != ui.root
-                && !ui.tree.layers().is_layer_root(node)
-                && !ui
-                    .tree
-                    .style(node)
-                    .is_some_and(|style| style.stop_propagation))
-            .then(|| ui.tree.parent(node))
-            .flatten()
-        })
+    fn opening(ui: &HostedSurface, node: NodeId) -> Option<(NodeId, u64)> {
+        successors(Some(node), |&node| ui.tree.parent(node))
+            .take_while(|&node| node != ui.root)
+            .find_map(|node| Some((node, ui.tree.layer_open_generation(node)?)))
     }
 
-    fn eligible(ui: &HostedSurface, node: NodeId) -> bool {
-        ui.tree
-            .can_interact_in(ui.root, node, fret_core::behaviors::Interaction::Pointer)
+    fn receiver(ui: &mut HostedSurface, point: [f32; 2]) -> Option<NodeId> {
+        // Core's file hover route checks the registration's live owner and
+        // resolves the same receiver as a drop, even before paths are ready.
+        let target = ui
+            .tree
+            .dispatch(
+                ui.root,
+                InputEvent::ExternalFileHover {
+                    paths: vec![PathBuf::new()],
+                    point,
+                },
+                Default::default(),
+            )
+            .target;
+        let _ = ui
+            .tree
+            .dispatch(ui.root, InputEvent::ExternalFileLeave, Default::default());
+        target
     }
 
     fn capture(
@@ -697,49 +698,31 @@ impl FileDropTarget {
         cursor: PhysicalPosition<f64>,
     ) -> Option<Self> {
         let root = ui.tree.occupant_id(ui.root)?;
-        // Core can select a registered ancestor of the hit. Bind each candidate's
-        // registration so a changed route cannot redirect the drop within the pane.
-        let nodes: Vec<_> = Self::route(ui, hit.point).collect();
-        let route = nodes
-            .into_iter()
-            .map(|node| {
-                Some(FileDropNode {
-                    occupant: ui.tree.occupant_id(node)?,
-                    destination: ui
-                        .tree
-                        .capture_drop_destination(ui.root, node, DropZone::Inside)?
-                        .destination(),
-                    opening: ui.tree.layer_open_generation(node),
-                    bounds: ui.tree.visual_bounds(node),
-                    eligible: Self::eligible(ui, node),
-                    policy: ui.tree.input_route_policy(ui.root, node),
-                })
-            })
-            .collect::<Option<Vec<_>>>()?;
+        let node = Self::receiver(ui, hit.point)?;
+        let destination = ui
+            .tree
+            .capture_drop_destination(ui.root, node, DropZone::Inside)?
+            .destination();
         Some(Self {
             cursor,
             hit,
             root,
-            geometry: ui.tree.surface_geometry_revision(ui.root),
-            route,
+            occupant: ui.tree.occupant_id(node)?,
+            destination,
+            opening: Self::opening(ui, node),
+            bounds: ui.tree.visual_bounds(node),
         })
     }
 
-    fn is_current_in(&self, ui: &HostedSurface) -> bool {
+    fn is_current_in(&self, ui: &mut HostedSurface) -> bool {
+        let node = self.occupant.node;
         ui.root == self.root.node
             && self.root.is_live_in(&ui.tree)
-            && self.geometry == ui.tree.surface_geometry_revision(ui.root)
-            && Self::route(ui, self.hit.point)
-                .eq(self.route.iter().map(|stamp| stamp.occupant.node))
-            && self.route.iter().all(|stamp| {
-                let node = stamp.occupant.node;
-                stamp.occupant.is_live_in(&ui.tree)
-                    && stamp.destination.is_valid_in(&ui.tree)
-                    && stamp.opening == ui.tree.layer_open_generation(node)
-                    && stamp.bounds == ui.tree.visual_bounds(node)
-                    && stamp.eligible == Self::eligible(ui, node)
-                    && stamp.policy == ui.tree.input_route_policy(ui.root, node)
-            })
+            && self.occupant.is_live_in(&ui.tree)
+            && self.destination.is_valid_in(&ui.tree)
+            && self.opening == Self::opening(ui, node)
+            && self.bounds == ui.tree.visual_bounds(node)
+            && Self::receiver(ui, self.hit.point) == Some(node)
     }
 }
 
@@ -2310,7 +2293,9 @@ impl<A: HostApp> Driver<A> {
 
     fn apply_dock_outcome(&mut self, event_loop: &dyn ActiveEventLoop, outcome: DockInputOutcome) {
         let has_pending_closes = {
-            let dock = self.session.dock.as_mut().expect("docked window");
+            let Some(dock) = &mut self.session.dock else {
+                return;
+            };
             if let Some(focus) = outcome.focus_item {
                 dock.pending_focus = Some(focus);
             }
@@ -2393,7 +2378,7 @@ impl<A: HostApp> Driver<A> {
     fn dock_pointer(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
-        event: &InputEvent,
+        event: &mut InputEvent,
         stamp: InputStamp,
     ) -> Option<(SurfaceId, InputEvent)> {
         let id = HostWindowId::PRIMARY;
@@ -2430,7 +2415,7 @@ impl<A: HostApp> Driver<A> {
                 return None;
             }
         }
-        let (phase, point) = match *event {
+        let (phase, mut point) = match *event {
             InputEvent::PointerMove { point, delta, .. } => (Mouse::Move(delta), point),
             InputEvent::PointerDown { point, button, .. } => (Mouse::Down(button), point),
             InputEvent::PointerUp { point, button, .. } => (Mouse::Up(button), point),
@@ -2518,6 +2503,15 @@ impl<A: HostApp> Driver<A> {
         let window = self.session.windows.get_mut(&id)?;
         let position =
             dock_pointer_position(phase, point, desktop.as_ref(), window.input_mapping());
+        if let Some(position) = position {
+            point = [position.x() as f32, position.y() as f32];
+            if let InputEvent::PointerUp {
+                point: released, ..
+            } = event
+            {
+                *released = point;
+            }
+        }
         let clearance = {
             let frame = dock.presented.as_ref()?;
             let in_bounds = !window.occluded && frame.mapping.contains_logical_point(point);
@@ -2920,13 +2914,7 @@ impl<A: HostApp> Driver<A> {
             .filter(|&previous| Some(previous) != target)
             .map(|item| dock.surface(item));
         if let Some(surface) = previous {
-            self.dispatch_surface_with_stamp(
-                event_loop,
-                id,
-                surface,
-                InputEvent::PointerLeave { id: source }.into(),
-                InputStamp::Pointer(contact.0, None),
-            );
+            self.leave_pointer_surface(event_loop, id, surface, contact);
         }
         match route {
             PointerRoute::Pane { item, local, .. } => {
@@ -3227,47 +3215,27 @@ impl<A: HostApp> Driver<A> {
                 }
             }
             let contact = (stamp.device().unwrap_or_default(), PointerId::Mouse);
-            let released = match sample.event {
+            let captured = matches!(
+                sample.event,
                 InputEvent::PointerUp {
                     id: PointerId::Mouse,
-                    point,
                     ..
-                } if self
-                    .session
-                    .dock
-                    .as_ref()
-                    .is_some_and(|dock| dock.has_pointer_capture(contact)) =>
-                {
-                    Some(point)
                 }
-                _ => None,
-            };
-            let response = self.dispatch_dock_sample(event_loop, sample, stamp);
-            if let Some(point) = released
+            ) && self
+                .session
+                .dock
+                .as_ref()
+                .is_some_and(|dock| dock.has_pointer_capture(contact));
+            let response = self.dispatch_dock_sample(event_loop, &mut sample, stamp);
+            if captured
+                && let InputEvent::PointerUp { point, .. } = sample.event
                 && self
                     .session
                     .dock
                     .as_ref()
                     .is_some_and(|dock| !dock.has_pointer_capture(contact))
-                && let Some(window) = self
-                    .session
-                    .windows
-                    .get(&id)
-                    .filter(|window| !window.retiring && window.lock == LockOwner::None)
             {
-                let outside = stamp.device().map_or(window.cursor_outside, |device| {
-                    self.session.drag.native.cursor(id, device).outside
-                });
-                let event = if outside || self.session.modal_blocks_window(id) {
-                    InputEvent::PointerLeave { id: contact.1 }
-                } else {
-                    Mouse::Move([0.0; 2]).at(contact.1, point)
-                };
-                self.dispatch_dock_sample(
-                    event_loop,
-                    event.with_origin(InputOrigin::Programmatic),
-                    InputStamp::Pointer(contact.0, None),
-                );
+                self.rehit_released_mouse(event_loop, id, contact.0, point);
             }
             response
         } else {
@@ -3278,11 +3246,11 @@ impl<A: HostApp> Driver<A> {
     fn dispatch_dock_sample(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
-        sample: InputSample,
+        sample: &mut InputSample,
         stamp: InputStamp,
     ) -> InputResponse {
         let scroll = stamp.scroll(&sample.event);
-        let Some((surface, event)) = self.dock_pointer(event_loop, &sample.event, stamp) else {
+        let Some((surface, event)) = self.dock_pointer(event_loop, &mut sample.event, stamp) else {
             return InputResponse::default();
         };
         let stamp = scroll.map_or(stamp, |scroll| InputStamp::Scroll(scroll.routed(&event)));
@@ -3293,6 +3261,52 @@ impl<A: HostApp> Driver<A> {
             event.with_origin(sample.origin),
             stamp,
         )
+    }
+
+    pub(super) fn rehit_released_mouse(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        device: InputDeviceId,
+        point: [f32; 2],
+    ) {
+        let Some(window) = self.session.windows.get(&id).filter(|window| {
+            !window.retiring && !window.occluded && window.lock == LockOwner::None
+        }) else {
+            return;
+        };
+        let event = if point.into_iter().all(f32::is_finite)
+            && window.input_mapping().contains_logical_point(point)
+            && !self.session.modal_blocks_window(id)
+        {
+            Mouse::Move([0.0; 2]).at(PointerId::Mouse, point)
+        } else {
+            InputEvent::PointerLeave {
+                id: PointerId::Mouse,
+            }
+        };
+        self.dispatch_native_sample(
+            event_loop,
+            id,
+            event.with_origin(InputOrigin::Programmatic),
+            InputStamp::Pointer(device, None),
+        );
+    }
+
+    pub(super) fn leave_pointer_surface(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        surface: SurfaceId,
+        (device, pointer): DockContact,
+    ) {
+        self.dispatch_surface_with_stamp(
+            event_loop,
+            id,
+            surface,
+            InputEvent::PointerLeave { id: pointer }.into(),
+            InputStamp::Pointer(device, None),
+        );
     }
 
     pub(super) fn dispatch_surface(
@@ -3429,7 +3443,10 @@ impl<A: HostApp> Driver<A> {
         else {
             return InputResponse::default();
         };
-        if self
+        if !matches!(
+            event,
+            InputEvent::PointerLeave { .. } | InputEvent::ExternalFileLeave
+        ) && self
             .session
             .surfaces
             .get(&surface)
@@ -3704,8 +3721,9 @@ impl<A: HostApp> Driver<A> {
             .active
             .and_then(|surface| host.surfaces.get_mut(&surface).map(|(ui, _)| ui.as_mut()));
         window.validate_ime_session(active_ui);
-        let (ui, _) = host.surfaces.get(&surface).expect("input surface retained");
-        window.apply_input_effects(&ui.tree, ui.cursor_with_app(surface, &self.app), false);
+        if let Some((ui, _)) = host.surfaces.get(&surface) {
+            window.apply_input_effects(&ui.tree, ui.cursor_with_app(surface, &self.app), false);
+        }
         self.commands(event_loop, commands);
         response
     }
@@ -3753,7 +3771,9 @@ impl<A: HostApp> Driver<A> {
     ) {
         self.cancel_dock_scroll(event_loop, Some(surface));
         let id = HostWindowId::PRIMARY;
-        let dock = self.session.dock.as_mut().expect("docked window");
+        let Some(dock) = &mut self.session.dock else {
+            return;
+        };
         let item = dock.item(surface);
         let captures: Vec<_> = dock
             .captures
@@ -3774,7 +3794,6 @@ impl<A: HostApp> Driver<A> {
         if file_leave {
             dock.file_target = None;
         }
-        dock.hovered.retain(|_, hovered| *hovered != item);
         for ((device, pointer), press) in captures {
             self.dispatch_native_sample(
                 event_loop,
@@ -3782,6 +3801,17 @@ impl<A: HostApp> Driver<A> {
                 InputEvent::PointerCancel { id: pointer }.into(),
                 InputStamp::Pointer(device, press),
             );
+        }
+        let hovered: Vec<_> = self
+            .session
+            .dock
+            .as_mut()
+            .into_iter()
+            .flat_map(|dock| dock.hovered.extract_if(|_, hovered| *hovered == item))
+            .map(|(contact, _)| contact)
+            .collect();
+        for contact in hovered {
+            self.leave_pointer_surface(event_loop, id, surface, contact);
         }
         if file_leave {
             self.dispatch_surface(
@@ -3798,7 +3828,9 @@ impl<A: HostApp> Driver<A> {
         event_loop: &dyn ActiveEventLoop,
         surface: Option<SurfaceId>,
     ) {
-        let dock = self.session.dock.as_mut().expect("docked window");
+        let Some(dock) = &mut self.session.dock else {
+            return;
+        };
         let cancelled: Vec<_> = if let Some(item) = surface.map(|surface| dock.item(surface)) {
             dock.scroll.retire(|receiver| {
                 matches!(receiver, ScrollReceiver::Pane(capture) if capture.placement.item == item)
@@ -3906,13 +3938,9 @@ impl<A: HostApp> Driver<A> {
         let source = stream.source;
         if let ScrollReceiver::Pane(capture) = stream.receiver
             && !finished
+            && let Some(dock) = &self.session.dock
         {
-            let surface = self
-                .session
-                .dock
-                .as_ref()
-                .expect("docked window")
-                .surface(capture.placement.item);
+            let surface = dock.surface(capture.placement.item);
             let scroll = NativeScroll {
                 sample: ScrollSample {
                     source,
@@ -3934,7 +3962,7 @@ impl<A: HostApp> Driver<A> {
         }
     }
 
-    pub(super) fn focus_changed(
+    pub(in crate::session) fn focus_changed(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         id: HostWindowId,
@@ -4029,13 +4057,14 @@ impl<A: HostApp> Driver<A> {
             .map(|(&id, _)| id)
             .collect();
         for id in windows {
+            while let Some((target, paths)) = live_window(&mut self.session.windows, id)
+                .and_then(|window| window.files.take_drop())
+            {
+                self.dispatch_bound_file_drop(event_loop, id, target, paths);
+            }
             let Some(window) = live_window(&mut self.session.windows, id) else {
                 continue;
             };
-            if let Some((target, paths, hovered)) = window.files.take_drop() {
-                self.dispatch_bound_file_drop(event_loop, id, target, paths, hovered);
-                continue;
-            }
             let cursor = window
                 .files
                 .is_hovering()
@@ -4136,28 +4165,9 @@ impl<A: HostApp> Driver<A> {
         id: HostWindowId,
         target: FileDropTarget,
         paths: Vec<PathBuf>,
-        hovered: bool,
     ) {
         let surface = target.hit.surface;
-        let previous = if let Some(dock) = self
-            .session
-            .dock
-            .as_mut()
-            .filter(|_| id == HostWindowId::PRIMARY)
-        {
-            dock.file_target.take().map(|(surface, _)| surface)
-        } else {
-            hovered.then_some(surface)
-        };
-        if let Some(previous) = previous.filter(|&previous| previous != surface) {
-            self.dispatch_surface(
-                event_loop,
-                id,
-                previous,
-                InputEvent::ExternalFileLeave.into(),
-            );
-        }
-        let response = self.dispatch_to(
+        self.dispatch_to(
             event_loop,
             id,
             Some(surface),
@@ -4168,14 +4178,6 @@ impl<A: HostApp> Driver<A> {
             .into(),
             InputStamp::FileDrop(&target),
         );
-        if response.target.is_none() && previous == Some(surface) {
-            self.dispatch_surface(
-                event_loop,
-                id,
-                surface,
-                InputEvent::ExternalFileLeave.into(),
-            );
-        }
     }
 
     #[cfg(target_os = "windows")]
@@ -4236,7 +4238,9 @@ impl<A: HostApp> Driver<A> {
         mut event: WindowEvent,
     ) {
         if matches!(event, WindowEvent::Destroyed) {
-            self.dock_window_destroyed(event_loop, native);
+            if let Some(&id) = self.session.native.get(&native) {
+                self.window_destroyed(event_loop, id);
+            }
             return;
         }
         let Some(&id) = self.session.native.get(&native) else {
@@ -4257,18 +4261,14 @@ impl<A: HostApp> Driver<A> {
         }
         if matches!(
             event,
-            WindowEvent::KeyboardInput { .. }
-                | WindowEvent::Ime(_)
+            WindowEvent::Ime(_)
                 | WindowEvent::MouseWheel { .. }
                 | WindowEvent::PinchGesture { .. }
                 | WindowEvent::RotationGesture { .. }
                 | WindowEvent::DoubleTapGesture { .. }
                 | WindowEvent::PanGesture { .. }
         ) {
-            let blocked = if matches!(
-                event,
-                WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_)
-            ) {
+            let blocked = if matches!(event, WindowEvent::Ime(_)) {
                 self.session.modal_blocks_target(id, None)
             } else {
                 self.session.modal_blocks_window(id)
@@ -4351,10 +4351,15 @@ impl<A: HostApp> Driver<A> {
                     if !popup_flush_failed && !self.close_popup_at(event_loop, id) {
                         self.drop_frame(event_loop, id);
                     }
+                    #[cfg(feature = "backend-wgpu")]
+                    if super::super::window::configuration_error_was_reported(&error) {
+                        return;
+                    }
                     self.app.on_error(id, &error.to_string());
                 }
             }
             WindowEvent::Moved(_) => {
+                window.invalidate_display_refresh();
                 self.session.record_dock_window_placement(id);
                 self.sync_popups(event_loop, id);
             }
@@ -4575,6 +4580,9 @@ impl<A: HostApp> Driver<A> {
                 if self.session.modal_blocks_window(id) && !modal_touch_cleanup(&mut touch) {
                     return;
                 }
+                if touch.phase == ContactPhase::Started {
+                    self.dismiss_popups_outside_press(event_loop, id);
+                }
                 let Some(window) = live_window(&mut self.session.windows, id) else {
                     return;
                 };
@@ -4637,6 +4645,9 @@ impl<A: HostApp> Driver<A> {
                 self.cancel_native_press(event_loop, press);
             }
             return;
+        }
+        if matches!(sample, MouseSample::Button { pressed: true, .. }) {
+            self.dismiss_popups_outside_press(event_loop, id);
         }
         let Some(window) = live_window(&mut self.session.windows, id) else {
             return;
@@ -4732,20 +4743,21 @@ impl<A: HostApp> Driver<A> {
                 if cancel_dock {
                     self.cancel_dock_mouse(event_loop, id, device);
                 }
-                self.dispatch_native_pointer(
-                    event_loop,
-                    id,
-                    InputEvent::PointerLeave {
-                        id: PointerId::Mouse,
-                    },
-                    device,
-                    self.session
-                        .drag
-                        .native
-                        .primary_press(device)
-                        .map(|press| press.id),
-                );
-                self.leave_drag_device(event_loop, id, device);
+                if !self.leave_drag_device(event_loop, id, device) {
+                    self.dispatch_native_pointer(
+                        event_loop,
+                        id,
+                        InputEvent::PointerLeave {
+                            id: PointerId::Mouse,
+                        },
+                        device,
+                        self.session
+                            .drag
+                            .native
+                            .primary_press(device)
+                            .map(|press| press.id),
+                    );
+                }
             }
             MouseSample::Button {
                 position,
@@ -4781,18 +4793,36 @@ impl<A: HostApp> Driver<A> {
     pub(super) fn route_key(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
-        id: HostWindowId,
+        source: HostWindowId,
         key: NativeKey<'_>,
     ) {
-        if native_ime_process_key(key.key) || self.session.modal_blocks_target(id, None) {
+        if native_ime_process_key(key.key) || self.session.modal_blocks_target(source, None) {
             return;
         }
+        let id = self.session.popup_keyboard_target(source);
         let cancels_drag = key.cancels_drag();
         key.dispatch(|event| {
             let consumed = InputResponse {
                 consumed: true,
                 ..Default::default()
             };
+            match &event {
+                InputEvent::KeyUp { stroke }
+                    if stroke.key == fret_core::KeyCode::Escape && self.popup_escape =>
+                {
+                    self.popup_escape = false;
+                    return consumed;
+                }
+                InputEvent::KeyDown { stroke, repeat }
+                    if stroke.key == fret_core::KeyCode::Escape =>
+                {
+                    if *repeat && self.popup_escape {
+                        return consumed;
+                    }
+                    self.popup_escape = false;
+                }
+                _ => {}
+            }
             if let Some(window) = self.session.windows.get_mut(&id)
                 && window.dock_escape
             {
@@ -4809,21 +4839,28 @@ impl<A: HostApp> Driver<A> {
                 }
             }
             let escape_pressed = cancels_drag && matches!(event, InputEvent::KeyDown { .. });
-            if escape_pressed && self.cancel_dock_pointer(event_loop, id) {
-                if let Some(window) = self.session.windows.get_mut(&id) {
-                    window.dock_escape = true;
-                }
-                return consumed;
-            }
             if self
                 .session
-                .active_mut(id)
+                .active_mut(source)
                 .is_some_and(|(window, surface, ui, _)| window.ime_owns_key(surface, ui, &event))
+                || source != id
+                    && self
+                        .session
+                        .active_mut(id)
+                        .is_some_and(|(window, surface, ui, _)| {
+                            window.ime_owns_key(surface, ui, &event)
+                        })
             {
                 return InputResponse {
                     ime_owned: true,
                     ..consumed
                 };
+            }
+            if escape_pressed && self.cancel_dock_pointer(event_loop, id) {
+                if let Some(window) = self.session.windows.get_mut(&id) {
+                    window.dock_escape = true;
+                }
+                return consumed;
             }
             if escape_pressed
                 && self
@@ -4840,6 +4877,15 @@ impl<A: HostApp> Driver<A> {
                 return consumed;
             }
             let response = self.dispatch(event_loop, id, event.clone());
+            if escape_pressed
+                && !response.consumed
+                && !response.ime_owned
+                && !response.suppressed
+                && self.dismiss_popup_on_escape(event_loop, id)
+            {
+                self.popup_escape = true;
+                return consumed;
+            }
             if !response.consumed
                 && id == HostWindowId::PRIMARY
                 && !self.session.modal_blocks_dock_chrome()
@@ -5043,7 +5089,9 @@ impl<A: HostApp> Driver<A> {
         event_loop: &dyn ActiveEventLoop,
         key: dockspace::TabKey,
     ) {
-        let dock = self.session.dock.as_mut().expect("docked window");
+        let Some(dock) = &mut self.session.dock else {
+            return;
+        };
         dock.pending_focus = key.item();
         dock.pending_reveal = key.item();
         let effects = dock.dock.drain_effects();

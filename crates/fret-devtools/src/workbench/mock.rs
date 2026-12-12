@@ -106,7 +106,7 @@ impl AutoMock {
         let events = EventTap::new(
             tree.surface_origin(mount.presenting_surface()),
             store.id(),
-            NonZeroUsize::new(512).expect("nonzero event capacity"),
+            NonZeroUsize::MIN.saturating_add(511),
         );
         Ok(Self {
             externs,
