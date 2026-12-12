@@ -327,6 +327,78 @@ pub struct WindowGpu {
 }
 
 impl WindowGpu {
+    /// Reconfigures a native swapchain after all acquired textures have been released.
+    /// Publishes the new configuration and calibration only after validation succeeds.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn reconfigure(
+        &mut self,
+        gpu: &SharedGpuContext,
+        size: [u32; 2],
+        policy: SwapchainPolicy,
+    ) -> Result<bool, GpuError> {
+        let (config, paper_white) = select_configuration(&self.surface, gpu, size, policy)?;
+        if !pollster::block_on(checked_surface_configuration(
+            &gpu.device,
+            &gpu.errors,
+            || {
+                self.surface.configure(&gpu.device, &config);
+            },
+        ))? {
+            return Ok(false);
+        }
+        let extended_linear = config.color_space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear;
+        if self.config.format != config.format || self.config.color_space != config.color_space {
+            self.pass = native_pass(&gpu.renderer, config.format, extended_linear, paper_white);
+        } else if extended_linear {
+            self.pass.set_hdr_white_scale(paper_white);
+        }
+        self.clear_color = window_clear(
+            policy.options.clear_color,
+            config.format,
+            extended_linear,
+            paper_white,
+        );
+        self.paper_white = paper_white;
+        self.config = config;
+        Ok(true)
+    }
+
+    /// Stages backdrop uniforms and records the window in the same encoder as its uploads.
+    /// Call within [`fret_wgpu::StagingUploadToken::submit_with_recording`] and acknowledge the
+    /// layer prepass after validating submission acceptance.
+    pub fn record_staged<'state>(
+        renderer: &WgpuUiRenderer,
+        state: &'state mut UiPassState,
+        upload: fret_wgpu::FrameRingUpload<'_>,
+        texture: &wgpu::Texture,
+        clear_color: wgpu::Color,
+        mut slots: impl for<'pass> FnMut(fret_wgpu::RenderSlotCall, &mut wgpu::RenderPass<'pass>),
+    ) -> Result<fret_wgpu::LayerPrepass<'state>, fret_wgpu::RenderError> {
+        let [width, height] = [texture.width(), texture.height()];
+        let fret_wgpu::FrameRingUpload { encoder, ring } = upload;
+        let layers = renderer.prepare_layers_with_ring_and_slots(
+            state,
+            fret_wgpu::FrameRingUpload { encoder, ring },
+            [width, height],
+            (
+                [0.0, 0.0, width as f32, height as f32, 0.0, 1.0],
+                [0, 0, width, height],
+            ),
+            fret_wgpu::BackdropSource::Clear(clear_color),
+            &mut slots,
+        )?;
+        ring.finish(encoder)?;
+        record_window_pass(
+            renderer,
+            layers.state(),
+            encoder,
+            texture,
+            clear_color,
+            slots,
+        )?;
+        Ok(layers)
+    }
+
     /// Records layer prepasses and the main pass. Use [`super::RenderSlots::same_pass_callback`]
     /// to dispatch only opt-in bindings during backdrop capture. A raw callback must
     /// inspect `RenderSlotCall::backdrop_prefix` to opt out of replay itself.
@@ -497,6 +569,18 @@ pub(super) fn record_window_frame(
         fret_wgpu::BackdropSource::Clear(clear_color),
         &mut slots,
     )?;
+    record_window_pass(renderer, state, encoder, texture, clear_color, slots)
+}
+
+fn record_window_pass(
+    renderer: &WgpuUiRenderer,
+    state: &UiPassState,
+    encoder: &mut wgpu::CommandEncoder,
+    texture: &wgpu::Texture,
+    clear_color: wgpu::Color,
+    slots: impl for<'pass> FnMut(fret_wgpu::RenderSlotCall, &mut wgpu::RenderPass<'pass>),
+) -> Result<(), fret_wgpu::RenderError> {
+    let extent = [texture.width(), texture.height()];
     let view = texture.create_view(&Default::default());
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {

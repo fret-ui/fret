@@ -10,7 +10,7 @@ use std::time::Duration;
 
 #[cfg(feature = "vello")]
 use fret_render::{TextureId, UiSurface, UvRect};
-use fret_wgpu::{GammaParams, WgpuUiRenderer};
+use fret_wgpu::{GammaParams, StagingRing, WgpuUiRenderer};
 
 use super::{GpuError, TextureUploadError, TextureUploads, gpu_error, textures::GpuTextureCache};
 
@@ -73,6 +73,11 @@ impl DeviceErrorState {
         }
     }
 
+    /// Retires a device after a terminal GPU failure, including allocation failure.
+    pub fn request_recovery(self: &Arc<Self>, error: impl Into<Arc<str>>) {
+        self.report(error.into(), true);
+    }
+
     fn report(self: &Arc<Self>, error: Arc<str>, lost: bool) {
         let mut status = self.lock_status();
         if self.is_lost() {
@@ -114,6 +119,42 @@ impl DeviceErrorState {
     }
 }
 
+/// Error scopes for a GPU operation that must be accepted before publishing state.
+#[derive(Debug)]
+pub struct GpuErrorScopes {
+    internal: wgpu::ErrorScopeGuard,
+    memory: wgpu::ErrorScopeGuard,
+    /// Validation scope shared with optional vector producer passes.
+    pub validation: Option<wgpu::ErrorScopeGuard>,
+}
+
+impl GpuErrorScopes {
+    pub fn new(device: &wgpu::Device) -> Self {
+        Self {
+            internal: device.push_error_scope(wgpu::ErrorFilter::Internal),
+            memory: device.push_error_scope(wgpu::ErrorFilter::OutOfMemory),
+            validation: Some(device.push_error_scope(wgpu::ErrorFilter::Validation)),
+        }
+    }
+
+    async fn resolve_async(self) -> Option<wgpu::Error> {
+        let validation = self.validation.map(wgpu::ErrorScopeGuard::pop);
+        let memory = self.memory.pop();
+        let internal = self.internal.pop();
+        let validation = match validation {
+            Some(validation) => validation.await,
+            None => None,
+        };
+        memory.await.or(validation).or(internal.await)
+    }
+
+    /// Resolves native validation without waiting for GPU execution.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn resolve(self) -> Option<wgpu::Error> {
+        pollster::block_on(self.resolve_async())
+    }
+}
+
 pub(super) async fn checked_surface_configuration(
     device: &wgpu::Device,
     errors: &Arc<DeviceErrorState>,
@@ -122,16 +163,14 @@ pub(super) async fn checked_surface_configuration(
     if errors.is_lost() {
         return Ok(false);
     }
-    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scopes = GpuErrorScopes::new(device);
     configure();
-    let validation = validation.pop();
-    let memory = memory.pop();
-    let internal = internal.pop();
-    let error = memory.await.or(validation.await).or(internal.await);
-    if let Some(error) = error {
+    if let Some(error) = scopes.resolve_async().await {
         let error_message = format!("surface configuration failed: {error}");
+        if matches!(error, wgpu::Error::OutOfMemory { .. }) {
+            errors.request_recovery(error_message);
+            return Ok(false);
+        }
         errors.report_error(error_message.as_str());
         return Err(GpuError(error_message));
     }
@@ -310,6 +349,8 @@ impl GpuOwnership {
 /// ```
 #[derive(Debug)]
 pub struct SharedGpuContext {
+    /// Reusable, 512-byte-aligned uploads owned by this device generation.
+    pub staging: StagingRing,
     /// Device backing the renderer, queue, and synchronized textures.
     pub device: wgpu::Device,
     /// Queue used for texture uploads and frame submission.
@@ -349,6 +390,18 @@ impl Drop for SharedGpuContext {
 }
 
 impl SharedGpuContext {
+    /// Drives staging remaps and completion callbacks. An unusable ring retires its device.
+    pub fn recall_staging(&mut self) -> bool {
+        if !self.errors.is_lost() && self.staging.recall().is_err() {
+            self.errors.request_recovery("staging ring device lost");
+        }
+        if self.errors.is_lost() {
+            self.staging.mark_device_lost();
+            return false;
+        }
+        true
+    }
+
     /// Publishes new texture views and queues changed pixels before frame preparation.
     pub fn sync_uploads(&mut self, uploads: &TextureUploads) -> Result<(), TextureUploadError> {
         self.textures
@@ -447,6 +500,7 @@ impl SharedGpuContext {
         };
         renderer.set_gamma(GammaParams::platform_default());
         Ok(Some(Self {
+            staging: StagingRing::new(&device),
             renderer,
             device,
             queue,

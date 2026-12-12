@@ -19,7 +19,13 @@ fn host_modules_use_canonical_fret_source() {
             let source = fs::read_to_string(path).unwrap();
             let canonical = fret_tooling::format_source(&source)
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-            assert_eq!(canonical, source, "fret fmt --check: {}", path.display());
+            let normalized = source.replace("\r\n", "\n");
+            assert_eq!(
+                canonical,
+                normalized,
+                "fret fmt --check: {}",
+                path.display()
+            );
         }
     }
 

@@ -23,7 +23,9 @@ pub use cpu::SharedCpuContext;
 #[cfg(feature = "vello")]
 pub use gpu::VectorFrame;
 #[cfg(feature = "backend-wgpu")]
-pub use gpu::{DeviceErrorState, SharedGpuConfig, SharedGpuContext};
+pub use gpu::{
+    DeviceErrorState, GpuErrorScopes, SharedGpuConfig, SharedGpuContext, WindowSubmissions,
+};
 #[cfg(feature = "backend-wgpu")]
 pub use swapchain::DisplayColor;
 

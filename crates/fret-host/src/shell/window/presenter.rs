@@ -1,16 +1,20 @@
 use fret_render::Color;
+#[cfg(feature = "backend-wgpu")]
+use std::time::Instant;
 use winit::{dpi::PhysicalSize, event::SurfaceSizeWriter, window::Theme};
 
 use super::super::HostConfig;
 #[cfg(feature = "backend-wgpu")]
-use super::super::SharedGpuContext;
+use super::super::{HostError, SharedGpuContext};
 #[cfg(all(test, feature = "backend-wgpu"))]
 use super::SurfaceCoordinates;
 use super::{NativeWindow, window_seam::clamped_pixels};
 #[cfg(feature = "backend-wgpu")]
-use crate::surface::GpuOptions;
-#[cfg(feature = "backend-wgpu")]
 pub(in crate::session) use crate::surface::WindowGpu;
+#[cfg(feature = "backend-wgpu")]
+use crate::surface::{
+    BackoffAction, GpuOptions, SurfaceAcquireOutcome, SurfaceBackoff, SwapchainPolicy,
+};
 use fret_core::{UiScalePolicy, UiScaleSnap};
 
 #[derive(Clone, Copy)]
@@ -65,6 +69,52 @@ fn configured_pixels(size: PhysicalSize<u32>, config: &wgpu::SurfaceConfiguratio
     [size.width.min(config.width), size.height.min(config.height)]
 }
 
+#[cfg(feature = "backend-wgpu")]
+#[derive(Default)]
+pub(in crate::session) struct SurfaceSchedule {
+    backoff: SurfaceBackoff,
+    pub(in crate::session) retry_at: Option<Instant>,
+    pub(in crate::session) reconfigure_at: Option<Instant>,
+}
+
+#[cfg(feature = "backend-wgpu")]
+impl SurfaceSchedule {
+    pub(in crate::session) fn advance(
+        &mut self,
+        outcome: SurfaceAcquireOutcome,
+        now: Instant,
+    ) -> BackoffAction {
+        let action = self.backoff.advance(outcome);
+        match action {
+            BackoffAction::Present
+            | BackoffAction::SuspendUntilVisible
+            | BackoffAction::RecreateDevice => {
+                self.retry_at = None;
+                self.reconfigure_at = None;
+            }
+            BackoffAction::PresentAndReconfigureImmediate | BackoffAction::ReconfigureImmediate => {
+                self.reconfigure_at = Some(now);
+            }
+            BackoffAction::PresentThenRetryReconfigureAfter(delay) => {
+                self.reconfigure_at.get_or_insert(now + delay);
+            }
+            BackoffAction::RetryAfter(delay) => {
+                let retry = now + delay;
+                self.retry_at = Some(retry);
+                match outcome {
+                    SurfaceAcquireOutcome::Outdated => self.reconfigure_at = Some(retry),
+                    SurfaceAcquireOutcome::SurfaceLost => self.reconfigure_at = None,
+                    _ => {}
+                }
+            }
+            BackoffAction::RecreateSurface => {
+                self.reconfigure_at = None;
+            }
+        }
+        action
+    }
+}
+
 impl NativeWindow {
     pub(in crate::session) fn resize(&mut self, size: PhysicalSize<u32>, limit: Option<u32>) {
         self.inner_size = size;
@@ -75,6 +125,8 @@ impl NativeWindow {
             #[cfg(feature = "backend-wgpu")]
             {
                 self.surface_dirty = true;
+                self.surface_schedule = SurfaceSchedule::default();
+                self.pacing.reset();
             }
             #[cfg(feature = "backend-cpu")]
             if let Some(cpu) = &mut self.cpu {
@@ -82,37 +134,79 @@ impl NativeWindow {
             }
         }
         if !pixels.contains(&0) {
+            #[cfg(feature = "backend-wgpu")]
+            if self.occluded {
+                self.occluded = false;
+                self.surface_schedule = SurfaceSchedule::default();
+                self.pacing.reset();
+            }
             self.request_redraw();
         }
     }
 
     #[cfg(feature = "backend-wgpu")]
-    pub(in crate::session) fn refresh_surface(&mut self, gpu: &SharedGpuContext) {
-        self.surface_dirty = true;
-        self.resize(
-            self.window.surface_size(),
-            Some(gpu.device.limits().max_texture_dimension_2d),
-        );
+    pub(in crate::session) fn swapchain_policy(&self) -> SwapchainPolicy {
+        let options = self.options.gpu();
+        if self.popup.is_some() {
+            SwapchainPolicy::transient(options)
+        } else {
+            SwapchainPolicy::new(options)
+        }
     }
 
     #[cfg(feature = "backend-wgpu")]
-    pub(in crate::session) fn configure_surface(&mut self, gpu: &SharedGpuContext) {
-        let [width, height] = self.coordinates.pixels;
-        if self.surface_dirty
-            && width != 0
-            && height != 0
-            && let Some(graphics) = &mut self.gpu
-            && gpu
-                .errors
-                .if_live(|| {
-                    graphics.config.width = width;
-                    graphics.config.height = height;
-                    graphics.surface.configure(&gpu.device, &graphics.config);
-                })
-                .is_some()
-        {
-            self.surface_dirty = false;
+    pub(in crate::session) fn configure_surface(
+        &mut self,
+        gpu: &SharedGpuContext,
+        now: Instant,
+    ) -> Result<bool, HostError> {
+        let scheduled = self
+            .surface_schedule
+            .reconfigure_at
+            .is_some_and(|at| at <= now);
+        if self.surface_dirty || scheduled {
+            let policy = self.swapchain_policy();
+            if let Some(graphics) = &mut self.gpu {
+                // Consume the timed wake once. Retain dirty state until configuration succeeds.
+                self.surface_schedule.reconfigure_at = None;
+                self.surface_dirty = true;
+                let size = self.window.surface_size();
+                if size.width == 0 || size.height == 0 {
+                    self.resize(size, None);
+                    return Ok(false);
+                }
+                if !graphics.reconfigure(gpu, size.into(), policy)? {
+                    return Ok(false);
+                }
+                self.inner_size = size;
+                let pixels = configured_pixels(size, &graphics.config);
+                if self.coordinates.pixels != pixels {
+                    self.coordinates.pixels = pixels;
+                    self.extracted = None;
+                }
+                self.surface_dirty = false;
+            }
         }
+        Ok(!gpu.errors.is_lost())
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    pub(in crate::session) fn surface_wake(&mut self, now: Instant) -> Option<Instant> {
+        match self.surface_schedule.retry_at {
+            Some(at) if at > now => return Some(at),
+            Some(_) => {
+                self.surface_schedule.retry_at = None;
+                self.request_redraw();
+            }
+            None => {}
+        }
+        if let Some(at) = self.surface_schedule.reconfigure_at {
+            if at > now {
+                return Some(at);
+            }
+            self.request_redraw();
+        }
+        None
     }
 
     pub(in crate::session) fn scale_factor_changed(
@@ -155,10 +249,83 @@ impl NativeWindow {
         self.gpu = Some(graphics);
         self.surface_dirty = false;
         self.extracted = None;
-        self.request_redraw();
     }
 }
 
 #[cfg(all(test, feature = "backend-wgpu"))]
 #[path = "../../../tests/support/native_gpu_window.rs"]
 mod native_gpu_window;
+
+#[cfg(all(test, feature = "backend-wgpu"))]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn suboptimal_frames_keep_presenting_without_postponing_reconfiguration() {
+        use BackoffAction::*;
+        use SurfaceAcquireOutcome as Outcome;
+
+        let now = Instant::now();
+        let mut schedule = SurfaceSchedule::default();
+        assert_eq!(
+            schedule.advance(Outcome::Suboptimal, now),
+            PresentAndReconfigureImmediate
+        );
+        assert_eq!(schedule.reconfigure_at.take(), Some(now));
+
+        let delay = SurfaceBackoff::MIN_RETRY;
+        assert_eq!(
+            schedule.advance(Outcome::Suboptimal, now),
+            PresentThenRetryReconfigureAfter(delay)
+        );
+        assert_eq!(
+            schedule.advance(Outcome::Suboptimal, now + Duration::from_millis(1)),
+            PresentThenRetryReconfigureAfter(delay * 2)
+        );
+        assert_eq!(schedule.reconfigure_at, Some(now + delay));
+        assert_eq!(schedule.retry_at, None);
+        assert_eq!(schedule.advance(Outcome::Ok, now + delay), Present);
+        assert_eq!(schedule.reconfigure_at, None);
+    }
+
+    #[test]
+    fn timeout_parks_until_its_deadline_and_occlusion_clears_timed_work() {
+        use BackoffAction::*;
+        use SurfaceAcquireOutcome as Outcome;
+
+        let now = Instant::now();
+        let delay = SurfaceBackoff::MIN_RETRY;
+        let mut schedule = SurfaceSchedule::default();
+        assert_eq!(schedule.advance(Outcome::Timeout, now), RetryAfter(delay));
+        assert_eq!(schedule.retry_at, Some(now + delay));
+        assert_eq!(schedule.reconfigure_at, None);
+        assert_eq!(
+            schedule.advance(Outcome::Outdated, now + delay),
+            ReconfigureImmediate
+        );
+        assert_eq!(schedule.reconfigure_at, Some(now + delay));
+        assert_eq!(
+            schedule.advance(Outcome::Occluded, now + delay),
+            SuspendUntilVisible
+        );
+        assert_eq!((schedule.retry_at, schedule.reconfigure_at), (None, None));
+        assert_eq!(schedule.advance(Outcome::Ok, now + delay * 2), Present);
+    }
+
+    #[test]
+    fn wide_sdr_survives_the_native_options_snapshot() {
+        let config = HostConfig {
+            display_color: crate::surface::DisplayColor::WideSdr,
+            ..Default::default()
+        };
+        let options = WindowOptions::from(&config).gpu();
+        let normal = SwapchainPolicy::new(options);
+        let popup = SwapchainPolicy::transient(options);
+        assert_eq!((normal.max_frame_latency, popup.max_frame_latency), (2, 1));
+        for policy in [normal, popup] {
+            assert_eq!(policy.options.color, crate::surface::DisplayColor::WideSdr);
+        }
+    }
+}
