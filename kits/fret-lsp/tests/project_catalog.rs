@@ -1,11 +1,11 @@
-#[allow(dead_code)]
-mod support;
+#[path = "support/session.rs"]
+mod session;
 
 use std::{fs, path::Path};
 
 use fret_data::{patch::CustomTagSpec, schema::PartSpec};
 use serde_json::json;
-use support::{Session, at, uri};
+use session::{Session, at, uri};
 
 const ENTRY: &str = include_str!("../../fret-cli/tests/fixtures/custom_control/main.fret");
 const MANIFEST: &str = include_str!("../../fret-cli/tests/fixtures/custom_control/fret.toml");
