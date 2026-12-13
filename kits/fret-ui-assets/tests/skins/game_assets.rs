@@ -2,16 +2,20 @@ use std::{sync::Arc, time::Duration};
 
 use fret_core::{
     NodeId, UiTree,
-    layout::{Direction, Length, ViewportMetrics},
+    layout::{Direction, Length},
     semantics::{AriaCurrent, SemanticsRole},
     text::Blob,
     value::NodeKey,
 };
 use fret_data::asset::AssetProvider;
-use fret_data::{ColorScheme, DataStore, SurfaceEnvironment, UiBlueprint, UiValue};
+use fret_data::{ColorScheme, DataStore, UiBlueprint, UiValue};
 use fret_render::{Color, Rect};
 use fret_test::{Finder, FretTester, golden::CpuGoldenRenderer};
 use fret_ui_assets::{AssetKind, BuiltinAssetProvider};
+
+use crate::craft_harness::{
+    keyed as node, luminance, publish_environment, record, surface_environment,
+};
 
 const PACKAGE: &str = "@fret_ui/game";
 const GAME_FIXTURE: &[u8] = br#"@fret(1)
@@ -112,15 +116,6 @@ fn fixture(source: &[u8]) -> UiBlueprint {
     crate::package_fixtures::fixture(std::str::from_utf8(source).unwrap())
 }
 
-fn record<const N: usize>(fields: [(&str, UiValue); N]) -> UiValue {
-    UiValue::Object(Arc::new(
-        fields
-            .into_iter()
-            .map(|(name, value)| (name.into(), value))
-            .collect(),
-    ))
-}
-
 fn player(id: u64, rank: i64, callsign: &str) -> UiValue {
     record([
         ("id", id.into()),
@@ -202,12 +197,6 @@ fn mount(blueprint: UiBlueprint, name: &str, size: (f32, f32), store: DataStore)
 
 fn pump(ui: &mut FretTester) {
     ui.pump(Duration::ZERO).unwrap();
-}
-
-fn node(ui: &FretTester, key: &str) -> NodeId {
-    ui.tree
-        .find_by_key(ui.root(), key)
-        .unwrap_or_else(|| panic!("missing {key}"))
 }
 
 fn matching_text(ui: &FretTester, label: &str) -> impl Iterator<Item = NodeId> {
@@ -436,13 +425,11 @@ export component Palette() {
         DataStore::new(),
     );
     let token = |ui: &FretTester, name: &str| ui.tree.style(node(ui, name)).unwrap().background;
-    let luminance = |color: Color| 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
     let over_white = |color: Color| luminance(color) * color.a + (1.0 - color.a);
     for (high_contrast, theme) in [(false, "desktop"), (true, "high_contrast")] {
-        let mut environment = SurfaceEnvironment::new(ViewportMetrics::new(size.into()), 1.0, 1.0);
+        let mut environment = surface_environment(size.into());
         environment.high_contrast = high_contrast;
-        ui.store
-            .set_surface_environment(&ui.tree, ui.root(), environment);
+        publish_environment(&mut ui, environment);
         pump(&mut ui);
         let panel = token(&ui, "panel");
         assert_eq!(
@@ -500,10 +487,9 @@ fn pause_projects_actions_and_honors_reduced_transparency() {
         }),
         "resume action: {output:?}"
     );
-    let mut environment = SurfaceEnvironment::new(ViewportMetrics::new(size.into()), 1.0, 1.0);
+    let mut environment = surface_environment(size.into());
     environment.reduced_transparency = true;
-    ui.store
-        .set_surface_environment(&ui.tree, ui.root(), environment);
+    publish_environment(&mut ui, environment);
     set(
         &mut ui.store,
         "reduced_transparency",
@@ -714,11 +700,9 @@ export component PIE() {
     set(&mut store, "dark_palette", true);
     set(&mut store, "tv_viewport", false);
     let mut ui = mount(blueprint, "PIE", size, store);
-    let mut environment = SurfaceEnvironment::new(ViewportMetrics::new(size.into()), 1.0, 1.0);
+    let mut environment = surface_environment(size.into());
     environment.color_scheme = Some(ColorScheme::Dark);
-    let root = ui.root();
-    ui.store
-        .set_surface_environment(&ui.tree, root, environment);
+    publish_environment(&mut ui, environment);
     pump(&mut ui);
     let status = text_node(&ui, "Scene ready");
     let studio = ui.tree.parent(status).unwrap();
@@ -740,16 +724,14 @@ export component PIE() {
     assert_eq!(background(&ui, studio), studio_dark);
     environment.color_scheme = Some(ColorScheme::Light);
     set(&mut ui.store, "dark_palette", false);
-    ui.store
-        .set_surface_environment(&ui.tree, root, environment);
+    publish_environment(&mut ui, environment);
     pump(&mut ui);
     assert_eq!(background(&ui, studio), Color::from_hex("#DFDFE3").unwrap());
     assert_eq!(background(&ui, game), game_panel);
     assert_eq!(background(&ui, swatch), game_panel);
 
     environment.high_contrast = true;
-    ui.store
-        .set_surface_environment(&ui.tree, root, environment);
+    publish_environment(&mut ui, environment);
     pump(&mut ui);
     assert_eq!(background(&ui, studio), Color::from_hex("#050506").unwrap());
     assert_eq!(background(&ui, game), Color::BLACK);

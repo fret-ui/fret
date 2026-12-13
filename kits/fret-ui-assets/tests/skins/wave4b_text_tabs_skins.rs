@@ -5,17 +5,19 @@ use fret_core::{
     EditPhase, InputEvent, KeyCode, KeyStroke, NodeId, PointerButton, PointerId, PseudoState,
     UiAction,
     input::{PointerPhase, ShortcutPlatform},
-    layout::ViewportMetrics,
     paint::PaintCache,
     semantics::SemanticsRole,
     text::TextLayoutCache,
 };
 use fret_data::frame::{SettlementOutcome, SurfaceFrame};
-use fret_data::{DataStore, SurfaceEnvironment, UiValue};
+use fret_data::{DataStore, UiValue};
 use fret_render::{Color, Corners};
 use fret_test::{Finder, FretTester};
 
-use super::common::unique;
+use super::common::{mount_app_fixture, unique};
+use crate::craft_harness::{
+    contrast_ratio, keyed, luminance, publish_environment, surface_environment,
+};
 
 fn mount(palette: &str, declarations: &str, body: &str, width: f32) -> FretTester {
     mount_with_store(palette, declarations, body, width, DataStore::new())
@@ -28,54 +30,16 @@ fn mount_with_store(
     width: f32,
     store: DataStore,
 ) -> FretTester {
-    let palette_module = palette.replace('-', "_");
-    let source = format!(
-        r#"@fret(1)
-import "@fret_ui/app"
-import {{ {palette_module} }} from "@fret_ui/app/themes/{palette_module}.fret"
-{declarations}
-export component Fixture() {{
-    col(w: {width}px, pad: 8px, gap: 8px, bg: $AppTokens.surface.base)
-        @theme(apply: {palette_module}) {{
-        {body}
-    }}
-}}
-"#
-    );
-    let blueprint = crate::package_fixtures::fixture(&source);
-    let mut ui = FretTester::mount_with_options(
-        blueprint,
-        "Fixture",
-        (width, 720.0),
-        fret_base::CONTROL_TAGS,
-        store,
-        Default::default(),
-    )
-    .unwrap();
-    let mut environment = SurfaceEnvironment::new(ViewportMetrics::new([width, 720.0]), 1.0, 1.0);
+    let mut ui = mount_app_fixture(palette, declarations, body, (width, 720.0), store);
+    let mut environment = surface_environment([width, 720.0]);
     environment.high_contrast = palette == "high-contrast";
-    ui.store
-        .set_surface_environment(&ui.tree, ui.root(), environment);
+    publish_environment(&mut ui, environment);
     ui.pump(Duration::ZERO).unwrap();
     ui
 }
 
-fn keyed(ui: &FretTester, key: &str) -> NodeId {
-    ui.tree
-        .find_by_key(ui.root(), key)
-        .unwrap_or_else(|| panic!("missing {key}"))
-}
-
 fn descendants(ui: &FretTester, key: &str) -> Vec<NodeId> {
     Finder::Key(key).find(&ui.snapshot())
-}
-
-fn luminance(color: Color) -> f32 {
-    0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
-}
-
-fn contrast(a: f32, b: f32) -> f32 {
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 #[test]
@@ -182,7 +146,7 @@ TextArea(value: "Editable")
         let selection = ui.tree.text_style(editor).unwrap().selection_color.unwrap();
         let selection_bg =
             luminance(selection) * selection.a + luminance(background) * (1.0 - selection.a);
-        let ratio = contrast(luminance(ink), selection_bg);
+        let ratio = contrast_ratio(luminance(ink), selection_bg);
         assert!(ratio >= 4.5, "{editor_key}: {ratio:.3}:1");
         assert_eq!(ink, ui.tree.style(editable).unwrap().text_color);
     }
@@ -261,8 +225,11 @@ fn text_area_editor_colors_and_stationary_danger_ring_cover_all_palettes() {
         let selection_bg = luminance(selection) * selection.a + bg * (1.0 - selection.a);
         let ink = ui.tree.style(editor).unwrap().text_color;
         assert_eq!(text.caret_color, Some(ink));
-        assert!(contrast(placeholder, bg) >= 4.5, "{palette}");
-        assert!(contrast(luminance(ink), selection_bg) >= 4.5, "{palette}");
+        assert!(contrast_ratio(placeholder, bg) >= 4.5, "{palette}");
+        assert!(
+            contrast_ratio(luminance(ink), selection_bg) >= 4.5,
+            "{palette}"
+        );
 
         ui.click(&Finder::Key("text_area"), true).unwrap();
         ui.dispatch(InputEvent::TextCommit("Line of notes\n".repeat(32).into()));
@@ -457,9 +424,8 @@ fn number_field_renders_one_selectable_rejection_message() {
 #[test]
 fn search_hover_keeps_the_focus_border_with_a_direct_high_contrast_import() {
     let mut ui = mount("high-contrast", "", r#"SearchInput(query: "")"#, 240.0);
-    let environment = SurfaceEnvironment::new(ViewportMetrics::new([240.0, 720.0]), 1.0, 1.0);
-    ui.store
-        .set_surface_environment(&ui.tree, ui.root(), environment);
+    let environment = surface_environment([240.0, 720.0]);
+    publish_environment(&mut ui, environment);
     ui.pump(Duration::ZERO).unwrap();
     let editor = keyed(&ui, "search_input");
     let frame = ui.tree.parent(editor).unwrap();
@@ -702,7 +668,7 @@ Card() {
     ui.pump(Duration::from_millis(100)).unwrap();
     let hover = ui.tree.style(unselected).unwrap().background;
     assert_ne!(hover, strip);
-    assert!(contrast(luminance(Color::WHITE), luminance(hover)) >= 7.0);
+    assert!(contrast_ratio(luminance(Color::WHITE), luminance(hover)) >= 7.0);
 
     let collapsible = keyed(&ui, "collapsible_toggle");
     let card = keyed(&ui, "card");
@@ -736,7 +702,7 @@ Card() {
             ui.tree.key(target).unwrap(),
             ui.tree.pseudo_state(target)
         );
-        assert!(contrast(luminance(Color::WHITE), luminance(pressed)) >= 7.0);
+        assert!(contrast_ratio(luminance(Color::WHITE), luminance(pressed)) >= 7.0);
         ui.dispatch(PointerPhase::Up(button).at(PointerId::Mouse, point));
         ui.pump(Duration::from_millis(200)).unwrap();
     }

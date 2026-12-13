@@ -1,3 +1,5 @@
+use crate::craft_harness::{keyed, luminance};
+
 use std::borrow::Cow;
 
 use fret_base::{CONTROL_TAGS, PartId};
@@ -79,13 +81,6 @@ export component Story() {{
     let mut ui = FretTester::mount(blueprint, "Story", size, CONTROL_TAGS).unwrap();
     ui.pump_until_settled().unwrap();
     ui
-}
-
-#[track_caller]
-fn keyed(ui: &FretTester, key: &str) -> NodeId {
-    ui.tree
-        .find_by_key(ui.root(), key)
-        .unwrap_or_else(|| panic!("missing {key}"))
 }
 
 #[track_caller]
@@ -440,7 +435,6 @@ fn curtain_default_loading_text_meets_contrast() {
     assert_eq!(bounds(&ui, curtain), Rect::new(0.0, 0.0, 640.0, 360.0));
     let text = ui.tree.style(label).unwrap().text_color;
     let surface = ui.tree.style(curtain).unwrap().background;
-    let luminance = |color: Color| color.r * 0.2126 + color.g * 0.7152 + color.b * 0.0722;
     assert_eq!(surface, Color::from_srgb8(6, 11, 18, 255));
     assert_eq!(text.a, 1.0);
     assert!((luminance(text) + 0.05) / (luminance(surface) + 0.05) >= 4.5);

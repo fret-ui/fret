@@ -1,0 +1,386 @@
+fn app_gallery_source(theme: &str) -> String {
+    format!(
+        r#"@fret(1)
+
+import {{ Gallery }} from "@fret_ui/app/gallery.fret"
+import {{ {theme} }} from "@fret_ui/app/themes/{theme}.fret"
+
+export component Scene() {{
+    Gallery(w: 100%, h: 100%) @theme(apply: {theme})
+}}
+"#
+    )
+}
+
+fn collect_property_rows(ui: &FretTester) -> Vec<NodeId> {
+    ui.mounted()
+        .unwrap()
+        .live_nodes()
+        .filter(|&id| {
+            matches!(ui.mounted().unwrap().part(id), Some("property" | "vector"))
+                && ui.tree.is_painted(id)
+        })
+        .collect()
+}
+
+#[test]
+fn studio_gallery_property_rows_never_overlap_across_viewports_themes_and_text_scales() {
+    CraftMatrix::new(&[
+        MatrixCase::new([672, 560]),
+        MatrixCase::new([1220, 860]),
+        MatrixCase::new([672, 560]).text_scale(2.0),
+    ])
+    .run(
+        &[("Light", true), ("Dark", false), ("HighContrast", false)],
+        |palette, _| {
+            format!(
+                r#"@fret(1)
+
+import {{ Gallery }} from "@fret_ui/studio/gallery.fret"
+
+export component Scene() {{
+    Gallery(w: $view.w, h: $view.h, palette: .{palette})
+}}
+"#
+            )
+        },
+        |capture_narrow, case, mut ui, label| {
+            let MatrixCase {
+                viewport,
+                text_scale: scale,
+                ..
+            } = case;
+            let track_label = required_text(&ui, "Tracks");
+            let ruler = ui.tree.parent(track_label).unwrap();
+            let [_, ruler_track]: [_; 2] = ui.tree.children(ruler).try_into().unwrap();
+            let sheet = ui.tree.parent(ruler).unwrap();
+            let [_, body]: [_; 2] = ui.tree.children(sheet).try_into().unwrap();
+            let tracks = ui.tree.children(body)[0];
+            let pane_clip =
+                std::iter::successors(ui.tree.parent(sheet), |&node| ui.tree.parent(node))
+                    .find(|&node| ui.tree.clip_axes(node)[1]);
+            let asset_grid = only(&ui, Finder::Key("grid"));
+            assert_layout_with_clip_exceptions(
+                &mut ui,
+                viewport,
+                scale,
+                label,
+                |tree, node, container, [left, top, right, bottom]| {
+                    // Ruler ticks may extend horizontally beyond the track at either end.
+                    if container == ruler_track
+                        && tree.parent(node) == Some(ruler_track)
+                        && top == 0.0
+                        && bottom == 0.0
+                    {
+                        return true;
+                    }
+                    if viewport != [672, 560] || scale != 2.0 {
+                        return false;
+                    }
+                    // The fixed dope sheet can extend below the split pane at this size.
+                    if Some(container) == pane_clip
+                        && std::iter::successors(Some(node), |&node| tree.parent(node))
+                            .any(|node| node == sheet)
+                        && left == 0.0
+                        && top == 0.0
+                        && right == 0.0
+                    {
+                        return true;
+                    }
+                    // The fixed track rows center their text even when its line box is taller.
+                    if container == tracks
+                        && tree.parent(node).and_then(|row| tree.parent(row)) == Some(tracks)
+                        && tree.text_content(node).is_some()
+                        && left == 0.0
+                        && right == 0.0
+                    {
+                        return true;
+                    }
+                    // The tile previews clip the thumbnail icon and kind label within the tile.
+                    tree.parent(container) == Some(asset_grid)
+                        && tree.children(container).first().copied() == tree.parent(node)
+                },
+            );
+
+            // Adjacent PropertyRow siblings inside the same parent must never overlap vertically.
+            let rows = collect_property_rows(&ui);
+            assert_eq!(rows.len(), 5, "{label}: expected all Studio property rows");
+            for name in [
+                "Position",
+                "Focal length",
+                "Tint",
+                "Preview Mesh",
+                "Source Mesh",
+            ] {
+                assert!(
+                    ui.tree.node_ids().any(|node| {
+                        ui.tree
+                            .text_content(node)
+                            .is_some_and(|text| text.as_str() == name)
+                            && std::iter::successors(ui.tree.parent(node), |&parent| {
+                                ui.tree.parent(parent)
+                            })
+                            .any(|parent| rows.contains(&parent))
+                    }),
+                    "{label}: missing property row {name}"
+                );
+            }
+            for &row in &rows {
+                required_bounds(&ui, row);
+            }
+            for (i, &a) in rows.iter().enumerate() {
+                let pa = ui.tree.parent(a);
+                let ba = required_bounds(&ui, a);
+                for &b in &rows[i + 1..] {
+                    if ui.tree.parent(b) == pa {
+                        let bb = required_bounds(&ui, b);
+                        assert!(
+                            !rects_overlap(ba, bb, 0.5),
+                            "{label}: sibling PropertyRows overlap: {ba:?} vs {bb:?}"
+                        );
+                    }
+                }
+            }
+
+            let keyed = required_bounds(&ui, required_text(&ui, "Keyed"));
+            let focal = required_bounds(&ui, required_text(&ui, "Focal length"));
+            assert!(
+                keyed.y + keyed.height <= focal.y + 0.25,
+                "{label}: 'Keyed' ({keyed:?}) overlaps 'Focal length' ({focal:?})"
+            );
+            if *capture_narrow && scale == 2.0 {
+                ui.pump(Duration::ZERO).unwrap();
+                capture_fixture(&mut ui, "studio-gallery-narrow-2x.png");
+            }
+        },
+    );
+}
+
+#[test]
+fn app_gallery_craft_defaults_and_layout_hold_across_themes_directions_and_scales() {
+    CraftMatrix::new(&[
+        MatrixCase::new([1220, 860]),
+        MatrixCase::new([672, 560]),
+        MatrixCase::new([1220, 860]).direction(Direction::Rtl),
+        MatrixCase::new([1220, 860]).text_scale(2.0),
+    ])
+    .layout(LayoutCheck::ValidRects)
+    .run(
+        &[("light", ()), ("dark", ()), ("high_contrast", ())],
+        |theme, _| app_gallery_source(theme),
+        |_, _, ui, label| {
+            // RenderQuality default: Balanced is checked with visible dot; Draft/High unchecked.
+            let radio = |name| {
+                let matches = Finder::Label(name)
+                    .and(Finder::Role(SemanticsRole::RadioButton))
+                    .within(
+                        Finder::Label("Render quality")
+                            .and(Finder::Role(SemanticsRole::RadioGroup)),
+                    )
+                    .find(&ui.snapshot());
+                assert_eq!(matches.len(), 1, "{label}: missing radio {name}");
+                matches[0]
+            };
+            let balanced = radio("Balanced");
+            assert!(
+                ui.tree
+                    .pseudo_state(balanced)
+                    .contains(PseudoState::CHECKED),
+                "{label}: Balanced must start checked"
+            );
+            let dot = ui.tree.find_by_key(balanced, "radio_dot").unwrap();
+            assert_eq!(
+                ui.tree.style(dot).unwrap().opacity,
+                1.0,
+                "{label}: Balanced dot"
+            );
+            for other_name in ["Draft", "High"] {
+                let other = radio(other_name);
+                assert!(
+                    !ui.tree.pseudo_state(other).contains(PseudoState::CHECKED),
+                    "{label}: {other_name} must start unchecked"
+                );
+                let other_dot = ui.tree.find_by_key(other, "radio_dot").unwrap();
+                assert_eq!(
+                    ui.tree.style(other_dot).unwrap().opacity,
+                    0.0,
+                    "{label}: {other_name} dot"
+                );
+            }
+
+            // Form submit button spans full form width in Gallery.
+            let [submit]: [_; 1] = Finder::Label("Apply settings")
+                .and(Finder::Role(SemanticsRole::Button))
+                .find(&ui.snapshot())
+                .try_into()
+                .expect("Apply settings button");
+            let submit_bounds = ui.tree.bounds(submit).unwrap();
+            let form_bounds = ui.tree.bounds(ui.tree.parent(submit).unwrap()).unwrap();
+            assert!(
+                submit_bounds.width >= form_bounds.width * 0.85,
+                "{label}: Apply settings ({submit_bounds:?}) should span form ({form_bounds:?})"
+            );
+        },
+    );
+}
+
+#[test]
+fn official_galleries_keep_readable_text_contrast_across_all_themes() {
+    CraftMatrix::new(&[MatrixCase::new([1220, 860])]).run_with_setup(
+        &[
+            ("app/light", ("light", false)),
+            ("app/dark", ("dark", false)),
+            ("app/high-contrast", ("high_contrast", true)),
+        ],
+        |_, &(theme, _)| app_gallery_source(theme),
+        |&(_, high_contrast), _, scene| scene.high_contrast(high_contrast),
+        |&(_, high_contrast), case, mut ui, label| {
+            let [group] = Finder::Label("Gallery section")
+                .and(Finder::Role(SemanticsRole::RadioGroup))
+                .find(&ui.snapshot())
+                .try_into()
+                .expect("Gallery section RadioGroup");
+            let section_path = ui
+                .mounted()
+                .unwrap()
+                .write_binding(group, "value")
+                .expect("Gallery section binding")
+                .path;
+            for section in [1u64, 2, 3] {
+                assert!(
+                    ui.store
+                        .commit_local_value(section_path, section.into())
+                        .is_some()
+                );
+                ui.pump(Duration::ZERO).unwrap();
+                assert_drawlist_text_contrast(
+                    &mut ui,
+                    case.viewport,
+                    &format!("{label}/section-{section}"),
+                    high_contrast,
+                    16.0,
+                );
+            }
+        },
+    );
+
+    CraftMatrix::new(&[MatrixCase::new([1280, 760])])
+        .text_contrast()
+        .run_with_setup(
+            &[
+                ("studio/dark", (".Dark", false)),
+                ("studio/light", (".Light", false)),
+                ("studio/slate", (".Slate", false)),
+                ("studio/high-contrast", (".HighContrast", true)),
+            ],
+            |_, &(palette_expr, _)| {
+                format!(
+                    r#"@fret(1)
+
+import {{ Gallery }} from "@fret_ui/studio/gallery.fret"
+
+export component Scene() {{
+    Gallery(palette: {palette_expr})
+}}
+"#
+                )
+            },
+            |&(_, high_contrast), _, scene| scene.high_contrast(high_contrast),
+            |_, _, _, _| {},
+        );
+
+    // Standalone dark-mode & open-overlay check:
+    // Mounting components on a bare dark root (without caller-supplied `color:`) and opening
+    // Dialog/Popover/Sheet/Drawer/Menu/CommandPalette proves every component owns its foreground
+    // token ink through overridable skins.
+    let standalone_dark = r#"@fret(1)
+
+import {
+    Accordion, Alert, AppTokens, Badge, Breadcrumb, Button, CapacityMeter, Card, Checkbox,
+    CheckboxGroup, Collapsible, CommandPalette, ConfirmDialog, Dialog, Drawer, EmptyState,
+    Fieldset, FileDropzone, Frame, HoverCard, Input, Kbd, Menu, Meter, NumberField, Pagination,
+    Popover, ProgressBar, RadioGroup, Select, Sheet, Slider, SparkBar, Spinner, Stepper, Switch,
+    Tabs, Tag, Toggle, Tooltip, dark,
+} from "@fret_ui/app"
+
+export component Scene() {
+    state text_val: String = "Atlas"
+    state num_val: Number? = 8.0
+    state checked: Bool? = true
+    state on_val: Bool = true
+    state slider_val: Number = 50.0
+    state page: Int = 1
+    state tab: RowKey? = 1u64
+    state acc: RowKey? = 1u64
+    state open_col: Bool = true
+    state open_dlg: Bool = true
+    state open_pop: Bool = true
+    state open_sheet: Bool = false
+    state open_drawer: Bool = false
+    state open_confirm: Bool = false
+    state open_cmd: Bool = false
+    state choice: RowKey? = 1u64
+    state checks: List<RowKey> = [1u64]
+    col(w: 100%, h: 100%, pad: 12dp, gap: 8dp, bg: $AppTokens.surface.base) @theme(apply: dark) {
+        Frame(title: "Frame title", description: "Frame desc") {
+            Input(label: "Project name", description: "Export folder", value <=> text_val)
+            NumberField(label: "Samples", value <=> num_val, min: 1, max: 64)
+            Select::<RowKey>(label: "Quality", options: [{ id: 1u64, label: "High" }], selected <=> choice)
+            Slider(label: "Scale", value <=> slider_val)
+            Checkbox(label: "Show grid", checked <=> checked)
+            CheckboxGroup(items: [{ id: 1u64, label: "Alpha" }], selected <=> checks)
+            RadioGroup(items: [{ id: 1u64, label: "Fast" }], selected <=> choice)
+            Switch(label: "Auto-save", checked <=> on_val)
+            Toggle(label: "Snap", checked <=> on_val)
+            Button(label: "Apply")
+            Badge(label: "Ready", tone: .Success)
+            Tag(label: "Draft")
+            Kbd(label: "Ctrl+K")
+            Breadcrumb(items: [{ id: 1u64, label: "Root" }, { id: 2u64, label: "Scene" }])
+            Stepper(steps: [{ id: 1u64, label: "One" }, { id: 2u64, label: "Two" }], current: 1u64)
+            ProgressBar(label: "Export", value: 60.0)
+            Meter(label: "Cache", value: 70.0)
+            SparkBar(label: "Pipeline", value: 65.0)
+            CapacityMeter(label: "Memory", value: 7.2, max: 16.0, value_text: "7.2 GB")
+            Spinner(label: "Syncing", show_label: true)
+            Pagination(page <=> page, page_count: 3)
+            Fieldset(label: "Metadata") {
+                Button(label: "Inspect", variant: .Outline)
+            }
+            FileDropzone(label: "Drop assets", hint: "PNG or TOML")
+            Tabs(items: [{ id: 1u64, label: "General", content: "Tab body" }], selected <=> tab)
+            Accordion::<RowKey?>(items: [{ id: 1u64, label: "Advanced", content: "Acc body" }], expanded <=> acc)
+            Collapsible(open <=> open_col, label: "Details") {
+                Alert(title: "Notice", description: "Saved locally", show_actions: false)
+            }
+            EmptyState(title: "Empty", description: "Nothing here", show_actions: false)
+            Card(title: "Card title", show_footer: false)
+            row(gap: 8dp) {
+                Tooltip(trigger_label: "Info tip", message: "Helpful detail")
+                HoverCard(trigger_label: "Hover info", title: "Card")
+                Popover(open <=> open_pop, trigger_label: "Open pop", title: "Pop", description: "Popover detail")
+                Menu(trigger_label: "Menu btn", items: [{ id: 1u64, label: "Run" }])
+                Sheet(open <=> open_sheet, trigger_label: "Open sheet", title: "Sheet")
+                Drawer(open <=> open_drawer, trigger_label: "Open drawer", title: "Drawer")
+                ConfirmDialog(open <=> open_confirm, trigger_label: "Open confirm", title: "Confirm")
+                CommandPalette(open <=> open_cmd, trigger_label: "Cmd btn", items: [{ id: 1u64, label: "Build" }])
+            }
+        }
+        Dialog(open <=> open_dlg, title: "Project settings") {
+            fill body {
+                Input(label: "Dialog input", description: "Inside slot", value <=> text_val)
+                NumberField(label: "Dialog samples", value <=> num_val, min: 1, max: 64)
+            }
+        }
+    }
+}
+"#;
+    let mut ui = SceneBuilder::new(standalone_dark, [1200, 2200]).mount();
+    assert_drawlist_text_contrast(
+        &mut ui,
+        [1200, 2200],
+        "app/standalone-dark-components",
+        false,
+        16.0,
+    );
+}

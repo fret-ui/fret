@@ -1,3 +1,5 @@
+use crate::craft_harness::keyed as node;
+
 use std::time::Duration;
 
 use fret_base::PartId;
@@ -26,17 +28,9 @@ fn mount(source: &str, theme: &str, size: (f32, f32), store: DataStore) -> FretT
     let source = format!(
         "@fret(1)\nimport \"@fret_ui/studio/index.fret\"\nimport \"@fret_ui/studio/themes/{theme}.fret\"\n{source}"
     );
-    let blueprint = crate::package_fixtures::fixture(&source);
-    let mut ui =
-        FretTester::mount_with_store(blueprint, "Fixture", size, &standard_tags(), store).unwrap();
+    let mut ui = crate::package_fixtures::mount(&source, "Fixture", size, &standard_tags(), store);
     ui.pump(Duration::ZERO).unwrap();
     ui
-}
-
-fn node(ui: &FretTester, key: &str) -> NodeId {
-    ui.tree
-        .find_by_key(ui.root(), key)
-        .unwrap_or_else(|| panic!("missing {key}"))
 }
 
 fn bounds(ui: &FretTester, node: NodeId) -> Rect {

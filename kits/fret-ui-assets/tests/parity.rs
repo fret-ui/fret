@@ -13,7 +13,7 @@ use fret_ui_assets::{AssetKind, BuiltinAssetProvider, PackageManifest};
 #[path = "../build/classification.rs"]
 mod classification;
 #[path = "fixtures/packages.rs"]
-mod package_fixtures;
+pub mod package_fixtures;
 #[path = "../build/sha256.rs"]
 mod sha256;
 

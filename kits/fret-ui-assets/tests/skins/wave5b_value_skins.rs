@@ -3,52 +3,33 @@ use std::time::Duration;
 use fret_core::{
     InputEvent, KeyCode, KeyStroke, NavDirection, NodeId, NodeStyle, PseudoState, SeatId, UiAction,
     input::{PointerButton, PointerId, PointerPhase},
-    layout::ViewportMetrics,
     semantics::SemanticsRole,
 };
-use fret_data::{DataStore, SurfaceEnvironment, patch::MountOptions};
+use fret_data::DataStore;
 use fret_render::{Color, Corners, Rect};
 use fret_test::{Finder, FretTester};
 
-use super::common::{key, unique as find};
+use super::common::{key, mount_app_fixture, unique as find};
+use crate::craft_harness::{color_contrast, keyed, publish_environment, surface_environment};
 
 const PALETTES: [&str; 3] = ["light", "dark", "high-contrast"];
 
+const VALUE_TOKENS: &str = r#"
+stack(w: 0px, h: 0px, overflow: .clip, hit: .none, a11y: .decorative) {
+    frame(key: "surface.base", bg: $AppTokens.surface.base)
+    frame(key: "surface.raised", bg: $AppTokens.surface.raised)
+    frame(key: "surface.elevated", bg: $AppTokens.surface.elevated)
+    frame(key: "surface.overlay", bg: $AppTokens.surface.overlay)
+    frame(key: "accent.primary", bg: $AppTokens.accent.primary)
+    frame(key: "text.primary", bg: $AppTokens.text.primary)
+    frame(key: "border.focus", bg: $AppTokens.border.focus)
+    frame(key: "status.danger", bg: $AppTokens.status.danger)
+}
+"#;
+
 fn mount(palette: &str, declarations: &str, body: &str, store: DataStore) -> FretTester {
-    let palette_module = palette.replace('-', "_");
-    let source = format!(
-        r#"@fret(1)
-import "@fret_ui/app"
-import {{ {palette_module} }} from "@fret_ui/app/themes/{palette_module}.fret"
-{declarations}
-export component Fixture() {{
-    col(w: 500px, pad: 8px, gap: 8px, bg: $AppTokens.surface.base)
-        @theme(apply: {palette_module}) {{
-        {body}
-        stack(w: 0px, h: 0px, overflow: .clip, hit: .none, a11y: .decorative) {{
-            frame(key: "surface.base", bg: $AppTokens.surface.base)
-            frame(key: "surface.raised", bg: $AppTokens.surface.raised)
-            frame(key: "surface.elevated", bg: $AppTokens.surface.elevated)
-            frame(key: "surface.overlay", bg: $AppTokens.surface.overlay)
-            frame(key: "accent.primary", bg: $AppTokens.accent.primary)
-            frame(key: "text.primary", bg: $AppTokens.text.primary)
-            frame(key: "border.focus", bg: $AppTokens.border.focus)
-            frame(key: "status.danger", bg: $AppTokens.status.danger)
-        }}
-    }}
-}}
-"#
-    );
-    let blueprint = crate::package_fixtures::fixture(&source);
-    let mut ui = FretTester::mount_with_options(
-        blueprint,
-        "Fixture",
-        (500.0, 630.0),
-        fret_base::CONTROL_TAGS,
-        store,
-        MountOptions::default(),
-    )
-    .unwrap();
+    let body = format!("{body}\n{VALUE_TOKENS}");
+    let mut ui = mount_app_fixture(palette, declarations, &body, (500.0, 630.0), store);
     settle(&mut ui);
     ui
 }
@@ -58,25 +39,12 @@ fn settle(ui: &mut FretTester) {
     ui.pump(Duration::from_millis(150)).unwrap();
 }
 
-#[track_caller]
-fn keyed(ui: &FretTester, key: &str) -> NodeId {
-    ui.tree
-        .find_by_key(ui.root(), key)
-        .unwrap_or_else(|| panic!("missing {key}"))
-}
-
 fn style(ui: &FretTester, id: NodeId) -> NodeStyle {
     ui.tree.style(id).unwrap()
 }
 
 fn token(ui: &FretTester, name: &str) -> Color {
     style(ui, keyed(ui, name)).background
-}
-
-fn contrast(a: Color, b: Color) -> f32 {
-    let luminance = |color: Color| 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 fn center(rect: Rect) -> [f32; 2] {
@@ -137,7 +105,7 @@ frame &raised(key: "raised", w: 320px, bg: $AppTokens.surface.raised) {
             "surface.elevated",
             "surface.overlay",
         ] {
-            let ratio = contrast(style(&ui, track).background, token(&ui, surface));
+            let ratio = color_contrast(style(&ui, track).background, token(&ui, surface));
             assert!(ratio >= minimum, "{palette}/{surface}: {ratio:.3}:1");
         }
         ui.hover(&Finder::Key("slider_thumb"), true).unwrap();
@@ -153,7 +121,9 @@ frame &raised(key: "raised", w: 320px, bg: $AppTokens.surface.raised) {
             ui.tree.pointer_capture(PointerId::Mouse)
         );
         if palette == "high-contrast" {
-            assert!(contrast(style(&ui, thumb).border_color, style(&ui, fill).background) >= 3.0);
+            assert!(
+                color_contrast(style(&ui, thumb).border_color, style(&ui, fill).background) >= 3.0
+            );
         }
         release(&mut ui, point);
     }
@@ -254,7 +224,7 @@ Toggle(label: "Unchecked toggle", checked: false)
             panic!("expected one segment caption")
         };
         assert!(
-            contrast(
+            color_contrast(
                 ui.tree.node_foreground(caption),
                 style(&ui, disabled).background
             ) >= 4.5,
@@ -277,7 +247,10 @@ Toggle(label: "Unchecked toggle", checked: false)
             for state in [resting, hovered, pressed] {
                 if id == selected_id {
                     assert_ne!(state.background, track, "{palette}");
-                    assert!(contrast(state.border_color, track) >= 3.0, "{palette}");
+                    assert!(
+                        color_contrast(state.border_color, track) >= 3.0,
+                        "{palette}"
+                    );
                 } else {
                     assert_ne!(state.background, unchecked_rest.background, "{palette}");
                     assert_ne!(state.background, unchecked_hover.background, "{palette}");
@@ -352,7 +325,7 @@ SegmentedControl(
                         mark.inset
                             && mark.spread >= 2.0
                             && mark.color.a == 1.0
-                            && contrast(mark.color, painted.background) >= 3.0
+                            && color_contrast(mark.color, painted.background) >= 3.0
                     }),
                     is_checked,
                     "{palette}/{node:?}"
@@ -406,7 +379,7 @@ fn invalid_destructive_button_adds_a_contrasting_focus_border_inside_the_danger_
         assert_eq!(focused.background, resting.background);
         assert_eq!(focused.border_color.a, 1.0);
         for adjacent in [resting.border_color, focused.background] {
-            let ratio = contrast(focused.border_color, adjacent);
+            let ratio = color_contrast(focused.border_color, adjacent);
             assert!(ratio >= 3.0, "{palette}: {ratio:.3}:1");
         }
         assert_eq!(halo.ring_width, if hc { 2.0 } else { 3.0 });
@@ -550,11 +523,11 @@ state choices: List<RowKey> = [1u64]
             assert!(decoration.shadows.is_empty());
             if node == group_choice {
                 assert!(
-                    contrast(painted.border_color, painted.background) >= 3.0,
+                    color_contrast(painted.border_color, painted.background) >= 3.0,
                     "{palette}"
                 );
                 assert!(
-                    contrast(painted.text_color, painted.background) >= 4.5,
+                    color_contrast(painted.text_color, painted.background) >= 4.5,
                     "{palette}"
                 );
             }
@@ -680,7 +653,7 @@ CheckboxGroup(selected: [1u64], items: [
                     decoration.shadows.iter().any(|mark| {
                         mark.inset
                             && mark.spread >= 2.0
-                            && contrast(mark.color, style.background) >= 3.0
+                            && color_contrast(mark.color, style.background) >= 3.0
                     })
                 }),
                 checked,
@@ -732,7 +705,7 @@ ToggleGroup(selected <=> selected, items: [
                         decoration.shadows.iter().any(|mark| {
                             mark.inset
                                 && mark.spread >= 2.0
-                                && contrast(mark.color, style.background) >= 3.0
+                                && color_contrast(mark.color, style.background) >= 3.0
                         })
                     }),
                     checked,
@@ -812,10 +785,9 @@ Button(label: "Save these changes", loading: pending, variant: .Outline) {
     release(&mut ui, point);
     assert!(ui.take_output().actions.is_empty());
 
-    let mut environment = SurfaceEnvironment::new(ViewportMetrics::new([500.0, 630.0]), 1.0, 1.0);
+    let mut environment = surface_environment([500.0, 630.0]);
     environment.reduced_motion = Some(true);
-    ui.store
-        .set_surface_environment(&ui.tree, ui.root(), environment);
+    publish_environment(&mut ui, environment);
     assert!(!ui.pump(Duration::from_millis(150)).unwrap().motion_busy);
     assert!(ui.store.set(pending, false.into()));
     assert!(!ui.pump(Duration::from_millis(150)).unwrap().motion_busy);

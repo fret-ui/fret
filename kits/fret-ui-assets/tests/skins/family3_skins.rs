@@ -50,7 +50,6 @@ fn mount(content: &str, official: bool) -> FretTester {
         }}
         "#
     );
-    let blueprint = crate::package_fixtures::fixture(&source);
     let tags = [
         CONTROL_TAGS,
         &[fret_inspector::color::ColorPickerParts::tag(
@@ -59,8 +58,7 @@ fn mount(content: &str, official: bool) -> FretTester {
     ]
     .concat();
     let mut ui =
-        FretTester::mount_with_store(blueprint, "Main", (520.0, 400.0), &tags, DataStore::new())
-            .unwrap();
+        crate::package_fixtures::mount(&source, "Main", (520.0, 400.0), &tags, DataStore::new());
     pump(&mut ui, 0);
     ui
 }

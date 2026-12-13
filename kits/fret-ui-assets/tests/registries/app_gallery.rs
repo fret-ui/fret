@@ -1,25 +1,17 @@
 use std::time::Duration;
 
 use fret_core::{layout::Direction, semantics::SemanticsRole};
-use fret_data::{DataStore, SurfaceEnvironment, i18n::PseudoLocalizer};
+use fret_data::{DataStore, i18n::PseudoLocalizer};
 use fret_render::DrawCmd;
 use fret_test::{Finder, FretTester};
 
 use super::{
+    craft_harness::{only, publish_environment, surface_environment},
     gallery_data, gallery_section, mount_registry_blueprint, mount_registry_fixture, mounted_path,
     package_fixtures,
 };
 
 const SECTIONS: [u64; 3] = [1, 2, 3];
-
-#[track_caller]
-fn only(ui: &FretTester, finder: Finder<'_>) -> fret_core::NodeId {
-    let [node] = finder
-        .find(&ui.snapshot())
-        .try_into()
-        .unwrap_or_else(|nodes: Vec<_>| panic!("expected one {finder:?}, got {nodes:?}"));
-    node
-}
 
 fn mount_gallery(size: (f32, f32), store: DataStore) -> FretTester {
     let (width, height) = size;
@@ -191,14 +183,9 @@ export component Main() {
     assert!(opacity(&ui) > midflight);
 
     let root = ui.root();
-    let mut environment = SurfaceEnvironment::new(
-        fret_core::layout::ViewportMetrics::new([720.0, 640.0]),
-        1.0,
-        1.0,
-    );
+    let mut environment = surface_environment([720.0, 640.0]);
     environment.reduced_transparency = true;
-    ui.store
-        .set_surface_environment(&ui.tree, root, environment);
+    publish_environment(&mut ui, environment);
     ui.tree.set_reduced_motion(true);
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(opacity(&ui), 1.0);
