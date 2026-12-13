@@ -16,7 +16,7 @@ use fret_grid::DATA_GRID_TAG;
 use fret_table::DATA_TABLE_TAG;
 use fret_test::FretTester;
 
-use crate::{common::IgnoreChanges, craft_harness::mount_tracked};
+use crate::{craft_harness::mount_tracked, skins::common::IgnoreChanges};
 
 const BANDS: usize = 20;
 

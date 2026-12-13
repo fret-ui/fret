@@ -10,6 +10,7 @@ use std::{
 use fret_core::{
     InputEvent, InputResponse, KeyCode, KeyStroke, Modifiers, NodeId, UiTree,
     layout::{Direction, ViewportMetrics},
+    observe::UiSnapshot,
     text::{Blob, TextContent},
 };
 use fret_data::{
@@ -21,12 +22,9 @@ use fret_test::{
     Finder, FretTester,
     golden::{CpuGoldenRenderer, RgbaImage},
 };
-use fret_tooling::{
-    oracle::{
-        LayoutInput, LayoutIssue, LayoutIssueKind, LayoutPolicy, OracleVerdict, TextContrastInput,
-        TextContrastPaint, inspect_layout_in_viewport, inspect_text_contrast,
-    },
-    standard_tags,
+use fret_tooling::oracle::{
+    LayoutInput, LayoutIssue, LayoutIssueKind, LayoutPolicy, OracleVerdict, TextContrastInput,
+    TextContrastPaint, inspect_layout_in_viewport, inspect_text_contrast,
 };
 
 pub const INTER: &[u8] = include_bytes!("../../assets/fret-ui-app/fonts/InterVariable.ttf");
@@ -228,14 +226,18 @@ impl SceneBuilder {
 #[track_caller]
 fn compile_scene(source: &str, context: &str) -> Arc<CompiledModule> {
     crate::package_fixtures::fixture(source)
-        .compile(&standard_tags())
+        .compile(crate::package_fixtures::standard_tags())
         .unwrap_or_else(|err| panic!("{context}: {err:?}"))
 }
 
 #[track_caller]
 pub fn only<'a>(ui: &FretTester, finder: impl Borrow<Finder<'a>>) -> NodeId {
-    let finder = finder.borrow();
-    let matches = finder.find(&ui.snapshot());
+    only_in_snapshot(&ui.snapshot(), finder.borrow())
+}
+
+#[track_caller]
+pub fn only_in_snapshot(snapshot: &UiSnapshot, finder: &Finder<'_>) -> NodeId {
+    let matches = finder.find(snapshot);
     assert_eq!(
         matches.len(),
         1,
@@ -536,7 +538,7 @@ impl MatrixCase {
         self
     }
 
-    fn scene(self, module: Arc<CompiledModule>) -> SceneBuilder {
+    pub fn scene(self, module: Arc<CompiledModule>) -> SceneBuilder {
         SceneBuilder::from_compiled(module, self.viewport)
             .direction(self.direction)
             .font_scale(self.text_scale)

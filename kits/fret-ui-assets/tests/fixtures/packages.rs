@@ -3,16 +3,28 @@
     reason = "Shared by integration test binaries with different entry points"
 )]
 
-use std::{path::Path, sync::OnceLock};
+use std::{
+    collections::BTreeSet,
+    fmt::Write,
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
 use fret_core::NodeId;
 use fret_data::{
     DataStore, UiBlueprint,
     asset::{AssetBytes, AssetProvider, AssetStatus, AssetUri},
-    patch::CustomTagSpec,
+    patch::{CompiledModule, CustomTagSpec},
 };
-use fret_test::{FretTester, matrix::MemoryFixtureAssets};
-use fret_tooling::project::{EmbeddedPackages, ProjectCompilation};
+use fret_syntax::{
+    ast::{AstNode, Module},
+    decode_string_literal,
+};
+use fret_test::{
+    FretTester,
+    matrix::{MemoryFixtureAssets, StepError},
+};
+use fret_tooling::project::{EmbeddedPackages, ProjectCompilation, package_import};
 use fret_ui_assets::BuiltinAssetProvider;
 
 pub fn packages() -> &'static EmbeddedPackages {
@@ -29,7 +41,7 @@ pub fn packages() -> &'static EmbeddedPackages {
     })
 }
 
-pub const APP_MANIFEST: &str = r#"
+const FIXTURE_MANIFEST: &str = r#"
 [package]
 name = "fixture"
 version = "1.0.0"
@@ -37,13 +49,38 @@ role = "app"
 entry = "src/main.fret"
 
 [dependencies]
-"@fret_ui/app" = { path = "../registry/@fret_ui/app" }
-"@fret_ui/game" = { path = "../registry/@fret_ui/game" }
-"@fret_ui/hud_recipes" = { path = "../registry/@fret_ui/hud_recipes" }
-"@fret_ui/icons" = { path = "../registry/@fret_ui/icons" }
-"@fret_ui/stories" = { path = "../registry/@fret_ui/stories" }
-"@fret_ui/studio" = { path = "../registry/@fret_ui/studio" }
 "#;
+
+fn fixture_manifest<'a>(sources: impl Iterator<Item = &'a str>) -> String {
+    let provider = BuiltinAssetProvider::new();
+    let mut dependencies = BTreeSet::new();
+    for source in sources {
+        let module = Module::cast(fret_syntax::parse(source).root()).unwrap();
+        for token in module
+            .imports()
+            .filter_map(|import| import.source())
+            .chain(module.reexports().filter_map(|export| export.source()))
+        {
+            let Some(path) = decode_string_literal(token.text()) else {
+                continue;
+            };
+            if let Some((id, _)) = package_import(&path)
+                && let Some(package) = provider
+                    .manifest()
+                    .packages
+                    .iter()
+                    .find(|package| package.package_id == id)
+            {
+                dependencies.insert(&package.package_id);
+            }
+        }
+    }
+    let mut manifest = FIXTURE_MANIFEST.to_owned();
+    for id in dependencies {
+        writeln!(manifest, r#""{id}" = {{ path = "../registry/{id}" }}"#).unwrap();
+    }
+    manifest
+}
 
 #[track_caller]
 pub fn fixture(source: &str) -> UiBlueprint {
@@ -52,14 +89,34 @@ pub fn fixture(source: &str) -> UiBlueprint {
 
 #[track_caller]
 pub fn fixture_with_files(source: &str, files: &[(&str, &str)]) -> UiBlueprint {
-    let files = [("fret.toml", APP_MANIFEST), ("src/main.fret", source)]
+    load_fixture(source, files).unwrap()
+}
+
+pub fn load_fixture(source: &str, files: &[(&str, &str)]) -> Result<UiBlueprint, StepError> {
+    // The package linker loads every export of each dependency. Use the direct
+    // imports of the authored fixture and let the actual manifests supply transitive dependencies.
+    let local_sources = files.iter().filter_map(|(path, source)| {
+        (path.ends_with(".fret") && !path.starts_with('@')).then_some(*source)
+    });
+    let manifest = fixture_manifest(std::iter::once(source).chain(local_sources));
+    let files = [("fret.toml", manifest.as_str()), ("src/main.fret", source)]
         .into_iter()
         .chain(files.iter().copied())
         .collect::<Vec<_>>();
     MemoryFixtureAssets::new(&files)
         .with_packages(packages())
         .load("src/main.fret")
-        .unwrap()
+}
+
+/// Compile immutable fixtures once when a replay needs several fresh mounts.
+#[track_caller]
+pub fn compile(source: &str, tags: &[CustomTagSpec]) -> Arc<CompiledModule> {
+    fixture(source).compile(tags).unwrap()
+}
+
+pub fn standard_tags() -> &'static [CustomTagSpec] {
+    static TAGS: OnceLock<Vec<CustomTagSpec>> = OnceLock::new();
+    TAGS.get_or_init(fret_tooling::standard_tags)
 }
 
 #[track_caller]

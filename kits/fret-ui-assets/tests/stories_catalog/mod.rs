@@ -1,5 +1,3 @@
-#![cfg(feature = "manifest-json")]
-
 use std::{collections::BTreeSet, time::Duration};
 
 use fret_core::{
@@ -16,13 +14,15 @@ use fret_data::{
 use fret_syntax::ast::{self, AstNode};
 use fret_test::{Finder, FretTester};
 use fret_tooling::{
-    standard_descriptor_catalog, standard_tags,
+    standard_descriptor_catalog,
     stories::{STORY_ENTRY, Story, StoryCatalog, StoryMotion},
 };
 use fret_ui_assets::BuiltinAssetProvider;
 
-#[path = "fixtures/packages.rs"]
-pub mod package_fixtures;
+use crate::{
+    package_fixtures::{self, standard_tags},
+    story_batches::story_batches,
+};
 
 fn load(story: &Story<'_>) -> UiBlueprint {
     let project = package_fixtures::project(story.uri.as_str(), |_| None);
@@ -47,7 +47,7 @@ fn mount(blueprint: UiBlueprint, story: &Story<'_>) -> FretTester {
         blueprint,
         STORY_ENTRY,
         (width, height),
-        &standard_tags(),
+        standard_tags(),
         store,
         MountOptions {
             input_roles,
@@ -142,7 +142,7 @@ fn every_exported_component_has_a_runnable_catalog_story() {
 }
 
 #[test]
-fn every_catalog_story_compiles_mounts_and_uses_its_exact_source() {
+fn catalog_contains_all_required_story_ids() {
     let provider = BuiltinAssetProvider::new();
     let catalog = StoryCatalog::discover(provider.story_sources()).unwrap();
     for id in [
@@ -160,7 +160,12 @@ fn every_catalog_story_compiles_mounts_and_uses_its_exact_source() {
     ] {
         assert!(catalog.get(id).is_some(), "missing {id}");
     }
-    for story in catalog.iter() {
+}
+
+fn mount_story_batch(batch: usize, batches: usize) {
+    let provider = BuiltinAssetProvider::new();
+    let catalog = StoryCatalog::discover(provider.story_sources()).unwrap();
+    for story in catalog.iter().skip(batch).step_by(batches) {
         let blueprint = load(story);
         let mut ui = mount(blueprint.clone(), story);
         if ui.draw_list().commands().is_empty() {
@@ -195,6 +200,8 @@ fn every_catalog_story_compiles_mounts_and_uses_its_exact_source() {
         assert!(!ui.draw_list().commands().is_empty(), "{}", story.uri);
     }
 }
+
+story_batches!(mount_story_batch);
 
 #[test]
 fn controls_story_drags_the_range_and_switches_palettes() {

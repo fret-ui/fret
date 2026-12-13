@@ -26,7 +26,8 @@ use fret_datetime::{
 };
 use fret_test::{Finder, FretTester};
 
-use super::{common::IgnoreChanges, cpu_preview};
+use super::common::IgnoreChanges;
+use crate::cpu_preview;
 use crate::craft_harness::{INTER, color_contrast, mount_tracked, register_fonts};
 
 const FRAME: Duration = Duration::from_millis(16);

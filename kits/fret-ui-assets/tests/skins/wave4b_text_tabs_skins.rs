@@ -19,6 +19,20 @@ use crate::craft_harness::{
     contrast_ratio, keyed, luminance, publish_environment, surface_environment,
 };
 
+const IMPORTS: &str = r#"
+import "@fret_ui/app/components/accordion.fret"
+import "@fret_ui/app/components/button.fret"
+import "@fret_ui/app/components/button_group.fret"
+import "@fret_ui/app/components/card.fret"
+import "@fret_ui/app/components/field.fret"
+import "@fret_ui/app/components/form.fret"
+import "@fret_ui/app/components/password_input.fret"
+import "@fret_ui/app/components/search_input.fret"
+import "@fret_ui/app/components/stepper.fret"
+import "@fret_ui/app/components/tabs.fret"
+import "@fret_ui/app/components/text_area.fret"
+"#;
+
 fn mount(palette: &str, declarations: &str, body: &str, width: f32) -> FretTester {
     mount_with_store(palette, declarations, body, width, DataStore::new())
 }
@@ -30,7 +44,7 @@ fn mount_with_store(
     width: f32,
     store: DataStore,
 ) -> FretTester {
-    let mut ui = mount_app_fixture(palette, declarations, body, (width, 720.0), store);
+    let mut ui = mount_app_fixture(palette, IMPORTS, declarations, body, (width, 720.0), store);
     let mut environment = surface_environment([width, 720.0]);
     environment.high_contrast = palette == "high-contrast";
     publish_environment(&mut ui, environment);

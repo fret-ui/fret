@@ -12,7 +12,7 @@ use super::{
     INDEPENDENT, OFFICIAL, Replay, button, button_gesture_targets, focus, key, mount, part,
     payloads, pointer, set, tab, tap,
 };
-use crate::common::{node, unique};
+use crate::skins::common::{node, unique};
 
 #[test]
 fn gallery_command_palette_waits_for_the_host_after_one_dismiss_per_close() {
@@ -686,52 +686,59 @@ fn replay_controls(source: &str, ops: &[ControlOp]) -> Result<(), &'static str> 
     Ok(())
 }
 
-#[test]
-fn both_skins_replay_shrinkable_disclosure_button_and_choice_sequences() {
+fn replay_shrinkable_disclosure_button_and_choice_sequences(name: &str, source: &str) {
     use ControlOp::*;
-    for (name, source) in [("official", OFFICIAL), ("independent", INDEPENDENT)] {
-        for ops in [
-            &[
-                Disclosure,
-                AccordionMode(false),
-                SpaceDown,
-                SpaceUp,
-                HoldDown,
-                CancelHold,
-                Tick,
-                Disclosure,
-                HoldDown,
-                Tick,
-                HoldUp,
-            ][..],
-            &[
-                Check,
-                Toggle,
-                SelectToggle(true),
-                CheckAll,
-                Switch(true),
-                Radio(true),
-                CheckAll,
-                AccordionMode(false),
-                Radio(false),
-                SelectToggle(false),
-                Switch(false),
-                AccordionMode(true),
-                Check,
-                Toggle,
-            ],
-            &[
-                HoldDown, HoldUp, Tick, SpaceDown, SpaceUp, Disclosure, CheckAll, HoldDown, Tick,
-                HoldUp, SpaceUp,
-            ],
-        ] {
-            if let Err(failure) = replay_controls(source, ops) {
-                let minimal = ddmin(ops, |candidate| {
-                    replay_controls(source, candidate) == Err(failure)
-                })
-                .unwrap();
-                panic!("{name}: {failure}; minimized operations: {minimal:?}");
-            }
+    for ops in [
+        &[
+            Disclosure,
+            AccordionMode(false),
+            SpaceDown,
+            SpaceUp,
+            HoldDown,
+            CancelHold,
+            Tick,
+            Disclosure,
+            HoldDown,
+            Tick,
+            HoldUp,
+        ][..],
+        &[
+            Check,
+            Toggle,
+            SelectToggle(true),
+            CheckAll,
+            Switch(true),
+            Radio(true),
+            CheckAll,
+            AccordionMode(false),
+            Radio(false),
+            SelectToggle(false),
+            Switch(false),
+            AccordionMode(true),
+            Check,
+            Toggle,
+        ],
+        &[
+            HoldDown, HoldUp, Tick, SpaceDown, SpaceUp, Disclosure, CheckAll, HoldDown, Tick,
+            HoldUp, SpaceUp,
+        ],
+    ] {
+        if let Err(failure) = replay_controls(source, ops) {
+            let minimal = ddmin(ops, |candidate| {
+                replay_controls(source, candidate) == Err(failure)
+            })
+            .unwrap();
+            panic!("{name}: {failure}; minimized operations: {minimal:?}");
         }
     }
+}
+
+#[test]
+fn official_skin_replays_shrinkable_disclosure_button_and_choice_sequences() {
+    replay_shrinkable_disclosure_button_and_choice_sequences("official", OFFICIAL);
+}
+
+#[test]
+fn independent_skin_replays_shrinkable_disclosure_button_and_choice_sequences() {
+    replay_shrinkable_disclosure_button_and_choice_sequences("independent", INDEPENDENT);
 }

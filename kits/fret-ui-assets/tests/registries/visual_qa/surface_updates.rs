@@ -5,19 +5,16 @@ use fret_core::{
     behaviors::{Layer, LayerKind},
 };
 use fret_data::{DataStore, UiValue};
-#[cfg(feature = "registry-goldens")]
-use fret_render::Rect;
+gpu_only! { use fret_render::Rect; }
 use fret_render::{Color, DrawCmd};
 use fret_test::FretTester;
 
-#[cfg(feature = "registry-goldens")]
-use super::{SIZE, ScaleContext, center, content, glyph_outline, pixels, set_text_ink};
+gpu_only! { use super::{SIZE, ScaleContext, center, content, glyph_outline, pixels, set_text_ink}; }
 use super::{
     TICK, assert_glyph_text, bounds, click, configure, glyphs_in, logical_size,
     mount_with_declarations, quad, settle, visual,
 };
-#[cfg(feature = "registry-goldens")]
-use crate::craft_harness::composite_over;
+gpu_only! { use crate::craft_harness::composite_over; }
 use crate::{fixtures::keyed, palette::registry_palette};
 
 #[test]
@@ -30,6 +27,7 @@ fn visual_qa_deterministic_motion_clock_and_work_budget() {
     let mut ui = mount_with_declarations(
         "app",
         "dark",
+        &["switch", "dialog"],
         r#"
 extern overlay_open: Bool = "open"
 extern checked: Bool
@@ -50,6 +48,9 @@ text_input &sibling(
         store,
     );
     settle(&mut ui);
+    // The work budget measures a new glyph upload. Other tests must not warm
+    // this atlas or interrupt the sequence of captures.
+    gpu_only! { let mut gpu = fret_test::golden::GoldenRenderer::new().unwrap(); }
     let panel = ui.tree.find_by_key(ui.root(), "dialog_panel").unwrap();
     let thumb = |ui: &FretTester| visual(ui, crate::package_fixtures::part(ui, "thumb"));
     let opacity = |ui: &FretTester| ui.tree.style(panel).unwrap().opacity;
@@ -65,10 +66,7 @@ text_input &sibling(
     assert!(start < middle.x);
     assert!(opacity(&ui) > 0.0 && opacity(&ui) < 1.0);
     let mid_bounds = visual(&ui, panel);
-    #[cfg(feature = "registry-goldens")]
-    let mut gpu = pixels::renderer();
-    #[cfg(feature = "registry-goldens")]
-    let mid_image = pixels::capture(&mut gpu, &ui);
+    gpu_only! { let mid_image = pixels::capture_with_renderer(&mut gpu, &ui); }
 
     settle(&mut ui);
     assert_eq!(opacity(&ui), 1.0);
@@ -76,8 +74,7 @@ text_input &sibling(
     assert!(full_panel.width > mid_bounds.width);
     let terminal = thumb(&ui);
     assert!(middle.x < terminal.x);
-    #[cfg(feature = "registry-goldens")]
-    let terminal_image = pixels::capture(&mut gpu, &ui);
+    gpu_only! { let terminal_image = pixels::capture_with_renderer(&mut gpu, &ui); }
 
     assert!(ui.store.set(open, false.into()));
     assert!(ui.pump(Duration::ZERO).unwrap().motion_busy);
@@ -86,23 +83,20 @@ text_input &sibling(
     assert!(exiting > 0.0 && exiting < 1.0);
     assert!(ui.tree.layers().contains(panel));
     let exit_bounds = visual(&ui, panel);
-    #[cfg(feature = "registry-goldens")]
-    let exit_image = pixels::capture(&mut gpu, &ui);
+    gpu_only! { let exit_image = pixels::capture_with_renderer(&mut gpu, &ui); }
     assert!(ui.store.set(open, true.into()));
     assert!(ui.pump(Duration::ZERO).unwrap().motion_busy);
     assert_eq!(opacity(&ui), exiting);
     assert_eq!(visual(&ui, panel), exit_bounds);
     assert!(ui.tree.layers().contains(panel));
-    #[cfg(feature = "registry-goldens")]
-    let reopening = pixels::capture(&mut gpu, &ui);
+    gpu_only! { let reopening = pixels::capture_with_renderer(&mut gpu, &ui); }
     settle(&mut ui);
     assert_eq!(opacity(&ui), 1.0);
     assert_eq!(visual(&ui, panel), full_panel);
     assert_eq!(ui.tree.surface_layers(ui.root()).count(), 1);
     assert_eq!(ui.tree.len(), initial_nodes);
-    #[cfg(feature = "registry-goldens")]
-    {
-        let reopened = pixels::capture(&mut gpu, &ui);
+    gpu_only! {
+        let reopened = pixels::capture_with_renderer(&mut gpu, &ui);
         let point = [center(full_panel)[0], full_panel.y + 16.0];
         let fully_open = pixels::at(&terminal_image, point);
         assert_ne!(pixels::at(&mid_image, point), fully_open);
@@ -141,29 +135,16 @@ text_input &sibling(
     assert!(ui.draw_list().commands().iter().all(|cmd| {
         !matches!(cmd, DrawCmd::SdfQuad { bounds, fill, .. } if *bounds == viewport && *fill != canvas)
     }));
-    #[cfg(feature = "registry-goldens")]
-    {
-        let fresh = pixels::capture(&mut gpu, &ui);
+    gpu_only! {
+        let fresh = pixels::capture_with_renderer(&mut gpu, &ui);
         pixels::assert_color(pixels::at(&fresh, center(full_panel)), pixels::srgb(canvas));
     }
-    assert_work_budget(
-        &mut ui,
-        #[cfg(feature = "registry-goldens")]
-        &mut gpu,
-    );
-}
 
-fn assert_work_budget(
-    ui: &mut FretTester,
-    #[cfg(feature = "registry-goldens")] gpu: &mut fret_test::golden::GoldenRenderer,
-) {
     ui.track_text_reshapes(16);
     let commands = ui.draw_list().commands().len();
     assert!(commands > 0);
-    #[cfg(feature = "registry-goldens")]
-    let draws = pixels::capture(gpu, ui).stats.draw_calls;
-    #[cfg(feature = "registry-goldens")]
-    assert!(draws > 0);
+    gpu_only! { let draws = pixels::capture_with_renderer(&mut gpu, &ui).stats.draw_calls; }
+    gpu_only! { assert!(draws > 0); }
     for frame in 0..10 {
         let idle = ui.pump(TICK).unwrap();
         assert!(!idle.motion_busy && !idle.repainted, "idle frame {frame}");
@@ -171,20 +152,19 @@ fn assert_work_budget(
         assert!(!ui.reshape_tracking_overflowed());
         assert!(ui.reshaped_nodes().is_empty());
         assert_eq!(ui.draw_list().commands().len(), commands);
-        #[cfg(feature = "registry-goldens")]
-        {
-            let stats = pixels::capture(gpu, ui).stats;
+        gpu_only! {
+            let stats = pixels::capture_with_renderer(&mut gpu, &ui).stats;
             assert_eq!(stats.atlas_rasterizations, 0, "idle frame {frame}");
             assert_eq!(stats.atlas_upload_bytes, 0, "idle frame {frame}");
             assert_eq!(stats.instance_upload_bytes, 0, "idle frame {frame}");
             assert_eq!(stats.draw_calls, draws, "idle frame {frame}");
         }
     }
-    let edited = keyed(ui, "edited");
-    let sibling = keyed(ui, "sibling");
-    let before = glyphs_in(ui, visual(ui, sibling)).collect::<Vec<_>>();
+    let edited = keyed(&ui, "edited");
+    let sibling = keyed(&ui, "sibling");
+    let before = glyphs_in(&ui, visual(&ui, sibling)).collect::<Vec<_>>();
     assert!(!before.is_empty());
-    click(ui, "edited");
+    click(&mut ui, "edited");
     ui.pump(Duration::ZERO).unwrap();
     assert!(!ui.reshape_tracking_overflowed());
     assert!(ui.reshaped_nodes().is_empty());
@@ -194,12 +174,11 @@ fn assert_work_budget(
     assert!(!ui.reshape_tracking_overflowed());
     assert_eq!(ui.reshaped_nodes(), [edited]);
     assert_eq!(
-        glyphs_in(ui, visual(ui, sibling)).collect::<Vec<_>>(),
+        glyphs_in(&ui, visual(&ui, sibling)).collect::<Vec<_>>(),
         before
     );
-    #[cfg(feature = "registry-goldens")]
-    {
-        let changed = pixels::capture(gpu, ui).stats;
+    gpu_only! {
+        let changed = pixels::capture_with_renderer(&mut gpu, &ui).stats;
         assert!(changed.atlas_rasterizations > 0);
         assert!(changed.atlas_upload_bytes > 0);
     }
@@ -282,10 +261,7 @@ export component Fixture() {
     let before = ui.snapshot();
     let node_count = ui.tree.len();
     let retained = visual(&ui, editor);
-    #[cfg(feature = "registry-goldens")]
-    let mut gpu = pixels::renderer();
-    #[cfg(feature = "registry-goldens")]
-    let good_image = pixels::capture(&mut gpu, &ui);
+    gpu_only! { let good_image = pixels::capture(&ui); }
 
     let invalid = format!("@fret(1)\n{BAD_LINE}\n");
     assets
@@ -329,9 +305,8 @@ export component Fixture() {
     assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), "Draft-live");
     assert_eq!(visual(&ui, editor), retained);
     assert_eq!(ui.tree.len(), node_count + 1);
-    #[cfg(feature = "registry-goldens")]
-    {
-        let broken = pixels::capture(&mut gpu, &ui);
+    gpu_only! {
+        let broken = pixels::capture(&ui);
         let banner_fill = pixels::at(&broken, [banner_bounds.x + 2.0, banner_bounds.y + 2.0]);
         pixels::assert_color(banner_fill, pixels::srgb(fill));
         let text = content(&ui, banner.root);
@@ -373,14 +348,13 @@ export component Fixture() {
             .iter()
             .all(|cmd| !matches!(cmd, DrawCmd::SdfQuad { fill: color, .. } if *color == fill))
     );
-    #[cfg(feature = "registry-goldens")]
-    {
-        let recovered = pixels::capture(&mut gpu, &ui);
+    gpu_only! {
+        let recovered = pixels::capture(&ui);
         pixels::assert_same_region(&good_image, &recovered, banner_bounds);
         pixels::assert_same_region(&good_image, &recovered, retained);
         set_text_ink(&mut ui, status, Color::TRANSPARENT);
         ui.pump(Duration::ZERO).unwrap();
-        let blank = pixels::capture(&mut gpu, &ui);
+        let blank = pixels::capture(&ui);
         let mut outlines = ScaleContext::new();
         for glyph in status_glyphs {
             let ink = glyph_outline(&ui, &mut outlines, glyph);

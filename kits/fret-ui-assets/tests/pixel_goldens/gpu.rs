@@ -11,7 +11,7 @@ use fret_test::{
     golden::{CpuGoldenRenderer, GoldenRenderer, GoldenTolerance, RgbaImage, wgpu},
 };
 
-use super::fixture;
+use crate::{capture_gpu, pixel_fixture::fixture};
 
 const SOLID: GoldenTolerance = GoldenTolerance {
     max_channel_delta: 2,
@@ -94,8 +94,7 @@ export component Scene() {
             .iter()
             .any(|command| matches!(command, DrawCmd::SdfQuad { .. }))
     );
-    let mut renderer = GoldenRenderer::new().unwrap();
-    let capture = renderer.capture(&ui, [96, 72]).unwrap();
+    let capture = capture_gpu(&ui, [96, 72]).unwrap();
     capture
         .assert_probes(
             "mask-sdf-and-sharp-backdrop",
@@ -262,10 +261,7 @@ export component Scene() {
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(ui.draw_list().glyphs().len(), 2);
     let cpu = CpuGoldenRenderer::default().capture(&ui).unwrap();
-    let gpu = GoldenRenderer::new()
-        .unwrap()
-        .capture(&ui, cpu.image.size())
-        .unwrap();
+    let gpu = capture_gpu(&ui, cpu.image.size()).unwrap();
     gpu.assert_cpu_parity(
         "fractional-dpi-quads-clip-and-text",
         &cpu,

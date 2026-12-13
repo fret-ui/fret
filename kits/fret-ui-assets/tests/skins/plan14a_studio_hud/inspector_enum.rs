@@ -13,7 +13,9 @@ use fret_inspector::{
 use fret_test::{Finder, FretTester};
 
 use super::{A11y, click, key, labelled, mount_studio_inspector, point, pump, tags, triggers};
-use crate::{common::node, cpu_preview, craft_harness::mount_tracked, package_fixtures::part};
+use crate::{
+    cpu_preview, craft_harness::mount_tracked, package_fixtures::part, skins::common::node,
+};
 
 struct EnumTarget {
     value: UiValue,

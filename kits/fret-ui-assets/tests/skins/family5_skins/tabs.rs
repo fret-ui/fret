@@ -9,7 +9,7 @@ use fret_data::UiValue;
 use fret_test::ddmin;
 
 use super::{INDEPENDENT, OFFICIAL, Replay, focus, mount, part, payloads, pointer, set, tab, tap};
-use crate::common::node;
+use crate::skins::common::node;
 
 #[derive(Clone, Copy, Debug)]
 enum UiOp {

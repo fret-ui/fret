@@ -196,77 +196,87 @@ fn app_select_and_command_results_keep_their_chrome() {
     }
 }
 
-#[test]
-fn studio_panel_headers_keep_their_layout_and_palette() {
+fn assert_studio_panel_headers(theme: &str) {
     let mut pack = RegistryFixture::read("studio");
-    for theme in ["light", "dark", "high-contrast"] {
-        let tester = mount_gallery(studio_workspace(&mut pack, theme), STUDIO_SIZE, false);
-        let palette = registry_palette("studio", theme);
-        let tree = &tester.tree;
-        let snapshot = tester.snapshot();
-        let mount = tester.mounted().unwrap();
-        for panel in ["outliner", "asset_browser", "console"] {
-            let [panel_root] = snapshot
-                .nodes
+    let tester = mount_gallery(studio_workspace(&mut pack, theme), STUDIO_SIZE, false);
+    let palette = registry_palette("studio", theme);
+    let tree = &tester.tree;
+    let snapshot = tester.snapshot();
+    let mount = tester.mounted().unwrap();
+    for panel in ["outliner", "asset_browser", "console"] {
+        let [panel_root] = snapshot
+            .nodes
+            .iter()
+            .filter_map(|node| (mount.part(node.id) == Some(panel)).then_some(node.id))
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        let child_part = |parent, name| {
+            let [node] = tree
+                .children(parent)
                 .iter()
-                .filter_map(|node| (mount.part(node.id) == Some(panel)).then_some(node.id))
+                .copied()
+                .filter(|&node| mount.part(node) == Some(name))
                 .collect::<Vec<_>>()
                 .try_into()
+                .unwrap_or_else(|found| panic!("{panel} {theme}: expected one {name}: {found:?}"));
+            node
+        };
+        let header = child_part(panel_root, "header");
+        let title = child_part(header, "title");
+        let header_style = tree.style(header).unwrap();
+        let title_style = tree.style(title).unwrap();
+        assert_eq!(
+            header_style.background,
+            palette("$surface.section"),
+            "{panel} {theme}"
+        );
+        assert_eq!(
+            header_style.border_color,
+            palette("$border.default"),
+            "{panel} {theme}"
+        );
+        assert_eq!(
+            title_style.text_color,
+            palette("$text.primary"),
+            "{panel} {theme}"
+        );
+        assert_eq!(title_style.w, Some(AxisSizing::Fr(1.0)), "{panel} {theme}");
+        let header_bounds = tree.bounds(header).unwrap();
+        let title_bounds = tree.bounds(title).unwrap();
+        assert_eq!(header_bounds.height, 26.0, "{panel} {theme}");
+        assert!(title_bounds.x > header_bounds.x, "{panel} {theme}");
+        assert!(
+            title_bounds.width > 0.0 && title_bounds.width < header_bounds.width,
+            "{panel} {theme}"
+        );
+        if panel == "console" {
+            let [clear] = Finder::Label("Clear")
+                .and(Finder::Role(SemanticsRole::Button))
+                .within(Finder::Id(header))
+                .find(&snapshot)
+                .try_into()
                 .unwrap();
-            let child_part = |parent, name| {
-                let [node] = tree
-                    .children(parent)
-                    .iter()
-                    .copied()
-                    .filter(|&node| mount.part(node) == Some(name))
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .unwrap_or_else(|found| {
-                        panic!("{panel} {theme}: expected one {name}: {found:?}")
-                    });
-                node
-            };
-            let header = child_part(panel_root, "header");
-            let title = child_part(header, "title");
-            let header_style = tree.style(header).unwrap();
-            let title_style = tree.style(title).unwrap();
-            assert_eq!(
-                header_style.background,
-                palette("$surface.section"),
-                "{panel} {theme}"
-            );
-            assert_eq!(
-                header_style.border_color,
-                palette("$border.default"),
-                "{panel} {theme}"
-            );
-            assert_eq!(
-                title_style.text_color,
-                palette("$text.primary"),
-                "{panel} {theme}"
-            );
-            assert_eq!(title_style.w, Some(AxisSizing::Fr(1.0)), "{panel} {theme}");
-            let header_bounds = tree.bounds(header).unwrap();
-            let title_bounds = tree.bounds(title).unwrap();
-            assert_eq!(header_bounds.height, 26.0, "{panel} {theme}");
-            assert!(title_bounds.x > header_bounds.x, "{panel} {theme}");
-            assert!(
-                title_bounds.width > 0.0 && title_bounds.width < header_bounds.width,
-                "{panel} {theme}"
-            );
-            if panel == "console" {
-                let [clear] = Finder::Label("Clear")
-                    .and(Finder::Role(SemanticsRole::Button))
-                    .within(Finder::Id(header))
-                    .find(&snapshot)
-                    .try_into()
-                    .unwrap();
-                let clear = tree.bounds(clear).unwrap();
-                assert!(clear.x >= title_bounds.x + title_bounds.width);
-                assert!(clear.x + clear.width < header_bounds.x + header_bounds.width);
-            }
+            let clear = tree.bounds(clear).unwrap();
+            assert!(clear.x >= title_bounds.x + title_bounds.width);
+            assert!(clear.x + clear.width < header_bounds.x + header_bounds.width);
         }
     }
+}
+
+#[test]
+fn studio_panel_headers_keep_their_layout_and_palette_in_light() {
+    assert_studio_panel_headers("light");
+}
+
+#[test]
+fn studio_panel_headers_keep_their_layout_and_palette_in_dark() {
+    assert_studio_panel_headers("dark");
+}
+
+#[test]
+fn studio_panel_headers_keep_their_layout_and_palette_in_high_contrast() {
+    assert_studio_panel_headers("high-contrast");
 }
 
 #[test]

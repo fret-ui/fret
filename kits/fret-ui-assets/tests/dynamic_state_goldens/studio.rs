@@ -15,11 +15,11 @@ use fret_test::{Finder, FretTester, golden::GoldenTolerance};
 
 use crate::{
     craft_harness::{key_down, only as find},
-    fixtures::{
-        STATE_TOLERANCE, assert_gpu_and_cpu_parity, assert_pixel_color, gpu_renderer,
-        maybe_save_artifact, mount_dynamic_scene, mount_dynamic_scene_with_store, mouse,
+    dynamic_state_goldens::fixtures::{
+        STATE_TOLERANCE, assert_gpu_and_cpu_parity, assert_pixel_color, maybe_save_artifact,
+        mount_dynamic_scene, mount_dynamic_scene_with_store, mouse,
     },
-    inspector_color,
+    gpu_renderer, inspector_color,
 };
 
 #[test]

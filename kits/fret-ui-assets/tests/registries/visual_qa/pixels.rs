@@ -7,11 +7,11 @@ use fret_test::{
 
 pub(super) use fret_test::golden::contrast_ratio;
 
-pub(super) fn renderer() -> GoldenRenderer {
-    GoldenRenderer::new().expect("registry-goldens requires a GPU adapter")
+pub(super) fn capture(ui: &FretTester) -> Capture {
+    crate::capture_gpu(ui, SIZE.map(|side| side * SCALE as u32)).unwrap()
 }
 
-pub(super) fn capture(gpu: &mut GoldenRenderer, ui: &FretTester) -> Capture {
+pub(super) fn capture_with_renderer(gpu: &mut GoldenRenderer, ui: &FretTester) -> Capture {
     gpu.capture(ui, SIZE.map(|side| side * SCALE as u32))
         .unwrap()
 }

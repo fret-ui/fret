@@ -307,105 +307,143 @@ fn scrub_frame(ui: &FretTester, label: &str) -> NodeId {
     ui.tree.find_by_key(root, "scrub-frame").unwrap()
 }
 
-#[test]
-fn vector_rows_scrub_and_reflow_in_each_palette_and_direction() {
-    for theme in ["dark", "slate_dark", "light", "high_contrast"] {
-        let palette = if theme == "slate_dark" {
-            theme.to_owned()
-        } else {
-            format!("studio_{theme}")
-        };
-        for direction in ["ltr", "rtl"] {
-            let mut store = DataStore::new();
-            let offset = store.path("initial_offset");
-            let rotation = store.path("initial_rotation");
-            assert!(store.set(offset, UiValue::Vec2([1.0, 2.0])));
-            assert!(store.set(rotation, UiValue::Vec4([1.0, 2.0, 3.0, 4.0])));
-            let source = format!(
-                r#"
-extern readonly initial_offset: Vec2
-extern readonly initial_rotation: Vec4
-state offset: Vec2 = initial_offset
-state rotation: Vec4 = initial_rotation
-export component Fixture() {{
+fn assert_vector_row_scrub_and_reflow(theme: &str) {
+    let palette = if theme == "slate_dark" {
+        theme.to_owned()
+    } else {
+        format!("studio_{theme}")
+    };
+    let cases = [("VectorRowsLtr", "ltr"), ("VectorRowsRtl", "rtl")];
+    let entries = cases.map(|(entry, direction)| {
+        format!(
+            r#"
+export component {entry}() {{
     col(w: 100vw, direction: .{direction}, gap: 8px) @theme(apply: {palette}) {{
         Vec2Row(value <=> offset, drag_speed: 0.125)
         Vec4Row(value <=> rotation, drag_speed: 0.125)
     }}
 }}
 "#,
-            );
-            let mut ui = mount(&source, theme, (480.0, 124.0), store);
-            let mounted = ui.mounted().unwrap();
-            let offset = mounted.state_path(None, "offset").unwrap();
-            let rotation = mounted.state_path(None, "rotation").unwrap();
-            let offsets = ["Offset X", "Offset Y"].map(|label| scrub_frame(&ui, label));
-            let axes = ["Rotation X", "Rotation Y", "Rotation Z", "Rotation W"]
-                .map(|label| scrub_frame(&ui, label));
-            let wide = axes.map(|node| bounds(&ui, node));
-            assert!(
-                wide.iter()
-                    .all(|axis| axis.y == wide[0].y && axis.width > 0.0),
-                "{theme}/{direction}: {wide:?}"
-            );
+        )
+    });
+    let source = format!(
+        r#"@fret(1)
+import "@fret_ui/studio/components/vec_rows.fret"
+import "@fret_ui/studio/themes/{theme}.fret"
+extern readonly initial_offset: Vec2
+extern readonly initial_rotation: Vec4
+state offset: Vec2 = initial_offset
+state rotation: Vec4 = initial_rotation
+{}
+"#,
+        entries.join("\n")
+    );
+    let module =
+        crate::package_fixtures::compile(&source, crate::package_fixtures::standard_tags());
+    for (entry, direction) in cases {
+        let mut store = DataStore::new();
+        let offset = store.path("initial_offset");
+        let rotation = store.path("initial_rotation");
+        assert!(store.set(offset, UiValue::Vec2([1.0, 2.0])));
+        assert!(store.set(rotation, UiValue::Vec4([1.0, 2.0, 3.0, 4.0])));
+        let mut ui = FretTester::mount_compiled(
+            std::sync::Arc::clone(&module),
+            entry,
+            (480.0, 124.0),
+            store,
+            Default::default(),
+        )
+        .unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        let mounted = ui.mounted().unwrap();
+        let offset = mounted.state_path(None, "offset").unwrap();
+        let rotation = mounted.state_path(None, "rotation").unwrap();
+        let offsets = ["Offset X", "Offset Y"].map(|label| scrub_frame(&ui, label));
+        let axes = ["Rotation X", "Rotation Y", "Rotation Z", "Rotation W"]
+            .map(|label| scrub_frame(&ui, label));
+        let wide = axes.map(|node| bounds(&ui, node));
+        assert!(
+            wide.iter()
+                .all(|axis| axis.y == wide[0].y && axis.width > 0.0),
+            "{theme}/{direction}: {wide:?}"
+        );
 
-            ui.set_viewport(ViewportMetrics::new([280.0, 124.0]));
-            ui.pump(Duration::ZERO).unwrap();
-            let [x, y, z, w] = axes.map(|node| bounds(&ui, node));
-            assert_eq!([x.y, z.y], [y.y, w.y], "{theme}/{direction}");
-            assert_eq!([x.x, y.x], [z.x, w.x], "{theme}/{direction}");
-            assert!(x.y < z.y, "{theme}/{direction}: expected two rows");
-            for [first, second] in [offsets.map(|node| bounds(&ui, node)), [x, y], [z, w]] {
-                assert_eq!(first.y, second.y, "{theme}/{direction}");
-                assert!(first.x < second.x, "{theme}/{direction}");
-                for axis in [first, second] {
-                    assert_eq!(axis.height, 22.0, "{theme}/{direction}");
-                    assert!(
-                        axis.x >= 0.0 && axis.x + axis.width <= 280.0 && axis.width > 42.0,
-                        "{theme}/{direction}: {axis:?}"
-                    );
-                }
+        ui.set_viewport(ViewportMetrics::new([280.0, 124.0]));
+        ui.pump(Duration::ZERO).unwrap();
+        let [x, y, z, w] = axes.map(|node| bounds(&ui, node));
+        assert_eq!([x.y, z.y], [y.y, w.y], "{theme}/{direction}");
+        assert_eq!([x.x, y.x], [z.x, w.x], "{theme}/{direction}");
+        assert!(x.y < z.y, "{theme}/{direction}: expected two rows");
+        for [first, second] in [offsets.map(|node| bounds(&ui, node)), [x, y], [z, w]] {
+            assert_eq!(first.y, second.y, "{theme}/{direction}");
+            assert!(first.x < second.x, "{theme}/{direction}");
+            for axis in [first, second] {
+                assert_eq!(axis.height, 22.0, "{theme}/{direction}");
+                assert!(
+                    axis.x >= 0.0 && axis.x + axis.width <= 280.0 && axis.width > 42.0,
+                    "{theme}/{direction}: {axis:?}"
+                );
             }
-            for frame in offsets.into_iter().chain(axes) {
-                let axis = bounds(&ui, frame);
-                let stripe = ui.tree.find_by_key(frame, "axis-stripe").unwrap();
-                let stripe = bounds(&ui, stripe);
-                assert_eq!(stripe.width, 2.0, "{theme}/{direction}");
-                assert_eq!(stripe.x, axis.x, "{theme}/{direction}");
-            }
-
-            for frame in [offsets[0], axes[3]] {
-                let control = ui.base.control(ui.tree.parent(frame).unwrap()).unwrap();
-                let handle = ui
-                    .base
-                    .state(control)
-                    .unwrap()
-                    .part(PartId("handle"))
-                    .unwrap();
-                let rect = bounds(&ui, handle);
-                let start = [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0];
-                let end = [start[0] + 8.0, start[1]];
-                let pointer = PointerId::Mouse;
-                let button = PointerButton::Primary;
-                ui.dispatch(PointerPhase::Move([0.0, 0.0]).at(pointer, start));
-                ui.dispatch(PointerPhase::Down(button).at(pointer, start));
-                ui.dispatch(PointerPhase::Move([8.0, 0.0]).at(pointer, end));
-                ui.dispatch(PointerPhase::Up(button).at(pointer, end));
-                ui.pump_until_settled().unwrap();
-            }
-            assert_eq!(
-                ui.store.get(offset),
-                Some(&UiValue::Vec2([2.0, 2.0])),
-                "{theme}/{direction}"
-            );
-            assert_eq!(
-                ui.store.get(rotation),
-                Some(&UiValue::Vec4([1.0, 2.0, 3.0, 5.0])),
-                "{theme}/{direction}"
-            );
-            fret_test::check_a11y_invariants(&ui.snapshot()).unwrap();
         }
+        for frame in offsets.into_iter().chain(axes) {
+            let axis = bounds(&ui, frame);
+            let stripe = ui.tree.find_by_key(frame, "axis-stripe").unwrap();
+            let stripe = bounds(&ui, stripe);
+            assert_eq!(stripe.width, 2.0, "{theme}/{direction}");
+            assert_eq!(stripe.x, axis.x, "{theme}/{direction}");
+        }
+
+        for frame in [offsets[0], axes[3]] {
+            let control = ui.base.control(ui.tree.parent(frame).unwrap()).unwrap();
+            let handle = ui
+                .base
+                .state(control)
+                .unwrap()
+                .part(PartId("handle"))
+                .unwrap();
+            let rect = bounds(&ui, handle);
+            let start = [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0];
+            let end = [start[0] + 8.0, start[1]];
+            let pointer = PointerId::Mouse;
+            let button = PointerButton::Primary;
+            ui.dispatch(PointerPhase::Move([0.0, 0.0]).at(pointer, start));
+            ui.dispatch(PointerPhase::Down(button).at(pointer, start));
+            ui.dispatch(PointerPhase::Move([8.0, 0.0]).at(pointer, end));
+            ui.dispatch(PointerPhase::Up(button).at(pointer, end));
+            ui.pump_until_settled().unwrap();
+        }
+        assert_eq!(
+            ui.store.get(offset),
+            Some(&UiValue::Vec2([2.0, 2.0])),
+            "{theme}/{direction}"
+        );
+        assert_eq!(
+            ui.store.get(rotation),
+            Some(&UiValue::Vec4([1.0, 2.0, 3.0, 5.0])),
+            "{theme}/{direction}"
+        );
+        fret_test::check_a11y_invariants(&ui.snapshot()).unwrap();
     }
+}
+
+#[test]
+fn dark_vector_rows_scrub_and_reflow_in_both_directions() {
+    assert_vector_row_scrub_and_reflow("dark");
+}
+
+#[test]
+fn slate_dark_vector_rows_scrub_and_reflow_in_both_directions() {
+    assert_vector_row_scrub_and_reflow("slate_dark");
+}
+
+#[test]
+fn light_vector_rows_scrub_and_reflow_in_both_directions() {
+    assert_vector_row_scrub_and_reflow("light");
+}
+
+#[test]
+fn high_contrast_vector_rows_scrub_and_reflow_in_both_directions() {
+    assert_vector_row_scrub_and_reflow("high_contrast");
 }
 
 #[test]

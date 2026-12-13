@@ -6,7 +6,7 @@ use fret_data::{
     asset::{AssetBytes, AssetProvider, AssetStatus},
     patch::{CustomTagSpec, MountOptions},
 };
-use fret_test::{FretTester, matrix::MemoryFixtureAssets};
+use fret_test::FretTester;
 use fret_tooling::project::read_manifest;
 use fret_ui_assets::{AssetKind, BuiltinAssetProvider, PackageManifest};
 
@@ -16,8 +16,10 @@ mod classification;
 pub mod package_fixtures;
 #[path = "../build/sha256.rs"]
 mod sha256;
+#[path = "fixtures/story_batches.rs"]
+mod story_batches;
 
-use package_fixtures::{APP_MANIFEST, blueprint, fixture as app, packages, project};
+use package_fixtures::{blueprint, fixture as app, load_fixture, project};
 
 const ICONS: &str = "@fret_ui/icons/src/index.fret";
 const MIRRORS: [(&str, &str, &str); 6] = [
@@ -170,11 +172,7 @@ export component Main() {
 import { choice_item } from "@fret_ui/app/components/select.fret"
 export component Main() { frame() }
 "#;
-    let error =
-        MemoryFixtureAssets::new(&[("fret.toml", APP_MANIFEST), ("src/main.fret", external)])
-            .with_packages(packages())
-            .load("src/main.fret")
-            .unwrap_err();
+    let error = load_fixture(external, &[]).unwrap_err();
     assert!(error.to_string().contains("choice_item"), "{error}");
 }
 
@@ -396,7 +394,15 @@ fn story_sources_are_executable_embedded_documents() {
     );
     assert_eq!(sources, expected);
     assert_eq!(sources.len(), 23);
-    for (uri, source) in sources {
+}
+
+fn check_story_batch(batch: usize, batches: usize) {
+    let mut assets = BuiltinAssetProvider::new();
+    for (uri, source) in BuiltinAssetProvider::new()
+        .story_sources()
+        .skip(batch)
+        .step_by(batches)
+    {
         assert!(std::ptr::eq(
             source.as_bytes(),
             embedded(&mut assets, uri.as_str()).0
@@ -404,11 +410,13 @@ fn story_sources_are_executable_embedded_documents() {
         let compilation = project(uri.as_str(), |_| None);
         assert_eq!(compilation.entry_source().unwrap().text(), source, "{uri}");
         let program = blueprint(&compilation)
-            .compile(&fret_tooling::standard_tags())
+            .compile(package_fixtures::standard_tags())
             .unwrap();
         assert!(program.is_entry_template("Story"), "{uri}");
     }
 }
+
+story_batches::story_batches!(check_story_batch);
 
 #[test]
 fn story_palettes_follow_the_host_environment_without_remounting() {
@@ -646,7 +654,7 @@ fn manifest_lists_declared_cues() {
 fn registries_coexist_in_one_blueprint() {
     let compilation = project("@fret_ui/stories/src/coexistence.fret", |_| None);
     let program = blueprint(&compilation)
-        .compile(&fret_tooling::standard_tags())
+        .compile(package_fixtures::standard_tags())
         .unwrap();
     assert!(program.is_entry_template("Story"));
     let sources = compilation
@@ -698,7 +706,7 @@ export component Main() { Button() }
     );
     let ui = blueprint(&compilation);
     let manifest = ui
-        .compile(&fret_tooling::standard_tags())
+        .compile(package_fixtures::standard_tags())
         .unwrap()
         .manifest("Main")
         .unwrap();

@@ -20,18 +20,14 @@ use fret_data::{DataStore, PathId};
 use fret_render::{DrawCmd, GlyphRunSource};
 use fret_test::{Finder, FretTester, Role, golden::CpuGoldenRenderer};
 
-#[path = "fixtures/packages.rs"]
-pub mod package_fixtures;
-
-#[path = "fixtures/craft_harness.rs"]
-pub mod craft_harness;
-
-use craft_harness::{
-    CraftMatrix, LayoutCheck, MatrixCase, SceneBuilder, assert_drawlist_text_contrast,
+use crate::craft_harness::{
+    self, CraftMatrix, LayoutCheck, MatrixCase, SceneBuilder, assert_drawlist_text_contrast,
     assert_layout_clean, assert_layout_with_clip_exceptions, capture_fixture, contrast_ratio,
     find_plain_text, keyed, only, pixel_luminance, rects_overlap, required_bounds, required_text,
     save_fixture_capture,
 };
+
+use crate::package_fixtures;
 
 fn key_down(ui: &mut FretTester, key: KeyCode) {
     craft_harness::key_down(ui, key);
@@ -49,9 +45,8 @@ fn assert_action(ui: &mut FretTester, name: &str, value: Option<UiValue>) {
     );
 }
 
-// Keep the existing libtest names for CI and local exact-name filters.
-include!("craft_oracle/layout.rs");
-include!("craft_oracle/app.rs");
-include!("craft_oracle/studio.rs");
-include!("craft_oracle/hud.rs");
-include!("craft_oracle/galleries.rs");
+include!("layout.rs");
+include!("app.rs");
+include!("studio.rs");
+include!("hud.rs");
+include!("galleries.rs");

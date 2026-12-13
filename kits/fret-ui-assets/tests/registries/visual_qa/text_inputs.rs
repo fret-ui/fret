@@ -11,10 +11,9 @@ use fret_test::{Finder, FretTester, check_a11y_invariants};
 
 use super::{
     ScaleContext, assert_glyph_text, center, contains_ink, content, glyph_outline, glyphs_in, key,
-    mount_fixture, mount_with_declarations, part_in, set_text_ink, settle, text_glyphs, visual,
+    mount_with_declarations, part_in, set_text_ink, settle, text_glyphs, visual,
 };
-#[cfg(feature = "registry-goldens")]
-use super::{changed_points, pixels};
+gpu_only! { use super::{changed_points, pixels}; }
 use crate::{
     craft_harness::only,
     fixtures::{keyed, text},
@@ -22,12 +21,11 @@ use crate::{
 
 #[test]
 fn visual_qa_password_input_symmetric_inset() {
-    #[cfg(feature = "registry-goldens")]
-    let mut gpu = pixels::renderer();
     for theme in ["light", "dark", "high-contrast"] {
         let mut ui = mount_with_declarations(
             "app",
             theme,
+            &["password_input"],
             PASSWORD_DECLARATIONS,
             r#"PasswordInput(value <=> password, show_submit: true, w: 260px) {
     on submit => emit login_submit()
@@ -58,8 +56,7 @@ fn visual_qa_password_input_symmetric_inset() {
             "{theme}: top, bottom and right insets {insets:?}"
         );
 
-        #[cfg(feature = "registry-goldens")]
-        let painted = pixels::capture(&mut gpu, &ui);
+        gpu_only! { let painted = pixels::capture(&ui); }
         let marker = Color::from_srgb8(23, 161, 219, 255);
         set_text_ink(&mut ui, caption, marker);
         settle(&mut ui);
@@ -82,11 +79,10 @@ fn visual_qa_password_input_symmetric_inset() {
             "{theme}: submit glyphs at {top}..{bottom}, center at {midpoint}"
         );
 
-        #[cfg(feature = "registry-goldens")]
-        {
+        gpu_only! {
             set_text_ink(&mut ui, caption, Color::TRANSPARENT);
             settle(&mut ui);
-            let blank = pixels::capture(&mut gpu, &ui);
+            let blank = pixels::capture(&ui);
             let (top, bottom) = changed_points(&painted.image, &blank.image).fold(
                 (f32::INFINITY, f32::NEG_INFINITY),
                 |(top, bottom), ([x, y], _, _)| {
@@ -112,12 +108,10 @@ fn visual_qa_password_input_zero_plaintext_audit() {
     let masked_glyphs = glyphs_in(&ui, edit_bounds).collect::<Vec<_>>();
     assert_glyph_text(&ui, &masked_glyphs, &mask);
 
-    #[cfg(feature = "registry-goldens")]
-    {
-        let mut gpu = pixels::renderer();
+    gpu_only! {
         let (mut other, other_input) = typed_password("Zebra9?%");
-        let first = pixels::capture(&mut gpu, &ui);
-        let second = pixels::capture(&mut gpu, &other);
+        let first = pixels::capture(&ui);
+        let second = pixels::capture(&other);
         assert!(
             first.image == second.image,
             "the full frame depends on the secret"
@@ -131,10 +125,10 @@ fn visual_qa_password_input_zero_plaintext_audit() {
         other.pump(Duration::from_secs_f32(blink + 0.01)).unwrap();
         let glyphs = glyphs_in(&other, content(&other, other_input)).collect::<Vec<_>>();
         assert_glyph_text(&other, &glyphs, &mask);
-        let bullets = pixels::capture(&mut gpu, &other);
+        let bullets = pixels::capture(&other);
         set_text_ink(&mut other, other_input, Color::TRANSPARENT);
         other.pump(Duration::ZERO).unwrap();
-        let blank = pixels::capture(&mut gpu, &other);
+        let blank = pixels::capture(&other);
         let mut outlines = ScaleContext::new();
         for glyph in glyphs {
             let ink = glyph_outline(&other, &mut outlines, glyph);
@@ -159,8 +153,10 @@ fn visual_qa_password_input_zero_plaintext_audit() {
     assert!(!format!("{public:?}").contains(SENTINEL));
     assert!(!format!("{:?}", ui.tree.snapshot(SnapshotMode::Inspector)).contains(SENTINEL));
     check_a11y_invariants(&public).unwrap();
-    #[cfg(not(target_arch = "wasm32"))]
-    assert_password_accesskit(&ui, input, label, description, SENTINEL);
+    cpu_only! {
+        #[cfg(not(target_arch = "wasm32"))]
+        assert_password_accesskit(&ui, input, label, description, SENTINEL);
+    }
 
     assert!(ui.take_output().actions.is_empty());
     key(&mut ui, KeyCode::Enter, Modifiers::default());
@@ -198,6 +194,7 @@ fn typed_password(password: &str) -> (FretTester, NodeId) {
     let mut ui = mount_with_declarations(
         "app",
         "light",
+        &["password_input"],
         PASSWORD_DECLARATIONS,
         r#"PasswordInput(value <=> password, label: "Account password", description: "Required to unlock", show_submit: true) {
     on submit => emit login_submit()
@@ -216,6 +213,7 @@ fn typed_password(password: &str) -> (FretTester, NodeId) {
     (ui, input)
 }
 
+cpu_only! {
 #[cfg(not(target_arch = "wasm32"))]
 fn assert_password_accesskit(
     ui: &FretTester,
@@ -250,48 +248,6 @@ fn assert_password_accesskit(
     assert!(!format!("{update:?}").contains(sentinel));
 }
 
-#[test]
-fn visual_qa_search_input_stretches_editor_without_clipping_descenders() {
-    let mut store = DataStore::new();
-    let query = store.path("query");
-    assert!(store.set(query, "png".into()));
-    let mut ui = mount_fixture(
-        "app",
-        r#"@fret(1)
-
-import { AppTokens, SearchInput, light } from "@fret_ui/app/index.fret"
-
-extern query: String = "query"
-
-export component Fixture() {
-    col(w: 320px, h: 120px, pad: 20px, bg: $AppTokens.surface.base) {
-        SearchInput(query <=> query, label: "Search exports", match_count: 1)
-    }
-}
-"#
-        .into(),
-        store,
-    );
-    settle(&mut ui);
-    let input = ui.tree.find_by_key(ui.root(), "search_input").unwrap();
-    let frame = ui.tree.parent(input).unwrap();
-    let input_rect = visual(&ui, input);
-    let frame_rect = visual(&ui, frame);
-    assert!(
-        input_rect.height >= frame_rect.height - 4.0,
-        "search editor must stretch to frame height instead of collapsing to cap-height: input={input_rect:?}, frame={frame_rect:?}"
-    );
-    let mut outlines = ScaleContext::new();
-    let mut found = 0usize;
-    for (_, glyph) in text_glyphs(&ui) {
-        let ink = glyph_outline(&ui, &mut outlines, glyph);
-        if input_rect.intersection(ink).is_some() {
-            found += 1;
-            assert!(
-                ink.y >= input_rect.y && ink.y + ink.height <= input_rect.y + input_rect.height,
-                "search input descender clipped by editor bounds: ink={ink:?}, editor={input_rect:?}"
-            );
-        }
-    }
-    assert_eq!(found, 3, "expected all 3 glyphs of `png` inside editor");
+    use super::mount_fixture;
+    include!("text_inputs_cpu.rs");
 }

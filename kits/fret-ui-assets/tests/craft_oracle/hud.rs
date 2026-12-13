@@ -59,207 +59,229 @@ export component Scene() {
     );
 }
 
-#[test]
-fn radial_wheel_chips_and_hub_fit_at_default_and_compact_sizes() {
+fn radial_wheel_chips_and_hub_fit(count: usize, explicit_size: Option<u32>) {
     let size = [368, 368];
-    for (count, explicit_size) in [
-        (4, Some(180)),
-        (2, None),
-        (4, None),
-        (6, None),
-        (8, None),
-        (6, Some(264)),
-        (8, Some(264)),
-    ] {
-        let hub_caption = if explicit_size == Some(180) {
-            "Big Dig"
+    let hub_caption = if explicit_size == Some(180) {
+        "Big Dig"
+    } else {
+        "Deploy shield"
+    };
+    let mut items = format!(r#"{{ id: "0", label: "{hub_caption}" }}"#);
+    for index in 1..count {
+        use std::fmt::Write as _;
+        if count > 4 && index == count - 1 {
+            write!(
+                items,
+                r#", {{ id: "{index}", label: "Map", disabled: true }}"#
+            )
+            .unwrap();
         } else {
-            "Deploy shield"
-        };
-        let mut items = format!(r#"{{ id: "0", label: "{hub_caption}" }}"#);
-        for index in 1..count {
-            use std::fmt::Write as _;
-            if count > 4 && index == count - 1 {
-                write!(
-                    items,
-                    r#", {{ id: "{index}", label: "Map", disabled: true }}"#
-                )
-                .unwrap();
-            } else {
-                write!(items, ", {{ id: \"{index}\", label: \"Action {index}\" }}").unwrap();
-            }
+            write!(items, ", {{ id: \"{index}\", label: \"Action {index}\" }}").unwrap();
         }
-        let size_arg = explicit_size.map_or_else(String::new, |dp| format!(", size: {dp}"));
-        CraftMatrix::new(&[MatrixCase::new(size), MatrixCase::new(size).text_scale(2.0)]).run(
-            &[
-                ("radial wheel 0°", 0),
-                ("radial wheel 22°", 22),
-                ("radial wheel 45°", 45),
-            ],
-            |_, &angle| {
-                format!(
-                    r#"@fret(1)
+    }
+    let size_arg = explicit_size.map_or_else(String::new, |dp| format!(", size: {dp}"));
+    let source = format!(
+        r#"@fret(1)
 import {{ RadialWheel }} from "@fret_ui/hud_recipes/radial_wheel.fret"
+extern readonly angle: Int
 
 export component Scene() {{
     col(w: 100%, h: 100%, pad: 12dp) {{
-        RadialWheel(items: [{items}], start_angle: {angle}{size_arg})
+        RadialWheel(items: [{items}], start_angle: angle{size_arg})
     }}
 }}
 "#
-                )
-            },
-            |&angle, case, mut ui, _| {
-                let scale = case.text_scale;
-                let wheel = only(
-                    &ui,
-                    Finder::Label("Action wheel").and(Finder::Role(SemanticsRole::Menu)),
+    );
+    let module = package_fixtures::compile(&source, package_fixtures::standard_tags());
+    for angle in [0i64, 22, 45] {
+        for case in [MatrixCase::new(size), MatrixCase::new(size).text_scale(2.0)] {
+            let mut store = DataStore::new();
+            let angle_path = store.path("angle");
+            assert!(store.set(angle_path, angle.into()));
+            let mut ui = case.scene(Arc::clone(&module)).store(store).mount();
+            let scale = case.text_scale;
+            let wheel = only(
+                &ui,
+                Finder::Label("Action wheel").and(Finder::Role(SemanticsRole::Menu)),
+            );
+            let bounds = required_bounds(&ui, wheel);
+            let expected = explicit_size.unwrap_or(if count >= 6 { 336 } else { 264 });
+            assert_eq!([bounds.width, bounds.height], [expected as f32; 2]);
+            let center = [
+                bounds.x + bounds.width / 2.0,
+                bounds.y + bounds.height / 2.0,
+            ];
+            let fixture = format!("{count} sectors, {expected}dp, {angle} degrees, {scale}x text");
+            let sectors: Vec<_> = (0..count)
+                .map(|index| {
+                    let label = if index == 0 {
+                        hub_caption.to_owned()
+                    } else if count > 4 && index == count - 1 {
+                        "Map".to_owned()
+                    } else {
+                        format!("Action {index}")
+                    };
+                    only(
+                        &ui,
+                        Finder::Label(&label).and(Finder::Role(SemanticsRole::MenuItem)),
+                    )
+                })
+                .collect();
+            let mut rects = Vec::new();
+            let mut text = std::mem::take(ui.text_cache());
+            for (index, sector) in sectors.iter().copied().enumerate() {
+                let rect = required_bounds(&ui, sector);
+                let chip = ui.tree.find_by_key(sector, "radial-chip").unwrap();
+                let chip_bounds = required_bounds(&ui, chip);
+                assert!(
+                    chip_bounds.y >= rect.y - 0.5
+                        && chip_bounds.y + chip_bounds.height <= rect.y + rect.height + 0.5,
+                    "{fixture}: chip text {chip_bounds:?} extends outside {rect:?}"
                 );
-                let bounds = required_bounds(&ui, wheel);
-                let expected = explicit_size.unwrap_or(if count >= 6 { 336 } else { 264 });
-                assert_eq!([bounds.width, bounds.height], [expected as f32; 2]);
-                let center = [
-                    bounds.x + bounds.width / 2.0,
-                    bounds.y + bounds.height / 2.0,
-                ];
-                let fixture =
-                    format!("{count} sectors, {expected}dp, {angle} degrees, {scale}x text");
-                let sectors: Vec<_> = (0..count)
-                    .map(|index| {
-                        let label = if index == 0 {
-                            hub_caption.to_owned()
-                        } else if count > 4 && index == count - 1 {
-                            "Map".to_owned()
-                        } else {
-                            format!("Action {index}")
-                        };
-                        only(
-                            &ui,
-                            Finder::Label(&label).and(Finder::Role(SemanticsRole::MenuItem)),
-                        )
-                    })
-                    .collect();
-                let mut rects = Vec::new();
-                let mut text = std::mem::take(ui.text_cache());
-                for (index, sector) in sectors.iter().copied().enumerate() {
-                    let rect = required_bounds(&ui, sector);
-                    let chip = ui.tree.find_by_key(sector, "radial-chip").unwrap();
-                    let chip_bounds = required_bounds(&ui, chip);
-                    assert!(
-                        chip_bounds.y >= rect.y - 0.5
-                            && chip_bounds.y + chip_bounds.height <= rect.y + rect.height + 0.5,
-                        "{fixture}: chip text {chip_bounds:?} extends outside {rect:?}"
-                    );
-                    if count > 4 {
-                        let disabled = index == count - 1;
-                        assert_eq!(
-                            ui.tree
-                                .semantic_flags(sector)
-                                .contains(SemanticsFlags::DISABLED),
-                            disabled
-                        );
-                        let caption = if disabled {
-                            "Map".into()
-                        } else {
-                            (index + 1).to_string()
-                        };
-                        assert_eq!(ui.tree.text_content(chip).unwrap().as_str(), caption);
-                        let metrics = text.full_text_metrics(&ui.tree, chip).unwrap();
-                        let available = ui.tree.content_bounds(sector).unwrap();
-                        assert!(
-                            metrics.size[0] <= available.width + 0.5
-                                && metrics.size[1] <= available.height + 0.5,
-                            "{fixture} {caption}: {metrics:?} in {available:?}"
-                        );
-                    }
-                    for x in [rect.x, rect.x + rect.width] {
-                        for y in [rect.y, rect.y + rect.height] {
-                            assert!(
-                                (x - center[0]).hypot(y - center[1]) < bounds.width / 2.0,
-                                "{fixture}: {rect:?} crosses the rim"
-                            );
-                        }
-                    }
-                    for &other in &rects {
-                        assert!(
-                            !rects_overlap(rect, other, 0.0),
-                            "{fixture}: {rect:?} overlaps {other:?}"
-                        );
-                    }
-                    rects.push(rect);
-                }
-                *ui.text_cache() = text;
-
-                let root = ui.root();
-                let control = ui.base.control(wheel).unwrap();
-                let radians = (angle as f32).to_radians();
-                assert!(ui.tree.set_focus_in(root, wheel));
                 if count > 4 {
-                    let disabled_angle = radians - std::f32::consts::TAU / count as f32;
+                    let disabled = index == count - 1;
                     assert_eq!(
-                        ui.base.aim_radial_menu(
-                            &mut ui.tree,
-                            root,
-                            SeatId::PRIMARY,
-                            control,
-                            [disabled_angle.cos(), disabled_angle.sin()],
-                            0.0,
-                        ),
-                        None,
-                        "{fixture}: disabled sector accepted aim"
+                        ui.tree
+                            .semantic_flags(sector)
+                            .contains(SemanticsFlags::DISABLED),
+                        disabled
+                    );
+                    let caption = if disabled {
+                        "Map".into()
+                    } else {
+                        (index + 1).to_string()
+                    };
+                    assert_eq!(ui.tree.text_content(chip).unwrap().as_str(), caption);
+                    let metrics = text.full_text_metrics(&ui.tree, chip).unwrap();
+                    let available = ui.tree.content_bounds(sector).unwrap();
+                    assert!(
+                        metrics.size[0] <= available.width + 0.5
+                            && metrics.size[1] <= available.height + 0.5,
+                        "{fixture} {caption}: {metrics:?} in {available:?}"
                     );
                 }
+                for x in [rect.x, rect.x + rect.width] {
+                    for y in [rect.y, rect.y + rect.height] {
+                        assert!(
+                            (x - center[0]).hypot(y - center[1]) < bounds.width / 2.0,
+                            "{fixture}: {rect:?} crosses the rim"
+                        );
+                    }
+                }
+                for &other in &rects {
+                    assert!(
+                        !rects_overlap(rect, other, 0.0),
+                        "{fixture}: {rect:?} overlaps {other:?}"
+                    );
+                }
+                rects.push(rect);
+            }
+            *ui.text_cache() = text;
+
+            let root = ui.root();
+            let control = ui.base.control(wheel).unwrap();
+            let radians = (angle as f32).to_radians();
+            assert!(ui.tree.set_focus_in(root, wheel));
+            if count > 4 {
+                let disabled_angle = radians - std::f32::consts::TAU / count as f32;
                 assert_eq!(
                     ui.base.aim_radial_menu(
                         &mut ui.tree,
                         root,
                         SeatId::PRIMARY,
                         control,
-                        [radians.cos(), radians.sin()],
-                        0.0
+                        [disabled_angle.cos(), disabled_angle.sin()],
+                        0.0,
                     ),
-                    Some(sectors[0])
+                    None,
+                    "{fixture}: disabled sector accepted aim"
                 );
-                ui.pump(Duration::ZERO).unwrap();
-                let hub = ui.tree.find_by_key(sectors[0], "radial-hub").unwrap();
-                let [caption]: [_; 1] = ui.tree.children(hub).try_into().unwrap();
-                assert_eq!(ui.tree.text_content(caption).unwrap().as_str(), hub_caption);
-                let caption_bounds = required_bounds(&ui, caption);
-                let hub_bounds = required_bounds(&ui, hub);
-                if explicit_size == Some(180) && scale == 2.0 {
-                    let mut text = std::mem::take(ui.text_cache());
-                    let metrics = text.full_text_metrics(&ui.tree, caption).unwrap();
-                    *ui.text_cache() = text;
-                    assert_eq!(metrics.lines, 2);
-                    assert!(
-                        metrics.size[0] <= hub_bounds.width + 0.5
-                            && metrics.size[1] <= hub_bounds.height + 0.5,
-                        "{fixture}: {metrics:?} in {hub_bounds:?}"
-                    );
-                    assert!(
-                        caption_bounds.y >= hub_bounds.y - 0.5
-                            && caption_bounds.y + caption_bounds.height
-                                <= hub_bounds.y + hub_bounds.height + 0.5,
-                        "{fixture}: {caption_bounds:?} clipped by {hub_bounds:?}"
-                    );
-                    if angle == 22 {
-                        capture_fixture(&mut ui, "radial-180-wrapped-2x.png");
-                    }
-                }
-                assert!((hub_bounds.x + hub_bounds.width / 2.0 - center[0]).abs() < 1.0);
-                assert!((hub_bounds.y + hub_bounds.height / 2.0 - center[1]).abs() < 1.0);
+            }
+            assert_eq!(
+                ui.base.aim_radial_menu(
+                    &mut ui.tree,
+                    root,
+                    SeatId::PRIMARY,
+                    control,
+                    [radians.cos(), radians.sin()],
+                    0.0
+                ),
+                Some(sectors[0])
+            );
+            ui.pump(Duration::ZERO).unwrap();
+            let hub = ui.tree.find_by_key(sectors[0], "radial-hub").unwrap();
+            let [caption]: [_; 1] = ui.tree.children(hub).try_into().unwrap();
+            assert_eq!(ui.tree.text_content(caption).unwrap().as_str(), hub_caption);
+            let caption_bounds = required_bounds(&ui, caption);
+            let hub_bounds = required_bounds(&ui, hub);
+            if explicit_size == Some(180) && scale == 2.0 {
+                let mut text = std::mem::take(ui.text_cache());
+                let metrics = text.full_text_metrics(&ui.tree, caption).unwrap();
+                *ui.text_cache() = text;
+                assert_eq!(metrics.lines, 2);
                 assert!(
-                    rects
-                        .into_iter()
-                        .all(|rect| !rects_overlap(rect, hub_bounds, 0.0))
+                    metrics.size[0] <= hub_bounds.width + 0.5
+                        && metrics.size[1] <= hub_bounds.height + 0.5,
+                    "{fixture}: {metrics:?} in {hub_bounds:?}"
                 );
-                if count == 8 && explicit_size == Some(264) && angle == 22 && scale == 2.0 {
-                    capture_fixture(&mut ui, "radial-8-rotated-2x.png");
+                assert!(
+                    caption_bounds.y >= hub_bounds.y - 0.5
+                        && caption_bounds.y + caption_bounds.height
+                            <= hub_bounds.y + hub_bounds.height + 0.5,
+                    "{fixture}: {caption_bounds:?} clipped by {hub_bounds:?}"
+                );
+                if angle == 22 {
+                    capture_fixture(&mut ui, "radial-180-wrapped-2x.png");
                 }
-                assert_layout_clean(&mut ui, size, scale, &fixture);
-            },
-        );
+            }
+            assert!((hub_bounds.x + hub_bounds.width / 2.0 - center[0]).abs() < 1.0);
+            assert!((hub_bounds.y + hub_bounds.height / 2.0 - center[1]).abs() < 1.0);
+            assert!(
+                rects
+                    .into_iter()
+                    .all(|rect| !rects_overlap(rect, hub_bounds, 0.0))
+            );
+            if count == 8 && explicit_size == Some(264) && angle == 22 && scale == 2.0 {
+                capture_fixture(&mut ui, "radial-8-rotated-2x.png");
+            }
+            assert_layout_clean(&mut ui, size, scale, &fixture);
+        }
     }
+}
+
+#[test]
+fn radial_wheel_four_at_180dp_chips_and_hub_fit() {
+    radial_wheel_chips_and_hub_fit(4, Some(180));
+}
+
+#[test]
+fn radial_wheel_two_at_default_size_chips_and_hub_fit() {
+    radial_wheel_chips_and_hub_fit(2, None);
+}
+
+#[test]
+fn radial_wheel_four_at_default_size_chips_and_hub_fit() {
+    radial_wheel_chips_and_hub_fit(4, None);
+}
+
+#[test]
+fn radial_wheel_six_at_default_size_chips_and_hub_fit() {
+    radial_wheel_chips_and_hub_fit(6, None);
+}
+
+#[test]
+fn radial_wheel_eight_at_default_size_chips_and_hub_fit() {
+    radial_wheel_chips_and_hub_fit(8, None);
+}
+
+#[test]
+fn radial_wheel_six_at_264dp_chips_and_hub_fit() {
+    radial_wheel_chips_and_hub_fit(6, Some(264));
+}
+
+#[test]
+fn radial_wheel_eight_at_264dp_chips_and_hub_fit() {
+    radial_wheel_chips_and_hub_fit(8, Some(264));
 }
 
 #[test]

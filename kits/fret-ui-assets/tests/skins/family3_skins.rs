@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
 use fret_a11y::{
@@ -10,7 +10,10 @@ use fret_core::{
     InputEvent, KeyCode, KeyStroke, NodeId, PointerButton, PointerId, SeatId, UiAction,
     input::PointerPhase, text::TextLayoutCache,
 };
-use fret_data::{DataStore, UiValue};
+use fret_data::{
+    DataStore, UiValue,
+    patch::{CompiledModule, MountOptions},
+};
 use fret_test::{Finder, FretTester};
 
 const IMPORTS: &str = r#"
@@ -28,13 +31,17 @@ import "@fret_ui/studio/components/color_picker_popover.fret" as studio
 import { StudioTokens, studio_dark } from "@fret_ui/studio/themes/dark.fret"
 "#;
 
-fn mount(content: &str, official: bool) -> FretTester {
-    let imports = if official { IMPORTS } else { "" };
+fn compile_fixture(content: &str, official: bool) -> Arc<CompiledModule> {
+    compile_fixture_with(content, if official { IMPORTS } else { "" }, "")
+}
+
+fn compile_fixture_with(content: &str, imports: &str, declarations: &str) -> Arc<CompiledModule> {
     let source = format!(
         r#"
         @fret(1)
 
         {imports}
+        {declarations}
         state shown: Bool = false
         state level: Int = 72
         state maximum: Int = 100
@@ -57,8 +64,26 @@ fn mount(content: &str, official: bool) -> FretTester {
         )],
     ]
     .concat();
-    let mut ui =
-        crate::package_fixtures::mount(&source, "Main", (520.0, 400.0), &tags, DataStore::new());
+    crate::package_fixtures::compile(&source, &tags)
+}
+
+fn mount(content: &str, official: bool) -> FretTester {
+    mount_compiled(compile_fixture(content, official))
+}
+
+fn mount_compiled(module: Arc<CompiledModule>) -> FretTester {
+    mount_with_store(module, DataStore::new())
+}
+
+fn mount_with_store(module: Arc<CompiledModule>, store: DataStore) -> FretTester {
+    let mut ui = FretTester::mount_compiled(
+        module,
+        "Main",
+        (520.0, 400.0),
+        store,
+        MountOptions::default(),
+    )
+    .unwrap();
     pump(&mut ui, 0);
     ui
 }
@@ -201,6 +226,19 @@ impl Overlay {
         }
     }
 
+    fn imports(self) -> &'static str {
+        match self {
+            Self::Dialog => r#"import "@fret_ui/app/components/dialog.fret""#,
+            Self::Alert => r#"import "@fret_ui/app/components/confirm_dialog.fret""#,
+            Self::Sheet | Self::Drawer => r#"import "@fret_ui/app/components/edge_overlays.fret""#,
+            Self::Popover => r#"import "@fret_ui/app/components/popover.fret""#,
+            Self::Tooltip | Self::HoverCard => r#"import "@fret_ui/app/components/tooltip.fret""#,
+            Self::ColorPicker => {
+                r#"import "@fret_ui/studio/components/color_picker_popover.fret" as studio"#
+            }
+        }
+    }
+
     fn source(self, official: bool) -> String {
         if official {
             return match self {
@@ -264,81 +302,107 @@ button(a11y_label: "Close") as part close
     }
 }
 
+fn replay_overlay_semantics(overlay: Overlay, official: bool) {
+    let imports = if official { overlay.imports() } else { "" };
+    let mut ui = mount_compiled(compile_fixture_with(&overlay.source(official), imports, ""));
+    let mut replay = Replay::default();
+    replay.update(&ui);
+    let id = controller(&ui, overlay.key());
+    let trigger = part(&ui, id, "trigger");
+    let content = part(&ui, id, "content");
+    assert!(replay.get(content).is_none(), "{overlay:?}");
+    let label = replay.get(trigger).unwrap().label();
+    if matches!(overlay, Overlay::Tooltip | Overlay::HoverCard) {
+        let point = point(&ui, trigger);
+        ui.dispatch(PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, point));
+        pump(&mut ui, 520);
+    } else {
+        let root = ui.root();
+        assert!(ui.tree.set_focus_for_seat(root, SeatId::PRIMARY, trigger));
+        key(&mut ui, KeyCode::Enter);
+        pump(&mut ui, 160);
+    }
+    replay.update(&ui);
+    let panel = replay
+        .get(content)
+        .unwrap_or_else(|| panic!("no {overlay:?} panel, official={official}"));
+    let panel_id = panel.locate().0;
+    assert_eq!(panel.data().role(), overlay.role());
+    if matches!(overlay, Overlay::Alert) {
+        let safe = part(&ui, id, "safe_action");
+        assert_eq!(ui.tree.focused(), Some(safe));
+        assert!(!panel.data().described_by().is_empty());
+        for phase in [
+            PointerPhase::Down(PointerButton::Primary),
+            PointerPhase::Up(PointerButton::Primary),
+        ] {
+            ui.dispatch(phase.at(PointerId::Mouse, [510.0, 390.0]));
+        }
+        pump(&mut ui, 0);
+        assert!(ui.tree.layers().contains(content));
+    }
+    if matches!(overlay, Overlay::Tooltip) {
+        let anchor = replay.get(trigger).unwrap();
+        assert_eq!(anchor.label().as_deref(), label.as_deref());
+        assert_eq!(anchor.data().described_by(), [panel_id]);
+    }
+    key(&mut ui, KeyCode::Escape);
+    pump(&mut ui, 0);
+    replay.update(&ui);
+    assert!(
+        replay.get(content).is_none(),
+        "{overlay:?} still exposed during exit"
+    );
+    assert!(replay.get_published(panel_id).is_none());
+}
+
+fn replay_modal_overlay(overlay: Overlay) {
+    for official in [true, false] {
+        replay_overlay_semantics(overlay, official);
+    }
+}
+
 #[test]
-fn both_skins_replay_modal_anchored_and_hover_semantics() {
-    for overlay in [
-        Overlay::Dialog,
-        Overlay::Alert,
-        Overlay::Sheet,
-        Overlay::Drawer,
-        Overlay::Popover,
-        Overlay::Tooltip,
-        Overlay::HoverCard,
-        Overlay::ColorPicker,
-    ] {
+fn both_skins_replay_dialog_semantics() {
+    replay_modal_overlay(Overlay::Dialog);
+}
+
+#[test]
+fn both_skins_replay_alert_semantics() {
+    replay_modal_overlay(Overlay::Alert);
+}
+
+#[test]
+fn both_skins_replay_sheet_semantics() {
+    replay_modal_overlay(Overlay::Sheet);
+}
+
+#[test]
+fn both_skins_replay_drawer_semantics() {
+    replay_modal_overlay(Overlay::Drawer);
+}
+
+#[test]
+fn both_skins_replay_anchored_overlay_semantics() {
+    for official in [true, false] {
+        replay_overlay_semantics(Overlay::Popover, official);
+    }
+    replay_overlay_semantics(Overlay::ColorPicker, true);
+}
+
+#[test]
+fn both_skins_replay_hover_overlay_semantics() {
+    for overlay in [Overlay::Tooltip, Overlay::HoverCard] {
         for official in [true, false] {
-            if !official && matches!(overlay, Overlay::ColorPicker) {
-                continue;
-            }
-            let mut ui = mount(&overlay.source(official), official);
-            let mut replay = Replay::default();
-            replay.update(&ui);
-            let id = controller(&ui, overlay.key());
-            let trigger = part(&ui, id, "trigger");
-            let content = part(&ui, id, "content");
-            assert!(replay.get(content).is_none(), "{overlay:?}");
-            let label = replay.get(trigger).unwrap().label();
-            if matches!(overlay, Overlay::Tooltip | Overlay::HoverCard) {
-                let point = point(&ui, trigger);
-                ui.dispatch(PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, point));
-                pump(&mut ui, 520);
-            } else {
-                let root = ui.root();
-                assert!(ui.tree.set_focus_for_seat(root, SeatId::PRIMARY, trigger));
-                key(&mut ui, KeyCode::Enter);
-                pump(&mut ui, 160);
-            }
-            replay.update(&ui);
-            let panel = replay
-                .get(content)
-                .unwrap_or_else(|| panic!("no {overlay:?} panel, official={official}"));
-            let panel_id = panel.locate().0;
-            assert_eq!(panel.data().role(), overlay.role());
-            if matches!(overlay, Overlay::Alert) {
-                let safe = part(&ui, id, "safe_action");
-                assert_eq!(ui.tree.focused(), Some(safe));
-                assert!(!panel.data().described_by().is_empty());
-                for phase in [
-                    PointerPhase::Down(PointerButton::Primary),
-                    PointerPhase::Up(PointerButton::Primary),
-                ] {
-                    ui.dispatch(phase.at(PointerId::Mouse, [510.0, 390.0]));
-                }
-                pump(&mut ui, 0);
-                assert!(ui.tree.layers().contains(content));
-            }
-            if matches!(overlay, Overlay::Tooltip) {
-                let anchor = replay.get(trigger).unwrap();
-                assert_eq!(anchor.label().as_deref(), label.as_deref());
-                assert_eq!(anchor.data().described_by(), [panel_id]);
-            }
-            key(&mut ui, KeyCode::Escape);
-            pump(&mut ui, 0);
-            replay.update(&ui);
-            assert!(
-                replay.get(content).is_none(),
-                "{overlay:?} still exposed during exit"
-            );
-            assert!(replay.get_published(panel_id).is_none());
+            replay_overlay_semantics(overlay, official);
         }
     }
 }
 
 #[test]
 fn callback_popover_uses_the_same_trigger_and_dismissal_contract() {
-    for dismiss in [KeyCode::Escape, KeyCode::Tab, KeyCode::Enter] {
-        let mut ui = mount(
-            r#"
+    let module = compile_fixture_with(
+        r#"
 Popover(open: shown, request_open: true, request_dismiss: true) {
     on open => emit delegate_open()
     on dismiss => emit dismissed()
@@ -348,8 +412,11 @@ Popover(open: shown, request_open: true, request_dismiss: true) {
 }
 button &next(key: "next", a11y_label: "Next", w: 100px, h: 24px)
 "#,
-            true,
-        );
+        Overlay::Popover.imports(),
+        "",
+    );
+    for dismiss in [KeyCode::Escape, KeyCode::Tab, KeyCode::Enter] {
+        let mut ui = mount_compiled(Arc::clone(&module));
         let id = controller(&ui, "popover");
         let trigger = part(&ui, id, "trigger");
         let content = part(&ui, id, "content");
@@ -398,73 +465,90 @@ button &next(key: "next", a11y_label: "Next", w: 100px, h: 24px)
     }
 }
 
-#[test]
-fn dialog_close_and_dismiss_use_single_events_in_all_delegation_modes() {
-    for (request_dismiss, request_close) in
-        [(false, false), (false, true), (true, false), (true, true)]
-    {
-        for gesture in ["dialog_close", "dialog_cancel", "escape", "backdrop"] {
-            let mut ui = mount(
-                &format!(
-                    r#"
+fn dialog_close_and_dismiss_use_single_events(request_dismiss: bool, request_close: bool) {
+    let module = compile_fixture_with(
+        &format!(
+            r#"
 Dialog(open <=> shown, show_cancel: true, request_dismiss: {request_dismiss}, request_close: {request_close}) {{
     on close => emit closed()
     on dismiss => emit dismissed()
 }}
 "#
-                ),
-                true,
-            );
-            set(&mut ui, "shown", UiValue::Bool(true));
-            pump(&mut ui, 180);
-            let id = controller(&ui, "dialog");
-            assert!(ui.base.overlay_state(&ui.tree, id).unwrap().presented);
-            ui.take_output();
-            if gesture == "escape" {
-                key(&mut ui, KeyCode::Escape);
+        ),
+        Overlay::Dialog.imports(),
+        "",
+    );
+    for gesture in ["dialog_close", "dialog_cancel", "escape", "backdrop"] {
+        let mut ui = mount_compiled(Arc::clone(&module));
+        set(&mut ui, "shown", UiValue::Bool(true));
+        pump(&mut ui, 180);
+        let id = controller(&ui, "dialog");
+        assert!(ui.base.overlay_state(&ui.tree, id).unwrap().presented);
+        ui.take_output();
+        if gesture == "escape" {
+            key(&mut ui, KeyCode::Escape);
+        } else {
+            let position = if gesture == "backdrop" {
+                [490.0, 380.0]
             } else {
-                let position = if gesture == "backdrop" {
-                    [490.0, 380.0]
-                } else {
-                    point(&ui, find(&ui, gesture))
-                };
-                for phase in [
-                    PointerPhase::Down(PointerButton::Primary),
-                    PointerPhase::Up(PointerButton::Primary),
-                ] {
-                    ui.dispatch(phase.at(PointerId::Mouse, position));
-                }
-            }
-            pump(&mut ui, 0);
-            let output = ui.take_output();
-            let count = |name| {
-                output
-                    .actions
-                    .iter()
-                    .filter(|action| {
-                        matches!(action, UiAction::Trigger { action, .. }
-                        if ui.store.action_interner().resolve(*action) == Some(name))
-                    })
-                    .count()
+                point(&ui, find(&ui, gesture))
             };
-            let explicit = matches!(gesture, "dialog_close" | "dialog_cancel");
-            let remains_open = request_dismiss || (explicit && request_close);
-            assert_eq!(
-                (count("closed"), count("dismissed")),
-                (
-                    usize::from(explicit || !request_dismiss),
-                    usize::from(!explicit && request_dismiss)
-                ),
-                "{gesture} with request_dismiss={request_dismiss}, request_close={request_close}"
-            );
-            let shown = ui.mounted().unwrap().state_path(None, "shown").unwrap();
-            assert_eq!(ui.store.get(shown), Some(&UiValue::Bool(remains_open)));
-            assert_eq!(
-                ui.base.overlay_state(&ui.tree, id).unwrap().presented,
-                remains_open
-            );
+            for phase in [
+                PointerPhase::Down(PointerButton::Primary),
+                PointerPhase::Up(PointerButton::Primary),
+            ] {
+                ui.dispatch(phase.at(PointerId::Mouse, position));
+            }
         }
+        pump(&mut ui, 0);
+        let output = ui.take_output();
+        let count = |name| {
+            output
+                .actions
+                .iter()
+                .filter(|action| {
+                    matches!(action, UiAction::Trigger { action, .. }
+                            if ui.store.action_interner().resolve(*action) == Some(name))
+                })
+                .count()
+        };
+        let explicit = matches!(gesture, "dialog_close" | "dialog_cancel");
+        let remains_open = request_dismiss || (explicit && request_close);
+        assert_eq!(
+            (count("closed"), count("dismissed")),
+            (
+                usize::from(explicit || !request_dismiss),
+                usize::from(!explicit && request_dismiss)
+            ),
+            "{gesture} with request_dismiss={request_dismiss}, request_close={request_close}"
+        );
+        let shown = ui.mounted().unwrap().state_path(None, "shown").unwrap();
+        assert_eq!(ui.store.get(shown), Some(&UiValue::Bool(remains_open)));
+        assert_eq!(
+            ui.base.overlay_state(&ui.tree, id).unwrap().presented,
+            remains_open
+        );
     }
+}
+
+#[test]
+fn dialog_close_and_dismiss_use_single_events_without_delegation() {
+    dialog_close_and_dismiss_use_single_events(false, false);
+}
+
+#[test]
+fn dialog_close_and_dismiss_use_single_events_with_delegated_close() {
+    dialog_close_and_dismiss_use_single_events(false, true);
+}
+
+#[test]
+fn dialog_close_and_dismiss_use_single_events_with_delegated_dismiss() {
+    dialog_close_and_dismiss_use_single_events(true, false);
+}
+
+#[test]
+fn dialog_close_and_dismiss_use_single_events_with_delegated_close_and_dismiss() {
+    dialog_close_and_dismiss_use_single_events(true, true);
 }
 
 #[test]
@@ -513,28 +597,32 @@ Dialog(open: shown, request_close: false, request_dismiss: false) {
 
 #[test]
 fn migrated_trigger_slots_accept_siblings_and_conditional_roots() {
-    for (component, controller_key) in [
-        ("Dialog(open <=> shown, attached: true)", "dialog"),
+    for (overlay, component) in [
+        (Overlay::Dialog, "Dialog(open <=> shown, attached: true)"),
         (
+            Overlay::Alert,
             "ConfirmDialog(open <=> shown, attached: true)",
-            "confirm_dialog",
         ),
-        ("Sheet(open <=> shown, attached: true)", "sheet"),
-        ("Drawer(open <=> shown, attached: true)", "drawer"),
-        ("Popover(open <=> shown, attached: true)", "popover"),
-        (r#"Tooltip(message: "Helpful", attached: true)"#, "tooltip"),
-        ("HoverCard(attached: true)", "hover_card"),
+        (Overlay::Sheet, "Sheet(open <=> shown, attached: true)"),
+        (Overlay::Drawer, "Drawer(open <=> shown, attached: true)"),
+        (Overlay::Popover, "Popover(open <=> shown, attached: true)"),
         (
+            Overlay::Tooltip,
+            r#"Tooltip(message: "Helpful", attached: true)"#,
+        ),
+        (Overlay::HoverCard, "HoverCard(attached: true)"),
+        (
+            Overlay::ColorPicker,
             "studio::ColorPickerPopover(open <=> shown, attached: true)",
-            "color-picker",
         ),
     ] {
+        let controller_key = overlay.key();
         let trigger_fill = if controller_key == "tooltip" {
             "fill trigger(tooltip_text: tooltip_text) {"
         } else {
             "fill trigger {"
         };
-        let mut ui = mount(
+        let module = compile_fixture_with(
             &format!(
                 r#"
                 {component} {{
@@ -547,8 +635,10 @@ fn migrated_trigger_slots_accept_siblings_and_conditional_roots() {
                 }}
                 "#
             ),
-            true,
+            overlay.imports(),
+            "",
         );
+        let mut ui = mount_compiled(module);
         let id = controller(&ui, controller_key);
         let trigger = part(&ui, id, "trigger");
         assert_eq!(
@@ -590,24 +680,32 @@ fn migrated_trigger_slots_accept_siblings_and_conditional_roots() {
     }
 }
 
-#[test]
-fn app_edge_panels_place_and_slide_from_the_resolved_edge() {
+fn app_edge_panel_places_and_slides_from_the_resolved_edge(component: &str, controller_key: &str) {
     use fret_core::layout::Direction;
 
-    for (side, direction, edge) in [
-        ("start", Direction::Ltr, "left"),
-        ("end", Direction::Ltr, "right"),
-        ("start", Direction::Rtl, "right"),
-        ("end", Direction::Rtl, "left"),
-        ("left", Direction::Rtl, "left"),
-        ("top", Direction::Ltr, "top"),
-        ("bottom", Direction::Ltr, "bottom"),
+    let module = compile_fixture_with(
+        &format!(r#"{component}(open <=> shown, side: panel_side)"#),
+        r#"import "@fret_ui/app/components/edge_overlays.fret""#,
+        "extern readonly panel_side: String",
+    );
+    for (side, directions) in [
+        (
+            "start",
+            &[(Direction::Ltr, "left"), (Direction::Rtl, "right")][..],
+        ),
+        (
+            "end",
+            &[(Direction::Ltr, "right"), (Direction::Rtl, "left")][..],
+        ),
+        ("left", &[(Direction::Rtl, "left")][..]),
+        ("top", &[(Direction::Ltr, "top")][..]),
+        ("bottom", &[(Direction::Ltr, "bottom")][..]),
     ] {
-        for (component, controller_key) in [("Sheet", "sheet"), ("Drawer", "drawer")] {
-            let mut ui = mount(
-                &format!(r#"{component}(open <=> shown, side: "{side}")"#),
-                true,
-            );
+        for &(direction, edge) in directions {
+            let mut store = DataStore::new();
+            let panel_side = store.path("panel_side");
+            assert!(store.set(panel_side, side.into()));
+            let mut ui = mount_with_store(Arc::clone(&module), store);
             ui.tree.set_root_language(direction, None);
             pump(&mut ui, 0);
             let panel = part(&ui, controller(&ui, controller_key), "content");
@@ -634,6 +732,16 @@ fn app_edge_panels_place_and_slide_from_the_resolved_edge() {
             assert_eq!(cross_extent, [400.0, 520.0][axis], "{component} {side}");
         }
     }
+}
+
+#[test]
+fn app_sheet_places_and_slides_from_the_resolved_edge() {
+    app_edge_panel_places_and_slides_from_the_resolved_edge("Sheet", "sheet");
+}
+
+#[test]
+fn app_drawer_places_and_slides_from_the_resolved_edge() {
+    app_edge_panel_places_and_slides_from_the_resolved_edge("Drawer", "drawer");
 }
 
 #[test]

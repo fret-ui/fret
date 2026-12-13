@@ -12,8 +12,7 @@ use fret_inspector::{
 use fret_render::Color;
 use fret_test::{Finder, FretTester};
 
-#[cfg(feature = "registry-goldens")]
-use super::pixels;
+gpu_only! { use super::pixels; }
 use super::{
     ScaleContext, changed_points, configure, contains_ink, content, glyph_outline, logical_size,
     mount_fixture, set_text_ink, settle, text_glyphs_with_clip, visual,
@@ -68,8 +67,6 @@ impl InspectorTargets for InspectorScene {
 fn visual_qa_studio_inspector_zero_overflow_and_visible_controls() {
     const MODEL_TYPES: &str =
         include_str!("../../../../../crates/fret-inspector/tests/fixtures/inspector_model.fret");
-    #[cfg(feature = "registry-goldens")]
-    let mut gpu = pixels::renderer();
     let mut cpu = fret_test::golden::CpuGoldenRenderer::default();
     for theme in ["dark", "light"] {
         let mut store = DataStore::new();
@@ -130,8 +127,7 @@ export component Fixture() {{
         let panel = visual(&ui, inspector);
         assert_eq!(panel.width, 368.0, "{theme}");
 
-        #[cfg(feature = "registry-goldens")]
-        let painted = pixels::capture(&mut gpu, &ui);
+        gpu_only! { let painted = pixels::capture(&ui); }
         let cpu_painted = cpu.capture(&ui).unwrap();
         let mut cells = Vec::new();
         let mut pending = vec![inspector];
@@ -255,9 +251,8 @@ export component Fixture() {{
             }
         };
         check_pixels("CPU", &cpu_painted.image, &cpu_blank.image);
-        #[cfg(feature = "registry-goldens")]
-        {
-            let blank = pixels::capture(&mut gpu, &ui);
+        gpu_only! {
+            let blank = pixels::capture(&ui);
             check_pixels("GPU", &painted.image, &blank.image);
         }
     }
@@ -305,8 +300,6 @@ impl InspectorTargets for LegacyInspectorScene {
 fn legacy_inspector_projects_text_numeric_controls_and_a_checked_mark() {
     const ROW_TYPE: &str =
         include_str!("../../../../../crates/fret-inspector/tests/fixtures/inspector_rows.fret");
-    #[cfg(feature = "registry-goldens")]
-    let mut gpu = pixels::renderer();
     for theme in ["dark", "light"] {
         let mut pack = RegistryFixture::read("studio");
         pack.replace(
@@ -418,13 +411,12 @@ export component Fixture() {{
                 .semantic_flags(visible)
                 .contains(SemanticsFlags::CHECKED)
         );
-        #[cfg(feature = "registry-goldens")]
-        {
-            let painted = pixels::capture(&mut gpu, &ui);
+        gpu_only! {
+            let painted = pixels::capture(&ui);
             let mark = keyed(&ui, "legacy-checked-mark");
             set_text_ink(&mut ui, mark, Color::TRANSPARENT);
             settle(&mut ui);
-            let blank = pixels::capture(&mut gpu, &ui);
+            let blank = pixels::capture(&ui);
             let checkbox = visual(&ui, visible);
             let ratio = changed_points(&painted.image, &blank.image)
                 .map(|([x, y], pixel, ground)| {
