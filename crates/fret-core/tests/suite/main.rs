@@ -5,6 +5,7 @@ mod capture;
 mod child_mutations;
 mod commands;
 mod control_focus;
+mod core_integration;
 mod drag;
 mod external_files;
 mod external_widget_hooks;

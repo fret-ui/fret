@@ -17,9 +17,7 @@ use fret_render::{
     TextureFit, TextureId, TextureSampling, UvRect,
 };
 
-#[path = "paint/damage.rs"]
 mod damage;
-#[path = "paint/isolation.rs"]
 mod isolation;
 
 fn quad_shadows(list: &DrawList, paint: QuadPaintId) -> &[BoxShadow] {
