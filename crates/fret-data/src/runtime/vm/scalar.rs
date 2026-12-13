@@ -497,18 +497,12 @@ pub(super) fn sizing_bits<'a>(scope: Scope<'a>, ty: u16, bits: u64) -> VmResult<
 }
 
 fn finite(value: f64) -> VmResult<f64> {
-    value
-        .is_finite()
-        .then_some(value)
-        .ok_or(VmFault::Arithmetic)
+    value.is_finite().then_some(value).ok_or(VmFault::NonFinite)
 }
 
 fn finite_f32(value: f64) -> VmResult<f32> {
     let value = value as f32;
-    value
-        .is_finite()
-        .then_some(value)
-        .ok_or(VmFault::Arithmetic)
+    value.is_finite().then_some(value).ok_or(VmFault::NonFinite)
 }
 
 fn weight(value: f64) -> VmResult<f32> {
@@ -591,7 +585,7 @@ fn unary<'a>(x: Operands<'_, 'a>, a: ValSlot<'a>, mode: u16) -> VmResult<Payload
                 } else {
                     value.checked_abs()
                 }
-                .ok_or(VmFault::Arithmetic)?;
+                .ok_or(VmFault::IntegerOverflow)?;
                 typed(x, TY_INT_ID, Payload::Int(value))
             }
             Payload::Length(value) => {
@@ -705,7 +699,7 @@ fn binary<'a>(
                 ARITH_REM => a.checked_rem(b),
                 _ => None,
             }
-            .ok_or(VmFault::Arithmetic)?;
+            .ok_or(VmFault::IntegerOverflow)?;
             typed(x, TY_INT_ID, Payload::Int(value))
         }
         (Payload::Uint(a), Payload::Uint(b)) => {
@@ -717,7 +711,7 @@ fn binary<'a>(
                 ARITH_REM => a.checked_rem(b),
                 _ => None,
             }
-            .ok_or(VmFault::Arithmetic)?;
+            .ok_or(VmFault::IntegerOverflow)?;
             typed(x, TY_U64_ID, Payload::Uint(value))
         }
         (Payload::Length(a), Payload::Length(b)) => match mode {

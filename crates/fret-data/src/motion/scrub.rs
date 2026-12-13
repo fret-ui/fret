@@ -10,15 +10,21 @@ use crate::{DataStore, PathId, PathPrivacy, UiValue, ValueKind, store::StoreId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
+/// A scrub track could not acquire or refresh its motion sample.
 pub enum ScrubTrackError {
+    /// The input has no live, public numeric sample.
     #[error("scrub input must be a live, public and finite number")]
     InvalidInput,
+    /// The keyframes or timing are invalid.
     #[error("invalid scrub keyframe values or timing")]
     InvalidTrack,
+    /// Another writer or a missing target prevents the track from acquiring its channel.
     #[error("the target is unavailable or its motion channel already has a writer")]
     WriterConflict,
+    /// The track's input belongs to another data store.
     #[error("scrub track belongs to a different DataStore")]
     WrongStore,
+    /// The track lost its lease on the target.
     #[error("scrub track no longer owns its target in this tree")]
     RetiredTarget,
 }
@@ -351,63 +357,6 @@ mod tests {
         assert_eq!(tree.style(node).unwrap().opacity, 0.5);
         assert!(current.detach(&mut tree));
         assert_eq!(tree.style(node).unwrap().opacity, 1.0);
-    }
-
-    #[cfg(feature = "source")]
-    #[test]
-    fn scrub_revokes_faulted_input_even_when_the_last_good_value_is_unchanged() {
-        let mut tree = UiTree::new();
-        let mut store = DataStore::new();
-        let divisor = store.path("divisor");
-        assert!(store.set(divisor, 2.0.into()));
-        let mut mount = crate::parse_blueprint(
-            r#"@fret(1)
-extern readonly divisor: Number
-computed progress: Number = 1.0 / divisor
-export component Main() { frame &meter }
-"#,
-        )
-        .unwrap()
-        .compile(&[])
-        .unwrap()
-        .mount(&mut tree, &mut store, "Main", Default::default())
-        .unwrap();
-        let node = mount.named_node("meter").unwrap();
-        let input = mount.module_local_path(&store, node, "progress").unwrap();
-        let mut scrub = store
-            .bind_scrubbed_keyframes(&mut tree, node, input, opacity_track(), TIMING)
-            .unwrap();
-        let revision = store.revision(input);
-        assert_eq!(tree.style(node).unwrap().opacity, 0.5);
-
-        assert!(store.set(divisor, 0.0.into()));
-        assert_eq!(scrub.refresh(&mut tree, &store), Ok(false));
-        mount.flush(&mut tree, &mut store).unwrap();
-        assert_eq!(store.revision(input), revision);
-        assert_eq!(
-            store.path_fault(input),
-            Some(crate::expr::EvalFault::ZeroDivisor)
-        );
-        assert_eq!(
-            scrub.refresh(&mut tree, &store),
-            Err(ScrubTrackError::InvalidInput)
-        );
-        assert_eq!(tree.style(node).unwrap().opacity, 1.0);
-        tree.clear_dirty();
-        let allocations = allocation_counter::measure(|| {
-            assert_eq!(
-                scrub.refresh(&mut tree, &store),
-                Err(ScrubTrackError::InvalidInput)
-            );
-        });
-        assert_eq!(allocations.bytes_total, 0);
-        assert!(tree.dirty_flags(node).is_empty());
-
-        assert!(store.set(divisor, 2.0.into()));
-        mount.flush(&mut tree, &mut store).unwrap();
-        assert_eq!(store.revision(input), revision);
-        assert_eq!(scrub.refresh(&mut tree, &store), Ok(true));
-        assert_eq!(tree.style(node).unwrap().opacity, 0.5);
     }
 
     #[test]

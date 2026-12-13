@@ -5,7 +5,7 @@ use fret_core::{
     UiAction, UiTree,
 };
 use fret_data::{
-    DataStore, UiValue,
+    ActionWireEnvelope, ActionWireError, DataStore, UiValue,
     patch::{
         BundleHostBindings, CompiledBundleOptions, CompiledModule, ReloadDecision,
         ReloadResetReason,
@@ -23,6 +23,7 @@ const PAINT: &[u8] = include_bytes!("../../src/runtime/binary_fixtures/host_abi_
 const STRUCTURE: &[u8] =
     include_bytes!("../../src/runtime/binary_fixtures/host_abi_structure.fretb");
 const INCOMPATIBLE: &[u8] = include_bytes!("../../src/runtime/binary_runtime.fretb");
+const NULLABLE_PORTS: &[u8] = include_bytes!("fixtures/nullable_ports.fretb");
 
 fn load(bytes: &[u8]) -> FretBundle {
     FretBundle::from_fretb(bytes, &Default::default()).unwrap()
@@ -67,6 +68,117 @@ fn host_abi_fixtures_match_the_compiler() {
             output.diagnostics
         );
     }
+}
+
+fn check_nullable_ports(image: &FretBundle) {
+    let ports = image.entry_ports("Main").unwrap();
+    let port = |name| ports.iter().find(|port| port.name == Some(name)).unwrap();
+    let externs = image.externs().unwrap();
+    let contact = externs
+        .iter()
+        .find(|external| external.name == "host.contact")
+        .unwrap();
+    let nullable = externs
+        .iter()
+        .find(|external| external.name == "host.maybe_contact")
+        .unwrap();
+    assert_eq!(nullable.type_id, contact.type_id | NULLABLE_TYPE_BIT);
+    assert_ne!(
+        nullable.descriptor.type_layout_hash,
+        contact.descriptor.type_layout_hash
+    );
+    for name in ["person", "shared"] {
+        assert_eq!(port(name).type_id, Some(nullable.type_id));
+        assert_eq!(
+            port(name).descriptor.type_layout_hash,
+            nullable.descriptor.type_layout_hash
+        );
+    }
+    assert_eq!(port("shared").descriptor.port_kind, EntryPortKind::Out);
+    assert_eq!(port("changed").event_fields, [(None, nullable.type_id)]);
+    assert_eq!(port("changed").type_id, Some(nullable.type_id));
+    for name in ["mode", "unread", "selected"] {
+        assert!(port(name).descriptor.type_layout_hash != 0);
+        assert_eq!(port(name).type_id, None, "{name}");
+    }
+    assert_eq!(port("selected").descriptor.port_kind, EntryPortKind::Out);
+    assert_eq!(
+        port("selected").descriptor.type_layout_hash,
+        port("mode").descriptor.type_layout_hash
+    );
+    assert_ne!(
+        port("unread").descriptor.type_layout_hash,
+        port("mode").descriptor.type_layout_hash
+    );
+}
+
+#[test]
+fn nullable_entry_ports_reflect_only_proven_declared_types() {
+    check_nullable_ports(&load(NULLABLE_PORTS));
+}
+
+#[cfg(feature = "source")]
+#[test]
+fn nullable_entry_port_reflection_matches_the_compiler_abi() {
+    let output = super::compile_fixture(include_str!("fixtures/nullable_ports.fret"));
+    assert!(
+        output.fretb.as_deref() == Some(NULLABLE_PORTS),
+        "{:?}",
+        output.diagnostics
+    );
+    let compiled = load(output.fretb.as_deref().unwrap());
+    check_nullable_ports(&compiled);
+    let read = compiled.entry_ports("Main").unwrap();
+    let bus = compiled.host_bus().unwrap();
+    assert_eq!(
+        read.iter().map(|port| port.descriptor).collect::<Vec<_>>(),
+        (0..bus.header.entry_port_count as usize)
+            .map(|index| bus.entry_port(index).unwrap())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn cooked_manifests_keep_host_declarations_and_report_unavailable_source_contracts() {
+    let image = load(INITIAL);
+    let hash = image.host_schema_hash().unwrap();
+    let module = super::module(INITIAL, Default::default());
+    assert_eq!(module.host_schema_hash_bytes(), Some(hash));
+    assert_eq!(
+        module.host_schema_hash(),
+        u64::from_le_bytes(hash[..8].try_into().unwrap())
+    );
+    let manifest = module.manifest_all().unwrap();
+    let names = |entries: &[fret_data::blueprint::ManifestEntry]| {
+        entries
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&manifest.templates), ["Main"]);
+    assert_eq!(
+        names(&manifest.read_paths),
+        ["host.contact", "host.credential", "host.enabled"]
+    );
+    assert_eq!(names(&manifest.write_paths), ["host.enabled"]);
+    assert_eq!(names(&manifest.actions), ["host.choose", "host.fault"]);
+    assert!(
+        !module
+            .analyze_with_tokens(["palette.color"])
+            .analysis_available
+    );
+
+    let mut actions = fret_data::ActionInterner::default();
+    let known = actions.intern("host.unused");
+    let unknown = actions.intern("host.missing");
+    assert!(matches!(
+        ActionWireEnvelope::from_action_with_schema(&actions, known, None, &module),
+        Err(ActionWireError::SchemaUnavailable)
+    ));
+    assert!(matches!(
+        ActionWireEnvelope::from_action_with_schema(&actions, unknown, None, &module),
+        Err(ActionWireError::UnknownAction)
+    ));
 }
 
 #[test]
@@ -249,6 +361,7 @@ fn binary_hot_swap_reports_paint_and_structural_impact_and_rejects_bad_images() 
             .all(|item| item.current == Some(item.previous)
                 && item.decision == ReloadDecision::Preserve
                 && item.resources.event_route == ReloadDecision::Preserve
+                && item.evidence.instance.is_none()
                 && item.current_site.is_none())
     );
 
@@ -274,6 +387,7 @@ fn binary_hot_swap_reports_paint_and_structural_impact_and_rejects_bad_images() 
         .find(|item| item.previous == choose)
         .unwrap();
     assert_eq!(route.current, Some(choose));
+    assert_eq!(route.evidence.instance, None);
     assert_eq!(
         route.resources.event_route,
         ReloadDecision::Reset(ReloadResetReason::RouteChanged)

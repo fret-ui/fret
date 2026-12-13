@@ -130,19 +130,7 @@ impl CompiledModule {
         self.bundle()?.as_fretb()
     }
 
-    pub(super) fn check_replacement_host_schema(
-        &self,
-        next: &CompiledModule,
-    ) -> std::result::Result<(), BundleError> {
-        if let Some(expected) = self.host_schema_pin()
-            && next.bundle().map(|bundle| bundle.header().binding_hash) != Some(expected)
-        {
-            return Err(fret_loader::LoadError::BindingOrVersionMismatch.into());
-        }
-        Ok(())
-    }
-
-    fn host_schema_pin(&self) -> Option<[u8; 16]> {
+    pub(in crate::patch) fn host_schema_pin(&self) -> Option<[u8; 16]> {
         self.bundle_bindings.as_ref()?.host_schema_hash
     }
 
@@ -345,6 +333,17 @@ impl HostTypeView<'_> {
         Some((members, name.is_empty()))
     }
 
+    /// Iterates struct fields in ABI order. An unnamed or unavailable field yields `None`.
+    pub fn struct_fields(&self) -> Option<impl ExactSizeIterator<Item = Option<(&str, u16)>> + '_> {
+        if self.fields().is_none() && self.record_fields.is_none() {
+            return None;
+        }
+        Some((0..self.child_count()?).map(|ordinal| {
+            let name = self.child_name(ordinal).filter(|name| !name.is_empty())?;
+            Some((name, self.child_type(ordinal)?))
+        }))
+    }
+
     /// Returns the homogeneous element type of a list.
     pub fn element(&self) -> Option<u16> {
         self.element
@@ -396,7 +395,7 @@ impl MountedBlueprint {
 
     pub(super) fn bundle_module_state(&self, node: NodeId, name: &str) -> Option<PathId> {
         let mount = self.mounted_bundle.as_ref()?;
-        mount.global_path(self.bundle_source_module(Some(node))?, name, true)
+        mount.global_path(Some(self.bundle_source_module(Some(node))?), name, true)
     }
 
     pub(super) fn bundle_source_module(&self, node: Option<NodeId>) -> Option<&str> {
@@ -632,18 +631,26 @@ impl MountedBlueprint {
             .unwrap_or(self.surface);
         let mount = self.mounted_bundle.as_ref().expect("mounted bundle");
         let environment = mount.presentation_environment(tree, store, surface);
+        let sandbox = match replacement {
+            Some(next) => Sandbox::for_reload(mount.sandbox(), next.sandbox.as_ref())?,
+            None => None,
+        };
         let replacement = replacement.filter(|replacement| {
-            self.program.sandbox != replacement.sandbox
+            mount.sandbox() != sandbox.as_ref()
                 || self.program.fretb_bytes() != replacement.fretb_bytes()
                 || self.program.bundle_bindings != replacement.bundle_bindings
                 || self.program.bundle_row_templates != replacement.bundle_row_templates
                 || self.program.internal_row_entries != replacement.internal_row_entries
+                || self.program.custom_tags.len() != replacement.custom_tags.len()
+                || !self
+                    .program
+                    .custom_tags
+                    .iter()
+                    .zip(&replacement.custom_tags)
+                    .all(|(old, new)| old.is_compatible_with(new))
         });
         if let Some(replacement) = replacement {
-            self.program
-                .check_replacement_host_schema(replacement)
-                .map_err(|error| self.bundle_runtime_issue(&replacement.source, &error))?;
-            if let Some(sandbox) = &replacement.sandbox {
+            if let Some(sandbox) = &sandbox {
                 sandbox.validate_module(replacement, store)?;
             }
             let roles = store.mount_input_roles(self.token);
@@ -854,6 +861,11 @@ impl MountedBlueprint {
         self.mounted_bundle.as_ref()?.action(desc.action_id)
     }
 
+    /// Returns the data path actually bound to this host extern key.
+    pub fn host_extern_path(&self, name: &str) -> Option<PathId> {
+        self.mounted_bundle.as_ref()?.extern_path_by_name(name)
+    }
+
     pub(super) fn publish_bundle_update(
         &mut self,
         tree: &mut UiTree,
@@ -861,6 +873,7 @@ impl MountedBlueprint {
         replacement: Option<Arc<CompiledModule>>,
         prepared: Option<PreparedBundleUpdate>,
     ) -> Checked<SmallVec<[NodeId; 4]>> {
+        let root_instance = self.root_instance();
         let mount = self
             .mounted_bundle
             .as_mut()
@@ -871,6 +884,7 @@ impl MountedBlueprint {
                 prepared.as_ref(),
                 tree,
                 store,
+                Some(root_instance),
                 |key| self.program.source.compiled_node_span(key),
                 |key| next.source.compiled_node_span(key),
             )
@@ -1096,14 +1110,20 @@ pub(super) fn with_options<T>(
                 .bundle_binding_names("tokens", |bindings| &bindings.token_schemas),
             tags: program.custom_tags(),
             record_fields: &record_fields,
-            host_schema_hash: program.host_schema_pin().or(options.host_schema_hash),
+            host_schema_hash: options
+                .host_schema_hash
+                .or_else(|| program.host_schema_pin()),
             #[cfg(feature = "source")]
             icons,
-            sandbox: program
-                .sandbox
-                .as_ref()
-                .map(|sandbox| sandbox.policy.as_ref()),
-            namespace: program.sandbox.as_ref().map(|sandbox| &sandbox.namespace),
+            sandbox: options.sandbox.or_else(|| {
+                program
+                    .sandbox
+                    .as_ref()
+                    .map(|sandbox| sandbox.policy.as_ref())
+            }),
+            namespace: options
+                .namespace
+                .or_else(|| program.sandbox.as_ref().map(|sandbox| &sandbox.namespace)),
             ..options
         },
     )

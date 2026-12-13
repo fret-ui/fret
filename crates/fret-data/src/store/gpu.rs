@@ -3,6 +3,10 @@ use super::*;
 type Surface = (TreeId, NodeId);
 
 impl DataStore {
+    pub(crate) fn has_gpu_limits(&self) -> bool {
+        self.gpu_device_limits.is_some() || !self.gpu_surface_limits.is_empty()
+    }
+
     /// Sets the shared GPU ceiling for restricted mounts in this store.
     /// The host supplies their available capacity after accounting for its other leases.
     pub fn set_gpu_device_limits(
@@ -57,7 +61,7 @@ impl DataStore {
         surface: (TreeId, NodeId),
         budget: GpuAdmissionBudget,
     ) -> Checked<()> {
-        if self.gpu_device_limits.is_none() && self.gpu_surface_limits.is_empty() {
+        if !self.has_gpu_limits() {
             return Ok(());
         }
         if let Some(batch) = &mut self.batch
@@ -92,7 +96,7 @@ impl DataStore {
         surface: NodeId,
         candidate: GpuAdmissionBudget,
     ) {
-        if self.gpu_device_limits.is_some() || !self.gpu_surface_limits.is_empty() {
+        if self.has_gpu_limits() {
             self.batch
                 .as_mut()
                 .expect("staged publication")
@@ -102,7 +106,7 @@ impl DataStore {
     }
 
     pub(crate) fn validate_gpu_reservations(&self) -> Checked<()> {
-        if self.gpu_device_limits.is_none() && self.gpu_surface_limits.is_empty() {
+        if !self.has_gpu_limits() {
             return Ok(());
         }
         check_totals(

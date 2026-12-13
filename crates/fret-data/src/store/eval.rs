@@ -11,7 +11,7 @@ data_records! {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-/// Cumulative checked evaluation faults recorded by the store.
+/// Cumulative arithmetic and animation delay faults recorded by the store.
 pub struct EvaluationFaultCounts {
     /// Number of operations with a zero divisor.
     pub zero_divisor: u64,
@@ -33,6 +33,8 @@ impl EvaluationFaultCounts {
             IntegerOverflow => &mut self.integer_overflow,
             NonFinite => &mut self.non_finite,
             InvertedClamp => &mut self.inverted_clamp,
+            InvalidExpression | MissingInput | IncompatibleType | OutOfBounds
+            | ArithmeticDomain | ScratchExhausted | BudgetExceeded | Localization => return,
         };
         *count = count.saturating_add(1);
     }

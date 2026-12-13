@@ -72,6 +72,7 @@ pub(super) struct Inputs<'a> {
     environment: Option<crate::SurfaceEnvironment>,
     reduced_motion: bool,
     probe: Option<&'a super::ports::ProbeValues>,
+    propagate_computed_faults: bool,
     skin_params: Option<&'a [(u16, UiValue)]>,
     skin: Option<&'a rom::Skin>,
     container: [Option<f32>; 2],
@@ -111,6 +112,7 @@ impl<'a> Inputs<'a> {
             environment: mount.environment,
             reduced_motion,
             probe: None,
+            propagate_computed_faults: false,
             skin_params: None,
             skin: None,
             container_units: false,
@@ -232,6 +234,13 @@ impl<'a> Inputs<'a> {
 }
 
 impl vm::VmInputs for Inputs<'_> {
+    fn source_fault(&self, source: vm::Source) -> Option<vm::VmFault> {
+        if self.propagate_computed_faults && source.opcode == OP_LOAD_STATE {
+            return self.mount.computed_faults.get(&source.a).copied();
+        }
+        None
+    }
+
     fn load(&self, source: vm::Source) -> Option<vm::InputValue<'_>> {
         let vm::Source {
             opcode, a, b, ty, ..
@@ -663,17 +672,29 @@ pub(super) fn owned(
     owned_dag(bundle, binding.dag, inputs, tree)
 }
 
-pub(super) fn global_sample(
-    result: vm::VmResult<UiValue>,
-    slot: u16,
-    faults: &mut rustc_hash::FxHashMap<u16, crate::expr::EvalFault>,
-) -> UiValue {
-    if matches!(result, Err(vm::VmFault::ZeroDivisor)) {
-        faults.insert(slot, crate::expr::EvalFault::ZeroDivisor);
-    } else {
-        faults.remove(&slot);
+impl MountedBundle {
+    pub(super) fn global_sample(
+        &mut self,
+        slot: u16,
+        dag: u32,
+        tree: &mut UiTree,
+        store: &DataStore,
+    ) {
+        let input = Inputs {
+            propagate_computed_faults: true,
+            ..Inputs::app(self, store, None, None, Some(tree))
+        };
+        match owned_result(&self.bundle, dag, &input, &mut vm::Scratch::Live(tree)) {
+            Ok(value) => {
+                self.globals.insert(slot, value);
+                self.computed_faults.remove(&slot);
+            }
+            Err(fault) => {
+                self.computed_faults.insert(slot, fault);
+                self.globals.entry(slot).or_insert(UiValue::Null);
+            }
+        }
     }
-    result.unwrap_or_default()
 }
 
 type SkinCall = (u32, smallvec::SmallVec<[(usize, UiValue); 8]>);

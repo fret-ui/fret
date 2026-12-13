@@ -1,0 +1,3 @@
+@fret(1)
+export component Isolated() { frame &plane(isolation: .isolate) }
+export component Blur() { frame &blur(backdrop_blur: 6px) }

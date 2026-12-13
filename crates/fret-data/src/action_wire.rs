@@ -176,14 +176,27 @@ struct ActionWireSchema<'a> {
 
 impl<'a> ActionWireSchema<'a> {
     fn for_action(module: &'a CompiledModule, action: &str) -> Result<Self, ActionWireError> {
-        let declaration = module
+        let descriptor = module.action_descriptor(action);
+        let Some(declaration) = module
             .documents()
             .declarations("action")
             .find(|node| node.name().ok() == Some(action))
-            .ok_or(ActionWireError::UnknownAction)?;
+        else {
+            let descriptor = descriptor.ok_or(ActionWireError::UnknownAction)?;
+            if descriptor.flags != 0 {
+                return Err(ActionWireError::InvalidValue);
+            }
+            if descriptor.payload_layout_hash != 0 {
+                return Err(ActionWireError::SchemaUnavailable);
+            }
+            return Ok(Self {
+                payload: None,
+                codec: None,
+            });
+        };
         let graph = module.type_graph();
         let payload = graph.declaration_type(declaration.span);
-        if let Some(descriptor) = module.action_descriptor(action)
+        if let Some(descriptor) = descriptor
             && (descriptor.flags != 0 || (descriptor.payload_layout_hash != 0 && payload.is_none()))
         {
             return Err(ActionWireError::InvalidValue);
@@ -383,6 +396,8 @@ pub struct ActionWireEnvelope {
 pub enum ActionWireError {
     #[error("unknown host action ID")]
     UnknownAction,
+    #[error("the declared action's wire schema is unavailable")]
+    SchemaUnavailable,
     #[error("invalid action wire envelope")]
     InvalidEnvelope,
     #[error("unsupported or invalid action wire value")]
@@ -399,13 +414,16 @@ impl CompiledModule {
         self.bundle()?.action_descriptor(name)
     }
 
-    /// Fingerprints the linked `extern` and `action` wire contracts for host bindings.
-    /// Includes nested types, write authority, privacy and codecs. Source spans,
-    /// declaration order, and presentation do not participate.
+    /// Returns the full App ABI fingerprint for pinning host bindings.
+    pub fn host_schema_hash_bytes(&self) -> Option<[u8; 16]> {
+        self.bundle()?.host_schema_hash()
+    }
+
+    /// Legacy 64-bit fingerprint. For an App image this is the first eight bytes of
+    /// [`Self::host_schema_hash_bytes`] read as little endian. Use the full hash for ABI pins.
     pub fn host_schema_hash(&self) -> u64 {
-        if let Some(bundle) = self.bundle() {
-            let hash = bundle.header().binding_hash;
-            return u64::from_le_bytes(hash[..8].try_into().expect("eight hash bytes"));
+        if let Some([a, b, c, d, e, f, g, h, ..]) = self.host_schema_hash_bytes() {
+            return u64::from_le_bytes([a, b, c, d, e, f, g, h]);
         }
         let declarations = ["extern", "action"]
             .into_iter()

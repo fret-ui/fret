@@ -72,7 +72,7 @@ impl AutoMock {
         template: &str,
         environment: SurfaceEnvironment,
     ) -> Result<Self, BlueprintError> {
-        let (mut externs, actions) = schema::scan(module)?;
+        let (mut externs, mut actions) = schema::scan(module)?;
         let mut tree = UiTree::new();
         let mut store = DataStore::new();
         store.set_localizer(Some(Box::new(PreviewLocalizer::default())));
@@ -94,11 +94,14 @@ impl AutoMock {
                 ..Default::default()
             },
         )?;
-        externs.retain(|declaration| {
-            store
-                .find_path(&declaration.path)
-                .is_some_and(|path| is_public_host(&store, path))
-        });
+        for declaration in &mut externs {
+            declaration.bound = mount
+                .host_extern_path(&declaration.path)
+                .is_some_and(|path| is_public_host(&store, path));
+        }
+        for declaration in &mut actions {
+            declaration.bound = mount.host_action(&declaration.name).is_some();
+        }
         let mut controls = BaseRuntime::default();
         controls.attach(&mut tree, &mut store, &mount)?;
         let _ = mount.take_delta(&mut store);
@@ -183,9 +186,13 @@ impl AutoMock {
     }
 
     fn extern_path(&self, path: &str) -> Option<PathId> {
-        self.externs
+        let index = self
+            .externs
             .binary_search_by(|declaration| declaration.path.as_str().cmp(path))
             .ok()?;
+        if !self.externs[index].bound {
+            return None;
+        }
         self.store
             .find_path(path)
             .filter(|&path| is_public_host(&self.store, path))
@@ -342,7 +349,7 @@ fn fixtures(
         }
         return;
     }
-    for declaration in externs {
+    for declaration in externs.iter().filter(|declaration| declaration.bound) {
         if let Some(path) = store.find_path(&declaration.path)
             && is_public_host(store, path)
             && let Some(value) = fixture(&declaration.input)

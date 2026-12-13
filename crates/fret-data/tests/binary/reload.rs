@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use fret_core::{ChangeSource, EventKind, UiAction};
+use fret_core::{ChangeSource, EventKind, FocusMode, UiAction};
 
 use fret_core::{NodeKind, UiTree};
 use fret_data::{
@@ -245,6 +245,163 @@ fn binary_pool_reload_checks_the_pinned_host_schema() {
 }
 
 #[test]
+fn row_pool_keeps_its_abi_pin_without_resident_slots() {
+    let hash = load(IMAGE).host_schema_hash().unwrap();
+    let pinned = || {
+        runtime_module(
+            IMAGE,
+            CompiledBundleOptions {
+                bindings: BundleHostBindings {
+                    host_schema_hash: Some(hash),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+    };
+    let unpinned = || runtime_module(IMAGE, Default::default());
+    let incompatible = || runtime_module(BINDINGS, Default::default());
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let container = tree.spawn(NodeKind::Box, Default::default());
+    for original in [pinned(), unpinned()] {
+        let mut pool = VirtualRowPool::new(original, "Row", 1, ["label"]);
+        pool.reload_module(&mut tree, &mut store, pinned()).unwrap();
+        for with_row in [false, true, false, true] {
+            if with_row {
+                pool.reconcile(&mut tree, &mut store, container, [(1, &["row".into()][..])])
+                    .unwrap();
+            } else {
+                pool.unmount(&mut tree, &mut store).unwrap();
+            }
+            assert_eq!(pool.resident_slots(), usize::from(with_row));
+            let token = pool.slot_token(&1);
+            for compatible in [unpinned(), unpinned()] {
+                pool.reload_module(&mut tree, &mut store, Arc::clone(&compatible))
+                    .unwrap();
+                assert_eq!(pool.slot_token(&1), token);
+                let revision = store.value_revision();
+                let error = pool
+                    .reload_module(&mut tree, &mut store, incompatible())
+                    .unwrap_err();
+                assert!(
+                    matches!(&error, VirtualRowPoolError::Blueprint(error) if error.message.contains("E609")),
+                    "{error}"
+                );
+                assert_eq!(store.value_revision(), revision);
+                assert_eq!(pool.slot_token(&1), token);
+                assert_eq!(tree.children(container).len(), usize::from(with_row));
+                if with_row {
+                    let row = pool.row_mount(&1).unwrap();
+                    assert_eq!(row.host_schema_hash(), Some(hash));
+                    assert!(Arc::ptr_eq(row.module(), &compatible));
+                    assert_eq!(
+                        store.get(pool.row_path(&1, "label").unwrap()),
+                        Some(&"row".into())
+                    );
+                }
+            }
+        }
+        pool.unmount(&mut tree, &mut store).unwrap();
+    }
+}
+
+#[test]
+fn consecutive_mount_and_pool_reloads_share_the_effective_sandbox() {
+    let bytes = include_bytes!("fixtures/row_pool.fretb");
+    let namespace = MountId("mod.binary_policy".into());
+    let mut initial = SandboxPolicy::for_mount(namespace.clone());
+    initial.limits.max_depth = 16;
+    let mut stricter = initial.clone();
+    stricter.limits.max_nodes /= 2;
+    stricter.limits.max_depth *= 2;
+    let initial = MountProfile::sandboxed(initial);
+    let stricter = MountProfile::sandboxed(stricter);
+    let tightened = initial.tightened(&stricter);
+    let make = |profile| {
+        super::module(
+            bytes,
+            CompiledBundleOptions {
+                profile,
+                namespace: Some(namespace.clone()),
+                ..Default::default()
+            },
+        )
+    };
+    let original = make(initial.clone());
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = original
+        .mount(&mut tree, &mut store, "Window", Default::default())
+        .unwrap();
+    let root = mount.root();
+    let mut pool = VirtualRowPool::new(original, "Window", 1, ["name"]);
+    let container = tree.spawn(NodeKind::Box, Default::default());
+    let admit_row = |pool: &mut VirtualRowPool<_>, tree: &mut UiTree, store: &mut DataStore| {
+        pool.reconcile(tree, store, container, [(1, &["row".into()][..])])
+            .unwrap();
+    };
+    let verify = |mount: &fret_data::patch::MountedBlueprint, expected: &MountProfile| {
+        assert_eq!(&mount.mount_profile(), expected);
+        assert_eq!(mount.sandbox_policy(), expected.sandbox_policy());
+        let runtime = mount.mounted_bundle().unwrap();
+        assert_eq!(&runtime.mount_profile(), expected);
+        assert_eq!(runtime.sandbox_policy(), expected.sandbox_policy());
+    };
+    admit_row(&mut pool, &mut tree, &mut store);
+    verify(&mount, &initial);
+    verify(pool.row_mount(&1).unwrap(), &initial);
+    for (requested, expected) in [
+        (MountProfile::default(), &initial),
+        (initial.clone(), &initial),
+        (stricter, &tightened),
+        (MountProfile::default(), &tightened),
+        (tightened.clone(), &tightened),
+    ] {
+        let token = pool.slot_token(&1).unwrap();
+        let next = make(requested);
+        mount
+            .reload_module(&mut tree, &mut store, Arc::clone(&next))
+            .unwrap();
+        pool.reload_module(&mut tree, &mut store, next).unwrap();
+        assert_eq!(mount.root(), root);
+        assert_eq!(pool.slot_token(&1), Some(token));
+        verify(&mount, expected);
+        verify(pool.row_mount(&1).unwrap(), expected);
+        pool.unmount(&mut tree, &mut store).unwrap();
+        admit_row(&mut pool, &mut tree, &mut store);
+        verify(pool.row_mount(&1).unwrap(), expected);
+    }
+}
+
+#[test]
+fn identical_image_reloads_changed_custom_tag_registrations() {
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let program = |tag| CompiledModule::from_verified_bundle(load(IMAGE), &[tag]).unwrap();
+    let original = DIALOG.with_default_focusable(false);
+    let updated = DIALOG.with_default_focusable(true);
+    let first = program(original);
+    let mut mount = first
+        .mount(&mut tree, &mut store, "Presence", Default::default())
+        .unwrap();
+    let dialog = mount.named_node("dialog").unwrap();
+    assert_eq!(tree.focus_mode(dialog), FocusMode::None);
+    let next = program(updated);
+    assert_eq!(first.fretb_bytes(), next.fretb_bytes());
+    mount
+        .reload_module(&mut tree, &mut store, Arc::clone(&next))
+        .unwrap();
+    assert!(Arc::ptr_eq(mount.module(), &next));
+    let [published] = mount.mounted_bundle().unwrap().registered_tags() else {
+        panic!("expected the dialog registration")
+    };
+    assert!(published.is_compatible_with(&mount.module().custom_tags()[0]));
+    assert!(!published.is_compatible_with(&original));
+    assert_eq!(
+        tree.focus_mode(mount.named_node("dialog").unwrap()),
+        FocusMode::All
+    );
+}
+
+#[test]
 fn binary_pool_reload_rejects_a_candidate_over_sandbox_budget() {
     let namespace = MountId("mod.binary_rows".into());
     let mut policy = SandboxPolicy::for_mount(namespace.clone());
@@ -400,6 +557,10 @@ fn verified_binary_mount_and_pool_reload_bind_externs_actions_records_and_tokens
 fn binary_row_templates_resolve_by_rom_site_across_modules() {
     let bundle = load(SCOPES);
     const INTERNAL: [&str; 2] = ["scopes::Row", "scopes::Row@2"];
+    assert_eq!(
+        bundle.entry_names().unwrap(),
+        ["Main", "Row", INTERNAL[0], INTERNAL[1]]
+    );
     let handles = ["left", "right"];
     let (mut probe_tree, mut probe_store) = (UiTree::new(), DataStore::new());
     let probe = bundle

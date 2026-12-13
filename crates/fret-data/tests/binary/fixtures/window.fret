@@ -1,0 +1,14 @@
+@fret(1)
+extern readonly rows: VirtualAdapter<String>
+export component Main() {
+    col {
+        button &fallback
+        scroll_view &list(w: 120px, h: 80px) {
+            for item in @virtual(rows, extent: 20px, capacity: 1, overscan: 0) {
+                text_input(value: item)
+            }
+        }
+        frame(key: "evidence")
+        frame
+    }
+}

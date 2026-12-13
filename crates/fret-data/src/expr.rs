@@ -439,7 +439,7 @@ impl EvalScratch {
 #[non_exhaustive]
 pub enum EvalError {
     #[error("{0}")]
-    /// An arithmetic operation failed.
+    /// Evaluation failed.
     Arithmetic(EvalFault),
     #[error("expression exceeded the string byte limit")]
     /// Formatted output exceeded the string budget.
@@ -467,7 +467,7 @@ pub enum EvalOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-/// A failed arithmetic operation exposed to runtime diagnostics.
+/// A failed expression evaluation exposed to runtime diagnostics.
 #[non_exhaustive]
 pub enum EvalFault {
     #[error("division or remainder by zero")]
@@ -482,6 +482,30 @@ pub enum EvalFault {
     #[error("inverted clamp bounds")]
     /// The lower clamp bound exceeded the upper bound.
     InvertedClamp,
+    /// A verified expression could not be evaluated.
+    #[error("invalid verified expression")]
+    InvalidExpression,
+    /// A required input was unavailable.
+    #[error("expression input is unavailable")]
+    MissingInput,
+    /// An input or operation had an incompatible type.
+    #[error("expression value has an incompatible type")]
+    IncompatibleType,
+    /// A projection was outside the bounds of its input.
+    #[error("expression projection is out of bounds or uninitialized")]
+    OutOfBounds,
+    /// Arithmetic exceeded the supported domain.
+    #[error("expression arithmetic exceeds its domain")]
+    ArithmeticDomain,
+    /// The evaluation ran out of scratch capacity.
+    #[error("expression scratch capacity is exhausted")]
+    ScratchExhausted,
+    /// The evaluation exceeded an active sandbox limit.
+    #[error("expression exceeds the active sandbox budget")]
+    BudgetExceeded,
+    /// The localized expression could not be resolved.
+    #[error("expression localization failed")]
+    Localization,
 }
 
 impl From<fmt::Error> for EvalError {

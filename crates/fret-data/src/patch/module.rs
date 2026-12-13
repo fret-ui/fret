@@ -176,7 +176,7 @@ impl CompiledModule {
         self.is_entry_template(name) || self.internal_row_entries.contains(name)
     }
 
-    /// Names of all entries callable from the root document, including re-exports.
+    /// Names of host-mountable entries, including re-exports. Internal row entries are excluded.
     pub fn entry_template_names(&self) -> Vec<&str> {
         self.bundle_entries.keys().map(SmolStr::as_str).collect()
     }

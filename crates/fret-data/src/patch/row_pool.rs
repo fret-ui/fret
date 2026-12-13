@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fmt,
     hash::{BuildHasher, Hash},
     iter::successors,
@@ -16,7 +17,7 @@ use smol_str::SmolStr;
 use thiserror::Error;
 
 use super::reconcile::pool::{
-    PreparedNewPoolSlot, PreparedPoolSlot, RowTemplateCandidate, pool_reload,
+    PoolMountContract, PreparedNewPoolSlot, PreparedPoolSlot, RowTemplateCandidate,
 };
 use super::virtual_adapter::{
     VirtualAdapterError, VirtualItemKey, VirtualRowLease, VirtualWindowItem,
@@ -390,6 +391,7 @@ struct Slot<K> {
     epoch: OccupantEpoch,
     fields: Box<[PathId]>,
     defaults: Box<[RowDefault]>,
+    focus_policies: BTreeMap<NodeId, fret_core::ScopePolicy>,
 }
 
 pub(super) type RowDefault = (PathId, UiValue);
@@ -477,6 +479,7 @@ struct WindowRow<'values, K> {
 pub struct VirtualRowPool<K> {
     id: u64,
     module: Arc<CompiledModule>,
+    contract: PoolMountContract,
     templates: SmallVec<[RowPoolTemplate; 1]>,
     template_indices: FxHashMap<SmolStr, usize>,
     capacity: usize,
@@ -566,6 +569,7 @@ pub struct PreparedRowPoolReload {
     pool: u64,
     tree: TreeId,
     module: Arc<CompiledModule>,
+    contract: PoolMountContract,
     themes: ThemeStack,
     slots: Vec<Option<PreparedPoolSlot>>,
 }
@@ -645,6 +649,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
     ) -> Self {
         Self {
             id: next_id(),
+            contract: PoolMountContract::new(&module),
             module,
             templates,
             template_indices,
@@ -1232,8 +1237,13 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                     &self.themes,
                 )?;
                 let mut seed = InitialRowSeed::new(&spec.fields, values);
-                let plan =
-                    mount.prepare_pool_slot(tree, store, (Some(container), None), &mut seed)?;
+                let plan = mount.prepare_pool_slot(
+                    tree,
+                    store,
+                    (Some(container), None),
+                    &mut seed,
+                    &self.contract,
+                )?;
                 scopes += plan.new_theme_scopes();
                 overlays = overlays.saturating_add(plan.new_parent_overlays());
                 SlotChange::New(Box::new(NewPoolSlot {
@@ -1300,7 +1310,13 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         let container = owner.container;
         self.owner = Some(owner);
         for &index in &retiring {
-            self.slots[index].mount.suspend_pool_slot(tree, store);
+            let slot = &mut self.slots[index];
+            // Keep host-configured focus constraints through parking and occupant retirement.
+            slot.focus_policies = slot
+                .mount
+                .mounted_bundle()
+                .map_or_else(BTreeMap::new, |mount| mount.row_focus_policies(tree));
+            slot.mount.suspend_pool_slot(tree, store);
         }
         tree.reset_interactive_subtrees(
             retiring.iter().map(|&index| self.slots[index].mount.root()),
@@ -1343,6 +1359,10 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                     }
                     slot.mount.publish_pool_slot(tree, store, plan)?;
                     if rebind {
+                        if let Some(mount) = slot.mount.mounted_bundle() {
+                            mount.restore_row_focus_policies(tree, store, &slot.focus_policies);
+                        }
+                        slot.focus_policies.clear();
                         self.live.insert(key.clone(), index);
                         slot.current_key = Some(key);
                     }
@@ -1434,7 +1454,13 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             )?;
             let mut seed = InitialRowSeed::new(&template.fields, values);
             seed.fallback = fallback;
-            let plan = mount.prepare_pool_slot(tree, store, (None, Some(rtl)), &mut seed)?;
+            let plan = mount.prepare_pool_slot(
+                tree,
+                store,
+                (None, Some(rtl)),
+                &mut seed,
+                &self.contract,
+            )?;
             validate(store, plan.row_template())?;
             prepared.used_fallback |= seed.used_fallback;
             scopes += plan.new_theme_scopes();
@@ -1514,6 +1540,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             mount,
             fields,
             defaults,
+            focus_policies: BTreeMap::new(),
             current_key: key,
             template,
             epoch: tree.occupant_epoch(root).expect("fresh pool occupant"),
@@ -1599,6 +1626,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         if let Some(owner) = self.owner {
             self.check_owner(tree, store, owner)?;
         }
+        let contract = self.contract.tightened(&module)?;
         let slots = if Arc::ptr_eq(&module, &self.module) {
             if self.has_theme_overrides(store, &themes) {
                 Vec::new()
@@ -1609,9 +1637,6 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                     .collect::<Result<_, _>>()?
             }
         } else {
-            let Some(reload) = pool_reload(&self.module, &module) else {
-                return Ok(None);
-            };
             if self
                 .templates
                 .iter()
@@ -1619,6 +1644,13 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             {
                 return Ok(None);
             }
+            let same_initializers = self.contract == contract
+                && self.module.bundle_bindings == module.bundle_bindings
+                && self
+                    .module
+                    .fretb_bytes()
+                    .zip(module.fretb_bytes())
+                    .is_some_and(|(old, new)| old == new);
             self.slots
                 .iter()
                 .map(|slot| {
@@ -1627,7 +1659,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                             tree,
                             store,
                             &module,
-                            &reload,
+                            (&contract, same_initializers),
                             &themes,
                             RetainedRowLayout {
                                 names: &self.templates[slot.template].fields,
@@ -1644,6 +1676,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             pool: self.id,
             tree: tree.id(),
             module,
+            contract,
             themes,
             slots,
         }))
@@ -1687,6 +1720,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             pool: self.id,
             tree: tree.id(),
             module: Arc::clone(&self.module),
+            contract: self.contract.clone(),
             themes: self.themes.clone(),
             slots,
         }))
@@ -1729,6 +1763,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             }
         }
         self.module = prepared.module;
+        self.contract = prepared.contract;
         self.themes = prepared.themes;
         Ok(())
     }

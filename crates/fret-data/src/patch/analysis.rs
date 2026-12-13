@@ -4,6 +4,8 @@ use crate::BlueprintError;
 /// Diagnostics from project checks that do not need to run while mounting or reconciling UI.
 #[derive(Debug, Default)]
 pub struct StaticAnalysis {
+    /// Whether source analysis was available for this module.
+    pub analysis_available: bool,
     /// Errors that prevent successful linking or mounting.
     pub errors: Vec<BlueprintError>,
     /// Advisory diagnostics found during static analysis.
@@ -17,6 +19,7 @@ impl CompiledModule {
     }
 
     /// Checks a library with additional canonical tokens from its companion palette documents.
+    /// A cooked image without compilation metadata reports `analysis_available: false`.
     pub fn analyze_with_tokens<'a>(
         &self,
         palette_tokens: impl IntoIterator<Item = &'a str>,
@@ -24,6 +27,7 @@ impl CompiledModule {
         #[cfg(feature = "source")]
         if let Some(compilation) = &self.source.compilation {
             return StaticAnalysis {
+                analysis_available: true,
                 errors: Vec::new(),
                 warnings: compilation
                     .warnings

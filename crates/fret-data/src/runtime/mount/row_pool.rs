@@ -178,6 +178,7 @@ impl FretBundle {
             options,
             None,
             Some(seed),
+            None,
         )?;
         if mount.has_structure {
             return Err(seed.reject(VirtualRowPoolError::DynamicTemplate));
@@ -262,7 +263,11 @@ impl PreparedRowMount {
         let result = (|| {
             tree.append_child(parent, mount.root).map_err(tree_error)?;
             mount.install_sandbox_scope(tree)?;
-            mount.publish_row_nodes(&staging, tree, store)?;
+            mount.publish_initial_nodes(&staging, tree)?;
+            mount.refresh(tree, store)?;
+            mount.install_shortcuts(tree, store)?;
+            mount.link_choreography(tree, store)?;
+            mount.install_layout_scopes(tree, store, None)?;
             if active {
                 mount.update_choreography(tree, store, None)?;
             }
@@ -358,11 +363,10 @@ impl MountedBundle {
         }
     }
 
-    fn publish_row_nodes(
+    pub(super) fn publish_initial_nodes(
         &mut self,
         staging: &UiTree,
         tree: &mut UiTree,
-        store: &DataStore,
     ) -> Result<(), BundleError> {
         let mut ids = BTreeMap::new();
         for index in 0..self.nodes.len() {
@@ -421,12 +425,10 @@ impl MountedBundle {
         self.node_cursors.clear();
         self.control_properties.clear();
         self.portal_bindings.clear();
+        self.queries.clear_staged_extents();
         self.clear_control_nodes();
         self.reindex_nodes();
-        self.refresh(tree, store)?;
-        self.install_shortcuts(tree, store)?;
-        self.link_choreography(tree, store)?;
-        self.install_layout_scopes(tree, store, None)
+        Ok(())
     }
 
     pub(crate) fn row_theme_names(&self, container: NodeId) -> SmallVec<[SmolStr; 4]> {

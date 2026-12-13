@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fret_loader::{
     ActionDesc, BUILTIN_TYPE_LIMIT, BundleRole, EXTERN_FLAG_CONTAINS_SECRET,
     EXTERN_FLAG_IS_OUTER_SECRET, EXTERN_FLAG_READONLY, EntryPortDesc, EntryPortKind,
-    ExternSlotDesc, NULLABLE_TYPE_BIT, OP_LOAD_PARAM, blake3_64, is_valid_builtin_base,
+    ExternSlotDesc, NULLABLE_TYPE_BIT, blake3_64, is_valid_builtin_base,
 };
 use smol_str::SmolStr;
 
@@ -58,7 +58,7 @@ pub struct BundleEntryPort<'a> {
     pub descriptor: EntryPortDesc,
     /// Port name, if present in the entry's declaration.
     pub name: Option<&'a str>,
-    /// Type ID when recoverable from the ABI hash or the entry's ROM bindings.
+    /// Exact declared type ID when the ABI hash or an explicit ROM declaration proves it.
     pub type_id: Option<u16>,
     /// Event's encoded fields in payload order, with names for named fields.
     pub event_fields: Vec<(Option<&'a str>, u16)>,
@@ -71,7 +71,8 @@ impl FretBundle {
         (header.role == BundleRole::App).then_some(header.binding_hash)
     }
 
-    /// Public entry names from TemplateRom, including exported aliases.
+    /// Raw entry names from TemplateRom, including exported aliases and internal row entries.
+    /// [`crate::patch::CompiledModule::entry_template_names`] applies row-entry visibility metadata.
     pub fn entry_names(&self) -> Result<Vec<SmolStr>, BundleError> {
         Ok(self.entries()?.into_keys().collect())
     }
@@ -168,6 +169,15 @@ impl FretBundle {
         let matches =
             |name: &str, port: EntryPortDesc| blake3_64(name.as_bytes()) == port.port_name_hash;
         let parameters = super::build::parameters(self, owner)?;
+        let mut extern_types = BTreeMap::new();
+        for external in self.reflect_externs(rom)? {
+            let ty = extern_types
+                .entry(external.descriptor.type_layout_hash)
+                .or_insert(Some(external.type_id));
+            if *ty != Some(external.type_id) {
+                *ty = None;
+            }
+        }
         let mut output = Vec::new();
         for descriptor in (0..bus.header.entry_port_count as usize)
             .filter_map(|index| bus.entry_port(index))
@@ -176,28 +186,26 @@ impl FretBundle {
             let mut port = BundleEntryPort {
                 descriptor,
                 name: None,
-                type_id: builtin_type(descriptor.type_layout_hash),
+                type_id: builtin_type(descriptor.type_layout_hash).or_else(|| {
+                    // A default value or output expression may be narrower than the port.
+                    // Only an equal ABI layout identifies a nominal declaration here.
+                    (descriptor.port_kind != EntryPortKind::Event)
+                        .then(|| {
+                            extern_types
+                                .get(&descriptor.type_layout_hash)
+                                .copied()
+                                .flatten()
+                        })
+                        .flatten()
+                }),
                 event_fields: Vec::new(),
             };
             if descriptor.port_kind == EntryPortKind::CompParam {
-                if let Some(&(slot, name, default, _)) = parameters
+                if let Some(&(_, name, _, _)) = parameters
                     .iter()
                     .find(|&&(_, name, _, _)| matches(name, descriptor))
                 {
                     port.name = Some(name);
-                    port.type_id = port
-                        .type_id
-                        .or_else(|| {
-                            owner.bindings.iter().find_map(|binding| {
-                                self.dag(binding.dag)?
-                                    .sources()
-                                    .find(|source| {
-                                        source.opcode == OP_LOAD_PARAM && source.a == slot
-                                    })
-                                    .map(|source| source.ty)
-                            })
-                        })
-                        .or_else(|| Some(self.dag(default?.dag)?.result_ty));
                 }
             } else {
                 for (_, record) in owner
@@ -207,14 +215,11 @@ impl FretBundle {
                 {
                     match (descriptor.port_kind, record.tag) {
                         (EntryPortKind::Out, rom::OUT) => {
-                            if let Some((name, binding)) = owner.refs(record).find_map(|binding| {
+                            if let Some(name) = owner.refs(record).find_map(|binding| {
                                 let name = self.string(binding.name)?;
-                                matches(name, descriptor).then_some((name, binding))
+                                matches(name, descriptor).then_some(name)
                             }) {
                                 port.name = Some(name);
-                                port.type_id = port
-                                    .type_id
-                                    .or_else(|| Some(self.dag(binding.dag)?.result_ty));
                                 break;
                             }
                         }

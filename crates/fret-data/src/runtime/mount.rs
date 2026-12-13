@@ -128,6 +128,18 @@ pub struct BundleMountOptions<'a> {
     pub capture_properties: bool,
 }
 
+struct InitialSurface(Option<NodeId>);
+
+fn spawn_root(tree: &mut UiTree) -> NodeId {
+    tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|style| {
+            style.topology = Some(ContainerTopology::Stack);
+            style.pointer_filter = fret_core::PointerFilter::IgnoreSelf;
+        }),
+    )
+}
+
 /// Result of attempting to add a Mod to a mounted App.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModMount {
@@ -903,7 +915,7 @@ pub struct MountedBundle {
     closing_layers: SmallVec<[NodeId; 4]>,
     presence_changes: SmallVec<[NodeId; 4]>,
     computed_readbacks_dirty: SmallVec<[u16; 4]>,
-    computed_faults: FxHashMap<u16, crate::expr::EvalFault>,
+    computed_faults: FxHashMap<u16, vm::VmFault>,
     token_readbacks: token_readback::Readbacks,
     frozen_bindings: FxHashSet<NodeId>,
     capture_properties: bool,
@@ -1111,21 +1123,30 @@ impl FretBundle {
         let environment = presenting_surface
             .and_then(|surface| store.surface_environment(tree.id(), surface))
             .or(host_environment);
-        let mut mount = self.mount_candidate(
+        let mut mount = self.mount_candidate_with_state(
             entry,
-            tree,
-            store,
+            (tree, store),
             BundleMountOptions {
                 environment,
                 ..options
             },
             None,
+            None,
+            Some(InitialSurface(presenting_surface)),
         )?;
         mount.host_environment = host_environment;
         mount.sandbox_surface = surface;
         let surface = mount.sandbox_presentation_surface(tree);
         let events = (|| {
-            mount.prepare_sandbox_gpu(None, tree, store, surface, GpuAdmissionBudget::default())?;
+            if mount.sandbox_gpu_lease.is_none() {
+                mount.prepare_sandbox_gpu(
+                    None,
+                    tree,
+                    store,
+                    surface,
+                    GpuAdmissionBudget::default(),
+                )?;
+            }
             let events = mount.prepare_events(tree, store)?;
             mount.update_choreography(tree, store, None)?;
             Ok(events)
@@ -1157,7 +1178,7 @@ impl FretBundle {
         options: BundleMountOptions<'_>,
         previous: Option<(&MountedBundle, BundleReconcile<'_>)>,
     ) -> Result<MountedBundle, BundleError> {
-        self.mount_candidate_with_state(entry, (tree, store), options, previous, None)
+        self.mount_candidate_with_state(entry, (tree, store), options, previous, None, None)
     }
 
     fn mount_candidate_with_state(
@@ -1167,6 +1188,7 @@ impl FretBundle {
         options: BundleMountOptions<'_>,
         prior: Option<(&MountedBundle, BundleReconcile<'_>)>,
         row_seed: Option<&mut row_pool::RowSeed<'_>>,
+        initial: Option<InitialSurface>,
     ) -> Result<MountedBundle, BundleError> {
         self.check_app_header(options)?;
         let previous = prior.map(|(mount, _)| mount);
@@ -1238,13 +1260,15 @@ impl FretBundle {
                 return Err(error);
             }
         };
-        let root = tree.spawn(
-            NodeKind::Box,
-            NodeStyle::default().with(|style| {
-                style.topology = Some(ContainerTopology::Stack);
-                style.pointer_filter = fret_core::PointerFilter::IgnoreSelf;
-            }),
-        );
+        let staging_surface = initial.filter(|_| sandbox.is_some() && store.has_gpu_limits());
+        let mut staging = staging_surface.as_ref().map(|_| {
+            let mut staging = UiTree::new();
+            staging.set_root_language(tree.root_direction(), tree.root_locale().map(SmolStr::new));
+            staging.set_reduced_motion(tree.reduced_motion());
+            staging
+        });
+        let root = spawn_root(staging.as_mut().unwrap_or(tree));
+        let mut live_root = staging.is_none().then_some(root);
         let mut mounted = MountedBundle {
             bundle: self.clone(),
             rom,
@@ -1404,7 +1428,7 @@ impl FretBundle {
                 tree.append_child(parent, root).map_err(tree_error)?;
             }
             mounted.instantiate(
-                (tree, store),
+                (staging.as_mut().unwrap_or(tree), store),
                 id,
                 options.parameters,
                 options.input_roles,
@@ -1415,6 +1439,27 @@ impl FretBundle {
                 mounted.check_sandbox_expansion()?;
                 mounted.sandbox_gpu = mounted.preflight_sandbox_gpu()?;
                 mounted.check_sandbox_surface(tree, options.parent, options.environment)?;
+                if let (Some(InitialSurface(surface)), Some(staging)) = (staging_surface, &staging)
+                {
+                    mounted.prepare_sandbox_gpu(
+                        None,
+                        tree,
+                        store,
+                        surface.unwrap_or_default(),
+                        GpuAdmissionBudget::default(),
+                    )?;
+                    let scope_count = mounted
+                        .nodes
+                        .iter()
+                        .filter(|node| node.theme_scope.is_some())
+                        .count();
+                    if !tree.reserve_theme_scope_replacement(scope_count, |_| false) {
+                        return Err(QUOTA.into());
+                    }
+                    mounted.root = spawn_root(tree);
+                    live_root = Some(mounted.root);
+                    mounted.publish_initial_nodes(staging, tree)?;
+                }
                 mounted.install_sandbox_scope(tree)?;
             } else if prior.is_some_and(|(_, reconcile)| reconcile.restricted_interaction) {
                 tree.set_mount_interaction_limits(
@@ -1426,7 +1471,8 @@ impl FretBundle {
                 .map_err(sandbox_interaction_error)?;
             }
             if let Some(parent) = options.parent.filter(|_| mounted.sandbox.is_some()) {
-                tree.append_child(parent, root).map_err(tree_error)?;
+                tree.append_child(parent, mounted.root)
+                    .map_err(tree_error)?;
             }
             mounted.install_shortcuts(tree, store)?;
             mounted.refresh(tree, store)?;
@@ -1443,7 +1489,10 @@ impl FretBundle {
             Ok::<_, BundleError>(())
         })();
         if let Err(error) = result {
-            let _ = tree.remove_subtree(root);
+            if let Some(root) = live_root {
+                let _ = tree.remove_subtree(root);
+            }
+            mounted.remove_sandbox_gpu_lease(store);
             store.action_interner_mut().rollback(checkpoint);
             return Err(error);
         }
@@ -1452,6 +1501,23 @@ impl FretBundle {
 }
 
 impl MountedBundle {
+    /// Returns the effective capability policy of this App mount.
+    pub fn sandbox_policy(&self) -> Option<&SandboxPolicy> {
+        self.sandbox().map(|sandbox| sandbox.policy.as_ref())
+    }
+
+    /// Returns the effective trust profile of this App mount.
+    pub fn mount_profile(&self) -> crate::MountProfile {
+        self.sandbox_policy()
+            .map_or(crate::MountProfile::Trusted, |policy| {
+                crate::MountProfile::sandboxed(policy.clone())
+            })
+    }
+
+    pub(crate) fn sandbox(&self) -> Option<&Sandbox> {
+        self.sandbox.as_ref()
+    }
+
     pub(super) fn check_sandbox_limit(
         &self,
         limit: SandboxLimit,
@@ -1850,6 +1916,15 @@ impl MountedBundle {
         Some(self.bus.externs.get(&id)?.path)
     }
 
+    /// Returns the host data path bound to the named extern, if admitted on this mount.
+    pub fn extern_path_by_name(&self, name: &str) -> Option<PathId> {
+        let hash = blake3_64(name.as_bytes());
+        self.bus
+            .externs
+            .values()
+            .find_map(|external| (external.descriptor.key_hash == hash).then_some(external.path))
+    }
+
     /// Returns the writeback path for a bound, public, writable extern.
     pub fn writeback_channel(&self, id: u16) -> Option<PathId> {
         let external = self.bus.externs.get(&id)?;
@@ -1986,12 +2061,25 @@ impl MountedBundle {
         }
     }
 
-    pub(crate) fn global_path(&self, module: &str, name: &str, computed: bool) -> Option<PathId> {
+    /// Resolves a uniquely named public module-level state or computed readback in the image.
+    /// Use source-scoped lookup on `MountedBlueprint` to disambiguate names across modules.
+    pub fn public_global_path(&self, name: &str) -> Option<PathId> {
+        self.global_path(None, name, true)
+    }
+
+    pub(crate) fn global_path(
+        &self,
+        module: Option<&str>,
+        name: &str,
+        computed: bool,
+    ) -> Option<PathId> {
         let mut slots = self
             .rom
             .globals
             .iter()
-            .filter(|&&owner| self.bundle.declares_global(owner, module))
+            .filter(|&&owner| {
+                module.is_none_or(|module| self.bundle.declares_global(owner, module))
+            })
             .filter_map(|id| {
                 let owner = self.rom.owners.get(id)?;
                 let declaration = owner.records.first()?;

@@ -18,9 +18,9 @@ use super::super::{
 use super::{
     Image, Inputs, PixelUnits, ProjectedBinding, Projection, PropKey, SkinCall, collect_skins,
     computed::{ComputedLengths, ComputedStyles},
-    gates_pass, global_sample, layout_direction,
+    gates_pass, layout_direction,
     media::MediaProjection,
-    owned, owned_result, projected_pseudo, projected_pseudo_from,
+    owned, projected_pseudo, projected_pseudo_from,
     props::{
         authored_state, control_keyword_value, project_editor_config, property_key,
         property_matches, spacer_horizontal,
@@ -62,8 +62,9 @@ impl MountedBundle {
         store: &DataStore,
         initial: bool,
     ) {
-        for &id in &self.rom.globals {
-            let owner = &self.rom.owners[&id];
+        let rom = std::sync::Arc::clone(&self.rom);
+        for &id in &rom.globals {
+            let owner = &rom.owners[&id];
             let declaration = &owner.records[0];
             if declaration.tag == rom::EXTERN || !initial && declaration.tag == rom::STATE {
                 continue;
@@ -72,15 +73,13 @@ impl MountedBundle {
                 if let Some(slot) = binding.slot
                     && (declaration.tag != rom::STATE || !self.globals.contains_key(&slot))
                 {
-                    let inputs = Inputs::app(self, store, None, None, Some(tree));
-                    let sample = owned_result(
-                        &self.bundle,
-                        binding.dag,
-                        &inputs,
-                        &mut vm::Scratch::Live(tree),
-                    );
-                    let value = global_sample(sample, slot, &mut self.computed_faults);
-                    self.globals.insert(slot, value);
+                    if declaration.tag == rom::STATE {
+                        let inputs = Inputs::app(self, store, None, None, Some(tree));
+                        let value = owned(&self.bundle, binding, &inputs, tree).unwrap_or_default();
+                        self.globals.insert(slot, value);
+                    } else {
+                        self.global_sample(slot, binding.dag, tree, store);
+                    }
                 }
             }
         }

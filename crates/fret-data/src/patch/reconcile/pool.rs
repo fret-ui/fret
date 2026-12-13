@@ -10,7 +10,7 @@ use crate::runtime::{
         row_pool::{PreparedRowMount, RetainedRowLayout, RowSeed, theme_hashes},
     },
 };
-use crate::{BlueprintError, DataStore};
+use crate::{BlueprintError, DataStore, sandbox::Sandbox};
 use fret_core::{NodeId, UiTree};
 use smol_str::SmolStr;
 use std::sync::Arc;
@@ -105,26 +105,55 @@ impl RowTemplatePart<'_> {
     }
 }
 
-pub(in crate::patch) struct PoolReload {
-    same_initializers: bool,
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::patch) struct PoolMountContract {
+    sandbox: Option<Sandbox>,
+    host_schema_pin: Option<[u8; 16]>,
 }
 
-pub(in crate::patch) fn pool_reload(
-    previous: &CompiledModule,
-    next: &CompiledModule,
-) -> Option<PoolReload> {
-    if previous.sandbox.as_ref().map(|sandbox| &sandbox.namespace)
-        != next.sandbox.as_ref().map(|sandbox| &sandbox.namespace)
-    {
-        return None;
+impl PoolMountContract {
+    pub(in crate::patch) fn new(module: &CompiledModule) -> Self {
+        Self {
+            sandbox: module.sandbox.clone(),
+            host_schema_pin: module.host_schema_pin(),
+        }
     }
-    let same_initializers = previous.bundle_bindings == next.bundle_bindings
-        && previous.sandbox == next.sandbox
-        && previous
-            .fretb_bytes()
-            .zip(next.fretb_bytes())
-            .is_some_and(|(old, new)| old == new);
-    Some(PoolReload { same_initializers })
+
+    pub(in crate::patch) fn tightened(
+        &self,
+        module: &CompiledModule,
+    ) -> Result<Self, VirtualRowPoolError> {
+        let actual = module
+            .bundle()
+            .and_then(crate::runtime::FretBundle::host_schema_hash);
+        let requested = module.host_schema_pin();
+        if [self.host_schema_pin, requested]
+            .into_iter()
+            .flatten()
+            .any(|pin| actual != Some(pin))
+        {
+            let error =
+                crate::runtime::BundleError::from(fret_loader::LoadError::BindingOrVersionMismatch);
+            return Err(
+                BlueprintError::new(crate::SourceSpan::default(), error.to_string()).into(),
+            );
+        }
+        let sandbox = Sandbox::for_reload(self.sandbox.as_ref(), module.sandbox.as_ref())
+            .map_err(BlueprintError::from)?;
+        Ok(Self {
+            sandbox,
+            host_schema_pin: self.host_schema_pin.or(requested),
+        })
+    }
+
+    fn options<'a>(&'a self, options: BundleMountOptions<'a>) -> BundleMountOptions<'a> {
+        BundleMountOptions {
+            sandbox: self.sandbox.as_ref().map(|sandbox| sandbox.policy.as_ref()),
+            namespace: self.sandbox.as_ref().map(|sandbox| &sandbox.namespace),
+            host_schema_hash: self.host_schema_pin,
+            ..options
+        }
+    }
 }
 
 impl MountedBlueprint {
@@ -178,6 +207,7 @@ impl MountedBlueprint {
         store: &mut DataStore,
         (container, inherited_rtl): (Option<NodeId>, Option<bool>),
         seed: &mut InitialRowSeed<'_>,
+        contract: &PoolMountContract,
     ) -> Result<PreparedNewPoolSlot, VirtualRowPoolError> {
         let bundle = self
             .program
@@ -203,8 +233,11 @@ impl MountedBlueprint {
         };
         let mut row = RowSeed::new(seed.names, seed.values, seed.fallback);
         let prepared = store.prepare_mount(self.token, |store| {
-            let mount =
-                super::bundle::with_options(&self.program, store, options, |store, options| {
+            let mount = super::bundle::with_options(
+                &self.program,
+                store,
+                contract.options(options),
+                |store, options| {
                     bundle.prepare_row_mount(
                         &self.template,
                         (tree, store, self.surface),
@@ -212,8 +245,9 @@ impl MountedBlueprint {
                         direction,
                         &mut row,
                     )
-                })
-                .map_err(|error| self.bundle_error(error))?;
+                },
+            )
+            .map_err(|error| self.bundle_error(error))?;
             Ok(mount)
         });
         let (prepared, _) = prepared.map_err(|error| {
@@ -278,7 +312,7 @@ impl MountedBlueprint {
         tree: &mut UiTree,
         store: &mut DataStore,
         program: &Arc<CompiledModule>,
-        reload: &PoolReload,
+        (contract, same_initializers): (&PoolMountContract, bool),
         overrides: &[SmolStr],
         layout: RetainedRowLayout<'_>,
     ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
@@ -287,7 +321,7 @@ impl MountedBlueprint {
             program,
             overrides,
             Some(ReconcileAdmission::Standalone),
-            Some((layout, reload.same_initializers)),
+            Some((layout, same_initializers, contract)),
         )
     }
 
@@ -297,7 +331,7 @@ impl MountedBlueprint {
         program: &CompiledModule,
         overrides: impl IntoIterator<Item = impl AsRef<str>>,
         admission: Option<ReconcileAdmission>,
-        retained: Option<(RetainedRowLayout<'_>, bool)>,
+        retained: Option<(RetainedRowLayout<'_>, bool, &PoolMountContract)>,
     ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
         let mount = self
             .mounted_bundle
@@ -321,11 +355,10 @@ impl MountedBlueprint {
                 ..Default::default()
             };
             let replacement = !std::ptr::eq(program, &*self.program);
-            if replacement {
-                self.program
-                    .check_replacement_host_schema(program)
-                    .map_err(|error| self.bundle_source_error(&program.source, error))?;
-            }
+            let options = match &retained {
+                Some((_, _, contract)) => contract.options(options),
+                None => options,
+            };
             let (prepared, _) = store
                 .prepare_mount(self.token, |store| {
                     super::bundle::with_options(program, store, options, |store, options| {
@@ -345,7 +378,7 @@ impl MountedBlueprint {
                 })
                 .map_err(BlueprintError::from)?;
             if !mount.row_reload_compatible(&prepared)
-                || retained.is_some_and(|(layout, same_initializers)| {
+                || retained.is_some_and(|(layout, same_initializers, _)| {
                     !mount.row_layout_compatible(&prepared, store, layout, same_initializers)
                 })
             {
@@ -461,7 +494,7 @@ impl MountedBlueprint {
         tree: &UiTree,
         store: &DataStore,
     ) -> bool {
-        self.program.sandbox.is_some() || self.pool_has_pending_projection(tree, store)
+        self.sandbox().is_some() || self.pool_has_pending_projection(tree, store)
     }
 
     pub(in crate::patch) fn rebase_pool_effects(

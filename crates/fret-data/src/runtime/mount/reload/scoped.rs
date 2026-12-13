@@ -96,6 +96,10 @@ pub(super) struct ScopedPlan {
 }
 
 impl ScopedPlan {
+    pub(super) fn leaves_node_untouched(&self, index: usize) -> bool {
+        self.nodes.old.get(index).is_some_and(Option::is_some)
+    }
+
     fn new(
         current: &MountedBundle,
         next: &MountedBundle,

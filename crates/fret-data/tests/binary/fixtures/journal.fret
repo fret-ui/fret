@@ -1,0 +1,5 @@
+@fret(1)
+state count: Int = 0
+export component Main() {
+    button &button { on click => set count = count + 1 }
+}

@@ -472,7 +472,7 @@ impl MountedBlueprint {
         pub fn module(&self) -> &Arc<CompiledModule> = &self.program;
         /// The prefix for this mount's local declarations and design tokens.
         pub fn namespace(&self) -> &MountId = &self.namespace;
-        pub(crate) fn sandbox(&self) -> Option<&Sandbox> = self.program.sandbox.as_ref();
+        pub(crate) fn sandbox(&self) -> Option<&Sandbox> = self.mounted_bundle.as_ref()?.sandbox();
         /// Resolves the authored provenance of a mounted node.
         pub fn source_span(&self, id: NodeId) -> Option<Span> = {
             let key = self.mounted_bundle.as_ref()?.node_source_key(id)?;

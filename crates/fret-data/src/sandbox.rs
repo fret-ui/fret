@@ -103,7 +103,7 @@ data_records! {
     /// checks unconditionally active. Untrusted Mods use [`MountProfile::Sandboxed`], enforcing
     /// their [`SandboxPolicy`] inside the same `UiTree`.
     #[non_exhaustive]
-    [Clone, Default] pub enum MountProfile {
+    [Clone, Default, PartialEq] pub enum MountProfile {
         /// First-party trusted mount with zero per-frame sandbox overhead.
         #[default]
         Trusted,
@@ -637,6 +637,17 @@ impl MountedBlueprint {
 }
 
 impl Sandbox {
+    pub(crate) fn for_reload(
+        previous: Option<&Self>,
+        next: Option<&Self>,
+    ) -> Checked<Option<Self>> {
+        Self::for_bundle(
+            previous,
+            next.map(|sandbox| sandbox.policy.as_ref()),
+            next.map(|sandbox| &sandbox.namespace),
+        )
+    }
+
     pub(crate) fn for_bundle(
         previous: Option<&Self>,
         policy: Option<&SandboxPolicy>,

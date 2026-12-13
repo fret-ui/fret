@@ -46,6 +46,7 @@ pub use fret_core::{ActionId, ActionInterner, UiAction};
 #[cfg(feature = "source")]
 pub use fret_syntax::ParseLimits;
 pub use handles::{ChannelPath, ChannelScalar, ReadChannelPath, ReadScopedPath};
+pub use motion::scrub::{ScrubTrack, ScrubTrackError};
 pub use patch::{
     ContainerAxisProof, EditorSubmitProvenance, GuardedRowAction, GuardedVirtualDrop, InstanceId,
     PublicationStage, PublishBatchId, SlotId, SlotToken, VirtualRowPool, VirtualRowPoolError,

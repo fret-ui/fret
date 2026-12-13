@@ -247,12 +247,6 @@ impl FretBundle {
         }
         Some(source.globals.as_ref()?.get(&owner)?.as_str())
     }
-
-    pub(super) fn has_source_scopes(&self) -> bool {
-        self.1
-            .as_ref()
-            .is_some_and(|source| source.globals.is_some())
-    }
 }
 
 struct VerifiedBundle {

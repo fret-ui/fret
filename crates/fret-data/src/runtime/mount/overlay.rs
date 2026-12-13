@@ -347,7 +347,35 @@ impl MountedBundle {
     }
 
     fn install_focus_scopes(&self, tree: &mut UiTree, store: &DataStore) {
-        self.refresh_focus_policies(tree, store, |_| true);
+        self.refresh_focus_policies(tree, store, |_| true, &Default::default());
+    }
+
+    pub(crate) fn row_focus_policies(
+        &self,
+        tree: &UiTree,
+    ) -> BTreeMap<NodeId, fret_core::ScopePolicy> {
+        self.focus_policy_sites
+            .iter()
+            .filter_map(|&index| {
+                let node = self.nodes.get(index as usize)?.node;
+                let scope = tree
+                    .scope_tree()
+                    .scope_for(node, fret_core::ScopeKind::FocusScope)?;
+                let policy = tree.scope_record(scope)?.policy;
+                (policy.pointer || !policy.dir_nav.is_empty()).then_some((node, policy))
+            })
+            .collect()
+    }
+
+    pub(crate) fn restore_row_focus_policies(
+        &self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        policies: &BTreeMap<NodeId, fret_core::ScopePolicy>,
+    ) {
+        if !policies.is_empty() {
+            self.refresh_focus_policies(tree, store, |node| policies.contains_key(&node), policies);
+        }
     }
 
     pub(super) fn refresh_focus_policies(
@@ -355,6 +383,7 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
         refresh_scope: impl Fn(NodeId) -> bool,
+        policies: &BTreeMap<NodeId, fret_core::ScopePolicy>,
     ) {
         let indices = self.focus_policy_sites.iter().map(|&index| index as usize);
         for index in indices.clone().rev() {
@@ -392,10 +421,16 @@ impl MountedBundle {
                         trap: hash == Some(blake3_64(b"trap")),
                         roving,
                         remember_last: remember,
+                        trap_pointer: policies
+                            .get(&node.node)
+                            .is_some_and(|policy| policy.pointer),
                         tab_order,
                         ..FocusScope::default()
                     }),
                 );
+                if let Some(policy) = policies.get(&node.node) {
+                    tree.set_nav_trap(node.node, policy.dir_nav);
+                }
             }
         }
         for index in indices {

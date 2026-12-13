@@ -250,6 +250,8 @@ data_records! {
         OwnerBoundaryReset,
         /// The event or write route changed.
         RouteChanged,
+        /// A recycled row now serves a different item.
+        OccupantChanged,
     }
     /// Reconciliation outcome for a node or a node-owned resource.
     #[derive(Serialize)]

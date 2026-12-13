@@ -1,0 +1,21 @@
+@fret(1)
+struct Contact { name: String }
+enum Mode { Off, On }
+enum Unread { Ready }
+
+extern readonly contact: Contact = "host.contact"
+extern readonly maybe_contact: Contact? = "host.maybe_contact"
+
+export component Main(
+    person: Contact? = { name: "Ada" },
+    mode: Mode? = .On,
+    unread: Unread? = .Ready,
+) {
+    event changed(Contact?)
+    out selected: Mode? = .On
+    out shared: Contact? = contact
+    col {
+        if mode == .On { text("On") }
+        if person != null { text("Contact") }
+    }
+}

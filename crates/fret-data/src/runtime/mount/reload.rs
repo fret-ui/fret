@@ -515,6 +515,7 @@ impl ReloadImpact {
         update: Option<&PreparedBundleUpdate>,
         tree: &UiTree,
         store: &DataStore,
+        root_instance: Option<crate::InstanceId>,
         old_span: impl Fn((u16, u32)) -> Option<crate::SourceSpan>,
         new_span: impl Fn((u16, u32)) -> Option<crate::SourceSpan>,
     ) -> Self {
@@ -532,7 +533,18 @@ impl ReloadImpact {
                 }
             }
         }
+        let recycled: FxHashSet<_> = match update {
+            Some(PreparedBundleUpdate::Window(window)) => window
+                .plan
+                .recycled
+                .iter()
+                .flat_map(|row| row.nodes.iter().map(|&(index, _)| index))
+                .collect(),
+            _ => FxHashSet::default(),
+        };
         let route_reset = ReloadDecision::Reset(ReloadResetReason::RouteChanged);
+        let occupant_reset = ReloadDecision::Reset(ReloadResetReason::OccupantChanged);
+        let mut sibling_ordinals = rustc_hash::FxHashMap::default();
         let mut entries: Vec<_> = mount
             .nodes
             .iter()
@@ -540,12 +552,21 @@ impl ReloadImpact {
             .map(|(index, node)| {
                 let old_site = (mount.instances[node.instance].owner, node.record);
                 let next_site = match structure {
-                    Some(prepared) => next_by_old[index].map(|next| {
-                        (
-                            prepared.candidate.instances[next.instance].owner,
-                            next.record,
-                        )
-                    }),
+                    Some(prepared) => next_by_old[index]
+                        .map(|next| {
+                            (
+                                prepared.candidate.instances[next.instance].owner,
+                                next.record,
+                            )
+                        })
+                        .or_else(|| {
+                            prepared
+                                .plan
+                                .scoped
+                                .as_ref()
+                                .is_some_and(|scope| scope.leaves_node_untouched(index))
+                                .then_some(old_site)
+                        }),
                     None => Some(old_site),
                 };
                 let retained = if next_site.is_some() {
@@ -553,7 +574,9 @@ impl ReloadImpact {
                 } else {
                     ReloadDecision::Remove
                 };
-                let decision = if next_site.is_some()
+                let decision = if recycled.contains(&index) {
+                    occupant_reset
+                } else if next_site.is_some()
                     && structure
                         .is_some_and(|prepared| prepared.plan.reset_sessions.contains(&node.node))
                 {
@@ -578,10 +601,19 @@ impl ReloadImpact {
                     current: next_site.map(|_| node.node),
                     site: old_span(old_site).unwrap_or_default(),
                     current_site: next_site.and_then(&new_span),
-                    evidence: mount.node_reload_evidence(node),
+                    evidence: mount.node_reload_evidence(
+                        node,
+                        tree,
+                        root_instance,
+                        &mut sibling_ordinals,
+                    ),
                     decision,
                     resources: ReloadResources {
-                        retained_state: retained,
+                        retained_state: if decision == occupant_reset {
+                            occupant_reset
+                        } else {
+                            retained
+                        },
                         editor: decision,
                         ime: decision,
                         focus: decision,
@@ -619,7 +651,9 @@ impl ReloadImpact {
         for (entry, previous) in self.report.survivors.iter_mut().zip(self.route_generations) {
             if let Some(node) = entry.current {
                 retained.insert(node);
-                if store.bundle_route_generations(mount.tree, node) != previous {
+                if entry.resources.event_route == ReloadDecision::Preserve
+                    && store.bundle_route_generations(mount.tree, node) != previous
+                {
                     entry.resources.event_route =
                         ReloadDecision::Reset(ReloadResetReason::RouteChanged);
                 }
@@ -648,17 +682,40 @@ impl MountedBundle {
 }
 
 impl MountedBundle {
-    fn node_reload_evidence(&self, node: &super::Retained) -> crate::patch::ReloadEvidence {
+    fn node_reload_evidence(
+        &self,
+        node: &super::Retained,
+        tree: &UiTree,
+        root_instance: Option<crate::InstanceId>,
+        ordinals: &mut rustc_hash::FxHashMap<NodeId, usize>,
+    ) -> crate::patch::ReloadEvidence {
         let instance = &self.instances[node.instance];
         let handle = self.rom.owners[&instance.owner]
             .records
             .get(node.record as usize)
             .and_then(|record| self.bundle.string(record.handle));
+        let key = tree.key(node.node);
+        let ordinal = if key.is_none() && handle.is_none() {
+            if !ordinals.contains_key(&node.node)
+                && let Some(parent) = tree.parent(node.node)
+            {
+                ordinals.extend(
+                    tree.children(parent)
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .map(|(ordinal, child)| (child, ordinal)),
+                );
+            }
+            ordinals.get(&node.node).copied()
+        } else {
+            None
+        };
         crate::patch::ReloadEvidence {
-            key: None,
+            key: key.map(Into::into),
             handle: handle.map(Into::into),
-            instance: Some(crate::patch::InstanceId(instance.identity)),
-            ordinal: handle.is_none().then_some(node.record as usize),
+            instance: root_instance.and_then(|root| self.instance_id(root, node.node)),
+            ordinal,
         }
     }
 }
@@ -993,6 +1050,19 @@ impl<'a> PriorState<'a> {
     }
 
     pub(super) fn seed_globals(&self, next: &mut MountedBundle, store: &DataStore) {
+        if next.bundle.same_image(&self.mount.bundle) {
+            for &owner in &next.rom.globals {
+                let owner = &next.rom.owners[&owner];
+                let decl = &owner.records[0];
+                if decl.tag == rom::COMPUTED {
+                    for slot in owner.refs(decl).filter_map(|binding| binding.slot) {
+                        if let Some(value) = self.mount.globals.get(&slot) {
+                            next.globals.insert(slot, value.clone());
+                        }
+                    }
+                }
+            }
+        }
         for (&(owner, ..), &slot) in &next.rom.survivors {
             if next.rom.globals.contains(&owner)
                 && let Some(prior) = self.global_slot(next, owner, slot)
@@ -1884,8 +1954,9 @@ impl MountedBundle {
             },
             BundleReconcile::default(),
         )?;
-        let impact = capture_impact
-            .then(|| ReloadImpact::prepare(self, Some(&prepared), tree, store, |_| None, |_| None));
+        let impact = capture_impact.then(|| {
+            ReloadImpact::prepare(self, Some(&prepared), tree, store, None, |_| None, |_| None)
+        });
         match prepared {
             PreparedBundleUpdate::Structure(prepared) => {
                 self.publish_reconciliation(*prepared, tree, store)
@@ -2209,7 +2280,12 @@ impl MountedBundle {
                     .into_iter()
                     .flat_map(|parent| std::iter::successors(Some(parent), |&id| tree.parent(id)))
                     .collect();
-                self.refresh_focus_policies(tree, store, |node| ancestors.contains(&node));
+                self.refresh_focus_policies(
+                    tree,
+                    store,
+                    |node| ancestors.contains(&node),
+                    &Default::default(),
+                );
             }
             Ok(())
         } else {
