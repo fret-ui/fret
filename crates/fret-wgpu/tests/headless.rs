@@ -629,3 +629,19 @@ fn offscreen_ui_matches_golden() {
     )
     .unwrap();
 }
+
+#[path = "support/headless_renderer.rs"]
+mod headless_renderer;
+
+#[path = "support/glyph_admission.rs"]
+mod glyph_admission;
+
+#[path = "support/renderer_admission.rs"]
+mod renderer_admission;
+
+#[path = "support/indexed_paint.rs"]
+mod indexed_paint;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "support/texture_transactions.rs"]
+mod texture_transactions;

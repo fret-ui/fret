@@ -1102,6 +1102,7 @@ fn eviction_chooses_the_coldest_page_skipping_current_and_pinned_pages() {
 mod tests {
     use super::*;
     use fret_render::{DrawList, GlyphKey};
+    #[cfg(not(target_arch = "wasm32"))]
     use skrifa::{FontRef, MetadataProvider};
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1352,50 +1353,5 @@ mod tests {
         cache.begin_frame(list.cache_key(), 0);
         assert_eq!(cache.public.bounds.len(), count);
         assert!(cache.private.bounds.is_empty());
-    }
-
-    #[test]
-    fn stroked_glyph_uses_a_wider_monochrome_mask_with_a_hollow_center() {
-        let font = FontRef::from_index(font_test_data::AHEM, 0).unwrap();
-        let glyph = font.charmap().map('A').unwrap().to_u32() as u16;
-        let mut context = GlyphRasterizer::default();
-        let mut render = |stroke_q4| {
-            let mut image = RasterImage::new();
-            let source = FontSource {
-                data: font_test_data::AHEM,
-                index: 0,
-                normalized_coords: &[],
-                embolden: false,
-                skew_degrees: None,
-            };
-            let variant = GlyphVariant {
-                glyph: GlyphKey {
-                    font_id: 0,
-                    glyph_id: glyph,
-                    size_px_q4: 28 * 16,
-                },
-                stroke_q4,
-                subpixel_x: 0,
-                hint_mode: false,
-            };
-            let mut scaler = context
-                .scale(FontScope::new(0, 0), source, variant, MAX_MASK_EXTENT)
-                .unwrap();
-            let bitmap = scaler.render_into(&mut image).unwrap();
-            (image, bitmap)
-        };
-        let (fill, _) = render(0);
-        let (stroke, bitmap) = render(6 * 16);
-        let center = |image: &RasterImage| {
-            let width = image.placement.width as usize;
-            image.data[image.placement.height as usize / 2 * width + width / 2]
-        };
-        assert!(matches!(stroke.content, RasterContent::Mask));
-        assert!(bitmap.outline);
-        assert!((6..=7).contains(&(stroke.placement.width - fill.placement.width)));
-        assert!((3..=4).contains(&(fill.placement.left - stroke.placement.left)));
-        assert_eq!(center(&fill), 255);
-        assert_eq!(center(&stroke), 0);
-        assert!(stroke.data.contains(&255));
     }
 }

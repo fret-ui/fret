@@ -216,32 +216,6 @@ impl SurfaceSchedule {
     }
 }
 
-#[cfg(all(test, feature = "backend-wgpu"))]
-#[test]
-fn peer_pinned_glyphs_schedule_bounded_retries() {
-    use fret_wgpu::GlyphAtlasPressure;
-
-    let mut schedule = SurfaceSchedule::default();
-    let mut now = Instant::now();
-    for millis in [16, 32, 64, 128, 256, 256] {
-        assert!(!schedule.defer_glyphs(GlyphAtlasPressure::PinnedByPeer, now));
-        let due = now + Duration::from_millis(millis);
-        assert_eq!(schedule.wake(now, || panic!("early redraw")), Some(due));
-        let mut requested = false;
-        assert_eq!(schedule.wake(due, || requested = true), None);
-        assert!(requested);
-        now = due;
-    }
-    assert!(schedule.defer_glyphs(GlyphAtlasPressure::WorkQuota, now));
-    assert!(!schedule.defer_glyphs(GlyphAtlasPressure::PinnedByPeer, now));
-    assert_eq!(
-        schedule.wake(now, || panic!("early redraw")),
-        Some(now + Duration::from_millis(16))
-    );
-    assert!(!schedule.defer_glyphs(GlyphAtlasPressure::None, now));
-    assert_eq!(schedule.wake(now, || panic!("unexpected redraw")), None);
-}
-
 impl NativeWindow {
     pub(in crate::session) fn resize(&mut self, size: PhysicalSize<u32>, limit: Option<u32>) {
         self.inner_size = size;
@@ -535,4 +509,30 @@ mod tests {
             assert_eq!(policy.options.color, crate::surface::DisplayColor::WideSdr);
         }
     }
+}
+
+#[cfg(all(test, feature = "backend-wgpu"))]
+#[test]
+fn peer_pinned_glyphs_schedule_bounded_retries() {
+    use fret_wgpu::GlyphAtlasPressure;
+
+    let mut schedule = SurfaceSchedule::default();
+    let mut now = Instant::now();
+    for millis in [16, 32, 64, 128, 256, 256] {
+        assert!(!schedule.defer_glyphs(GlyphAtlasPressure::PinnedByPeer, now));
+        let due = now + Duration::from_millis(millis);
+        assert_eq!(schedule.wake(now, || panic!("early redraw")), Some(due));
+        let mut requested = false;
+        assert_eq!(schedule.wake(due, || requested = true), None);
+        assert!(requested);
+        now = due;
+    }
+    assert!(schedule.defer_glyphs(GlyphAtlasPressure::WorkQuota, now));
+    assert!(!schedule.defer_glyphs(GlyphAtlasPressure::PinnedByPeer, now));
+    assert_eq!(
+        schedule.wake(now, || panic!("early redraw")),
+        Some(now + Duration::from_millis(16))
+    );
+    assert!(!schedule.defer_glyphs(GlyphAtlasPressure::None, now));
+    assert_eq!(schedule.wake(now, || panic!("unexpected redraw")), None);
 }

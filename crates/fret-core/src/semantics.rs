@@ -762,37 +762,6 @@ fn overlay_relation(
     append_relation(first, rest, additional.iter().copied());
 }
 
-#[cfg(test)]
-#[test]
-fn long_relations_preserve_the_first_occurrence_for_authored_and_overlay_targets() {
-    let mut nodes = slotmap::SlotMap::<NodeId, ()>::with_key();
-    let ids: Vec<_> = (0..512).map(|_| nodes.insert(())).collect();
-    let mut semantic = SemanticsNode::new(R::Button);
-    let duplicates = || ids.iter().rev().copied().chain(ids.iter().copied());
-    assert!(semantic.set_labelled_by_targets(duplicates()));
-    assert!(semantic.set_described_by_targets(duplicates()));
-    assert!(!semantic.set_labelled_by_targets(duplicates()));
-    assert!(
-        semantic
-            .described_by_targets()
-            .eq(ids.iter().rev().copied())
-    );
-
-    let extra = nodes.insert(());
-    let preferred = ids[17];
-    overlay_relation(
-        &mut semantic.labelled_by,
-        &mut semantic.additional_labels,
-        Some(preferred),
-        &[ids[0], extra, ids[256], extra],
-    );
-    assert!(
-        semantic.labelled_by_targets().eq(std::iter::once(preferred)
-            .chain(ids.iter().rev().copied().filter(|&id| id != preferred))
-            .chain(std::iter::once(extra)))
-    );
-}
-
 impl ControlSemantics {
     /// Edits the properties this controller can override.
     pub fn properties_mut(&mut self) -> &mut SemanticsProperties {

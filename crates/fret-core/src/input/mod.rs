@@ -2877,14 +2877,6 @@ mod tests {
     use crate::{NodeKind, NodeStyle};
 
     #[test]
-    fn three_drag_handles_stay_inline() {
-        let payload = DragPayload::with_handles(DragKindId(1), [10, 20, 30]);
-        assert_eq!(payload.handles.as_slice(), [10, 20, 30]);
-        assert!(!payload.handles.spilled());
-        assert!(!payload.clone().handles.spilled());
-    }
-
-    #[test]
     fn clearing_input_configuration_releases_the_last_sparse_entry() {
         let mut tree = UiTree::new();
         let node = tree.spawn(NodeKind::Box, NodeStyle::default());

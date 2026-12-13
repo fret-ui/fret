@@ -338,3 +338,123 @@ fn native_context_menu_and_shift_f10_open_at_the_visible_focused_edge() {
     }
     assert!(actions.next().is_none());
 }
+
+#[test]
+fn translates_extended_keys_and_preserves_reported_lock_state() {
+    use fret_host::gamepad_button_key;
+    use winit::{
+        event::KeyEvent,
+        keyboard::{KeyCode as K, KeyLocation, PhysicalKey as W},
+    };
+
+    for (logical, physical, expected) in [
+        (Key::Character("7".into()), K::Numpad7, KeyCode::Numpad7),
+        (Key::Character("+".into()), K::NumpadAdd, KeyCode::NumpadAdd),
+        (
+            Key::Named(NamedKey::Enter),
+            K::NumpadEnter,
+            KeyCode::NumpadEnter,
+        ),
+        (
+            Key::Named(NamedKey::CapsLock),
+            K::CapsLock,
+            KeyCode::CapsLock,
+        ),
+        (Key::Named(NamedKey::NumLock), K::NumLock, KeyCode::NumLock),
+        (Key::Named(NamedKey::Insert), K::Insert, KeyCode::Insert),
+        (
+            Key::Named(NamedKey::PrintScreen),
+            K::PrintScreen,
+            KeyCode::PrintScreen,
+        ),
+        (
+            Key::Named(NamedKey::MediaPlayPause),
+            K::MediaPlayPause,
+            KeyCode::MediaPlayPause,
+        ),
+        (
+            Key::Named(NamedKey::MediaStop),
+            K::MediaStop,
+            KeyCode::MediaStop,
+        ),
+        (
+            Key::Named(NamedKey::MediaTrackNext),
+            K::MediaTrackNext,
+            KeyCode::MediaNext,
+        ),
+        (
+            Key::Named(NamedKey::MediaTrackPrevious),
+            K::MediaTrackPrevious,
+            KeyCode::MediaPrev,
+        ),
+        (
+            Key::Named(NamedKey::AudioVolumeUp),
+            K::AudioVolumeUp,
+            KeyCode::VolumeUp,
+        ),
+        (
+            Key::Named(NamedKey::AudioVolumeDown),
+            K::AudioVolumeDown,
+            KeyCode::VolumeDown,
+        ),
+        (
+            Key::Named(NamedKey::AudioVolumeMute),
+            K::AudioVolumeMute,
+            KeyCode::VolumeMute,
+        ),
+    ] {
+        let modifiers = Modifiers {
+            caps_lock: true,
+            num_lock: true,
+            ..Default::default()
+        };
+        let event = KeyEvent {
+            physical_key: W::Code(physical),
+            key_without_modifiers: logical.clone(),
+            logical_key: logical,
+            text: None,
+            location: KeyLocation::Standard,
+            state: ElementState::Pressed,
+            repeat: false,
+            text_with_all_modifiers: None,
+        };
+        let mut native = NativeKey::from_winit(&event, Default::default(), false);
+        let physical_key = native.physical_key;
+        native.modifiers = modifiers;
+        native.key_without_modifiers = None;
+        let mut received = None;
+        native.dispatch(|event| {
+            received = Some(event);
+            InputResponse::default()
+        });
+        assert_eq!(
+            received,
+            Some(InputEvent::KeyDown {
+                stroke: KeyStroke {
+                    key: expected,
+                    modifiers,
+                    physical_key
+                },
+                repeat: false
+            })
+        );
+    }
+    let keys = [
+        KeyCode::GamepadSouth,
+        KeyCode::GamepadEast,
+        KeyCode::GamepadWest,
+        KeyCode::GamepadNorth,
+        KeyCode::GamepadL1,
+        KeyCode::GamepadR1,
+        KeyCode::GamepadL2,
+        KeyCode::GamepadR2,
+        KeyCode::GamepadSelect,
+        KeyCode::GamepadStart,
+        KeyCode::GamepadL3,
+        KeyCode::GamepadR3,
+    ];
+    for (button, expected) in (0..12).zip(keys) {
+        assert_eq!(gamepad_button_key(button), Some(expected));
+    }
+    assert_eq!(gamepad_button_key(12), None);
+}

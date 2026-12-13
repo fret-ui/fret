@@ -957,38 +957,3 @@ impl UiTree {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{FocusMode, NodeKind, NodeStyle};
-
-    #[test]
-    fn retiring_either_the_target_or_captured_focus_invalidates_the_context() {
-        for retire_focus in [false, true] {
-            let mut tree = UiTree::new();
-            let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
-            let style = NodeStyle::default().with(|style| style.focus_mode = FocusMode::All);
-            let focus = tree.spawn_child(surface, NodeKind::Box, style).unwrap();
-            let target = tree
-                .spawn_child(surface, NodeKind::Box, NodeStyle::default())
-                .unwrap();
-            assert!(tree.set_focus_in(surface, focus));
-            let capture = |tree: &UiTree| {
-                tree.capture_command_context(surface, SeatId::PRIMARY, Some(target))
-                    .unwrap()
-            };
-            let context = capture(&tree);
-            assert_eq!(context.target(), target);
-            assert_eq!(context.focus(), Some(focus));
-            assert!(context.is_valid_in(&tree));
-
-            let retired = if retire_focus { focus } else { target };
-            let old = tree.occupant_id(retired).unwrap();
-            assert_ne!(tree.retire_occupant(retired), Some(old.epoch));
-            assert_eq!(tree.parent(retired), Some(surface));
-            assert!(!context.is_valid_in(&tree));
-            assert!(capture(&tree).is_valid_in(&tree));
-        }
-    }
-}

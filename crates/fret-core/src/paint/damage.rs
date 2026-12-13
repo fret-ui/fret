@@ -313,16 +313,6 @@ enum Footprint {
     Unbounded,
 }
 
-#[cfg(test)]
-#[test]
-fn footprint_union_covers_visible_ink_beside_a_distant_rectangle() {
-    let distant = Footprint::rect(Rect::new(-1_073_741_824.0, 0.0, 10.0, 10.0));
-    let visible = Rect::new(0.0, 0.0, 32.0, 32.0);
-    let mut damage = DamageRegion::EMPTY;
-    distant.union(Footprint::rect(visible)).add_to(&mut damage);
-    assert_eq!(damage.clip_to_bounds(visible), DamageRegion::from(visible));
-}
-
 impl Footprint {
     fn rect(rect: Rect) -> Self {
         if [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height]
@@ -898,4 +888,14 @@ fn font_ink_bounds(fonts: &TextLayoutCache, id: u32) -> Option<Rect> {
         .outset(Default::default(), source.embolden_outset_em());
     let skew = -source.skew_degrees.unwrap_or(0.0).to_radians().tan();
     Some(Affine2d::from_cols([1.0, 0.0], [skew, 1.0], [0.0; 2]).bounds(bounds))
+}
+
+#[cfg(test)]
+#[test]
+fn footprint_union_covers_visible_ink_beside_a_distant_rectangle() {
+    let distant = Footprint::rect(Rect::new(-1_073_741_824.0, 0.0, 10.0, 10.0));
+    let visible = Rect::new(0.0, 0.0, 32.0, 32.0);
+    let mut damage = DamageRegion::EMPTY;
+    distant.union(Footprint::rect(visible)).add_to(&mut damage);
+    assert_eq!(damage.clip_to_bounds(visible), DamageRegion::from(visible));
 }

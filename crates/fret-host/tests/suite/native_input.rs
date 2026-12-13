@@ -1,0 +1,164 @@
+use std::time::Instant;
+
+use fret_core::input::{PointerPhase as Mouse, ScrollPhase};
+use fret_core::{InputDeviceId, LockOwner, Modifiers, PointerId, UiTree};
+use fret_host::{
+    HostWindowId,
+    driver_core::{MouseMotionBatch, TrackpadStream},
+    session::SurfaceCoordinates,
+};
+use winit::dpi::PhysicalPosition;
+
+#[test]
+fn momentum_handoff_keeps_the_gesture_and_chains_at_the_inner_boundary() {
+    use std::time::Duration;
+
+    use fret_core::layout::{LayoutPass, Length, Overflow, ViewportMetrics};
+    use fret_core::{NodeKind, NodeStyle};
+
+    let mut tree = UiTree::new();
+    let box_style = |width, height| {
+        NodeStyle::default().with(|style| {
+            style.width = Length::Px(width);
+            style.height = Length::Px(height);
+            style.flex_shrink = 0.0;
+        })
+    };
+    let scroller =
+        |width, height| box_style(width, height).with(|style| style.overflow_y = Overflow::Scroll);
+    let root = tree.spawn(NodeKind::Box, scroller(120.0, 100.0));
+    let content = tree
+        .spawn_child(root, NodeKind::Box, box_style(120.0, 200.0))
+        .unwrap();
+    let inner = tree
+        .spawn_child(content, NodeKind::Box, scroller(90.0, 60.0))
+        .unwrap();
+    tree.spawn_child(inner, NodeKind::Box, box_style(90.0, 90.0))
+        .unwrap();
+    tree.set_reduced_motion(true);
+    tree.layout(LayoutPass::new(ViewportMetrics::new([120.0, 100.0])));
+
+    let coordinates = SurfaceCoordinates::new([120, 100], 1.0, 1.0);
+    let start = Instant::now();
+    let point = [20.0, 20.0];
+    for (position, gap, reset, expected_phase) in [
+        (point, 4, false, ScrollPhase::Moved),
+        ([100.0, 20.0], 4, false, ScrollPhase::Started),
+        (point, 200, false, ScrollPhase::Started),
+        (point, 4, true, ScrollPhase::Started),
+    ] {
+        let _ = tree.set_scroll_offset(root, [0.0; 2]);
+        let _ = tree.set_scroll_offset(inner, [0.0; 2]);
+        let mut handoff = TrackpadStream::default();
+        let mut send = |handoff: &mut TrackpadStream, phase, delta, point, millis| {
+            let phase = handoff
+                .phase(
+                    phase,
+                    [0.0, delta],
+                    point,
+                    None,
+                    start + Duration::from_millis(millis),
+                    |_| false,
+                )
+                .phase;
+            let _ = tree.dispatch(
+                root,
+                Mouse::TrackpadScroll([0.0, delta], Modifiers::default(), phase)
+                    .at(PointerId::Mouse, point),
+                Default::default(),
+            );
+            phase
+        };
+        send(&mut handoff, ScrollPhase::Started, 5.0, point, 0);
+        send(&mut handoff, ScrollPhase::Moved, 25.0, point, 5);
+        send(&mut handoff, ScrollPhase::Ended, 0.0, point, 10);
+        if reset {
+            handoff.cursor_moved(PhysicalPosition::new(25.0, 20.0), coordinates.mapping());
+            handoff.cursor_moved(PhysicalPosition::new(20.0, 20.0), coordinates.mapping());
+        }
+        assert_eq!(
+            send(&mut handoff, ScrollPhase::Started, 0.0, position, 10 + gap),
+            expected_phase
+        );
+        send(&mut handoff, ScrollPhase::Moved, 17.0, position, 11 + gap);
+        send(&mut handoff, ScrollPhase::Ended, 0.0, position, 12 + gap);
+        assert_eq!(tree.scroll_offset(inner), [0.0, 30.0]);
+        assert_eq!(tree.scroll_offset(root), [0.0, 17.0]);
+    }
+}
+
+#[test]
+fn zero_delta_momentum_start_waits_for_direction_and_respects_input_reset() {
+    let now = Instant::now();
+    let point = [20.0, 20.0];
+    for (next, reset, interrupted, expected) in [
+        ([0.0, 8.0], false, false, ScrollPhase::Moved),
+        ([0.0, -8.0], false, false, ScrollPhase::Started),
+        ([8.0, 0.0], false, false, ScrollPhase::Started),
+        ([0.0, 8.0], true, false, ScrollPhase::Started),
+        ([0.0, 8.0], false, true, ScrollPhase::Started),
+    ] {
+        let mut handoff = TrackpadStream::default();
+        handoff.phase(ScrollPhase::Started, [0.0, 6.0], point, None, now, |_| {
+            false
+        });
+        handoff.phase(ScrollPhase::Ended, [0.0; 2], point, None, now, |_| false);
+        let start = handoff
+            .phase(ScrollPhase::Started, [0.0; 2], point, None, now, |_| false)
+            .phase;
+        assert_eq!(start, ScrollPhase::Moved);
+        if reset {
+            handoff.reset();
+        }
+        if interrupted {
+            handoff.interrupt();
+        }
+        assert_eq!(
+            handoff
+                .phase(ScrollPhase::Moved, next, point, None, now, |_| { false })
+                .phase,
+            expected
+        );
+    }
+}
+
+#[test]
+fn cursor_burst_coalesces_into_one_move_before_window_barriers() {
+    let id = HostWindowId::PRIMARY;
+    let other = HostWindowId(2);
+    let mut batch = MouseMotionBatch::default();
+    let mut cursor = Some(PhysicalPosition::new(5.0, 40.0));
+    let device = InputDeviceId(1);
+    for index in 1..=10 {
+        let step = f64::from(index);
+        let position = PhysicalPosition::new(5.0 + 2.0 * step, 40.0 - step);
+        assert!(!batch.precedes_window_event(id, Some(device)));
+        batch.cursor_moved(id, device, LockOwner::None, &mut cursor, position);
+        assert!(batch.precedes_window_event(other, Some(device)));
+        assert!(batch.precedes_window_event(id, Some(InputDeviceId(2))));
+    }
+    assert!(batch.precedes_window_event(id, None));
+    let motion = batch.take().unwrap();
+    assert_eq!(motion.window, id);
+    assert_eq!(motion.owner, LockOwner::None);
+    assert_eq!(motion.delta, [20.0, -10.0]);
+    assert_eq!(cursor, Some(PhysicalPosition::new(25.0, 30.0)));
+    assert!(batch.take().is_none());
+}
+
+#[test]
+fn pressed_cursor_reversal_flushes_the_excursion_before_it_can_be_coalesced_away() {
+    let id = HostWindowId::PRIMARY;
+    let press = Some(PhysicalPosition::new(5.0, 40.0));
+    let mut cursor = press;
+    let mut batch = MouseMotionBatch::default();
+    let peak = PhysicalPosition::new(11.0, 40.0);
+    let returned = PhysicalPosition::new(7.0, 40.0);
+    batch.cursor_moved(id, InputDeviceId(1), LockOwner::None, &mut cursor, peak);
+    assert!(!batch.cursor_retracts(None, cursor, returned));
+    assert!(batch.cursor_retracts(press, cursor, returned));
+    assert_eq!(batch.take().unwrap().delta, [6.0, 0.0]);
+    assert_eq!(cursor, Some(peak));
+    batch.cursor_moved(id, InputDeviceId(1), LockOwner::None, &mut cursor, returned);
+    assert_eq!(batch.take().unwrap().delta, [-4.0, 0.0]);
+}

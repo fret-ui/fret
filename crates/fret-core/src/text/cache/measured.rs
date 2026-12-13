@@ -462,58 +462,6 @@ mod tests {
     }
 
     #[test]
-    fn unwrapped_aligned_trailing_space_matches_cold_parley_when_narrowing() {
-        let mut warm = cache(8 * 1024 * 1024);
-        let mut cold = cache(0);
-        let mut tree = UiTree::new();
-        let with = |edit: fn(&mut TextStyle)| TextStyle::default().with(edit);
-        let cases = [
-            with(|s| {
-                s.white_space = WhiteSpace::Pre;
-                s.alignment = Alignment::Center;
-            }),
-            with(|s| {
-                s.white_space = WhiteSpace::Pre;
-                s.alignment = Alignment::End;
-            }),
-            with(|s| {
-                s.white_space = WhiteSpace::PreWrap;
-                s.wrap = false;
-                s.alignment = Alignment::Center;
-            }),
-            with(|s| {
-                s.white_space = WhiteSpace::PreWrap;
-                s.wrap = false;
-                s.alignment = Alignment::End;
-            }),
-        ];
-        for style in cases {
-            let resolved = style.resolved(16.0);
-            let id = tree.spawn(NodeKind::Text("A ".into()), NodeStyle::default());
-            let key = (tree.id(), id);
-            let a_width = cold
-                .measure_intrinsic(key, "A", resolved, AvailableSpace::MaxContent, 1.0)
-                .0;
-            let a_space_width = cold
-                .measure_intrinsic(key, "A ", resolved, AvailableSpace::MaxContent, 1.0)
-                .0;
-            assert!(a_space_width > a_width);
-            let narrow = (a_width + a_space_width) * 0.5;
-            for width in [
-                AvailableSpace::Definite(200.0),
-                AvailableSpace::Definite(narrow),
-                AvailableSpace::Definite(narrow),
-            ] {
-                assert_eq!(
-                    warm.measure_intrinsic(key, "A ", resolved, width, 1.0),
-                    cold.measure_intrinsic(key, "A ", resolved, width, 1.0),
-                    "width={width:?}, style={style:?}",
-                );
-            }
-        }
-    }
-
-    #[test]
     fn compact_hit_releases_stale_transient_and_rejected_entry_falls_back_to_main_lru() {
         let mut cache = cache(256 * 1024);
         let mut tree = UiTree::new();

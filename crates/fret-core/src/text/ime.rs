@@ -740,10 +740,7 @@ accessors! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        InputEvent, KeyCode, KeyStroke,
-        text::edit::tests::{bind, editor},
-    };
+    use crate::{InputEvent, text::edit::tests::editor};
 
     fn preedit(tree: &mut UiTree, id: NodeId, text: &str, selected: Option<Utf16Range>) -> bool {
         tree.dispatch(
@@ -777,123 +774,6 @@ mod tests {
             assert!(tree.discard_text_preedit(id, id));
         });
         assert_eq!((allocations.count_total, allocations.bytes_total), (0, 0));
-    }
-
-    #[test]
-    fn dispatch_reuses_the_incoming_text_for_full_draft_preedits_at_24_bytes() {
-        use smol_str::SmolStr;
-
-        let (mut tree, id) = editor("");
-        let authoritative = SmolStr::new("abcdefghijklmnopqrstuvwx");
-        let candidates = [
-            SmolStr::new("春夏秋冬春夏秋冬"),
-            SmolStr::new("🦀🦀🦀🦀🦀🦀"),
-        ];
-        let allocation = allocation_counter::measure(|| {
-            tree.set_text_authoritative(id, authoritative.clone())
-                .unwrap();
-            assert_eq!(tree.text_edit(id).unwrap().draft(), authoritative.as_str());
-            tree.set_text_authoritative(id, "").unwrap();
-            for candidate in &candidates {
-                assert_eq!(candidate.len(), 24);
-                let result = tree.dispatch(
-                    id,
-                    InputEvent::ImePreedit {
-                        text: candidate.clone(),
-                        selection_utf16: None,
-                    },
-                    Default::default(),
-                );
-                assert!(result.consumed);
-                assert_eq!(tree.text_edit(id).unwrap().draft(), candidate.as_str());
-                assert_eq!(tree.text_content(id).unwrap().as_str(), candidate.as_str());
-            }
-            assert!(tree.discard_text_preedit(id, id));
-        });
-        assert_eq!((allocation.count_total, allocation.bytes_total), (0, 0));
-    }
-
-    #[test]
-    fn window_blur_cancels_preedit_but_preserves_nested_undo_groups() {
-        let (mut tree, id) = editor("base");
-        assert!(tree.begin_undo_group(id));
-        assert!(tree.insert_text(id, id, "a", ChangeSource::Keyboard));
-        assert!(tree.begin_undo_group(id));
-        assert!(preedit(&mut tree, id, "編", None));
-        let _ = tree.dispatch(id, InputEvent::WindowFocus(false), Default::default());
-        assert_eq!(tree.text_edit(id).unwrap().draft(), "basea");
-        assert!(tree.marked_range_utf16(id).is_none());
-        let _ = tree.dispatch(id, InputEvent::WindowFocus(true), Default::default());
-        assert!(tree.insert_text(id, id, "b", ChangeSource::Keyboard));
-        assert!(tree.end_undo_group(id));
-        assert!(tree.end_undo_group(id));
-        assert!(!tree.end_undo_group(id));
-        let undo = KeyStroke::logical(
-            KeyCode::Character("z".into()),
-            tree.shortcut_platform().primary_modifiers(),
-        );
-        assert!(tree.edit_history_key(id, id, &undo));
-        assert_eq!(tree.text_edit(id).unwrap().draft(), "base");
-    }
-
-    #[test]
-    fn revision_and_epoch_guard_a_deferred_commit() {
-        let (mut tree, id) = editor("x😀y");
-        bind(&mut tree, id, CommitPolicy::Session);
-        assert!(tree.set_text_selection_utf16(id, [3, 1]));
-        assert!(preedit(&mut tree, id, "文", None));
-        let mark_revision = tree.text_edit(id).unwrap().doc_revision();
-        assert!(preedit(&mut tree, id, "", None));
-        let restored = tree.text_edit(id).unwrap();
-        assert!(restored.doc_revision() > mark_revision);
-        assert_eq!(restored.draft(), "x😀y");
-        assert_eq!(tree.selected_range_utf16(id), Some(Utf16Range::new(1, 3)));
-        assert!(tree.pending_actions().is_empty());
-        let pending = tree.capture_ime_commit(id).expect("pending composition");
-
-        let stroke = KeyStroke::logical(KeyCode::Home, Default::default());
-        assert!(
-            tree.dispatch(
-                id,
-                InputEvent::KeyDown {
-                    stroke,
-                    repeat: false
-                },
-                Default::default()
-            )
-            .consumed
-        );
-        assert_eq!(tree.selected_range_utf16(id), Some(Utf16Range::new(0, 0)));
-        let edit = tree.text_edit(id).unwrap();
-        let revision = edit.doc_revision();
-        let selection = edit.visual_selection();
-        assert_ne!(tree.text_ime_epoch(id), Some(pending.range.epoch));
-        assert!(!tree.commit_ime_text(id, pending, "late", ChangeSource::Keyboard));
-        assert!(
-            !tree
-                .dispatch(
-                    id,
-                    InputEvent::TextCommit("late".into()),
-                    Default::default()
-                )
-                .consumed
-        );
-        assert!(!tree.discard_text_preedit(id, id));
-        let edit = tree.text_edit(id).unwrap();
-        assert_eq!(edit.doc_revision(), revision);
-        assert_eq!(edit.draft(), "x😀y");
-        assert_eq!(edit.visual_selection(), selection);
-        assert!(tree.pending_actions().is_empty());
-
-        assert!(tree.insert_text(id, id, "n", ChangeSource::Keyboard));
-        assert_eq!(tree.text_edit(id).unwrap().draft(), "nx😀y");
-        assert!(preedit(&mut tree, id, "新", None));
-        assert!(preedit(&mut tree, id, "", None));
-        let fresh = tree.capture_ime_commit(id).expect("new composition");
-        assert!(!tree.commit_ime_text(id, pending, "late", ChangeSource::Keyboard));
-        assert!(tree.commit_ime_text(id, fresh, "新", ChangeSource::Keyboard));
-        assert!(!tree.commit_ime_text(id, fresh, "again", ChangeSource::Keyboard));
-        assert_eq!(tree.text_edit(id).unwrap().draft(), "n新x😀y");
     }
 
     #[test]
@@ -954,61 +834,5 @@ mod tests {
         assert!(preedit(&mut tree, id, "新", None));
         assert!(tree.commit_text(id, id, "新", ChangeSource::Keyboard));
         assert_eq!(tree.text_edit(id).unwrap().draft(), "B新");
-    }
-
-    #[test]
-    fn ime_rejects_split_surrogates_and_selects_whole_combining_clusters() {
-        let (mut tree, id) = editor("e");
-        let revision = tree.text_edit(id).unwrap().doc_revision();
-        assert!(!preedit(&mut tree, id, "😀", Some(Utf16Range::new(1, 2))));
-        assert_eq!(tree.text_edit(id).unwrap().doc_revision(), revision);
-        assert!(preedit(
-            &mut tree,
-            id,
-            "\u{301}😀",
-            Some(Utf16Range::new(0, 1))
-        ));
-        assert_eq!(tree.marked_range_utf16(id), Some(Utf16Range::new(1, 4)));
-        assert_eq!(tree.selected_range_utf16(id), Some(Utf16Range::new(0, 2)));
-        assert!(preedit(
-            &mut tree,
-            id,
-            "\u{301}😀",
-            Some(Utf16Range::new(1, 1))
-        ));
-        assert_eq!(tree.selected_range_utf16(id), Some(Utf16Range::new(2, 2)));
-        assert!(tree.discard_text_preedit(id, id));
-        assert_eq!(tree.text_edit(id).unwrap().draft(), "e");
-        assert_eq!(tree.selected_range_utf16(id), Some(Utf16Range::new(1, 1)));
-    }
-
-    #[test]
-    fn escape_owns_repeat_and_release_after_cancelling_preedit() {
-        let (mut tree, id) = editor("base");
-        assert!(preedit(&mut tree, id, "仮", None));
-        let epoch_before = tree.text_ime_epoch(id).unwrap();
-        let stroke = KeyStroke::logical(KeyCode::Escape, Default::default());
-        for event in [
-            InputEvent::KeyDown {
-                stroke: stroke.clone(),
-                repeat: false,
-            },
-            InputEvent::KeyDown {
-                stroke: stroke.clone(),
-                repeat: true,
-            },
-            InputEvent::KeyUp { stroke },
-        ] {
-            let result = tree.dispatch(id, event, Default::default());
-            assert!(result.consumed && result.ime_owned);
-            assert_eq!(tree.text_edit(id).unwrap().draft(), "base");
-            assert!(tree.marked_range_utf16(id).is_none());
-            assert!(tree.pending_actions().is_empty());
-        }
-        assert!(tree.text_ime_epoch(id).unwrap() > epoch_before);
-        assert!(!tree.text_commit_is_ime(id));
-        assert!(preedit(&mut tree, id, "新", None));
-        assert!(tree.commit_text(id, id, "新", ChangeSource::Keyboard));
-        assert_eq!(tree.text_edit(id).unwrap().draft(), "base新");
     }
 }

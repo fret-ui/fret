@@ -635,44 +635,4 @@ mod tests {
             }));
         }
     }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn backdrop_capabilities_report_viewport_render_slot_and_depth_constraints() {
-        let (adapter, device, _) = super::super::noop_device();
-        let mut capabilities = RendererCapabilities::for_device(&adapter, &device);
-        // Noop supplies limits but does not report color attachment support.
-        capabilities.backdrop = true;
-        let supported = capabilities.backdrop_capabilities();
-        assert!(supported.supported);
-        assert!(supported.requires_full_attachment_viewport);
-        assert!(supported.captures_render_slots);
-        assert!(!supported.supports_custom_projection);
-
-        let full = [0.0, 0.0, 1280.0, 720.0, 0.0, 1.0];
-        let sub_viewport = [16.0, 24.0, 640.0, 360.0, 0.0, 1.0];
-        let plain = PassTargetKey::new(TextureFormat::Bgra8UnormSrgb);
-        let compatible_depth = plain.with_depth_format(TextureFormat::Depth32Float);
-        let strict_depth = compatible_depth.with_depth_compare(wgpu::CompareFunction::Less);
-        assert!(supported.supports_viewport([1280, 720], full));
-        assert!(!supported.supports_viewport([1280, 720], sub_viewport));
-        for size in [
-            [0, 720],
-            [device.limits().max_texture_dimension_2d + 1, 720],
-        ] {
-            assert!(!supported.supports_viewport(size, super::super::record::full_viewport(size)));
-        }
-        assert!(supports_backdrop_depth_stencil(
-            compatible_depth.depth_stencil().unwrap()
-        ));
-        assert!(!supports_backdrop_depth_stencil(
-            strict_depth.depth_stencil().unwrap()
-        ));
-
-        capabilities.backdrop = false;
-        let unsupported = capabilities.backdrop_capabilities();
-        assert!(!unsupported.supports_viewport([1280, 720], full));
-        assert!(!unsupported.supports_target(plain));
-        assert!(!unsupported.supports_pass(plain, [1280, 720], full));
-    }
 }

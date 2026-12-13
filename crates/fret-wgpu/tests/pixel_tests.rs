@@ -1,5 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+#[path = "support/backdrop_replay.rs"]
+mod backdrop_replay;
 #[path = "../../fret-canvas/src/lib.rs"]
 pub mod canvas;
 #[path = "support/gpu_harness.rs"]
@@ -54,3 +56,6 @@ mod text_glyphs;
 mod transforms_depth;
 #[path = "support/vector_icon.rs"]
 mod vector_icon;
+
+#[path = "support/readback_gpu.rs"]
+mod readback_gpu;

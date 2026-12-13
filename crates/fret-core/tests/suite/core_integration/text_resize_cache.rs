@@ -150,3 +150,58 @@ fn eager_list_resize_matches_fresh_layout_at_all_sizes_without_reshaping() {
         }
     }
 }
+
+#[test]
+fn resizing_height_and_changing_vertical_align_reuse_draft_and_placeholder_shapes() {
+    use fret_core::{ChangeSource, FocusMode, paint::extract_draw_list, text::TextVerticalAlign};
+
+    let mut tree = UiTree::new();
+    let field = tree.spawn(
+        NodeKind::Text("".into()),
+        NodeStyle::default().with(|style| {
+            style.width = Length::Px(110.0);
+            style.height = Length::Px(42.0);
+            style.focus_mode = FocusMode::All;
+        }),
+    );
+    tree.set_text_input(field, Some(Default::default()));
+    tree.set_text_placeholder(field, Some("hint".into()));
+    assert!(tree.set_focus_in(field, field));
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(font_test_data::AHEM);
+    let mut list = DrawList::new();
+    let mut paint = PaintCache::new();
+    cache.track_reshapes(16);
+    let mut frame = |tree: &mut UiTree, cache: &mut TextLayoutCache| {
+        tree.layout(LayoutPass::new(ViewportMetrics::new([180.0, 180.0])).with_text(cache, 1.5));
+        extract_draw_list(tree, field, cache, &mut paint, 1.5, &mut list);
+        (
+            list.glyphs()[0].y,
+            tree.ime_query(field, cache).unwrap().cursor_area.y,
+        )
+    };
+    let (glyph, caret) = frame(&mut tree, &mut cache);
+    assert_eq!(cache.drain_reshapes().0.count(), 2);
+    tree.node_mut(field)
+        .unwrap()
+        .edit_style(|style| style.height = Length::Px(74.0))
+        .unwrap();
+    let (next_glyph, next_caret) = frame(&mut tree, &mut cache);
+    assert!((next_glyph - glyph - 16.0).abs() < 0.001);
+    assert!((next_caret - caret - 16.0).abs() < 0.001);
+    assert!(tree.set_text_vertical_align(field, Some(TextVerticalAlign::Bottom)));
+    let (bottom, _) = frame(&mut tree, &mut cache);
+    assert!(bottom > next_glyph);
+    assert_eq!(cache.drain_reshapes().0.count(), 0);
+    assert!(tree.paste_text(field, "AA AA", ChangeSource::Keyboard));
+    frame(&mut tree, &mut cache);
+    let _ = cache.drain_reshapes();
+    tree.node_mut(field)
+        .unwrap()
+        .edit_style(|style| style.height = Length::Px(8.0))
+        .unwrap();
+    let (_, overflow_y) = frame(&mut tree, &mut cache);
+    // The optical box can fit while the full-height caret is clipped to the control.
+    assert_eq!(overflow_y, 0.0);
+    assert_eq!(cache.drain_reshapes().0.count(), 0);
+}

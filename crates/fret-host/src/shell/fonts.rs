@@ -410,16 +410,6 @@ mod tests {
         assert!(!cache.has_fonts());
     }
 
-    #[cfg(not(feature = "system-fonts"))]
-    #[test]
-    fn default_policy_uses_only_compiled_font_sources() {
-        assert_eq!(FontPolicy::default(), FontPolicy::SystemFallback);
-        assert_eq!(
-            text_cache(FontPolicy::default()).has_fonts(),
-            cfg!(feature = "bundled-fonts")
-        );
-    }
-
     #[cfg(any(feature = "system-fonts", feature = "bundled-fonts"))]
     pub(super) fn shape_face<'a>(
         cache: &'a mut TextLayoutCache,

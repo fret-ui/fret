@@ -610,6 +610,168 @@ impl ImeCache {
     }
 }
 
+impl NativeWindow {
+    pub(in crate::session) fn delete_ime_surrounding(
+        &mut self,
+        surface: SurfaceId,
+        ui: &mut HostedSurface,
+        before: usize,
+        after: usize,
+    ) -> bool {
+        self.validate_ime_session(Some(ui));
+        let changed = self.ime.delete_surrounding(surface, ui, before, after);
+        if changed {
+            self.request_redraw();
+        }
+        changed
+    }
+
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub(in crate::session) fn settle_ime(
+        &mut self,
+        mut ui: Option<&mut HostedSurface>,
+        text: &mut fret_core::text::TextLayoutCache,
+    ) {
+        self.validate_ime_session(ui.as_deref_mut());
+        if self.ime.replacement_blocked() {
+            return;
+        }
+        let active = self.active.zip(ui.as_deref()).filter(|_| !self.retiring);
+        let query = active.and_then(|(surface, ui)| {
+            let target = ImeTarget::current(surface, ui);
+            ui.tree.ime_query(ui.root, text).and_then(|mut query| {
+                if target.is_none() && query.purpose != ImePurpose::Password {
+                    return None;
+                }
+                if let Some(pane) = self.pane_placement {
+                    query.cursor_area.x += pane.layout_bounds.x;
+                    query.cursor_area.y += pane.layout_bounds.y;
+                }
+                Some(query)
+            })
+        });
+        let mapping = self.input_mapping();
+        self.ime
+            .settle_target(active, query, mapping, self.window.as_ref());
+    }
+
+    pub(in crate::session) fn validate_ime_session(&mut self, ui: Option<&mut HostedSurface>) {
+        let active = self.active.zip(ui).filter(|_| !self.retiring);
+        let window = &self.window;
+        if self
+            .ime
+            .validate_target(active, |update| window.ime_update(update))
+        {
+            self.request_redraw();
+        }
+    }
+
+    pub(in crate::session) fn invalidate_ime_session(&mut self) {
+        let window = &self.window;
+        self.ime.retire(|update| window.ime_update(update));
+    }
+
+    pub(in crate::session) fn retire_ime_session(&mut self, ui: Option<&mut HostedSurface>) {
+        if let Some(ui) = ui {
+            self.ime.discard_retired_preedit(ui);
+        }
+        self.invalidate_ime_session();
+    }
+
+    pub(in crate::session) fn finish_ime_event_batch(&mut self) {
+        if self.ime.finish_event_batch() && self.active.is_some() {
+            self.request_redraw();
+        }
+    }
+
+    pub(in crate::session) fn ime_disable_pending(&self) -> bool {
+        matches!(self.ime.platform, ImePlatformState::PendingDisable)
+    }
+
+    pub(in crate::session) fn ime_enable_wake(&mut self, now: Instant) -> Option<Instant> {
+        let mut redraw = false;
+        let deadline = self.ime.enable_wake(now, || redraw = true);
+        if redraw {
+            self.request_redraw();
+        }
+        deadline
+    }
+
+    pub(in crate::session) fn clear_ime_escape_handoff(&mut self) {
+        self.ime.escape.ending = None;
+    }
+
+    pub(in crate::session) fn ime_owns_key(
+        &mut self,
+        surface: SurfaceId,
+        ui: &mut HostedSurface,
+        event: &InputEvent,
+    ) -> bool {
+        self.validate_ime_session(Some(ui));
+        let owned = self.ime.owns_key(surface, ui, event, Instant::now());
+        if owned {
+            self.validate_ime_session(Some(ui));
+        }
+        owned
+    }
+
+    pub(in crate::session) fn matches_ime_session(
+        &self,
+        stamp: ImeSessionStamp,
+        ui: &HostedSurface,
+    ) -> bool {
+        self.active == Some(stamp.surface) && self.ime.stamp(stamp.surface, ui) == Some(stamp)
+    }
+
+    pub(in crate::session) fn matches_ime_owner(
+        &self,
+        stamp: ImeSessionStamp,
+        ui: &HostedSurface,
+    ) -> bool {
+        self.active == Some(stamp.surface)
+            && self.ime.stamp(stamp.surface, ui).is_some_and(|current| {
+                current.occupant == stamp.occupant
+                    && current.ime_session_epoch == stamp.ime_session_epoch
+            })
+    }
+
+    pub(in crate::session) fn ime_event(
+        &mut self,
+        surface: SurfaceId,
+        ui: &mut HostedSurface,
+        event: Ime,
+    ) -> Option<(InputEvent, ImeSessionStamp)> {
+        self.validate_ime_session(Some(ui));
+        let stamp = self.ime.admit_event(surface, ui, &event)?;
+        let target = self.ime.target?;
+        self.ime.escape.observe(
+            target,
+            &event,
+            ui.tree.marked_range_utf16(target.node).is_some(),
+            Instant::now(),
+            std::env::consts::OS,
+        );
+        match event {
+            Ime::Enabled => {
+                ui.tree.resume_text_ime(ui.root, target.node);
+                self.invalidate_ime_area();
+                self.request_redraw();
+                None
+            }
+            Ime::Disabled => {
+                self.ime.disable_editor(target, ui, std::env::consts::OS);
+                self.request_redraw();
+                None
+            }
+            _ => ime_input(event).map(|event| (event, stamp)),
+        }
+    }
+
+    pub(in crate::session) fn invalidate_ime_area(&mut self) -> bool {
+        self.ime.invalidate_cursor_area()
+    }
+}
+
 #[cfg(test)]
 mod ime_session_tests {
     mod recycle;
@@ -1144,168 +1306,6 @@ mod ime_session_tests {
                 .draft()
                 .contains("replacement")
         );
-    }
-}
-
-impl NativeWindow {
-    pub(in crate::session) fn delete_ime_surrounding(
-        &mut self,
-        surface: SurfaceId,
-        ui: &mut HostedSurface,
-        before: usize,
-        after: usize,
-    ) -> bool {
-        self.validate_ime_session(Some(ui));
-        let changed = self.ime.delete_surrounding(surface, ui, before, after);
-        if changed {
-            self.request_redraw();
-        }
-        changed
-    }
-
-    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
-    pub(in crate::session) fn settle_ime(
-        &mut self,
-        mut ui: Option<&mut HostedSurface>,
-        text: &mut fret_core::text::TextLayoutCache,
-    ) {
-        self.validate_ime_session(ui.as_deref_mut());
-        if self.ime.replacement_blocked() {
-            return;
-        }
-        let active = self.active.zip(ui.as_deref()).filter(|_| !self.retiring);
-        let query = active.and_then(|(surface, ui)| {
-            let target = ImeTarget::current(surface, ui);
-            ui.tree.ime_query(ui.root, text).and_then(|mut query| {
-                if target.is_none() && query.purpose != ImePurpose::Password {
-                    return None;
-                }
-                if let Some(pane) = self.pane_placement {
-                    query.cursor_area.x += pane.layout_bounds.x;
-                    query.cursor_area.y += pane.layout_bounds.y;
-                }
-                Some(query)
-            })
-        });
-        let mapping = self.input_mapping();
-        self.ime
-            .settle_target(active, query, mapping, self.window.as_ref());
-    }
-
-    pub(in crate::session) fn validate_ime_session(&mut self, ui: Option<&mut HostedSurface>) {
-        let active = self.active.zip(ui).filter(|_| !self.retiring);
-        let window = &self.window;
-        if self
-            .ime
-            .validate_target(active, |update| window.ime_update(update))
-        {
-            self.request_redraw();
-        }
-    }
-
-    pub(in crate::session) fn invalidate_ime_session(&mut self) {
-        let window = &self.window;
-        self.ime.retire(|update| window.ime_update(update));
-    }
-
-    pub(in crate::session) fn retire_ime_session(&mut self, ui: Option<&mut HostedSurface>) {
-        if let Some(ui) = ui {
-            self.ime.discard_retired_preedit(ui);
-        }
-        self.invalidate_ime_session();
-    }
-
-    pub(in crate::session) fn finish_ime_event_batch(&mut self) {
-        if self.ime.finish_event_batch() && self.active.is_some() {
-            self.request_redraw();
-        }
-    }
-
-    pub(in crate::session) fn ime_disable_pending(&self) -> bool {
-        matches!(self.ime.platform, ImePlatformState::PendingDisable)
-    }
-
-    pub(in crate::session) fn ime_enable_wake(&mut self, now: Instant) -> Option<Instant> {
-        let mut redraw = false;
-        let deadline = self.ime.enable_wake(now, || redraw = true);
-        if redraw {
-            self.request_redraw();
-        }
-        deadline
-    }
-
-    pub(in crate::session) fn clear_ime_escape_handoff(&mut self) {
-        self.ime.escape.ending = None;
-    }
-
-    pub(in crate::session) fn ime_owns_key(
-        &mut self,
-        surface: SurfaceId,
-        ui: &mut HostedSurface,
-        event: &InputEvent,
-    ) -> bool {
-        self.validate_ime_session(Some(ui));
-        let owned = self.ime.owns_key(surface, ui, event, Instant::now());
-        if owned {
-            self.validate_ime_session(Some(ui));
-        }
-        owned
-    }
-
-    pub(in crate::session) fn matches_ime_session(
-        &self,
-        stamp: ImeSessionStamp,
-        ui: &HostedSurface,
-    ) -> bool {
-        self.active == Some(stamp.surface) && self.ime.stamp(stamp.surface, ui) == Some(stamp)
-    }
-
-    pub(in crate::session) fn matches_ime_owner(
-        &self,
-        stamp: ImeSessionStamp,
-        ui: &HostedSurface,
-    ) -> bool {
-        self.active == Some(stamp.surface)
-            && self.ime.stamp(stamp.surface, ui).is_some_and(|current| {
-                current.occupant == stamp.occupant
-                    && current.ime_session_epoch == stamp.ime_session_epoch
-            })
-    }
-
-    pub(in crate::session) fn ime_event(
-        &mut self,
-        surface: SurfaceId,
-        ui: &mut HostedSurface,
-        event: Ime,
-    ) -> Option<(InputEvent, ImeSessionStamp)> {
-        self.validate_ime_session(Some(ui));
-        let stamp = self.ime.admit_event(surface, ui, &event)?;
-        let target = self.ime.target?;
-        self.ime.escape.observe(
-            target,
-            &event,
-            ui.tree.marked_range_utf16(target.node).is_some(),
-            Instant::now(),
-            std::env::consts::OS,
-        );
-        match event {
-            Ime::Enabled => {
-                ui.tree.resume_text_ime(ui.root, target.node);
-                self.invalidate_ime_area();
-                self.request_redraw();
-                None
-            }
-            Ime::Disabled => {
-                self.ime.disable_editor(target, ui, std::env::consts::OS);
-                self.request_redraw();
-                None
-            }
-            _ => ime_input(event).map(|event| (event, stamp)),
-        }
-    }
-
-    pub(in crate::session) fn invalidate_ime_area(&mut self) -> bool {
-        self.ime.invalidate_cursor_area()
     }
 }
 
