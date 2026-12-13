@@ -1518,31 +1518,35 @@ impl HostSession {
         };
         fn with_instance(config: HostConfig, primary: impl Into<Box<HostedSurface>>, policy: FontPolicy,
             #[cfg(feature = "backend-wgpu")] gpu_ownership: GpuOwnership,
-        ) -> Self = Self {
-            #[cfg(feature = "backend-wgpu")]
-            rendering: if config.backend == HostBackend::Cpu {
-                Default::default()
-            } else {
-                crate::surface::SurfaceRuntime::with_gpu(gpu_ownership)
-            },
-            #[cfg(not(feature = "backend-wgpu"))]
-            rendering: Default::default(),
-            config, surfaces: HashMap::from([(SurfaceId::ROOT, (primary.into(), KeepLifecycle::Keep))]),
-            text: fonts::text_cache(policy),
-            on_action: None, texture_wake_revision: 0,
-            windows: HashMap::new(), native: HashMap::new(), dock: None, modal_lock_window_id: None, modal_focus_owner: None,
-            monitor_work_areas: Default::default(),
-            drag: MouseDrag::default(), driver: HostSessionDriver::default(),
-            documents: Vec::new(), tab_owners: HashMap::new(), next_close: 0, deferred_pane_close: HashMap::new(),
-            clipboard: ClipboardService::default(),
-            #[cfg(target_os = "linux")]
-            x11: files::X11::default(),
-            proxy: None,
-            events: None,
-            #[cfg(feature = "backend-cpu")]
-            cpu_display: None,
-            next_window: 2, fatal: None, shutdown_deadline: None, exiting: false,
-            deferred_close: HashMap::new(), exit_pending: None, closing_surfaces: HashMap::new(),
+        ) -> Self = {
+            let primary = primary.into();
+            let text = fonts::text_cache(policy);
+            Self {
+                #[cfg(feature = "backend-wgpu")]
+                rendering: if config.backend == HostBackend::Cpu {
+                    Default::default()
+                } else {
+                    crate::surface::SurfaceRuntime::with_gpu(gpu_ownership)
+                },
+                #[cfg(not(feature = "backend-wgpu"))]
+                rendering: Default::default(),
+                config, surfaces: HashMap::from([(SurfaceId::ROOT, (primary, KeepLifecycle::Keep))]),
+                text,
+                on_action: None, texture_wake_revision: 0,
+                windows: HashMap::new(), native: HashMap::new(), dock: None, modal_lock_window_id: None, modal_focus_owner: None,
+                monitor_work_areas: Default::default(),
+                drag: MouseDrag::default(), driver: HostSessionDriver::default(),
+                documents: Vec::new(), tab_owners: HashMap::new(), next_close: 0, deferred_pane_close: HashMap::new(),
+                clipboard: ClipboardService::default(),
+                #[cfg(target_os = "linux")]
+                x11: files::X11::default(),
+                proxy: None,
+                events: None,
+                #[cfg(feature = "backend-cpu")]
+                cpu_display: None,
+                next_window: 2, fatal: None, shutdown_deadline: None, exiting: false,
+                deferred_close: HashMap::new(), exit_pending: None, closing_surfaces: HashMap::new(),
+            }
         };
         fn active_mut(&mut self, id: HostWindowId) -> Option<(&mut NativeWindow, SurfaceId, &mut HostedSurface, &mut TextLayoutCache)> = {
             let window = live_window(&mut self.windows, id)?;

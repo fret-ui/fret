@@ -6,10 +6,10 @@ use std::{
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use dockspace::LayoutDirection;
 use dockspace::{
-    CloseOutcome, ClosePolicy, CloseResolution, CloseScope, DockDocument, DockLayout, DockNode,
-    DockPolicy, DockRoot, Dockspace, DragSource, DropZone, ExternalKey, ItemId, ItemKeyMap,
-    LogicalPoint, LogicalRect, LogicalSize, RootId, SurfaceId as DockSurfaceId, TabDecl, TabKey,
-    UnknownKeyPolicy,
+    CloseOutcome, ClosePolicy, CloseRequestId, CloseResolution, CloseScope, DockDocument,
+    DockLayout, DockNode, DockPolicy, DockRoot, Dockspace, DragSource, DropZone, ExternalKey,
+    ItemId, ItemKeyMap, LogicalPoint, LogicalRect, LogicalSize, RootId, SurfaceId as DockSurfaceId,
+    TabDecl, TabKey, UnknownKeyPolicy,
 };
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_core::text::ResolvedTextStyle;
@@ -29,7 +29,7 @@ use super::{
 #[path = "native_dock.rs"]
 pub(super) mod native_dock;
 
-pub(super) const DOCK_SURFACE: DockSurfaceId = DockSurfaceId::new(1);
+pub(super) const DOCK_SURFACE: DockSurfaceId = DockSurfaceId::const_new::<1>();
 pub(super) type DockContact = (InputDeviceId, PointerId);
 
 pub(super) struct DockPaneCapture {
@@ -75,6 +75,7 @@ fn policy() -> DockPolicy {
     DockPolicy {
         allow_contained_floating: true,
         allow_multiview: true,
+        auto_hide_single_floating_tab_bar: false,
         close: ClosePolicy::Confirm,
         ..DockPolicy::default()
     }
@@ -229,13 +230,6 @@ impl DockContainer {
         self.dock
             .item_location(item)
             .is_some_and(|location| location.surface == DOCK_SURFACE)
-    }
-
-    pub(super) fn item(&self, surface: SurfaceId) -> ItemId {
-        self.items
-            .get(&surface)
-            .copied()
-            .unwrap_or_else(|| ItemId::new(surface.0))
     }
 
     pub(super) fn surface(&self, item: ItemId) -> SurfaceId {
@@ -404,7 +398,10 @@ impl DockContainer {
                 .iter_mut()
                 .find(|s| s.id == DOCK_SURFACE)
                 .ok_or(HostError::Dock)?;
-            surf.main = Some(DockRoot::new(RootId::new(1), DockNode::tabs([item])));
+            surf.main = Some(DockRoot::new(
+                RootId::const_new::<1>(),
+                DockNode::tabs([item]),
+            ));
             self.dock.reset_layout(layout)?;
         }
         let _ = self.dock.activate_item(item);
@@ -476,7 +473,10 @@ impl DockContainer {
                 .iter_mut()
                 .find(|s| s.id == DOCK_SURFACE)
                 .ok_or(HostError::Dock)?;
-            surf.main = Some(DockRoot::new(RootId::new(1), DockNode::tabs([item])));
+            surf.main = Some(DockRoot::new(
+                RootId::const_new::<1>(),
+                DockNode::tabs([item]),
+            ));
             self.dock.reset_layout(next)?;
         }
         let _ = self.dock.activate_item(item);
@@ -507,29 +507,19 @@ impl DockContainer {
         Ok(())
     }
 
-    pub(super) fn resolve_close(
-        &mut self,
-        plan: &dockspace::ClosePlan,
-        decision: CloseDecision,
-    ) -> Result<(), HostError> {
+    pub(super) fn resolve_close_plan(&mut self, request: CloseRequestId, decision: CloseDecision) {
         let decision = match decision {
             CloseDecision::Allow => dockspace::CloseDecision::Approve,
             CloseDecision::Cancel => dockspace::CloseDecision::Veto,
-            CloseDecision::Defer => return Ok(()),
+            CloseDecision::Defer => return,
         };
-        for entry in &plan.pending_items {
-            match self.dock.resolve_close(entry.token, decision) {
-                CloseResolution::Completed { closed_items, .. } => {
-                    for item in closed_items {
-                        self.closing.insert(self.surface(item));
-                    }
-                    break;
-                }
-                CloseResolution::Cancelled { .. } | CloseResolution::Stale => break,
-                CloseResolution::Waiting { .. } => {}
+        if let CloseResolution::Completed { closed_items, .. } =
+            self.dock.resolve_close_plan(request, decision)
+        {
+            for item in closed_items {
+                self.closing.insert(self.surface(item));
             }
         }
-        Ok(())
     }
 
     #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
@@ -543,11 +533,11 @@ impl DockContainer {
         let bounds = LogicalRect::new(0.0, 0.0, f64::from(size[0]), f64::from(size[1]))
             .map_err(|_| HostError::Dock)?;
         let metrics = dock_metrics();
-        for surface in self.open_surfaces() {
-            self.titles.set_title(
-                self.item(surface),
-                app.pane_title(surface).unwrap_or("Pane"),
-            );
+        for item in self.dock.all_items() {
+            if self.is_primary_item(item) {
+                self.titles
+                    .set_title(item, app.pane_title(self.surface(item)).unwrap_or("Pane"));
+            }
         }
         let mut measurer =
             TabLabelMeasurer::new(text, &mut self.titles, chrome_text_style(), scale);
@@ -585,7 +575,19 @@ impl DockContainer {
     }
 
     #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-    pub(super) fn commit_presentation(&mut self, surface: SolvedSurface, mapping: SurfaceMapping) {
+    pub(super) fn commit_presentation(
+        &mut self,
+        surface: SolvedSurface,
+        mapping: SurfaceMapping,
+    ) -> Result<(), HostError> {
+        // Dock gestures use the bounds of the frame the user can interact with.
+        let layout = surface.layout();
+        self.dock.solve_frame(
+            layout.surface,
+            layout.bounds,
+            layout.direction,
+            &dock_metrics(),
+        )?;
         self.presentation_epoch = self.presentation_epoch.wrapping_add(1);
         let epoch = self.presentation_epoch;
         let scale_changed = self
@@ -610,6 +612,7 @@ impl DockContainer {
         self.pane_presentations
             .retain(|_, pane| pane.last_seen == epoch);
         self.presented = Some(DockPresentation { surface, mapping });
+        Ok(())
     }
 
     pub(super) fn pane_presentation(&self, pane: PanePlacement) -> Option<u64> {

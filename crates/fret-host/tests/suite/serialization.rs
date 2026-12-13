@@ -37,7 +37,7 @@ mod docking {
         PersistenceError, RootId, SurfaceId, TabKey, UnknownKeyPolicy,
     };
 
-    const PRIMARY: SurfaceId = SurfaceId::new(1);
+    const PRIMARY: SurfaceId = SurfaceId::const_new::<1>();
 
     #[test]
     fn document_json_restores_selected_tabs_and_contained_panes_by_external_key() {
@@ -49,7 +49,7 @@ mod docking {
         let layout = DockLayout::new([DockSurface::new(
             PRIMARY,
             DockRoot::new(
-                RootId::new(1),
+                RootId::const_new::<1>(),
                 DockNode::split(
                     Axis::Horizontal,
                     [

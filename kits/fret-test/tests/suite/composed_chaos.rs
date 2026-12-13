@@ -1024,9 +1024,9 @@ fn hiding_a_form_tab_revokes_its_live_scrub_before_pointer_release() {
     assert_no_captures(&ui.tree);
 }
 
-const DOCK_MAIN: SurfaceId = SurfaceId::new(1);
-const PROJECTS: ItemId = ItemId::new(1);
-const INSPECTOR: ItemId = ItemId::new(2);
+const DOCK_MAIN: SurfaceId = SurfaceId::const_new::<1>();
+const PROJECTS: ItemId = ItemId::const_new::<1>();
+const INSPECTOR: ItemId = ItemId::const_new::<2>();
 const DOCK_PANES: &str = r#"@fret(1)
 
 action recovered() = "dock.recovered"
@@ -1136,7 +1136,7 @@ fn exercise_floating_pane(redock: bool) {
         DockLayout::new([DockSurface::new(
             DOCK_MAIN,
             DockRoot::new(
-                RootId::new(1),
+                RootId::const_new::<1>(),
                 DockNode::split(
                     Axis::Horizontal,
                     [

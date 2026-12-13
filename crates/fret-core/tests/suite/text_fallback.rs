@@ -149,6 +149,45 @@ fn japanese_span_uses_regional_fallback_before_the_paragraphs_authored_han_face(
 }
 
 #[test]
+fn generic_span_uses_regional_faces_from_the_same_cache() {
+    let mut cache = TextLayoutCache::new();
+    let (shared, neutral) = register(&mut cache, "Shared Han", CJK);
+    let (_, chinese) = register(&mut cache, "Chinese Han", CJK);
+    let (_, japanese) = register(&mut cache, "Japanese Han", CJK);
+    cache
+        .font_collection_mut()
+        .set_generic_families(GenericFamily::SansSerif, std::iter::once(shared));
+    cache.set_fallback_families(CjkLocale::ZhHans, &["Chinese Han"]);
+    cache.set_fallback_families(CjkLocale::Ja, &["Japanese Han"]);
+    let rich = RichText {
+        text: "丁".into(),
+        spans: vec![TextSpan {
+            range: 0.."丁".len(),
+            font_family: Some("sans-serif".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for (locale, expected) in [
+        (Some("zh-CN"), chinese),
+        (Some("ja-JP"), japanese),
+        (Some("zh-CN"), chinese),
+        (None, neutral),
+    ] {
+        let glyphs = rich_glyphs(&mut cache, rich.clone(), locale);
+        let [glyph] = glyphs.as_slice() else {
+            panic!("expected one glyph for {locale:?}");
+        };
+        assert_ne!(glyph.key.glyph_id, 0);
+        assert_eq!(
+            cache.font(glyph.key.font_id).unwrap().face.data.id(),
+            expected,
+            "{locale:?}"
+        );
+    }
+}
+
+#[test]
 fn family_local_features_apply_to_span_subsets_that_exclude_space() {
     for tag in [*b"cv01", *b"ss01"] {
         let mut cache = TextLayoutCache::new();

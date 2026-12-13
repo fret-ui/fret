@@ -279,7 +279,12 @@ fn game_and_hud_module_inventories_are_canonical() {
 
             let full = format!("{package}/{path}");
             let source = package_fs.read_utf8(&full).expect("registry module");
-            assert!(source.starts_with("@fret(1)\n"), "{full} version header");
+            assert_eq!(
+                source.lines().next(),
+                Some("@fret(1)"),
+                "{full} version header"
+            );
+            let source = source.replace("\r\n", "\n");
             let formatted = format_source(&source)
                 .unwrap_or_else(|error| panic!("failed to format {full}: {error:?}"));
             assert_eq!(formatted, source, "{full} canonical formatting");

@@ -1147,7 +1147,7 @@ fn retired_overlay_keeps_native_momentum_off_the_page_after_escape_or_click() {
     let pane_b = Some(SurfaceId(2));
     let mut dock = DockScroll::default();
     let key = (InputDeviceId(1), PointerId::Mouse);
-    let pane_a_item = ItemId::new(7);
+    let pane_a_item = ItemId::const_new::<7>();
     dock.sequences.insert(
         key,
         DockScrollStream {
@@ -3774,7 +3774,9 @@ impl<A: HostApp> Driver<A> {
         let Some(dock) = &mut self.session.dock else {
             return;
         };
-        let item = dock.item(surface);
+        let Some(item) = dock.bound_item(surface) else {
+            return;
+        };
         let captures: Vec<_> = dock
             .captures
             .iter()
@@ -3831,7 +3833,10 @@ impl<A: HostApp> Driver<A> {
         let Some(dock) = &mut self.session.dock else {
             return;
         };
-        let cancelled: Vec<_> = if let Some(item) = surface.map(|surface| dock.item(surface)) {
+        let cancelled: Vec<_> = if let Some(surface) = surface {
+            let Some(item) = dock.bound_item(surface) else {
+                return;
+            };
             dock.scroll.retire(|receiver| {
                 matches!(receiver, ScrollReceiver::Pane(capture) if capture.placement.item == item)
             })
@@ -3877,7 +3882,9 @@ impl<A: HostApp> Driver<A> {
             .collect();
         let block_all = blocked.contains(&HostWindowId::PRIMARY);
         let retired = host.dock.as_mut().map_or_else(Vec::new, |dock| {
-            let modal_item = modal.and_then(|lock| lock.pane).map(|surface| dock.item(surface));
+            let modal_item = modal
+                .and_then(|lock| lock.pane)
+                .and_then(|surface| dock.bound_item(surface));
             dock.scroll.retire(|receiver| {
                 block_all || modal_item.is_some_and(|modal| {
                     !matches!(receiver, ScrollReceiver::Pane(capture) if capture.placement.item == modal)

@@ -196,6 +196,7 @@ macro_rules! style_columns {
             $(pub(crate) $column: $storage<$row>,)+
             presence_bits: DenseColumn<u64>,
             pub(crate) sizing: SizingSlots,
+            pub(crate) control_widths: Column<f32>,
             nodes_with_topology_or_sizing: usize,
             $(pub(crate) $scolumn: Column<$sty>,)+
             $(pub(crate) $ocolumn: Column<$oty>,)+
@@ -302,6 +303,7 @@ macro_rules! style_columns {
                 $(release_column(record, concat!("styles.", stringify!($ocolumn)), self.$ocolumn);)+
                 release_column(record, "styles.presence_bits", self.presence_bits);
                 self.sizing.release_heap_columns(record);
+                release_column(record, "styles.control_widths", self.control_widths);
                 release_column(record, "styles.grid", self.grid);
                 release_column(record, "styles.calcs", self.calcs);
                 release_column(record, "styles.cursors", self.cursors);
@@ -314,7 +316,7 @@ macro_rules! style_columns {
             }
 
             pub(crate) fn has_topology_or_axis_sizing(&self) -> bool {
-                self.nodes_with_topology_or_sizing != 0
+                self.nodes_with_topology_or_sizing != 0 || !self.control_widths.is_empty()
             }
 
             pub(super) fn insert(&mut self, id: NodeId, style: NodeStyle) {
@@ -334,6 +336,7 @@ macro_rules! style_columns {
                 if Cold::cursors.present(bits) { self.cursors.remove(id); }
                 self.nodes_with_topology_or_sizing -= usize::from(self.flags[id].topology.is_some() || self.sizing.get(id) != [None; 2]);
                 self.sizing.set(id, [None; 2]);
+                self.control_widths.remove(id);
                 self.flags.remove(id);
             }
 

@@ -18,11 +18,14 @@ use fret_dockspace::{
 
 #[test]
 fn a_tab_drag_cancels_its_preview_or_opens_exactly_one_native_window() {
-    let main = SurfaceId::new(1);
-    let pane = ItemId::new(1);
+    let main = SurfaceId::const_new::<1>();
+    let pane = ItemId::const_new::<1>();
     let layout = DockLayout::new([DockSurface::new(
         main,
-        DockRoot::new(RootId::new(1), DockNode::tabs([pane, ItemId::new(2)])),
+        DockRoot::new(
+            RootId::const_new::<1>(),
+            DockNode::tabs([pane, ItemId::const_new::<2>()]),
+        ),
     )])
     .unwrap();
     let mut dock = Dockspace::from_layout(
@@ -185,12 +188,12 @@ fn a_tab_drag_cancels_its_preview_or_opens_exactly_one_native_window() {
 
 #[test]
 fn native_window_lifecycle_uses_the_workspace_outbox_and_close_tokens() {
-    let main = SurfaceId::new(1);
-    let (source, sibling) = (ItemId::new(1), ItemId::new(2));
+    let main = SurfaceId::const_new::<1>();
+    let (source, sibling) = (ItemId::const_new::<1>(), ItemId::const_new::<2>());
     let mut dock = Dockspace::from_layout(
         DockLayout::new([DockSurface::new(
             main,
-            DockRoot::new(RootId::new(1), DockNode::tabs([source, sibling])),
+            DockRoot::new(RootId::const_new::<1>(), DockNode::tabs([source, sibling])),
         )])
         .unwrap(),
         DockPolicy {
@@ -271,12 +274,12 @@ fn native_window_lifecycle_uses_the_workspace_outbox_and_close_tokens() {
 
 #[test]
 fn closing_last_tab_on_native_surface_via_input_surfaces_close_surface_effect() {
-    let main = SurfaceId::new(1);
-    let source = ItemId::new(1);
-    let sibling = ItemId::new(2);
+    let main = SurfaceId::const_new::<1>();
+    let source = ItemId::const_new::<1>();
+    let sibling = ItemId::const_new::<2>();
     let layout = DockLayout::new([DockSurface::new(
         main,
-        DockRoot::new(RootId::new(1), DockNode::tabs([source, sibling])),
+        DockRoot::new(RootId::const_new::<1>(), DockNode::tabs([source, sibling])),
     )])
     .unwrap();
     let mut dock = Dockspace::from_layout(

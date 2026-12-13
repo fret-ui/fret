@@ -345,6 +345,7 @@ impl ControlProjector {
         tree.set_control_description_anchor(node, None);
         tree.set_control_semantics(node, None);
         tree.set_control_hidden(node, false);
+        tree.set_control_width_fraction(node, None);
         if !exiting {
             tree.clear_state_attr_channel(node, self.channel);
         }

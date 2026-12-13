@@ -1991,7 +1991,7 @@ export component Main() {
         assert!(session.add_tab(SIBLING, button(), KeepLifecycle::Keep));
         let layout = DockNode::equal_split(
             Axis::Horizontal,
-            [SURFACE, SIBLING].map(|surface| DockNode::pane(ItemId::new(surface.0))),
+            [SURFACE, SIBLING].map(|surface| DockNode::pane(ItemId::try_new(surface.0).unwrap())),
         )
         .unwrap();
         session.set_dockspace(DockLayout::single(layout)).unwrap();
@@ -2635,7 +2635,7 @@ export component Main() {
         assert!(session.add_tab(SIBLING, button(), KeepLifecycle::Keep));
         assert!(session.add_tab(UTILITY, button(), KeepLifecycle::Keep));
         let [document, sibling, utility] =
-            [SURFACE, SIBLING, UTILITY].map(|surface| ItemId::new(surface.0));
+            [SURFACE, SIBLING, UTILITY].map(|surface| ItemId::try_new(surface.0).unwrap());
         session
             .set_dockspace(DockLayout::single(
                 DockNode::equal_split(
@@ -2766,7 +2766,8 @@ export component Main() {
         ] {
             let mut session = Driver::<App>::native_test_session(button());
             assert!(session.add_tab(SIBLING, button(), KeepLifecycle::Keep));
-            let [visible, hidden] = [SURFACE, SIBLING].map(|surface| ItemId::new(surface.0));
+            let [visible, hidden] =
+                [SURFACE, SIBLING].map(|surface| ItemId::try_new(surface.0).unwrap());
             session
                 .set_dockspace(DockLayout::single(DockNode::tabs([visible, hidden])))
                 .unwrap();
@@ -2875,7 +2876,7 @@ export component Main() {
         assert!(session.add_tab(SIBLING, button(), KeepLifecycle::Keep));
         let layout = DockNode::equal_split(
             Axis::Horizontal,
-            [SURFACE, SIBLING].map(|surface| DockNode::pane(ItemId::new(surface.0))),
+            [SURFACE, SIBLING].map(|surface| DockNode::pane(ItemId::try_new(surface.0).unwrap())),
         )
         .unwrap();
         session.set_dockspace(DockLayout::single(layout)).unwrap();
@@ -2895,7 +2896,10 @@ export component Main() {
         driver.native_test_button(events, ElementState::Pressed);
         driver.native_test_button(events, ElementState::Released);
         let capture = &driver.session.dock.as_ref().unwrap().captures[&contact];
-        assert_eq!(capture.pane.placement.item, ItemId::new(SURFACE.0));
+        assert_eq!(
+            capture.pane.placement.item,
+            ItemId::try_new(SURFACE.0).unwrap()
+        );
         assert!(capture.owns(PointerButton::Middle));
         assert!(!capture.owns(PointerButton::Primary));
 
@@ -2990,9 +2994,193 @@ mod dock_routing {
         );
     }
 
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    #[test]
+    fn single_tab_floating_pane_paints_its_title_and_offers_close() {
+        use crate::session::{
+            docking::dock_metrics,
+            driver::dock_paint::{DockPalette, Painter},
+        };
+        use dockspace::{CloseOutcome, CloseScope};
+        use fret_dockspace::{PointerRoute, SurfaceHit, dockspace_chrome::TabStripHit};
+
+        struct App;
+        impl HostApp for App {
+            fn pane_title(&self, surface: SurfaceId) -> Option<&str> {
+                Some(if surface == SIBLING {
+                    "Floating tools"
+                } else {
+                    ""
+                })
+            }
+        }
+
+        let [main, floating] = [SURFACE, SIBLING].map(|s| ItemId::try_new(s.0).unwrap());
+        let mut host = session(DockNode::tabs([main, floating]));
+        assert_eq!(host.text.register_font_bytes(ttf_noto_sans::REGULAR), 1);
+        let mapping = SurfaceCoordinates::new([800, 600], 1.0, 1.0).mapping();
+        let dock = host.dock.as_mut().unwrap();
+        dock.float(SIBLING).unwrap();
+        let frame = dock
+            .prepare(
+                &App,
+                &mut host.text,
+                mapping.logical_size(),
+                mapping.scale(),
+            )
+            .unwrap();
+        let tabs = &frame.layout().contained[0].tree.tabs[0];
+        let key = TabKey::Item(floating);
+        let strip = frame
+            .strip(tabs.node)
+            .expect("the floating tab bar is visible");
+        let [tab] = strip.tabs.as_slice() else {
+            panic!("expected one visible floating tab");
+        };
+        assert_eq!(tab.key, key);
+        assert_eq!(dock.titles.title(&tabs.members[0]), "Floating tools");
+        let close = tab.close_bounds.unwrap().center();
+        assert!(matches!(
+            frame.hit_test(close),
+            Some(SurfaceHit::TabStrip { hit: TabStripHit::TabClose(hit), .. }) if hit == key
+        ));
+
+        let mut list = DrawList::new();
+        fret_dockspace::paint_surface(
+            &frame,
+            &mut Painter {
+                list: &mut list,
+                text: &mut host.text,
+                titles: &mut dock.titles,
+                strips: frame.strips(),
+                floating: &frame.layout().contained,
+                scale: mapping.scale(),
+                palette: DockPalette::from_environment(None, false),
+                pane: |_: fret_dockspace::PanePlacement,
+                       _: &mut DrawList,
+                       _: &mut TextLayoutCache| Ok(()),
+            },
+        )
+        .unwrap();
+        assert!(list.glyphs().iter().any(|glyph| glyph.key.glyph_id != 0));
+        assert!(list.commands().iter().any(|cmd| matches!(cmd,
+            DrawCmd::GlyphRun { source: fret_render::GlyphRunSource::Icon { bounds, .. }, .. }
+                if bounds.contains(close.x() as f32, close.y() as f32)
+        )));
+
+        dock.commit_presentation(frame, mapping).unwrap();
+        dock.a11y.set_active(true);
+        publish_accessibility(&mut host, SIBLING);
+        let dock = host.dock.as_mut().unwrap();
+        let action = DockChromeAction::CloseTab { key };
+        let node = dock.a11y.published_chrome_node(action).unwrap();
+        assert_eq!(dock.published_chrome_action(node), Some(action));
+
+        let frame = &dock.presented.as_ref().unwrap().surface;
+        let (route, press) = dock
+            .input
+            .pointer_down(
+                &mut dock.dock,
+                &mut dock.chrome,
+                frame,
+                close,
+                PointerButton::Primary,
+                crate::session::PointerClearance::Unobstructed,
+                &dock_metrics(),
+            )
+            .unwrap();
+        assert_eq!(route, PointerRoute::Dock);
+        let Some(CloseOutcome::Pending(plan)) = press.close_outcome else {
+            panic!("the close button must request approval");
+        };
+        assert_eq!(plan.scope, CloseScope::Item(floating));
+        assert!(dock.is_item_open(floating));
+    }
+
+    #[test]
+    fn floating_resize_uses_the_last_presented_viewport() {
+        use crate::session::docking::dock_metrics;
+        use dockspace::{LogicalPoint, LogicalRect, ResizeEdge};
+        use fret_dockspace::PointerRoute;
+
+        let [main, floating] = [SURFACE, SIBLING].map(|s| ItemId::try_new(s.0).unwrap());
+        for present_shrink in [false, true] {
+            let mut host = session(DockNode::tabs([main, floating]));
+            let dock = host.dock.as_mut().unwrap();
+            dock.float(SIBLING).unwrap();
+            let before = SurfaceCoordinates::new([800, 600], 1.0, 1.0).mapping();
+            let after = SurfaceCoordinates::new([160, 600], 1.0, 1.0).mapping();
+            let frame = dock
+                .prepare(&(), &mut host.text, before.logical_size(), before.scale())
+                .unwrap();
+            let original_x = frame.layout().contained[0].outer_bounds.x();
+            dock.commit_presentation(frame, before).unwrap();
+            let candidate = dock
+                .prepare(&(), &mut host.text, after.logical_size(), after.scale())
+                .unwrap();
+            assert!(candidate.layout().contained[0].outer_bounds.x() < original_x);
+            if present_shrink {
+                dock.commit_presentation(candidate, after).unwrap();
+            }
+
+            let frame = &dock.presented.as_ref().unwrap().surface;
+            let floating = &frame.layout().contained[0];
+            let origin = floating
+                .resize_edges
+                .iter()
+                .find(|slot| slot.edge == ResizeEdge::Bottom && slot.operable)
+                .unwrap()
+                .hit_bounds
+                .center();
+            let metrics = dock_metrics();
+            let (route, press) = dock
+                .input
+                .pointer_down(
+                    &mut dock.dock,
+                    &mut dock.chrome,
+                    frame,
+                    origin,
+                    PointerButton::Primary,
+                    crate::session::PointerClearance::Unobstructed,
+                    &metrics,
+                )
+                .unwrap();
+            assert_eq!(route, PointerRoute::Dock);
+            assert!(press.manipulating);
+            let delta = 12.0;
+            let end = LogicalPoint::new(origin.x(), origin.y() + delta).unwrap();
+            dock.input
+                .pointer_up(
+                    &mut dock.dock,
+                    &mut dock.chrome,
+                    frame,
+                    end,
+                    PointerButton::Primary,
+                    &metrics,
+                )
+                .unwrap();
+
+            let bounds = floating.outer_bounds;
+            assert_eq!(
+                dock.dock.floating_bounds(frame.surface(), floating.id),
+                Some(
+                    LogicalRect::new(
+                        bounds.x(),
+                        bounds.y(),
+                        bounds.width(),
+                        bounds.height() + delta
+                    )
+                    .unwrap()
+                ),
+                "floating resize jumped with present_shrink = {present_shrink}"
+            );
+        }
+    }
+
     #[test]
     fn dropped_candidate_preserves_published_pane_routes_and_defers_focus() {
-        let [visible, hidden] = [SURFACE, SIBLING].map(|surface| ItemId::new(surface.0));
+        let [visible, hidden] =
+            [SURFACE, SIBLING].map(|surface| ItemId::try_new(surface.0).unwrap());
         let mut host = session(DockNode::tabs([visible, hidden]));
         let [old_tree, new_tree] =
             [SURFACE, SIBLING].map(|surface| host.surfaces[&surface].0.tree_id);
@@ -3002,7 +3190,7 @@ mod dock_routing {
             .prepare(&(), &mut host.text, mapping.logical_size(), 1.0)
             .unwrap();
         let tabs_node = first.layout().all_tabs().next().unwrap().node;
-        dock.commit_presentation(first, mapping);
+        dock.commit_presentation(first, mapping).unwrap();
         dock.a11y.set_active(true);
         publish_accessibility(&mut host, SURFACE);
 
@@ -3040,7 +3228,7 @@ mod dock_routing {
         let next = dock
             .prepare(&(), &mut host.text, mapping.logical_size(), 1.0)
             .unwrap();
-        dock.commit_presentation(next, mapping);
+        dock.commit_presentation(next, mapping).unwrap();
         assert_eq!(dock.presented_focus_request(), Some(SIBLING));
         assert_eq!(dock.published_pane(old_tree, &host.surfaces), None);
         assert_eq!(dock.published_pane(new_tree, &host.surfaces), None);
@@ -3051,7 +3239,8 @@ mod dock_routing {
 
     #[test]
     fn middle_pane_capture_survives_primary_and_other_device_releases() {
-        let [origin, adjacent] = [SURFACE, SIBLING].map(|surface| ItemId::new(surface.0));
+        let [origin, adjacent] =
+            [SURFACE, SIBLING].map(|surface| ItemId::try_new(surface.0).unwrap());
         let mut host = session(
             DockNode::equal_split(Axis::Horizontal, [origin, adjacent].map(DockNode::pane))
                 .unwrap(),
@@ -3063,7 +3252,7 @@ mod dock_routing {
             .unwrap();
         let placement = frame.placement(origin).unwrap();
         let adjacent_bounds = frame.placement(adjacent).unwrap().layout_bounds;
-        dock.commit_presentation(frame, mapping);
+        dock.commit_presentation(frame, mapping).unwrap();
         let contact = (InputDeviceId(1), PointerId::Mouse);
         let other_device = (InputDeviceId(2), PointerId::Mouse);
         let primary = Some(PointerButton::Primary);
@@ -3141,7 +3330,9 @@ fn workspace_restore_rebinds_panes_and_keeps_the_default_layout_on_legacy_json()
     assert!(restored.add_tab(old_preview, surface(), KeepLifecycle::Keep));
     assert!(restored.add_tab(preview, surface(), KeepLifecycle::Keep));
     restored
-        .set_dockspace(DockLayout::single(DockNode::pane(ItemId::new(SURFACE.0))))
+        .set_dockspace(DockLayout::single(DockNode::pane(
+            ItemId::try_new(SURFACE.0).unwrap(),
+        )))
         .unwrap();
     let lookup = |key: &str| match key {
         "editor" => Some(SURFACE),
@@ -3172,7 +3363,7 @@ fn workspace_restore_rebinds_panes_and_keeps_the_default_layout_on_legacy_json()
         .prepare(&App, &mut restored.text, [800.0, 600.0], 1.0)
         .unwrap();
     let mapping = crate::session::SurfaceCoordinates::new([800, 600], 1.0, 1.0).mapping();
-    dock.commit_presentation(solved, mapping);
+    dock.commit_presentation(solved, mapping).unwrap();
     assert_eq!(dock.open_surfaces(), [SURFACE, preview]);
     assert!(dock.placement(preview).is_some());
     assert!(dock.placement(old_preview).is_none());
@@ -3488,8 +3679,8 @@ fn dock_accesskit_scroll_deadlines_belong_to_the_moving_pane() {
         (
             id,
             fret_dockspace::PanePlacement {
-                surface: dockspace::SurfaceId::new(1),
-                item: dockspace::ItemId::new(id.0),
+                surface: dockspace::SurfaceId::const_new::<1>(),
+                item: dockspace::ItemId::try_new(id.0).unwrap(),
                 layout_bounds: bounds,
                 clip: bounds,
             },
@@ -3779,8 +3970,8 @@ fn native_window_and_dock_publish_virtual_items_and_route_their_reveal() {
     let pane = SurfaceId(SURFACE.0 + 1);
     let bounds = Rect::new(0.0, 0.0, 100.0, 30.0);
     let placement = fret_dockspace::PanePlacement {
-        surface: dockspace::SurfaceId::new(1),
-        item: dockspace::ItemId::new(pane.0),
+        surface: dockspace::SurfaceId::const_new::<1>(),
+        item: dockspace::ItemId::try_new(pane.0).unwrap(),
         layout_bounds: bounds,
         clip: bounds,
     };
@@ -4291,7 +4482,7 @@ fn dock_chrome_publishes_tablist_tabs_close_and_overflow_actions() {
     let s2 = SurfaceId(11);
     let s3 = SurfaceId(12);
     let s4 = SurfaceId(13);
-    let items = [s1, s2, s3, s4].map(|s| ItemId::new(s.0));
+    let items = [s1, s2, s3, s4].map(|s| ItemId::try_new(s.0).unwrap());
     let dock = Dockspace::from_layout(
         DockLayout::single(DockNode::tabs(items)),
         DockPolicy::default(),
@@ -4426,7 +4617,7 @@ fn dock_modal_projection_withdraws_background_panes_tabs_and_close_actions() {
     };
     let [modal, hidden, background] = [SurfaceId::ROOT, SurfaceId(2), SurfaceId(3)];
     let [modal_item, hidden_item, background_item] =
-        [modal, hidden, background].map(|s| ItemId::new(s.0));
+        [modal, hidden, background].map(|s| ItemId::try_new(s.0).unwrap());
     let mut host = HostSession::new_with_fonts(
         crate::HostConfig::default(),
         surface(),
@@ -4562,10 +4753,10 @@ fn dock_container_show_reveals_clipped_tab_via_ensure_tab_visible() {
     }
     session
         .set_dockspace(DockLayout::single(DockNode::tabs([
-            ItemId::new(s1.0),
-            ItemId::new(s2.0),
-            ItemId::new(s3.0),
-            ItemId::new(s4.0),
+            ItemId::try_new(s1.0).unwrap(),
+            ItemId::try_new(s2.0).unwrap(),
+            ItemId::try_new(s3.0).unwrap(),
+            ItemId::try_new(s4.0).unwrap(),
         ])))
         .unwrap();
 
@@ -4597,7 +4788,7 @@ fn dock_container_show_reveals_clipped_tab_via_ensure_tab_visible() {
 
     // Programmatically activating clipped tab 4 marks pending_reveal and scrolls it into view on prepare.
     dock.show(s4).unwrap();
-    assert_eq!(dock.pending_reveal, Some(ItemId::new(s4.0)));
+    assert_eq!(dock.pending_reveal, Some(ItemId::try_new(s4.0).unwrap()));
     let empty_app = ();
     let prepared = dock
         .prepare(&empty_app, &mut text, [260.0, 200.0], 1.0)
@@ -4612,7 +4803,7 @@ fn dock_container_show_reveals_clipped_tab_via_ensure_tab_visible() {
         strip
             .tabs
             .iter()
-            .any(|tab| tab.key == dockspace::TabKey::Item(ItemId::new(s4.0))),
+            .any(|tab| tab.key == dockspace::TabKey::Item(ItemId::try_new(s4.0).unwrap())),
         "activated tab must appear in visible strip tabs after reveal"
     );
 }

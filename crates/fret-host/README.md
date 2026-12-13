@@ -14,7 +14,7 @@ If you already own the event loop and render passes, use `fret-core`, `fret-base
 
 Use `HostSession::set_dockspace(layout)` with a `dockspace::DockLayout` to present tabs, splits,
 grids, edge drawers, and contained floating panes in the primary window. Docking uses
-`dockspace::Dockspace` (v0.3.0) and the hostless `fret-dockspace` kit. Both `fret-host` and
+`dockspace::Dockspace` and the hostless `fret-dockspace` kit. Both `fret-host` and
 `fret-dockspace` follow the workspace MSRV (Rust 1.100).
 
 `HostCommand::FloatPane` floats a pane inside the primary window. `HostCommand::TearOutPane`

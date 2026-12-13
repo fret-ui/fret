@@ -238,6 +238,112 @@ export component Main() {
 }
 
 #[test]
+fn slot_fills_inherit_the_call_sites_theme() {
+    let bundle = FretBundle::compile_single_module(
+        r##"@fret(1)
+tokens Palette { ink: Color = #000000 }
+theme inside for Palette { ink = #00ff00 }
+theme contrast for Palette { ink = #ffffff }
+extern readonly high_contrast: Bool
+component Panel() {
+    col {
+        col @theme(apply: inside) { slot body }
+    }
+}
+export component Main() {
+    col {
+        Panel &themed() @theme(apply: high_contrast ? contrast : null) {
+            fill body { row &themed_fill(bg: $Palette.ink) }
+        }
+        Panel() { fill body { row &ordinary_fill(bg: $Palette.ink) } }
+    }
+}
+"##,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let contrast = store.path("high_contrast");
+    assert!(store.set(contrast, true.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[contrast],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let [themed, projected, ordinary] =
+        ["themed", "themed_fill", "ordinary_fill"].map(|name| mount.named_node(name).unwrap());
+    for (enabled, expected) in [(true, Color::WHITE), (false, Color::BLACK)] {
+        assert_eq!(mount.named_node("themed_fill"), Some(projected));
+        assert_eq!(
+            tree.node_theme_scope(projected),
+            tree.node_theme_scope(themed)
+        );
+        assert_eq!(background(&tree, projected), expected);
+        assert_eq!(background(&tree, ordinary), Color::BLACK);
+        if enabled {
+            assert!(store.set(contrast, false.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+        }
+    }
+}
+
+#[test]
+fn slot_fills_inherit_the_retained_surface_roots_theme() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+tokens Density { span: Length = 20px }
+theme handheld for Density { span = 30px }
+theme internal for Density { span = 40px }
+extern readonly small_screen: Bool
+component Surface() {
+    col @theme(apply: small_screen ? handheld : Density) {
+        col @theme(apply: internal) { slot body }
+    }
+}
+export component Main() {
+    Surface &surface() {
+        fill body { row &content(w: $Density.span, h: 10px) }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let small_screen = store.path("small_screen");
+    assert!(store.set(small_screen, true.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[small_screen],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let [surface, content] = ["surface", "content"].map(|name| mount.named_node(name).unwrap());
+    for (handheld, width) in [(true, 30.0), (false, 20.0)] {
+        assert_eq!(mount.named_node("content"), Some(content));
+        assert_eq!(
+            tree.node_theme_scope(content),
+            tree.node_theme_scope(surface)
+        );
+        tree.layout(LayoutPass::new(ViewportMetrics::new([100.0, 40.0])));
+        assert_eq!(tree.bounds(content).unwrap().width, width);
+        if handheld {
+            assert!(store.set(small_screen, false.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+        }
+    }
+}
+
+#[test]
 fn contrast_and_view_scale_stay_surface_local_with_explicit_density() {
     let bundle = FretBundle::compile_single_module(
         r##"@fret(1)

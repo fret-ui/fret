@@ -843,9 +843,9 @@ dependencies = [
 
 [[package]]
 name = "dockspace"
-version = "0.3.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3697b1345766166c80debf8f66e2cbb3b80657b6a72a0b1203b0cd246bbdc945"
+checksum = "ed46ae647c0b179759428b5bb085454145a2f71abe78c4b9d471f87276ee9d7f"
 dependencies = [
  "serde",
  "serde_json",
@@ -854,9 +854,9 @@ dependencies = [
 
 [[package]]
 name = "dockspace_chrome"
-version = "0.3.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dad10e5414550ec7781f0ed837ef3cea5541a328bcc5d58bf84ab3ad56e13e59"
+checksum = "feadde26d089ceddbcb1cd1b277bbf3e17742eb6081c9680f3631850e3e22685"
 dependencies = [
  "dockspace",
 ]
@@ -1111,12 +1111,12 @@ dependencies = [
 
 [[package]]
 name = "fonttide"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "339a44882e4093b7b9679adc05757aba36c4791ccc3b38baab9da4620d58d4ab"
+checksum = "155d96ec79670c032c5e4f3e88a141dc3405b1f0c1080f4fe4091a022028d800"
 dependencies = [
  "harfrust 0.15.0",
- "libloading 0.8.9",
+ "libloading 0.9.1",
  "objc2-core-foundation",
  "objc2-core-text",
  "read-fonts 0.46.0",

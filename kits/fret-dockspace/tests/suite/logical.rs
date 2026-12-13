@@ -17,16 +17,19 @@ use fret_dockspace::{
     paint_surface,
 };
 
-const SURFACE: SurfaceId = SurfaceId::new(1);
-const MAIN: ItemId = ItemId::new(1);
-const FLOAT: ItemId = ItemId::new(20);
-const FRONT: ItemId = ItemId::new(21);
+const SURFACE: SurfaceId = SurfaceId::const_new::<1>();
+const MAIN: ItemId = ItemId::const_new::<1>();
+const FLOAT: ItemId = ItemId::const_new::<20>();
+const FRONT: ItemId = ItemId::const_new::<21>();
 const CLEAR: PointerClearance = PointerClearance::Unobstructed;
 
 fn make_dock(contained: impl IntoIterator<Item = FloatingSpec>) -> Dockspace {
     let mut surface = DockSurface::new(
         SURFACE,
-        DockRoot::new(RootId::new(1), DockNode::tabs((1..=8).map(ItemId::new))),
+        DockRoot::new(
+            RootId::const_new::<1>(),
+            DockNode::tabs((1..=8).map(|id| ItemId::try_new(id).unwrap())),
+        ),
     );
     for frame in contained {
         surface = surface.with_floating(frame);
@@ -71,7 +74,7 @@ fn activated_clipped_tab_is_revealed_with_new_geometry_and_manual_scroll_persist
     let mut input = DockInputController::new();
     let mut titles = TabTextNodes::new();
     let mut text = TextLayoutCache::new();
-    let target = ItemId::new(8);
+    let target = ItemId::const_new::<8>();
     let key = TabKey::Item(target);
 
     let initial = solve(&dock, &mut chrome, &mut titles, &mut text, 500.0);
@@ -177,10 +180,10 @@ impl DockPainter for Recorder {
 
 #[test]
 fn contained_panes_and_overflow_popup_paint_in_back_to_front_order_and_occlude_hits() {
-    let fl_id = FloatingId::new(1);
+    let fl_id = FloatingId::const_new::<1>();
     let mut dock = make_dock([FloatingSpec::new(
         fl_id,
-        DockRoot::new(RootId::new(2), DockNode::pane(FLOAT)),
+        DockRoot::new(RootId::const_new::<2>(), DockNode::pane(FLOAT)),
         LogicalRect::new(70.0, 65.0, 200.0, 160.0).unwrap(),
     )]);
     let mut chrome = DockChromeState::new();
@@ -188,7 +191,7 @@ fn contained_panes_and_overflow_popup_paint_in_back_to_front_order_and_occlude_h
     let mut titles = TabTextNodes::new();
     let mut text = TextLayoutCache::new();
     for id in 1..=8 {
-        titles.set_title(ItemId::new(id), format!("Long Tab Title {id}"));
+        titles.set_title(ItemId::try_new(id).unwrap(), format!("Long Tab Title {id}"));
     }
 
     let initial = solve(&dock, &mut chrome, &mut titles, &mut text, 320.0);
@@ -253,18 +256,63 @@ fn contained_panes_and_overflow_popup_paint_in_back_to_front_order_and_occlude_h
 }
 
 #[test]
+fn floating_tabs_hide_their_strip_and_dismiss_its_popup_for_one_visible_tab() {
+    let floating = FloatingId::const_new::<1>();
+    let mut dock = make_dock([FloatingSpec::new(
+        floating,
+        DockRoot::new(RootId::const_new::<2>(), DockNode::tabs([FLOAT, FRONT])),
+        LogicalRect::new(70.0, 65.0, 150.0, 160.0).unwrap(),
+    )]);
+    let mut chrome = DockChromeState::new();
+    let mut titles = TabTextNodes::new();
+    let mut text = TextLayoutCache::new();
+    let initial = solve(&dock, &mut chrome, &mut titles, &mut text, 320.0);
+    let tabs = initial.layout().contained[0].tree.tabs[0].node;
+    let strip = initial.strip(tabs).unwrap();
+    let slot = initial.tab_drop_slot_at(center(strip.viewport)).unwrap();
+    assert_eq!(slot.tabs_node, tabs);
+    chrome.open_popup(tabs, strip.header_bounds);
+    assert!(
+        solve(&dock, &mut chrome, &mut titles, &mut text, 320.0)
+            .popup()
+            .is_some()
+    );
+
+    assert!(dock.set_item_visibility(FRONT, false).unwrap());
+    let single = solve(&dock, &mut chrome, &mut titles, &mut text, 320.0);
+    let frame = &single.layout().contained[0];
+    assert_eq!(frame.tree.tabs[0].header_bounds, None);
+    assert!(single.strip(tabs).is_none());
+    assert!(single.popup().is_none());
+    assert!(!chrome.has_open_popup());
+    assert_eq!(single.tab_drop_slot_at(center(strip.viewport)), None);
+    assert_eq!(
+        single.hit_test(center(frame.title_bounds)),
+        Some(SurfaceHit::FloatingTitle { floating })
+    );
+    assert_eq!(
+        single
+            .pane_hit(center(frame.content_bounds))
+            .unwrap()
+            .0
+            .item,
+        FLOAT
+    );
+}
+
+#[test]
 fn clicking_background_contained_pane_raises_its_frame_while_delivering_the_press() {
-    let back_id = FloatingId::new(1);
-    let front_id = FloatingId::new(2);
+    let back_id = FloatingId::const_new::<1>();
+    let front_id = FloatingId::const_new::<2>();
     let mut dock = make_dock([
         FloatingSpec::new(
             back_id,
-            DockRoot::new(RootId::new(2), DockNode::pane(FLOAT)),
+            DockRoot::new(RootId::const_new::<2>(), DockNode::pane(FLOAT)),
             LogicalRect::new(40.0, 60.0, 220.0, 160.0).unwrap(),
         ),
         FloatingSpec::new(
             front_id,
-            DockRoot::new(RootId::new(3), DockNode::pane(FRONT)),
+            DockRoot::new(RootId::const_new::<3>(), DockNode::pane(FRONT)),
             LogicalRect::new(150.0, 90.0, 200.0, 150.0).unwrap(),
         ),
     ]);
@@ -306,22 +354,22 @@ fn clicking_background_contained_pane_raises_its_frame_while_delivering_the_pres
 
 #[test]
 fn clicking_background_floating_title_focuses_its_selected_tab_without_dragging() {
-    let back_id = FloatingId::new(1);
-    let front_id = FloatingId::new(2);
-    let inactive_tab = ItemId::new(22);
+    let back_id = FloatingId::const_new::<1>();
+    let front_id = FloatingId::const_new::<2>();
+    let inactive_tab = ItemId::const_new::<22>();
     let bounds = LogicalRect::new(40.0, 60.0, 220.0, 160.0).unwrap();
     let mut dock = make_dock([
         FloatingSpec::new(
             back_id,
             DockRoot::new(
-                RootId::new(2),
+                RootId::const_new::<2>(),
                 DockNode::tabs([inactive_tab, FLOAT]).with_selected(1),
             ),
             bounds,
         ),
         FloatingSpec::new(
             front_id,
-            DockRoot::new(RootId::new(3), DockNode::pane(FRONT)),
+            DockRoot::new(RootId::const_new::<3>(), DockNode::pane(FRONT)),
             LogicalRect::new(150.0, 90.0, 200.0, 150.0).unwrap(),
         ),
     ]);
@@ -386,14 +434,17 @@ fn only_the_splitter_press_is_admitted_to_the_host_continuation_set() {
             let split = DockNode::split(
                 Axis::Horizontal,
                 [
-                    (DockNode::tabs((1..=8).map(ItemId::new)), 0.5),
+                    (
+                        DockNode::tabs((1..=8).map(|id| ItemId::try_new(id).unwrap())),
+                        0.5,
+                    ),
                     (DockNode::pane(FLOAT), 0.5),
                 ],
             )
             .unwrap();
             let layout = DockLayout::new([DockSurface::new(
                 SURFACE,
-                DockRoot::new(RootId::new(1), split),
+                DockRoot::new(RootId::const_new::<1>(), split),
             )])
             .unwrap();
             let mut dock = Dockspace::from_layout(layout, DockPolicy::default()).unwrap();
@@ -402,7 +453,7 @@ fn only_the_splitter_press_is_admitted_to_the_host_continuation_set() {
             let mut titles = TabTextNodes::new();
             let mut text = TextLayoutCache::new();
             for id in 1..=8 {
-                titles.set_title(ItemId::new(id), format!("Long Tab Title {id}"));
+                titles.set_title(ItemId::try_new(id).unwrap(), format!("Long Tab Title {id}"));
             }
             let frame = solve(&dock, &mut chrome, &mut titles, &mut text, 640.0);
             let splitter = frame.layout().all_splitters().next().unwrap();
@@ -592,7 +643,7 @@ fn middle_click_closes_tab_respecting_close_policy_and_draining_effects() {
 
     let mut policy = DockPolicy::default();
     policy.item_rules.insert(
-        ItemId::new(2),
+        ItemId::const_new::<2>(),
         ItemPolicyRule {
             close: Some(ClosePolicy::Disabled),
             ..Default::default()
@@ -601,8 +652,12 @@ fn middle_click_closes_tab_respecting_close_policy_and_draining_effects() {
     let surface = DockSurface::new(
         SURFACE,
         DockRoot::new(
-            RootId::new(1),
-            DockNode::tabs([ItemId::new(1), ItemId::new(2), ItemId::new(3)]),
+            RootId::const_new::<1>(),
+            DockNode::tabs([
+                ItemId::const_new::<1>(),
+                ItemId::const_new::<2>(),
+                ItemId::const_new::<3>(),
+            ]),
         ),
     );
     let mut dock = Dockspace::from_layout(DockLayout::new([surface]).unwrap(), policy).unwrap();
@@ -612,6 +667,21 @@ fn middle_click_closes_tab_respecting_close_policy_and_draining_effects() {
     let mut text = TextLayoutCache::new();
 
     let solved = solve(&dock, &mut chrome, &mut titles, &mut text, 640.0);
+    let strip = solved.strips().values().next().unwrap();
+    let [closable, protected, ..] = strip.tabs.as_slice() else {
+        panic!("expected a closable and a protected tab");
+    };
+    let close_bounds = closable.close_bounds.unwrap();
+    assert_eq!(closable.trailing_slot_bounds, Some(close_bounds));
+    assert_eq!(
+        strip.hit_test(center(close_bounds)),
+        Some(TabStripHit::TabClose(closable.key))
+    );
+    assert_eq!(protected.close_bounds, None);
+    assert_eq!(
+        strip.hit_test(center(protected.trailing_slot_bounds.unwrap())),
+        Some(TabStripHit::TabBody(protected.key))
+    );
     let mut click = |id| {
         let point = tab_center(&solved, id);
         let (route, press) = input
@@ -640,17 +710,17 @@ fn middle_click_closes_tab_respecting_close_policy_and_draining_effects() {
             )
             .unwrap()
     };
-    let outcome = click(ItemId::new(2));
+    let outcome = click(ItemId::const_new::<2>());
     assert_eq!(outcome.close_outcome, Some(CloseOutcome::Vetoed));
     assert!(!outcome.repaint);
-    let outcome = click(ItemId::new(1));
+    let outcome = click(ItemId::const_new::<1>());
     assert!(matches!(
         outcome.close_outcome,
         Some(CloseOutcome::Closed { .. })
     ));
     assert!(outcome.repaint);
-    assert!(dock.item_location(ItemId::new(1)).is_none());
-    assert!(dock.item_location(ItemId::new(2)).is_some());
+    assert!(dock.item_location(ItemId::const_new::<1>()).is_none());
+    assert!(dock.item_location(ItemId::const_new::<2>()).is_some());
     let leftover: Vec<DockEffect> = dock.drain_effects();
     assert!(
         leftover.is_empty(),
@@ -685,7 +755,7 @@ fn middle_press_cannot_close_after_a_different_release_leave_or_cancel() {
         640.0,
     );
     let tab = tab_center(&solved, MAIN);
-    let other = tab_center(&solved, ItemId::new(2));
+    let other = tab_center(&solved, ItemId::const_new::<2>());
     let outside = LogicalPoint::new(40.0, 120.0).unwrap();
     for (release, leave, cancel) in [
         (outside, false, false),
@@ -737,7 +807,7 @@ fn middle_press_cannot_close_after_a_different_release_leave_or_cancel() {
             assert_eq!(outcome.close_outcome, None);
         }
         assert!(dock.item_location(MAIN).is_some());
-        assert!(dock.item_location(ItemId::new(2)).is_some());
+        assert!(dock.item_location(ItemId::const_new::<2>()).is_some());
     }
 }
 
@@ -853,7 +923,7 @@ fn tab_drag_uses_release_position_instead_of_the_last_motion_candidate() {
     let mut titles = TabTextNodes::new();
     let mut text = TextLayoutCache::new();
     let solved = solve(&dock, &mut chrome, &mut titles, &mut text, 640.0);
-    let sibling = ItemId::new(2);
+    let sibling = ItemId::const_new::<2>();
     let source = tab_center(&solved, MAIN);
     let target = solved
         .tabs()
@@ -922,7 +992,7 @@ fn secondary_click_on_popup_backdrop_dismisses_overflow_popup() {
     let mut titles = TabTextNodes::new();
     let mut text = TextLayoutCache::new();
     for id in 1..=8 {
-        titles.set_title(ItemId::new(id), format!("Long Tab Title {id}"));
+        titles.set_title(ItemId::try_new(id).unwrap(), format!("Long Tab Title {id}"));
     }
 
     let initial = solve(&dock, &mut chrome, &mut titles, &mut text, 320.0);
@@ -984,13 +1054,16 @@ fn secondary_click_on_popup_backdrop_dismisses_overflow_popup() {
 fn removed_floating_drag_failure_clears_active_button() {
     use fret_dockspace::dockspace::CloseScope;
 
-    let fl_id = FloatingId::new(1);
-    let surface = DockSurface::new(SURFACE, DockRoot::new(RootId::new(1), DockNode::pane(MAIN)))
-        .with_floating(FloatingSpec::new(
-            fl_id,
-            DockRoot::new(RootId::new(2), DockNode::pane(FLOAT)),
-            LogicalRect::new(40.0, 50.0, 200.0, 140.0).unwrap(),
-        ));
+    let fl_id = FloatingId::const_new::<1>();
+    let surface = DockSurface::new(
+        SURFACE,
+        DockRoot::new(RootId::const_new::<1>(), DockNode::pane(MAIN)),
+    )
+    .with_floating(FloatingSpec::new(
+        fl_id,
+        DockRoot::new(RootId::const_new::<2>(), DockNode::pane(FLOAT)),
+        LogicalRect::new(40.0, 50.0, 200.0, 140.0).unwrap(),
+    ));
     let mut dock =
         Dockspace::from_layout(DockLayout::new([surface]).unwrap(), DockPolicy::default()).unwrap();
     let mut chrome = DockChromeState::new();

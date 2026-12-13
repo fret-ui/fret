@@ -909,9 +909,7 @@ impl DragNumber {
                 .map_or(0.0, |value| {
                     (value.clamp(self.min, self.max) - self.min) / (self.max - self.min)
                 });
-            let _ = tree.node_mut(fill).and_then(|mut node| {
-                node.edit_style(|style| style.width = Length::Percent((fraction * 100.0) as f32))
-            });
+            tree.set_control_width_fraction(fill, Some(fraction as f32));
         }
         if let Some(feedback) = control.part(NUMBER_FEEDBACK) {
             let text = match &control.issue {

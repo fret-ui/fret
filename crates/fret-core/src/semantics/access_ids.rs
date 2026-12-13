@@ -133,6 +133,7 @@ impl UiTree {
         self.retire_motion_occupant(new_occupant);
         self.retire_sprite_atlas(new_occupant);
         self.retire_flip_occupant(node);
+        self.set_control_width_fraction(node, None);
         self.set_paint_transform(node, None);
         self.clear_reveal_start_extents(node);
         self.retire_anim_frame_request(node);

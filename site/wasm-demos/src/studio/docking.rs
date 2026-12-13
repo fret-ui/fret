@@ -11,11 +11,11 @@ use wasm_bindgen::prelude::JsError;
 
 use super::gpu_canvas::error;
 
-const SURFACE: SurfaceId = SurfaceId::new(1);
-const ROOT: RootId = RootId::new(1);
-const SCENE: ItemId = ItemId::new(1);
-const CONSOLE: ItemId = ItemId::new(2);
-const PREVIEW: ItemId = ItemId::new(3);
+const SURFACE: SurfaceId = SurfaceId::const_new::<1>();
+const ROOT: RootId = RootId::const_new::<1>();
+const SCENE: ItemId = ItemId::const_new::<1>();
+const CONSOLE: ItemId = ItemId::const_new::<2>();
+const PREVIEW: ItemId = ItemId::const_new::<3>();
 const DIRECTION: LayoutDirection = LayoutDirection::Ltr;
 
 #[derive(Serialize)]

@@ -44,12 +44,12 @@ use fret_render::{Color, DrawCmd, DrawList, MaterialId, QUAD_SHADER_PRELUDE, Rec
 const SIZE: [f32; 2] = [900.0, 540.0];
 const HZ: u64 = 120;
 const DT: f32 = 1.0 / HZ as f32;
-const VIEWPORT: ItemId = ItemId::new(1);
-const GRAPH: ItemId = ItemId::new(2);
+const VIEWPORT: ItemId = ItemId::const_new::<1>();
+const GRAPH: ItemId = ItemId::const_new::<2>();
 const MOUSE: PointerId = PointerId::Mouse;
 
 fn dock(text: &mut TextLayoutCache) -> SolvedSurface {
-    let surface = SurfaceId::new(1);
+    let surface = SurfaceId::const_new::<1>();
     let split = DockNode::split(
         Axis::Horizontal,
         [
@@ -60,7 +60,7 @@ fn dock(text: &mut TextLayoutCache) -> SolvedSurface {
     .unwrap();
     let layout = DockLayout::new([DockSurface::new(
         surface,
-        DockRoot::new(RootId::new(1), split),
+        DockRoot::new(RootId::const_new::<1>(), split),
     )])
     .unwrap();
     let dock = Dockspace::from_layout(layout, DockPolicy::default()).unwrap();

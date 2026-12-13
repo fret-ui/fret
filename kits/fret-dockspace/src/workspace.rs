@@ -1,4 +1,4 @@
-//! Native pane zoom/maximize toggling and named workspace layout presets for `dockspace` v0.3.0.
+//! Native pane zoom and named workspace layout presets for `dockspace`.
 
 use std::{collections::BTreeMap, fmt};
 
