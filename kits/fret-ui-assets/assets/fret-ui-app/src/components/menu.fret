@@ -5,7 +5,7 @@ import { AppDensityTokens } from "../themes/comfortable.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { AppControl, FocusSkin } from "./button.fret"
+import { AppTextSkin, AppControl, FocusSkin } from "./button.fret"
 
 import { OverlaySurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
@@ -485,7 +485,8 @@ export component Menu(
     event select(RowKey)
     event check_request(MenuCheckRequest)
     event dismiss()
-    col &host(w: .fit, ...root, open <=>? open) as export part root: Skin<Paint> {
+    col &host(w: .fit, skin: AppTextSkin, ...root, open <=>? open)
+        as export part root: Skin<Paint> {
         row &trigger(
             key: "menu_trigger",
             w: .fit,
@@ -549,7 +550,8 @@ export component ContextMenu(
     event check_request(MenuCheckRequest)
     event dismiss()
     state open: Bool = false
-    col &host(w: .fit, ...root, open <=> open, a11y_label: label) as export part root: Skin<Paint> {
+    col &host(w: .fit, skin: AppTextSkin, ...root, open <=> open, a11y_label: label)
+        as export part root: Skin<Paint> {
         row(key: "menu_trigger", skin: AppControl, a11y_label: label)
             as export part trigger: Skin<Paint, Typography> {
             slot {

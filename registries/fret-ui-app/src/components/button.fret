@@ -13,6 +13,10 @@ export enum ButtonRole { Auto, Button, Link, MenuItem, Tab }
 
 const click_cue: AssetRef<Cue> = "cues/click.wav"
 
+export(package) skin AppTextSkin {
+    color: $AppTokens.text.primary
+}
+
 export(package) skin FocusSkin(invalid: Bool = false) {
     when .focus_visible && !.disabled {
         border_color: $AppTokens.border.focus

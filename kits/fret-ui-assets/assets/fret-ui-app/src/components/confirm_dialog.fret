@@ -1,7 +1,7 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppControl, Button, ButtonSkin, ButtonSizeSkin } from "./button.fret"
+import { AppTextSkin, AppControl, Button, ButtonSkin, ButtonSizeSkin } from "./button.fret"
 
 import {
     OverlaySurfaceSkin,
@@ -35,6 +35,7 @@ export component ConfirmDialog(
         key: "confirm_dialog",
         w: 100%,
         gap: $AppTokens.space.sm,
+        skin: AppTextSkin,
         ...root,
         open <=>? open,
         trigger_wrapper: attached,

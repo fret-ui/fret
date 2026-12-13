@@ -480,6 +480,108 @@ export component Main() {
 }
 
 #[test]
+fn rtl_tabs_indicator_settles_thickness_and_stays_still_on_initial_mount() {
+    let mut store = DataStore::new();
+    store.set_system_locale(Some("ar"), fret_core::layout::Direction::Rtl);
+    let source = r#"@fret(1)
+export component Main() {
+    tabs(key: "tabs", default_value: "a", indicator_duration: 160) {
+        row(key: "strip", w: 220px, h: 40px, pad: 4px) as export part strip {
+            flow(dir: .row, w: .fit, h: 100%, gap: 4px) {
+                row &first(item_key: "a", w: 72px, h: 28px) as export part tab
+                row(item_key: "b", w: 72px, h: 28px) as export part tab
+                frame(key: "marker", w: 0px, h: 2px, bg: #2563EB, hit: .none) as export part indicator
+            }
+        }
+    }
+}"#;
+    let (mut base, mut tree, mut store, mut mount) = crate::common::mount(source, "Main", store);
+    let mut text = TextLayoutCache::new();
+    let root = mount.root();
+    let input = fret_data::frame::SurfaceFrameInput::new(
+        root,
+        fret_core::layout::ViewportMetrics::new([240.0, 60.0]),
+        1.0,
+        0.0,
+    );
+    let result = fret_base::UiSurfaceRuntime::new(
+        fret_data::frame::SurfaceFrame {
+            tree: &mut tree,
+            store: &mut store,
+            text: &mut text,
+            paint_cache: &mut Default::default(),
+            draw_list: &mut Default::default(),
+        },
+        &mut base,
+    )
+    .step(input, [&mut mount])
+    .unwrap();
+    let marker = crate::fixture::find_by_key(&tree, &store, &mount, root, "marker").unwrap();
+    let first = mount.named_node("first").unwrap();
+    let bounds = tree.bounds(marker).unwrap();
+    let header = tree.bounds(first).unwrap();
+    assert!(
+        tree.is_painted(marker),
+        "indicator must become painted on mount"
+    );
+    assert_eq!(bounds.x, header.x);
+    assert_eq!(bounds.width, header.width);
+    assert_eq!(
+        bounds.height, 2.0,
+        "initial RTL reveal must re-run layout so indicator keeps its 2px authored height"
+    );
+    assert!(
+        !result.motion_busy,
+        "initial RTL indicator reveal must not start a bogus slide animation"
+    );
+}
+
+#[test]
+fn manual_single_sync_layout_then_tab_switch_keeps_first_transition_animation() {
+    let mut store = DataStore::new();
+    let sel = store.path("selected");
+    assert!(store.set(sel, "a".into()));
+    let source = r#"@fret(1)
+extern selected: String
+export component Main() {
+    tabs(key: "tabs", value: selected, indicator_duration: 160) {
+        row(key: "strip", w: 220px, h: 40px, pad: 4px) as export part strip {
+            flow(dir: .row, w: .fit, h: 100%, gap: 4px) {
+                row &first(item_key: "a", w: 72px, h: 28px) as export part tab
+                row &second(item_key: "b", w: 72px, h: 28px) as export part tab
+                frame(key: "marker", w: 0px, h: 2px, bg: #2563EB, hit: .none) as export part indicator
+            }
+        }
+    }
+}"#;
+    let (mut base, mut tree, mut store, mut mount) = crate::common::mount(source, "Main", store);
+    let mut text = TextLayoutCache::new();
+    let viewport = fret_core::layout::ViewportMetrics::new([240.0, 60.0]);
+    // Single manual layout + sync_layout (unhides indicator, without running a second pass yet).
+    tree.layout(fret_core::layout::LayoutPass::new(viewport).with_text(&mut text, 1.0));
+    base.sync_layout_with_text(&mut tree, &mut text);
+    // Immediately switch to tab "b" before any second layout pass on "a".
+    assert!(store.set(sel, "b".into()));
+    let input = fret_data::frame::SurfaceFrameInput::new(mount.root(), viewport, 1.0, 0.0);
+    let result = fret_base::UiSurfaceRuntime::new(
+        fret_data::frame::SurfaceFrame {
+            tree: &mut tree,
+            store: &mut store,
+            text: &mut text,
+            paint_cache: &mut Default::default(),
+            draw_list: &mut Default::default(),
+        },
+        &mut base,
+    )
+    .step(input, [&mut mount])
+    .unwrap();
+    assert!(
+        result.motion_busy,
+        "switching to a different header after a single manual sync_layout must still animate"
+    );
+}
+
+#[test]
 fn middle_release_uses_the_pressed_logical_key() {
     let mut ui = Ui::new(TABS);
     let node = ui.node("a");

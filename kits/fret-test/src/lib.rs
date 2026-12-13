@@ -460,6 +460,11 @@ impl FretTester {
         self.force_extract = true;
         &mut self.text
     }
+
+    pub fn tree_and_text_cache(&mut self) -> (&UiTree, &mut TextLayoutCache) {
+        self.force_extract = true;
+        (&self.tree, &mut self.text)
+    }
     /// Updates the logical viewport and its `$env` dimensions, insets, and breakpoint.
     pub fn set_viewport(&mut self, viewport: ViewportMetrics) {
         if self.viewport != viewport {

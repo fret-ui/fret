@@ -1,6 +1,8 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
+import { AppTextSkin } from "./button.fret"
+
 import { Icon, Icons } from "@fret_ui/icons"
 
 skin ProgressTrackSkin {
@@ -25,6 +27,7 @@ export component ProgressBar(
     col(
         w: 100%,
         gap: $AppTokens.space.xs,
+        skin: AppTextSkin,
         text_style: $AppTokens.font.body,
         ...root,
         role: .progressbar,
@@ -140,6 +143,7 @@ export component Meter(
     col(
         w: 100%,
         gap: $AppTokens.space.xs,
+        skin: AppTextSkin,
         text_style: $AppTokens.font.body,
         ...root,
         value: value,
@@ -197,6 +201,7 @@ export component SparkBar(
         w: .fit,
         align_y: .center,
         gap: $AppTokens.space.sm,
+        skin: AppTextSkin,
         ...root,
         role: .meter,
         a11y_label: label,
@@ -240,6 +245,7 @@ export component CapacityMeter(
     col(
         w: 100%,
         gap: $AppTokens.space.xs,
+        skin: AppTextSkin,
         ...root,
         role: .meter,
         a11y_label: label,

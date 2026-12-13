@@ -14,6 +14,8 @@ export component Story() {
         pad: 20dp,
         gap: 12dp,
         bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
     ) {
         app::Breadcrumb(items: [{ id: 1u64, label: "Projects" }, { id: 2u64, label: "Atlas" }])
         row(align_y: .center, gap: 8dp) {

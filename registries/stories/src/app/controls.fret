@@ -26,6 +26,8 @@ export component Story() {
         pad: 20dp,
         gap: 12dp,
         bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
     ) {
         app::Input(label: "Project name", value <=> name)
         app::InputGroup(prefix_text: "Workspace")

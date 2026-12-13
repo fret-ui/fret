@@ -3,7 +3,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
-import { FocusSkin } from "./button.fret"
+import { AppTextSkin, FocusSkin } from "./button.fret"
 
 skin SliderThumbSkin(invalid: Bool = false) {
     bg: $AppTokens.surface.raised
@@ -49,6 +49,7 @@ export component Slider<T>(
     col(
         w: 100%,
         gap: $AppTokens.space.xs,
+        skin: AppTextSkin,
         ...root,
         value <=> value,
         min: min,

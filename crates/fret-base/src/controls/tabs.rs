@@ -1051,6 +1051,7 @@ pub(crate) struct Indicator {
     transformed: bool,
     axis: usize,
     forward: bool,
+    revealed: bool,
     marker: Option<OccupantId>,
 }
 
@@ -1077,6 +1078,7 @@ impl Indicator {
         }
         self.edges = None;
         self.anchor = None;
+        self.revealed = false;
     }
 
     pub fn sync_target(
@@ -1094,6 +1096,7 @@ impl Indicator {
         let axis = usize::from(orientation == Orientation::Vertical);
         let header_id = tree.occupant_id(header)?;
         let (layout, target) = self.target_edges(tree, node, header, axis)?;
+        let same_header = self.anchor.is_some_and(|anchor| anchor.header == header_id);
         let anchor_changed = self.axis != axis
             || self
                 .anchor
@@ -1106,8 +1109,10 @@ impl Indicator {
             });
         }
         let moving = self.moving();
+        let painted = tree.is_painted(node);
         if let Some(edges) = &mut self.edges
             && self.axis == axis
+            && (self.revealed || !same_header)
         {
             if edges
                 .iter()
@@ -1130,6 +1135,7 @@ impl Indicator {
         } else {
             self.edges = Some(target.map(|to| SpringState::new(to, to)));
         }
+        self.revealed = painted;
         self.axis = axis;
         if self.duration.is_zero() || tree.reduced_motion() {
             self.settle();

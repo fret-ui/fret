@@ -3,7 +3,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { AppControl } from "./button.fret"
+import { AppTextSkin, AppControl } from "./button.fret"
 
 import { FieldSkin } from "./field.fret"
 
@@ -99,7 +99,7 @@ component CommandPaletteSurface(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event dismiss()
-    col(w: 100%, gap: $AppTokens.space.sm, ...root, backdrop_blur: backdrop_blur)
+    col(w: 100%, gap: $AppTokens.space.sm, skin: AppTextSkin, ...root, backdrop_blur: backdrop_blur)
         as export part root: Skin<Paint> {
         slot trigger
         if embedded {

@@ -9,7 +9,13 @@ import { AppTokens } from "./support/gallery_palette/index.fret"
 export import "./support/themes/index.fret"
 
 export component Story() {
-    col(w: 100%, h: clamp(100vh, .fit, .unbounded), bg: $AppTokens.surface.base) {
+    col(
+        w: 100%,
+        h: clamp(100vh, .fit, .unbounded),
+        bg: $AppTokens.surface.base,
+        color: $AppTokens.text.primary,
+        text_style: $AppTokens.font.body,
+    ) {
         CollectionsPage()
     }
 }
