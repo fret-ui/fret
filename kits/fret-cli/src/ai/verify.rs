@@ -27,7 +27,7 @@ use crate::{
 use super::{ReadSet, builtin_sources, json_output, print_json};
 
 pub(crate) const USAGE: &str = "Usage: fret apply-and-verify <entry.fret> \
-(--edits <batch.json|-> | --ops <protocol-2-batch.json|->) [--verify <entry.fret>]... \
+(--edits <batch.json|-> | --ops <protocol-1-batch.json|->) [--verify <entry.fret>]... \
 [--entry <component>] [--size <width>x<height>] [--data <mock.json>] [--root <dir>] \
 [--package @org/pkg=<dir>]... [--catalog <path>] [--format human|json]";
 

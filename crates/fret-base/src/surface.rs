@@ -52,6 +52,7 @@ pub struct UiSurfaceRuntime<'a> {
     published: Option<PublishedBatch>,
     flushed: bool,
     retired_bundles: SmallVec<[InstanceId; 4]>,
+    pending_complete_wakes: SmallVec<[NodeId; 2]>,
 }
 
 impl<'a> UiSurfaceRuntime<'a> {
@@ -72,6 +73,7 @@ impl<'a> UiSurfaceRuntime<'a> {
             published: None,
             flushed: false,
             retired_bundles: SmallVec::new(),
+            pending_complete_wakes: SmallVec::new(),
         }
     }
 
@@ -146,6 +148,7 @@ impl<'a> UiSurfaceRuntime<'a> {
             .environment
             .and_then(|environment| environment.surface.reduced_motion)
             .unwrap_or_else(|| self.frame.tree.reduced_motion());
+        self.controls.defer_typewriter_wakes = true;
         if let Some(clock) = self.clock {
             if let Some(input) = self.metrics {
                 input.with_clock(clock).catch_up_motion(self.frame.tree);
@@ -173,6 +176,12 @@ impl<'a> UiSurfaceRuntime<'a> {
                 dt,
                 reduced_motion,
             );
+        }
+        self.controls.defer_typewriter_wakes = false;
+        for node in self.controls.deferred_typewriter_wakes.drain(..) {
+            if !self.pending_complete_wakes.contains(&node) {
+                self.pending_complete_wakes.push(node);
+            }
         }
         self.advanced = true;
     }
@@ -561,6 +570,11 @@ impl<'a> UiSurfaceRuntime<'a> {
                 .as_mut()
                 .map(|(instance, controls)| (*instance, &mut **controls)),
         );
+        let drained_actions = !layout_feedback
+            && match self.mode {
+                PublicationMode::Host { capture } => capture,
+                _ => publish_actions,
+            };
         let batch = if layout_feedback {
             store
                 .publish_mount_layout_feedback(
@@ -571,10 +585,6 @@ impl<'a> UiSurfaceRuntime<'a> {
                 )
                 .map(empty_batch)
         } else {
-            let drain_actions = match self.mode {
-                PublicationMode::Host { capture } => capture,
-                _ => publish_actions,
-            };
             store.publish_mounts_and_bundles_for_frame(
                 tree,
                 mounts.iter_mut().map(|mount| &mut **mount),
@@ -584,7 +594,7 @@ impl<'a> UiSurfaceRuntime<'a> {
                     frame_epoch: epoch,
                     environment: self.environment,
                 },
-                drain_actions,
+                drained_actions,
                 &mut publication,
             )
         };
@@ -612,6 +622,13 @@ impl<'a> UiSurfaceRuntime<'a> {
                 self.published = Some(batch);
             }
             batch = effects;
+        }
+        if drained_actions {
+            for node in self.pending_complete_wakes.drain(..) {
+                tree.retire_anim_frame_request(node);
+            }
+        } else if !layout_feedback {
+            self.pending_complete_wakes.clear();
         }
         if previous_reduced_motion != tree.reduced_motion() {
             publication.refresh_motion_preferences(tree);

@@ -309,10 +309,9 @@ impl BaseRuntime {
                             Some(host.measure(tree, None, row_height).offset)
                         })
                         .unwrap_or_else(|| tree.scroll_offset_f64(viewport)[1]);
-                    let measured = tree
-                        .style(viewport)
-                        .filter(|style| style.h == height)
-                        .and_then(|_| tree.scroll_viewport_rect(viewport))
+                    let measured = (RowHost::resolved_height(tree, viewport) == height)
+                        .then(|| tree.scroll_viewport_rect(viewport))
+                        .flatten()
                         .map(|rect| rect.height);
                     (offset, measured)
                 });

@@ -14,15 +14,15 @@ publish = false
 resolver = "2"
 
 [dependencies]
-fret-data = { version = "0.2.0", path = "../../crates/fret-data", default-features = false }
-fret-render = { version = "0.2.0", path = "../../crates/fret-render" }
-fret-wgpu = { version = "0.2.0", path = "../../crates/fret-wgpu" }
+fret-data = { version = "0.1.0", path = "../../crates/fret-data", default-features = false }
+fret-render = { version = "0.1.0", path = "../../crates/fret-render" }
+fret-wgpu = { version = "0.1.0", path = "../../crates/fret-wgpu" }
 wgpu = { version = "30.0.2", default-features = false }
 
 [dev-dependencies]
-fret-compiler = { version = "0.2.0", path = "../../crates/fret-compiler" }
-fret-core = { version = "0.2.0", path = "../../crates/fret-core" }
-fret-data = { version = "0.2.0", path = "../../crates/fret-data", default-features = false, features = ["hot-reload"] }
+fret-compiler = { version = "0.1.0", path = "../../crates/fret-compiler" }
+fret-core = { version = "0.1.0", path = "../../crates/fret-core" }
+fret-data = { version = "0.1.0", path = "../../crates/fret-data", default-features = false, features = ["hot-reload"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 wgpu = { version = "30.0.2", default-features = false, features = ["noop"] }

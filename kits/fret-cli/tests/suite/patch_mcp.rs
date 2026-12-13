@@ -46,7 +46,7 @@ fn state_op(document: &str, name: &str, old: &str, new: &str) -> Value {
 }
 
 fn batch(baseline: &Value, operation: Value) -> Value {
-    json!({"protocol":2, "baseline":baseline, "ops":[operation]})
+    json!({"protocol":1, "baseline":baseline, "ops":[operation]})
 }
 
 fn cli_baseline(root: &Path, more: &[&str]) -> Value {

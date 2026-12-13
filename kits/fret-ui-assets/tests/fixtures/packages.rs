@@ -1,3 +1,8 @@
+#![allow(
+    dead_code,
+    reason = "Shared by integration test binaries with different entry points"
+)]
+
 use std::{path::Path, sync::OnceLock};
 
 use fret_core::NodeId;

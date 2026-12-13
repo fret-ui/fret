@@ -1,7 +1,7 @@
 # Settings starter
 
 Run these commands from this directory with Rust 1.100 or later. The project pins
-Fret to `0.2.0` and uses the local checkout so changes to the native host can be
+Fret to `0.1.0` and uses the local checkout so changes to the native host can be
 tested before publication.
 
 ```sh

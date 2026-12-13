@@ -558,6 +558,8 @@ pub struct BaseRuntime {
     tab_close_presses: FxHashMap<(NodeId, PointerContact), tabs::MiddleTabPress>,
     radials: FxHashMap<PointerContact, ControlId>,
     radial_aims: FxHashMap<(NodeId, SeatId), SmallVec<[ControlId; 1]>>,
+    pub(crate) defer_typewriter_wakes: bool,
+    pub(crate) deferred_typewriter_wakes: SmallVec<[NodeId; 2]>,
     radial_triggers: FxHashMap<(SeatId, fret_core::input::GamepadAxis), menus::RadialTriggerPress>,
     picked_transfers: FxHashSet<ControlId>,
     menu_key_entries: FxHashMap<(NodeId, SeatId), menus::MenuKeyEntry>,
@@ -1407,6 +1409,13 @@ impl BaseRuntime {
         }
         affected.extend(self.controls_with_readbacks.iter().copied().filter(|&id| {
             self.control_owned_by(id, instance) && self.controls[id].port.writes_locally(store)
+        }));
+        affected.extend(self.ranges.iter().copied().filter(|&id| {
+            self.control_owned_by(id, instance)
+                && matches!(
+                    &self.controls[id].behavior,
+                    Behavior::Range(range) if range.split_layout_stale(tree)
+                )
         }));
         if (!delta.props_changed.is_empty()
             || !delta.spawned.is_empty()

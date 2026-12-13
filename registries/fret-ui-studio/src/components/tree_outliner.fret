@@ -174,14 +174,7 @@ export(package) component WorkbenchOutlinerPoolRow() {
 component OutlinerInlineRows(label: String, inout selection: List<RowKey> = []) wraps headless::Listbox {
     event change(keys: List<RowKey>)
 
-    col(
-        w: 1fr,
-        h: .fit,
-        key: "outline-inline",
-        value: selection,
-        multiple: true,
-        a11y_label: label,
-    )
+    col(w: 1fr, h: .fit, key: "outline-inline", value: selection, multiple: true, a11y_label: label)
         as export part content: Skin<Layout, Paint> {
         on change(keys) => {
             emit write_intent(selection, keys)
@@ -274,7 +267,7 @@ export component TreeOutliner(
         } else {
             tree_view &outline(
                 w: 1fr,
-                h: 1fr,
+                h: view_height,
                 key: "outline",
                 read_only: suspended,
                 value <=>? selection,
@@ -301,7 +294,7 @@ export component TreeOutliner(
                 }
                 scroll_view(
                     w: 1fr,
-                    h: view_height,
+                    h: 100%,
                     axis: .y,
                     bg: $StudioTokens.surface.track,
                     key: "rows",

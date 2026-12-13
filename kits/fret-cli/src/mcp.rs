@@ -579,7 +579,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "fret_apply_and_verify",
-            "Publish a revision-pinned source edit or Protocol 2 patch only after CPU verification passes.",
+            "Publish a revision-pinned source edit or Protocol 1 patch only after CPU verification passes.",
             &["entry"],
             json!({
                 "entry":string(), "template":string(), "data":object(),
@@ -592,7 +592,7 @@ fn tools() -> Vec<Value> {
                         }}}}}
                 }},
                 "ops":{"type":"object","required":["protocol","baseline","ops"],"additionalProperties":false,
-                    "properties":{"protocol":{"const":2},"baseline":string(),"ops":{"type":"array","items":object()}}}
+                    "properties":{"protocol":{"const":1},"baseline":string(),"ops":{"type":"array","items":object()}}}
             }),
         ),
         tool(
@@ -609,9 +609,9 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "patch_sandbox",
-            "Inspect the baseline, apply a Protocol 2 patch batch, or roll back the latest draft.",
+            "Inspect the baseline, apply a Protocol 1 patch batch, or roll back the latest draft.",
             &["entry"],
-            json!({"entry":string(), "template":string(), "data":object(), "options":object(), "baseline":string(), "ops":{"type":"object","required":["protocol","baseline","ops"],"additionalProperties":false,"properties":{"protocol":{"const":2},"baseline":string(),"ops":{"type":"array","items":object()}}}, "writable":{"type":"array","items":string()}, "rollback":boolean()}),
+            json!({"entry":string(), "template":string(), "data":object(), "options":object(), "baseline":string(), "ops":{"type":"object","required":["protocol","baseline","ops"],"additionalProperties":false,"properties":{"protocol":{"const":1},"baseline":string(),"ops":{"type":"array","items":object()}}}, "writable":{"type":"array","items":string()}, "rollback":boolean()}),
         ),
         tool(
             "preview_check",

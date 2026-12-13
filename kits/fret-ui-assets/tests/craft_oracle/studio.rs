@@ -784,3 +784,58 @@ export component Scene() {{
         );
     }
 }
+
+#[test]
+fn tree_outliner_enforces_pre_layout_virtual_row_capacity_for_fixed_view_height() {
+    let rows: Vec<_> = (1u64..=6)
+        .map(|id| TreeRow::new_typed(id, format!("Object {id}")))
+        .collect();
+    for (capacity, expect_ok) in [(3usize, false), (12usize, true)] {
+        let mut store = DataStore::new();
+        let selected = store.path("selection");
+        assert!(store.set(selected, UiValue::from(Vec::<UiValue>::new())));
+        let source = format!(
+            r#"@fret(1)
+import {{ TreeOutliner, StudioTokens, studio_dark }} from "@fret_ui/studio"
+extern selection: List<RowKey>
+export component Scene() {{
+    col(w: 100%, h: 100%, bg: $StudioTokens.surface.panel) @theme(apply: studio_dark) {{
+        TreeOutliner(selection <=> selection, view_height: 144px, row_capacity: {capacity})
+    }}
+}}
+"#
+        );
+        // Intentionally submit rows before the first layout pass to verify pre-layout capacity checks.
+        let mut ui = FretTester::mount_with_store(
+            package_fixtures::fixture(&source),
+            "Scene",
+            (320.0, 240.0),
+            &fret_tooling::standard_tags(),
+            store,
+        )
+        .unwrap();
+        let outline = ui.tree.find_by_key(ui.root(), "outline").unwrap();
+        let control = ui.base.control(outline).unwrap();
+        let result = ui
+            .with_mount(|tree, store, base, _| {
+                base.set_tree_view_rows_by_key(tree, store, control, rows.clone())
+            })
+            .unwrap();
+        if expect_ok {
+            assert!(
+                result.is_ok(),
+                "row_capacity={capacity} should fit 144px viewport before first layout: {result:?}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    result,
+                    Err(fret_base::TreeViewError::Pool(
+                        fret_data::patch::VirtualRowPoolError::Capacity(_)
+                    ))
+                ),
+                "row_capacity={capacity} must reject 6 rows in 144px viewport before first layout, got {result:?}"
+            );
+        }
+    }
+}

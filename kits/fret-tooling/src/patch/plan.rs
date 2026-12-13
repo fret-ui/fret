@@ -14,8 +14,8 @@ pub fn plan_patch(
     batch: &PatchBatch,
     validate: Option<&mut SemanticValidator<'_>>,
 ) -> Result<PatchPlan> {
-    if batch.protocol != 2 {
-        return Err(conflict("expected PatchOp protocol 2"));
+    if batch.protocol != 1 {
+        return Err(conflict("expected PatchOp protocol 1"));
     }
     let baseline = snapshot.baseline();
     if batch.baseline != baseline {

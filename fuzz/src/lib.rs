@@ -138,7 +138,7 @@ pub fn patch_batch(input: &[u8]) -> Option<Result<(), Vec<ValidationIssue>>> {
             tag_scopes,
         };
         let batch = PatchBatch {
-            protocol: 2,
+            protocol: 1,
             baseline: snapshot.baseline(),
             ops,
         };

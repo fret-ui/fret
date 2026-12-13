@@ -858,6 +858,42 @@ impl Rows {
 }
 
 impl RowHost {
+    pub(super) fn resolved_height(tree: &UiTree, viewport: NodeId) -> Option<AxisSizing> {
+        let style = tree.style(viewport)?;
+        let height = style
+            .h
+            .or_else(|| (style.height != Length::Auto).then_some(AxisSizing::Fixed(style.height)));
+        let Some(AxisSizing::Percent(percent)) = height else {
+            return height;
+        };
+        if !percent.is_finite() || percent <= 0.0 {
+            return height;
+        }
+        let parent = tree
+            .parent(viewport)
+            .and_then(|parent| tree.style(parent))?;
+        let parent_height = match parent.h {
+            Some(AxisSizing::Fixed(Length::Px(px)) | AxisSizing::Length(Length::Px(px)))
+                if px.is_finite() && px > 0.0 =>
+            {
+                px
+            }
+            None => match parent.height {
+                Length::Px(px) if px.is_finite() && px > 0.0 => px,
+                _ => return height,
+            },
+            _ => return height,
+        };
+        let inset = |len: Length| match len {
+            Length::Px(px) if px.is_finite() => px.max(0.0),
+            _ => 0.0,
+        };
+        let border = parent.border_width.max(0.0) * 2.0;
+        let padding = inset(parent.padding.top) + inset(parent.padding.bottom);
+        let inner = (parent_height - border - padding).max(0.0);
+        Some(AxisSizing::Fixed(Length::Px(inner * (percent / 100.0))))
+    }
+
     pub(super) fn extent(
         measured: Option<f32>,
         sizing: Option<AxisSizing>,
@@ -880,7 +916,7 @@ impl RowHost {
         let measured = tree.scroll_viewport_rect(self.viewport);
         let extent = Self::extent(
             measured.map(|rect| rect.height),
-            tree.style(self.viewport).and_then(|style| style.h),
+            Self::resolved_height(tree, self.viewport),
             row_height,
         );
         let origin = canvas

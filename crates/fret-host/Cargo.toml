@@ -75,7 +75,7 @@ dockspace = { version = "0.4.1", default-features = false, features = ["serde"] 
 fontique = { version = "0.14", default-features = false, features = ["std"], optional = true }
 fonttide = { version = "0.3.0", default-features = false, features = ["platform-query"], optional = true }
 fret-devtools = { workspace = true, optional = true }
-fret-dockspace = { version = "0.2.0", path = "../../kits/fret-dockspace" }
+fret-dockspace = { version = "0.1.0", path = "../../kits/fret-dockspace" }
 fret-wgpu = { workspace = true, optional = true }
 notify = { version = "9", default-features = false, features = ["macos_fsevent"], optional = true }
 pollster = { workspace = true, optional = true }

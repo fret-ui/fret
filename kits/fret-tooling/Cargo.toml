@@ -15,7 +15,7 @@ fret-base.workspace = true
 fret-compiler.workspace = true
 fret-core.workspace = true
 fret-data.workspace = true
-fret-datetime = { version = "0.2.0", path = "../fret-datetime" }
+fret-datetime = { version = "0.1.0", path = "../fret-datetime" }
 fret-devtools.workspace = true
 fret-grid.workspace = true
 fret-inspector.workspace = true

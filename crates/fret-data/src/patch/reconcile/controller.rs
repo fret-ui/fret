@@ -761,6 +761,37 @@ impl<'a> ControllerCandidate<'a> {
         mount: &'a MountedBlueprint,
         store: &mut DataStore,
     ) -> Option<(Option<NodeId>, Option<fret_core::layout::AxisSizing>)> {
+        let resolve_percent =
+            |height: Option<fret_core::layout::AxisSizing>, parent: Option<&NodeStyle>| {
+                use fret_core::layout::{AxisSizing, Length};
+                let Some(AxisSizing::Percent(percent)) = height else {
+                    return height;
+                };
+                if !percent.is_finite() || percent <= 0.0 {
+                    return height;
+                }
+                let Some(parent) = parent else {
+                    return height;
+                };
+                let parent_height = match parent.h {
+                    Some(
+                        AxisSizing::Fixed(Length::Px(px)) | AxisSizing::Length(Length::Px(px)),
+                    ) if px.is_finite() && px > 0.0 => px,
+                    None => match parent.height {
+                        Length::Px(px) if px.is_finite() && px > 0.0 => px,
+                        _ => return height,
+                    },
+                    _ => return height,
+                };
+                let inset = |len: Length| match len {
+                    Length::Px(px) if px.is_finite() => px.max(0.0),
+                    _ => 0.0,
+                };
+                let border = parent.border_width.max(0.0) * 2.0;
+                let padding = inset(parent.padding.top) + inset(parent.padding.bottom);
+                let inner = (parent_height - border - padding).max(0.0);
+                Some(AxisSizing::Fixed(Length::Px(inner * (percent / 100.0))))
+            };
         #[cfg(feature = "source")]
         if let CandidateSite::Bundle(bundle, root) = self.site {
             let CandidateSite::Bundle(_, part) = part.site else {
@@ -771,8 +802,17 @@ impl<'a> ControllerCandidate<'a> {
             })
             .find_map(|id| {
                 let style = bundle.tree().style(id)?;
-                (style.overflow_y == fret_core::layout::Overflow::Scroll)
-                    .then_some((bundle.previous(id), style.h))
+                (style.overflow_y == fret_core::layout::Overflow::Scroll).then(|| {
+                    let parent = bundle
+                        .tree()
+                        .parent(id)
+                        .and_then(|p| bundle.tree().style(p));
+                    let raw = style.h.or_else(|| {
+                        (style.height != fret_core::layout::Length::Auto)
+                            .then_some(fret_core::layout::AxisSizing::Fixed(style.height))
+                    });
+                    (bundle.previous(id), resolve_percent(raw, parent.as_ref()))
+                })
             });
         }
         let path = part.path.strip_prefix(self.path.as_slice())?;
@@ -784,6 +824,7 @@ impl<'a> ControllerCandidate<'a> {
             path: self.path.clone(),
         };
         let mut viewport = None;
+        let mut parent_style: Option<NodeStyle> = None;
         for index in path.iter().copied().map(Some).chain([None]) {
             let desired = current.desired()?;
             let mut style = NodeStyle::default();
@@ -791,20 +832,34 @@ impl<'a> ControllerCandidate<'a> {
                 .map(|[_, vertical]| vertical)
                 .unwrap_or_default();
             for (_, Property(key, value, _)) in desired.node.properties() {
-                if matches!(key.as_str(), "overflow" | "overflow-y" | "height" | "h") {
+                if matches!(
+                    key.as_str(),
+                    "overflow"
+                        | "overflow-y"
+                        | "height"
+                        | "h"
+                        | "border-width"
+                        | "padding"
+                        | "padding-top"
+                        | "padding-bottom"
+                        | "pad"
+                        | "pad-y"
+                ) {
                     let value = value.evaluate(store, desired.node.max_string_bytes);
                     style::apply_node_style_property(&mut style, key, &value);
                 }
             }
             if style.overflow_y == fret_core::layout::Overflow::Scroll {
+                let raw = style.h.or_else(|| {
+                    (style.height != fret_core::layout::Length::Auto)
+                        .then_some(fret_core::layout::AxisSizing::Fixed(style.height))
+                });
                 viewport = Some((
                     current.previous,
-                    style.h.or_else(|| {
-                        (style.height != fret_core::layout::Length::Auto)
-                            .then_some(fret_core::layout::AxisSizing::Fixed(style.height))
-                    }),
+                    resolve_percent(raw, parent_style.as_ref()),
                 ));
             }
+            parent_style = Some(style);
             if let Some(index) = index {
                 current = Self::siblings(
                     tree,

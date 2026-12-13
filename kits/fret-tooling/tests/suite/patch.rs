@@ -54,7 +54,7 @@ fn local_snapshot() -> PatchSnapshot {
 
 fn change_count(snapshot: &PatchSnapshot, document: &str) -> PatchBatch {
     PatchBatch {
-        protocol: 2,
+        protocol: 1,
         baseline: snapshot.baseline(),
         ops: vec![PatchOp::UpdateState {
             target: PatchTarget {
@@ -219,5 +219,16 @@ fn checked_package_patch_and_impact_use_manifest_exports() {
     assert!(matches!(
         plan_patch(&snapshot, &batch, Some(&mut |candidate| load(candidate, &private).map(|_| sha256(private.as_bytes())))),
         Err(PatchError::Conflict(message)) if message.contains("E603")
+    ));
+}
+
+#[test]
+fn rejects_unsupported_patch_protocol_version() {
+    let snapshot = local_snapshot();
+    let mut batch = change_count(&snapshot, "model.fret");
+    batch.protocol = 2;
+    assert!(matches!(
+        plan_patch(&snapshot, &batch, None),
+        Err(PatchError::Conflict(message)) if message.contains("expected PatchOp protocol 1")
     ));
 }

@@ -76,7 +76,7 @@ fn absent() -> PatchExpect {
 
 fn batch(snapshot: &PatchSnapshot, ops: Vec<PatchOp>) -> PatchBatch {
     PatchBatch {
-        protocol: 2,
+        protocol: 1,
         baseline: snapshot.baseline(),
         ops,
     }
@@ -148,7 +148,7 @@ fn property_patch_uses_protocol_example_and_one_changed_byte() {
     assert_eq!(edits[0].end - edits[0].start, 1);
     let snapshot = snapshot(BASE);
     let json = format!(
-        r#"{{"protocol":2,"baseline":"{}","ops":[{{"op":"SetProperty","target":{{"document":"{URI}","owner":"Dialog","site":["&panel"],"kind":"node"}},"slot":{{"kind":"actual","property":"opacity"}},"expect":{{"presence":"present","declaration":"opacity: 0.8","binding":"fixed"}},"replacement":"opacity: 0.9"}}]}}"#,
+        r#"{{"protocol":1,"baseline":"{}","ops":[{{"op":"SetProperty","target":{{"document":"{URI}","owner":"Dialog","site":["&panel"],"kind":"node"}},"slot":{{"kind":"actual","property":"opacity"}},"expect":{{"presence":"present","declaration":"opacity: 0.8","binding":"fixed"}},"replacement":"opacity: 0.9"}}]}}"#,
         snapshot.baseline()
     );
     assert_eq!(

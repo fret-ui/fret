@@ -336,7 +336,7 @@ fn score_first_attempts(corpus: &Corpus, scratch: &Path, candidates: &Path) {
 fn read_corpus() -> Corpus {
     let corpus: Corpus =
         serde_json::from_str(include_str!("../../../docs/ai-authoring-eval/cases.json")).unwrap();
-    assert_eq!(corpus.version, 2);
+    assert_eq!(corpus.version, 1);
     assert_eq!(corpus.tasks.len(), 15);
     let mut ids = BTreeSet::new();
     for task in &corpus.tasks {
@@ -502,7 +502,7 @@ fn verify_contract(
         ..Default::default()
     };
     let bindings = fret_bindgen::generate(&blueprint, &options)?;
-    let entry_value = format!(": &str = {:?};", task.entry);
+    let entry_value = format!(": &::core::primitive::str = {:?};", task.entry);
     let generated_entry = bindings
         .code
         .split_once("impl Entries {")

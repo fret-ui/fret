@@ -34,7 +34,7 @@ ttf-noto-sans.workspace = true
 wgpu = { workspace = true, optional = true }
 fluent-syntax = "0.12"
 fret-base.workspace = true
-fret-bindgen = { version = "0.2.0", path = "../fret-bindgen" }
+fret-bindgen = { version = "0.1.0", path = "../fret-bindgen" }
 fret-data.workspace = true
 fret-ui-assets.workspace = true
 serde.workspace = true

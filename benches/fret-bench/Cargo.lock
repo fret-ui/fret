@@ -3648,7 +3648,7 @@ dependencies = [
 
 [[package]]
 name = "fret-a11y"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "accesskit 0.25.2",
  "fret-core",
@@ -3657,7 +3657,7 @@ dependencies = [
 
 [[package]]
 name = "fret-base"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-core",
  "fret-data",
@@ -3671,7 +3671,7 @@ dependencies = [
 
 [[package]]
 name = "fret-bench"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_consumer",
@@ -3706,7 +3706,7 @@ dependencies = [
 
 [[package]]
 name = "fret-canvas"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-core",
  "fret-render",
@@ -3714,7 +3714,7 @@ dependencies = [
 
 [[package]]
 name = "fret-compiler"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-loader",
  "fret-syntax",
@@ -3725,7 +3725,7 @@ dependencies = [
 
 [[package]]
 name = "fret-core"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "fret-render",
@@ -3744,7 +3744,7 @@ dependencies = [
 
 [[package]]
 name = "fret-cpu"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-render",
  "rustc-hash 2.1.4",
@@ -3752,7 +3752,7 @@ dependencies = [
 
 [[package]]
 name = "fret-data"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-compiler",
  "fret-core",
@@ -3769,7 +3769,7 @@ dependencies = [
 
 [[package]]
 name = "fret-game"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "fret-base",
@@ -3784,11 +3784,11 @@ dependencies = [
 
 [[package]]
 name = "fret-loader"
-version = "0.2.0"
+version = "0.1.0"
 
 [[package]]
 name = "fret-render"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "png 0.18.1",
@@ -3800,11 +3800,11 @@ dependencies = [
 
 [[package]]
 name = "fret-syntax"
-version = "0.2.0"
+version = "0.1.0"
 
 [[package]]
 name = "fret-wgpu"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "etagere 0.3.1",

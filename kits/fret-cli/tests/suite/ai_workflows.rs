@@ -158,7 +158,7 @@ export component Main() {
 }
 
 #[test]
-fn applies_a_protocol_two_patch_through_the_same_verifier() {
+fn applies_a_protocol_one_patch_through_the_same_verifier() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let source = r##"@fret(1)
@@ -171,7 +171,7 @@ export component Main() {
 "##;
     fs::write(root.join("main.fret"), source).unwrap();
     let current = report(root, &["patch", "main.fret", "--format=json"], true);
-    let batch = json!({"protocol":2,"baseline":current["baseline"],"ops":[{
+    let batch = json!({"protocol":1,"baseline":current["baseline"],"ops":[{
         "op":"UpdateState","target":{"document":"main.fret","owner":"$module","kind":"module"},
         "name":"title","expect":{"presence":"present","declaration":"state title: String = \"Old\""},
         "replacement":"state title: String = \"New\""

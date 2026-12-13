@@ -1,15 +1,15 @@
 # Changelog
 
-## 0.2.0
+## 0.1.0
 
-Fret `0.2.0` is a ground-up rewrite of the original `0.1.0` UI framework. It introduces a hostless, data-driven retained architecture with new Rust, `.fret`, and shader interfaces.
+Initial `0.1.0` release of Fret (`@fret(1)` / ABI v1), a hostless, data-driven retained UI architecture with compiled `.fret` modules, a unified `DrawList` ABI for CPU and GPU renderers, headless Base controls, and standalone companion kits.
 
-### Migration
+### Architecture
 
 - Use `LayoutPass` and `UiTree::dispatch` with `DispatchOptions` for layout and input. Mutate retained nodes through `NodeMut`, keep a `PaintCache` per surface, and use a separate `A11yCursor` per accessibility projection. See [engine integration](docs/engine-integration.md).
-- Rebuild custom materials with `fret_render::QUAD_SHADER_PRELUDE`. Fret uses group 0 for globals, instances, and clips; material bindings use groups 1–3. The backend targets `wgpu 30`.
-- Use compiled modules, scoped slots, part selectors, and declarative layers for authored components. Compile with `fret_base::CONTROL_TAGS` and enable mount deltas to attach the authored controls through `BaseRuntime`. See the [language reference](docs/fret-language-spec.md) and [registry guide](registries/README.md).
-- `fret-table` and `fret-grid` use the native `VirtualAxis` and shared selection state instead of `virtualizer`. `fret-test` runs without a GPU by default; enable `golden` for offscreen image assertions.
+- Build custom materials with `fret_render::QUAD_SHADER_PRELUDE`. Fret uses group 0 for globals, instances, and clips; material bindings use groups 1–3. The backend targets `wgpu 30`.
+- Use compiled `@fret(1)` modules, scoped slots, part selectors, and declarative layers for authored components. Compile with `fret_base::CONTROL_TAGS` and enable mount deltas to attach the authored controls through `BaseRuntime`. See the [language reference](docs/fret-language-spec.md) and [registry guide](registries/README.md).
+- `fret-table` and `fret-grid` use the native `VirtualAxis` and shared selection state. `fret-test` runs without a GPU by default; enable `golden` for offscreen image assertions.
 
 ### Highlights
 
