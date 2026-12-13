@@ -35,9 +35,11 @@ const CUTIN_TIME: f32 = 1.4;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(super) struct PointerAnchor(Option<[f32; 2]>);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl PointerAnchor {
     pub(super) fn reset(&mut self) {
         self.0 = None;

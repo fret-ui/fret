@@ -161,6 +161,15 @@ fn kingdoms_gpu() -> String {
 
 fn studio_scene() -> String {
     let mut source = Example::read("editor/scene.rs");
+    source.replace(
+        "use fret_core::input::CursorIcon;\nuse fret_core::{InputEvent, InputResponse, NodeId, PointerButton, UiTree};\n",
+        "",
+    );
+    source.replace("    CapturedPointer,\n", "");
+    source.replace("    drag: Option<CapturedPointer>,\n", "");
+    source.replace("            drag: None,\n", "");
+    source.take_before("    pub fn input(", "    pub fn orbit(&mut self");
+    source.take_before("#[cfg(test)]\n#[test]", "pub(super) struct SceneGpu {");
     source.take_before("pub(super) const SV_MATERIAL", "const SHADER:");
     source.replace(", MaterialId, QUAD_SHADER_PRELUDE", "");
     source.replace(
@@ -215,6 +224,8 @@ fn main() {
         "#[path = \"../support/sprite_bundle.rs\"]\nmod sprite_bundle;\nuse sprite_bundle::{SpriteBundle, encode_png};",
         "use super::sprite_bundle::{self, SpriteBundle, encode_png};",
     );
+    phantom.truncate_before("#[cfg(test)]\nmod tests {");
+    phantom.replace(", PointerPhase", "");
     let mut kingdoms = game_state(
         "three_kingdoms_menu/state.rs",
         "three_kingdoms_menu",
@@ -225,7 +236,8 @@ fn main() {
         "\"three_kingdoms_menu\", source,",
     );
     kingdoms.truncate_before("#[cfg(test)]\nmod tests {");
-    kingdoms.replace(", SeatId", "");
+    kingdoms.take_before("    pub fn wake_demand(", "    fn advance_motion(");
+    kingdoms.replace("    WakeDemand,\n", "");
     kingdoms.replace(
         "let art::SceneArt { sprites, pngs } = art::load_all_sprites()?;",
         "let art::SceneArt { sprites, pngs } = art::browser_scene_art()?;",

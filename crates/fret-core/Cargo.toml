@@ -12,13 +12,7 @@ documentation = "https://docs.rs/fret-core"
 keywords = ["ui", "retained-mode", "layout", "text", "ime"]
 categories = ["gui", "game-development"]
 description = "Hostless SoA retained UI tree, incremental layout/text/IME, headless behaviors, and input engine for Fret."
-# Unit tests also use the paint oracle suite when test-support is disabled.
-exclude = [
-    "/tests/**",
-    "!/tests/suite/",
-    "!/tests/suite/core_integration/",
-    "!/tests/suite/core_integration/paint_cache.rs",
-]
+exclude = ["/tests/"]
 
 [lints]
 workspace = true

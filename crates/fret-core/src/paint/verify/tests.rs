@@ -1,4 +1,3 @@
-#[cfg(not(feature = "test-support"))]
 use crate as fret_core;
 use allocation_counter::measure;
 use fret_core::{
