@@ -1,18 +1,25 @@
 #![forbid(unsafe_code)]
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
 use fret_base::{BaseRuntime, ControlId};
 use fret_core::{
-    ActiveInputDevice, ChangeSource, EditMode, EditPhase, InputDeviceId, InputEvent, InputResponse,
-    InputRoutePolicy, KeyCode, NodeId, PointerButton, PointerId, PseudoState, SeatId, UiAction,
-    UiTree,
+    ActiveInputDevice, ChangeSource, EditMode, EditPhase, InputDeviceId, InputEvent, InputOrigin,
+    InputResponse, InputRoutePolicy, InputRoutingVerdict, KeyCode, KeyStroke, NodeId,
+    PointerButton, PointerId, PseudoState, SeatId, UiAction, UiTree,
     input::{GamepadAxis, PhysicalSequenceId, PointerSequenceKey},
     layout::{LayoutPass, ViewportMetrics},
+    observe::{CoreFrameStats, UiObserver},
 };
 use fret_data::{DataStore, UiValue, patch::MountedBlueprint};
 
 const PLAYER: SeatId = SeatId(2);
 const FIRST_MOUSE: InputDeviceId = InputDeviceId(41);
 const SECOND_MOUSE: InputDeviceId = InputDeviceId(42);
+const KEYBOARD: InputDeviceId = InputDeviceId(43);
 const INVENTORY: &str = r#"@fret(1)
 struct Transfer { from: String; to: String }
 action picked(String)
@@ -37,7 +44,10 @@ export component Main() {
     col {
         input_capture(key: "capture", value <=> binding) {
             on cancel => emit cancelled()
-            button(key: "trigger", w: 100px, h: 32px) as export part trigger
+            col {
+                button(key: "trigger", w: 100px, h: 32px) as export part trigger
+                text_input(key: "editor", w: 100px, h: 32px)
+            }
         }
         button(key: "other", w: 100px, h: 32px)
     }
@@ -77,6 +87,7 @@ impl Scene {
         base.sync_layout(&mut tree);
         tree.set_pointer_device_seat(FIRST_MOUSE, PLAYER);
         tree.set_pointer_device_seat(SECOND_MOUSE, PLAYER);
+        tree.set_pointer_device_seat(KEYBOARD, PLAYER);
         Self {
             tree,
             store,
@@ -144,6 +155,44 @@ impl Scene {
             Default::default(),
             (Some(device), press),
         )
+    }
+
+    fn send_staged(
+        &mut self,
+        event: InputEvent,
+        pointer: (Option<InputDeviceId>, Option<PointerSequenceKey>),
+    ) -> InputResponse {
+        let root = self.mount.root();
+        let before =
+            self.base
+                .capture_input_with_sequence(&self.tree, &event, InputOrigin::Real, pointer);
+        if let Some(response) = self.base.pre_dispatch(
+            &mut self.tree,
+            &mut self.store,
+            root,
+            &event,
+            Default::default(),
+            before,
+        ) {
+            return response;
+        }
+        let mut response = self.base.dispatch_core_input_for_pointer(
+            &mut self.tree,
+            &self.store,
+            root,
+            event.clone().into(),
+            Default::default(),
+            pointer,
+        );
+        self.base.route_host_input(
+            &mut self.tree,
+            &mut self.store,
+            root,
+            &event,
+            before,
+            &mut response,
+        );
+        response
     }
 
     fn actions(&mut self) -> Vec<UiAction> {
@@ -284,6 +333,258 @@ fn raw_south_arms_capture_and_its_release_preserves_the_session() {
     );
     assert!(!scene.base.input_capture_is_armed(control));
     scene.assert_binding("Gamepad(North)", ChangeSource::Gamepad);
+    assert_release_routes(
+        &mut scene,
+        gamepad_button(KeyCode::GamepadWest, false, false),
+        gamepad_button(KeyCode::GamepadNorth, false, false),
+    );
+}
+
+#[derive(Default)]
+struct CoreDispatches(AtomicUsize);
+
+impl UiObserver for CoreDispatches {
+    fn on_frame(&self, stats: CoreFrameStats) {
+        self.0.store(stats.input_events, Ordering::Relaxed);
+    }
+}
+
+fn assert_release_routes(scene: &mut Scene, unrelated: InputEvent, captured: InputEvent) {
+    let dispatches = Arc::new(CoreDispatches::default());
+    scene.tree.set_observer(Some(dispatches.clone()));
+    let draw = fret_render::DrawList::new();
+    for (event, swallow) in [
+        (unrelated, false),
+        (captured.clone(), true),
+        (captured, false),
+    ] {
+        let response = scene.send(event);
+        scene.tree.observe_frame(&draw);
+        assert_eq!(dispatches.0.load(Ordering::Relaxed), usize::from(!swallow));
+        if swallow {
+            assert_swallowed(response);
+        }
+    }
+}
+
+fn assert_swallowed(response: InputResponse) {
+    assert!(response.consumed);
+    assert_eq!(response.verdict, InputRoutingVerdict::ControlDefault);
+    assert_eq!(response.target, None);
+}
+
+#[test]
+fn captured_pointer_release_matches_the_device_and_physical_sequence() {
+    let mut scene = Scene::new(BINDING);
+    scene.focus("trigger");
+    assert!(scene.send(confirm()).consumed);
+    assert!(scene.pointer(FIRST_MOUSE, Some(10), true, "other").consumed);
+    scene.assert_binding("Mouse(Primary)", ChangeSource::Mouse);
+    for (device, sequence) in [(SECOND_MOUSE, 10), (FIRST_MOUSE, 9)] {
+        let response = scene.pointer(device, Some(sequence), false, "other");
+        assert_ne!(response.verdict, InputRoutingVerdict::ControlDefault);
+    }
+    assert_swallowed(scene.pointer(FIRST_MOUSE, Some(10), false, "other"));
+    assert_ne!(
+        scene.pointer(FIRST_MOUSE, Some(10), false, "other").verdict,
+        InputRoutingVerdict::ControlDefault
+    );
+}
+
+#[test]
+fn staged_capture_swallows_only_the_matching_pointer_release_once() {
+    let mut scene = Scene::new(BINDING);
+    scene.focus("trigger");
+    assert!(scene.send(confirm()).consumed);
+    let point = scene.point("other");
+    let id = PointerId::Mouse;
+    let button = PointerButton::Primary;
+    let pointer = |sequence| {
+        (
+            Some(InputDeviceId::DEFAULT),
+            Some(PointerSequenceKey {
+                device: FIRST_MOUSE,
+                pointer: id,
+                button,
+                sequence: PhysicalSequenceId(sequence),
+            }),
+        )
+    };
+    assert!(
+        scene
+            .send_staged(InputEvent::PointerDown { id, button, point }, pointer(10))
+            .consumed
+    );
+    scene.assert_binding("Mouse(Primary)", ChangeSource::Mouse);
+
+    for (sequence, swallow) in [(9, false), (10, true), (10, false)] {
+        let response = scene.send_staged(
+            InputEvent::PointerUp { id, button, point },
+            pointer(sequence),
+        );
+        assert_eq!(response.seat, PLAYER);
+        if swallow {
+            assert_swallowed(response);
+        } else {
+            assert!(
+                response.suppressed,
+                "Core must reject stale sequence {sequence}"
+            );
+            assert_eq!(response.verdict, InputRoutingVerdict::CleanupOnly);
+            assert_eq!(response.pointer_device, FIRST_MOUSE);
+        }
+    }
+}
+
+#[test]
+fn gamepad_cancel_keeps_a_captured_keyboard_release() {
+    let mut scene = Scene::new(BINDING);
+    let control = scene.control("capture");
+    scene.focus("trigger");
+    assert!(scene.send(confirm()).consumed);
+    let stroke = KeyStroke::logical(KeyCode::Space, Default::default());
+    let keyboard = (Some(KEYBOARD), None);
+    assert!(
+        scene
+            .send_staged(
+                InputEvent::KeyDown {
+                    stroke: stroke.clone(),
+                    repeat: false
+                },
+                keyboard
+            )
+            .consumed
+    );
+    scene.assert_binding("Space", ChangeSource::Keyboard);
+
+    assert!(scene.send(confirm()).consumed);
+    assert!(scene.base.input_capture_is_armed(control));
+    assert!(
+        scene
+            .send(InputEvent::Cancel {
+                seat: PLAYER,
+                device: ActiveInputDevice::Gamepad
+            })
+            .consumed
+    );
+    scene.assert_trigger("cancelled", ChangeSource::Gamepad);
+    assert!(!scene.base.input_capture_is_armed(control));
+
+    scene.focus("other");
+    let dispatches = Arc::new(CoreDispatches::default());
+    scene.tree.set_observer(Some(dispatches.clone()));
+    let draw = fret_render::DrawList::new();
+    assert_swallowed(scene.send_staged(
+        InputEvent::KeyUp {
+            stroke: stroke.clone(),
+        },
+        keyboard,
+    ));
+    scene.tree.observe_frame(&draw);
+    assert_eq!(dispatches.0.load(Ordering::Relaxed), 0);
+    scene.send_staged(InputEvent::KeyUp { stroke }, keyboard);
+    scene.tree.observe_frame(&draw);
+    assert_eq!(dispatches.0.load(Ordering::Relaxed), 1);
+    assert!(scene.actions().is_empty());
+}
+
+#[test]
+fn armed_capture_yields_to_ime_in_its_inner_editor() {
+    let mut scene = Scene::new(BINDING);
+    let control = scene.control("capture");
+    let keyboard = (Some(KEYBOARD), None);
+    let space = KeyStroke::logical(KeyCode::Space, Default::default());
+    scene.focus("trigger");
+    assert!(scene.send(confirm()).consumed);
+    assert!(
+        scene
+            .send_staged(
+                InputEvent::KeyDown {
+                    stroke: space.clone(),
+                    repeat: false
+                },
+                keyboard
+            )
+            .consumed
+    );
+    scene.assert_binding("Space", ChangeSource::Keyboard);
+
+    assert!(scene.send(confirm()).consumed);
+    scene.focus("editor");
+    let editor = scene.node("editor");
+    let response = scene.send_staged(
+        InputEvent::ImePreedit {
+            text: "ni".into(),
+            selection_utf16: None,
+        },
+        keyboard,
+    );
+    assert!(response.consumed);
+    assert!(scene.base.input_capture_is_armed(control));
+    assert!(scene.tree.marked_range_utf16(editor).is_some());
+
+    assert_swallowed(scene.send_staged(InputEvent::KeyUp { stroke: space }, keyboard));
+    let enter = KeyStroke::logical(KeyCode::Enter, Default::default());
+    let response = scene.send_staged(
+        InputEvent::KeyDown {
+            stroke: enter.clone(),
+            repeat: false,
+        },
+        keyboard,
+    );
+    assert!(response.ime_owned);
+    assert_eq!(response.target, Some(editor));
+    assert!(!scene.base.input_capture_is_armed(control));
+    assert!(
+        scene
+            .send_staged(InputEvent::TextCommit("你".into()), keyboard)
+            .consumed
+    );
+    assert!(
+        scene
+            .send_staged(InputEvent::KeyUp { stroke: enter }, keyboard)
+            .ime_owned
+    );
+    assert_eq!(scene.tree.text_edit(editor).unwrap().draft(), "你");
+    scene.assert_trigger("cancelled", ChangeSource::Programmatic);
+}
+
+#[test]
+fn captured_key_release_survives_a_focus_change_and_matches_once() {
+    let mut scene = Scene::new(BINDING);
+    let trigger = scene.node("trigger");
+    assert!(scene.tree.set_focus_in(scene.mount.root(), trigger));
+    let stroke = |code| KeyStroke::logical(code, Default::default());
+    let enter = stroke(KeyCode::Enter);
+    assert!(
+        scene
+            .send(InputEvent::KeyDown {
+                stroke: enter.clone(),
+                repeat: false
+            })
+            .consumed
+    );
+    scene.send(InputEvent::KeyUp { stroke: enter });
+    assert_eq!(scene.tree.state_attr(trigger, "data-active"), Some("true"));
+    let binding = stroke(KeyCode::Space);
+    assert!(
+        scene
+            .send(InputEvent::KeyDown {
+                stroke: binding.clone(),
+                repeat: false
+            })
+            .consumed
+    );
+    assert_eq!(scene.tree.state_attr(trigger, "data-active"), None);
+    let other = scene.node("other");
+    assert!(scene.tree.set_focus_in(scene.mount.root(), other));
+    assert_release_routes(
+        &mut scene,
+        InputEvent::KeyUp {
+            stroke: stroke(KeyCode::Backspace),
+        },
+        InputEvent::KeyUp { stroke: binding },
+    );
 }
 
 #[test]
@@ -309,6 +610,49 @@ fn a_live_slot_drag_rejects_a_second_mouse_and_same_seat_confirm() {
     );
     assert_eq!(scene.base.slot_transfer_picked_key(control), None);
     scene.assert_trigger("moved", ChangeSource::Mouse);
+}
+
+#[test]
+fn disabling_the_keyboard_pick_source_cancels_at_confirmation_or_advance() {
+    for advance in [false, true] {
+        let mut scene = Scene::new(INVENTORY);
+        let id = scene.control("inventory");
+        let source = scene.node("source");
+        let confirm = || InputEvent::Confirm {
+            seat: PLAYER,
+            device: ActiveInputDevice::Keyboard,
+        };
+        scene.focus("source");
+        assert!(scene.send(confirm()).consumed);
+        scene.assert_trigger("picked", ChangeSource::Keyboard);
+        assert_eq!(scene.base.slot_transfer_picked_key(id), Some("sword"));
+
+        assert!(
+            scene
+                .tree
+                .node_mut(source)
+                .unwrap()
+                .apply_property("disabled", &true.into())
+        );
+        scene.focus("destination");
+        let source_kind = if advance {
+            scene
+                .base
+                .advance(&mut scene.tree, &mut scene.store, 1, Default::default());
+            ChangeSource::Programmatic
+        } else {
+            assert!(scene.send(confirm()).consumed);
+            ChangeSource::Keyboard
+        };
+        assert_eq!(scene.base.slot_transfer_picked_key(id), None);
+        assert!(
+            !scene
+                .tree
+                .pseudo_state(source)
+                .contains(PseudoState::DRAGGING)
+        );
+        scene.assert_trigger("cancelled", source_kind);
+    }
 }
 
 #[test]

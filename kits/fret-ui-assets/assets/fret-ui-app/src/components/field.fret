@@ -13,9 +13,11 @@ export(package) skin EditorInk {
     caret_color: $AppTokens.text.caret
     selection_color: $AppTokens.text.selection
     placeholder_color: $AppTokens.text.placeholder
+    when .disabled { color: $AppTokens.text.disabled }
 }
 
-export skin FieldSkin(invalid: Bool = false) {
+export skin FieldSkin(invalid: Bool = false, high_contrast: Bool = false) {
+    let contrast = high_contrast || $AppTokens.border.strong == $AppTokens.text.primary
     ...EditorInk
     h: clamp($AppDensityTokens.control.height, .fit, 88dp)
     pad_x: $AppTokens.space.sm
@@ -42,7 +44,10 @@ export skin FieldSkin(invalid: Bool = false) {
             }
         }
     }
-    when .disabled { opacity: 0.55 }
+    when .disabled {
+        opacity: contrast ? 1.0 : 0.55
+        when contrast { border_style: .dashed }
+    }
 }
 
 export component Field(
@@ -133,10 +138,10 @@ export component InputGroup(
     suffix_text: String = "",
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    row(
+    row &input_group(
         key: "input_group",
         w: 100%,
-        skin: FieldSkin,
+        skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
         gap: $AppTokens.space.sm,
         align_y: .center,
         overflow: .clip,
@@ -146,12 +151,18 @@ export component InputGroup(
         slot prefix {
             if prefix_text != "" {
                 text(prefix_text, color: $AppTokens.text.secondary, selectable: false)
+                    @visual_from(&input_group, .disabled) {
+                    when .disabled { color: $AppTokens.text.disabled }
+                }
             }
         }
         slot
         slot suffix {
             if suffix_text != "" {
                 text(suffix_text, color: $AppTokens.text.secondary, selectable: false)
+                    @visual_from(&input_group, .disabled) {
+                    when .disabled { color: $AppTokens.text.disabled }
+                }
             }
         }
     }
@@ -186,7 +197,7 @@ export component Input(
                 w: 100%,
                 align_y: .center,
                 gap: $AppTokens.space.xs,
-                skin: FieldSkin,
+                skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
                 focus_mode: .click,
                 forward_focus: &editor,
                 aria_invalid: invalid,
@@ -230,7 +241,7 @@ component NumberEditor(
     row &number(
         key: "number_frame",
         w: 100%,
-        skin: FieldSkin,
+        skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
         gap: $AppTokens.space.xs,
         align_y: .center,
         ...root,

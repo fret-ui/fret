@@ -68,7 +68,7 @@ export(package) component ChoiceRow<K>(
         a11y_label: label,
         hit: .opaque,
     ) as export part option: Skin<Paint, Typography> {
-        text(label, w: 1fr, truncate: true, selectable: false)
+        text(label, w: 1fr, truncate: true, selectable: false, a11y: .decorative)
             as export part option_label: Skin<Paint, Typography>
         icon(
             $Icons.check,
@@ -99,6 +99,7 @@ component SelectControl<K>(
     max_popup_height: Int,
     empty_label: String,
 ) wraps headless::Select {
+    event dismiss()
     col(
         key: "select",
         w: 100%,
@@ -112,7 +113,7 @@ component SelectControl<K>(
             key: "select_trigger",
             w: 100%,
             align_y: .center,
-            skin: FieldSkin,
+            skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
             disabled: disabled || (!virtualized && len(options) + len(items) == 0),
             a11y_label: label,
             described_by: &caption,
@@ -135,6 +136,7 @@ component SelectControl<K>(
             pad_y: $AppTokens.space.xs,
             pad_x: 0dp,
         ) as export part content: Skin<Paint, Typography> {
+            on dismiss => emit self::dismiss()
             scroll_view(
                 key: "scroll_area_viewport",
                 w: 100%,
@@ -197,6 +199,7 @@ export component Select<K>(
     empty_label: String = "No options",
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
+    event dismiss()
     Field(
         label: label,
         description: description,
@@ -221,6 +224,7 @@ export component Select<K>(
                 max_popup_height: max_popup_height,
                 empty_label: empty_label,
             ) {
+                on dismiss => emit self::dismiss()
                 export part trigger = trigger
                 export part value_label = value_label
                 export part content = content

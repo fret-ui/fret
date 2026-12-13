@@ -236,7 +236,12 @@ export component PropertyRow(
             }
         }
         if mixed || reason != "" || keyframe_state != .None {
-            row(w: 1fr, gap: $StudioTokens.space.sm, color: $StudioTokens.text.secondary) {
+            row(
+                w: 1fr,
+                gap: $StudioTokens.space.sm,
+                align_y: .center,
+                color: $StudioTokens.text.secondary,
+            ) {
                 if mixed {
                     text(
                         "Mixed",

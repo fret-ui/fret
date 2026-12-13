@@ -2,7 +2,12 @@
 import { EditorInk, Field, FieldSkin } from "./field.fret"
 
 component TextAreaFrame(height: Int) {
-    frame(key: "text_area_frame", w: 100%, h: height * 1px, skin: FieldSkin)
+    frame(
+        key: "text_area_frame",
+        w: 100%,
+        h: height * 1px,
+        skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
+    )
         as export part frame: Skin<Paint>
         @visual_from(&editor, .focused, .invalid, .readonly, .disabled) {
         slot(handle: &editor)

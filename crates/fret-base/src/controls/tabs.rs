@@ -49,7 +49,6 @@ const SELECTION: &[&str] = &[
     "data-invalid",
     "data-disabled",
     "data-orientation",
-    "data-activation",
 ];
 const CLOSE_STATE: &[&str] = &[
     "data-state",
@@ -779,14 +778,6 @@ impl Tabs {
             };
             projection.pseudo.set(PseudoState::SELECTED, active);
             projection.attr("data-orientation", direction);
-            projection.attr(
-                "data-activation",
-                if self.automatic {
-                    "automatic"
-                } else {
-                    "manual"
-                },
-            );
             projection.semantics.controls.extend(tab.panel);
             projection.semantics.actions = activatable(control.port.writable());
             for (node, part) in std::iter::once((tab.header, TAB))

@@ -34,8 +34,11 @@ export(package) skin FocusSkin(invalid: Bool = false) {
     }
 }
 
-export(package) skin AppControl {
+export(package) skin AppControl(high_contrast: Bool = false) {
+    let contrast = high_contrast || $AppTokens.border.strong == $AppTokens.text.primary
     h: clamp($AppDensityTokens.control.height, .fit, 80dp)
+    align_x: .center
+    align_y: .center
     pad_x: $AppTokens.space.sm
     pad_y: $AppTokens.space.xs
     gap: $AppTokens.space.xs
@@ -55,7 +58,11 @@ export(package) skin AppControl {
         border_color: $AppTokens.accent.selection
     }
     when .invalid { border_color: $AppTokens.status.danger }
-    when .disabled { opacity: 0.55 }
+    when .disabled {
+        opacity: contrast ? 1.0 : 0.55
+        color: $AppTokens.text.disabled
+        when contrast { border_style: .dashed }
+    }
     ...FocusSkin
 }
 

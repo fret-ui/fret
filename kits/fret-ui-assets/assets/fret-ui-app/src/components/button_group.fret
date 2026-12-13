@@ -9,6 +9,7 @@ export component ButtonGroup(
 ) {
     flow(
         dir: orientation == "vertical" ? .col : .row,
+        wrap: false,
         gap: $AppTokens.space.xs,
         cross_stretch: true,
         ...root,

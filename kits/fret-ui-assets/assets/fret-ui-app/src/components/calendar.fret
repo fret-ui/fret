@@ -45,6 +45,8 @@ skin CalendarDaySkin {
     ...FocusSkin
     h: clamp($AppDensityTokens.control.height, .fit, 88dp)
     pad: 2px
+    align_x: .center
+    align_y: .center
     radius: $AppTokens.radius.xs
     color: $AppTokens.text.primary
     when .hover && !.selected && !.disabled { bg: $AppTokens.surface.hover }
@@ -54,10 +56,11 @@ skin CalendarDaySkin {
 }
 
 skin CalendarNavSkin(high_contrast: Bool) {
-    ...AppControl
+    ...AppControl(high_contrast: high_contrast)
     when .disabled {
         opacity: high_contrast ? 1.0 : 0.6
         border_width: high_contrast ? 1px : 0px
+        color: $AppTokens.text.disabled
         border_color: $AppTokens.border.default
         border_style: .dashed
         cursor: .auto
@@ -82,7 +85,7 @@ export component Calendar(
         ...root,
         a11y_label: view.label,
     ) as export part root: Skin<Paint, Typography> {
-        row(gap: $AppTokens.space.xs) as export part presets: Skin<Paint> {
+        row(gap: $AppTokens.space.xs, align_y: .center) as export part presets: Skin<Paint> {
             slot presets
         }
         CalendarBody(
@@ -102,7 +105,7 @@ export component Calendar(
             export part next_month = next_month
             export part drill_up = drill_up
         }
-        row(gap: $AppTokens.space.xs) as export part footer: Skin<Paint> {
+        row(gap: $AppTokens.space.xs, align_y: .center) as export part footer: Skin<Paint> {
             slot footer
         }
     }
@@ -204,8 +207,7 @@ export component CalendarBody(
                         item_key: week.key,
                     ) as export part week: Skin<Paint> {
                         for day in week.cells key day.date {
-                            text(
-                                day.day,
+                            frame(
                                 w: 100%,
                                 grid_col: day.column + 1,
                                 skin: CalendarDaySkin,
@@ -215,10 +217,11 @@ export component CalendarBody(
                                 a11y_label: day.label,
                                 disabled: day.is_disabled,
                                 selected: day.is_selected,
-                                selectable: false,
                                 hit: .opaque,
                             ) as export part day: Skin<Paint, Typography> {
-                                when !day.in_current_month { color: $AppTokens.text.muted }
+                                when !day.in_current_month && !.disabled {
+                                    color: $AppTokens.text.muted
+                                }
                                 when day.is_today {
                                     border: { width: 1px, color: $AppTokens.accent.selection }
                                 }
@@ -236,6 +239,7 @@ export component CalendarBody(
                                         color: day.is_selected || day.is_range_start || day.is_range_end ? $AppTokens.text.on_selection : $AppTokens.border.focus,
                                     }
                                 }
+                                text(day.day, selectable: false)
                             }
                         }
                     }

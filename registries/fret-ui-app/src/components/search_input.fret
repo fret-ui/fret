@@ -18,7 +18,7 @@ export component SearchInput(
     row(
         key: "search_frame",
         w: 100%,
-        skin: FieldSkin,
+        skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
         gap: $AppTokens.space.xs,
         align_y: .center,
         pad_end: $AppTokens.space.xs,

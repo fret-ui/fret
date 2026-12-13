@@ -36,7 +36,7 @@ export component DatePicker(
         row &anchor(w: 100%, gap: $AppTokens.space.xs, align_y: .center) {
             text_input(
                 w: 1fr,
-                skin: FieldSkin,
+                skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
                 value: view.draft,
                 placeholder: placeholder,
                 a11y_label: label,
@@ -45,8 +45,11 @@ export component DatePicker(
                 font_numeric: .tabular,
                 direction: .ltr,
             ) as export part input: Skin<Paint, Typography>
-            frame(skin: AppControl, a11y_label: trigger_label, aria_expanded: view.open)
-                as export part trigger: Skin<Paint> {
+            frame(
+                skin: AppControl(high_contrast: $env.prefers_high_contrast),
+                a11y_label: trigger_label,
+                aria_expanded: view.open,
+            ) as export part trigger: Skin<Paint> {
                 icon(
                     $Icons.chevron_down,
                     size: 16px,
@@ -84,11 +87,13 @@ export component DatePicker(
                 overscroll: .contain,
                 focusable: false,
             ) {
-                row(h: .fit, gap: $AppTokens.space.xs) as export part presets: Skin<Paint> {
+                row(h: .fit, gap: $AppTokens.space.xs, align_y: .center)
+                    as export part presets: Skin<Paint> {
                     slot presets
                 }
                 Calendar(view: calendar_view, embedded: true)
-                row(h: .fit, gap: $AppTokens.space.xs) as export part footer: Skin<Paint> {
+                row(h: .fit, gap: $AppTokens.space.xs, align_y: .center)
+                    as export part footer: Skin<Paint> {
                     slot footer
                 }
             }

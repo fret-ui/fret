@@ -152,6 +152,25 @@ impl A11yThrottleScheduler {
         })
     }
 
+    pub(super) fn next_update_after(&self) -> Option<Duration> {
+        let value_deadlines = self.values.values().filter_map(|value| match value.policy {
+            A11yValueUpdate::Progress if value.pending => {
+                Some(value.sent_at.saturating_add(VALUE_INTERVAL))
+            }
+            A11yValueUpdate::Commit | A11yValueUpdate::Cancel => Some(self.now),
+            _ => None,
+        });
+        let live_deadlines = [&self.assertive, &self.polite]
+            .into_iter()
+            .flatten()
+            .map(|message| message.due);
+        value_deadlines
+            .chain(live_deadlines)
+            .map(|due| due.saturating_sub(self.now))
+            .chain(self.next_scroll_update_after())
+            .min()
+    }
+
     pub(super) fn value_intent(
         &mut self,
         id: NodeId,
@@ -328,21 +347,18 @@ impl A11yThrottleScheduler {
                 });
             }
         }
-        for lane in [&mut self.assertive, &mut self.polite] {
-            if lane
-                .as_ref()
-                .is_some_and(|pending| !eligible(&pending.announcement))
-            {
-                *lane = None;
-            } else if lane.as_ref().is_some_and(|pending| self.now >= pending.due) {
-                return lane
-                    .take()
-                    .into_iter()
+        [&mut self.assertive, &mut self.polite]
+            .into_iter()
+            .filter_map(|lane| {
+                let pending = lane.as_ref()?;
+                if !eligible(&pending.announcement) {
+                    *lane = None;
+                    return None;
+                }
+                lane.take_if(|pending| self.now >= pending.due)
                     .map(|pending| pending.announcement.message)
-                    .collect();
-            }
-        }
-        Vec::new()
+            })
+            .collect()
     }
 }
 

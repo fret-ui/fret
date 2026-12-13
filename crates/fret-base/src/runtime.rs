@@ -545,10 +545,12 @@ pub struct BaseRuntime {
     pending_scrub_groups: FxHashMap<fret_core::TransactionId, transaction::PendingScrubGroup>,
     button_space: choices::SpacePressTable,
     timed: timers::TimedControls,
+    timed_work: Vec<ControlId>,
     spring_loads: FxHashMap<NodeId, ControlId>,
     paused_toasts: FxHashSet<ControlId>,
     toast_grids: FxHashSet<ControlId>,
     autoplay_carousels: FxHashSet<ControlId>,
+    revealing_typewriters: FxHashSet<ControlId>,
     indicators: FxHashSet<ControlId>,
     anchored_overlays: FxHashSet<ControlId>,
     pub(crate) floating: crate::overlay::FloatingTree,
@@ -565,6 +567,7 @@ pub struct BaseRuntime {
     menu_key_entries: FxHashMap<(NodeId, SeatId), menus::MenuKeyEntry>,
     menu_alt_presses: FxHashMap<(NodeId, SeatId), fret_core::SeatStamp>,
     armed_captures: FxHashMap<(NodeId, SeatId), ControlId>,
+    captured_presses: SmallVec<[input_capture::CapturedPress; 4]>,
     menu_bar_presses: FxHashMap<(NodeId, PointerContact), menus::MenuBarPress>,
     wrapped_menu_triggers: FxHashMap<NodeId, ControlId>,
     menu_pointer_focus: menus::MenuPointerFocusTable,
@@ -1638,7 +1641,7 @@ impl BaseRuntime {
                     self.ranges.insert(id);
                     self.sync_range_parts(tree, id);
                 }
-                Behavior::SlotTransfer(_) => slot_transfer::SlotTransfer::reconcile(control, tree),
+                Behavior::SlotTransfer(_) => slot_transfer::SlotTransfer::reconcile(self, tree, id),
                 _ => {}
             }
             let session_reset = delta.sessions_reset.contains(&root);
@@ -1786,6 +1789,7 @@ impl BaseRuntime {
             disclosure.keys.remove(&node);
         } else if let Behavior::SlotTransfer(transfer) = &mut control.behavior {
             transfer.keys.remove(&node);
+            slot_transfer::SlotTransfer::clear_slot_state(tree, node);
         } else if let Behavior::Range(range) = &mut control.behavior {
             range.clear_part_layout(tree, owner.part);
         }
@@ -1823,7 +1827,7 @@ impl BaseRuntime {
             Behavior::DragNumber(number) => {
                 // The press owns a gesture before crossing the threshold creates a draft.
                 if let Some(press) = number.pressed.take() {
-                    let contact = (press.device, press.pointer);
+                    let contact = press.lease.contact;
                     if self.scrubs.get(&contact) == Some(&id) {
                         self.scrubs.remove(&contact);
                     }
@@ -1897,11 +1901,15 @@ impl BaseRuntime {
                 self.autoplay_carousels.remove(&id);
                 true
             }
-            Behavior::Typewriter(_) => true,
+            Behavior::Typewriter(_) => {
+                self.revealing_typewriters.remove(&id);
+                true
+            }
             Behavior::SlotTransfer(transfer) => {
+                transfer.reset(tree);
+                self.picked_transfers.remove(&id);
                 if reset {
                     tree.suspend_input(root);
-                    transfer.reset();
                 }
                 false
             }
@@ -1938,7 +1946,6 @@ impl BaseRuntime {
         {
             tree.set_cue(target.node, trigger, None);
         }
-        self.picked_transfers.remove(&id);
         let control = self.controls.remove(id).expect("attached control");
         self.roots.remove(&control.root);
         if control.decorator_anchor.is_some() {
@@ -2196,9 +2203,10 @@ impl BaseRuntime {
         self.reconcile_number_step_holds(tree);
         self.settle_floating_hover(tree, store);
         carousel::Carousel::refresh_timers(self, tree);
-        let mut active: SmallVec<[_; 8]> = self.timed.iter().copied().collect();
+        let mut active = std::mem::take(&mut self.timed_work);
+        active.extend(self.timed.iter().copied());
         active.sort_unstable();
-        for id in active {
+        for id in active.drain(..) {
             let Some(control) = self.controls.get(id).filter(|control| {
                 tree.kind(control.root).is_some() && tree.interaction_mount_live(control.root)
             }) else {
@@ -2228,6 +2236,7 @@ impl BaseRuntime {
                 _ => {}
             }
         }
+        self.timed_work = active;
         tree.route_gamepad_navigation_before_motion(elapsed, |tree, surface, event| {
             self.dispatch(tree, store, surface, event, Default::default())
         });

@@ -71,14 +71,21 @@ export component QuestTracker(
                     ) as export part toggle = trigger: Skin<Paint, Typography, Motion> {
                         on press => emit self::toggle(quest.id)
                         fill {
-                            text(
-                                quest.collapsed ? "▸" : "▾",
-                                w: 12dp * $GameViewportTokens.scale,
-                                color: $GameTokens.accent,
-                                text_align: .center,
-                                selectable: false,
-                                a11y: .decorative,
-                            )
+                            frame(size: 12dp * $GameViewportTokens.scale, a11y: .decorative) {
+                                frame(
+                                    size: 7dp * $GameViewportTokens.scale,
+                                    anchor: .center,
+                                    border_top_width: 1.5dp,
+                                    border_end_width: 1.5dp,
+                                    border_color: $GameTokens.accent,
+                                    transform: { rotate: quest.collapsed ? 45deg : 135deg },
+                                    a11y: .decorative,
+                                ) {
+                                    when .rtl {
+                                        transform: { rotate: quest.collapsed ? -45deg : -135deg }
+                                    }
+                                }
+                            }
                             HudLabel(label: quest.label, a11y: .decorative)
                         }
                     }

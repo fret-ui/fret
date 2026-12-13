@@ -40,12 +40,13 @@ export component DamageNumberPool(
                 .Healing => $GameTokens.resource.health,
                 .Blocked => $GameTokens.resource.shield,
             }
-            text(
-                item?.value ?? "",
+            frame(
                 key: f"hud-damage-{index}",
                 item_key: index,
                 w: 136dp * $GameViewportTokens.scale,
-                h: 32dp * $GameViewportTokens.scale,
+                h: clamp(32dp * $GameViewportTokens.scale, .fit, .unbounded),
+                pad_y: 2dp,
+                align_y: .center,
                 anchor: .top_start,
                 transform: { x: (item?.x ?? 0.0) * 1dp, y: (item?.y ?? 0.0) * 1dp },
                 opacity: item == null ? 0.0 : 1.0,
@@ -53,12 +54,19 @@ export component DamageNumberPool(
                 font_size: $GameTokens.title_size * $GameViewportTokens.scale,
                 font_weight: 700,
                 font_numeric: .tabular,
-                text_outline: { width: 1.5dp, color: $GameTokens.curtain },
-                truncate: true,
+                line_height: $GameTokens.line_height,
                 overflow: .clip,
-                selectable: false,
                 a11y: .decorative,
-            ) as export part slot: Skin<Paint, Typography, Motion>
+            ) as export part slot: Skin<Paint, Typography, Motion> {
+                text(
+                    item?.value ?? "",
+                    w: .fill,
+                    text_outline: { width: 1.5dp, color: $GameTokens.curtain },
+                    truncate: true,
+                    selectable: false,
+                    a11y: .decorative,
+                )
+            }
         }
     }
 }

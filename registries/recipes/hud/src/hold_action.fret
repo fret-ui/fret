@@ -36,7 +36,7 @@ export component HoldAction(
             emit self::press()
         }
         row &trigger(
-            skin: HudActionSkin,
+            skin: HudActionSkin(high_contrast: $env.prefers_high_contrast),
             w: clamp(120dp * $GameViewportTokens.scale, .fit, .unbounded),
             align_x: .center,
             align_y: .center,
@@ -53,16 +53,14 @@ export component HoldAction(
                     selectable: false,
                 )
                 if progress == null && !ready {
-                    text(
-                        "Confirmed",
+                    row(
                         w: .fill,
                         h: .fill,
+                        align_x: .center,
+                        align_y: .center,
                         bg: $GameTokens.panel,
                         opacity: 0.0,
-                        truncate: true,
-                        text_align: .center,
                         font_weight: 600,
-                        selectable: false,
                     )
                         @animation(
                             frames: show_confirm,
@@ -70,7 +68,9 @@ export component HoldAction(
                             track: "hold_confirm",
                             restart: confirmations,
                             reduced_motion: .keep,
-                        )
+                        ) {
+                        text("Confirmed", truncate: true, selectable: false)
+                    }
                 }
             }
         }

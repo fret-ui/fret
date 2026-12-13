@@ -29,7 +29,7 @@ pub mod craft_harness;
 use craft_harness::{
     CraftMatrix, LayoutCheck, MatrixCase, SceneBuilder, assert_drawlist_text_contrast,
     assert_layout_clean, assert_layout_with_clip_exceptions, capture_fixture, contrast_ratio,
-    find_plain_text, only, pixel_luminance, rects_overlap, required_bounds, required_text,
+    find_plain_text, keyed, only, pixel_luminance, rects_overlap, required_bounds, required_text,
     save_fixture_capture,
 };
 

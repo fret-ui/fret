@@ -72,7 +72,7 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
         project(
             Some(AUTOPLAY_TOGGLE),
             Role::Button,
-            P::DISABLED,
+            P::DISABLED.union(P::CHECKED),
             &["data-autoplay", "data-disabled"],
         ),
     ],
@@ -350,6 +350,7 @@ impl Carousel {
                     let enabled = !self.autoplay.is_zero() && control.writable();
                     activation(tree, node, FocusMode::All, keys);
                     projection.pseudo.set(P::DISABLED, !enabled);
+                    projection.pseudo.set(P::CHECKED, self.autoplay_paused);
                     projection.attr(
                         "data-autoplay",
                         if self.autoplay_paused {

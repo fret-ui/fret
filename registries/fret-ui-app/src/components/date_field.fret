@@ -57,7 +57,7 @@ export component DateSegments(
 ) {
     row(
         w: .fit,
-        skin: FieldSkin,
+        skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
         gap: 2px,
         direction: .ltr,
         align_y: .center,
@@ -75,36 +75,33 @@ export component DateSegments(
             }
             match segment.key {
                 "year" => {
-                    text(
-                        segment.text,
+                    frame(
                         skin: DateTimeSegmentSkin,
                         a11y_label: year_label,
                         aria_invalid: view.invalid,
-                        selectable: false,
                     ) as export part year: Skin<Paint, Typography> {
                         when segment.active { bg: $AppTokens.accent.selection_subtle }
+                        text(segment.text, selectable: false)
                     }
                 }
                 "month" => {
-                    text(
-                        segment.text,
+                    frame(
                         skin: DateTimeSegmentSkin,
                         a11y_label: month_label,
                         aria_invalid: view.invalid,
-                        selectable: false,
                     ) as export part month: Skin<Paint, Typography> {
                         when segment.active { bg: $AppTokens.accent.selection_subtle }
+                        text(segment.text, selectable: false)
                     }
                 }
                 _ => {
-                    text(
-                        segment.text,
+                    frame(
                         skin: DateTimeSegmentSkin,
                         a11y_label: day_label,
                         aria_invalid: view.invalid,
-                        selectable: false,
                     ) as export part date_day: Skin<Paint, Typography> {
                         when segment.active { bg: $AppTokens.accent.selection_subtle }
+                        text(segment.text, selectable: false)
                     }
                 }
             }

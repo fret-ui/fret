@@ -1448,6 +1448,22 @@ impl BaseRuntime {
         }
     }
 
+    pub(super) fn cancel_edit_for_changed_target(
+        &mut self,
+        tree: &mut UiTree,
+        id: ControlId,
+        target: NodeId,
+        reason: ChangeReason,
+    ) {
+        if self.controls[id]
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.phase == DraftPhase::Editing && draft.target != target)
+        {
+            self.cancel_edit(tree, id, false, reason);
+        }
+    }
+
     pub(super) fn begin_edit(
         &mut self,
         tree: &mut UiTree,
@@ -2303,7 +2319,7 @@ impl BaseRuntime {
             if pin && changed && !was_complete && !reset {
                 self.emit_pin_input_complete(tree, key, source);
             }
-            self.collection_accepted(tree, key);
+            self.collection_accepted(tree, store, key);
             self.menu_value_accepted(tree, store, key);
         }
         if let Some(switch) = self.finish_menu_write(tree, key, closed) {
@@ -2497,8 +2513,7 @@ impl BaseRuntime {
         let control = &self.controls[id];
         self.delta.cancelled.push(draft.key);
         if let Some(scrub) = &draft.scrub {
-            self.scrubs
-                .remove(&(scrub.press.device, scrub.press.pointer));
+            self.scrubs.remove(&scrub.press.lease.contact);
             scrub.press.cancel(tree);
         }
         if let Some(input) = control.part(INPUT) {

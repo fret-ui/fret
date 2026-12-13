@@ -48,7 +48,7 @@ component FaceSlotButton(
     let label = ability?.label ?? empty_label
     let description = activation.label == "" ? "" : f", {activation.label}"
     col &trigger(
-        skin: HudActionSkin,
+        skin: HudActionSkin(high_contrast: $env.prefers_high_contrast),
         w: .fill,
         h: clamp(54dp * $GameViewportTokens.scale, .fit, .unbounded),
         pad: $GameTokens.space_xs,

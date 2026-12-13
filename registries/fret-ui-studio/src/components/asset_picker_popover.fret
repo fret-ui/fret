@@ -152,7 +152,7 @@ export component AssetPickerPopover(
                     placeholder: "Search assets…",
                     autofocus: true,
                 ) as export part search: Skin<Paint, Typography> {
-                    on change => emit self::search(query)
+                    on change(value) => emit self::search(value)
                 }
                 IconButton(label: f"Clear {label}", icon: $Icons.close, disabled: !can_clear) {
                     on activate => emit self::clear()

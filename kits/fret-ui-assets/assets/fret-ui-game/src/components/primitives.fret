@@ -39,6 +39,8 @@ export skin HudActionSkin(high_contrast: Bool = false) {
     ...HudTypography
     ...HudFocusSkin
     h: clamp(44dp * $GameViewportTokens.scale, .fit, .unbounded)
+    align_x: .center
+    align_y: .center
     pad_x: $GameTokens.space_sm * $GameViewportTokens.scale
     pad_y: $GameTokens.space_xs * $GameViewportTokens.scale
     bg: $GameTokens.band
@@ -56,6 +58,7 @@ export skin HudActionSkin(high_contrast: Bool = false) {
     when .disabled {
         border_style: .dashed
         opacity: high_contrast ? ratio(1.0) : $GameTokens.disabled_opacity
+        color: $GameTokens.muted
         cursor: .auto
     }
 }
@@ -73,8 +76,6 @@ export component HudButton(
 
     row &trigger(
         skin: HudActionSkin(high_contrast: $env.prefers_high_contrast),
-        align_x: .center,
-        align_y: .center,
         role: .button,
         disabled: disabled,
         selected: selected,

@@ -2,8 +2,8 @@ use crate::{EditKey, controls::pointer_lease::PointerRoute};
 
 use super::*;
 
-impl RoutedInput<'_> {
-    pub(in crate::runtime) fn pointer_route(&self) -> PointerRoute<'_> {
+impl<'a> RoutedInput<'a> {
+    pub(in crate::runtime) fn pointer_route(&self) -> PointerRoute<'a> {
         PointerRoute {
             surface: self.surface,
             seat: self.seat,

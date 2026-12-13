@@ -2,8 +2,9 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use fret_base::{ControlId, RowKey};
 use fret_core::{
-    ActiveInputDevice, InputEvent, NavDirection, NodeId, PointerButton, PointerId, SeatId,
-    UiAction,
+    ActiveInputDevice, InputEvent, KeyCode, NavDirection, NodeId, PointerButton, PointerId,
+    PseudoState, SeatId, UiAction,
+    input::PointerPhase,
     semantics::{SemanticActionRequest, SemanticsActions},
 };
 use fret_data::UiValue;
@@ -227,6 +228,13 @@ fn slot_transfer_pointer_preview_preserves_unsigned_keys_and_deduplicates_hover(
             .consumed
     );
     assert_trigger(&mut scene, "picked", seat, "7".into());
+    assert!(scene.tree.pointer_capture(PointerId::Mouse).is_some());
+    assert!(
+        scene
+            .tree
+            .pseudo_state(scene.node("text"))
+            .contains(PseudoState::DRAGGING)
+    );
 
     let preview = InputEvent::PointerMove {
         id: PointerId::Mouse,
@@ -234,6 +242,12 @@ fn slot_transfer_pointer_preview_preserves_unsigned_keys_and_deduplicates_hover(
         delta: [source[0] - text[0], source[1] - text[1]],
     };
     assert!(scene.send(preview).consumed);
+    assert!(
+        scene
+            .tree
+            .pseudo_state(scene.node("source"))
+            .contains(PseudoState::DRAG_OVER)
+    );
     let payload = transfer("7".into(), UiValue::U64(7));
     assert_trigger(&mut scene, "previewed", seat, payload.clone());
     assert!(
@@ -257,10 +271,67 @@ fn slot_transfer_pointer_preview_preserves_unsigned_keys_and_deduplicates_hover(
             .consumed
     );
     assert_trigger(&mut scene, "moved", seat, payload);
+    assert_eq!(scene.tree.pointer_capture(PointerId::Mouse), None);
     assert_eq!(
         scene.base.slot_transfer_picked_row_key(control(&scene)),
         None
     );
+}
+
+#[test]
+fn slot_transfer_releases_drag_capture_and_projection_on_escape_and_rekey() {
+    for rekey in [false, true] {
+        let mut scene = inventory(UiValue::I64(7), false);
+        let source = scene.node("source");
+        let target = scene.node("text");
+        scene.pointer("source", PointerPhase::Down(PointerButton::Primary));
+        assert_eq!(
+            scene
+                .tree
+                .pointer_capture(PointerId::Mouse)
+                .map(|capture| capture.target),
+            Some(source)
+        );
+        assert_trigger(&mut scene, "picked", SeatId::PRIMARY, 7_i64.into());
+        scene.pointer("text", PointerPhase::Move([80.0, 0.0]));
+        assert_trigger(
+            &mut scene,
+            "previewed",
+            SeatId::PRIMARY,
+            transfer(7_i64.into(), "7".into()),
+        );
+        assert!(
+            scene
+                .tree
+                .pseudo_state(target)
+                .contains(PseudoState::DRAG_OVER)
+        );
+        if rekey {
+            update(&mut scene, "item", 8_i64.into());
+        } else {
+            assert!(scene.key(KeyCode::Escape).consumed);
+        }
+        assert_trigger(&mut scene, "cancelled", SeatId::PRIMARY, 7_i64.into());
+        assert_eq!(scene.tree.pointer_capture(PointerId::Mouse), None);
+        assert_eq!(
+            scene.base.slot_transfer_picked_row_key(control(&scene)),
+            None
+        );
+        assert!(
+            !scene
+                .tree
+                .pseudo_state(source)
+                .contains(PseudoState::DRAGGING)
+        );
+        assert!(
+            !scene
+                .tree
+                .pseudo_state(target)
+                .contains(PseudoState::DRAG_OVER)
+        );
+        scene.pointer("text", PointerPhase::Up(PointerButton::Primary));
+        assert!(publish(&mut scene).is_empty());
+    }
 }
 
 #[test]
@@ -419,6 +490,12 @@ fn slot_transfer_projects_host_refusal_and_can_retry_after_it_clears() {
         update(&mut scene, property, UiValue::Bool(true));
         assert_eq!(scene.tree.state_attr(root, attr), Some("true"));
         assert_eq!(scene.tree.state_attr(text, attr), Some("true"));
+        assert!(
+            scene
+                .tree
+                .pseudo_state(text)
+                .contains(PseudoState::INVALID | PseudoState::DRAG_OVER)
+        );
         assert_eq!(scene.tree.state_attr(text, "data-drop-target"), None);
         assert_eq!(scene.tree.state_attr(source, "data-picked"), Some("true"));
         assert!(scene.send(confirm(seat)).consumed);

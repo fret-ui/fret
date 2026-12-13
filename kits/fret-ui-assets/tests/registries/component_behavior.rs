@@ -452,6 +452,10 @@ extern readonly active: RowKey?
         })
     };
     assert_eq!(ui.tree.style(dot).unwrap().opacity, 1.0);
+    assert!(!ui.tree.is_painted(close));
+    assert!(Finder::Id(close).find(&ui.snapshot()).is_empty());
+    assert!(!ui.tree.set_accessibility_focus(ui.root(), close));
+    let tab_bounds = ui.tree.bounds(tab).unwrap();
     assert!(
         !close_painted(&ui),
         "dirty tabs show their indicator at rest"
@@ -460,7 +464,8 @@ extern readonly active: RowKey?
     ui.hover(&Finder::Id(tab), true).unwrap();
     ui.pump(Duration::ZERO).unwrap();
     assert!(close_painted(&ui), "hover reveals the close glyph");
-    assert_eq!(ui.tree.style(dot).unwrap().opacity, 0.0);
+    assert!(!ui.tree.is_painted(dot));
+    assert_eq!(ui.tree.bounds(tab), Some(tab_bounds));
     assert_ne!(ui.tree.focused(), Some(close));
     capture_projection(&ui, "studio-dock-close.png");
     ui.dispatch(InputEvent::PointerLeave {
@@ -469,7 +474,7 @@ extern readonly active: RowKey?
     ui.tree.set_focus(Some(tab));
     ui.pump(Duration::ZERO).unwrap();
     assert!(close_painted(&ui), "focus reveals the close glyph");
-    assert_eq!(ui.tree.style(dot).unwrap().opacity, 0.0);
+    assert!(!ui.tree.is_painted(dot));
     assert_eq!(ui.tree.focused(), Some(tab));
     assert!(
         !ui.tree

@@ -13,6 +13,16 @@ import { ChoiceItem, ChoiceRow, SelectOption } from "./select.fret"
 
 import { OverlaySurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
+skin ChipCloseSkin(high_contrast: Bool = false) {
+    ...AppControl(high_contrast: high_contrast)
+    w: 20dp
+    h: 20dp
+    pad: 0dp
+    align_x: .center
+    align_y: .center
+    radius: max(0px, $AppTokens.radius.xs - $AppTokens.space.xs)
+}
+
 export component Combobox(
     items: List<ChoiceItem> = [],
     virtualized: Bool = false,
@@ -27,6 +37,7 @@ export component Combobox(
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Combobox {
+    event dismiss()
     col(
         w: 100%,
         gap: $AppTokens.space.xs,
@@ -39,7 +50,7 @@ export component Combobox(
         text(label, selectable: false)
         row &trigger(
             w: 100%,
-            skin: FieldSkin,
+            skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
             align_y: .center,
             a11y_label: label,
             placeholder: placeholder,
@@ -50,9 +61,10 @@ export component Combobox(
         }
         col(w: 272dp, skin: [OverlaySurfaceSkin, PopupMotionSkin], pad: $AppTokens.space.xs)
             as export part content: Skin<Paint> {
+            on dismiss => emit self::dismiss()
             text_input(
                 w: 100%,
-                skin: FieldSkin,
+                skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
                 a11y_label: search_label,
                 placeholder: search_label,
             ) as export part input: Skin<Paint, Typography>
@@ -116,6 +128,7 @@ export component TagInput(
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Combobox {
+    event dismiss()
     col &host(
         w: 100%,
         gap: $AppTokens.space.xs,
@@ -133,7 +146,8 @@ export component TagInput(
             wrap: true,
             w: 100%,
             gap: $AppTokens.space.xs,
-            skin: FieldSkin(invalid: error != ""),
+            skin: FieldSkin(invalid: error != "", high_contrast: $env.prefers_high_contrast),
+            h: clamp($AppDensityTokens.control.height, .fit, .unbounded),
             aria_invalid: error != "",
         ) as export part frame: Skin<Paint> @visual_from(&input, .focused, .invalid, .disabled) {
             for tag in value key tag {
@@ -156,8 +170,7 @@ export component TagInput(
                                 selectable: false,
                             )
                             frame(
-                                skin: AppControl,
-                                radius: max(0px, $AppTokens.radius.xs - $AppTokens.space.xs),
+                                skin: ChipCloseSkin(high_contrast: $env.prefers_high_contrast),
                                 item_key: tag,
                                 a11y_label: f"Remove {label}",
                             ) as export part chip_remove: Skin<Paint> {
@@ -203,6 +216,7 @@ export component TagInput(
             as export part content: Skin<Paint>
             @portal(to: &host)
             @anchor_to(&trigger, placement: .bottom_start, collision: .flip_shift) {
+            on dismiss => emit self::dismiss()
             scroll_view(
                 w: 100%,
                 h: clamp(0dp, .fit, 480dp),
@@ -245,6 +259,7 @@ export component Autocomplete<T>(
     empty_label: String = "No matching options",
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Autocomplete {
+    event dismiss()
     col &host(
         w: 100%,
         gap: $AppTokens.space.xs,
@@ -257,12 +272,17 @@ export component Autocomplete<T>(
         as export part root: Skin<Paint>
         @portal_host(space: .local, clip: .surface, modal: .surface) {
         text(label, selectable: false)
-        text_input &input(w: 100%, skin: FieldSkin, placeholder: placeholder, a11y_label: label)
-            as export part input: Skin<Paint, Typography>
+        text_input &input(
+            w: 100%,
+            skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
+            placeholder: placeholder,
+            a11y_label: label,
+        ) as export part input: Skin<Paint, Typography>
         col(w: 272dp, skin: [OverlaySurfaceSkin, PopupMotionSkin], pad: $AppTokens.space.xs)
             as export part content: Skin<Paint>
             @portal(to: &host)
             @anchor_to(&input, placement: .bottom_start, collision: .flip_shift) {
+            on dismiss => emit self::dismiss()
             scroll_view(
                 w: 100%,
                 h: clamp(0dp, .fit, 480dp),

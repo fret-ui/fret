@@ -57,6 +57,7 @@ skin GraphNodeSkin {
 
 skin GraphCaptionSkin {
     h: clamp($StudioDensityTokens.density.row, .fit, .unbounded)
+    align_y: .center
     pad_x: $StudioTokens.space.lg
     text_style: $StudioTokens.font.body
     font_size: $StudioTokens.font.size_sm
@@ -116,28 +117,29 @@ export component Story() {
                         a11y: .decorative,
                     )
                     col(skin: GraphNodeSkin, offset_x: 20dp) {
-                        text("Image Texture", skin: GraphTitleSkin, selectable: false)
-                        text(
-                            "Color  ●",
+                        row(skin: GraphTitleSkin) {
+                            text("Image Texture", w: 1fr, selectable: false)
+                        }
+                        row(
                             w: 100%,
                             skin: GraphCaptionSkin,
+                            align_x: .end,
                             color: $StudioTokens.axis.z.ink,
-                            text_align: .end,
-                            selectable: false,
-                        )
+                        ) {
+                            text("Color  ●", selectable: false)
+                        }
                     }
                     col(
                         skin: GraphNodeSkin,
                         offset_x: 186dp,
                         border_color: $StudioTokens.accent.text,
                     ) {
-                        text("Material Output", skin: GraphTitleSkin, selectable: false)
-                        text(
-                            "●  Surface",
-                            skin: GraphCaptionSkin,
-                            color: $StudioTokens.axis.z.ink,
-                            selectable: false,
-                        )
+                        row(skin: GraphTitleSkin) {
+                            text("Material Output", w: 1fr, selectable: false)
+                        }
+                        row(w: 100%, skin: GraphCaptionSkin, color: $StudioTokens.axis.z.ink) {
+                            text("●  Surface", selectable: false)
+                        }
                     }
                     if minimap {
                         row(

@@ -11,16 +11,16 @@ export struct TransferIntent {
     to: RowKey
 }
 
-skin TransferSlotSkin(targeted: Bool = false, rejected: Bool = false, high_contrast: Bool = false) {
+skin TransferSlotSkin(high_contrast: Bool = false) {
     ...HudActionSkin(high_contrast: high_contrast)
     bg: $GameTokens.panel
-    when targeted && !.disabled {
-        when rejected {
+    when .drop_target && !.disabled {
+        when .invalid {
             @transition(prop: .border_color, duration: 0ms, curve: .linear)
             border_color: $GameTokens.damage_ghost
             border_style: .dashed
         }
-        when !rejected {
+        when !.invalid {
             border_color: $GameTokens.accent
             outline: { width: $GameTokens.focus_width, color: $GameTokens.accent, offset: -2dp }
         }
@@ -44,9 +44,9 @@ export component InventoryTransfer(
     event preview(TransferIntent)
     event pickup(RowKey)
     event cancel(RowKey)
-    state proposed_target: RowKey? = null
 
     flow &transfer(
+        w: clamp(0px, 1fr, 100%),
         dir: .row,
         enabled: enabled,
         wrap: wrap,
@@ -57,31 +57,19 @@ export component InventoryTransfer(
         a11y_label: label,
         ...root,
     ) as export part root: Skin<Paint> {
-        on pickup(source) => {
-            set proposed_target = null
-            emit self::pickup(source)
-        }
-        on preview(from: source, to: destination) => {
-            set proposed_target = destination
-            emit self::preview({ from: source, to: destination })
-        }
-        on transfer(from: source, to: destination) => {
-            set proposed_target = null
-            emit self::transfer({ from: source, to: destination })
-        }
-        on cancel(source) => {
-            set proposed_target = null
-            emit self::cancel(source)
-        }
+        on pickup(source) => emit self::pickup(source)
+        on preview(from: source, to: destination) => emit self::preview(
+            { from: source, to: destination },
+        )
+        on transfer(from: source, to: destination) => emit self::transfer(
+            { from: source, to: destination },
+        )
+        on cancel(source) => emit self::cancel(source)
         for item in slots key item.id {
             frame(
-                w: 72dp * $GameViewportTokens.scale,
-                h: 64dp * $GameViewportTokens.scale,
-                skin: TransferSlotSkin(
-                    targeted: proposed_target == item.id,
-                    rejected: preview_rejected || drop_rejected,
-                    high_contrast: $env.prefers_high_contrast,
-                ),
+                w: clamp(0px, max(72dp, 3rem) * $GameViewportTokens.scale, 100%),
+                h: clamp(64dp * $GameViewportTokens.scale, .fit, .unbounded),
+                skin: TransferSlotSkin(high_contrast: $env.prefers_high_contrast),
                 role: .gridcell,
                 a11y_label: item.label,
                 disabled: !enabled,
@@ -89,8 +77,9 @@ export component InventoryTransfer(
             ) as export part slot: Skin<Paint, Typography, Motion> {
                 text(
                     item.label,
-                    w: .fill,
+                    w: 1fr,
                     truncate: true,
+                    max_lines: 1,
                     text_align: .center,
                     selectable: false,
                     a11y: .decorative,

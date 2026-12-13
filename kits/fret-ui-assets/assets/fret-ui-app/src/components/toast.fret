@@ -46,12 +46,15 @@ component ToastCard(
             max_lines: 4,
             selectable: true,
         ) as export part message: Skin<Paint, Typography>
-        frame(skin: AppControl, a11y_label: action_label)
+        frame(skin: AppControl(high_contrast: $env.prefers_high_contrast), a11y_label: action_label)
             as export part toast_action: Skin<Paint, Typography> {
             text(action_label, selectable: false)
         }
-        frame(key: "toast_dismiss", skin: AppControl, a11y_label: dismiss_label)
-            as export part toast_dismiss: Skin<Paint> {
+        frame(
+            key: "toast_dismiss",
+            skin: AppControl(high_contrast: $env.prefers_high_contrast),
+            a11y_label: dismiss_label,
+        ) as export part toast_dismiss: Skin<Paint> {
             Icon(
                 glyph: $Icons.close,
                 size: 14px,
@@ -85,8 +88,13 @@ export component ToastViewport(
         peek_size: 6,
         swipe_motion: true,
     ) {
-        frame(w: .fit, grid_row: 1, skin: AppControl, self_align_x: .end, a11y_label: expand_label)
-            as export part trigger: Skin<Paint, Typography> {
+        frame(
+            w: .fit,
+            grid_row: 1,
+            skin: AppControl(high_contrast: $env.prefers_high_contrast),
+            self_align_x: .end,
+            a11y_label: expand_label,
+        ) as export part trigger: Skin<Paint, Typography> {
             text(expand_label, selectable: false)
         }
         for row_index in [4, 3, 2] key row_index {

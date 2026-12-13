@@ -49,6 +49,7 @@ export component ScrollArea(
                 w: orientation == "vertical" ? 100% : .fit,
                 h: orientation == "horizontal" ? 100% : .fit,
                 dir: orientation == "horizontal" ? .row : .col,
+                wrap: false,
                 reverse: reverse,
                 cross_stretch: true,
             ) {
@@ -59,8 +60,8 @@ export component ScrollArea(
             frame(
                 key: "scroll_area_track",
                 w: 8px,
-                h: 100%,
-                anchor: .end,
+                h: orientation == "both" ? 100% - 8px : 100%,
+                anchor: .top_end,
                 hit: .opaque,
                 skin: ScrollTrackSkin,
             ) as export part vertical_track: Skin<Paint> {
@@ -77,9 +78,9 @@ export component ScrollArea(
         if orientation != "vertical" {
             frame(
                 key: "scroll_area_horizontal_track",
-                w: 100%,
+                w: orientation == "both" ? 100% - 8px : 100%,
                 h: 8px,
-                anchor: .bottom,
+                anchor: .bottom_start,
                 hit: .opaque,
                 skin: ScrollTrackSkin,
             ) as export part horizontal_track: Skin<Paint> {

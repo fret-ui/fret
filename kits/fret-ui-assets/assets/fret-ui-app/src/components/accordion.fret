@@ -44,7 +44,8 @@ export component Accordion<T>(
                         row &trigger(
                             key: "accordion_toggle",
                             w: 100%,
-                            skin: AppControl,
+                            skin: AppControl(high_contrast: $env.prefers_high_contrast),
+                            align_x: .start,
                             align_y: .center,
                             hit: .opaque,
                             item_key: section.id,
@@ -105,7 +106,8 @@ export component Collapsible(
         row &trigger(
             key: "collapsible_toggle",
             w: 100%,
-            skin: AppControl,
+            skin: AppControl(high_contrast: $env.prefers_high_contrast),
+            align_x: .start,
             align_y: .center,
             hit: .opaque,
             a11y_label: label,

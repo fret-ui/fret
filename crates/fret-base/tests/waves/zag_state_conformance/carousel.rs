@@ -1,7 +1,7 @@
 use fret_base::WriteOutcome;
 use fret_core::{
-    EditPhase, FrameClockSample, InputEvent, KeyCode, KeyStroke, PointerButton, PointerId, SeatId,
-    WakeDemand,
+    EditPhase, FrameClockSample, InputEvent, KeyCode, KeyStroke, PointerButton, PointerId,
+    PseudoState, SeatId, WakeDemand,
     input::PointerPhase,
     semantics::{SemanticActionRequest, SemanticsActions, SemanticsRole},
 };
@@ -64,6 +64,13 @@ fn toggle_semantics(scene: &Scene, paused: bool) {
     assert_eq!(semantics.label.as_deref(), Some("Pause autoplay"));
     assert_eq!(semantics.pressed, Some(paused));
     assert!(semantics.actions.contains(SemanticsActions::ACTIVATE));
+    assert_eq!(
+        scene
+            .tree
+            .pseudo_state(toggle)
+            .contains(PseudoState::CHECKED),
+        paused
+    );
     assert_eq!(
         scene.tree.state_attr(toggle, "data-autoplay"),
         Some(if paused { "paused" } else { "playing" }),

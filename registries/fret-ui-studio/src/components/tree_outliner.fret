@@ -7,7 +7,12 @@ import { StudioDensityTokens } from "../themes/density.fret"
 
 import { StudioIconButtonSkin } from "./icon_button.fret"
 
-import { OutlinerItem, OutlinerPoolRow, OutlinerRow } from "./outliner_row.fret"
+import {
+    OutlinerItem,
+    OutlinerPoolRow,
+    OutlinerRow,
+    outliner_pool_row_height,
+} from "./outliner_row.fret"
 
 export component TreeOutlinerRow(
     item: OutlinerItem = { id: 0u64, label: "Object" },
@@ -273,7 +278,7 @@ export component TreeOutliner(
                 value <=>? selection,
                 selection_mode: .multiple,
                 row_template: !suspended ? row_template : null,
-                row_height: $StudioDensityTokens.density.row,
+                row_height: outliner_pool_row_height($view.text_a11y_scale),
                 indentation: $StudioTokens.space.xl + $StudioTokens.space.sm,
                 row_capacity: row_capacity,
                 row_overscan: 2,

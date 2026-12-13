@@ -269,10 +269,12 @@ fn native_scroll_factory_retries_due_work_and_keeps_discrete_updates_urgent() {
     assert_eq!(scroll(&mut bridge, &tree, &mut consumer, 1, false), (1, 0));
     assert_eq!(offset(&consumer), Some(0.0));
     assert_eq!(bridge.next_scroll_update_after(), Some(Duration::ZERO));
+    assert_eq!(bridge.next_update_after(), Some(Duration::ZERO));
     assert!(tree.set_scroll_offset(viewport, [0.0, 9.0]));
     assert_eq!(scroll(&mut bridge, &tree, &mut consumer, 0, true), (1, 1));
     assert_eq!(offset(&consumer), Some(9.0));
     assert_eq!(bridge.next_scroll_update_after(), None);
+    assert_eq!(bridge.next_update_after(), None);
 
     assert!(tree.set_scroll_offset(viewport, [0.0, 12.0]));
     assert_eq!(scroll(&mut bridge, &tree, &mut consumer, 10, true), (0, 0));
@@ -634,6 +636,10 @@ fn virtual_rows_keep_logical_focus_and_ids_across_a_100k_scroll() {
         },
     ));
     assert_eq!(bridge.published_id(a), None);
+    let active = consumer.tree().state().focus().unwrap();
+    assert_ne!(active.locate().0, old_a);
+    assert_eq!(active.data().label(), Some("Row 1"));
+    assert!(!active.data().supports_action(Action::Click));
     let stage = |bridge: &mut Accessibility| {
         install_window(bridge, &tree, root, 0..4, &slots, &fixed_nodes, Some(0));
     };
@@ -918,6 +924,7 @@ fn value_lanes_use_focus_threshold_and_exact_edges() {
     publish(&mut bridge, &tree, 0, &[], true);
     write(&mut tree, 1.0, false);
     publish(&mut bridge, &tree, 1000, &[], false);
+    assert_eq!(bridge.next_update_after(), None);
     assert!(tree.set_focus_in(root, value));
     publish(&mut bridge, &tree, 0, &[], true);
     write(&mut tree, 2.0, false);
@@ -928,7 +935,9 @@ fn value_lanes_use_focus_threshold_and_exact_edges() {
         &[(value, A11yValueUpdate::Progress)],
         false,
     );
+    assert_eq!(bridge.next_update_after(), Some(Duration::from_millis(1)));
     publish(&mut bridge, &tree, 1, &[], true);
+    assert_eq!(bridge.next_update_after(), None);
     write(&mut tree, 7.0, false);
     publish(
         &mut bridge,
@@ -1056,6 +1065,8 @@ fn live_lane_collapses_to_one_summary_with_independent_surface_clocks() {
     tree.announce(right, "Failed", LiveRegion::Assertive);
     assert!(tick(&tree, &mut l, &mut l_consumer, left, 0).is_empty());
     assert!(tick(&tree, &mut r, &mut r_consumer, right, 0).is_empty());
+    assert_eq!(l.next_update_after(), Some(Duration::from_millis(1000)));
+    assert_eq!(r.next_update_after(), Some(Duration::from_millis(400)));
     tree.announce(left, "Latest", LiveRegion::Polite);
     assert!(tick(&tree, &mut l, &mut l_consumer, left, 999).is_empty());
     assert!(tick(&tree, &mut r, &mut r_consumer, right, 399).is_empty());
@@ -1074,4 +1085,47 @@ fn live_lane_collapses_to_one_summary_with_independent_surface_clocks() {
     private.flags = SemanticsFlags::SECRET;
     set_semantics(&mut tree, left, private);
     assert!(tick(&tree, &mut l, &mut l_consumer, left, 1000).is_empty());
+}
+
+#[test]
+fn a_timed_update_delivers_both_due_live_lanes() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let (mut bridge, mut text) = (active_bridge(), TextLayoutCache::new());
+    let mut consumer = Consumer::default();
+    consumer.apply(bridge.update(&tree, root, &mut text, WINDOW));
+    let mut tick = |tree: &UiTree, bridge: &mut Accessibility, millis| {
+        bridge.update_with_dt(
+            tree,
+            root,
+            &mut text,
+            WINDOW,
+            A11yFrame {
+                dt: Duration::from_millis(millis),
+                ..Default::default()
+            },
+        )
+    };
+
+    tree.announce(root, "Saved", LiveRegion::Polite);
+    assert!(tick(&tree, &mut bridge, 0).is_empty());
+    tree.announce(root, "Connection lost", LiveRegion::Assertive);
+    assert!(tick(&tree, &mut bridge, 600).is_empty());
+    assert_eq!(bridge.next_update_after(), Some(Duration::from_millis(400)));
+    let updates = tick(&tree, &mut bridge, 400);
+    let messages: Vec<_> = updates
+        .iter()
+        .flat_map(|update| &update.nodes)
+        .filter(|(_, node)| node.is_live_atomic())
+        .map(|(_, node)| (node.label(), node.live()))
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            (Some("Connection lost"), Some(accesskit::Live::Assertive)),
+            (Some("Saved"), Some(accesskit::Live::Polite)),
+        ]
+    );
+    consumer.apply(updates);
+    assert_eq!(bridge.next_update_after(), None);
 }

@@ -138,7 +138,7 @@ impl BaseRuntime {
         let collection = self.collection(id)?;
         if !collection.editor_edited {
             if collection.open.presented && collection.close_on_select {
-                self.close_collection(tree, id, origin.source);
+                self.close_collection(tree, store, id, origin.source);
             }
             return self.collection_event_key(id, origin.seat);
         }

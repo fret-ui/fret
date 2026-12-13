@@ -5556,10 +5556,7 @@ fn studio_gallery_uses_the_requested_palette_inside_the_viewport() {
         );
         tester.tree.clear_focus_for_seat(fret_core::SeatId::PRIMARY);
         tester.pump(Duration::ZERO).unwrap();
-        assert_eq!(
-            tester.tree.style(label).unwrap().text_color,
-            paint("$text.primary")
-        );
+        assert_eq!(tester.tree.node_foreground(label), paint("$text.primary"));
     }
 }
 

@@ -51,6 +51,11 @@ export component CommandPalette(
         placement_inset: 24dp,
         scrim_color: $StudioTokens.scrim.modal,
     ) {
+        on select(key: next) => {
+            if let key = next {
+                emit self::select(key)
+            }
+        }
         slot trigger(part: trigger) {
             row(skin: StudioButtonSkin, align_y: .center, a11y_label: "Command palette")
                 as export part trigger: Skin<Paint> {
@@ -95,7 +100,7 @@ export component CommandPalette(
                 as export part results: Skin<Paint> {
                 if let items = commands {
                     for command in items key command.id {
-                        row(
+                        row &option(
                             w: 1fr,
                             align_y: .center,
                             skin: CommandOptionSkin,
@@ -103,7 +108,11 @@ export component CommandPalette(
                             a11y_label: command.label,
                             disabled: command.disabled,
                         ) as part option {
-                            on click => emit self::select(command.id)
+                            on click => {
+                                if !command.disabled {
+                                    emit self::select(command.id)
+                                }
+                            }
                             text(
                                 command.label,
                                 w: 1fr,
@@ -120,7 +129,9 @@ export component CommandPalette(
                                     color: $StudioTokens.text.secondary,
                                     hit: .none,
                                     selectable: false,
-                                ) as part shortcut
+                                ) as part shortcut @visual_from(&option, .disabled) {
+                                    when .disabled { color: $StudioTokens.text.disabled }
+                                }
                             }
                         }
                     }
@@ -132,11 +143,15 @@ export component CommandPalette(
                                     as part option_label
                                 text(
                                     "",
+                                    direction: .ltr,
                                     font_family: $StudioTokens.font.mono,
+                                    font_numeric: .tabular,
                                     color: $StudioTokens.text.secondary,
                                     hit: .none,
                                     selectable: false,
-                                ) as part shortcut
+                                ) as part shortcut {
+                                    when .disabled { color: $StudioTokens.text.disabled }
+                                }
                             }
                         }
                     }

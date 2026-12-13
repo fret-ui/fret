@@ -9,7 +9,7 @@ use crate::{
     overlay::{self, FloatingRequest, FloatingTree, PendingDismiss},
     pending_intent::PendingIntent,
     port::WriteRoute,
-    runtime::layers::delegate_dismiss,
+    runtime::layers::{delegate_dismiss, has_deliverable_dismiss},
 };
 
 use super::*;
@@ -466,45 +466,33 @@ impl BaseRuntime {
             return tree.resolve_dismiss_attempt(attempt, false);
         }
         if collection.is_controlled_open() {
-            let palette = collection.palette();
-            let generation = collection.open_writer_generation;
-            let origin = (attempt.surface, attempt.seat, attempt.source);
-            let can_delegate =
-                !palette || store.has_deliverable_event(tree, attempt.root, &EventKind::Dismiss);
-            let mut dismissal =
-                PendingDismiss::capture(tree, attempt.root, attempt.seat, generation);
-            if let Some(pending) = &mut dismissal {
-                pending.attempt = Some(attempt);
-            }
-            let proposed = self.propose_collection_open(tree, owner.control, origin, false, None);
-            let delegated = (!palette || !proposed)
-                && can_delegate
-                && delegate_dismiss(
-                    tree,
-                    attempt.root,
-                    attempt.seat,
-                    attempt.source,
-                    Some(attempt),
-                );
-            let consumed = delegated || tree.resolve_dismiss_attempt(attempt, false);
-            if let Some(collection) = self.collection_mut(owner.control) {
-                if proposed && let Some(request) = &mut collection.open_request {
-                    request.dismissal = dismissal.map(PendingDismiss::delivered);
-                } else if delegated {
-                    collection.delegated_dismissal = dismissal.map(PendingDismiss::delivered);
-                }
-            }
-            return consumed;
+            return self.request_collection_close(
+                tree,
+                store,
+                owner.control,
+                EditOrigin {
+                    target: attempt.root,
+                    surface: attempt.surface,
+                    seat: attempt.seat,
+                    source: attempt.source,
+                },
+                Some(attempt),
+            );
         }
         if tree.resolve_dismiss_attempt(attempt, true) {
-            self.close_collection(tree, owner.control, attempt.source);
+            self.close_collection(tree, store, owner.control, attempt.source);
             true
         } else {
             false
         }
     }
 
-    pub(in crate::runtime) fn collection_accepted(&mut self, tree: &mut UiTree, key: EditKey) {
+    pub(in crate::runtime) fn collection_accepted(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        key: EditKey,
+    ) {
         let Some(control) = self.controls.get_mut(key.control) else {
             return;
         };
@@ -546,6 +534,7 @@ impl BaseRuntime {
         if close {
             self.close_collection(
                 tree,
+                store,
                 key.control,
                 tree.active_input_device_for_seat(key.seat).source(),
             );
@@ -555,30 +544,80 @@ impl BaseRuntime {
     pub(super) fn close_collection(
         &mut self,
         tree: &mut UiTree,
+        store: &DataStore,
         id: ControlId,
         source: ChangeSource,
     ) {
-        if let Some(collection) = self.collection(id).filter(|collection| {
-            collection.open.presented
-                && (collection.embedded || collection.layer_live(tree))
-                && collection.is_controlled_open()
-        }) {
-            let seat = collection.opening_seat;
-            let surface = tree.interaction_root(self.controls[id].root);
-            let dismiss = collection.content.filter(|_| collection.palette_dismiss);
-            let generation = collection.open_writer_generation;
-            if !self.propose_collection_open(tree, id, (surface, seat, source), false, None)
-                && let Some(content) = dismiss
-                && let Some(dismissal) = PendingDismiss::capture(tree, content, seat, generation)
-                && delegate_dismiss(tree, content, seat, source, None)
-                && let Some(collection) = self.collection_mut(id)
-            {
-                collection.delegated_dismissal = Some(dismissal);
-            }
+        if let Some((collection, content)) = self
+            .collection(id)
+            .filter(|collection| {
+                collection.open.presented
+                    && (collection.embedded || collection.layer_live(tree))
+                    && collection.is_controlled_open()
+            })
+            .and_then(|collection| Some((collection, collection.content?)))
+        {
+            self.request_collection_close(
+                tree,
+                store,
+                id,
+                EditOrigin {
+                    target: content,
+                    surface: tree.interaction_root(self.controls[id].root),
+                    seat: collection.opening_seat,
+                    source,
+                },
+                None,
+            );
             return;
         }
         self.retire_collection_presentation(tree, id);
         self.project(tree, id);
+    }
+
+    fn request_collection_close(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        id: ControlId,
+        origin: EditOrigin,
+        attempt: Option<DismissAttempt>,
+    ) -> bool {
+        let EditOrigin {
+            target: content,
+            surface,
+            seat,
+            source,
+        } = origin;
+        let Some(collection) = self.collection(id) else {
+            return false;
+        };
+        let mut dismissal =
+            PendingDismiss::capture(tree, content, seat, collection.open_writer_generation);
+        if let Some(attempt) = attempt {
+            if !tree.resolve_dismiss_attempt(attempt, false) {
+                return false;
+            }
+            if let Some(pending) = &mut dismissal {
+                pending.attempt = Some(attempt);
+                *pending = pending.delivered();
+            }
+        }
+        if self.propose_collection_open(tree, id, (surface, seat, source), false, None) {
+            if attempt.is_some()
+                && let Some(collection) = self.collection_mut(id)
+                && let Some(request) = &mut collection.open_request
+            {
+                request.dismissal = dismissal;
+            }
+            return true;
+        }
+        let delegated = has_deliverable_dismiss(tree, store, content)
+            && delegate_dismiss(tree, content, seat, source, None);
+        if delegated && let Some(collection) = self.collection_mut(id) {
+            collection.delegated_dismissal = dismissal;
+        }
+        delegated || attempt.is_some()
     }
 
     pub(super) fn retire_collection_presentation(&mut self, tree: &mut UiTree, id: ControlId) {
