@@ -1,6 +1,18 @@
+use super::{
+    BLUE, FORMAT, GREEN, IDENTITY, RED, SIDE, SURFACE, TARGET, assert_no_upload, at, headless_gpu,
+    projection, put, quad, register_solid_material, render_pixels, solid_material, sprite, texture,
+    texture_desc,
+};
+use fret_core::layout::Length;
+use fret_core::paint::{PaintCache, extract_draw_list};
+use fret_core::text::{Blob, GenericFamily, TextLayoutCache, TextStyle};
+use fret_core::{NodeKind, NodeStyle, UiTree};
 use fret_render::ClipBox;
-
-use super::*;
+use fret_render::{
+    ClipShape, Color, Corners, DrawCmd, DrawList, Rect, TextureId, UiSurface, UvRect,
+};
+use fret_wgpu::{UiPassState, WgpuUiRenderer, ortho_projection};
+use std::sync::Arc;
 
 #[test]
 fn snapped_padding_clips_match_material_and_cpu_hits_at_pixel_centers() {
@@ -1055,4 +1067,54 @@ fn oriented_and_projective_clips_keep_their_own_transform_and_one_batch() {
         [0, 0, 255, 255],
         "after both clip chains are popped"
     );
+}
+
+#[test]
+fn right_angle_nested_clips_intersect_without_splitting_quads() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut list = DrawList::new();
+    let parent = Rect::new(42.0, 26.0, 38.0, 34.0);
+    let rotate = [
+        [0.0, 1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [80.0, 10.0, 0.0, 1.0],
+    ];
+    list.push(DrawCmd::PushClip(ClipShape::rect(parent)));
+    list.push_transform(rotate);
+    list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+        12.0, 20.0, 16.0, 24.0,
+    ))));
+    list.push(quad(Rect::new(0.0, 0.0, 70.0, 60.0), RED));
+    list.push(DrawCmd::PopClip);
+    list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+        35.0, 10.0, 8.0, 12.0,
+    ))));
+    list.push(quad(Rect::new(0.0, 0.0, 70.0, 60.0), GREEN));
+    list.push(DrawCmd::PopClip);
+    list.push(DrawCmd::PopTransform);
+    list.push(DrawCmd::PopClip);
+    let stats = renderer
+        .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+        .unwrap();
+    assert_eq!(stats.quad_instances, 2);
+    assert_eq!(stats.clip_changes, 6);
+    assert_eq!(stats.draw_calls, 1);
+    assert_eq!(stats.batch_breaks, Default::default());
+    let pixels = render_pixels(
+        &device,
+        &queue,
+        &renderer,
+        &state,
+        [projection()],
+        (TARGET, None),
+    );
+    assert_eq!(at(&pixels, 50, 30), [255, 0, 0, 255]);
+    assert_eq!(at(&pixels, 38, 30), [0; 4]);
+    assert_eq!(at(&pixels, 50, 24), [0; 4]);
+    assert_eq!(at(&pixels, 62, 30), [0; 4]);
+    assert_eq!(at(&pixels, 66, 49), [0, 255, 0, 255]);
+    assert_eq!(at(&pixels, 66, 54), [0; 4]);
 }

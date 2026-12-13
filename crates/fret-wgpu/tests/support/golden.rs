@@ -7,13 +7,15 @@ use std::{
     io::{BufReader, BufWriter},
     path::Path,
     process,
-    sync::mpsc,
-    time::Duration,
 };
 
 use fret_core::text::GlyphFont;
 use fret_render::{DrawList, UiSurface};
 use fret_wgpu::{PassTargetKey, WgpuUiRenderer, ortho_projection};
+
+use super::gpu_harness::{
+    OffscreenTarget, channel_deltas, headless_gpu, read_pixels, record_offscreen, write_rgba_png,
+};
 
 type GoldenResult<T> = Result<T, Box<dyn Error>>;
 
@@ -51,14 +53,7 @@ impl RgbaImage {
     }
 
     fn write_png(&self, file: File) -> GoldenResult<()> {
-        let [width, height] = self.size;
-        let mut encoder = png::Encoder::new(BufWriter::new(file), width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_source_srgb(png::SrgbRenderingIntent::RelativeColorimetric);
-        let mut writer = encoder.write_header()?;
-        writer.write_image_data(bytemuck::cast_slice(&self.pixels))?;
-        writer.finish()?;
+        write_rgba_png(BufWriter::new(file), self.size, &self.pixels, true)?;
         Ok(())
     }
 
@@ -75,33 +70,13 @@ pub(super) fn render_offscreen<'a>(
     font: impl Fn(u32) -> Option<&'a GlyphFont>,
 ) -> RgbaImage {
     let [width, height] = size;
-    let instance = wgpu::Instance::default();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
-        .expect("headless golden adapter");
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
-        .expect("headless golden device");
+    let (adapter, device, queue) = headless_gpu();
     let key = PassTargetKey::new(wgpu::TextureFormat::Rgba8UnormSrgb);
     let surface = UiSurface::Offscreen {
         width: width as f32,
         height: height as f32,
         scale_factor: 1.0,
     };
-    let extent = wgpu::Extent3d {
-        width,
-        height,
-        depth_or_array_layers: 1,
-    };
-    let target = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("golden offscreen target"),
-        size: extent,
-        mip_level_count: 1,
-        sample_count: key.sample_count(),
-        dimension: wgpu::TextureDimension::D2,
-        format: key.color_format(),
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let view = target.create_view(&Default::default());
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut state = renderer.create_pass_state();
     if key.color_format().is_srgb() {
@@ -135,72 +110,20 @@ pub(super) fn render_offscreen<'a>(
             fret_wgpu::BackdropSource::Clear(wgpu::Color::TRANSPARENT),
         )
         .unwrap();
-    {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        renderer
-            .render_with_projection(
+    let readback = record_offscreen(
+        &device,
+        &mut encoder,
+        OffscreenTarget::new(size, key),
+        |pass| {
+            renderer.render_with_projection(
                 &state,
-                &mut fret_wgpu::UiRenderPass::new(&mut pass, [width, height]),
+                &mut fret_wgpu::UiRenderPass::new(pass, size),
                 ortho_projection(width as f32, height as f32),
             )
-            .unwrap();
-    }
-    let row_bytes = width * 4;
-    let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-    let stride = row_bytes.div_ceil(alignment) * alignment;
-    let readback = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("golden readback"),
-        size: u64::from(stride) * u64::from(height),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    encoder.copy_texture_to_buffer(
-        target.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &readback,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(stride),
-                rows_per_image: None,
-            },
         },
-        extent,
-    );
-    let submission = queue.submit([encoder.finish()]);
-    let (send, receive) = mpsc::sync_channel(1);
-    readback.map_async(wgpu::MapMode::Read, .., move |result| {
-        send.send(result).unwrap()
-    });
-    let timeout = Duration::from_secs(10);
-    device
-        .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(timeout),
-        })
-        .expect("complete golden GPU submission");
-    receive
-        .recv_timeout(timeout)
-        .expect("golden map callback")
-        .expect("map golden readback");
-    let mapped = readback.get_mapped_range(..).expect("read golden pixels");
-    let pixels = mapped
-        .chunks_exact(stride as usize)
-        .flat_map(|row| bytemuck::cast_slice(&row[..row_bytes as usize]))
-        .copied()
-        .collect();
-    drop(mapped);
-    readback.unmap();
+    )
+    .unwrap();
+    let pixels = read_pixels(&device, queue.submit([encoder.finish()]), &readback);
     RgbaImage { size, pixels }
 }
 
@@ -289,9 +212,7 @@ impl Difference {
         for y in 0..height {
             for x in 0..width {
                 let ([r, g, b, a], missing) = match (expected.pixel(x, y), actual.pixel(x, y)) {
-                    (Some(left), Some(right)) => {
-                        (std::array::from_fn(|i| left[i].abs_diff(right[i])), false)
-                    }
+                    (Some(left), Some(right)) => (channel_deltas(left, right), false),
                     (None, None) => ([0; 4], false),
                     _ => ([255, 0, 255, 0], true),
                 };

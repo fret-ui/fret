@@ -11,7 +11,7 @@ use skrifa::{FontRef, MetadataProvider};
 
 use super::{
     IDENTITY, SIDE, TARGET, assert_no_upload, at, headless_gpu, positioned_glyph, projection,
-    read_pixels, record_pixels, regular_font, render_pixels, texture,
+    read_pixels, record_pixels, regular_font, render_pixels,
 };
 
 // Noto Sans CJK SC 2.004 subset U+4E00–U+53FB. See the adjacent OFL notice.
@@ -977,52 +977,16 @@ fn render_atlas_surface(
     renderer: &WgpuUiRenderer,
     state: &UiPassState,
 ) -> Vec<[u8; 4]> {
-    let target = texture(
-        device,
-        WIDTH as u32,
-        HEIGHT as u32,
-        TARGET.color_format(),
-        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-    );
-    let view = target.create_view(&Default::default());
-    let readback = device.create_buffer(&wgpu::BufferDescriptor {
-        label: None,
-        size: (WIDTH * HEIGHT * 4) as u64,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
+    use super::gpu_harness::{OffscreenTarget, record_offscreen};
+
+    let size = [WIDTH as u32, HEIGHT as u32];
     let mut encoder = device.create_command_encoder(&Default::default());
-    {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        renderer
-            .render_screen(
-                state,
-                &mut fret_wgpu::UiRenderPass::new(&mut pass, [WIDTH as u32, HEIGHT as u32]),
-            )
-            .unwrap();
-    }
-    encoder.copy_texture_to_buffer(
-        target.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &readback,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some((WIDTH * 4) as u32),
-                rows_per_image: None,
-            },
-        },
-        target.size(),
-    );
+    let readback = record_offscreen(
+        device,
+        &mut encoder,
+        OffscreenTarget::new(size, TARGET),
+        |pass| renderer.render_screen(state, &mut fret_wgpu::UiRenderPass::new(pass, size)),
+    )
+    .unwrap();
     read_pixels(device, queue.submit([encoder.finish()]), &readback)
 }

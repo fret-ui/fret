@@ -1,10 +1,17 @@
+use super::{
+    FORMAT, RED, SIDE, SURFACE, TARGET, assert_no_upload, at, external, headless_gpu, projection,
+    put, read_layers, record_pixels, register_solid_material, render_pixels, spawn_bounded_child,
+    texture, texture_desc,
+};
+use fret_core::paint::{PaintCache, extract_draw_list};
+use fret_core::text::TextLayoutCache;
+use fret_core::{NodeKind, NodeStyle, UiTree};
 use fret_cpu::{
     CpuMaterialHook, CpuMaterialSample, CpuPixelFormat, CpuTarget, CpuTexture, CpuUiRenderer,
 };
 use fret_render::{BlendMode, DamageRegion};
-use fret_wgpu::{BackdropSource, UiRenderPass};
-
-use super::*;
+use fret_render::{Color, DrawCmd, DrawList, MaterialId, Rect, TextureId, UvRect};
+use fret_wgpu::{RenderError, UiRenderPass, WgpuUiRenderer};
 
 struct SolidMaterial(MaterialId);
 
@@ -16,29 +23,6 @@ impl CpuMaterialHook for SolidMaterial {
     fn sample(&self, sample: CpuMaterialSample<'_>) -> Color {
         bytemuck::pod_read_unaligned(sample.payload)
     }
-}
-
-fn capture_layer_pixels(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    renderer: &WgpuUiRenderer,
-    state: &mut UiPassState,
-) -> Vec<[u8; 4]> {
-    let mut encoder = device.create_command_encoder(&Default::default());
-    renderer
-        .prepare_layers(
-            state,
-            &mut encoder,
-            [SIDE; 2],
-            BackdropSource::Clear(wgpu::Color::TRANSPARENT),
-        )
-        .unwrap();
-    let readback = record_pixels(device, &mut encoder, TARGET, None, |pass| {
-        renderer
-            .render_screen(state, &mut UiRenderPass::new(pass, [SIDE; 2]))
-            .unwrap();
-    });
-    read_pixels(device, queue.submit([encoder.finish()]), &readback)
 }
 
 #[test]
@@ -128,7 +112,7 @@ fn ancestor_opacity_culls_and_composites_materials_and_external_textures() {
         assert_eq!(stats.custom_materials, u32::from(visible));
         assert_eq!(stats.external_textures, u32::from(visible));
         assert_eq!(state.layer_count(), usize::from(visible));
-        let gpu_pixels = capture_layer_pixels(&device, &queue, &gpu, &mut state);
+        let gpu_pixels = read_layers(&device, &queue, &gpu, &mut state, TARGET);
         let cpu_stats = cpu
             .render(
                 &list,
@@ -211,7 +195,7 @@ fn texture_content_revision_refreshes_isolation_without_uploading_instances() {
         .unwrap();
     assert!(first.instance_upload_bytes > 0);
     assert_eq!(state.layer_count(), 1);
-    let before = capture_layer_pixels(&device, &queue, &renderer, &mut state);
+    let before = read_layers(&device, &queue, &renderer, &mut state, TARGET);
     assert_eq!(at(&before, 32, 32), [64, 0, 0, 64]);
     assert_eq!(at(&before, 19, 32), [0; 4]);
 
@@ -250,7 +234,7 @@ fn texture_content_revision_refreshes_isolation_without_uploading_instances() {
     });
     drop(stale_encoder);
 
-    let after = capture_layer_pixels(&device, &queue, &renderer, &mut state);
+    let after = read_layers(&device, &queue, &renderer, &mut state, TARGET);
     assert_eq!(at(&after, 32, 32), [0, 0, 32, 32]);
     assert_eq!(at(&after, 19, 32), [0; 4]);
 }
