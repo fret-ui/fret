@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 
 use crate::{
-    blake3_128,
+    PackageManifest, blake3_128,
     json::{self, JsonValue},
 };
 
@@ -23,14 +23,37 @@ pub(super) fn sub_uri(path: &str) -> Option<(&str, &str)> {
 #[derive(Debug)]
 pub(super) struct Atlas {
     pub(super) digest: [u8; 16],
-    pub(super) sprites: BTreeMap<String, (u32, u32)>,
+    data: AtlasData,
+}
+
+#[derive(Debug)]
+enum AtlasData {
+    Unparsed(Vec<u8>),
+    Sprites(Option<BTreeMap<String, (u32, u32)>>),
 }
 
 impl Atlas {
-    pub(super) fn parse(bytes: &[u8]) -> Option<Self> {
+    pub(super) fn new(bytes: Vec<u8>) -> Option<Self> {
         if bytes.len() > MAX_JSON_BYTES {
             return None;
         }
+        Some(Self {
+            digest: blake3_128(&bytes),
+            data: AtlasData::Unparsed(bytes),
+        })
+    }
+
+    pub(super) fn sprite(&mut self, key: &str) -> Result<(u32, u32), &'static str> {
+        if let AtlasData::Unparsed(bytes) = &self.data {
+            self.data = AtlasData::Sprites(Self::parse(bytes));
+        }
+        let AtlasData::Sprites(Some(sprites)) = &self.data else {
+            return Err("missing or invalid atlas for sprite");
+        };
+        sprites.get(key).copied().ok_or("missing atlas sprite")
+    }
+
+    fn parse(bytes: &[u8]) -> Option<BTreeMap<String, (u32, u32)>> {
         let JsonValue::Object(mut fields) = json::parse(std::str::from_utf8(bytes).ok()?).ok()?
         else {
             return None;
@@ -96,11 +119,30 @@ impl Atlas {
             }
             _ => return None,
         }
-        Some(Self {
-            digest: blake3_128(bytes),
-            sprites,
-        })
+        Some(sprites)
     }
+}
+
+pub(super) fn reference(
+    manifest: &PackageManifest,
+    path: &str,
+    (width, height): (u32, u32),
+    descriptor: Option<[u8; 16]>,
+) -> Vec<u8> {
+    let mut bytes = b"\xfffret-atlas-sprite-v1\0".to_vec();
+    bytes.extend_from_slice(manifest.name.as_bytes());
+    bytes.push(0);
+    for version in manifest.version {
+        bytes.extend_from_slice(&version.to_le_bytes());
+    }
+    bytes.extend_from_slice(&width.to_le_bytes());
+    bytes.extend_from_slice(&height.to_le_bytes());
+    bytes.push(u8::from(descriptor.is_some()));
+    if let Some(digest) = descriptor {
+        bytes.extend_from_slice(&digest);
+    }
+    bytes.extend_from_slice(path.as_bytes());
+    bytes
 }
 
 #[derive(Deserialize)]

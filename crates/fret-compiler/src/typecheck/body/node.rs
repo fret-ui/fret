@@ -151,19 +151,25 @@ impl Checker<'_> {
                 let ast_value = actual
                     .expression()
                     .or_else(|| actual.binding().and_then(|b| b.expression()));
-                if n == "render_slot" && k == "id" {
-                    if actual
+                let render_slot_id = n == "render_slot" && k == "id";
+                let media_texture = matches!(k.as_str(), "texture" | "fallback_texture")
+                    && !params.contains_key(&k)
+                    && catalog_property.is_none();
+                if (render_slot_id || media_texture)
+                    && actual
                         .binding()
                         .is_some_and(|binding| binding.mode() != Some(ast::BindingMode::Read))
-                    {
-                        self.error(
-                            site,
-                            actual.syntax(),
-                            "E407",
-                            "render_slot id is a read-only property",
-                        );
-                        continue;
-                    }
+                {
+                    let property = if render_slot_id { "render_slot id" } else { &k };
+                    self.error(
+                        site,
+                        actual.syntax(),
+                        "E407",
+                        format!("{property} is a read-only property"),
+                    );
+                    continue;
+                }
+                if render_slot_id {
                     if let Some(value) =
                         ast_value.and_then(|value| self.expr(site, env, value, Some(TY_INT_ID)))
                     {

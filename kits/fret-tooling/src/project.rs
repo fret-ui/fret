@@ -167,7 +167,8 @@ pub fn resolve_project_packages(fs: &impl PackageFs, root: &Path) -> Option<Proj
                 .to_str()
                 .is_none_or(|path| fs.is_symlink_escape(path))
         },
-    );
+    )
+    .with_asset_image_extent(|file| fs.asset_image_extent(anchor.join(file).to_str()?));
     let resolution = fret_compiler::resolve_packages(&relative, &package);
     Some(ProjectPackages {
         manifests: resolution
@@ -191,10 +192,11 @@ pub fn resolve_project_packages(fs: &impl PackageFs, root: &Path) -> Option<Proj
 
 /// The shared compiler filesystem used by the CLI and language server.
 #[derive(Debug)]
-pub struct ProjectFiles<Read, List, Escapes> {
+pub struct ProjectFiles<Read, List, Escapes, Extent = fn(&Path) -> Option<(u32, u32)>> {
     read: Read,
     list: List,
     escapes: Escapes,
+    extent: Extent,
 }
 
 impl<Read, List, Escapes> ProjectFiles<Read, List, Escapes>
@@ -208,18 +210,40 @@ where
             read,
             list,
             escapes,
+            extent: |_| None,
+        }
+    }
+
+    /// Supplies verified host extents using the same paths passed to the file reader.
+    pub fn with_asset_image_extent<Extent>(
+        self,
+        extent: Extent,
+    ) -> ProjectFiles<Read, List, Escapes, Extent>
+    where
+        Extent: Fn(&Path) -> Option<(u32, u32)>,
+    {
+        ProjectFiles {
+            read: self.read,
+            list: self.list,
+            escapes: self.escapes,
+            extent,
         }
     }
 }
 
-impl<Read, List, Escapes> PackageFs for ProjectFiles<Read, List, Escapes>
+impl<Read, List, Escapes, Extent> PackageFs for ProjectFiles<Read, List, Escapes, Extent>
 where
     Read: Fn(&Path) -> Option<Vec<u8>>,
     List: Fn(&Path) -> Option<Vec<String>>,
     Escapes: Fn(&Path) -> bool,
+    Extent: Fn(&Path) -> Option<(u32, u32)>,
 {
     fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
         (self.read)(Path::new(path))
+    }
+
+    fn asset_image_extent(&self, path: &str) -> Option<(u32, u32)> {
+        (self.extent)(Path::new(path))
     }
 
     fn list_dir(&self, path: &str) -> Option<Vec<String>> {
@@ -250,6 +274,7 @@ pub struct ProjectCompilation {
     anchor: PathBuf,
     package: String,
     files: BTreeMap<String, Vec<u8>>,
+    image_extents: BTreeMap<String, Option<(u32, u32)>>,
     origins: BTreeMap<PathBuf, String>,
     manifests: BTreeMap<PathBuf, PackageManifest>,
     entry: Option<String>,
@@ -299,7 +324,11 @@ impl ProjectCompilation {
         let files = self
             .package_files()
             .map(|(name, bytes)| (name.clone(), bytes.clone()));
-        UiBlueprint::from_package_files(&self.package, files).map(Some)
+        let extents = self
+            .image_extents
+            .iter()
+            .filter_map(|(path, extent)| Some((path.clone(), (*extent)?)));
+        UiBlueprint::from_package_files_with_image_extents(&self.package, files, extents).map(Some)
     }
 
     /// Checks the frozen source snapshot against the standard runtime registrations.
@@ -406,17 +435,30 @@ impl ProjectCompilation {
         crate::sha256(&serde_json::to_vec(&inputs).expect("inputs are JSON serializable"))
     }
 
+    /// Fingerprints file bytes and every consulted host extent, including absent extents.
     pub fn input_fingerprints(&self) -> impl Iterator<Item = (PathBuf, String)> + '_ {
-        self.input_files().map(|(path, bytes)| {
-            let input = (
-                self.origins.get(&path),
-                self.sources.get(&path).map(Source::uri),
-                crate::sha256(bytes),
-            );
-            let digest =
-                crate::sha256(&serde_json::to_vec(&input).expect("input is JSON serializable"));
-            (path, digest)
-        })
+        self.files
+            .keys()
+            .chain(
+                self.image_extents
+                    .keys()
+                    .filter(|key| !self.files.contains_key(*key)),
+            )
+            .map(|name| {
+                let path = self.anchor.join(name);
+                let input = (
+                    self.origins.get(&path),
+                    self.sources.get(&path).map(Source::uri),
+                    self.files.get(name).map(|bytes| crate::sha256(bytes)),
+                );
+                let encoded = if let Some(extent) = self.image_extents.get(name) {
+                    serde_json::to_vec(&(input, extent))
+                } else {
+                    serde_json::to_vec(&input)
+                };
+                let digest = crate::sha256(&encoded.expect("input is JSON serializable"));
+                (path, digest)
+            })
     }
 
     pub(crate) fn app_source_pair(&self, file: u32) -> Option<(&str, &str)> {
@@ -450,7 +492,10 @@ impl ProjectCompilation {
             |file: &Path| captured.read_bytes(&relative(file)?),
             |dir: &Path| captured.list_dir(&relative(dir)?),
             |_| false,
-        );
+        )
+        .with_asset_image_extent(|file| {
+            self.image_extents.get(&relative(file)?).copied().flatten()
+        });
         compile_project(&fs, &self.anchor.join(&self.package), |path| {
             self.sources.get(path).map_or_else(
                 || path.display().to_string(),
@@ -542,6 +587,7 @@ pub fn compile_project(
     let path = |relative: &str| anchor.join(relative);
     let sources = std::cell::RefCell::new(BTreeMap::<PathBuf, Source>::new());
     let files = std::cell::RefCell::new(BTreeMap::<String, Vec<u8>>::new());
+    let image_extents = std::cell::RefCell::new(BTreeMap::new());
     let fs = ProjectFiles::new(
         |relative: &Path| {
             let relative = relative.to_str()?;
@@ -570,7 +616,14 @@ pub fn compile_project(
                 .to_str()
                 .is_none_or(|path| fs.is_symlink_escape(path))
         },
-    );
+    )
+    .with_asset_image_extent(|relative| {
+        let relative = relative.to_str()?;
+        *image_extents
+            .borrow_mut()
+            .entry(relative.to_owned())
+            .or_insert_with(|| fs.asset_image_extent(path(relative).to_str()?))
+    });
     let options = CompileOptions::default();
     let CompileOutput {
         diagnostics,
@@ -643,6 +696,7 @@ pub fn compile_project(
         anchor: anchor.to_owned(),
         package,
         files,
+        image_extents: image_extents.into_inner(),
         origins: BTreeMap::new(),
         manifests,
         entry,
@@ -664,6 +718,7 @@ fn bundle_diagnostic(uri: &str, error: BundleError) -> Diagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::ProjectCatalog;
 
     const PACKAGE: &str = "[package]\nname = 'widgets'\nversion = '1.0.0'\nrole = 'library'\n";
 
@@ -763,5 +818,125 @@ mod tests {
         let edited = compile(&files).checked_module().unwrap().unwrap();
         assert!(edited.is_entry_template("Edited"));
         assert_eq!(BLUEPRINT_COMPILATIONS.get() - before, 2);
+    }
+
+    #[test]
+    fn host_image_extents_survive_catalog_and_project_snapshots() {
+        use std::cell::{Cell, RefCell};
+
+        let root = Path::new(std::path::MAIN_SEPARATOR_STR).join("workspace/app");
+        let entry = "workspace/app/src/main.fret";
+        let native = "workspace/app/assets/status.atlas.json/tile";
+        let hosted = "workspace/app/assets/remote.atlas.json/tile";
+        let source = r#"@fret(1)
+export component Main() {
+    col {
+        image("status.atlas.json/tile")
+        sprite(texture: asset("assets/scenes/../remote.atlas.json/tile"))
+    }
+}
+"#;
+        let mut files = MemoryPackageFs::new();
+        files.insert_text(
+            "workspace/app/fret.toml",
+            "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n[assets]\ninclude = ['assets/*.atlas.json']\n",
+        );
+        files.insert_text(entry, source);
+        files.insert_text(
+            "workspace/app/assets/status.atlas.json",
+            r#"{"frames":{"tile":{"frame":{"x":0,"y":0,"w":8,"h":6}}},"meta":{"size":{"w":8,"h":6}}}"#,
+        );
+        let slash = |path: &Path| Some(path.to_str()?.replace('\\', "/"));
+        let native_extent = Cell::new(None);
+        let host_extent = Cell::new((12, 4));
+        let consulted = RefCell::new(Vec::new());
+        let fs = ProjectFiles::new(
+            |path| files.read_bytes(&slash(path)?),
+            |path| files.list_dir(&slash(path)?),
+            |_| false,
+        )
+        .with_asset_image_extent(|path| {
+            consulted.borrow_mut().push(path.to_owned());
+            match slash(path)?.trim_start_matches('/') {
+                path if path == hosted => Some(host_extent.get()),
+                path if path == native => native_extent.get(),
+                _ => None,
+            }
+        });
+        let direct =
+            fret_compiler::compile_package(&fs, "workspace/app", None, &CompileOptions::default());
+        assert!(direct.diagnostics.is_empty(), "{:#?}", direct.diagnostics);
+        consulted.borrow_mut().clear();
+        let uri = |path: &Path| path.display().to_string();
+        let project = compile_project(&fs, &root, uri).unwrap();
+        assert!(project.diagnostics.is_empty(), "{:#?}", project.diagnostics);
+        assert_eq!(project.fretb, direct.fretb);
+        let anchor = root.ancestors().last().unwrap();
+        assert_eq!(
+            *consulted.borrow(),
+            [anchor.join(native), anchor.join(hosted)]
+        );
+        assert_eq!(
+            project.image_extents,
+            BTreeMap::from([(hosted.into(), Some((12, 4))), (native.into(), None)])
+        );
+        assert!(
+            !project
+                .input_files()
+                .any(|(path, _)| path == anchor.join(hosted))
+        );
+        let fingerprints: BTreeMap<_, _> = project.input_fingerprints().collect();
+        assert!(fingerprints.contains_key(&anchor.join(hosted)));
+        assert!(fingerprints.contains_key(&anchor.join(native)));
+
+        let catalog = ProjectCatalog::default();
+        let catalog_fs = catalog.package_files(&fs, &root);
+        let with_catalog = compile_project(&catalog_fs, &root, uri).unwrap();
+        assert!(
+            with_catalog.diagnostics.is_empty(),
+            "{:#?}",
+            with_catalog.diagnostics
+        );
+        assert_eq!(with_catalog.fretb, project.fretb);
+        assert_eq!(with_catalog.input_digest(), project.input_digest());
+        let checked = with_catalog.checked_module().unwrap().unwrap();
+        assert_eq!(checked.fretb_bytes(), project.fretb.as_deref());
+
+        // The source overlay replays the old host extent even after the host changes.
+        host_extent.set((13, 4));
+        consulted.borrow_mut().clear();
+        let replay = project
+            .recompile_sources(&[(entry, source.into())])
+            .unwrap();
+        assert!(replay.diagnostics.is_empty(), "{:#?}", replay.diagnostics);
+        assert_eq!(replay.fretb, project.fretb);
+        assert_eq!(replay.input_digest(), project.input_digest());
+        assert!(consulted.borrow().is_empty());
+        let changed = compile_project(&fs, &root, uri).unwrap();
+        assert!(changed.diagnostics.is_empty(), "{:#?}", changed.diagnostics);
+        assert!(changed.fretb.is_some());
+        assert_ne!(changed.fretb, project.fretb);
+        assert_ne!(changed.input_digest(), project.input_digest());
+
+        // A new host answer with the same dimensions leaves the bundle identical
+        // but still changes the fingerprint of the consulted input.
+        host_extent.set((12, 4));
+        native_extent.set(Some((8, 6)));
+        let now_hosted = compile_project(&fs, &root, uri).unwrap();
+        assert!(
+            now_hosted.diagnostics.is_empty(),
+            "{:#?}",
+            now_hosted.diagnostics
+        );
+        assert_eq!(now_hosted.fretb, project.fretb);
+        let now_hosted: BTreeMap<_, _> = now_hosted.input_fingerprints().collect();
+        assert_ne!(
+            now_hosted[&anchor.join(native)],
+            fingerprints[&anchor.join(native)]
+        );
+        assert_eq!(
+            now_hosted[&anchor.join(hosted)],
+            fingerprints[&anchor.join(hosted)]
+        );
     }
 }

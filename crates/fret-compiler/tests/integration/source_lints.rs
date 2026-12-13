@@ -32,7 +32,7 @@ entry = 'src/main.fret'
     }
     let source = format!("@fret(1)\n{source}");
     let parsed = fret_syntax::parse(&source);
-    assert!(parsed.is_ok(), "{:#?}", parsed.diagnostics());
+    assert!(parsed.is_ok(), "{source}\n{:#?}", parsed.diagnostics());
     fs.insert_text("ui/src/main.fret", &source);
     compile_package(&fs, "ui", None, &CompileOptions::default())
 }
@@ -273,6 +273,162 @@ fn frame_control_lint_respects_explicit_layout_and_positioning() {
     let frame = check("export component App() { frame { row; col } }", "");
     assert_eq!(lint(&frame, RULE), None);
     assert!(frame.diagnostics.iter().any(|item| item.code == "E301"));
+}
+
+#[test]
+fn frame_control_lint_accounts_for_controller_managed_parts() {
+    let viewport = r#"
+        scroll_view &shelf(key: "shelf", axis: .y, w: 280px, h: 140px) as export part viewport {
+            row &chart(key: "chart", w: 280px, h: 420px)
+        }
+    "#;
+    let track = r#"
+        row &latitude(key: "latitude", w: 12px) as export part track {
+            row(key: "latitude-grip", w: 8px) as export part thumb
+        }
+    "#;
+    let slides = "row as part slide; col as part slide";
+    let panels = r#"row(item_key: "one") as part panel; col(item_key: "two") as part panel"#;
+    let states = r#"text("Loading") as part loading; text("Empty") as part empty"#;
+    for (node, warns) in [
+        (
+            format!("scroll_bar(w: 280px, h: 140px) {{ {viewport}{track} }}"),
+            false,
+        ),
+        (format!("scroll_bar {{ {track}text(\"Label\") }}"), true),
+        (format!("carousel {{ {slides} }}"), false),
+        (
+            format!("carousel(slides_per_page: 1) {{ {slides} }}"),
+            false,
+        ),
+        (format!("carousel(slides_per_page: 2) {{ {slides} }}"), true),
+        (format!("carousel {{ {slides}; text(\"Label\") }}"), true),
+        (
+            "carousel { for i in [1, 2] key i { row as part slide } }".into(),
+            false,
+        ),
+        (format!("tabs {{ {panels} }}"), false),
+        (format!("tabs {{ {panels}; text(\"Label\") }}"), true),
+        (format!("combobox {{ {states} }}"), false),
+        (format!("combobox {{ {states}; text(\"Label\") }}"), true),
+        (
+            "select(open: true) { row as part trigger; col as part content }".into(),
+            false,
+        ),
+    ] {
+        assert_frame_control_lint(&node, warns);
+    }
+}
+
+#[test]
+fn frame_control_lint_composes_branches_loops_and_contents() {
+    for (node, warns) in [
+        (r#"listbox { text("A"); if show { text("B") } }"#, true),
+        (
+            r#"listbox { if show { text("A"); text("B") } else { text("C") } }"#,
+            true,
+        ),
+        (
+            r#"listbox { if show { text("A") } else { text("B") } }"#,
+            false,
+        ),
+        (
+            r#"listbox { match show { true => { text("A") } false => { text("B") } } }"#,
+            false,
+        ),
+        (
+            r#"listbox { text("A"); match show { true => { text("B") } false => {} } }"#,
+            true,
+        ),
+        (
+            r#"listbox { for i in [1, 2] key i { text(f"{i}") } }"#,
+            true,
+        ),
+        (r#"listbox { for i in [1] key i { text(f"{i}") } }"#, false),
+        (
+            r#"listbox { for i in [1, 2] key i { text(f"{i}", offset_x: 4dp) } }"#,
+            false,
+        ),
+        (
+            r#"listbox { col(display: .contents) { text("A"); text("B") } }"#,
+            true,
+        ),
+        (
+            r#"listbox { text("A"); col(display: .contents) { text("B") } }"#,
+            true,
+        ),
+        (
+            r#"listbox { col(display: .contents) { row { text("A"); text("B") } } }"#,
+            false,
+        ),
+        (
+            r#"listbox { col(display: .none) { text("A"); text("B") } }"#,
+            false,
+        ),
+    ] {
+        assert_frame_control_lint(node, warns);
+    }
+}
+
+#[test]
+fn frame_control_lint_uses_resolved_static_self_alignment() {
+    for (node, warns) in [
+        (
+            "listbox { row(self_align_x: .start); row(self_align_x: .end) }",
+            false,
+        ),
+        (
+            "listbox { row(self_align_y: .start); row(self_align: .end) }",
+            false,
+        ),
+        (
+            "listbox { row(skin: End); row(self_align_y: .start) }",
+            false,
+        ),
+        (
+            "listbox { row(skin: End, self_align_y: .start); row(self_align: .start) }",
+            true,
+        ),
+        (
+            "listbox { row(self_align_x: .start); row(self_align_x: .start) }",
+            true,
+        ),
+        (
+            "listbox { row(self_align_y: .auto); row(self_align: .auto) }",
+            true,
+        ),
+        (
+            "listbox { row(self_align_x: .start); row(self_align_y: .end) }",
+            true,
+        ),
+        (
+            "listbox { row(self_align_x: .start); if show { row(self_align_x: .end) } else { row(self_align_x: .start) } }",
+            true,
+        ),
+        (
+            "listbox { row(self_align_x: .start); if show { row(self_align_x: .end) } }",
+            false,
+        ),
+    ] {
+        assert_frame_control_lint(node, warns);
+    }
+}
+
+#[track_caller]
+fn assert_frame_control_lint(node: &str, warns: bool) {
+    let output = check(
+        &format!(
+            "skin End {{ self_align: .end }}\nexport component App(show: Bool = true) {{ {node} }}"
+        ),
+        "",
+    );
+    assert!(output.fretb.is_some(), "{node}: {:#?}", output.diagnostics);
+    assert_eq!(
+        lint(&output, "stacked_frame_control_children"),
+        warns.then_some(Severity::Warning),
+        "{node}: {:#?}",
+        output.diagnostics
+    );
 }
 
 #[test]

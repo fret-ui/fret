@@ -44,7 +44,7 @@ pub(crate) struct Resources {
     digest_ids: BTreeMap<(u8, [u8; 16]), u32>,
     atlases: BTreeMap<String, Option<atlas::Atlas>>,
     font_ids: BTreeMap<(usize, String), u32>,
-    files: BTreeMap<usize, BTreeSet<String>>,
+    files: BTreeMap<usize, AssetFiles>,
     canonical: BTreeMap<(usize, String), u16>,
 }
 
@@ -97,13 +97,13 @@ impl Checker<'_> {
             };
             let node = m.ast.syntax();
             if !manifest.asset_includes.is_empty() {
-                let files = collect_matches(self.fs, root, &manifest.asset_includes);
-                self.checked.resources.files.insert(package, files.clone());
-                for file in files {
-                    if let Some(kind) = asset_kind(&file) {
-                        self.insert_asset(site, node, package, &file, kind);
+                let files = AssetFiles::collect(self.fs, root, &manifest.asset_includes);
+                for file in &files.included {
+                    if let Some(kind) = asset_kind(file) {
+                        self.insert_asset(site, node, package, file, kind);
                     }
                 }
+                self.checked.resources.files.insert(package, files);
             }
             for cursor in manifest.cursors.values() {
                 self.insert_asset(site, node, package, &cursor.file, 5);
@@ -355,7 +355,7 @@ impl Checker<'_> {
             .resources
             .files
             .get(&package)
-            .and_then(|files| resolve_asset_path(files, includes, &normalized))
+            .and_then(|files| files.resolve(includes, &normalized))
             .unwrap_or(normalized);
         let kind = match ty {
             TY_ASSET_ICON_ID => 1,
@@ -408,7 +408,7 @@ impl Checker<'_> {
         let full_path = join_path(&p.root, path);
         let asset = match atlas {
             Some((descriptor, sprite)) if kind == 2 => {
-                self.atlas_asset(path, &full_path, &join_path(&p.root, descriptor), sprite)
+                self.atlas_asset(p, path, &full_path, descriptor, sprite)
             }
             Some(_) => Err("atlas sprite must be used as an image asset"),
             None => self.encoded_asset(path, &full_path, kind),
@@ -458,51 +458,44 @@ impl Checker<'_> {
 
     fn atlas_asset(
         &mut self,
+        package: &crate::linker::LinkedPackage,
         path: &str,
         full_path: &str,
         descriptor: &str,
         sprite: &str,
     ) -> Result<Asset, &'static str> {
-        let max_dimension = self.profile.max_texture_dimension;
-        let (extent, descriptor_digest) =
-            if let Some(extent) = self.fs.asset_image_extent(full_path) {
-                (extent, None)
-            } else if let Some(bytes) = self.fs.read_bytes(full_path) {
-                // Existing providers can supply a standalone image at the sub-URI.
-                let asset = self.validate_encoded_asset(path, 2, bytes)?;
-                if asset.decoded_bytes == 0 {
-                    return Err("atlas sprite requires a raster image");
-                }
-                return Ok(asset);
-            } else {
-                let atlas = self
-                    .checked
-                    .resources
-                    .atlases
-                    .entry(descriptor.to_owned())
-                    .or_insert_with(|| {
-                        self.fs
-                            .read_bytes(descriptor)
-                            .and_then(|bytes| atlas::Atlas::parse(&bytes))
-                    })
-                    .as_ref()
-                    .ok_or("missing or invalid atlas for sprite")?;
-                let extent = *atlas.sprites.get(sprite).ok_or("missing atlas sprite")?;
-                (extent, Some(atlas.digest))
-            };
-        let decoded_bytes =
-            rgba_bytes(extent, max_dimension).ok_or("invalid or oversized atlas sprite")?;
-
-        // Hash the reference record. The owning path distinguishes virtual sprites
-        // even when their dimensions and descriptor content match.
-        let mut reference = b"\xfffret-atlas-sprite-v1\0".to_vec();
-        reference.push(u8::from(descriptor_digest.is_some()));
-        if let Some(digest) = descriptor_digest {
-            reference.extend_from_slice(&digest);
+        let host_extent = self.fs.asset_image_extent(full_path);
+        if host_extent.is_none()
+            && let Some(bytes) = self.fs.read_bytes(full_path)
+        {
+            let asset = self.validate_encoded_asset(path, 2, bytes)?;
+            if asset.decoded_bytes == 0 {
+                return Err("atlas sprite requires a raster image");
+            }
+            return Ok(asset);
         }
-        reference.extend_from_slice(&extent.0.to_le_bytes());
-        reference.extend_from_slice(&extent.1.to_le_bytes());
-        reference.extend_from_slice(full_path.as_bytes());
+
+        let descriptor = self
+            .checked
+            .resources
+            .atlases
+            .entry(join_path(&package.root, descriptor))
+            .or_insert_with_key(|path| self.fs.read_bytes(path).and_then(atlas::Atlas::new));
+        let extent = match host_extent {
+            Some(extent) => extent,
+            None => descriptor
+                .as_mut()
+                .ok_or("missing or invalid atlas for sprite")?
+                .sprite(sprite)?,
+        };
+        let decoded_bytes = rgba_bytes(extent, self.profile.max_texture_dimension)
+            .ok_or("invalid or oversized atlas sprite")?;
+        let reference = atlas::reference(
+            &package.manifest,
+            path,
+            extent,
+            descriptor.as_ref().map(|atlas| atlas.digest),
+        );
         let byte_len =
             u32::try_from(reference.len()).map_err(|_| "atlas sprite reference is too long")?;
         Ok(Asset {
@@ -785,59 +778,71 @@ fn join_path(base: &str, path: &str) -> String {
     }
 }
 
-fn collect_matches(fs: &dyn PackageFs, root: &str, patterns: &[String]) -> BTreeSet<String> {
-    let mut files = BTreeSet::new();
-    let mut dirs = vec![(String::new(), 0)];
-    while let Some((dir, depth)) = dirs.pop() {
-        if depth > 64 {
-            continue;
-        }
-        if let Some(entries) = fs.list_dir(&join_path(root, &dir)) {
-            for entry in entries
-                .into_iter()
-                .filter(|n| !n.contains(['/', '\\']) && !n.starts_with('.'))
-            {
-                let path = join_path(&dir, &entry);
-                let full = join_path(root, &path);
-                if fs.is_symlink_escape(&full) {
-                    continue;
-                }
-                if fs.list_dir(&full).is_some() {
-                    dirs.push((path, depth + 1));
-                } else if path.ends_with(".atlas.json")
-                    || patterns.iter().any(|glob| glob_matches(glob, &path))
+#[derive(Debug, Default)]
+struct AssetFiles {
+    included: BTreeSet<String>,
+    descriptors: BTreeSet<String>,
+}
+
+impl AssetFiles {
+    fn collect(fs: &dyn PackageFs, root: &str, patterns: &[String]) -> Self {
+        let mut files = Self::default();
+        let mut dirs = vec![(String::new(), 0)];
+        while let Some((dir, depth)) = dirs.pop() {
+            if depth > 64 {
+                continue;
+            }
+            if let Some(entries) = fs.list_dir(&join_path(root, &dir)) {
+                for entry in entries
+                    .into_iter()
+                    .filter(|n| !n.contains(['/', '\\']) && !n.starts_with('.'))
                 {
-                    files.insert(path);
+                    let path = join_path(&dir, &entry);
+                    let full = join_path(root, &path);
+                    if fs.is_symlink_escape(&full) {
+                        continue;
+                    }
+                    if fs.list_dir(&full).is_some() {
+                        dirs.push((path, depth + 1));
+                    } else if path.ends_with(".atlas.json") {
+                        files.descriptors.insert(path);
+                    } else if patterns.iter().any(|glob| glob_matches(glob, &path)) {
+                        files.included.insert(path);
+                    }
                 }
             }
         }
+        files
     }
-    files
-}
 
-fn resolve_asset_path(files: &BTreeSet<String>, includes: &[String], path: &str) -> Option<String> {
-    if let Some(file) = files.get(path) {
-        return Some(file.clone());
-    }
-    if let Some((descriptor, sprite)) = atlas::sub_uri(path) {
+    fn resolve(&self, includes: &[String], path: &str) -> Option<String> {
+        let atlas = atlas::sub_uri(path);
+        if let Some(file) = self.included.get(path).or_else(|| {
+            self.included.iter().find(|file| {
+                let name = file.strip_prefix("assets/").unwrap_or(file);
+                name == path
+                    || name.rsplit_once('.').is_some_and(|(stem, ext)| {
+                        stem == path
+                            && !ext.contains('/')
+                            && (atlas.is_none() || image_extension(ext))
+                    })
+            })
+        }) {
+            return Some(file.clone());
+        }
+
+        // A native descriptor indexes complete sprite keys, including any dots in the key.
+        let (descriptor, sprite) = atlas?;
         let under_assets = join_path("assets", descriptor);
-        return [descriptor, &under_assets]
+        [descriptor, &under_assets]
             .into_iter()
             .find_map(|descriptor| {
                 let file = join_path(descriptor, sprite);
-                (files.contains(&file)
-                    || files.contains(descriptor)
-                        && includes.iter().any(|glob| asset_glob_matches(glob, &file)))
+                (self.descriptors.contains(descriptor)
+                    && includes.iter().any(|glob| asset_glob_matches(glob, &file)))
                 .then_some(file)
-            });
+            })
     }
-    files
-        .iter()
-        .find(|file| {
-            let name = file.strip_prefix("assets/").unwrap_or(file);
-            name == path || name.rsplit_once('.').is_some_and(|(stem, _)| stem == path)
-        })
-        .cloned()
 }
 
 fn asset_glob_matches(glob: &str, path: &str) -> bool {
@@ -909,12 +914,16 @@ fn asset_kind(path: &str) -> Option<u8> {
     let ext = path.rsplit_once('.')?.1;
     Some(match ext {
         "svg" => 1,
-        "png" | "ktx2" | "webp" | "jpg" | "jpeg" => 2,
+        ext if image_extension(ext) => 2,
         "wav" | "ogg" | "opus" => 3,
         "ttf" | "otf" => 4,
         "cur" => 5,
         _ => return None,
     })
+}
+
+fn image_extension(ext: &str) -> bool {
+    matches!(ext, "png" | "ktx2" | "webp" | "jpg" | "jpeg")
 }
 
 fn asset_size(path: &str, kind: u8, bytes: &[u8], max_dimension: u32) -> Option<u32> {

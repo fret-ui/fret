@@ -52,6 +52,7 @@ pub trait PackageFs {
 #[derive(Debug, Default, Clone)]
 pub struct MemoryPackageFs {
     files: BTreeMap<String, Vec<u8>>,
+    image_extents: BTreeMap<String, (u32, u32)>,
     symlink_escapes: BTreeSet<String>,
 }
 
@@ -70,6 +71,12 @@ impl MemoryPackageFs {
     pub fn insert_bytes(&mut self, path: impl Into<String>, bytes: Vec<u8>) {
         let norm = trim_slashes(&path.into());
         self.files.insert(norm, bytes);
+    }
+
+    /// Captures a host-resolved atlas sprite extent at a normalized, package-rooted path.
+    pub fn insert_asset_image_extent(&mut self, path: impl Into<String>, extent: (u32, u32)) {
+        self.image_extents
+            .insert(trim_slashes(&path.into()), extent);
     }
 
     /// Marks `path` as a symlink escaping `PACKAGE_ROOT` (triggers `E604`).
@@ -104,6 +111,10 @@ impl PackageFs for MemoryPackageFs {
 
     fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
         self.files.get(&trim_slashes(path)).cloned()
+    }
+
+    fn asset_image_extent(&self, path: &str) -> Option<(u32, u32)> {
+        self.image_extents.get(&trim_slashes(path)).copied()
     }
 
     fn is_symlink_escape(&self, path: &str) -> bool {

@@ -220,6 +220,107 @@ fn texture_takes_image_literals_asset_calls_and_null() {
 }
 
 #[test]
+fn media_texture_bindings_are_typed_and_read_only() {
+    for tag in ["sprite", "viewport", "nine_slice"] {
+        for property in ["texture", "fallback_texture"] {
+            let compile = |ty: &str, actual: &str| {
+                let source = format!(
+                    "export component App(inout! source: {ty}) {{ {tag}({property}{actual}) }}"
+                );
+                app(&app_files(&source, ""))
+            };
+            clean(&compile("AssetRef<Image>?", ": source"));
+            reject(&compile("Int", ": source"), "E205", "expression type");
+            for operator in ["<=>", "<=>?"] {
+                reject(
+                    &compile("AssetRef<Image>?", &format!(" {operator} source")),
+                    "E407",
+                    &format!("{property} is a read-only property"),
+                );
+            }
+            reject(
+                &compile("AssetRef<Image>?", " => source"),
+                "E101",
+                "expected RParen",
+            );
+        }
+    }
+    let component = app_files(
+        "component Media(inout! texture: Int) { text(f\"{texture}\") }
+         export component App(inout! source: Int) { Media(texture <=> source) }",
+        "",
+    );
+    clean(&app(&component));
+}
+
+#[test]
+fn asset_calls_require_one_positional_argument() {
+    for args in ["", r#""a.png", "b.png""#, r#"path: "a.png""#] {
+        let source = format!("export component App() {{ sprite(texture: asset({args})) }}");
+        let mut fs = app_files(&source, "");
+        fs.insert_bytes("app/a.png", png_header(1, 1));
+        reject(
+            &app(&fs),
+            "E205",
+            "asset requires exactly one positional argument",
+        );
+    }
+}
+
+#[test]
+fn atlas_descriptor_does_not_shadow_an_included_image_short_name() {
+    let mut fs = app_files(
+        r#"export component App() { image("banner.atlas") }"#,
+        "[assets]\ninclude = ['assets/*.png']",
+    );
+    fs.insert_text("app/assets/banner.atlas.json", packed_hash(8, 6));
+    fs.insert_bytes("app/assets/banner.atlas.png", png_header(3, 2));
+    let output = app(&fs);
+    clean(&output);
+    assert_eq!(
+        output.asset_paths["app"],
+        paths(["assets/banner.atlas.png"])
+    );
+    assert_eq!(texture_bytes(&bundle(&output, BundleRole::App)), 3 * 2 * 4);
+}
+
+#[test]
+fn native_sprite_keys_are_exact_but_standalone_images_accept_short_names() {
+    let compile = |reference: &str, descriptor: bool| {
+        let source =
+            format!("export component App() {{ sprite(texture: asset(\"{reference}\")) }}");
+        let mut fs = app_files(
+            &source,
+            "[assets]\ninclude = ['assets/*.atlas.json', 'assets/*.atlas.json/*.png']",
+        );
+        if descriptor {
+            fs.insert_text(
+                format!("app/{ATLAS}"),
+                packed_hash(8, 6).replace("\"tile\"", "\"tile.png\""),
+            );
+        } else {
+            fs.insert_bytes(format!("app/{TILE}.png"), png_header(3, 2));
+        }
+        app(&fs)
+    };
+    reject(
+        &compile("status.atlas.json/tile", true),
+        "E606",
+        "missing atlas sprite",
+    );
+    clean(&compile("status.atlas.json/tile.png", true));
+    let exact = compile("status.atlas.json/tile.png", false);
+    let short = compile("status.atlas.json/tile", false);
+    clean(&exact);
+    clean(&short);
+    assert_eq!(short.fretb, exact.fretb);
+    assert_eq!(
+        short.asset_paths["app"],
+        paths(["assets/status.atlas.json/tile.png"])
+    );
+}
+
+#[test]
 fn atlas_globs_and_descriptors_preserve_sprite_identity() {
     let mut fs = app_files(
         BOTH_SPRITES,
@@ -243,11 +344,12 @@ fn atlas_globs_and_descriptors_preserve_sprite_identity() {
     assert_eq!(descriptors.u32_le(0), Some(2));
     assert_eq!(texture_bytes(&bundle), 2 * 8 * 6 * 4);
     for (offset, sprite) in [(16, TILE), (48, OTHER)] {
-        let mut record = b"\xfffret-atlas-sprite-v1\0\x01".to_vec();
-        record.extend_from_slice(&blake3_128(json.as_bytes()));
+        let mut record = b"\xfffret-atlas-sprite-v1\0app\0\x01\0\0\0\0\0".to_vec();
         record.extend_from_slice(&8u32.to_le_bytes());
         record.extend_from_slice(&6u32.to_le_bytes());
-        record.extend_from_slice(format!("app/{sprite}").as_bytes());
+        record.push(1);
+        record.extend_from_slice(&blake3_128(json.as_bytes()));
+        record.extend_from_slice(sprite.as_bytes());
         assert_eq!(descriptors.bytes16(offset), Some(blake3_128(&record)));
         assert_eq!(descriptors.u32_le(offset + 20), Some(record.len() as u32));
         assert_eq!(descriptors.u32_le(offset + 24), Some(8 * 6 * 4));
@@ -266,7 +368,49 @@ fn atlas_globs_and_descriptors_preserve_sprite_identity() {
     assert_eq!(sub_uri_only.asset_paths, output.asset_paths);
 
     fs.insert_text(format!("app/{ATLAS}"), format!("{json}\n"));
-    assert_ne!(output.fretb, app(&fs).fretb);
+    let edited = app(&fs);
+    clean(&edited);
+    let edited = Bundle::verify(edited.fretb.as_deref().unwrap(), BundleRole::App, None);
+    let edited = SafeBytes(edited.require_section(SectionKind::AssetAndFontTable));
+    assert_ne!(
+        descriptors.bytes16(16).unwrap(),
+        edited.bytes16(16).unwrap()
+    );
+}
+
+#[test]
+fn atlas_reference_uses_package_identity_independent_of_its_location() {
+    let compile = |root: &str, name: &str, version: &str| {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            format!("{root}/fret.toml"),
+            format!("[package]\nname = '{name}'\nversion = '{version}'\nrole = 'app'\nentry = 'main.fret'\n"),
+        );
+        fs.insert_text(
+            format!("{root}/main.fret"),
+            format!("@fret(1)\nexport component App() {{ image(\"{TILE}\") }}"),
+        );
+        fs.insert_text(format!("{root}/{ATLAS}"), packed_hash(8, 6));
+        let output = compile_package(&fs, root, None, &CompileOptions::default());
+        clean(&output);
+        output
+    };
+    let original = compile("project", "project", "1.0.0");
+    let moved = compile("relocated/workspace/project", "project", "1.0.0");
+    assert_eq!(original.fretb, moved.fretb);
+    let digest = |output: &CompileOutput| {
+        SafeBytes(bundle(output, BundleRole::App).require_section(SectionKind::AssetAndFontTable))
+            .bytes16(16)
+            .unwrap()
+    };
+    assert_ne!(
+        digest(&original),
+        digest(&compile("project", "another", "1.0.0"))
+    );
+    assert_ne!(
+        digest(&original),
+        digest(&compile("project", "project", "1.1.0"))
+    );
 }
 
 #[test]
@@ -341,6 +485,16 @@ fn atlas_host_extent_takes_precedence_and_preserves_sub_uri() {
     let from_json = app(&fs);
     clean(&from_json);
     assert_ne!(from_json.fretb, output.fretb);
+
+    fs.extents.insert("app/status.atlas.json/tile", (8, 6));
+    let from_host = app(&fs);
+    clean(&from_host);
+    assert_eq!(from_host.fretb, from_json.fretb);
+    fs.files
+        .insert_text("app/status.atlas.json", format!("{}\n", packed_hash(8, 6)));
+    let edited = app(&fs);
+    clean(&edited);
+    assert_ne!(from_host.fretb, edited.fretb);
 }
 
 #[test]
@@ -480,6 +634,39 @@ fn atlas_mod_cannot_bypass_texture_quota_or_archive_validation() {
         blake3_128,
     )
     .unwrap();
+
+    let mut short = AtlasFs {
+        files: patch_files(),
+        extents: BTreeMap::new(),
+    };
+    let manifest = short.files.read_utf8("patch/fret.toml").unwrap();
+    short.files.insert_text(
+        "patch/fret.toml",
+        format!("{manifest}\n[assets]\ninclude = ['assets/*.atlas.json/*.png']\n"),
+    );
+    let source = short.files.read_utf8("patch/main.fret").unwrap();
+    short
+        .files
+        .insert_bytes(format!("patch/{TILE}.png"), super::exemplars::PNG.to_vec());
+    short.files.insert_text(
+        "patch/main.fret",
+        source.replace(TILE, &format!("{TILE}.png")),
+    );
+    let exact = check(&short, 4, true);
+    clean(&exact);
+    short.files.insert_text(
+        "patch/main.fret",
+        source.replace(TILE, "status.atlas.json/tile"),
+    );
+    let short = check(&short, 4, true);
+    clean(&short);
+    assert!(short.fretpak.is_some());
+    assert_eq!(short.fretb, exact.fretb);
+    assert_eq!(short.fretpak, exact.fretpak);
+    assert_eq!(
+        short.asset_paths["patch"],
+        paths(["assets/status.atlas.json/tile.png"])
+    );
 }
 
 #[test]

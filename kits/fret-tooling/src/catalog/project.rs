@@ -326,6 +326,10 @@ impl<Fs: PackageFs> PackageFs for CatalogFiles<'_, Fs> {
         Some(toml::to_string(&manifest).ok()?.into_bytes())
     }
 
+    fn asset_image_extent(&self, path: &str) -> Option<(u32, u32)> {
+        self.fs.asset_image_extent(path)
+    }
+
     fn is_symlink_escape(&self, path: &str) -> bool {
         if self.explicit_catalog.is_some() && self.catalog.as_deref() == Some(Path::new(path)) {
             return false;

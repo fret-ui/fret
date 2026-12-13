@@ -23,6 +23,12 @@ fn beginner_fixes_replace_only_the_authored_site() {
     let directory = tempfile::tempdir().unwrap();
     let cases = [
         (
+            "E205",
+            "export component Main() { row(min_w: 24dp, max_h: 240dp) }",
+            "min_w: 24dp, max_h: 240dp",
+            "w: clamp(24dp, .fit, .unbounded), h: clamp(0dp, .fit, 240dp)",
+        ),
+        (
             "descriptor.unknown-property",
             "export component Main() { row(opcaity /* keep */: 0.5) }",
             "opcaity",
@@ -135,6 +141,11 @@ fn ambiguous_beginner_mistakes_have_help_without_automatic_edits() {
 
     let directory = tempfile::tempdir().unwrap();
     let cases = [
+        (
+            "E205",
+            "export component Main() { row(min_w: 24dp, w: .fill) }",
+            "w: clamp(min, preferred, max)",
+        ),
         (
             "authoring.missing-inout-forwarding",
             "component Inner(inout active: Bool = false) { row() }\nexport component Main(inout enabled: Bool = false) { Inner(active: enabled) }",
