@@ -1,6 +1,6 @@
 # Plan 23: `@fret(1)` Full-Repository, Layout, Component Library & Ecosystem Cutover
 
-> **Status**: Active (active cutover branch)
+> **Status**: Completed (Waves 0–7 landed and merged to `main`)
 > **Policy**: Pre-release fearless refactor — **zero legacy dual-track**, **zero compatibility forks**, **delete obsolete code**, **collapse all pre-release `v2`/`v3`/legacy version forks back to canonical `v1`**, **Fix Once, Ratchet Forever** (every authoring/migration friction point is captured immediately into `fret check` lints, `fret fmt`, `fret preview --check` oracles, or `tools/check_boundaries.py`), and periodically `git fetch origin main` & merge upstream `origin/main` improvements cleanly.
 > **Authoritative Frozen Specs**:
 > - [Core Language and Layout Specification (`v1.0-final`)](../fret-language-spec.md)
@@ -58,15 +58,25 @@ flowchart TD
 - **Wave 3A (`abfec441`, `f00da320`, relaxed to `0.16` in follow-up)**: `crates/fret-core` runtime kernel, `taffy` encapsulation (later relaxed from initial `=0.16.1` pin to normal `0.16` semver + stripped features), zero-leakage `fret_core::Direction`, 6-probe `taffy_invariants_canary.rs`, `allocation_counter == 0` 120Hz test, and `check_taffy_encapsulation` ratchet.
 - **Wave 3B (`6e4be994`)**: `crates/fret-render::PaintPayloadBuffer` (`GpuGradientPayload` 176 B, `GpuBgImagePayload` 48 B, dual-`@theme` cache, interleaved slot reuse, HDR premultiply, `f64`-safe nine-slice clamping).
 
-### Active & Upcoming Waves
+### Executed Waves (All Completed)
 
-#### Wave 2B — `crates/fret-compiler` Full Compilation Pipeline *(In Progress)*
+- **Wave 0–3B (`b73f6aca`..`6e4be994`)**: Frozen specs, `fret-syntax` CST, `fret-loader` zero-unsafe ABI v1 verifier, `fret-compiler` foundation, `fret-core` Taffy 0.16 encapsulation + canary, and `fret-render::PaintPayloadBuffer` SSBO pipeline.
+- **Wave 2B–3D**: Full `fret-compiler` pipeline (linker, Secret lattice, emitter, `semver-check`), `UiTree` v1 runtime & GPU/CPU SSBO pipeline, and `@fret(1)` layout solver cutover.
+- **Wave 2C**: `fret-data` zero-legacy cutover, reverse dirty-subscription `flush()`, presentation-only `reload()`, scoped structural reconciliation, atomic mount-group publication, Floating UI positioning/portal lifecycle, and `fret-base`/`fret-a11y`/`fret-inspector`/`fret-devtools`/`fret-driver`/`fret-host` alignment.
+- **Wave 4–5**: Unified `@fret(1)` toolchain (`fret-cli`, `fret-tooling`, `fret-lsp`, `fret-bindgen`, `fret-derive`, `fret-test`), all 8 domain kits, all 177+ `registries/` modules + byte-identical `fret-ui-assets` mirrors, `examples/`, WCAG contrast & craft oracles, and Metal GPU goldens.
+- **Wave 6–7**: `editors/` (`tree-sitter-fret`, VS Code, Zed), `bridges/fret-bevy`, `ffi/fret-ffi`, `site/` WASM demos, `fuzz/` corpus, anti-legacy ratchets in `tools/check_boundaries.py`, pre-release `0.1.0` crate version normalization, layered `nextest` configs, shared GPU test harnesses, and aligned dev/test build profiles.
+
+> **Post-Merge Follow-ups**: Refresh `benches/fret-bench/RESULTS.md` on the merged `main` baseline and finish remaining test monolith splits (Wave T6).
+
+### Original Wave Scope Reference
+
+#### Wave 2B — `crates/fret-compiler` Full Compilation Pipeline *(Completed)*
 - `src/linker.rs` (intra/cross-package import resolution, `[exports]`, role matrix `E507`, cycles `E602`, diamond major conflict `E615`, `BLAKE3_64` collision `E616`, cross-package `enum` `E213`).
 - `src/typecheck.rs` (two-level `Secret<U>` / `ContainsSecret(τ)` lattice `E501`/`E506`, expression-level `Theme` `E409`/`E413`, pure-static `Skin`/`Keyframes` `E504`/`E505`/`E416`/`E417`, three-state `inout` `<=>?`, `E410`/`E412`, `E210` `f"..."`, and Fret v1 source lints wired through `manifest.lints`).
 - `src/emit.rs` (deterministic `.fretb` + `.fretpak` emitter verified round-trip by `fret-loader`, compiling all 3 frozen §6 production exemplars).
 - `src/semver_check.rs` (`AbiSnapshot` & `diff_app_abi` for `fret semver-check`).
 
-#### Wave 3C — `UiTree` v1 Runtime & GPU/CPU SSBO Pipeline *(In Progress)*
+#### Wave 3C — `UiTree` v1 Runtime & GPU/CPU SSBO Pipeline *(Completed)*
 - Wire `FrameScratchBytes`/`StrRef` zero-alloc text updates, `ThemeScopePool`, `TextMetricsPool`, `NodeTypographySlots`, `IS_EXITING_SNAPSHOT` input/a11y isolation, `SplitCachePool`, and `ModRuntimeLedger` into `UiTree`.
 - Carry `PaintPayloadBuffer` SSBO slices in `DrawList`, add dirty-gated SSBO upload caching in `fret-wgpu` (`QuadInstance <= 64 B`, fixed 5-shader `BUILTIN_WGSL_MANIFEST`), and matching software raster parity in `fret-cpu`.
 - Verify `fret-wgpu` shaders/uploads on remote Metal GPU (`pixel_tests`, `wave5c_upload_scroll`, `wave6_plan15a`).

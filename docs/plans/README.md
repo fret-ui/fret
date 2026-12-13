@@ -11,7 +11,7 @@ truth; [ADRs](../adr/README.md) own architectural decisions;
 
 | # | Plan Document | Priority | Execution Mode | Status | Authoritative Specs |
 | --- | --- | --- | --- | --- | --- |
-| **23** | [23-fret-v1-cutover.md](./23-fret-v1-cutover.md) | P0 | Wave 1 (`1A` \| `1B`) → `W2` → `W3` → `W4` → `W5` | **In Progress** | [Language Spec](../fret-language-spec.md), [Pkg & ABI Spec](../fret-pkg-abi-spec.md) |
+| **23** | [23-fret-v1-cutover.md](./23-fret-v1-cutover.md) | P0 | Wave 1 (`1A` \| `1B`) → `W2` → `W3` → `W4` → `W5` → `W6` → `W7` | **Completed (Merged to `main`)** | [Language Spec](../fret-language-spec.md), [Pkg & ABI Spec](../fret-pkg-abi-spec.md) |
 
 ## Historical Baseline (Plans 01–22 — Completed & Archived in Git History)
 
