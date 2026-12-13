@@ -328,12 +328,13 @@ fn tokens_command(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
     let generation = if exporting {
         let (files, input) = sources.resolve(&path)?;
         let uri = files.project_uri(&input)?;
-        let mut provider = files.into_provider()?;
-        if all_modes {
-            dtcg::fret_to_dtcg_modes_with_provider(&mut *provider, &uri)
-        } else {
-            dtcg::fret_to_dtcg_with_provider(&mut *provider, &uri, theme.as_deref())
-        }
+        let mut provider = files.provider()?;
+        dtcg::source::load_entry_with_manifest(&mut *provider, &uri, |id, source| {
+            files.package_manifest(id, source)
+        })
+        .and_then(|(entry, modules)| {
+            dtcg::export_modules(&entry, &modules, theme.as_deref(), all_modes)
+        })
     } else {
         dtcg::migrate_dtcg_to_fret(&fs::read_to_string(&path)?, theme.as_deref())
     }

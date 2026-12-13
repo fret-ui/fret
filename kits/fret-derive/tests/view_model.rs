@@ -15,6 +15,53 @@ struct Hud {
     caption: Caption,
 }
 
+macro_rules! wide_view_model {
+    ($test:ident, $count:expr, $last:ident; $($field:ident),+) => {
+        #[test]
+        fn $test() {
+            #[derive(UiViewModel)]
+            #[view_model(prefix = "wide", snapshot = Snapshot)]
+            struct Model {
+                $($field: i64,)+
+                $last: i64,
+            }
+
+            let mut store = DataStore::new();
+            let mut snapshot = Snapshot::default();
+            let mut model = Model { $($field: 1,)+ $last: 1 };
+            let manifest = Model::extern_schema_manifest();
+            assert_eq!(manifest.len(), $count);
+            assert_eq!(model.sync_to_store(&mut store, &mut snapshot), Ok($count));
+            for &(_, path, _) in manifest {
+                assert_eq!(store.get(store.find_path(path).unwrap()), Some(&UiValue::I64(1)));
+            }
+            assert_eq!(model.sync_to_store(&mut store, &mut snapshot), Ok(0));
+            model.$last = 2;
+            assert_eq!(model.sync_to_store(&mut store, &mut snapshot), Ok(1));
+            let path = store.find_path(manifest.last().unwrap().1).unwrap();
+            assert_eq!(store.get(path), Some(&UiValue::I64(2)));
+            assert_eq!(model.sync_to_store(&mut store, &mut snapshot), Ok(0));
+        }
+    };
+}
+
+wide_view_model!(syncs_twelve_externs, 12, field_11;
+    field_0, field_1, field_2, field_3, field_4, field_5, field_6, field_7, field_8, field_9, field_10
+);
+wide_view_model!(syncs_thirteen_externs, 13, field_12;
+    field_0, field_1, field_2, field_3, field_4, field_5, field_6, field_7, field_8, field_9, field_10,
+    field_11
+);
+wide_view_model!(syncs_sixty_four_externs, 64, field_63;
+    field_0, field_1, field_2, field_3, field_4, field_5, field_6, field_7, field_8, field_9, field_10,
+    field_11, field_12, field_13, field_14, field_15, field_16, field_17, field_18, field_19, field_20,
+    field_21, field_22, field_23, field_24, field_25, field_26, field_27, field_28, field_29,
+    field_30, field_31, field_32, field_33, field_34, field_35, field_36, field_37, field_38,
+    field_39, field_40, field_41, field_42, field_43, field_44, field_45, field_46, field_47,
+    field_48, field_49, field_50, field_51, field_52, field_53, field_54, field_55, field_56,
+    field_57, field_58, field_59, field_60, field_61, field_62
+);
+
 #[test]
 fn initial_sync_publishes_zero_and_null_then_skips_equal_fields() {
     let mut store = DataStore::new();

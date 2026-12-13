@@ -4,7 +4,7 @@ mod palette;
 
 use std::{ffi::OsString, fs, path::PathBuf};
 
-use fret_cli::dtcg::{self, ColorLayer, ColorSlot, source::load_entry};
+use fret_cli::dtcg::{self, ColorLayer, ColorSlot, source::load_entry_with_manifest};
 use fret_render::Color;
 use fret_tooling::{ByteSpan, Diagnostic, Severity};
 use serde::Serialize;
@@ -158,7 +158,9 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
         {
             return Ok(());
         }
-        let (entry, modules) = load_entry(&mut *provider, &uri)?;
+        let (entry, modules) = load_entry_with_manifest(&mut *provider, &uri, |id, source| {
+            files.package_manifest(id, source)
+        })?;
         for layer in dtcg::color_layers(&entry, &modules)? {
             inspect_layer(&mut report, &layer, options);
         }

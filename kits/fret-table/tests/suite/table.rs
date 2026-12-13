@@ -415,12 +415,9 @@ fn point_resize_preserves_prefixes_and_clamps_to_the_column_bounds() {
     let mut first = ColumnDef::new("a", 4.0);
     first.min_size = 5.0;
     first.max_size = 90.0;
-    let mut table = Table::new(vec![
-        first,
-        ColumnDef::new("b", 15.5),
-        ColumnDef::new("c", 10.0),
-    ])
-    .unwrap();
+    let mut second = ColumnDef::new("b", 15.5);
+    second.min_size = 1.0;
+    let mut table = Table::new(vec![first, second, ColumnDef::new("c", 10.0)]).unwrap();
     for i in 0..80 {
         let (request, expected) = match i % 3 {
             0 => (1.0, 5.0),
@@ -448,6 +445,21 @@ fn point_resize_preserves_prefixes_and_clamps_to_the_column_bounds() {
     });
     assert_eq!(column_keys(&window), ["c"]);
     assert_eq!(window.columns[0].x, 0.0);
+}
+
+#[test]
+fn default_resize_floor_keeps_regular_and_intentionally_narrow_columns_operable() {
+    let mut table = Table::new(vec![
+        ColumnDef::new("regular", 80.0),
+        ColumnDef::new("narrow", 12.5),
+    ])
+    .unwrap();
+    assert_eq!(table.column("narrow").unwrap().size, 12.5);
+    assert!(table.set_column_size("regular", 1.0));
+    assert!(table.set_column_size("narrow", 48.0));
+    assert!(table.set_column_size("narrow", 0.5));
+    assert_eq!(table.column("regular").unwrap().size, 32.0);
+    assert_eq!(table.column("narrow").unwrap().size, 12.5);
 }
 
 #[test]

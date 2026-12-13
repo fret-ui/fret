@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use fret_cli::dtcg::source::{load_modules, location};
+use fret_cli::dtcg::source::{load_modules_with_manifest, location};
 use fret_tooling::syntax::{
     ast::{self, AstNode},
     decode_string_literal,
@@ -70,9 +70,12 @@ fn load_calls(input: &Path, sources: &Sources) -> CliResult<BTreeSet<Call>> {
         .first()
         .and_then(|uri| uri.package_id())
         .map(str::to_owned);
-    let mut provider = files.into_provider()?;
+    let mut provider = files.provider()?;
     let mut calls = BTreeSet::new();
-    for (uri, module) in load_modules(&mut *provider, uris)? {
+    let modules = load_modules_with_manifest(&mut *provider, uris, |id, source| {
+        files.package_manifest(id, source)
+    })?;
+    for (uri, module) in modules {
         if uri.package_id() != root_package.as_deref() {
             continue;
         }

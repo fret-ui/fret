@@ -57,7 +57,9 @@ async fn binding_definitions_round_trip_and_keep_native_fret_locations() {
         .await;
     assert_eq!(action.as_array().unwrap().len(), 2);
     assert_eq!(action[1]["uri"], rust.as_str());
-    assert_eq!(action[1]["range"]["start"]["line"], 6);
+    let cast = hud_rust.find("Cast").unwrap();
+    assert_eq!(action[1]["range"]["start"], position(&hud_rust, cast));
+    assert_eq!(action[1]["range"]["end"], position(&hud_rust, cast + 4));
 
     let entry = lsp
         .request(
@@ -74,6 +76,10 @@ async fn binding_definitions_round_trip_and_keep_native_fret_locations() {
     assert_eq!(
         entry[0]["range"]["start"],
         position(&hud_fret, hud_fret.find("Hud()").unwrap())
+    );
+    assert_eq!(
+        entry[0]["range"]["end"],
+        position(&hud_fret, hud_fret.find("Hud()").unwrap() + 3)
     );
 }
 
@@ -308,6 +314,18 @@ async fn binding_definitions_use_live_overlays_and_discard_stale_anchors() {
                 .is_null()
         );
     }
+    let mut malformed: Value = serde_json::from_str(BINDING_INDEX).unwrap();
+    malformed["entries"][0]["rust_line"] = json!(0);
+    malformed["entries"][1]["fret_offset"] = json!(-1);
+    fs::write(&index, malformed.to_string()).unwrap();
+    for name in ["PLAYER_HP", "Cast"] {
+        let site = at(&rust, &hud_rust, hud_rust.find(name).unwrap());
+        assert!(lsp.request("textDocument/definition", site).await.is_null());
+    }
+    let entry_site = at(&rust, &hud_rust, hud_rust.find("HUD").unwrap());
+    let entry = lsp.request("textDocument/definition", entry_site).await;
+    assert_eq!(entry[0]["uri"], fret.as_str());
+
     fs::write(&index, BINDING_INDEX).unwrap();
     let renamed = hud_fret
         .replace("extern hp:", "extern mp:")

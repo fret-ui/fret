@@ -12,9 +12,8 @@ use fret_tooling::{
         CONTROL_CATALOG_SUFFIX, ProjectCatalog, ProjectCatalogError, discover_project_manifest,
     },
     project::{
-        EmbeddedPackages, MANIFEST_FILENAME, PackageManifest, ProjectFiles, WorkspaceManifest,
-        package_import, read_manifest, read_manifest_with_workspace, read_workspace_manifest,
-        resolve_project_packages,
+        EmbeddedPackages, MANIFEST_FILENAME, PackageManifest, ProjectFiles, enclosing_workspace,
+        package_import, read_manifest, read_manifest_with_workspace, resolve_project_packages,
     },
     registry_lock::{FRET_LOCK_FILE, read_package_mappings},
     sha256,
@@ -89,7 +88,10 @@ impl Files {
         let workspace = if embedded {
             None
         } else {
-            enclosing_workspace(&root, boundary)
+            let containment = boundary
+                .or_else(|| root.ancestors().last())
+                .unwrap_or(&root);
+            enclosing_workspace(&root, boundary, |path| read_text(containment, path))
         };
         let boundary = boundary
             .or_else(|| workspace.as_ref().map(|(path, _)| path.as_path()))
@@ -218,8 +220,10 @@ impl Files {
         root: &Path,
         source: &str,
     ) -> Result<PackageManifest, String> {
-        let workspace =
-            enclosing_workspace(root, Some(&self.boundary)).and_then(|(_, manifest)| manifest);
+        let workspace = enclosing_workspace(root, Some(&self.boundary), |path| {
+            read_text(&self.boundary, path)
+        })
+        .and_then(|(_, manifest)| manifest);
         read_manifest_with_workspace(source, workspace.as_ref())
     }
 
@@ -491,38 +495,24 @@ impl Files {
     }
 }
 
-fn enclosing_workspace(
-    package: &Path,
-    boundary: Option<&Path>,
-) -> Option<(PathBuf, Option<WorkspaceManifest>)> {
-    let boundary = boundary.or_else(|| package.ancestors().last())?;
-    for ancestor in package
-        .ancestors()
-        .take_while(|path| path.starts_with(boundary))
-    {
-        let Some(source) = read_text(boundary, &ancestor.join(MANIFEST_FILENAME)) else {
-            continue;
-        };
-        match read_workspace_manifest(&source) {
-            Ok(Some(workspace)) => return Some((ancestor.to_owned(), Some(workspace))),
-            Ok(None) => {}
-            Err(_) => return Some((ancestor.to_owned(), None)),
-        }
-    }
-    None
-}
-
 fn embedded_packages(
     builtin: &BuiltinAssetProvider,
     parent: &Path,
 ) -> Result<EmbeddedPackages, String> {
-    let mut provider = BuiltinAssetProvider::new();
-    let paths = builtin
-        .manifest()
-        .packages
-        .iter()
-        .flat_map(|package| package.assets.iter().map(|asset| asset.uri.as_str()));
-    EmbeddedPackages::new(parent, &mut provider, paths)
+    static BUILTIN: OnceLock<Result<EmbeddedPackages, String>> = OnceLock::new();
+    BUILTIN
+        .get_or_init(|| {
+            let mut provider = BuiltinAssetProvider::new();
+            let paths = builtin
+                .manifest()
+                .packages
+                .iter()
+                .flat_map(|package| package.assets.iter().map(|asset| asset.uri.as_str()));
+            EmbeddedPackages::new(Path::new(""), &mut provider, paths)
+        })
+        .as_ref()
+        .map(|packages| packages.at(parent))
+        .map_err(Clone::clone)
 }
 
 pub(crate) fn eligible_package_path(boundary: &Path, path: &Path) -> bool {

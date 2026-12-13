@@ -86,7 +86,16 @@ pub fn load_modules(
     provider: &mut dyn AssetProvider,
     entries: impl IntoIterator<Item = AssetUri>,
 ) -> Result<BTreeMap<AssetUri, Module>, Error> {
-    let mut loader = Loader::new(provider);
+    load_modules_with_manifest(provider, entries, |_, source| read_manifest(source))
+}
+
+#[doc(hidden)]
+pub fn load_modules_with_manifest(
+    provider: &mut dyn AssetProvider,
+    entries: impl IntoIterator<Item = AssetUri>,
+    manifest: impl FnMut(&str, &str) -> Result<PackageManifest, String>,
+) -> Result<BTreeMap<AssetUri, Module>, Error> {
+    let mut loader = Loader::new(provider, manifest);
     for uri in entries {
         let uri = loader.entry_target(uri)?;
         loader.load(uri)?;
@@ -99,7 +108,16 @@ pub fn load_entry(
     provider: &mut dyn AssetProvider,
     uri: &AssetUri,
 ) -> Result<(AssetUri, BTreeMap<AssetUri, Module>), Error> {
-    let mut loader = Loader::new(provider);
+    load_entry_with_manifest(provider, uri, |_, source| read_manifest(source))
+}
+
+#[doc(hidden)]
+pub fn load_entry_with_manifest(
+    provider: &mut dyn AssetProvider,
+    uri: &AssetUri,
+    manifest: impl FnMut(&str, &str) -> Result<PackageManifest, String>,
+) -> Result<(AssetUri, BTreeMap<AssetUri, Module>), Error> {
+    let mut loader = Loader::new(provider, manifest);
     let entry = loader.entry_target(uri.clone())?;
     loader.load(entry.clone())?;
     Ok((entry, loader.modules))
@@ -164,20 +182,25 @@ pub(super) fn color_probe(
     Some(tree.node_foreground(*node))
 }
 
-struct Loader<'a> {
+struct Loader<'a, Manifest> {
     provider: &'a mut dyn AssetProvider,
     modules: BTreeMap<AssetUri, Module>,
     active: BTreeSet<AssetUri>,
     manifests: BTreeMap<String, PackageManifest>,
+    parse_manifest: Manifest,
 }
 
-impl<'a> Loader<'a> {
-    fn new(provider: &'a mut dyn AssetProvider) -> Self {
+impl<'a, Manifest> Loader<'a, Manifest>
+where
+    Manifest: FnMut(&str, &str) -> Result<PackageManifest, String>,
+{
+    fn new(provider: &'a mut dyn AssetProvider, parse_manifest: Manifest) -> Self {
         Self {
             provider,
             modules: BTreeMap::new(),
             active: BTreeSet::new(),
             manifests: BTreeMap::new(),
+            parse_manifest,
         }
     }
 
@@ -253,7 +276,8 @@ impl<'a> Loader<'a> {
             let path = format!("{package}/fret.toml");
             let uri = AssetUri::new(&path).map_err(|error| invalid(&path, error.to_string()))?;
             let source = self.read(&uri)?;
-            let manifest = read_manifest(&source).map_err(|error| invalid(&path, error))?;
+            let manifest =
+                (self.parse_manifest)(package, &source).map_err(|error| invalid(&path, error))?;
             if manifest.name != package {
                 return Err(invalid(
                     &path,

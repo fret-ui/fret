@@ -161,6 +161,15 @@ pub struct TimeFormatSpec {
 }
 
 impl TimeFormatSpec {
+    pub(crate) fn last_editable_time(self, current: Time) -> Time {
+        let second = if self.show_seconds {
+            59
+        } else {
+            current.second()
+        };
+        Time::constant(23, 59, second, current.subsec_nanosecond())
+    }
+
     pub fn format(self, time: Time, labels: &CalendarLocaleLabels) -> SmolStr {
         let hour = self.display_hour(time);
         let minute = time.minute();

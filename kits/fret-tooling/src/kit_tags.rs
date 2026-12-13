@@ -4,8 +4,7 @@ use fret_data::{
     schema::{ControlMetadata, PartId, PartSpec, ProjectionSpec},
 };
 
-// These registrations contain only authoring metadata. The asset catalog tests
-// compare them with the runtime registrations of the optional kits.
+// These registrations contain only authoring metadata for optional runtime kits.
 pub(super) const TAGS: &[CustomTagSpec] = &[
     CustomTagSpec::new("graph_canvas", &[])
         .with_parts(&[])
@@ -28,7 +27,6 @@ pub(super) const TAGS: &[CustomTagSpec] = &[
         .with_projected_contract("fret-graph", 1),
     CustomTagSpec::new("timeline_dope_sheet", &[]).with_projected_contract("fret-timeline", 1),
     CustomTagSpec::new("timeline_curve_editor", &[]).with_projected_contract("fret-timeline", 1),
-    CustomTagSpec::new("timeline_panes", &[]).with_projected_contract("fret-timeline", 1),
     CustomTagSpec::new("game_resource_bar", &[])
         .with_parts(&[
             PartSpec::required("current").with_max_count(1),

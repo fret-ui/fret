@@ -117,7 +117,7 @@ pub fn fret_to_dtcg_with_provider(
     theme: Option<&str>,
 ) -> Result<String, Error> {
     let (entry, modules) = source::load_entry(provider, root)?;
-    export(fret::Interchange::new(&entry, &modules)?.read(theme, &modules)?)
+    export_modules(&entry, &modules, theme, false)
 }
 
 /// Exports base tokens and each named token theme in `$extensions.fret.modes`.
@@ -129,16 +129,29 @@ pub fn fret_to_dtcg_modes_with_provider(
     root: &AssetUri,
 ) -> Result<String, Error> {
     let (entry, modules) = source::load_entry(provider, root)?;
-    let interchange = fret::Interchange::new(&entry, &modules)?;
+    export_modules(&entry, &modules, None, true)
+}
+
+#[doc(hidden)]
+pub fn export_modules(
+    entry: &AssetUri,
+    modules: &BTreeMap<AssetUri, source::Module>,
+    theme: Option<&str>,
+    all_modes: bool,
+) -> Result<String, Error> {
+    let interchange = fret::Interchange::new(entry, modules)?;
+    if !all_modes {
+        return export(interchange.read(theme, modules)?);
+    }
     let mut modes = Object::new();
     for (name, id) in interchange.visible_themes() {
-        let mode = interchange.read_visible(Some(id), &modules)?;
+        let mode = interchange.read_visible(Some(id), modules)?;
         modes.insert(name, export_json(mode)?);
     }
     let mut base = if !modes.is_empty() && !interchange.has_visible_base() {
         Value::Object(Object::new())
     } else {
-        export_json(interchange.read_visible(None, &modules)?)?
+        export_json(interchange.read_visible(None, modules)?)?
     };
     modes::attach(&mut base, modes)?;
     Ok(format!("{}\n", json::to_string_pretty(&base)))

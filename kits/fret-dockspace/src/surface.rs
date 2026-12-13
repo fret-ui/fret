@@ -174,10 +174,13 @@ impl DockChromeState {
         if strip.max_scroll_offset <= 0.0 || !delta.is_finite() {
             return false;
         }
-        let next = (strip.scroll_offset + delta).clamp(0.0, strip.max_scroll_offset);
-        let state = self.tab_strips.entry(tabs_node).or_default();
-        let prev = std::mem::replace(&mut state.scroll_offset, next);
-        (next - prev).abs() > 1e-3
+        let state = self.tab_strips.entry(tabs_node).or_insert(TabStripState {
+            scroll_offset: strip.scroll_offset,
+            selected: None,
+        });
+        let previous = state.scroll_offset;
+        state.scroll_offset = (previous + delta).clamp(0.0, strip.max_scroll_offset);
+        (state.scroll_offset - previous).abs() > 1e-3
     }
 
     pub fn ensure_tab_visible(
@@ -202,7 +205,7 @@ impl DockChromeState {
         if menu.max_scroll_offset <= 0.0 || !delta.is_finite() {
             return false;
         }
-        let next = (menu.scroll_offset + delta).clamp(0.0, menu.max_scroll_offset);
+        let next = (popup.scroll_offset + delta).clamp(0.0, menu.max_scroll_offset);
         let changed = (next - popup.scroll_offset).abs() > 1e-3;
         popup.scroll_offset = next;
         changed

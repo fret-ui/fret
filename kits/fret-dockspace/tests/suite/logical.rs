@@ -128,6 +128,63 @@ fn activated_clipped_tab_is_revealed_with_new_geometry_and_manual_scroll_persist
     assert!(redrawn.placement(target).is_some());
 }
 
+#[test]
+fn wheel_deltas_accumulate_and_clamp_against_one_solved_snapshot() {
+    let dock = make_dock([]);
+    let mut chrome = DockChromeState::new();
+    let mut input = DockInputController::new();
+    let mut titles = TabTextNodes::new();
+    let mut text = TextLayoutCache::new();
+    let initial = solve(&dock, &mut chrome, &mut titles, &mut text, 320.0);
+    let tabs = initial.layout().all_tabs().next().unwrap().node;
+    let anchor = initial.strip(tabs).unwrap().overflow_menu.unwrap();
+    for popup in [false, true] {
+        if popup {
+            chrome.open_popup(tabs, anchor);
+        }
+        let geometry = solve(&dock, &mut chrome, &mut titles, &mut text, 320.0);
+        let (bounds, limit) = if let Some(popup) = geometry.popup() {
+            (popup.menu.viewport, popup.menu.max_scroll_offset)
+        } else {
+            let strip = geometry.strip(tabs).unwrap();
+            (strip.viewport, strip.max_scroll_offset)
+        };
+        assert!(limit > 20.0);
+        let offset = |surface: &SolvedSurface| {
+            surface.popup().map_or_else(
+                || surface.strip(tabs).unwrap().scroll_offset,
+                |popup| popup.menu.scroll_offset,
+            )
+        };
+        assert_eq!(offset(&geometry), 0.0);
+        for delta in [6.0, 9.0, -4.0] {
+            assert_eq!(
+                input.pointer_scroll(&mut chrome, &geometry, center(bounds), [0.0, delta], CLEAR),
+                (PointerRoute::Dock, true),
+            );
+        }
+        assert_eq!(
+            offset(&solve(&dock, &mut chrome, &mut titles, &mut text, 320.0)),
+            11.0
+        );
+        for (delta, changed, expected) in [
+            (1000.0, true, limit),
+            (1000.0, false, limit),
+            (-4.0, true, limit - 4.0),
+            (-1000.0, true, 0.0),
+            (-1000.0, false, 0.0),
+        ] {
+            let actual =
+                input.pointer_scroll(&mut chrome, &geometry, center(bounds), [0.0, delta], CLEAR);
+            assert_eq!(actual, (PointerRoute::Dock, changed));
+            assert_eq!(
+                offset(&solve(&dock, &mut chrome, &mut titles, &mut text, 320.0)),
+                expected,
+            );
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum PaintOp {
     Tabs,

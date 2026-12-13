@@ -155,6 +155,7 @@ pub struct Grid {
     data: Data,
     locations: HashMap<RowKey, ItemLocation>,
     item_generation: u64,
+    order_revision: u64,
     selection: GridSelection,
     marquee_drag: Option<marquee::MarqueeDrag>,
     typeahead: HashMap<SeatId, (SeatStamp, Typeahead)>,
@@ -216,6 +217,7 @@ impl Grid {
             data,
             locations: HashMap::new(),
             item_generation: 0,
+            order_revision: 0,
             selection: GridSelection::default(),
             marquee_drag: None,
             typeahead: HashMap::new(),
@@ -449,6 +451,7 @@ impl Grid {
         let key = cells.get(&cell)?.key.clone();
         self.prepare_selection_removal(|candidate| candidate == &key);
         let (item, _) = self.take_item(Place::Matrix(cell))?;
+        self.order_revision = self.order_revision.wrapping_add(1);
         self.prune_focus();
         Some(item)
     }

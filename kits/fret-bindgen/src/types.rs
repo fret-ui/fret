@@ -295,30 +295,7 @@ impl<'a> Codecs<'a> {
                     .ok_or(Error::InvalidHostMetadata("tuple"))?;
                 codecs.push(self.codec(child, &format!("{hint}_{slot}"))?);
             }
-            let mut rust = String::from("(");
-            let mut signature = String::from("(");
-            let mut encode = format!("{OPTION}::Some({VALUE}::List([");
-            let mut decode = format!(
-                "let {VALUE}::List(fields) = value else {{ return {OPTION}::None }};\nif fields.len() != {count} {{ return {OPTION}::None; }}\n{OPTION}::Some(("
-            );
-            for (index, child) in codecs.iter().enumerate() {
-                let _ = write!(rust, "{}, ", child.rust);
-                let _ = write!(signature, "{}, ", child.signature);
-                let _ = write!(encode, "{}(value.{index})?, ", child.encoder("WIRE"));
-                let _ = write!(decode, "{}(&fields[{index}])?, ", child.decoder("WIRE"));
-            }
-            rust.push(')');
-            signature.push(')');
-            encode.push_str("].into()))");
-            decode.push_str("))");
-            return Ok(self.emit(
-                id,
-                rust,
-                signature,
-                codecs.iter().any(|codec| codec.wire),
-                &encode,
-                &decode,
-            ));
+            return Ok(self.render_tuple(id, hint, &codecs));
         }
         Ok(self.emit(
             id,
@@ -328,6 +305,68 @@ impl<'a> Codecs<'a> {
             &format!("{OPTION}::Some(value)"),
             &format!("{OPTION}::Some(::core::clone::Clone::clone(value))"),
         ))
+    }
+
+    fn render_tuple(&mut self, id: u16, hint: &str, children: &[Codec]) -> Codec {
+        const MAX_NATIVE_TUPLE_FIELDS: usize = 12;
+        let count = children.len();
+        let named = count > MAX_NATIVE_TUPLE_FIELDS;
+        let mut rust = if named {
+            self.nominal_name(&format!("{hint}_tuple"))
+        } else {
+            String::from("(")
+        };
+        let mut signature = String::from("(");
+        let mut encode = format!("{OPTION}::Some({VALUE}::List([");
+        let mut decode = format!(
+            "let {VALUE}::List(fields) = value else {{ return {OPTION}::None }};\nif fields.len() != {count} {{ return {OPTION}::None; }}\n{OPTION}::Some("
+        );
+        if named {
+            let _ = writeln!(
+                self.code,
+                "\n#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::cmp::PartialEq)]\npub struct {rust} {{"
+            );
+            let _ = write!(decode, "{rust} {{ ");
+        } else {
+            decode.push('(');
+        }
+        for (index, child) in children.iter().enumerate() {
+            let _ = write!(signature, "{}, ", child.signature);
+            let member = if named {
+                let field = format!("field_{index}");
+                let _ = writeln!(self.code, "    pub {field}: {},", child.rust);
+                let _ = write!(decode, "{field}: ");
+                field
+            } else {
+                let _ = write!(rust, "{}, ", child.rust);
+                index.to_string()
+            };
+            let _ = write!(encode, "{}(value.{member})?, ", child.encoder("WIRE"));
+            let _ = write!(decode, "{}(&fields[{index}])?, ", child.decoder("WIRE"));
+        }
+        if named {
+            self.code.push_str("}\n");
+            decode.push_str("})");
+        } else {
+            rust.push(')');
+            decode.push_str("))");
+            if count == MAX_NATIVE_TUPLE_FIELDS {
+                // Refer to the same native tuple in enclosing types and codec signatures.
+                let alias = self.nominal_name(&format!("{hint}_tuple"));
+                let _ = writeln!(self.code, "\npub type {alias} = {rust};");
+                rust = alias;
+            }
+        }
+        signature.push(')');
+        encode.push_str("].into()))");
+        self.emit(
+            id,
+            rust,
+            signature,
+            children.iter().any(|codec| codec.wire),
+            &encode,
+            &decode,
+        )
     }
 
     fn nominal_name(&mut self, hint: &str) -> String {

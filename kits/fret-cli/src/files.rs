@@ -12,7 +12,10 @@ use fret_data::asset::{
 use fret_tooling::{
     Source,
     catalog::{ProjectCatalog, discover_project_manifest},
-    project::{ProjectCompilation, ProjectFiles, compile_project, package_import, read_manifest},
+    project::{
+        PackageManifest, ProjectCompilation, ProjectFiles, compile_project, enclosing_workspace,
+        package_import, read_manifest_with_workspace,
+    },
     registry_lock::FRET_LOCK_FILE,
 };
 use fret_ui_assets::{AssetKind, BuiltinAssetProvider};
@@ -196,7 +199,13 @@ impl Sources {
             let manifest_path = manifest
                 .as_deref()
                 .ok_or_else(|| format!("{id}: missing fret.toml"))?;
-            let package = read_manifest(&read_catalog(manifest_path)?)?;
+            let source = read_catalog(manifest_path)?;
+            let package = read_package_manifest(
+                &source,
+                &root.directory,
+                target_root.map(|base| &base.directory),
+                self.pinned_root.is_some(),
+            )?;
             let entry = package
                 .exports
                 .get(".")
@@ -336,6 +345,19 @@ fn directory_identity(metadata: &Metadata) -> (u64, u64) {
 }
 
 impl Files {
+    pub(super) fn package_manifest(
+        &self,
+        package: &str,
+        source: &str,
+    ) -> Result<PackageManifest, String> {
+        read_package_manifest(
+            source,
+            self.pinned_root(),
+            self.packages.get(package).map(|base| &base.directory),
+            self.confined,
+        )
+    }
+
     pub(super) fn manifest_path(&self) -> Option<&Path> {
         self.manifest.as_deref()
     }
@@ -662,6 +684,34 @@ impl Files {
         }
         None
     }
+}
+
+fn read_package_manifest(
+    source: &str,
+    root: &PinnedDirectory,
+    package: Option<&PinnedDirectory>,
+    confined: bool,
+) -> Result<PackageManifest, String> {
+    let workspace = if let Some(package) = package {
+        let directory = package.path();
+        let boundary = if confined {
+            root.path()
+        } else {
+            directory.ancestors().last().unwrap_or(directory)
+        };
+        root.verify().map_err(|error| error.to_string())?;
+        package.verify().map_err(|error| error.to_string())?;
+        let workspace = enclosing_workspace(directory, Some(boundary), |path| {
+            (path.canonicalize().ok()?.as_path() == path)
+                .then(|| String::from_utf8(read_source(boundary, path).ok()?).ok())?
+        });
+        package.verify().map_err(|error| error.to_string())?;
+        root.verify().map_err(|error| error.to_string())?;
+        workspace.and_then(|(_, workspace)| workspace)
+    } else {
+        None
+    };
+    read_manifest_with_workspace(source, workspace.as_ref())
 }
 
 fn directory(path: &Path) -> CliResult<PathBuf> {

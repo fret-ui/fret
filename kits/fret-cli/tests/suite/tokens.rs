@@ -29,7 +29,16 @@ fn package_facades_check_the_base_and_named_themes_and_report_missing_exports() 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::create_dir_all(root.join("palette/src")).unwrap();
-    fs::write(root.join("palette/fret.toml"), "[package]\nname = '@vendor/palette'\nversion = '1.0.0'\nrole = 'library'\n[exports]\n'.' = 'src/theme.fret'\n'./colors' = 'src/theme.fret'\n").unwrap();
+    fs::write(
+        root.join("fret.toml"),
+        "[workspace]\nmembers = ['palette']\n[workspace.lints]\nunused_dependency = 'deny'\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("palette/fret.toml"),
+        "[package]\nname = '@vendor/palette'\nversion = '1.0.0'\nrole = 'library'\n[exports]\n'.' = 'src/theme.fret'\n'./colors' = 'src/theme.fret'\n[lints]\nworkspace = true\n",
+    )
+    .unwrap();
     fs::write(
         root.join("palette/src/theme.fret"),
         r#"@fret(1)
@@ -58,7 +67,26 @@ export theme light for Palette {
         ))
         .unwrap()
     };
-    for uri in ["@vendor/palette", "@vendor/palette/colors"] {
+    let export = |uri| {
+        serde_json::from_str::<Value>(&fret(
+            root,
+            &[
+                "tokens",
+                "fret-to-dtcg",
+                uri,
+                "--all-modes",
+                "--package",
+                "@vendor/palette=palette",
+            ],
+            true,
+        ))
+        .unwrap()
+    };
+    let direct = "palette/src/theme.fret";
+    let expected = export(direct);
+    assert_eq!(expected["surface"]["base"]["$value"]["hex"], "#ffffff");
+    for uri in [direct, "@vendor/palette", "@vendor/palette/colors"] {
+        assert_eq!(export(uri), expected, "{uri}");
         let report = inspect(uri);
         let pairs = report["pairs"].as_array().unwrap();
         for (theme, status) in [("base", "failed"), ("light", "passed")] {

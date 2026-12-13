@@ -1,0 +1,16 @@
+@fret(1)
+type Twelve = (Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int)
+
+type Thirteen = (Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Int, Size)
+
+extern samples: Thirteen
+
+action twelve(Twelve)
+
+action thirteen(Thirteen)
+
+action nested((Twelve, Thirteen))
+
+export component Main() {
+    row
+}

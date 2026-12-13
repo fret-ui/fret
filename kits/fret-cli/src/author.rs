@@ -11,7 +11,6 @@ use fret_tooling::{
     diagnostics::SourceDiagnosticCode,
     docs::symbol_docs,
     format::{FormatError, format_source},
-    project::EmbeddedPackages,
     project_symbol_docs,
     stories::{StoryCatalog, embedded_story_sources},
 };
@@ -124,7 +123,7 @@ pub(super) fn docs(
         StoryCatalog::discover_symbol(embedded_story_sources(&mut assets, paths.clone()), symbol)?;
     let mut examples = String::new();
     if stories.iter().next().is_some() {
-        let packages = EmbeddedPackages::new(Path::new("registry"), &mut assets, paths)?;
+        let packages = crate::files::builtin::packages(Path::new("registry"))?;
         for story in stories.for_symbol(symbol) {
             let Some(project) = packages.compile_entry(&story.uri, |_| None)? else {
                 continue;

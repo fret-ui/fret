@@ -45,12 +45,7 @@ impl FluentType for FluentInteger {
 
 impl FluentInteger {
     fn format(&self) -> String {
-        let mut out = self.value.to_string();
-        if let Some(digits) = bounded_fraction_digits(self.options.minimum_fraction_digits) {
-            out.push('.');
-            out.extend(std::iter::repeat_n('0', digits));
-        }
-        out
+        Number::Integer(self.value).format(&self.options)
     }
 }
 
@@ -80,12 +75,7 @@ impl FluentType for FluentUnsignedInteger {
 
 impl FluentUnsignedInteger {
     fn format(&self) -> String {
-        let mut out = self.value.to_string();
-        if let Some(digits) = bounded_fraction_digits(self.options.minimum_fraction_digits) {
-            out.push('.');
-            out.extend(std::iter::repeat_n('0', digits));
-        }
-        out
+        Number::Unsigned(self.value).format(&self.options)
     }
 }
 
@@ -126,6 +116,13 @@ pub(crate) enum Number {
 }
 
 impl Number {
+    pub(crate) fn format(self, options: &FluentNumberOptions) -> String {
+        let mut out = String::new();
+        self.write(&mut out, options)
+            .expect("the decimal buffer holds any f64");
+        out
+    }
+
     pub(crate) fn into_fluent(self, mut options: FluentNumberOptions) -> FluentValue<'static> {
         bound_fraction_options(&mut options);
         match self {
@@ -146,30 +143,35 @@ impl Number {
         out: &mut impl fmt::Write,
         options: &FluentNumberOptions,
     ) -> fmt::Result {
-        match self {
-            Self::Integer(number) => write!(out, "{number}")?,
-            Self::Unsigned(number) => write!(out, "{number}")?,
-            Self::Float(number) => write!(out, "{number}")?,
-        }
-        if let Some(digits) = bounded_fraction_digits(options.minimum_fraction_digits) {
-            let padding = match self {
-                Self::Float(number) => {
-                    let mut buffer = DecimalBuffer::default();
-                    visible_fraction(buffer.format(number)?).map_or_else(
-                        || out.write_char('.').map(|()| digits),
-                        |fraction| Ok(digits.saturating_sub(fraction.len())),
-                    )?
-                }
-                Self::Integer(_) | Self::Unsigned(_) => {
-                    out.write_char('.')?;
-                    digits
-                }
-            };
-            for _ in 0..padding {
-                out.write_char('0')?;
+        let maximum = bounded_fraction_digits(options.maximum_fraction_digits);
+        let minimum = bounded_fraction_digits(options.minimum_fraction_digits)
+            .unwrap_or(0)
+            .min(maximum.unwrap_or(MAX_FRACTION_DIGITS));
+        let fraction = match self {
+            Self::Integer(number) => {
+                write!(out, "{number}")?;
+                None
             }
+            Self::Unsigned(number) => {
+                write!(out, "{number}")?;
+                None
+            }
+            Self::Float(number) if !number.is_finite() || (minimum == 0 && maximum.is_none()) => {
+                return write!(out, "{number}");
+            }
+            Self::Float(number) => {
+                let mut buffer = DecimalBuffer::default();
+                let decimal = buffer.rounded(number, maximum)?;
+                out.write_str(decimal)?;
+                decimal.split_once('.').map(|(_, fraction)| fraction.len())
+            }
+        };
+        let padding = minimum.saturating_sub(fraction.unwrap_or(0));
+        if padding > 0 && fraction.is_none() {
+            out.write_char('.')?;
         }
-        Ok(())
+        const ZEROS: &str = "00000000000000000000";
+        out.write_str(&ZEROS[..padding])
     }
 
     pub(crate) fn matches(self, key: Self) -> bool {
@@ -288,10 +290,55 @@ impl DecimalBuffer {
         let len = DISPLAY_CAPACITY - remaining.len();
         str::from_utf8(&self.0[..len]).map_err(|_| fmt::Error)
     }
+
+    fn rounded(&mut self, number: f64, maximum: Option<usize>) -> Result<&str, fmt::Error> {
+        let decimal = self.format(number)?;
+        let len = decimal.len();
+        let Some((whole, fraction)) = decimal.split_once('.') else {
+            return str::from_utf8(&self.0[..len]).map_err(|_| fmt::Error);
+        };
+        let Some(digits) = maximum.filter(|&digits| digits < fraction.len()) else {
+            return str::from_utf8(&self.0[..len]).map_err(|_| fmt::Error);
+        };
+        let point = whole.len();
+        let round_up = self.0[point + 1 + digits] >= b'5';
+        let mut end = if digits == 0 {
+            point
+        } else {
+            point + 1 + digits
+        };
+        if round_up {
+            let sign = usize::from(self.0[0] == b'-');
+            if !round_decimal_up(&mut self.0[sign..end]) {
+                self.0.copy_within(sign..end, sign + 1);
+                self.0[sign] = b'1';
+                end += 1;
+            }
+        }
+        if digits > 0 {
+            while self.0[end - 1] == b'0' {
+                end -= 1;
+            }
+            if self.0[end - 1] == b'.' {
+                end -= 1;
+            }
+        }
+        str::from_utf8(&self.0[..end]).map_err(|_| fmt::Error)
+    }
 }
 
-fn visible_fraction(decimal: &str) -> Option<&str> {
-    decimal.split_once('.').map(|(_, fraction)| fraction)
+fn round_decimal_up(digits: &mut [u8]) -> bool {
+    for digit in digits.iter_mut().rev() {
+        match *digit {
+            b'.' => {}
+            b'9' => *digit = b'0',
+            _ => {
+                *digit += 1;
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub(crate) struct NumberRules {

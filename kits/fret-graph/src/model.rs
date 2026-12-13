@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, btree_map::Entry};
 
 use fret_render::{Color, Rect};
-use rustc_hash::FxHashSet;
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 use thiserror::Error;
@@ -201,6 +201,7 @@ pub enum GraphModelError {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GraphSnapshot {
     nodes: BTreeMap<GraphNodeId, GraphNode>,
+    ports: FxHashMap<PortRef, usize>,
     edges: BTreeMap<EdgeId, GraphEdge>,
     groups: BTreeMap<GroupId, GraphGroup>,
     pub(crate) selection_keys: Vec<GraphSelectId>,
@@ -225,7 +226,6 @@ impl GraphSnapshot {
             }
             insert_unique(snapshot.groups.entry(group.id), group, key)?;
         }
-        let mut seen_ports = FxHashSet::default();
         for node in nodes {
             let key = GraphSelectId::Node(node.id);
             if !valid_rect(node_bounds(node.position, node.size)) {
@@ -234,17 +234,19 @@ impl GraphSnapshot {
             if let Some(group) = node.group.filter(|id| !snapshot.groups.contains_key(id)) {
                 return Err(GraphModelError::MissingGroup(group));
             }
-            seen_ports.clear();
-            for port in &node.ports {
+            let Entry::Vacant(entry) = snapshot.nodes.entry(node.id) else {
+                return Err(GraphModelError::DuplicateKey(key));
+            };
+            for (index, port) in node.ports.iter().enumerate() {
                 let reference = PortRef::new(node.id, port.key);
-                if !seen_ports.insert(port.key) {
+                if snapshot.ports.insert(reference, index).is_some() {
                     return Err(GraphModelError::DuplicatePort(reference));
                 }
                 if !valid_slot(port.slot, &node) {
                     return Err(GraphModelError::InvalidPortSlot(reference));
                 }
             }
-            insert_unique(snapshot.nodes.entry(node.id), node, key)?;
+            entry.insert(node);
         }
         for edge in edges {
             snapshot.validate_edge(&edge)?;
@@ -288,10 +290,13 @@ impl GraphSnapshot {
     }
 
     pub fn port(&self, port: PortRef) -> Option<&PortSpec> {
-        self.node(port.node)?
-            .ports
-            .iter()
-            .find(|spec| spec.key == port.port)
+        self.node_port(port).map(|(_, spec)| spec)
+    }
+
+    pub(crate) fn node_port(&self, port: PortRef) -> Option<(&GraphNode, &PortSpec)> {
+        let &index = self.ports.get(&port)?;
+        let node = self.node(port.node)?;
+        Some((node, node.ports.get(index)?))
     }
 
     pub fn contains(&self, key: GraphSelectId) -> bool {
@@ -318,7 +323,7 @@ impl GraphSnapshot {
 
     fn validate_edge(&self, edge: &GraphEdge) -> Result<(), GraphModelError> {
         for port in [edge.from(), edge.to()] {
-            if self.port(port).is_none() {
+            if !self.ports.contains_key(&port) {
                 return Err(GraphModelError::MissingPort(port));
             }
         }

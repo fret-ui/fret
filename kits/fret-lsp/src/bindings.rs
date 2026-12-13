@@ -392,47 +392,8 @@ fn identifier(text: &str) -> Option<(&str, &str)> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn version_one_anchors_validate_both_source_spans() {
-        let fret = include_str!("../tests/fixtures/bindings/hud.fret").replace("\r\n", "\n");
-        let rust = include_str!("../tests/fixtures/bindings/hud.rs").replace("\r\n", "\n");
-        let entries = parse_index(include_str!("../tests/fixtures/bindings/index.json"));
-        let index = DocumentIndex::new("hud.fret", &fret);
-        let source = Source::new("hud.rs", &rust);
-        assert_eq!(entries.len(), 3);
-        for (entry, (fret_name, rust_name)) in
-            entries
-                .iter()
-                .zip([("hp", "PLAYER_HP"), ("cast", "Cast"), ("Hud", "HUD")])
-        {
-            let symbol = entry.fret_symbol(&index).unwrap();
-            let fret_span = symbol.span.bytes;
-            let rust_span = entry.rust_span(&index, symbol, &source).unwrap();
-            assert_eq!(&fret[fret_span.start..fret_span.end], fret_name);
-            assert_eq!(&rust[rust_span.start..rust_span.end], rust_name);
-        }
-        let symbol = entries[1].fret_symbol(&index).unwrap();
-        let stale = Source::new("hud.rs", format!("\n{rust}"));
-        assert!(entries[1].rust_span(&index, symbol, &stale).is_none());
-
-        let renamed = fret.replace("extern hp:", "extern mp:");
-        let index = DocumentIndex::new("hud.fret", &renamed);
-        let symbol = entries[0].fret_symbol(&index).unwrap();
-        assert!(entries[0].rust_span(&index, symbol, &source).is_none());
-    }
-
-    #[test]
-    fn invalid_index_versions_and_records_are_ignored() {
-        assert!(parse_index("{").is_empty());
-        assert!(parse_index(r#"{"version":2,"entries":[]}"#).is_empty());
-        let mut index: Value =
-            serde_json::from_str(include_str!("../tests/fixtures/bindings/index.json")).unwrap();
-        index["entries"][0]["rust_line"] = Value::from(0);
-        assert_eq!(parse_index(&index.to_string()).len(), 2);
-        index["entries"][1]["fret_offset"] = Value::from(-1);
-        index["entries"][2]["fret_offset"] = Value::from(-1);
-        assert!(parse_index(&index.to_string()).is_empty());
-    }
+    const INDEX: &str = r#"{"version":1,"entries":[{"fret_uri":"hud.fret","fret_offset":0,
+        "symbol":"hp","kind":"extern","rust_path":"hud.rs","rust_line":1}]}"#;
 
     #[test]
     fn index_prefers_explicit_target_then_ancestor_cargo_target() {
@@ -447,20 +408,19 @@ mod tests {
         fs::create_dir_all(cargo.join("target")).unwrap();
         fs::create_dir(&explicit).unwrap();
         fs::write(cargo.join("Cargo.toml"), "[workspace]\n").unwrap();
-        let fixture = include_str!("../tests/fixtures/bindings/index.json");
         fs::write(
             root.join("target/.fret-index.json"),
-            fixture.replace("hud.rs", "fallback.rs"),
+            INDEX.replace("hud.rs", "fallback.rs"),
         )
         .unwrap();
         fs::write(
             cargo.join("target/.fret-index.json"),
-            fixture.replace("hud.rs", "workspace.rs"),
+            INDEX.replace("hud.rs", "workspace.rs"),
         )
         .unwrap();
         fs::write(
             explicit.join(".fret-index.json"),
-            fixture.replace("hud.rs", "custom.rs"),
+            INDEX.replace("hud.rs", "custom.rs"),
         )
         .unwrap();
         assert_eq!(
@@ -507,17 +467,9 @@ mod tests {
         )
         .unwrap();
         fs::write(member.join("Cargo.toml"), "[package]\nname = 'hud'\n").unwrap();
-        fs::write(
-            &authored,
-            include_str!("../tests/fixtures/bindings/hud.fret"),
-        )
-        .unwrap();
-        fs::write(
-            &generated,
-            include_str!("../tests/fixtures/bindings/hud.rs"),
-        )
-        .unwrap();
-        let index = include_str!("../tests/fixtures/bindings/index.json")
+        fs::write(&authored, "").unwrap();
+        fs::write(&generated, "").unwrap();
+        let index = INDEX
             .replace("hud.fret", "apps/hud/ui/hud.fret")
             .replace("hud.rs", "apps/hud/src/hud.rs");
         for (cwd, invocation) in [
@@ -558,17 +510,9 @@ mod tests {
         fs::create_dir_all(authored.parent().unwrap()).unwrap();
         fs::create_dir(&target).unwrap();
         fs::write(package.join("Cargo.toml"), "[package]\nname = 'hud'\n").unwrap();
-        fs::write(
-            &authored,
-            include_str!("../tests/fixtures/bindings/hud.fret"),
-        )
-        .unwrap();
-        fs::write(
-            &generated,
-            include_str!("../tests/fixtures/bindings/hud.rs"),
-        )
-        .unwrap();
-        let index = include_str!("../tests/fixtures/bindings/index.json")
+        fs::write(&authored, "").unwrap();
+        fs::write(&generated, "").unwrap();
+        let index = INDEX
             .replace("hud.fret", "src/hud.fret")
             .replace("hud.rs", "src/hud.rs");
         fs::write(target.join(".fret-index.json"), index).unwrap();

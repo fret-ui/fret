@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Component, Path, PathBuf},
+    sync::{Arc, OnceLock},
 };
 
 use fret_compiler::{
@@ -12,6 +13,7 @@ use fret_compiler::{
 use fret_data::{
     BlueprintError, UiBlueprint,
     asset::AssetUri,
+    patch::CompiledModule,
     runtime::{BundleError, FretBundle},
 };
 
@@ -94,6 +96,30 @@ pub fn read_workspace_manifest(source: &str) -> Result<Option<WorkspaceManifest>
         return Err(format!("{}: {}", error.code, error.message));
     }
     Ok(workspace)
+}
+
+/// Finds the closest workspace declaration inside the caller's read boundary.
+/// An invalid declaration still owns diagnostics at that directory.
+pub fn enclosing_workspace(
+    package: &Path,
+    boundary: Option<&Path>,
+    mut read: impl FnMut(&Path) -> Option<String>,
+) -> Option<(PathBuf, Option<WorkspaceManifest>)> {
+    let boundary = boundary.or_else(|| package.ancestors().last())?;
+    for ancestor in package
+        .ancestors()
+        .take_while(|path| path.starts_with(boundary))
+    {
+        let Some(source) = read(&ancestor.join(MANIFEST_FILENAME)) else {
+            continue;
+        };
+        match read_workspace_manifest(&source) {
+            Ok(Some(workspace)) => return Some((ancestor.to_owned(), Some(workspace))),
+            Ok(None) => {}
+            Err(_) => return Some((ancestor.to_owned(), None)),
+        }
+    }
+    None
 }
 
 /// Reports whether a `Cargo.toml` document declares a `[workspace]` table.
@@ -201,6 +227,8 @@ where
     }
 }
 
+type CheckedModule = Result<Option<Arc<CompiledModule>>, Arc<BlueprintError>>;
+
 #[derive(Debug)]
 pub struct ProjectCompilation {
     pub diagnostics: Vec<Diagnostic>,
@@ -219,6 +247,7 @@ pub struct ProjectCompilation {
     origins: BTreeMap<PathBuf, String>,
     manifests: BTreeMap<PathBuf, PackageManifest>,
     entry: Option<String>,
+    checked: OnceLock<CheckedModule>,
 }
 
 impl ProjectCompilation {
@@ -259,10 +288,30 @@ impl ProjectCompilation {
         if self.bundle.is_none() || self.abi.is_none() {
             return Ok(None);
         }
+        #[cfg(test)]
+        BLUEPRINT_COMPILATIONS.set(BLUEPRINT_COMPILATIONS.get() + 1);
         let files = self
             .package_files()
             .map(|(name, bytes)| (name.clone(), bytes.clone()));
         UiBlueprint::from_package_files(&self.package, files).map(Some)
+    }
+
+    /// Checks the frozen source snapshot against the standard runtime registrations.
+    /// Repeated inspections of the same snapshot share the module and its source locations.
+    pub fn checked_module(&self) -> CheckedModule {
+        self.checked
+            .get_or_init(|| {
+                self.blueprint()
+                    .and_then(|blueprint| {
+                        blueprint
+                            .map(|blueprint| {
+                                blueprint.compile(crate::catalog::ProjectCatalog::standard().tags())
+                            })
+                            .transpose()
+                    })
+                    .map_err(Arc::new)
+            })
+            .clone()
     }
 
     pub fn source_file_ids(&self) -> impl Iterator<Item = (u32, &Source)> {
@@ -591,7 +640,13 @@ pub fn compile_project(
         origins: BTreeMap::new(),
         manifests,
         entry,
+        checked: OnceLock::new(),
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    static BLUEPRINT_COMPILATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn bundle_diagnostic(uri: &str, error: BundleError) -> Diagnostic {
@@ -629,5 +684,33 @@ mod tests {
         assert_eq!(package.lints, workspace.lints);
         assert!(read_workspace_manifest(PACKAGE).unwrap().is_none());
         assert_eq!(read_manifest(PACKAGE).unwrap().name, "widgets");
+    }
+
+    #[test]
+    fn repeated_inspections_compile_the_source_adapter_once_per_snapshot() {
+        let mut files = MemoryPackageFs::new();
+        let entry = "app/src/main.fret";
+        files.insert_text(
+            "app/fret.toml",
+            "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
+        );
+        files.insert_text(entry, "@fret(1)\nexport component Main() { row() }\n");
+        let compile = |files: &MemoryPackageFs| {
+            compile_project(files, Path::new("app"), |path| path.display().to_string()).unwrap()
+        };
+        let before = BLUEPRINT_COMPILATIONS.get();
+        let project = compile(&files);
+        files.insert_text(entry, "@fret(1)\nexport component Edited() { col() }\n");
+        let first = project.checked_module().unwrap().unwrap();
+        assert!(first.is_entry_template("Main"));
+        assert_eq!(first.fretb_bytes(), project.fretb.as_deref());
+        for _ in 0..3 {
+            let repeated = project.checked_module().unwrap().unwrap();
+            assert!(Arc::ptr_eq(&first, &repeated));
+        }
+        assert_eq!(BLUEPRINT_COMPILATIONS.get() - before, 1);
+        let edited = compile(&files).checked_module().unwrap().unwrap();
+        assert!(edited.is_entry_template("Edited"));
+        assert_eq!(BLUEPRINT_COMPILATIONS.get() - before, 2);
     }
 }

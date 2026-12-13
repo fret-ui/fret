@@ -21,6 +21,7 @@ use crate::{
 pub(super) struct GridSelection {
     core: SelectionCore<RowKey>,
     delta: SelectionDelta<RowKey>,
+    pub(super) revision: u64,
     active: HashMap<SeatId, ActiveItem>,
     marquees: HashSet<SeatId>,
     device_presses: HashMap<(InputDeviceId, PointerId), OccupantId>,
@@ -40,6 +41,7 @@ impl Default for GridSelection {
         Self {
             core: SelectionCore::new(SelectionMode::Multiple),
             delta: SelectionDelta::default(),
+            revision: 0,
             active: HashMap::new(),
             marquees: HashSet::new(),
             device_presses: HashMap::new(),
@@ -51,10 +53,21 @@ impl Default for GridSelection {
 }
 
 impl GridSelection {
+    fn update(
+        &mut self,
+        edit: impl FnOnce(&mut SelectionCore<RowKey>, &mut SelectionDelta<RowKey>),
+    ) {
+        edit(&mut self.core, &mut self.delta);
+        if !self.delta.is_empty() {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
     pub(super) fn retain(&mut self, previous: &Items<'_>, current: &Items<'_>) {
         if !self.bound {
-            self.core
-                .retain_with_topology(previous, current, &mut self.delta, |_, _| true);
+            self.update(|core, delta| {
+                core.retain_with_topology(previous, current, delta, |_, _| true);
+            });
         }
         self.active.retain(|_, active| {
             current
@@ -404,6 +417,7 @@ impl Grid {
         if self.selection.core.mode() != mode {
             let local = (!bound && !self.selection.bound).then(|| self.selection_value());
             self.selection.core = SelectionCore::new(mode);
+            self.selection.revision = self.selection.revision.wrapping_add(1);
             self.selection.marquees.clear();
             if let Some(value) = local {
                 self.read_selection(&value);
@@ -416,8 +430,7 @@ impl Grid {
     pub(super) fn read_selection(&mut self, value: &UiValue) {
         let keys: Vec<_> = selection_keys(value).collect();
         self.selection
-            .core
-            .select_all(&SelectionKeys(&keys), &mut self.selection.delta);
+            .update(|core, delta| core.select_all(&SelectionKeys(&keys), delta));
     }
 
     pub(super) fn settle_selection_cursor(
@@ -521,7 +534,7 @@ impl Grid {
         if self.selection.bound {
             return;
         }
-        self.selection.core.clear(&mut self.selection.delta);
+        self.selection.update(SelectionCore::clear);
         self.selection.active.clear();
         self.selection.marquees.clear();
     }
@@ -535,14 +548,14 @@ impl Grid {
         self.selection.retain(&previous, &current);
     }
 
-    pub(super) fn add_selection(&mut self, key: &RowKey) {
+    pub(super) fn add_selection(&mut self, key: &RowKey) -> bool {
         if self.selection.bound {
-            return;
+            return false;
         }
         let items = Items::new(&self.data, &self.locations, &self.geometry);
         self.selection
-            .core
-            .add(key, &items, &mut self.selection.delta);
+            .update(|core, delta| core.add(key, &items, delta));
+        self.selected().contains(key)
     }
 
     fn items<'a>(&'a self, tree: Option<&'a UiTree>, seat: SeatId) -> Items<'a> {
@@ -836,8 +849,7 @@ impl Grid {
                             .or_else(|| items.edge(false))
                             .cloned();
                         self.selection
-                            .core
-                            .select_all(&items, &mut self.selection.delta);
+                            .update(|core, delta| core.select_all(&items, delta));
                         self.selection.intended = true;
                         self.selection.core.set_cursor(
                             seat,
@@ -950,9 +962,7 @@ impl Grid {
                 );
             }
         }
-        selection
-            .core
-            .select(seat, key, op, &items, &mut selection.delta);
+        selection.update(|core, delta| core.select(seat, key, op, &items, delta));
         selection.intended = true;
         self.set_active(seat, key.clone(), column);
         true
@@ -1184,8 +1194,7 @@ impl Grid {
         }
         self.selection.marquees.clear();
         self.selection
-            .core
-            .select_all(&SelectionKeys(&keys), &mut self.selection.delta);
+            .update(|core, delta| core.select_all(&SelectionKeys(&keys), delta));
         self.selection.intended = true;
         self.set_selection_anchor(
             seat,
@@ -1225,19 +1234,15 @@ impl Grid {
         }
         let items = Items::new(&self.data, &self.locations, &self.geometry);
         self.selection
-            .core
-            .apply_range_contribution(seat, [], &items, &mut self.selection.delta);
+            .update(|core, delta| core.apply_range_contribution(seat, [], &items, delta));
     }
 
     fn apply_marquee(&mut self, tree: Option<&UiTree>, seat: SeatId, bands: [Range<usize>; 2]) {
         let items =
             Items::new(&self.data, &self.locations, &self.geometry).live(tree, &self.slots, seat);
-        self.selection.core.apply_range_contribution(
-            seat,
-            items.marquee(bands),
-            &items,
-            &mut self.selection.delta,
-        );
+        self.selection.update(|core, delta| {
+            core.apply_range_contribution(seat, items.marquee(bands), &items, delta);
+        });
     }
 
     pub(super) fn single_marquee_key(
@@ -1272,14 +1277,12 @@ impl Grid {
     pub(super) fn cancel_marquees(&mut self) {
         self.selection.device_presses.clear();
         let items = Items::new(&self.data, &self.locations, &self.geometry);
-        for seat in self.selection.marquees.drain() {
-            self.selection.core.apply_range_contribution(
-                seat,
-                [],
-                &items,
-                &mut self.selection.delta,
-            );
+        let mut marquees = std::mem::take(&mut self.selection.marquees);
+        for seat in marquees.drain() {
+            self.selection
+                .update(|core, delta| core.apply_range_contribution(seat, [], &items, delta));
         }
+        self.selection.marquees = marquees;
     }
 
     pub(super) fn take_selection_press(

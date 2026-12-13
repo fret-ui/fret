@@ -53,11 +53,12 @@ pub struct ColumnDef {
 }
 
 impl ColumnDef {
+    /// A default resize floor of 32 pixels, reduced for initially narrower columns.
     pub fn new(key: impl Into<ColumnKey>, size: f32) -> Self {
         Self {
             key: key.into(),
             size,
-            min_size: 1.0,
+            min_size: size.clamp(1.0, 32.0),
             max_size: f32::MAX,
             visible: true,
             pin: ColumnPin::None,

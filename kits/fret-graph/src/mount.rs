@@ -7,13 +7,12 @@ use std::{
 
 use fret_base::{ControlProjector, MountedParts, Projection};
 use fret_core::{
-    NodeEligibility, NodeId, PseudoState, TransactionSink, UiTree,
-    semantics::{LiveRegion, SemanticsFlags, SemanticsRole},
+    NodeEligibility, NodeId, TransactionSink, UiTree,
+    semantics::{LiveRegion, SemanticsFlags},
 };
 use fret_data::{
     DataStore, PathId, PathOrigin, UiValue,
-    patch::{CustomTagSpec, InstanceId, MountDelta, MountedBlueprint},
-    schema::ProjectionSpec,
+    patch::{InstanceId, MountDelta, MountedBlueprint},
     store::StoreId,
 };
 use smol_str::{SmolStr, format_smolstr};
@@ -23,25 +22,10 @@ use crate::{
     GraphTransaction, PortRef,
 };
 
-const ROOT_PROJECTION: &[ProjectionSpec] = &[ProjectionSpec {
-    part: None,
-    role: SemanticsRole::Group,
-    pseudo_states: PseudoState::empty(),
-    state_attrs: &[
-        "data-graph-lod",
-        "data-graph-selection",
-        "data-graph-port-hover",
-        "data-graph-connection",
-        "data-graph-active-descendant",
-        "data-graph-active-port",
-    ],
-}];
+mod tags;
 
-/// Register alongside `fret_base::CONTROL_TAGS` before compiling and attaching a mount.
-pub const GRAPH_CANVAS_TAG: CustomTagSpec = CustomTagSpec::new("graph_canvas", &[])
-    .with_parts(&[])
-    .with_control_metadata(&[], ROOT_PROJECTION)
-    .with_projected_contract("fret-graph", 1);
+pub use tags::GRAPH_CANVAS_TAG;
+use tags::ROOT_PROJECTION;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphProjection {
