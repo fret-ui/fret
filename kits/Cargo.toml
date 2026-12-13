@@ -72,68 +72,26 @@ tempfile = "3"
 ttf-noto-sans = "0.1"
 wgpu = "30.0.2"
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = 0
+
 [profile.dev.package.taffy]
 opt-level = 3
 
-[profile.dev.package.parley]
-opt-level = 2
-
-[profile.dev.package.parley_engine]
-opt-level = 2
-
-[profile.dev.package.harfrust]
-opt-level = 2
-
-[profile.dev.package.skrifa]
-opt-level = 2
-
-[profile.dev.package.fontique]
-opt-level = 2
-
-[profile.dev.package.zeno]
-opt-level = 2
-
-[profile.dev.package.read-fonts]
-opt-level = 2
-
-[profile.dev.package.png]
-opt-level = 2
-
-[profile.dev.package.flate2]
-opt-level = 2
-
-[profile.dev.package.miniz_oxide]
-opt-level = 2
-
-[profile.dev.package.slotmap]
-opt-level = 2
-
-[profile.dev.package.smallvec]
-opt-level = 2
-
-[profile.dev.package.smol_str]
-opt-level = 2
-
-[profile.dev.package.rustc-hash]
-opt-level = 2
-
-[profile.dev.package.hashbrown]
-opt-level = 2
-
-[profile.dev.package.serde_json]
-opt-level = 2
-
-[profile.dev.package.icu_normalizer]
-opt-level = 2
-
-[profile.dev.package.icu_segmenter]
-opt-level = 2
-
-# Keep core Fret path dependencies at opt-level = 1 when building kits so
-# kit tests compile and evaluate blueprints ~4x faster without paying
-# opt-level = 2 compile cost on root crate edits.
+# Keep the compiler/loader pipeline fast (pure-Rust BLAKE3, CST lowering, typechecking, .fretb verification)
+# and align core crate opt-levels with root Cargo.toml so shared CARGO_TARGET_DIR builds reuse artifacts.
 [profile.dev.package.fret-syntax]
 opt-level = 1
+
+[profile.dev.package.fret-loader]
+opt-level = 2
+
+[profile.dev.package.fret-compiler]
+opt-level = 2
 
 [profile.dev.package.fret-render]
 opt-level = 1

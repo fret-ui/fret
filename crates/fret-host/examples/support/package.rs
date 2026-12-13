@@ -1,9 +1,13 @@
 use std::{
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use fret_data::UiBlueprint;
+
+type PackageFiles = Arc<[(String, Vec<u8>)]>;
 
 pub(super) fn repository() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -30,6 +34,32 @@ pub(super) fn read_package(
         }
     }
     Ok(())
+}
+
+fn cached_registry_package(directory: &Path, mounted_at: &str) -> io::Result<PackageFiles> {
+    if std::env::var_os("FRET_REGISTRIES_DIR").is_some() {
+        let mut files = Vec::new();
+        read_package(directory, mounted_at, &mut files)?;
+        return Ok(Arc::from(files));
+    }
+    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, String), PackageFiles>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (directory.to_path_buf(), mounted_at.to_owned());
+    if let Some(existing) = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+    {
+        return Ok(Arc::clone(existing));
+    }
+    let mut files = Vec::new();
+    read_package(directory, mounted_at, &mut files)?;
+    let shared: PackageFiles = Arc::from(files);
+    cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(key, Arc::clone(&shared));
+    Ok(shared)
 }
 
 pub(super) fn compile(
@@ -69,8 +99,9 @@ pub(super) fn compile(
                 .any(|(_, dependency)| *dependency == "stories" || *dependency == directory)
         {
             let package = root.join(directory);
-            read_package(&package, &format!("registries/{directory}"), &mut files)
+            let cached = cached_registry_package(&package, &format!("registries/{directory}"))
                 .map_err(|error| format!("read package at {}: {error}", package.display()))?;
+            files.extend(cached.iter().cloned());
         }
     }
     Ok(UiBlueprint::from_package_files("host-example", files)?)
