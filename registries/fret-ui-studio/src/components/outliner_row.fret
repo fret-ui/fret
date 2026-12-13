@@ -84,6 +84,7 @@ export component OutlinerRow(
         w: 1fr,
         align_y: .center,
         skin: OutlinerRowSkin(selected: selected, compact: compact),
+        hit: .opaque,
         ...root,
         item_key: row_key,
         a11y_label: label,
