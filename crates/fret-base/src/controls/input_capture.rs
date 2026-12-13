@@ -247,7 +247,12 @@ impl InputCapture {
                 trig_proj.attr("data-capturing", "true");
             }
             let writable = control.writable()
-                && tree.can_interact_in(tree.interaction_root(trigger), trigger, Interaction::Edit);
+                && tree.can_interact_for_seat(
+                    tree.interaction_root(trigger),
+                    SeatId::PRIMARY,
+                    trigger,
+                    Interaction::Edit,
+                );
             trig_proj.semantics.actions = crate::projector::activatable(writable);
             projector.project(tree, &SPEC, trigger, Some(TRIGGER), trig_proj);
             tree.set_control_focus_mode(trigger, Some(FocusMode::All));
@@ -324,6 +329,7 @@ impl InputCapture {
             return Some(InputResponse {
                 consumed: true,
                 seat,
+                pointer_device,
                 verdict: InputRoutingVerdict::ControlDefault,
                 ..Default::default()
             });
@@ -484,6 +490,7 @@ impl InputCapture {
             consumed: true,
             target: Some(target),
             seat,
+            pointer_device,
             verdict: InputRoutingVerdict::ControlDefault,
             ..Default::default()
         })

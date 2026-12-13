@@ -31,8 +31,12 @@ ACTIONS = {
         "GalleryPasswordSubmit", "GalleryToastPreview",
         "ShowcasePaletteDismiss", "ShowcasePaletteOpen", "ShowcasePalettePick",
     },
-    # Studio's Gallery handles its events inside the package.
-    "studio": set(),
+    # Studio's Gallery exports outliner row actions for its tree toolbar.
+    "studio": {
+        "StudioOutlinerLayer",
+        "StudioOutlinerLock",
+        "StudioOutlinerVisibility",
+    },
 }
 
 
