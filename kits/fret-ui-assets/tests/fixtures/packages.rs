@@ -16,16 +16,28 @@ use fret_data::{
     asset::{AssetBytes, AssetProvider, AssetStatus, AssetUri},
     patch::{CompiledModule, CustomTagSpec},
 };
-use fret_syntax::{
-    ast::{AstNode, Module},
-    decode_string_literal,
-};
 use fret_test::{
     FretTester,
     matrix::{MemoryFixtureAssets, StepError},
 };
 use fret_tooling::project::{EmbeddedPackages, ProjectCompilation, package_import};
 use fret_ui_assets::BuiltinAssetProvider;
+
+pub const APP_MANIFEST: &str = r#"
+[package]
+name = "fixture"
+version = "1.0.0"
+role = "app"
+entry = "src/main.fret"
+
+[dependencies]
+"@fret_ui/app" = { path = "../registry/@fret_ui/app" }
+"@fret_ui/game" = { path = "../registry/@fret_ui/game" }
+"@fret_ui/hud_recipes" = { path = "../registry/@fret_ui/hud_recipes" }
+"@fret_ui/icons" = { path = "../registry/@fret_ui/icons" }
+"@fret_ui/stories" = { path = "../registry/@fret_ui/stories" }
+"@fret_ui/studio" = { path = "../registry/@fret_ui/studio" }
+"#;
 
 pub fn packages() -> &'static EmbeddedPackages {
     static PACKAGES: OnceLock<EmbeddedPackages> = OnceLock::new();
@@ -51,20 +63,50 @@ entry = "src/main.fret"
 [dependencies]
 "#;
 
+fn scan_quoted_package_imports<'a>(source: &'a str, out: &mut Vec<&'a str>) {
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'"' {
+            let start = i + 1;
+            i = start;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    if let Some(slice) = source.get(start..i)
+                        && slice.starts_with('@')
+                    {
+                        out.push(slice);
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+    }
+}
+
 fn fixture_manifest<'a>(sources: impl Iterator<Item = &'a str>) -> String {
     let provider = BuiltinAssetProvider::new();
     let mut dependencies = BTreeSet::new();
+    let mut quoted = Vec::new();
     for source in sources {
-        let module = Module::cast(fret_syntax::parse(source).root()).unwrap();
-        for token in module
-            .imports()
-            .filter_map(|import| import.source())
-            .chain(module.reexports().filter_map(|export| export.source()))
-        {
-            let Some(path) = decode_string_literal(token.text()) else {
-                continue;
-            };
-            if let Some((id, _)) = package_import(&path)
+        quoted.clear();
+        scan_quoted_package_imports(source, &mut quoted);
+        for path in &quoted {
+            if let Some((id, _)) = package_import(path)
                 && let Some(package) = provider
                     .manifest()
                     .packages
