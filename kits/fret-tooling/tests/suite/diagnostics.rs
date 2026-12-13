@@ -1,9 +1,61 @@
+use std::path::Path;
+
+use fret_data::{asset::MemoryAssetProvider, parse_blueprint};
 use fret_tooling::{
-    Applicability, ByteSpan, Diagnostic, DocumentIndex, RelatedSpan, Source, TextEdit, apply_fixes,
+    Applicability, ByteSpan, Diagnostic, DocumentIndex, RelatedSpan, Severity, Source, TextEdit,
+    apply_fixes,
     catalog::{ProjectCatalog, TagScope},
+    check_blueprint, check_error,
+    project::{MemoryPackageFs, compile_project},
     source_diagnostics,
 };
 use serde_json::{Value, json};
+
+#[test]
+fn compiler_suggestions_reach_tooling_through_packages_and_blueprints() {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "app/fret.toml",
+        "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
+    );
+    for (body, code, severity, message, suggestion) in [
+        (
+            "row(min_w: 24dp)",
+            "E205",
+            Severity::Error,
+            "unknown built-in property `min_w`",
+            "use `w: clamp(min, preferred, max)` instead",
+        ),
+        (
+            r#"listbox { text("A"); text("B") }"#,
+            "stacked_frame_control_children",
+            Severity::Warning,
+            "unpositioned children of `listbox` share one frame cell",
+            "wrap the children in `row` or `col`, or position them explicitly",
+        ),
+    ] {
+        let source = format!("@fret(1)\nexport component Main() {{ {body} }}\n");
+        fs.insert_text("app/src/main.fret", &source);
+        let package =
+            compile_project(&fs, Path::new("app"), |path| path.display().to_string()).unwrap();
+        let standalone = match parse_blueprint(&source) {
+            Ok(blueprint) => {
+                check_blueprint(&blueprint, &mut MemoryAssetProvider::default(), &[]).1
+            }
+            Err(error) => check_error(&error, "main.fret", &[]),
+        };
+
+        for diagnostics in [package.diagnostics, standalone] {
+            let issue = diagnostics.iter().find(|item| item.code == code).unwrap();
+            assert_eq!(issue.severity, severity);
+            assert_eq!(issue.message, message);
+            assert_eq!(issue.help(), Some(suggestion));
+            let encoded = serde_json::to_value(issue).unwrap();
+            assert_eq!(encoded["fix"], suggestion);
+            assert_eq!(encoded["edits"], json!([]));
+        }
+    }
+}
 
 #[test]
 fn diagnostics_keep_the_previous_json_shape_without_optional_fields() {

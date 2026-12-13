@@ -572,16 +572,25 @@ impl Checker<'_> {
         name: &str,
     ) -> bool {
         if properties.closed && !properties.accepts(self.catalogs, name) {
-            self.error(
-                site,
-                node,
+            let diagnostic = CompilerDiagnostic::error(
                 "E205",
+                self.path(site.module),
+                span(node),
                 if let Some(control) = properties.custom.and_then(|id| self.catalogs.get(id)) {
                     format!("unknown property `{name}` on `{}`", control.key)
                 } else {
                     format!("unknown built-in property `{name}`")
                 },
             );
+            self.diagnostics.push(match name {
+                "min_w" | "max_w" => {
+                    diagnostic.with_suggestion("use `w: clamp(min, preferred, max)` instead")
+                }
+                "min_h" | "max_h" => {
+                    diagnostic.with_suggestion("use `h: clamp(min, preferred, max)` instead")
+                }
+                _ => diagnostic,
+            });
             return false;
         }
         true

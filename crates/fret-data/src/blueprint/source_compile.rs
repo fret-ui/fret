@@ -17,7 +17,7 @@ pub(crate) mod globals;
 #[derive(Clone, PartialEq)]
 pub(crate) struct SourceCompilation {
     pub(crate) bytes: Arc<[u8]>,
-    pub(crate) warnings: Vec<Diagnostic>,
+    pub(crate) warnings: Arc<[Diagnostic]>,
     pub(crate) standalone_file: Option<u32>,
     pub(crate) declarations: Arc<[BlueprintNode]>,
     pub(crate) host_types: fret_compiler::HostTypes,
@@ -213,6 +213,7 @@ pub(crate) fn finish_compilation<'a>(
         path,
         span,
         message,
+        suggestion,
     } in output.diagnostics
     {
         let range = span.unwrap_or_default();
@@ -227,7 +228,12 @@ pub(crate) fn finish_compilation<'a>(
             primary = Some(invalid(location, message.clone()));
         }
         if let Some((_, source)) = source {
-            let diagnostic = Diagnostic::new(Arc::clone(source), location, message, None);
+            let diagnostic = Diagnostic::new(
+                Arc::clone(source),
+                location,
+                message,
+                suggestion.map(SmolStr::from),
+            );
             if severity == Severity::Error {
                 errors.push(diagnostic);
             } else {
@@ -268,7 +274,7 @@ pub(crate) fn finish_compilation<'a>(
         .collect();
     Ok(SourceCompilation {
         bytes: bytes.into(),
-        warnings,
+        warnings: warnings.into(),
         standalone_file: None,
         declarations: Arc::default(),
         host_types: output.host_types,
@@ -510,6 +516,35 @@ mod tests {
 extern readonly title: String = "app.title"
 export component Main() { text &label(title) }
 "#;
+
+    #[test]
+    fn source_error_preserves_compiler_suggestion() {
+        let source = "@fret(1)\nexport component Main() { row(min_w: 24dp) }\n";
+        let error = parse_blueprint(source).unwrap_err();
+        let diagnostic = &error.diagnostics[0];
+        assert_eq!(
+            diagnostic.message,
+            "E205: unknown built-in property `min_w`"
+        );
+        let suggestion = "use `w: clamp(min, preferred, max)` instead";
+        assert_eq!(diagnostic.suggestion.as_deref(), Some(suggestion));
+        assert!(error.to_string().ends_with(&format!("\n  {suggestion}")));
+    }
+
+    #[test]
+    fn source_warning_preserves_compiler_suggestion() {
+        let source = "@fret(1)\nexport component Main() { listbox { text(\"A\"); text(\"B\") } }\n";
+        let module = parse_blueprint(source).unwrap().compile(&[]).unwrap();
+        let diagnostic = &module.type_graph().warnings()[0];
+        assert_eq!(
+            diagnostic.message,
+            "stacked_frame_control_children: unpositioned children of `listbox` share one frame cell"
+        );
+        assert_eq!(
+            diagnostic.suggestion.as_deref(),
+            Some("wrap the children in `row` or `col`, or position them explicitly")
+        );
+    }
 
     #[test]
     fn source_mount_projects_host_updates_and_preserves_reload_survivors() {

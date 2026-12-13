@@ -230,6 +230,9 @@ impl Diagnostic {
             severity,
         );
         result.set_compiler_code(&diagnostic.code);
+        if let Some(suggestion) = diagnostic.suggestion {
+            result.set_help(suggestion);
+        }
         if let Some(source) = source {
             result.locate(source);
         }
@@ -334,6 +337,9 @@ fn adapt_source(diagnostic: &fret_data::Diagnostic, uri: &str, severity: Severit
     result.column = diagnostic.column;
     result.snippet = Some(diagnostic.snippet.to_string());
     apply_code_prefix(&mut result);
+    if let Some(suggestion) = &diagnostic.suggestion {
+        result.set_help(suggestion.to_string());
+    }
     result
 }
 

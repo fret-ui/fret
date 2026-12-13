@@ -1,10 +1,25 @@
-//! Bounded JSON decoding for the hostless compiler’s descriptor projection.
+//! Bounded JSON decoding for the hostless compiler's descriptor projections.
 
 use std::collections::BTreeMap;
 
 use serde::de::{self, IntoDeserializer};
 
-use super::CatalogError as Error;
+#[derive(Debug)]
+pub(crate) struct Error(pub(crate) String);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl de::Error for Error {
+    fn custom<T: std::fmt::Display>(message: T) -> Self {
+        Self(message.to_string())
+    }
+}
 
 #[derive(Debug)]
 pub(super) enum JsonValue {

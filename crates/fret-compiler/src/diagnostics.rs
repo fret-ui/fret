@@ -162,6 +162,12 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         summary: "direct scroll_view content container has automatic or unconstrained stretch sizing on a scroll axis",
     },
     LintRuleSpec {
+        name: "stacked_frame_control_children",
+        group: LintGroup::Layout,
+        default_level: LintLevel::Warn,
+        summary: "multiple unpositioned children of a built-in control share one frame cell",
+    },
+    LintRuleSpec {
         name: "aspect_ratio_overconstrained",
         group: LintGroup::Layout,
         default_level: LintLevel::Warn,
@@ -420,8 +426,10 @@ pub struct CompilerDiagnostic {
     pub path: String,
     /// Optional UTF-8 byte range inside `path`.
     pub span: Option<(u32, u32)>,
-    /// Human-readable message.
+    /// Human-readable description of the issue.
     pub message: String,
+    /// Suggested corrective action, when available.
+    pub suggestion: Option<String>,
 }
 
 impl CompilerDiagnostic {
@@ -438,7 +446,13 @@ impl CompilerDiagnostic {
             path: path.into(),
             span,
             message: message.into(),
+            suggestion: None,
         }
+    }
+
+    pub(crate) fn with_suggestion(mut self, suggestion: &str) -> Self {
+        self.suggestion = Some(suggestion.into());
+        self
     }
 
     /// Emits a lint diagnostic if not configured to `Allow`, upgrading `Deny`/`Forbid` to `Severity::Error`.
@@ -456,11 +470,12 @@ impl CompilerDiagnostic {
             LintLevel::Deny | LintLevel::Forbid => Severity::Error,
         };
         Some(Self {
-            code: rule_name.to_owned(),
+            code: rule_name.into(),
             severity,
             path: path.into(),
             span,
             message: message.into(),
+            suggestion: None,
         })
     }
 }
@@ -471,6 +486,10 @@ impl fmt::Display for CompilerDiagnostic {
             Severity::Error => "error",
             Severity::Warning => "warning",
         };
-        write!(f, "{sev}[{}] ({}): {}", self.code, self.path, self.message)
+        write!(f, "{sev}[{}] ({}): {}", self.code, self.path, self.message)?;
+        if let Some(suggestion) = &self.suggestion {
+            write!(f, "\n  {suggestion}")?;
+        }
+        Ok(())
     }
 }

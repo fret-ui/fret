@@ -6,6 +6,7 @@
 pub mod catalog;
 pub mod diagnostics;
 pub mod fmt;
+mod json;
 pub mod manifest;
 
 pub use diagnostics::{
@@ -254,6 +255,8 @@ pub struct CompileOutput {
     /// Resolved module identities and imports, populated by [`compile_package_with_contracts`].
     pub source_links: std::collections::BTreeMap<String, SourceModuleLink>,
     /// Resolved asset paths relative to their owning package, keyed by package directory.
+    /// Populated for every successful compilation, including library checks and calls
+    /// that omit source contracts. Atlas sprites retain their sub-URI.
     pub asset_paths: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     /// Lint levels for the selected package after resolving workspace inheritance.
     pub lints: ResolvedLintConfig,
@@ -463,9 +466,7 @@ fn compile_package_inner(
         return output;
     }
     output.component_contracts = checked.component_contracts;
-    if collect_contracts {
-        output.asset_paths = checked.checked.resources.asset_paths(&program);
-    }
+    output.asset_paths = checked.checked.resources.asset_paths(&program);
     if root.manifest.role == PackageRole::Library {
         return output;
     }
@@ -499,12 +500,20 @@ fn compile_package_inner(
                 output.icon_assets = artifacts.icon_assets;
             }
         }
-        Err(error) => output.diagnostics.push(CompilerDiagnostic::error(
+        Err(emit::EncodeError::Load(error)) => output.diagnostics.push(CompilerDiagnostic::error(
             error.diagnostic_code(),
             manifest_path(&root.root),
             None,
             format!("failed to encode ABI v1 bundle: {error}"),
         )),
+        Err(emit::EncodeError::AtlasReference(path)) => {
+            output.diagnostics.push(CompilerDiagnostic::error(
+                "E606",
+                manifest_path(&root.root),
+                None,
+                format!("packing atlas sprite `{path}` requires a standalone encoded image"),
+            ))
+        }
     }
     output
 }

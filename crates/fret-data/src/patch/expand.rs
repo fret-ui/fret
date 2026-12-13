@@ -373,11 +373,8 @@ impl CompiledModule {
                         error => invalid(Span::default(), error.to_string()).into(),
                     }
                 })?;
-            let type_tables = crate::lowering::types::bundle_types(
-                custom_tags,
-                &source,
-                &compilation.host_types,
-            )?;
+            let type_tables =
+                crate::lowering::types::bundle_types(custom_tags, &source, compilation)?;
             return Ok(Self {
                 source,
                 sandbox,

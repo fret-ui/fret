@@ -27,6 +27,16 @@ pub trait PackageFs {
     /// Reads raw bytes of a file at `path`.
     fn read_bytes(&self, path: &str) -> Option<Vec<u8>>;
 
+    /// Reports the verified, untrimmed pixel extent of a host-resolved atlas sprite.
+    /// The compiler passes the normalized, package-rooted sub-URI and checks the extent
+    /// against its texture admission limits. `None` selects compiler-side probing of a
+    /// standalone image at the sub-URI or the atlas JSON at `*.atlas.json`.
+    /// For `.fretpak` output, return `None` and supply a standalone encoded image
+    /// at the sub-URI so the archive verifier can probe its payload.
+    fn asset_image_extent(&self, _path: &str) -> Option<(u32, u32)> {
+        None
+    }
+
     /// Reads a UTF-8 file at `path`.
     fn read_utf8(&self, path: &str) -> Option<String> {
         String::from_utf8(self.read_bytes(path)?).ok()

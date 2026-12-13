@@ -173,6 +173,11 @@ fn every_layout_perf_and_a11y_lint_uses_manifest_levels() {
             "export component Split() wraps headless::SplitPane { flow { box; box } }\n",
         ),
         (
+            "layout",
+            "stacked_frame_control_children",
+            "export component App() { listbox { text(\"One\"); text(\"Two\") } }",
+        ),
+        (
             "a11y",
             "invalid_a11y_relation_ref",
             "export component App() { row(labelled_by: \"#field_label\") }\n",
@@ -207,6 +212,100 @@ fn every_layout_perf_and_a11y_lint_uses_manifest_levels() {
             "{code}: {:#?}",
             forbid.diagnostics
         );
+    }
+}
+
+#[test]
+fn frame_control_lint_reports_direct_unpositioned_siblings() {
+    const RULE: &str = "stacked_frame_control_children";
+    for node in [
+        r#"listbox { button { text("Prev") }; text("Val"); button { text("Next") } }"#,
+        r#"slider { text("Start"); text("End") }"#,
+        r#"switch { text("Label"); row }"#,
+    ] {
+        let output = check(&format!("export component App() {{ {node} }}"), "");
+        assert!(output.fretb.is_some(), "{node}: {:#?}", output.diagnostics);
+        assert_eq!(lint(&output, RULE), Some(Severity::Warning));
+        let diagnostic = output
+            .diagnostics
+            .iter()
+            .find(|item| item.code == RULE)
+            .unwrap();
+        assert_eq!(
+            diagnostic.suggestion.as_deref(),
+            Some("wrap the children in `row` or `col`, or position them explicitly")
+        );
+    }
+}
+
+#[test]
+fn frame_control_lint_respects_explicit_layout_and_positioning() {
+    const RULE: &str = "stacked_frame_control_children";
+    for node in [
+        r#"listbox { row { button { text("Prev") }; text("Val"); button { text("Next") } } }"#,
+        r#"slider { text("Start", offset_x: 4dp); text("End", inset_end: 2dp) }"#,
+        r#"slider { row as part track; row as part fill; row as part thumb }"#,
+        r#"switch { text("Resting"); text("Hidden", display: .none) }"#,
+        r#"switch { if show { text("First") } else { text("Second") } }"#,
+        r#"stack { row; row }"#,
+        r#"hud_layer { row; row }"#,
+        r#"menu_bar { row; row }"#,
+        r#"toast_viewport { row; row }"#,
+        r#"dialog { row; row }"#,
+        r#"popover { row; row }"#,
+        r#"tooltip { row; row }"#,
+        r#"menu { row; row }"#,
+        r#"drawer { row; row }"#,
+        r#"sheet { row; row }"#,
+    ] {
+        let output = check(
+            &format!("export component App(show: Bool = true) {{ {node} }}"),
+            "",
+        );
+        assert!(output.fretb.is_some(), "{node}: {:#?}", output.diagnostics);
+        assert_eq!(
+            lint(&output, RULE),
+            None,
+            "{node}: {:#?}",
+            output.diagnostics
+        );
+    }
+    let frame = check("export component App() { frame { row; col } }", "");
+    assert_eq!(lint(&frame, RULE), None);
+    assert!(frame.diagnostics.iter().any(|item| item.code == "E301"));
+}
+
+#[test]
+fn min_max_dimensions_suggest_the_single_axis_sizing_slot() {
+    for (property, suggestion) in [
+        ("min_w", "use `w: clamp(min, preferred, max)` instead"),
+        ("max_w", "use `w: clamp(min, preferred, max)` instead"),
+        ("min_h", "use `h: clamp(min, preferred, max)` instead"),
+        ("max_h", "use `h: clamp(min, preferred, max)` instead"),
+    ] {
+        for source in [
+            format!("export component App() {{ row({property}: 24dp) }}"),
+            format!("export component App() {{ row {{ when .hover {{ {property}: 24dp }} }} }}"),
+            format!(
+                "skin Wrong {{ {property}: 24dp }}\nexport component App() {{ row(skin: Wrong) }}"
+            ),
+        ] {
+            let output = check(&source, "");
+            let diagnostic = output
+                .diagnostics
+                .iter()
+                .find(|item| {
+                    item.code == "E205"
+                        && item
+                            .message
+                            .contains(&format!("unknown built-in property `{property}`"))
+                })
+                .unwrap_or_else(|| panic!("{source}: {:#?}", output.diagnostics));
+            assert_eq!(diagnostic.suggestion.as_deref(), Some(suggestion));
+            assert!(!diagnostic.message.contains(suggestion));
+            assert!(diagnostic.to_string().contains(suggestion));
+            assert!(output.fretb.is_none());
+        }
     }
 }
 

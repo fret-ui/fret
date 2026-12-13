@@ -1,13 +1,14 @@
 //! The authoring contracts the compiler reads from a custom-control catalog.
 
-mod json;
-
 use std::{collections::BTreeSet, fmt, sync::Arc};
 
 use serde::Deserialize;
 
-use crate::{CompilerDiagnostic, PackageFs, linker::LinkedProgram};
-use json::JsonValue;
+use crate::{
+    CompilerDiagnostic, PackageFs,
+    json::{self, JsonValue},
+    linker::LinkedProgram,
+};
 
 /// Compile-time contracts exported by a host's custom controls.
 #[derive(Clone, Debug, Default)]
@@ -28,6 +29,12 @@ impl std::error::Error for CatalogError {}
 impl serde::de::Error for CatalogError {
     fn custom<T: fmt::Display>(message: T) -> Self {
         Self(message.to_string())
+    }
+}
+
+impl From<json::Error> for CatalogError {
+    fn from(error: json::Error) -> Self {
+        Self(error.0)
     }
 }
 

@@ -733,11 +733,12 @@ impl Checker<'_> {
             .filter_map(|field| field.value().and_then(string))
         {
             let warning = CompilerDiagnostic {
-                code: "deprecated".to_owned(),
+                code: "deprecated".into(),
                 severity: Severity::Warning,
                 path: self.path(site.module).to_owned(),
                 span: span(reference),
                 message: note,
+                suggestion: None,
             };
             if !self.diagnostics.contains(&warning) {
                 self.diagnostics.push(warning);

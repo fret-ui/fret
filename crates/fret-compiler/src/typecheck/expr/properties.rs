@@ -651,7 +651,7 @@ pub(in crate::typecheck) fn property_type(n: &str) -> Option<Ty> {
         "lang" | "text_effect" | "color_matrix" | "filter" => nullable(TY_STRING_ID),
         "duration" | "delay" => TY_DURATION_ID,
         "src" => TY_ASSET_IMAGE_ID,
-        "fallback_texture" => nullable(TY_ASSET_IMAGE_ID),
+        "texture" | "fallback_texture" => nullable(TY_ASSET_IMAGE_ID),
         "wrap"
         | "reverse"
         | "cross_stretch"

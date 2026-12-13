@@ -22,13 +22,24 @@ use crate::{
     AbiSnapshot, CompileOptions, DOMAIN_PKGID, HostTypes, PackageManifest, blake3_64,
     blake3_128_domain,
     linker::LinkedProgram,
-    typecheck::{Checked, types::EncodedTypes},
+    typecheck::{Checked, resources::AssetData, types::EncodedTypes},
 };
 use container::Section;
 use dag::{Constant, EncodedDags};
 
 const CAPACITY: LoadError = LoadError::QuotaExceededFailClosed;
 const INVALID: LoadError = LoadError::InvalidHeaderOrDigest;
+
+pub(crate) enum EncodeError {
+    Load(LoadError),
+    AtlasReference(String),
+}
+
+impl From<LoadError> for EncodeError {
+    fn from(error: LoadError) -> Self {
+        Self::Load(error)
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct Artifacts {
@@ -76,7 +87,7 @@ pub(crate) fn encode(
     checked: Checked,
     manifest: &PackageManifest,
     opts: &CompileOptions,
-) -> Result<Artifacts, LoadError> {
+) -> Result<Artifacts, EncodeError> {
     let role = manifest.role.bundle_role().ok_or(INVALID)?;
     let CompileOptions {
         mount_profile: profile,
@@ -233,19 +244,22 @@ pub(crate) fn encode(
         .resources
         .assets
         .iter()
-        .filter(|asset| asset.kind == 1)
-        .map(|asset| (asset.digest, asset.bytes.clone()))
+        .filter_map(|asset| match &asset.data {
+            AssetData::Encoded(bytes) if asset.kind == 1 => Some((asset.digest, bytes.clone())),
+            _ => None,
+        })
         .collect();
     let fretpak = if role == BundleRole::Mod && *pack_mod {
-        Some(container::archive(
-            &fretb,
-            checked
-                .resources
-                .assets
-                .into_iter()
-                .map(|asset| (asset.kind, asset.bytes)),
-            profile,
-        )?)
+        let assets = checked
+            .resources
+            .assets
+            .into_iter()
+            .map(|asset| match asset.data {
+                AssetData::Encoded(bytes) => Ok((asset.kind, bytes)),
+                AssetData::AtlasReference { .. } => Err(EncodeError::AtlasReference(asset.path)),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Some(container::archive(&fretb, assets, profile)?)
     } else {
         None
     };
