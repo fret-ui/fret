@@ -1,6 +1,8 @@
 use fret_render::{DrawListCacheKey, Icon, IconStyle, Rect, raster::IconRasterSize};
 
-use super::{GlyphAtlas, GlyphMaskKind, GlyphPagePin, PADDING, Tile, page::PageKind};
+use super::{
+    GlyphAtlas, GlyphAtlasPressure, GlyphMaskKind, GlyphPagePin, PADDING, Tile, page::PageKind,
+};
 use crate::renderer::RenderError;
 
 const MAX_EMPTY_ICONS: usize = 256;
@@ -95,7 +97,7 @@ impl GlyphAtlas {
                 }
                 if ordinal < cursor.start {
                     cursor.first_unresolved.get_or_insert(ordinal);
-                    self.deferred = self.deferred.saturating_add(1);
+                    self.defer(GlyphAtlasPressure::WorkQuota);
                     return Ok(None);
                 }
                 if !self.request_raster() {

@@ -227,6 +227,7 @@ struct PathCache {
 const PATH_CACHE_ENTRIES: usize = 2048;
 const PATH_CACHE_BYTES: usize = 4 * 1024 * 1024;
 const PATH_CACHE_RETAINED_SLOTS: usize = 128;
+const RECYCLED_POLYLINE_BYTES: usize = 128 * 1024;
 
 #[derive(Debug)]
 enum PathCacheEntry {
@@ -342,11 +343,18 @@ impl Painter2D {
     /// Removes all commands and retains storage for typical strokes. Unusually large
     /// stroke-union scratch buffers are trimmed.
     pub fn clear(&mut self) {
-        let reserve = self.commands.capacity();
+        self.recycled_polylines.clear();
+        let mut remaining = RECYCLED_POLYLINE_BYTES;
         for command in self.commands.drain(..).rev() {
-            if let CanvasCmd::Polyline { mut points, .. } = command
-                && self.recycled_polylines.len() < reserve
-            {
+            if let CanvasCmd::Polyline { mut points, .. } = command {
+                let bytes = points.capacity() * size_of::<Point>() + size_of::<Vec<Point>>();
+                if points.is_empty()
+                    || points.capacity() > points.len().max(4).saturating_mul(4)
+                    || bytes > remaining
+                {
+                    continue;
+                }
+                remaining -= bytes;
                 points.clear();
                 self.recycled_polylines.push(points);
             }
@@ -880,6 +888,39 @@ fn circle_bounds(center: Point, radius: f32) -> Option<Rect> {
 mod tests {
     use super::*;
     use fret_render::IconId;
+
+    #[test]
+    fn legacy_polylines_only_recycle_within_budget_and_last_frame_demand() {
+        let mut painter = Painter2D::new();
+        let push_legacy = |painter: &mut Painter2D, points| {
+            painter.push(CanvasCmd::Polyline {
+                points,
+                stroke_width: 1.0,
+                color: Color::WHITE,
+                closed: false,
+            });
+        };
+        let large = RECYCLED_POLYLINE_BYTES / size_of::<Point>();
+        for _ in 0..3 {
+            for _ in 0..8 {
+                push_legacy(&mut painter, vec![[0.0, 0.0]; large / 2]);
+            }
+            push_legacy(&mut painter, vec![[0.0, 0.0]; large]);
+            painter.clear();
+            let bytes: usize = painter
+                .recycled_polylines
+                .iter()
+                .map(|points| points.capacity() * size_of::<Point>() + size_of::<Vec<Point>>())
+                .sum();
+            assert!(bytes > 0 && bytes <= RECYCLED_POLYLINE_BYTES);
+        }
+        push_legacy(&mut painter, vec![[0.0, 0.0]; 2]);
+        painter.clear();
+        assert_eq!(painter.recycled_polylines.len(), 1);
+        assert_eq!(painter.recycled_polylines[0].capacity(), 2);
+        painter.clear();
+        assert!(painter.recycled_polylines.is_empty());
+    }
 
     fn icon_ids(list: &DrawList) -> Vec<IconId> {
         list.icons().iter().map(Icon::id).collect()

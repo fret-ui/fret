@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use smallvec::SmallVec;
+
 use super::*;
 
 /// Failure to relocate a draw stream into another list.
@@ -44,6 +46,10 @@ impl DrawList {
         transform: Option<([[f32; 4]; 4], SnapMode)>,
         map_slot: impl FnMut(u32) -> u32,
     ) -> Result<(), DrawListReplayError> {
+        if let Some(paint) = &mut self.themed_paint {
+            paint.replay.gradients.clear();
+            paint.replay.images.clear();
+        }
         if source.font_scope != self.font_scope && !source.glyphs.is_empty() {
             return Err(FontScopeMismatch);
         }
@@ -78,14 +84,12 @@ impl DrawList {
             material_bytes,
             transforms,
         );
-        if let Some(paint) = &mut self.themed_paint {
-            paint.replay.gradients.clear();
-            paint.replay.images.clear();
-            if result.is_err() {
-                let (active, cursor) = paint_cursor.unwrap_or_default();
-                paint.active = active;
-                paint.payloads.restore_dynamic_cursor(cursor);
-            }
+        if result.is_err()
+            && let Some(paint) = &mut self.themed_paint
+        {
+            let (active, cursor) = paint_cursor.unwrap_or_default();
+            paint.active = active;
+            paint.payloads.restore_dynamic_cursor(cursor);
         }
         result
     }
@@ -115,7 +119,8 @@ impl DrawList {
             let id = self.store_replayed_transform(TransformRecord { matrix, snap })?;
             self.push(DrawCmd::PushTransform(id));
         }
-        let [mut clips, mut transforms, mut layers] = [0_usize; 3];
+        let mut depths = [0_usize; 2];
+        let mut layers = SmallVec::<[[usize; 2]; 4]>::new();
         for command in &source.commands {
             let mut command = command.clone();
             match &mut command {
@@ -178,7 +183,7 @@ impl DrawList {
                             polygon.clone(),
                         ));
                     }
-                    clips += 1;
+                    depths[0] += 1;
                 }
                 DrawCmd::PushTransform(id) => {
                     let record = *source
@@ -186,20 +191,28 @@ impl DrawList {
                         .get(id.0 as usize)
                         .ok_or(InvalidReference)?;
                     *id = self.store_replayed_transform(record)?;
-                    transforms += 1;
+                    depths[1] += 1;
                 }
                 DrawCmd::PushLayer { color_matrix, .. } => {
                     if let Some(id) = color_matrix {
                         let matrix = *source.color_matrix(*id).ok_or(InvalidReference)?;
                         *id = self.push_color_matrix(matrix);
                     }
-                    layers += 1;
+                    layers.push(depths);
                 }
-                DrawCmd::PopClip => clips = clips.checked_sub(1).ok_or(UnbalancedScopes)?,
-                DrawCmd::PopTransform => {
-                    transforms = transforms.checked_sub(1).ok_or(UnbalancedScopes)?;
+                DrawCmd::PopClip | DrawCmd::PopTransform => {
+                    let axis = usize::from(matches!(command, DrawCmd::PopTransform));
+                    let entry = layers.last().map_or(0, |depths| depths[axis]);
+                    if depths[axis] <= entry {
+                        return Err(UnbalancedScopes);
+                    }
+                    depths[axis] -= 1;
                 }
-                DrawCmd::PopLayer => layers = layers.checked_sub(1).ok_or(UnbalancedScopes)?,
+                DrawCmd::PopLayer => {
+                    if layers.pop() != Some(depths) {
+                        return Err(UnbalancedScopes);
+                    }
+                }
                 DrawCmd::RenderSlot { id, .. } => *id = map_slot(*id),
                 DrawCmd::SdfQuad { paint: None, .. }
                 | DrawCmd::Sprite { paint: None, .. }
@@ -208,7 +221,7 @@ impl DrawList {
             }
             self.push(command);
         }
-        if [clips, transforms, layers] != [0; 3] {
+        if depths != [0; 2] || !layers.is_empty() {
             return Err(UnbalancedScopes);
         }
         if transform.is_some() {

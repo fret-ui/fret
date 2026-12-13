@@ -81,6 +81,8 @@ struct TextureUpload {
     size: [u32; 2],
     rgba: Vec<u8>,
     revision: u64,
+    #[cfg(feature = "backend-wgpu")]
+    generation: u64,
 }
 
 impl fmt::Debug for TextureUploads {
@@ -136,6 +138,8 @@ impl TextureUploads {
             size: [width, height],
             rgba: Vec::new(),
             revision,
+            #[cfg(feature = "backend-wgpu")]
+            generation: revision,
         });
         entry.rgba.clear();
         entry.rgba.extend_from_slice(rgba);
@@ -229,6 +233,7 @@ pub(super) struct GpuTextureCache {
 struct GpuTexture {
     texture: wgpu::Texture,
     revision: u64,
+    generation: u64,
     missing: bool,
 }
 
@@ -265,8 +270,11 @@ impl GpuTextureCache {
         }
         if self.applied_revision < uploads.last_retirement {
             let before = self.entries.len();
-            self.entries.retain(|&id, _| {
-                let live = uploads.entries.contains_key(&id);
+            self.entries.retain(|&id, texture| {
+                let live = uploads
+                    .entries
+                    .get(&id)
+                    .is_some_and(|upload| upload.generation == texture.generation);
                 if !live {
                     let _ = renderer.unregister_external_texture(id);
                 }
@@ -295,7 +303,7 @@ impl GpuTextureCache {
                 match self.entries.entry(id) {
                     Entry::Occupied(mut entry) => entry.get_mut().revision = upload.revision,
                     Entry::Vacant(entry) => {
-                        // A shared clear texel represents missing data on the replacement device.
+                        // A shared clear texel represents a registration without valid data.
                         let texture = self.missing.get_or_insert_with(|| {
                             create_texture(device, "Fret missing RGBA8 upload", [1, 1])
                         });
@@ -303,6 +311,7 @@ impl GpuTextureCache {
                         entry.insert(GpuTexture {
                             texture: texture.clone(),
                             revision: upload.revision,
+                            generation: upload.generation,
                             missing: true,
                         });
                     }
@@ -344,6 +353,7 @@ impl GpuTextureCache {
                 GpuTexture {
                     texture,
                     revision: upload.revision,
+                    generation: upload.generation,
                     missing: false,
                 },
             );
@@ -640,6 +650,34 @@ mod tests {
             [TextureUploadError::GpuExtent { id: TILE, .. }]
         ));
         assert_eq!(replacement.entries[&TILE].texture, valid);
+        let generation = replacement.entries[&TILE].generation;
+        assert_eq!(uploads.entries[&TILE].generation, generation);
+
+        assert!(uploads.remove(TILE).unwrap());
+        uploads
+            .upload_rgba8(TILE, width, 1, &vec![255; width as usize * 4])
+            .unwrap();
+        errors.clear();
+        replacement
+            .sync(&uploads, &device, &queue, &mut renderer, |error| {
+                errors.push(error)
+            })
+            .unwrap();
+        assert!(matches!(
+            errors.as_slice(),
+            [TextureUploadError::GpuExtent { id: TILE, .. }]
+        ));
+        let re_registered = &replacement.entries[&TILE];
+        assert_ne!(re_registered.generation, generation);
+        assert_eq!(re_registered.generation, uploads.entries[&TILE].generation);
+        assert!(re_registered.missing);
+        assert_ne!(re_registered.texture, valid);
+        assert_eq!(
+            &re_registered.texture,
+            replacement.missing.as_ref().unwrap()
+        );
+        assert_eq!(renderer.external_texture_count(), 1);
+
         assert!(uploads.remove(TILE).unwrap());
         pollster::block_on(replacement.sync_async(
             &uploads,

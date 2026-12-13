@@ -1704,6 +1704,139 @@ mod tests {
     }
 
     #[test]
+    fn replay_rejects_clip_and_transform_scopes_crossing_layer_boundaries() {
+        let bounds = Rect::new(0.0, 0.0, 20.0, 20.0);
+        let layer = DrawCmd::PushLayer {
+            bounds,
+            opacity: 0.5,
+            blend_mode: BlendMode::SrcOver,
+            color_matrix: None,
+        };
+        let mut destination = DrawList::new();
+        destination.push_quad(
+            bounds,
+            Color::WHITE,
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        let before = destination.cache_key();
+        for transform in [false, true] {
+            let push_scope = |list: &mut DrawList| {
+                if transform {
+                    list.push_transform(crate::Affine2d::IDENTITY.matrix());
+                } else {
+                    list.push(DrawCmd::PushClip(ClipShape::rect(bounds)));
+                }
+            };
+            let pop_scope = if transform {
+                DrawCmd::PopTransform
+            } else {
+                DrawCmd::PopClip
+            };
+            let mut source = DrawList::new();
+            source.push(layer.clone());
+            push_scope(&mut source);
+            source.push(layer.clone());
+            source.push(pop_scope.clone());
+            push_scope(&mut source);
+            source.push(DrawCmd::PopLayer);
+            source.push(pop_scope.clone());
+            source.push(DrawCmd::PopLayer);
+            assert_eq!(
+                destination.append_remapped(&source, None, |id| id),
+                Err(DrawListReplayError::UnbalancedScopes)
+            );
+            assert_eq!(destination.cache_key(), before);
+            assert!(destination.transforms.is_empty());
+
+            source.clear();
+            source.push(layer.clone());
+            push_scope(&mut source);
+            source.push(DrawCmd::PopLayer);
+            source.push(pop_scope);
+            assert_eq!(
+                destination.append_remapped(&source, None, |id| id),
+                Err(DrawListReplayError::UnbalancedScopes)
+            );
+            assert_eq!(destination.cache_key(), before);
+            assert!(destination.transforms.is_empty());
+        }
+    }
+
+    #[test]
+    fn replay_starts_with_fresh_index_mappings_after_callback_panics() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let mut source = DrawList::new();
+        let fill = crate::GpuGradientPayload {
+            center_x: 0.5,
+            ..Default::default()
+        };
+        let picture = crate::GpuBgImagePayload {
+            asset_id: 42,
+            ..Default::default()
+        };
+        let gradient = source
+            .paint_payloads_mut()
+            .push_dynamic_gradient(fill)
+            .unwrap();
+        let image = source
+            .paint_payloads_mut()
+            .push_dynamic_bg_image(picture)
+            .unwrap();
+        let bounds = Rect::new(0.0, 0.0, 10.0, 10.0);
+        source.push_gradient_quad(
+            bounds,
+            gradient,
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        assert!(source.push_bg_image(bounds, image, Corners::default(), 1.0, false));
+        source.push(DrawCmd::RenderSlot { id: 7, bounds });
+
+        let mut destination = DrawList::new();
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| {
+                let _ =
+                    destination.append_remapped(&source, None, |_| panic!("slot callback failed"));
+            }))
+            .is_err()
+        );
+        destination.clear();
+        let rows = destination.paint_payloads_mut();
+        rows.push_dynamic_gradient(Default::default()).unwrap();
+        rows.push_dynamic_bg_image(Default::default()).unwrap();
+
+        destination
+            .append_remapped(&source, None, |id| id + 1)
+            .unwrap();
+        let [
+            DrawCmd::SdfQuad {
+                paint: Some(quad), ..
+            },
+            DrawCmd::Sprite {
+                paint: Some(sprite),
+                ..
+            },
+            DrawCmd::RenderSlot { id: 8, .. },
+        ] = destination.commands()
+        else {
+            panic!("missing replayed commands")
+        };
+        let rows = destination.paint_payloads().unwrap();
+        assert_eq!(
+            rows.gradient(destination.quad_gradient(*quad).unwrap()),
+            Some(&fill)
+        );
+        assert_eq!(
+            rows.bg_image(destination.texture_bg_image(*sprite).unwrap().index),
+            Some(&picture)
+        );
+    }
+
+    #[test]
     fn command_hash_tracks_glyph_contents_and_scope_across_side_table_relocation() {
         let glyph = PositionedGlyph {
             key: GlyphKey {

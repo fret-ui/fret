@@ -80,7 +80,7 @@ impl DeviceErrorState {
         self.termination.load(Ordering::Acquire) != DeviceTermination::Live as u8
     }
 
-    /// Whether the device owner intentionally destroyed the device.
+    /// Whether the owner intentionally destroyed a live device.
     pub fn is_destroyed(&self) -> bool {
         self.termination.load(Ordering::Acquire) == DeviceTermination::Destroyed as u8
     }
@@ -99,13 +99,15 @@ impl DeviceErrorState {
         self.report(error.into(), false);
     }
 
-    /// Forward the terminal device callback. Explicit destruction does not schedule recovery.
+    /// Forward the terminal device callback. Destruction preserves any previously reported loss.
     pub fn report_loss(self: &Arc<Self>, reason: wgpu::DeviceLostReason, message: &str) {
         if reason == wgpu::DeviceLostReason::Destroyed {
             let mut status = self.lock_status();
-            self.termination
-                .store(DeviceTermination::Destroyed as u8, Ordering::Release);
-            status.pending = None;
+            if !self.is_lost() {
+                self.termination
+                    .store(DeviceTermination::Destroyed as u8, Ordering::Release);
+                status.pending = None;
+            }
         } else {
             self.report(format!("device lost ({reason:?}): {message}").into(), true);
         }

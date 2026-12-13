@@ -25,7 +25,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use super::super::docking::DockContainer;
 #[cfg(feature = "vello")]
 use super::super::gpu::VectorFrame;
-use super::super::window::{NativeWindow, live_window};
+use super::super::window::{NativeWindow, PLATFORM_RETRY_DELAY, live_window};
 #[cfg(feature = "backend-wgpu")]
 use super::super::{
     DeviceErrorState,
@@ -253,7 +253,7 @@ fn compose_dock<A: HostApp>(
                             pane,
                             ui.paint_identity(surface),
                             previous_revision,
-                            revision,
+                            &ui.list,
                             cpu_frame_damage(
                                 ui,
                                 frame,
@@ -2217,7 +2217,7 @@ impl<A: HostApp> Driver<A> {
             .chain(dock_timer)
             .chain(a11y_deadline)
             .chain(raw_release_deadline)
-            .chain(retry_platform_release.then(|| now + Duration::from_millis(100)))
+            .chain(retry_platform_release.then(|| now + PLATFORM_RETRY_DELAY))
             .chain(self.session.shutdown_deadline)
             .min();
         let modal = self.session.modal_input_lock();
@@ -2271,6 +2271,10 @@ impl<A: HostApp> Driver<A> {
                     continue;
                 }
             }
+            deadline = deadline
+                .into_iter()
+                .chain(window.ime_enable_wake(now))
+                .min();
             let surface = |id| host.surfaces.get(&id).map(|(ui, _)| ui.as_ref());
             let (timer_due, timer_deadline) = if id == HostWindowId::PRIMARY
                 && let Some(dock) = &host.dock

@@ -20,6 +20,7 @@ pub(in crate::session::window) struct FakeWindow {
     release_succeeds: Cell<bool>,
     warp_succeeds: Cell<bool>,
     warps: RefCell<Vec<PhysicalPosition<f64>>>,
+    pub fail_ime_enable: Cell<bool>,
     pub ime: RefCell<Vec<ImeUpdate>>,
 }
 
@@ -82,8 +83,9 @@ impl PlatformWindowSeam for FakeWindow {
     }
 
     fn ime_update(&self, update: ImeUpdate) -> bool {
+        let succeeded = !matches!(update, ImeUpdate::Enable(_)) || !self.fail_ime_enable.get();
         self.ime.borrow_mut().push(update);
-        true
+        succeeded
     }
 }
 
@@ -199,17 +201,24 @@ fn continuous_capture_retries_on_blur_and_invalidates_a_failed_restore() {
     let origin = PhysicalPosition::new(22.0, 30.0);
     let mut cursor = Some(origin);
     let mut grab = ContinuousGrab::new();
+    let mut owner = LockOwner::FretWidget;
     grab.begin(
         Some(origin.into()),
         [240.0, 80.0],
         |mode| platform.grab(mode),
         |_| unreachable!(),
     );
-    assert!(!grab.end_in_window(&platform, &mut cursor));
+    assert!(!grab.release_pointer_capture(&platform, &mut owner, &mut cursor, false));
+    assert_eq!(owner, LockOwner::None);
+    assert!(platform.visible_cursor.get());
     assert!(grab.release_pending());
     assert!(grab.on_device_motion([1.0, 0.0]).is_none());
     assert!(platform.warps.borrow().is_empty());
     assert_eq!(cursor, None);
+    assert_eq!(
+        grab.begin(None, [240.0, 80.0], |_| unreachable!(), |_| unreachable!()),
+        super::super::ContinuousGrabMode::Inactive
+    );
 
     platform.focused.set(false);
     platform.release_succeeds.set(true);

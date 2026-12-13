@@ -65,7 +65,7 @@ pub(crate) struct Observed {
     pub counters: Option<FrameCounters>,
     pub hierarchy_revision: u64,
     hierarchy_candidates: Vec<NodeId>,
-    hierarchy_dirty: bool,
+    hierarchy_overflow: bool,
     pub selected: Option<OccupantId>,
     pub preview: Option<Preview>,
     pub collapsed: HashSet<OccupantId>,
@@ -74,25 +74,28 @@ pub(crate) struct Observed {
 
 impl Observed {
     fn note_hierarchy_change(&mut self, node: NodeId) {
-        if self.hierarchy_dirty || self.hierarchy_candidates.contains(&node) {
+        if self.hierarchy_overflow || self.hierarchy_candidates.contains(&node) {
             return;
         }
         if self.hierarchy_candidates.len() == HIERARCHY_CANDIDATE_LIMIT {
-            self.hierarchy_dirty = true;
+            self.hierarchy_overflow = true;
             self.hierarchy_candidates.clear();
         } else {
             self.hierarchy_candidates.push(node);
         }
     }
 
-    pub fn finish_hierarchy_changes(&mut self, mut is_subject: impl FnMut(NodeId) -> bool) {
-        if std::mem::take(&mut self.hierarchy_dirty)
-            || self
-                .hierarchy_candidates
-                .iter()
-                .copied()
-                .any(&mut is_subject)
-        {
+    pub fn finish_hierarchy_changes(
+        &mut self,
+        is_subject: impl FnMut(NodeId) -> bool,
+        overflow_changed: impl FnOnce(&HashSet<OccupantId>) -> bool,
+    ) {
+        let changed = if std::mem::take(&mut self.hierarchy_overflow) {
+            overflow_changed(&self.collapsed)
+        } else {
+            self.hierarchy_candidates.iter().copied().any(is_subject)
+        };
+        if changed {
             self.hierarchy_revision = self.hierarchy_revision.wrapping_add(1);
         }
         self.hierarchy_candidates.clear();

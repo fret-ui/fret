@@ -35,6 +35,41 @@ fn rescan_flags_and_path_overflow_refresh_unreported_assets() {
     }
 }
 
+#[test]
+fn watcher_queue_overflow_reports_dropped_errors_and_rescans() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("asset.fret");
+    fs::write(&path, b"before").unwrap();
+    let mut assets = FsAssetProvider::with_watcher::<notify::NullWatcher>(&root, || {}).unwrap();
+    ready(&mut assets, "asset.fret", b"before");
+    fs::write(path, b"after").unwrap();
+
+    let (send, receive) = mpsc::sync_channel(MAX_WATCH_PATHS);
+    assets.events = receive;
+    let queue = |event| queue_watch_event(&send, &assets.watch_overflow, &assets.wake, event);
+    for _ in 0..MAX_WATCH_PATHS {
+        queue(Ok(
+            Event::new(EventKind::Any).add_path(root.join("unrelated"))
+        ));
+    }
+    for _ in 0..2 {
+        queue(Err(notify::Error::generic("lost watcher event")));
+    }
+
+    let changes = assets.poll_changes();
+    assert_eq!(changes.changed, [AssetUri::new("asset.fret").unwrap()]);
+    assert_eq!(changes.errors.len(), 1);
+    assert!(
+        changes.errors[0]
+            .to_string()
+            .contains("watcher errors were dropped")
+    );
+    ready(&mut assets, "asset.fret", b"after");
+    let next = assets.poll_changes();
+    assert!(next.changed.is_empty() && next.errors.is_empty());
+}
+
 fn injected(root: &Path) -> (FsAssetProvider, Sender<notify::Result<Event>>) {
     let mut assets = FsAssetProvider::with_watcher::<notify::NullWatcher>(root, || {}).unwrap();
     let (send, receive) = mpsc::channel();

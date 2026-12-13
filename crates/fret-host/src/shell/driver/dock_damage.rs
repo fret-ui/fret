@@ -3,8 +3,8 @@ use std::{collections::HashMap, ops::Range};
 use dockspace::ItemId;
 use fret_dockspace::PanePlacement;
 use fret_render::{
-    BorderWidths, BoxShadow, Color, DamageRegion, FontScope, IconId, PositionedGlyph, QuadPaint,
-    Rect, SurfaceMapping,
+    BorderWidths, BoxShadow, Color, DamageRegion, DrawCmd, DrawList, FontScope, IconId,
+    PositionedGlyph, QuadPaint, Rect, SurfaceMapping,
 };
 
 use super::super::SurfacePaintIdentity;
@@ -29,6 +29,7 @@ struct PaneFrame {
     order: usize,
     identity: SurfacePaintIdentity,
     revision: u64,
+    has_focus_ring: bool,
 }
 
 impl DockDamage {
@@ -61,21 +62,30 @@ impl DockDamage {
         pane: PanePlacement,
         identity: SurfacePaintIdentity,
         before: u64,
-        after: u64,
+        list: &DrawList,
         local_damage: DamageRegion,
     ) {
         let order = self.current.panes.len();
-        let mut complete = true;
-        if let Some(old) = self.previous.panes.get(&pane.item) {
-            complete = old.pane != pane
+        let revision = list.revision();
+        let old = self.previous.panes.get(&pane.item);
+        let has_focus_ring = old
+            .filter(|old| old.identity == identity && old.revision == revision)
+            .map_or_else(|| has_focus_ring(list), |old| old.has_focus_ring);
+        let complete = old.is_none_or(|old| {
+            old.pane != pane
                 || old.order != order
                 || old.identity != identity
-                || old.revision != before;
-            if complete {
+                || old.revision != before
+        });
+        // Focus ring ink can escape the pane clip after snapping and transforms.
+        if (has_focus_ring || old.is_some_and(|old| old.has_focus_ring))
+            && (complete || revision != before || !local_damage.is_empty())
+        {
+            self.damage = DamageRegion::FULL;
+        } else if complete || local_damage.is_full() {
+            if complete && let Some(old) = old {
                 self.damage.add(old.pane.clip);
             }
-        }
-        if complete || local_damage.is_full() {
             self.damage.add(pane.clip);
         } else {
             for mut rect in local_damage.iter() {
@@ -92,7 +102,8 @@ impl DockDamage {
                 pane,
                 order,
                 identity,
-                revision: after,
+                revision,
+                has_focus_ring,
             },
         );
     }
@@ -104,6 +115,9 @@ impl DockDamage {
         let mut damage = self.damage;
         for (item, old) in &self.previous.panes {
             if !self.current.panes.contains_key(item) {
+                if old.has_focus_ring {
+                    return DamageRegion::FULL;
+                }
                 damage.add(old.pane.clip);
             }
         }
@@ -141,6 +155,21 @@ impl DockDamage {
         std::mem::swap(&mut self.previous, &mut self.current);
         self.valid = true;
     }
+}
+
+fn has_focus_ring(list: &DrawList) -> bool {
+    list.commands().iter().any(|command| match *command {
+        DrawCmd::SdfQuad {
+            paint: Some(paint),
+            opacity,
+            ..
+        } if opacity > 0.0 => list
+            .quad_paint(paint)
+            .and_then(|paint| paint.decoration)
+            .and_then(|id| list.decoration(id))
+            .is_some_and(|decoration| decoration.ring_width > 0.0 && decoration.ring_color.a > 0.0),
+        _ => false,
+    })
 }
 
 #[derive(Default)]
@@ -234,7 +263,7 @@ impl ChromeFrame {
 fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
     use fret_core::{NodeKind, NodeStyle, UiScalePolicy, UiScaleSnap, UiTree};
     use fret_cpu::{CpuTarget, CpuUiRenderer};
-    use fret_render::{DrawList, font_resolver};
+    use fret_render::{QuadDecoration, font_resolver};
 
     use super::dock_paint::{compose_pane, compose_surface};
     use crate::SurfaceId;
@@ -292,10 +321,10 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
     let accent = Color::from_srgb8(230, 143, 34, 255);
     let border = BorderWidths::default();
     let paint = QuadPaint::default();
-    for frame in 0..4 {
+    for frame in 0..9 {
         let prior = source.revision();
         let mut local = DamageRegion::EMPTY;
-        if frame <= 1 {
+        if matches!(frame, 0 | 1 | 4 | 5 | 6) {
             source.clear();
             source.push_quad(base, ink, border, 1.0, paint);
             source.push_quad(
@@ -306,10 +335,32 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
                 paint,
             );
             local.add(highlight);
+            if matches!(frame, 4 | 6) {
+                let decoration = source.push_decoration(&QuadDecoration {
+                    ring_width: 4.0,
+                    ring_offset: 2.0,
+                    ring_color: Color::WHITE,
+                    ..Default::default()
+                });
+                source.push_quad(
+                    base,
+                    Color::TRANSPARENT,
+                    border,
+                    1.0,
+                    QuadPaint {
+                        decoration: Some(decoration),
+                        ..Default::default()
+                    },
+                );
+            }
         }
         if frame == 2 {
             pane.layout_bounds.x += 49.0;
             pane.clip.x += 49.0;
+        }
+        if frame == 7 {
+            pane.layout_bounds.y += 20.0;
+            pane.clip.y += 20.0;
         }
         let chrome_ink = if frame < 2 { ink } else { accent };
         composed.clear();
@@ -323,13 +374,13 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
             compose_pane(list, &source, pane, |id| id)
         })
         .unwrap();
-        damage.pane(pane, identity, prior, source.revision(), local);
+        damage.pane(pane, identity, prior, &source, local);
         let region = damage.finish(mapping);
         let touched = render(&composed, &mut actual, region);
         render(&composed, &mut full, DamageRegion::FULL);
         assert_eq!(actual, full, "frame {frame}");
         match frame {
-            0 => assert!(region.is_full()),
+            0 | 4..=7 => assert!(region.is_full()),
             1 => assert!(
                 (1..=100).contains(&touched),
                 "local paint touched {touched} pixels"
@@ -339,6 +390,11 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
                 "pane and chrome touched {touched} pixels"
             ),
             _ => assert!(region.is_empty()),
+        }
+        if matches!(frame, 4..=8) {
+            let [x, y] = mapping.physical_point([pane.layout_bounds.x - 4.0, 20.0]);
+            let start = 4 * (y as usize * width as usize + x as usize);
+            assert_eq!(actual[start + 3] > 0, matches!(frame, 4 | 6));
         }
         damage.commit();
     }

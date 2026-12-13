@@ -117,6 +117,47 @@ fn a_stable_replacement_restores_the_initial_cooldown() {
     assert_eq!(recovery.deadline(), Some(later + GPU_RETRY_DELAY));
 }
 
+#[test]
+fn destroying_the_old_device_during_backoff_preserves_the_recovery_request() {
+    let (Some(config), Some(replacement)) = (shared_device(), shared_device()) else {
+        return;
+    };
+    let errors = Arc::clone(&config.errors);
+    let replacement_errors = Arc::clone(&replacement.errors);
+    let mut session = hosted(config).unwrap();
+    session.ensure_gpu(None).unwrap();
+    let mut driver = driver(
+        session,
+        Engine {
+            expected_loss: Some(Arc::clone(&errors)),
+            replacement: Some(replacement),
+            ..Engine::default()
+        },
+    );
+    errors.request_recovery("GPU allocation failed");
+    let retry = schedule_loss(&mut driver);
+    errors.report_loss(
+        wgpu::DeviceLostReason::Destroyed,
+        "engine released the old device",
+    );
+    assert!(errors.needs_recovery());
+    assert_eq!(errors.latest().as_deref(), Some("GPU allocation failed"));
+    driver
+        .recover_gpu(retry - Duration::from_millis(1))
+        .unwrap();
+    assert_eq!(driver.gpu_recovery.deadline(), Some(retry));
+    assert_eq!(driver.app.requested, 0);
+
+    driver.recover_gpu(retry).unwrap();
+    assert_eq!(driver.app.requested, 1);
+    assert_eq!(driver.app.recovered, 1);
+    assert_eq!(driver.app.purged, 1);
+    assert!(driver.gpu_recovery.deadline().is_none());
+    let gpu = driver.session.rendering.gpu.as_mut().unwrap();
+    assert!(Arc::ptr_eq(&gpu.errors, &replacement_errors));
+    assert_eq!(present_pixel(gpu), INK);
+}
+
 #[cfg(feature = "vello")]
 #[test]
 fn host_vello_eviction_removes_the_layer_and_its_texture_registration() {
@@ -927,6 +968,83 @@ fn dropping_shared_gpu_contexts_only_unsubscribes_their_own_wake() {
     assert!(lost && message.ends_with("terminal"));
     assert!(received.try_recv().is_err());
     drop(second);
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+fn host_and_app_can_replace_device_wakes_independently() {
+    use winit::event_loop::EventLoop;
+    #[cfg(target_os = "windows")]
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    #[cfg(target_os = "linux")]
+    use winit::platform::x11::EventLoopBuilderExtX11;
+
+    let mut builder = EventLoop::builder();
+    builder.with_any_thread(true);
+    let Ok(events) = builder.build() else {
+        eprintln!("Device wake routing test requires a native event loop");
+        return;
+    };
+    let Some(config) = shared_device() else {
+        return;
+    };
+    let errors = Arc::clone(&config.errors);
+    let mut replacement = SharedGpuContext::from_shared(&config).unwrap().unwrap();
+    let (proxy, host_rx) = HostEventProxy::channel(events.create_proxy());
+    let (send, app_rx) = mpsc::channel();
+    let app_wake = |id| {
+        let send = send.clone();
+        Arc::new(move |_: Arc<DeviceErrorState>, error: Arc<str>, _: bool| {
+            send.send((id, error)).unwrap();
+        })
+    };
+    let mut session = hosted(config).unwrap();
+    session.proxy = Some(proxy);
+    session.ensure_gpu(None).unwrap();
+    let gpu = session.rendering.gpu.as_mut().unwrap();
+    gpu.set_error_wake(app_wake(1));
+    gpu.set_error_wake(app_wake(2));
+    let assert_host_event = |expected| {
+        let HostEvent::GpuError {
+            device,
+            error,
+            lost,
+        } = host_rx.try_recv().unwrap()
+        else {
+            panic!("missing GPU error");
+        };
+        assert!(Arc::ptr_eq(&device, &errors));
+        assert!(!lost);
+        assert_eq!(&*error, expected);
+        assert!(host_rx.try_recv().is_err());
+    };
+    errors.report_error("app replaced its wake");
+    assert_host_event("app replaced its wake");
+    assert_eq!(
+        app_rx.try_iter().collect::<Vec<_>>(),
+        [(2, "app replaced its wake".into())]
+    );
+
+    replacement.set_error_wake(app_wake(3));
+    session.install_gpu(replacement);
+    errors.report_error("host replaced its wake");
+    assert_host_event("host replaced its wake");
+    assert_eq!(
+        app_rx.try_iter().collect::<Vec<_>>(),
+        [(3, "host replaced its wake".into())]
+    );
+
+    let gpu = session.rendering.gpu.take().unwrap();
+    drop(session);
+    errors.report_error("only app remains");
+    assert!(host_rx.try_recv().is_err());
+    assert_eq!(
+        app_rx.try_iter().collect::<Vec<_>>(),
+        [(3, "only app remains".into())]
+    );
+    drop(gpu);
+    errors.report_error("both retired");
+    assert!(app_rx.try_recv().is_err());
 }
 
 #[test]

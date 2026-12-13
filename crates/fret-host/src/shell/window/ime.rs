@@ -15,7 +15,7 @@ use super::super::{
 };
 #[cfg(test)]
 use super::{CaretClock, SurfaceCoordinates};
-use super::{NativeWindow, window_seam::PlatformWindowSeam};
+use super::{NativeWindow, PLATFORM_RETRY_DELAY, window_seam::PlatformWindowSeam};
 use crate::SurfaceId;
 use crate::{HostSessionDriver, PlatformEffect};
 
@@ -253,6 +253,7 @@ enum ImePlatformState {
 #[derive(Default)]
 pub(super) struct ImeCache {
     platform: ImePlatformState,
+    enable_retry_at: Option<Instant>,
     events: ImeEventState,
     target: Option<ImeTarget>,
     occupant: Option<OccupantId>,
@@ -337,12 +338,15 @@ impl ImeCache {
         );
         if reopen || matches!(self.platform, ImePlatformState::Disabled) {
             if send(ImeUpdate::Enable(area.window_logical())) {
+                self.enable_retry_at = None;
                 self.platform = ImePlatformState::Enabled;
                 self.last_sent_ime_area = Some(area);
                 self.surrounding = None;
                 if let ImeEventState::Disabled { needs_reenable, .. } = &mut self.events {
                     *needs_reenable = false;
                 }
+            } else {
+                self.enable_retry_at = Some(Instant::now() + PLATFORM_RETRY_DELAY);
             }
         } else if self
             .last_sent_ime_area
@@ -435,6 +439,9 @@ impl ImeCache {
             },
             _ => return false,
         };
+        if matches!(next, ImeEventState::Active) {
+            self.enable_retry_at = None;
+        }
         self.events = next;
         true
     }
@@ -486,6 +493,7 @@ impl ImeCache {
             self.ime_session_epoch += 1;
         }
         self.occupant = None;
+        self.enable_retry_at = None;
         self.events = ImeEventState::AwaitingEnable;
         self.escape.ending = None;
         self.invalidate_cursor_area();
@@ -547,6 +555,15 @@ impl ImeCache {
             return true;
         }
         false
+    }
+
+    fn enable_wake(&mut self, now: Instant, redraw: impl FnOnce()) -> Option<Instant> {
+        if self.enable_retry_at? <= now {
+            // Keep the retry armed if the requested redraw cannot settle IME yet.
+            self.enable_retry_at = Some(now + PLATFORM_RETRY_DELAY);
+            redraw();
+        }
+        self.enable_retry_at
     }
 
     pub(super) fn discard_retired_preedit(&self, ui: &mut HostedSurface) {
@@ -1025,6 +1042,69 @@ mod ime_session_tests {
     }
 
     #[test]
+    fn initial_enable_failure_wakes_an_idle_editor_and_blur_cancels_the_retry() {
+        let (mut ui, mut text, [first, second]) = editors();
+        ui.tree.set_reduced_motion(true);
+        let platform = FakeWindow::default();
+        let mapping = SurfaceCoordinates::new([240, 80], 1.0, 1.0).mapping();
+        let mut cache = ImeCache::default();
+        let mut retry = |cache: &mut ImeCache, ui: &HostedSurface| {
+            cache.settle_target(
+                Some((SURFACE, ui)),
+                ui.tree.ime_query(ui.root, &mut text),
+                mapping,
+                &platform,
+            );
+        };
+        platform.fail_ime_enable.set(true);
+        retry(&mut cache, &ui);
+        assert!(matches!(
+            platform.ime.take().as_slice(),
+            [ImeUpdate::Enable(_)]
+        ));
+        assert!(cache.admit_event(SURFACE, &ui, &Ime::Enabled).is_none());
+
+        let due = cache.enable_retry_at.unwrap();
+        assert_eq!(
+            cache.enable_wake(due - Duration::from_millis(1), || unreachable!()),
+            Some(due)
+        );
+        let mut redraw_requested = false;
+        assert_eq!(
+            cache.enable_wake(due, || redraw_requested = true),
+            Some(due + PLATFORM_RETRY_DELAY)
+        );
+        assert!(redraw_requested);
+        platform.fail_ime_enable.set(false);
+        retry(&mut cache, &ui);
+        assert!(matches!(
+            platform.ime.take().first(),
+            Some(ImeUpdate::Enable(_))
+        ));
+        assert_eq!(cache.enable_wake(due, || unreachable!()), None);
+        assert_eq!(enable(&mut cache, &mut ui).occupant.node, first);
+
+        assert!(cache.admit_event(SURFACE, &ui, &Ime::Disabled).is_some());
+        platform.fail_ime_enable.set(true);
+        retry(&mut cache, &ui);
+        assert!(cache.enable_retry_at.is_some());
+        assert!(cache.admit_event(SURFACE, &ui, &Ime::Enabled).is_some());
+        assert_eq!(cache.enable_wake(due, || unreachable!()), None);
+
+        assert!(ui.tree.set_focus_in(ui.root, second));
+        assert!(cache.validate_target(Some((SURFACE, &mut ui)), |update| {
+            platform.ime_update(update)
+        }));
+        assert!(cache.finish_event_batch());
+        platform.fail_ime_enable.set(true);
+        retry(&mut cache, &ui);
+        assert!(cache.enable_retry_at.is_some());
+        assert!(cache.validate_target(None, |_| unreachable!()));
+        assert_eq!(cache.enable_wake(due, || unreachable!()), None);
+        assert!(cache.admit_event(SURFACE, &ui, &Ime::Enabled).is_none());
+    }
+
+    #[test]
     fn recycled_editor_slot_rejects_its_previous_occupants_commit() {
         let (mut ui, mut text, [node, _]) = editors();
         let mut cache = ImeCache::default();
@@ -1143,6 +1223,15 @@ impl NativeWindow {
 
     pub(in crate::session) fn ime_disable_pending(&self) -> bool {
         matches!(self.ime.platform, ImePlatformState::PendingDisable)
+    }
+
+    pub(in crate::session) fn ime_enable_wake(&mut self, now: Instant) -> Option<Instant> {
+        let mut redraw = false;
+        let deadline = self.ime.enable_wake(now, || redraw = true);
+        if redraw {
+            self.request_redraw();
+        }
+        deadline
     }
 
     pub(in crate::session) fn clear_ime_escape_handoff(&mut self) {

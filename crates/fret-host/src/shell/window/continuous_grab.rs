@@ -6,6 +6,7 @@
 //! always comes from exactly one source, and restores the original cursor
 //! position on release, Escape cancel, or window blur.
 
+use fret_core::LockOwner;
 use winit::dpi::PhysicalPosition;
 
 use super::window_seam::{CursorGrab, PlatformWindowSeam};
@@ -246,6 +247,22 @@ impl ContinuousGrab {
             *cursor = restored.map(|[x, y]| PhysicalPosition::new(x, y));
         }
         !self.release_pending
+    }
+
+    pub(super) fn release_pointer_capture(
+        &mut self,
+        window: &(impl PlatformWindowSeam + ?Sized),
+        owner: &mut LockOwner,
+        cursor: &mut Option<PhysicalPosition<f64>>,
+        show_cursor: bool,
+    ) -> bool {
+        if !self.needs_release() {
+            return window.release_pointer_capture(owner, show_cursor);
+        }
+        *owner = LockOwner::None;
+        let released = self.end_in_window(window, cursor);
+        window.cursor_visible(show_cursor || !released);
+        released
     }
 }
 

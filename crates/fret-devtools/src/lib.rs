@@ -1165,7 +1165,7 @@ impl Session {
         if let Some(mut observed) = self.observed() {
             observed.paused = picking;
             if picking {
-                observed.finish_hierarchy_changes(|_| false);
+                observed.finish_hierarchy_changes(|_| false, |_| false);
                 observed.recent_invalidations.clear();
             } else {
                 observed.hierarchy_revision = observed.hierarchy_revision.wrapping_add(1);
@@ -1319,7 +1319,14 @@ impl Session {
             .unwrap_or_default();
         let reset_scroll = if let Some(sample) = &self.sample {
             let mut observed = sample.lock().unwrap_or_else(PoisonError::into_inner);
-            observed.finish_hierarchy_changes(|node| is_subject(tree, self.surface, node));
+            observed.finish_hierarchy_changes(
+                |node| is_subject(tree, self.surface, node),
+                |collapsed| {
+                    !self
+                        .elements
+                        .hierarchy_matches(tree, self.surface, collapsed)
+                },
+            );
             let selected = observed.selected.filter(|owner| owner.is_live_in(tree));
             self.elements.sync(
                 tree,
@@ -1604,5 +1611,63 @@ mod tests {
             .unwrap();
         tools.sync(&mut tree, &mut store, &mut []).unwrap();
         assert_ne!(revision(&tools), baseline);
+    }
+
+    #[test]
+    fn hierarchy_overflow_checks_only_the_inspected_surface_when_returning_to_elements() {
+        let module = parse_blueprint(ACCESSIBLE_PANEL)
+            .unwrap()
+            .compile(DevToolsParts::TAGS)
+            .unwrap();
+        let skin = DevToolsSkin::new(module, "Panel", "Row", 20.0, 4);
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let surface = tree.spawn(NodeKind::Box, Default::default());
+        let other = tree.spawn(NodeKind::Box, Default::default());
+        let mut tools = DevTools::default();
+        tools
+            .open(&mut tree, &mut store, surface, surface, &skin)
+            .unwrap();
+        let revision = |tools: &DevTools| {
+            tools
+                .session
+                .as_ref()
+                .unwrap()
+                .observed()
+                .unwrap()
+                .hierarchy_revision
+        };
+        tools.sync(&mut tree, &mut store, &mut []).unwrap();
+        let baseline = revision(&tools);
+        let mut subject = None;
+
+        for change_subject in [false, true] {
+            tools
+                .set_view(&mut tree, &mut store, DevToolsView::Perf)
+                .unwrap();
+            for _ in 0..256 {
+                tree.spawn_child(other, NodeKind::Box, Default::default())
+                    .unwrap();
+            }
+            tools.sync(&mut tree, &mut store, &mut []).unwrap();
+            if change_subject {
+                // This event arrives after the bounded candidate list has overflowed.
+                subject = Some(
+                    tree.spawn_child(surface, NodeKind::Box, Default::default())
+                        .unwrap(),
+                );
+            }
+            tools
+                .set_view(&mut tree, &mut store, DevToolsView::Elements)
+                .unwrap();
+            tools.sync(&mut tree, &mut store, &mut []).unwrap();
+            assert_eq!(revision(&tools), baseline + u64::from(change_subject));
+            let rows = tools.session.as_ref().unwrap().elements.rows();
+            assert!(
+                rows.iter()
+                    .map(|row| row.node)
+                    .eq([surface].into_iter().chain(subject))
+            );
+        }
     }
 }

@@ -49,9 +49,55 @@ struct Entry {
     parent: Option<usize>,
 }
 
+type PendingNode = (NodeId, Option<usize>, usize);
+
+struct HierarchyRow<'a> {
+    occupant: OccupantId,
+    depth: usize,
+    kind: &'static str,
+    key: Option<&'a str>,
+    branch: bool,
+    expanded: bool,
+}
+
+impl HierarchyRow<'_> {
+    fn matches(&self, row: &ElementRow) -> bool {
+        self.occupant == row.occupant
+            && self.depth == row.depth
+            && self.branch == row.branch
+            && self.expanded == row.expanded
+            && match self.key {
+                Some(key) => {
+                    row.label
+                        .strip_prefix(self.kind)
+                        .and_then(|suffix| suffix.strip_prefix(" #"))
+                        == Some(key)
+                }
+                None => row.label == self.kind,
+            }
+    }
+
+    fn into_element(self, selected: Option<OccupantId>) -> ElementRow {
+        ElementRow {
+            node: self.occupant.node,
+            occupant: self.occupant,
+            depth: self.depth,
+            label: self.key.map_or_else(
+                || self.kind.into(),
+                |key| smol_str::format_smolstr!("{} #{key}", self.kind),
+            ),
+            branch: self.branch,
+            expanded: self.expanded,
+            selected: selected == Some(self.occupant),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Elements {
     rows: Vec<ElementRow>,
+    search_entries: Vec<Entry>,
+    pending: Vec<PendingNode>,
     query: SmolStr,
     revision: Option<u64>,
 }
@@ -84,6 +130,34 @@ impl Elements {
         }
     }
 
+    pub fn hierarchy_matches(
+        &mut self,
+        tree: &UiTree,
+        surface: NodeId,
+        collapsed: &HashSet<OccupantId>,
+    ) -> bool {
+        // An overflow loses the candidate IDs. Walk only the inspected hierarchy and
+        // compare its inputs before replacing any rows or touching the row pool.
+        let searching = !self.query.trim().is_empty();
+        let mut visible = self.rows.iter();
+        let mut search = self.search_entries.iter();
+        let same = hierarchy_rows(tree, surface, collapsed, searching, &mut self.pending).all(
+            |(row, _)| {
+                let cached = if searching {
+                    search.next().map(|entry| &entry.row)
+                } else {
+                    visible.next()
+                };
+                cached.is_some_and(|cached| row.matches(cached))
+            },
+        );
+        same && if searching {
+            search.next().is_none()
+        } else {
+            visible.next().is_none()
+        }
+    }
+
     pub fn sync(
         &mut self,
         tree: &UiTree,
@@ -101,57 +175,16 @@ impl Elements {
         self.query = query.into();
         let query = query.trim().to_lowercase();
         let searching = !query.is_empty();
-        let mut entries: Vec<Entry> = Vec::new();
-        let mut pending = vec![(surface, None, 0)];
-        let layers: Vec<_> = tree
-            .layers()
-            .paint_order_in(surface)
-            .map(|layer| layer.root)
-            .filter(|&node| !is_debug_root(tree, node))
-            .collect();
-        while let Some((node, parent, depth)) = pending.pop() {
-            if is_debug_root(tree, node) {
-                continue;
-            }
-            let Some((kind, occupant)) = tree.kind(node).zip(tree.occupant_id(node)) else {
-                continue;
-            };
-            let expanded = searching || !collapsed.contains(&occupant);
-            let index = entries.len();
-            let layers = if node == surface {
-                layers.as_slice()
-            } else {
-                &[]
-            };
-            let mut children = tree
-                .children(node)
-                .iter()
-                .copied()
-                .filter(|&child| tree.layer_surface(child).is_none() && !is_debug_root(tree, child))
-                .chain(layers.iter().copied())
-                .peekable();
-            let branch = children.peek().is_some();
-            if expanded {
-                let start = pending.len();
-                pending.extend(children.map(|child| (child, Some(index), depth + 1)));
-                pending[start..].reverse();
-            }
-            entries.push(Entry {
-                row: ElementRow {
-                    node,
-                    occupant,
-                    depth,
-                    label: label(tree, node, kind),
-                    branch,
-                    expanded: branch && expanded,
-                    selected: selected == Some(occupant),
-                },
-                parent,
-            });
-        }
+        let rows = hierarchy_rows(tree, surface, collapsed, searching, &mut self.pending);
+        self.rows.clear();
+        self.search_entries.clear();
         if searching {
-            let mut included = vec![false; entries.len()];
-            for (index, entry) in entries.iter().enumerate().rev() {
+            self.search_entries.extend(rows.map(|(row, parent)| Entry {
+                row: row.into_element(selected),
+                parent,
+            }));
+            let mut included = vec![false; self.search_entries.len()];
+            for (index, entry) in self.search_entries.iter().enumerate().rev() {
                 included[index] |= entry.row.label.to_lowercase().contains(&query)
                     || node_label(entry.row.node).to_lowercase().contains(&query);
                 if included[index]
@@ -160,16 +193,76 @@ impl Elements {
                     included[parent] = true;
                 }
             }
-            self.rows = entries
-                .into_iter()
-                .zip(included)
-                .filter_map(|(entry, include)| include.then_some(entry.row))
-                .collect();
+            self.rows.extend(
+                self.search_entries
+                    .iter()
+                    .zip(included)
+                    .filter(|&(_, include)| include)
+                    .map(|(entry, _)| entry.row.clone()),
+            );
         } else {
-            self.rows = entries.into_iter().map(|entry| entry.row).collect();
+            self.rows
+                .extend(rows.map(|(row, _)| row.into_element(selected)));
         }
         query_changed
     }
+}
+
+fn hierarchy_rows<'a>(
+    tree: &'a UiTree,
+    surface: NodeId,
+    collapsed: &'a HashSet<OccupantId>,
+    searching: bool,
+    pending: &'a mut Vec<PendingNode>,
+) -> impl Iterator<Item = (HierarchyRow<'a>, Option<usize>)> {
+    pending.clear();
+    pending.push((surface, None, 0));
+    let mut index = 0;
+    std::iter::from_fn(move || {
+        while let Some((node, parent, depth)) = pending.pop() {
+            if is_debug_root(tree, node) {
+                continue;
+            }
+            let Some((kind, occupant)) = tree.kind(node).zip(tree.occupant_id(node)) else {
+                continue;
+            };
+            let expanded = searching || !collapsed.contains(&occupant);
+            let layers = (node == surface).then(|| {
+                tree.layers()
+                    .paint_order_in(surface)
+                    .map(|layer| layer.root)
+                    .filter(|&root| !is_debug_root(tree, root))
+            });
+            let mut children = tree
+                .children(node)
+                .iter()
+                .copied()
+                .filter(|&child| tree.layer_surface(child).is_none() && !is_debug_root(tree, child))
+                .chain(layers.into_iter().flatten())
+                .peekable();
+            let branch = children.peek().is_some();
+            if expanded {
+                let start = pending.len();
+                pending.extend(children.map(|child| (child, Some(index), depth + 1)));
+                pending[start..].reverse();
+            }
+            index += 1;
+            return Some((
+                HierarchyRow {
+                    occupant,
+                    depth,
+                    kind: kind_label(kind),
+                    key: tree
+                        .key(node)
+                        .filter(|_| !tree.semantic_flags(node).contains(SemanticsFlags::SECRET)),
+                    branch,
+                    expanded: branch && expanded,
+                },
+                parent,
+            ));
+        }
+        None
+    })
 }
 
 pub(crate) fn is_debug_root(tree: &UiTree, node: NodeId) -> bool {
@@ -190,8 +283,8 @@ pub(crate) fn node_label(node: NodeId) -> String {
     format!("{node:?}")
 }
 
-fn label(tree: &UiTree, node: NodeId, kind: &NodeKind) -> SmolStr {
-    let kind = match kind {
+fn kind_label(kind: &NodeKind) -> &'static str {
+    match kind {
         NodeKind::Box => "box",
         NodeKind::Text(_) => "text",
         NodeKind::RichText(_) => "rich-text",
@@ -200,14 +293,7 @@ fn label(tree: &UiTree, node: NodeId, kind: &NodeKind) -> SmolStr {
         NodeKind::Viewport { .. } => "viewport",
         NodeKind::RenderSlot { .. } => "render-slot",
         NodeKind::Custom { .. } => "custom-material",
-    };
-    let key = tree
-        .key(node)
-        .filter(|_| !tree.semantic_flags(node).contains(SemanticsFlags::SECRET));
-    key.map_or_else(
-        || kind.into(),
-        |key| smol_str::format_smolstr!("{kind} #{key}"),
-    )
+    }
 }
 
 /// An element action captured while both the rendered row and subject were live.

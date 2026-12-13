@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::surface::DeviceWakeSubscription;
 #[cfg(feature = "vello")]
 use fret_render::TextureId;
 
@@ -11,16 +12,18 @@ pub(super) use crate::surface::{GpuOwnership, GpuRecovery};
 use super::window::WindowGpu;
 use super::{HostApp, HostBackend, HostError, HostEvent, HostEventProxy, HostSession};
 
-fn observe_gpu(proxy: Option<&HostEventProxy>, gpu: &mut SharedGpuContext) {
-    if let Some(proxy) = proxy.cloned() {
-        gpu.set_error_wake(Arc::new(move |device, error, lost| {
-            let _ = proxy.send_event(HostEvent::GpuError {
-                device,
-                error,
-                lost,
-            });
-        }));
-    }
+fn observe_gpu(
+    proxy: Option<&HostEventProxy>,
+    gpu: &SharedGpuContext,
+) -> Option<DeviceWakeSubscription> {
+    let proxy = proxy?.clone();
+    Some(gpu.errors.attach(Arc::new(move |device, error, lost| {
+        let _ = proxy.send_event(HostEvent::GpuError {
+            device,
+            error,
+            lost,
+        });
+    })))
 }
 
 impl HostSession {
@@ -55,9 +58,9 @@ impl HostSession {
     ) -> Result<(), HostError> {
         let prefer_hardware = self.prefers_hardware_gpu();
         if self.rendering.ensure_gpu(surface, prefer_hardware)?
-            && let Some(gpu) = &mut self.rendering.gpu
+            && let Some(gpu) = &self.rendering.gpu
         {
-            observe_gpu(self.proxy.as_ref(), gpu);
+            self.gpu_wake = observe_gpu(self.proxy.as_ref(), gpu);
         }
         Ok(())
     }
@@ -66,8 +69,9 @@ impl HostSession {
         self.rendering.lost_gpu()
     }
 
-    fn install_gpu(&mut self, mut gpu: SharedGpuContext) {
-        observe_gpu(self.proxy.as_ref(), &mut gpu);
+    fn install_gpu(&mut self, gpu: SharedGpuContext) {
+        self.gpu_wake = None;
+        self.gpu_wake = observe_gpu(self.proxy.as_ref(), &gpu);
         self.rendering.install_gpu(gpu);
     }
 
@@ -91,6 +95,7 @@ impl HostSession {
             return;
         }
         self.drop_gpu_attachments();
+        self.gpu_wake = None;
         self.rendering.suspend_gpu();
         app.purge_gpu_resources();
     }
@@ -108,8 +113,9 @@ impl HostSession {
         Ok(())
     }
 
-    fn release_gpu(&mut self, preserve_external_device: bool) {
+    pub(super) fn release_gpu(&mut self, preserve_external_device: bool) {
         self.drop_gpu_attachments();
+        self.gpu_wake = None;
         self.rendering.release_gpu(preserve_external_device);
     }
 
