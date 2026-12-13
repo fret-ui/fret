@@ -1,4 +1,3 @@
-use super::controller::RetainedCandidatePaths;
 use super::*;
 use crate::frame::{EditSettlement, FrameMountInputs, PublishedBatch};
 use crate::patch::events::StagedActions;
@@ -15,7 +14,6 @@ struct MountBatch<'a> {
     drain_actions: bool,
     layout_feedback: bool,
     replacement: Option<(MountToken, Arc<CompiledModule>)>,
-    allow_direct: bool,
 }
 
 struct TreeMounts<'tree, 'mount> {
@@ -29,7 +27,7 @@ struct TreeMounts<'tree, 'mount> {
 
 #[derive(Default)]
 pub(crate) struct MountWorkspace {
-    candidates: SmallVec<[Option<PreparedMount>; 4]>,
+    staged_controller_inputs: SmallVec<[Option<(u64, bool)>; 4]>,
     plans: SmallVec<[Option<PreparedApply>; 4]>,
     bundle_plans: SmallVec<[Option<BundlePlan>; 4]>,
     order: SmallVec<[OrderedMount; 4]>,
@@ -39,7 +37,7 @@ pub(crate) struct MountWorkspace {
 
 impl MountWorkspace {
     fn clear(&mut self) {
-        self.candidates.clear();
+        self.staged_controller_inputs.clear();
         self.plans.clear();
         self.bundle_plans.clear();
         self.order.clear();
@@ -114,20 +112,6 @@ impl<'tree, 'mount> TreeMounts<'tree, 'mount> {
             input: None,
             workspace: MountWorkspace::default(),
         }
-    }
-
-    fn has_bundles(&self) -> bool {
-        if !self.bundles.is_empty() {
-            return true;
-        }
-        if self
-            .mounts
-            .iter()
-            .any(|mount| mount.mounted_bundle.is_some())
-        {
-            return true;
-        }
-        false
     }
 
     fn reserve_theme_scopes(&mut self, store: &DataStore) -> Checked<()> {
@@ -210,35 +194,6 @@ fn mount_depth(tree: &UiTree, root: NodeId) -> usize {
     std::iter::successors(tree.parent(root), |&node| tree.parent(node)).count()
 }
 
-impl PreparedApply {
-    pub(super) fn layout_only() -> Self {
-        Self {
-            bundle: None,
-            replacement: None,
-            container_sites: None,
-            themes: None,
-            reload: ReloadPlan::RuntimeUpdate,
-            #[cfg(feature = "hot-reload")]
-            prior: None,
-            derived: 0,
-            notifications: FxHashMap::default(),
-            closing_layers: SmallVec::new(),
-            plan: PreparedReconcile {
-                reset_state: false,
-                initial: false,
-                initial_parent: None,
-                interaction_limits: None,
-                preflight_presence: false,
-                desired: None,
-                keymap: None,
-                retained: GpuAdmissionBudget::default(),
-                definitions: None,
-                tokens: None,
-            },
-        }
-    }
-}
-
 impl DataStore {
     /// Routes writes through this mount's projections of `source` to the host.
     /// Register before attaching controllers that cache a write route for storeless input.
@@ -290,7 +245,6 @@ impl DataStore {
             &mut groups,
             &MountBatch {
                 drain_actions: true,
-                allow_direct: true,
                 ..Default::default()
             },
             &mut (),
@@ -314,7 +268,6 @@ impl DataStore {
                     ..Default::default()
                 },
                 drain_actions,
-                allow_direct: true,
                 ..Default::default()
             },
             &mut (),
@@ -370,8 +323,29 @@ impl DataStore {
         mount.ensure_mounted(self)?;
         let source = Arc::new(blueprint);
         let program = mount
-            .compile_patch(self, &source, None)
+            .compile_patch(&source)
             .map_err(|error| source.attach_error_source(error.into()))?;
+        self.reload_compiled_mount_group_with(tree, mount, program, peers, controllers)
+    }
+
+    pub(super) fn reload_compiled_mount_group_with<'mount>(
+        &mut self,
+        tree: &mut UiTree,
+        mount: &'mount mut MountedBlueprint,
+        program: Arc<CompiledModule>,
+        peers: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
+        controllers: &mut impl MountPublication,
+    ) -> Result<()> {
+        mount.check_owner(tree, self)?;
+        mount.retire_if_lost(tree, self);
+        mount.ensure_mounted(self)?;
+        let source = Arc::clone(&program.source);
+        if !program.is_entry_template(&mount.template) {
+            return Err(mount.bundle_source_error(
+                &source,
+                format!("entry component `{}` is missing", mount.template),
+            ));
+        }
         let batch = MountBatch {
             replacement: Some((mount.token, program)),
             ..Default::default()
@@ -394,7 +368,11 @@ impl DataStore {
         controllers: &mut impl MountPublication,
     ) -> Result<PublishedBatch> {
         self.publish_mount_batches(&mut [TreeMounts::new(tree, mounts)], &batch, controllers)
-            .map(|mut published| published.pop().expect("one tree published"))
+            .and_then(|mut published| {
+                published
+                    .pop()
+                    .ok_or_else(|| invalid(Span::default(), "missing tree publication"))
+            })
     }
 
     fn publish_mount_batches(
@@ -435,7 +413,8 @@ impl DataStore {
             let begin_frame = !batch.layout_feedback
                 && (epoch.is_some()
                     || group.tree.active_frame_epoch().is_some()
-                    || group.has_bundles());
+                    || !group.mounts.is_empty()
+                    || !group.bundles.is_empty());
             let TreeMounts {
                 tree,
                 mounts,
@@ -478,23 +457,13 @@ impl DataStore {
             });
         }
         let mut store = self.begin_publication();
-        let direct = batch.allow_direct
-            && batch.frame.environment.is_none()
-            && matches!(&*groups, [TreeMounts { tree, mounts, bundles, .. }]
-                if !mounts.is_empty() && bundles.is_empty()
-                    && batch.frame.metrics.is_none_or(|input| store.surface_metrics_unchanged(tree, input))
-                    && mounts.iter().all(|mount| mount.can_flush_layout_directly(tree, &store))
-                    && store.can_publish_layout_directly(tree, None, true));
-        if !direct && let Err(error) = store.prepare_mount_batches(groups, batch, controllers) {
+        if let Err(error) = store.prepare_mount_batches(groups, batch, controllers) {
             store.reject_publication_for(groups.iter_mut().map(|group| &mut *group.tree));
             return Err(error.into());
         }
         store.start_projection([]);
         if !batch.layout_feedback {
             for group in &mut *groups {
-                if direct {
-                    group.actions = store.stage_frame_actions(group.tree, !batch.drain_actions);
-                }
                 store.hold_staged_action_projections(
                     group.tree,
                     group.actions.actions.iter().map(|item| &item.action),
@@ -508,18 +477,13 @@ impl DataStore {
         let projection = (|| -> Checked<()> {
             for group in &mut *groups {
                 group.tree.defer_observer_invalidations(|tree| {
-                    if direct {
-                        store.sync_tree_language(tree);
-                        Ok(())
-                    } else {
-                        store.publish_tree_mounts(
-                            tree,
-                            &mut group.mounts,
-                            &mut group.bundles,
-                            &mut group.workspace,
-                            controllers,
-                        )
-                    }
+                    store.publish_tree_mounts(
+                        tree,
+                        &mut group.mounts,
+                        &mut group.bundles,
+                        &mut group.workspace,
+                        controllers,
+                    )
                 })?;
             }
             Ok(())
@@ -579,11 +543,6 @@ impl DataStore {
                                 &actions.settlements,
                             );
                         }
-                    }
-                }
-                for mount in &mut *mounts {
-                    if !mount.retired && store.mount_changes(mount.token).is_some() {
-                        mount.flush_changes(tree, &mut store, 0);
                     }
                 }
                 store.flush(tree);
@@ -662,19 +621,12 @@ impl DataStore {
                         && self.mount_changes(mount.token).is_some()
                         && !mount.retire_if_lost(tree, self)
                     {
-                        if mount.mounted_bundle.is_some() {
-                            presence = mount.publish_bundle_update(
-                                tree,
-                                self,
-                                plan.replacement,
-                                plan.bundle,
-                            )?;
-                            controllers.publish_resident_mounts(tree, self, mount);
-                            changed_presence.push((entry, presence));
-                            continue;
-                        }
-                        (_, presence) = mount.publish_apply(tree, self, plan);
-                        mount.reap_frame_exits(tree, self, false);
+                        presence = mount.publish_bundle_update(
+                            tree,
+                            self,
+                            plan.replacement,
+                            plan.bundle,
+                        )?;
                         controllers.publish_resident_mounts(tree, self, mount);
                     }
                 }
@@ -784,45 +736,7 @@ impl DataStore {
         batch: &MountBatch<'_>,
         controllers: &mut impl MountPublication,
     ) -> Checked<()> {
-        for TreeMounts {
-            tree,
-            mounts,
-            actions,
-            workspace,
-            ..
-        } in &mut *groups
-        {
-            workspace.candidates.clear();
-            tree.defer_observer_invalidations(|tree| -> Checked<()> {
-                for mount in mounts {
-                    mount.check_owner(tree, self)?;
-                    workspace
-                        .candidates
-                        .push(self.mount_changes(mount.token).is_some().then(|| {
-                            self.prepare_frame_mount(
-                                tree,
-                                mount,
-                                batch,
-                                &actions.settlements,
-                                controllers,
-                                None,
-                            )
-                        }));
-                }
-                Ok(())
-            })?;
-        }
-        self.settle_mount_candidates(groups, batch, controllers)?;
-        for group in &mut *groups {
-            let workspace = &mut group.workspace;
-            workspace.plans.clear();
-            for candidate in workspace.candidates.drain(..) {
-                workspace
-                    .plans
-                    .push(candidate.map(|plan| plan.result).transpose()?);
-            }
-        }
-
+        self.settle_mount_candidates(groups, controllers)?;
         for TreeMounts {
             tree,
             mounts,
@@ -854,13 +768,26 @@ impl DataStore {
                             .transpose()?,
                     );
                 }
-                for (mount, plan) in mounts.iter().zip(plans.iter_mut()) {
-                    if let Some(plan) = plan {
-                        if mount.mounted_bundle.is_some() {
-                            self.prepare_bundle_frame(tree, mount, plan, controllers)?;
-                        }
-                        self.admit_frame_mount(tree, mount, plan, controllers)?;
-                    }
+                plans.clear();
+                for mount in mounts {
+                    let plan = if self.mount_changes(mount.token).is_some() {
+                        let replacement = batch
+                            .replacement
+                            .as_ref()
+                            .filter(|(token, _)| *token == mount.token)
+                            .map(|(_, program)| Arc::clone(program));
+                        let mut plan = PreparedApply {
+                            bundle: None,
+                            replacement,
+                            closing_layers: SmallVec::new(),
+                        };
+                        self.prepare_bundle_frame(tree, mount, &mut plan, controllers)?;
+                        self.admit_frame_mount(tree, mount, &mut plan, controllers)?;
+                        Some(plan)
+                    } else {
+                        None
+                    };
+                    plans.push(plan);
                 }
                 Ok::<_, crate::sandbox::ValidationIssue>(())
             })?;
@@ -887,55 +814,69 @@ impl DataStore {
     fn settle_mount_candidates(
         &mut self,
         groups: &mut [TreeMounts<'_, '_>],
-        batch: &MountBatch<'_>,
         controllers: &mut impl MountPublication,
     ) -> Checked<()> {
-        // An expansion can update another mount's inputs. Settle only ranked work and
-        // rebuild candidates affected by a newly staged source or controller projection.
-        let count: usize = groups
-            .iter()
-            .map(|group| group.workspace.candidates.len())
-            .sum();
+        fn stage(
+            store: &mut DataStore,
+            tree: &mut UiTree,
+            mount: &MountedBlueprint,
+            settlements: &[EditSettlement],
+            controllers: &mut impl MountPublication,
+        ) -> Checked<(u64, bool)> {
+            let before = store.staged_revision();
+            store.prepare_mount(MountToken::default(), |store| {
+                controllers.stage(tree, store, mount, settlements);
+                Ok(())
+            })?;
+            Ok((before, before != store.staged_revision()))
+        }
+
+        for group in &mut *groups {
+            let staged = &mut group.workspace.staged_controller_inputs;
+            staged.clear();
+            for mount in &group.mounts {
+                staged.push(
+                    self.mount_changes(mount.token)
+                        .is_some()
+                        .then(|| {
+                            group.tree.defer_observer_invalidations(|tree| {
+                                stage(self, tree, mount, &group.actions.settlements, controllers)
+                            })
+                        })
+                        .transpose()?,
+                );
+            }
+        }
+        let count = groups.iter().map(|group| group.mounts.len()).sum::<usize>();
         for _ in 0..count.saturating_add(32) {
             self.prepare_mount(MountToken::default(), |store| {
                 store.settle_on(None, single_tree(groups))
             })?;
             let mut changed = false;
-            for TreeMounts {
-                tree,
-                mounts,
-                actions,
-                workspace,
-                ..
-            } in &mut *groups
-            {
-                tree.defer_observer_invalidations(|tree| {
-                    for (mount, plan) in mounts.iter().zip(&mut workspace.candidates) {
-                        if let Some(plan) = plan
-                            && (plan.needs_recheck
-                                || self.staged_paths_since(plan.revision).any(|path| {
-                                    plan.result.as_ref().map_or(true, |prepared| {
+            for group in &mut *groups {
+                let staged = &mut group.workspace.staged_controller_inputs;
+                group
+                    .tree
+                    .defer_observer_invalidations(|tree| -> Checked<()> {
+                        for (mount, status) in group.mounts.iter().zip(staged) {
+                            if let Some((revision, needs_recheck)) = status
+                                && (*needs_recheck
+                                    || self.staged_paths_since(*revision).any(|path| {
                                         self.mount_reads_for_admission(tree.id(), mount.token, path)
-                                            || prepared.reads_for_admission(path)
-                                            || plan.controller_inputs.contains(&path)
-                                    })
-                                }))
-                        {
-                            *plan = self.prepare_frame_mount(
-                                tree,
-                                mount,
-                                batch,
-                                &actions.settlements,
-                                controllers,
-                                plan.result
-                                    .as_ref()
-                                    .ok()
-                                    .and_then(PreparedApply::desired_tree),
-                            );
-                            changed = true;
+                                    }))
+                            {
+                                *status = Some(stage(
+                                    self,
+                                    tree,
+                                    mount,
+                                    &group.actions.settlements,
+                                    controllers,
+                                )?);
+                                changed = true;
+                            }
                         }
-                    }
-                });
+                        Ok(())
+                    })?;
             }
             if !changed {
                 return Ok(());
@@ -961,10 +902,6 @@ impl DataStore {
             mount,
             program,
             reloading: plan.replacement.is_some(),
-            candidate: plan.desired_tree().map(|desired| {
-                let roots = desired.nodes.0.as_slice();
-                (roots, retained_candidate_paths(tree, mount, program, roots))
-            }),
             bundle: mount.mounted_bundle.as_ref().and_then(|current| {
                 plan.bundle
                     .as_ref()
@@ -1061,158 +998,6 @@ impl DataStore {
         }
         Err(invalid(Span::default(), "controller panel mounts do not settle").into())
     }
-
-    fn prepare_frame_mount(
-        &mut self,
-        tree: &mut UiTree,
-        mount: &MountedBlueprint,
-        batch: &MountBatch<'_>,
-        settlements: &[EditSettlement],
-        controllers: &mut impl MountPublication,
-        previous_candidate: Option<&PreparedTree>,
-    ) -> PreparedMount {
-        let program = batch
-            .replacement
-            .as_ref()
-            .filter(|(token, _)| *token == mount.token)
-            .map(|(_, program)| program);
-        let active_program = program.unwrap_or(&mount.program);
-        let themes = mount.next_theme_stack(
-            active_program,
-            self,
-            mount.theme_overrides.names(active_program),
-        );
-        let writes = FxHashSet::default();
-        let force_reconcile = controllers.pending(tree, self, mount);
-        let revision = self.staged_revision();
-        let is_bundle_mount = mount.mounted_bundle.is_some();
-        let applied = if is_bundle_mount {
-            let mut plan = PreparedApply::layout_only();
-            plan.replacement = program.cloned();
-            Ok(plan)
-        } else if batch.replacement.is_none()
-            && !force_reconcile
-            && themes.is_none()
-            && mount.can_flush_layout_directly(tree, self)
-            && self.can_publish_layout_directly(tree, Some(mount.token), false)
-        {
-            // Controllers still stage outputs, validate admission, and commit in the
-            // enclosing batch. The retained mount has no journaled changes of its own.
-            Ok(PreparedApply::layout_only())
-        } else {
-            mount.prepare_apply(
-                tree,
-                self,
-                program.map(|program| (Arc::clone(program), &writes)),
-                themes,
-                ApplyMode::Update,
-                PrepareFlags {
-                    presence: true,
-                    controller_reconcile: force_reconcile,
-                    previous_candidate,
-                },
-            )
-        };
-        let mut result = applied.map_err(|error| {
-            program
-                .map_or_else(|| mount.source(), |program| &program.source)
-                .attach_error_source(error.into())
-        });
-        let output_revision = self.staged_revision();
-        let mut controller_inputs = FxHashSet::default();
-        if let Ok(prepared) = &mut result
-            && let Some(desired) = &mut prepared.plan.desired
-        {
-            let mut outputs = SmallVec::new();
-            let mut overrides = FxHashMap::default();
-            let mut bundle_overrides = FxHashMap::default();
-            let mut bundle_outputs = SmallVec::new();
-            let mut pending: SmallVec<[_; 16]> = ControllerCandidate::siblings(
-                tree,
-                mount,
-                program.unwrap_or(&mount.program),
-                &desired.nodes.0,
-                (Some(mount.root), mount.root),
-                &[],
-            )
-            .rev()
-            .collect();
-            while let Some(candidate) = pending.pop() {
-                pending.extend(candidate.children(tree, mount).rev());
-                let node = candidate.desired().expect("expanded candidate");
-                if !node.node.controller_outputs.is_empty()
-                    || force_reconcile
-                    || program.is_some()
-                    || candidate
-                        .source_program()
-                        .custom_tag(candidate.tag())
-                        .is_some()
-                {
-                    let path = candidate.path.clone();
-                    let site = candidate.site;
-                    controller_inputs.extend(
-                        node.node
-                            .properties()
-                            .flat_map(|(_, Property(_, value, _))| {
-                                if let PropertyValue::Bound(binding) = value {
-                                    Some(binding.dependencies())
-                                } else {
-                                    None
-                                }
-                            })
-                            .flatten(),
-                    );
-                    controllers.prepare(
-                        tree,
-                        self,
-                        mount,
-                        candidate,
-                        &mut ControllerProjections {
-                            site,
-                            path: &path,
-                            outputs: &mut outputs,
-                            overrides: &mut overrides,
-                            bundle_overrides: &mut bundle_overrides,
-                            bundle_outputs: &mut bundle_outputs,
-                        },
-                    );
-                }
-            }
-            drop(pending);
-            for (path, dormant) in overrides {
-                let mut children = &mut desired.nodes.0;
-                for (index, &child) in path.iter().enumerate() {
-                    let node = &mut children[child];
-                    if index + 1 == path.len() {
-                        node.controller_children_mounted = Some(!dormant);
-                    }
-                    children = &mut node.children;
-                }
-            }
-            if !outputs.is_empty() {
-                let output_stage = self.prepare_mount(MountToken::default(), |store| {
-                    for (path, value) in outputs {
-                        set_controller_output(store, path, &value);
-                    }
-                    Ok(())
-                });
-                debug_assert!(output_stage.is_ok());
-            }
-        } else if result.is_ok() {
-            let output_stage = self.prepare_mount(MountToken::default(), |store| {
-                controllers.stage(tree, store, mount, settlements);
-                Ok(())
-            });
-            debug_assert!(output_stage.is_ok());
-        }
-        let needs_recheck = self.staged_revision() != output_revision;
-        PreparedMount {
-            result,
-            revision,
-            needs_recheck,
-            controller_inputs,
-        }
-    }
 }
 
 fn single_tree<'a>(groups: &'a [TreeMounts<'_, '_>]) -> Option<&'a UiTree> {
@@ -1220,36 +1005,4 @@ fn single_tree<'a>(groups: &'a [TreeMounts<'_, '_>]) -> Option<&'a UiTree> {
         [group] => Some(group.tree),
         _ => None,
     }
-}
-
-fn retained_candidate_paths(
-    tree: &UiTree,
-    mount: &MountedBlueprint,
-    program: &CompiledModule,
-    roots: &[Desired],
-) -> RetainedCandidatePaths {
-    let mut retained = FxHashMap::default();
-    let mut pending: SmallVec<[_; 16]> = ControllerCandidate::siblings(
-        tree,
-        mount,
-        program,
-        roots,
-        (Some(mount.root), mount.root),
-        &[],
-    )
-    .collect();
-    while let Some(candidate) = pending.pop() {
-        if let Some(node) = candidate.previous() {
-            retained.insert(node, candidate.path.clone());
-            if candidate
-                .desired()
-                .expect("expanded candidate")
-                .controller_children_mounted
-                .unwrap_or_else(|| !mount.dormant_children.contains(&node))
-            {
-                pending.extend(candidate.children(tree, mount));
-            }
-        }
-    }
-    retained
 }

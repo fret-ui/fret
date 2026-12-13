@@ -24,6 +24,7 @@ use super::{
 
 pub(crate) struct PresentationReload {
     bundle: FretBundle,
+    host_schema_pin: Option<[u8; 16]>,
     rom: Option<Arc<rom::Templates>>,
     ink_edits: InkEdits,
     reverse_dags: Option<SmallVec<[u32; 4]>>,
@@ -482,6 +483,7 @@ impl MountedBundle {
         .then_some(changed);
         Some(PresentationReload {
             bundle: bundle.clone(),
+            host_schema_pin: options.host_schema_hash,
             rom,
             ink_edits,
             reverse_dags,
@@ -681,6 +683,7 @@ impl MountedBundle {
     ) -> Result<(), super::BundleError> {
         let PresentationReload {
             bundle,
+            host_schema_pin,
             rom,
             ink_edits,
             reverse_dags,
@@ -794,6 +797,7 @@ impl MountedBundle {
                 next.inherit_pending(previous);
             }
         }
+        self.host_schema_pin = self.host_schema_pin.or(host_schema_pin);
         Ok(())
     }
 }

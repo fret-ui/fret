@@ -14,16 +14,6 @@ impl StagedWrites {
     pub(crate) fn get(&self, path: PathId) -> Option<&UiValue> {
         self.0.get(&path)
     }
-
-    pub(crate) fn capture(&mut self, path: PathId, value: UiValue) {
-        self.0.insert(path, value);
-    }
-
-    pub(crate) fn discard_captures(&mut self, paths: &[PathId]) {
-        for path in paths {
-            self.0.remove(path);
-        }
-    }
 }
 pub(super) type TouchedPaths = FxHashMap<PathId, (PathState, SavedValue)>;
 
@@ -123,25 +113,7 @@ impl Drop for Publication<'_> {
     }
 }
 
-struct MountSourceLease<'a> {
-    store: &'a mut DataStore,
-    mount: MountToken,
-    sources: MountSources,
-}
-
-impl Drop for MountSourceLease<'_> {
-    fn drop(&mut self) {
-        *self.store.mount_sources_mut(self.mount) = mem::take(&mut self.sources);
-    }
-}
-
 pub(crate) type MountNotifications = FxHashMap<PathId, (UiValue, bool)>;
-
-pub(super) struct MountPublication {
-    pub(super) owner: MountToken,
-    pub(super) tree: TreeId,
-    pub(super) notifications: MountNotifications,
-}
 
 impl DataStore {
     /// The current atomic publication guard, if any. An idle store can accept the next batch.
@@ -455,7 +427,6 @@ impl DataStore {
 
     fn discard_publication(&mut self) -> Option<PublishBatchId> {
         let mut batch = self.batch.take()?;
-        self.publication = None;
         if let Some(journal) = self.journal.take() {
             self.rollback_checkpoint(journal);
         }
@@ -599,51 +570,6 @@ impl DataStore {
         self.batch
             .as_ref()
             .is_some_and(|batch| batch.changed_at.contains_key(&path))
-    }
-
-    pub(crate) fn publish_mount<T>(
-        &mut self,
-        owner: MountToken,
-        tree: TreeId,
-        notifications: MountNotifications,
-        publish: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        let outer = self.publication.take();
-        self.publication = Some(MountPublication {
-            owner,
-            tree,
-            notifications: FxHashMap::default(),
-        });
-        for (path, (old, changed)) in notifications {
-            self.notify(path, Some(&old), changed);
-        }
-        let result = publish(self);
-        if let Some(batch) = &mut self.batch {
-            batch.new_mounts.remove(&owner);
-        }
-        let publication = self.publication.take().expect("active mount publication");
-        self.publication = outer;
-        for (path, (old, changed)) in publication.notifications {
-            if self.publication.is_some() || self.defers_publication_notifications() {
-                self.notify(path, Some(&old), changed);
-                continue;
-            }
-            let values = self.state.value_slots();
-            self.trees.retain(|&id, subs| {
-                if !subs.removed.is_live() {
-                    return false;
-                }
-                if id == tree {
-                    subs.subs
-                        .changed_for(path, Some(&old), values, |token| token != owner);
-                } else {
-                    subs.subs.changed(path, Some(&old));
-                }
-                true
-            });
-            self.notify_watches(path, changed, |token| token != owner);
-        }
-        result
     }
 
     pub(super) fn defers_publication_notifications(&self) -> bool {
@@ -962,7 +888,6 @@ impl DataStore {
     }
 
     fn rollback_checkpoint(&mut self, journal: Journal) {
-        self.rollback_mount_schema(&journal);
         if journal.input_registered {
             self.mounts
                 .get_mut(&journal.mount)
@@ -1007,12 +932,6 @@ impl DataStore {
             Ok(value)
         };
         /// Borrows a mount's sources while its candidate reads and stages store values.
-        pub(crate) fn prepare_owned_mount<T>(&mut self, mount: MountToken, operation: impl FnOnce(&mut Self, &MountSources) -> Checked<T>) -> Checked<(T, MountNotifications)> = {
-            let sources = mem::take(self.mount_sources_mut(mount));
-            let lease = MountSourceLease { store: self, mount, sources };
-            lease.store.prepare_mount(mount, |store| operation(store, &lease.sources))
-        };
-        /// Stages edits without notifying binding or structural readers.
         pub(crate) fn prepare_mount<T>(&mut self, mount: MountToken, operation: impl FnOnce(&mut Self) -> Checked<T>) -> Checked<(T, MountNotifications)> = {
             self.reap_dropped_mounts();
             let resume = self.journal.take().map(|journal| {

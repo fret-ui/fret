@@ -1,0 +1,13 @@
+@fret(1)
+extern readonly divisor: Number
+extern readonly increment: Int
+extern readonly factor: Number
+extern readonly take_product: Bool
+
+computed progress: Number = 1.0 / divisor
+computed counter: Int = increment + 1
+computed product: Number = factor * 2.0
+computed half: Number = product / 2.0
+computed selected: Number = take_product ? half : 0.25
+
+export component Main() { frame &meter }

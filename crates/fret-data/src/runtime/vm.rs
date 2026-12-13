@@ -8,6 +8,8 @@ mod value;
 use fret_core::{UiTree, layout::ViewportMetrics, value::UiValue};
 use fret_loader::*;
 
+use crate::expr::EvalFault;
+
 use super::bundle::{ConstantValue, Dag, FretBundle};
 use scalar::{arithmetic, clamp, color, gradient, size};
 use text::{Piece, format_part, localize, rich_span, rich_text};
@@ -36,6 +38,8 @@ pub(super) enum VmFault {
     Type,
     Bounds,
     Arithmetic,
+    IntegerOverflow,
+    NonFinite,
     ZeroDivisor,
     Scratch,
     Budget,
@@ -50,10 +54,30 @@ impl VmFault {
             Self::Type => "expression value has an incompatible type",
             Self::Bounds => "expression projection is out of bounds or uninitialized",
             Self::Arithmetic => "expression arithmetic exceeds its domain",
+            Self::IntegerOverflow => "integer arithmetic overflow",
+            Self::NonFinite => "nonfinite arithmetic result",
             Self::ZeroDivisor => "division or remainder by zero",
             Self::Scratch => "expression scratch capacity is exhausted",
             Self::Budget => "expression exceeds the active sandbox budget",
             Self::Localization => "expression localization failed",
+        }
+    }
+}
+
+impl From<VmFault> for EvalFault {
+    fn from(fault: VmFault) -> Self {
+        match fault {
+            VmFault::InvalidDag => Self::InvalidExpression,
+            VmFault::MissingInput => Self::MissingInput,
+            VmFault::Type => Self::IncompatibleType,
+            VmFault::Bounds => Self::OutOfBounds,
+            VmFault::Arithmetic => Self::ArithmeticDomain,
+            VmFault::IntegerOverflow => Self::IntegerOverflow,
+            VmFault::NonFinite => Self::NonFinite,
+            VmFault::ZeroDivisor => Self::ZeroDivisor,
+            VmFault::Scratch => Self::ScratchExhausted,
+            VmFault::Budget => Self::BudgetExceeded,
+            VmFault::Localization => Self::Localization,
         }
     }
 }
@@ -74,6 +98,10 @@ pub(super) struct Source {
 /// The adapter must honor the source's privacy and return its actual ABI type.
 pub(super) trait VmInputs {
     fn load(&self, source: Source) -> Option<InputValue<'_>>;
+
+    fn source_fault(&self, _source: Source) -> Option<VmFault> {
+        None
+    }
 
     /// Resolves a runtime record's compiler-declared field order.
     fn record_field<'a>(
@@ -443,12 +471,10 @@ pub(super) fn evaluate_with<'a, R>(
         inputs,
         &mut Scratch::Live(tree),
         |view, scratch| {
-            let tree = scratch
-                .live()
-                .expect("live scratch passed to evaluate_with");
-            map(view, tree)
+            let tree = scratch.live().ok_or(VmFault::InvalidDag)?;
+            Ok(map(view, tree))
         },
-    )
+    )?
 }
 
 #[inline(never)]
@@ -978,6 +1004,9 @@ fn load<'a>(x: Operands<'_, 'a>, source: Source, tree: &impl ResolveText) -> VmR
             && (source.a == 0 || (source.a == 1 && (!scope.mod_hdr || source.b > 1))))
     {
         return Err(VmFault::InvalidDag);
+    }
+    if let Some(fault) = scope.inputs.source_fault(source) {
+        return Err(fault);
     }
     let input = scope.inputs.load(source).ok_or(VmFault::MissingInput)?;
     if input.ty != x.out.id {

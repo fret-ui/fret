@@ -652,9 +652,7 @@ impl Declaration {
 impl Player {
     fn survives_reload(&self, next: &Declaration, contains: impl Fn(Generation) -> bool) -> bool {
         next.expression == self.expression
-            && self
-                .runtime
-                .matches_reload(&self.program, &next.program, None)
+            && self.runtime.matches_reload(&self.program, &next.program)
             && self.runtime.bound_generations().all(contains)
     }
 }
@@ -970,27 +968,6 @@ impl Candidate for Targets<'_> {
             current,
             resting: current,
         })
-    }
-
-    fn theme_value(
-        &mut self,
-        _: Generation,
-        _: Phase,
-        entry: &crate::BlueprintEntry,
-    ) -> Checked<UiValue> {
-        Err(crate::blueprint::invalid(entry.span, "expected a verified keyframe sample").into())
-    }
-
-    fn encode(
-        &mut self,
-        property: MotionProperty,
-        value: &UiValue,
-        span: SourceSpan,
-    ) -> Checked<Pose> {
-        property
-            .encode_sample(value)
-            .and_then(Pose::new)
-            .ok_or_else(|| crate::blueprint::invalid(span, "invalid keyframe sample").into())
     }
 }
 

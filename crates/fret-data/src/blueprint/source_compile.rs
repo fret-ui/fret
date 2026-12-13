@@ -341,13 +341,10 @@ pub(crate) fn source_metadata(
             entries: Arc::from([BlueprintEntry {
                 name: None,
                 value: PropExpr::Literal(UiValue::from(text)),
-                annotation: None,
                 span: span(file_id, range),
             }]),
-            children: Vec::new(),
             span: span(file_id, node.range()),
             exported: visibility.is_some(),
-            has_block: false,
         };
         let name = || ast::child::<ast::Name>(node)?.segments().next();
         use fret_syntax::SyntaxKind as K;
@@ -420,7 +417,6 @@ fn flag(declaration: &mut BlueprintNode, name: &str, file_id: u32, range: TextRa
     entries.push(BlueprintEntry {
         name: Some(name.into()),
         value: PropExpr::Literal(UiValue::Bool(true)),
-        annotation: None,
         span: span(file_id, range),
     });
     declaration.entries = entries.into();

@@ -1,8 +1,10 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use fret_core::NodeId;
 use fret_core::input::{ChangeSource, SeatId};
 
 use super::*;
+use crate::blueprint::SpanCheck;
 
 /// A channel in the paint player's sample space (premultiplied for colors).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,20 +56,6 @@ pub(crate) trait Candidate {
         phase: Phase,
         property: MotionProperty,
     ) -> Checked<Channel>;
-
-    fn theme_value(
-        &mut self,
-        generation: Generation,
-        phase: Phase,
-        entry: &Entry,
-    ) -> Checked<UiValue>;
-
-    fn encode(
-        &mut self,
-        property: MotionProperty,
-        value: &UiValue,
-        span: SourceSpan,
-    ) -> Checked<Pose>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,26 +224,7 @@ impl Runtime {
             }))
     }
 
-    pub(crate) fn exit_count(&self) -> usize {
-        self.active
-            .as_ref()
-            .map_or(0, |active| active.schedule.exits.len())
-    }
-
-    pub(crate) fn survives_reload(
-        &self,
-        (previous, previous_source): (&Program, &UiBlueprint),
-        (next, next_source): (&Program, &UiBlueprint),
-    ) -> bool {
-        self.matches_reload(previous, next, Some((previous_source, next_source)))
-    }
-
-    pub(crate) fn matches_reload(
-        &self,
-        previous: &Program,
-        next: &Program,
-        sources: Option<(&UiBlueprint, &UiBlueprint)>,
-    ) -> bool {
+    pub(crate) fn matches_reload(&self, previous: &Program, next: &Program) -> bool {
         let Some(to) = self.previous.as_deref() else {
             return true;
         };
@@ -267,7 +236,7 @@ impl Runtime {
             previous
                 .edge_for_cases(from, to)
                 .zip(next.edge_for_cases(from, to))
-                .is_some_and(|(old, new)| previous.same_edge(old, next, new, sources))
+                .is_some_and(|(old, new)| previous.same_edge(old, next, new))
         })
     }
 
@@ -480,13 +449,7 @@ impl Program {
         self.edge(*self.cases.get(from)?, *self.cases.get(to)?)
     }
 
-    fn same_edge(
-        &self,
-        edge: usize,
-        next: &Self,
-        next_edge: usize,
-        sources: Option<(&UiBlueprint, &UiBlueprint)>,
-    ) -> bool {
+    fn same_edge(&self, edge: usize, next: &Self, next_edge: usize) -> bool {
         match (self.handoffs[edge], next.handoffs[next_edge]) {
             (Handoff::Immediate, Handoff::Immediate) | (Handoff::WaitExit, Handoff::WaitExit) => {}
             (Handoff::Overlap(old), Handoff::Overlap(new)) if old == new => {}
@@ -500,7 +463,7 @@ impl Program {
             || !tracks
                 .iter()
                 .zip(next_tracks)
-                .all(|(old, new)| old.same_definition(new, sources))
+                .all(|(old, new)| old.same_definition(new))
         {
             return false;
         }
@@ -591,46 +554,6 @@ impl Program {
                                     curve: None,
                                 })
                                 .collect(),
-                        });
-                    }
-                }
-                TrackKind::Play(tracks) => {
-                    for authored in tracks.iter() {
-                        let property = authored.property;
-                        let mut frames = Vec::with_capacity(authored.frames.len());
-                        for stop in &authored.frames {
-                            let entry = &stop.entry;
-                            let value = match &entry.value {
-                                PropExpr::Token(_) => {
-                                    candidate.theme_value(generation, track.phase, entry)?
-                                }
-                                Literal(value) => value.clone(),
-                                _ => {
-                                    return Err(
-                                        invalid(entry.span, "expected a keyframe value").into()
-                                    );
-                                }
-                            };
-                            let value = keyframe_value(property, value, entry.span)?;
-                            frames.push(PoseStop {
-                                offset: stop.offset,
-                                pose: candidate.encode(property, &value, entry.span)?,
-                                curve: stop.curve,
-                            });
-                        }
-                        let initial = if track.phase == Phase::Exit {
-                            Some(
-                                candidate
-                                    .channel(generation, track.phase, property)?
-                                    .current,
-                            )
-                        } else {
-                            None
-                        };
-                        channels.push(BoundChannel {
-                            property,
-                            initial,
-                            frames: frames.into_boxed_slice(),
                         });
                     }
                 }
@@ -742,28 +665,13 @@ impl Program {
 }
 
 impl Track {
-    fn same_definition(&self, next: &Self, sources: Option<(&UiBlueprint, &UiBlueprint)>) -> bool {
+    fn same_definition(&self, next: &Self) -> bool {
         self.site == next.site
             && self.phase == next.phase
             && self.at == next.at
             && self.duration == next.duration
             && self.curve == next.curve
             && match (&self.kind, &next.kind) {
-                (TrackKind::Play(old), TrackKind::Play(new)) => {
-                    old == new
-                        && old.iter().zip(new.iter()).all(|(old, new)| {
-                            old.frames.iter().zip(&new.frames).all(|(old, new)| {
-                                let PropExpr::Token(path) = &old.entry.value else {
-                                    return true;
-                                };
-                                let Some((source, next_source)) = sources else {
-                                    return false;
-                                };
-                                source.canonical_token(old.entry.span.file_id, path)
-                                    == next_source.canonical_token(new.entry.span.file_id, path)
-                            })
-                        })
-                }
                 (TrackKind::Transition(old), TrackKind::Transition(new)) => old == new,
                 (TrackKind::Samples(old), TrackKind::Samples(new)) => old == new,
                 _ => false,

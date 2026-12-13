@@ -103,13 +103,6 @@ pub(super) struct PreparedEvents {
     actions: BTreeMap<u64, (ActionId, ActionDesc)>,
 }
 
-impl PreparedEvents {
-    #[cfg(feature = "hot-reload")]
-    pub(super) fn has_route(&self, node: usize) -> bool {
-        self.sites.contains_key(&node)
-    }
-}
-
 pub(super) struct EventSurvivors<'a> {
     scope: &'a Scope,
     frames: SurvivingFrames<'a>,
@@ -164,7 +157,7 @@ impl<'a> EventSurvivors<'a> {
 struct Image {
     bundle: FretBundle,
     emit_spans: RwLock<EmitSpans>,
-    rom: Arc<rom::Templates>,
+    rom: Option<Arc<rom::Templates>>,
     pools: Arc<Pools>,
     externs: BTreeMap<u16, (PathId, u16)>,
     actions: BTreeMap<u64, (ActionId, ActionDesc)>,
@@ -186,15 +179,18 @@ struct Image {
 
 impl Image {
     fn has_component_event(&self, frame: &Frame, name: &str) -> bool {
-        self.rom.owners.get(&frame.owner).is_some_and(|owner| {
-            owner
-                .children(0)
-                .filter(|(_, item)| item.tag == rom::COMPONENT_BODY)
-                .flat_map(|(body, _)| owner.children(body))
-                .any(|(_, item)| {
-                    item.tag == rom::EVENT && self.bundle.string(item.symbol) == Some(name)
-                })
-        })
+        self.rom
+            .as_ref()
+            .and_then(|rom| rom.owners.get(&frame.owner))
+            .is_some_and(|owner| {
+                owner
+                    .children(0)
+                    .filter(|(_, item)| item.tag == rom::COMPONENT_BODY)
+                    .flat_map(|(body, _)| owner.children(body))
+                    .any(|(_, item)| {
+                        item.tag == rom::EVENT && self.bundle.string(item.symbol) == Some(name)
+                    })
+            })
     }
 
     fn component_event_name<'a>(&self, frame: &Frame, name: &'a str) -> Option<&'a str> {
@@ -209,7 +205,7 @@ impl Image {
         name: &str,
     ) -> Option<(usize, usize)> {
         let (caller, call) = frames.get(frame)?.caller?;
-        let owner = self.rom.owners.get(&frames.get(caller)?.owner)?;
+        let owner = self.rom.as_ref()?.owners.get(&frames.get(caller)?.owner)?;
         let (handler, _) = owner
             .children(call)
             .filter(|(_, record)| record.tag == rom::NODE_BODY)
@@ -259,7 +255,12 @@ impl Reachability<'_> {
         if depth >= MAX_DEPTH || !self.visited.insert((frame, block, MAX_DEPTH - depth)) {
             return Some(false);
         }
-        let owner = &self.image.rom.owners[&self.frames[frame].owner];
+        let owner = self
+            .image
+            .rom
+            .as_ref()?
+            .owners
+            .get(&self.frames.get(frame)?.owner)?;
         for (child, record) in owner.children(block) {
             self.visit()?;
             let reachable = match record.tag {
@@ -439,7 +440,12 @@ impl RouteFingerprint<'_> {
         if depth >= MAX_DEPTH || !self.visited.insert((frame, block)) {
             return Some(());
         }
-        let owner = self.image.rom.owners.get(&self.frames.get(frame)?.owner)?;
+        let owner = self
+            .image
+            .rom
+            .as_ref()?
+            .owners
+            .get(&self.frames.get(frame)?.owner)?;
         for (child, record) in owner.children(block) {
             self.visit()?;
             self.hash.update(&record.tag.to_le_bytes());
@@ -685,7 +691,7 @@ impl MountedBundle {
         {
             return Some(path);
         }
-        self.global_path(module?, name, false)
+        self.global_path(Some(module?), name, false)
     }
 
     pub(crate) fn public_binding_path(&self, node: NodeId, name: &str) -> Option<PathId> {
@@ -882,7 +888,6 @@ impl MountedBundle {
                 !matches!(write.target, WriteTarget::Extern(_)) || !write.fields.is_empty()
             })
         });
-        let readbacks = self.bundle.has_source_scopes();
         let has_state = self
             .rom
             .globals
@@ -892,8 +897,10 @@ impl MountedBundle {
             .any(|id| {
                 let owner = &self.rom.owners[&id];
                 owner.records.iter().any(|record| {
-                    (record.tag == rom::STATE || readbacks && record.tag == rom::COMPUTED)
-                        && owner.refs(record).next().is_some()
+                    owner.refs(record).any(|binding| {
+                        record.tag == rom::STATE
+                            || record.tag == rom::COMPUTED && binding.taint == TAINT_PUBLIC
+                    })
                 })
             });
         let has_backing = self.instances.iter().enumerate().any(|(index, instance)| {
@@ -1084,7 +1091,7 @@ impl MountedBundle {
         for &id in &self.rom.globals {
             let owner = &self.rom.owners[&id];
             let declaration = &owner.records[0];
-            if self.bundle.has_source_scopes() && declaration.tag == rom::COMPUTED {
+            if declaration.tag == rom::COMPUTED {
                 for binding in owner
                     .refs(declaration)
                     .filter(|binding| binding.taint == TAINT_PUBLIC)
@@ -1092,17 +1099,19 @@ impl MountedBundle {
                     if let Some(slot) = binding.slot
                         && let Some(value) = self.globals.get(&slot)
                     {
+                        let fault = self.computed_faults.get(&slot).copied().map(Into::into);
                         let path = if let Some(scope) = prior_computed
                             && let Some(&path) = scope.image.global_computed.get(&slot)
                             && store.transfer_bundle_state(scope.registration.token, token, path)
                         {
-                            if store.get(path) != Some(value) {
+                            if fault.is_none() && store.get(path) != Some(value) {
                                 store.set_bundle_sample_slot(path, Some(value.clone()));
                             }
                             path
                         } else {
                             store.allocate_bundle_readback(token, value.clone())
                         };
+                        store.set_path_fault(path, fault);
                         global_computed.insert(slot, path);
                     }
                 }
@@ -1128,7 +1137,7 @@ impl MountedBundle {
         let mut image = Image {
             bundle: self.bundle.clone(),
             emit_spans: RwLock::new(self.bundle.emit_spans()),
-            rom: self.rom.clone(),
+            rom: has_handlers.then(|| Arc::clone(&self.rom)),
             pools: self.pools.clone(),
             externs: self
                 .bus
@@ -1457,7 +1466,10 @@ impl MountedBundle {
             let paths = &scope.image.global_computed;
             let changed = |slot: u16| paths.get(&slot).map(|&path| (slot, path));
             let mut publish = |(slot, path)| {
-                if let Some(value) = self.globals.get(&slot)
+                let fault = self.computed_faults.get(&slot).copied().map(Into::into);
+                store.set_path_fault(path, fault);
+                if fault.is_none()
+                    && let Some(value) = self.globals.get(&slot)
                     && store.get(path) != Some(value)
                 {
                     store.set_bundle_sample_slot(path, Some(value.clone()));
@@ -1826,7 +1838,11 @@ impl<'a> Script<'a> {
     }
 
     fn owner(&self, frame: usize) -> Option<&'a rom::Owner> {
-        self.image.rom.owners.get(&self.frames.get(frame)?.owner)
+        self.image
+            .rom
+            .as_ref()?
+            .owners
+            .get(&self.frames.get(frame)?.owner)
     }
 
     fn handler(

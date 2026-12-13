@@ -11,6 +11,15 @@ use fret_data::{DataStore, SourceStore, UiBlueprint, UiValue};
 use fret_render::Color;
 use std::{fmt::Write, sync::Arc};
 
+#[test]
+fn deserialized_asset_references_obey_the_parser_contract() {
+    let relative = serde_json::from_str::<AssetRef>(r#""../art/./icon.png""#).unwrap();
+    assert_eq!(relative.as_str(), "../art/icon.png");
+    assert!(serde_json::from_str::<AssetRef>(r#""/art/icon.png""#).is_err());
+    let bytes = bincode::serialize("/art/icon.png").unwrap();
+    assert!(bincode::deserialize::<AssetRef>(&bytes).is_err());
+}
+
 struct Provider<'source> {
     sources: Vec<(&'source str, Option<&'source str>)>,
     fetched: Vec<String>,

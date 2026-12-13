@@ -293,7 +293,10 @@ impl<'a> Scope<'a> {
             TY_U64_ID => Ok(Payload::Uint(bits)),
             TY_NUMBER_ID | TY_RATIO_ID | TY_RATIO_SCALE_ID | TY_ANGLE_ID | TY_DURATION_ID => {
                 let number = f64::from_bits(bits);
-                if !number.is_finite() || (inner == TY_RATIO_ID && !(0.0..=1.0).contains(&number)) {
+                if !number.is_finite() {
+                    return Err(VmFault::NonFinite);
+                }
+                if inner == TY_RATIO_ID && !(0.0..=1.0).contains(&number) {
                     return Err(VmFault::Arithmetic);
                 }
                 Ok(Payload::Float(number))

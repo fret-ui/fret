@@ -19,25 +19,6 @@ struct MountInputRole {
     seat_generation: u64,
 }
 
-impl MountRuntime {
-    pub(super) fn effect_seat(&self, tree: &UiTree, role: Option<&str>) -> Option<SeatId> {
-        let (seat, generation) = if let Some(role) = role {
-            let role = self
-                .input
-                .as_ref()?
-                .roles
-                .iter()
-                .find(|entry| entry.name == role)?;
-            (role.binding.seat(), role.seat_generation)
-        } else {
-            self.input.as_ref().map_or((SeatId::PRIMARY, 0), |input| {
-                (input.seat, input.seat_generation)
-            })
-        };
-        (tree.input_seat_generation(seat) == generation).then_some(seat)
-    }
-}
-
 #[derive(Clone, Copy)]
 struct InputProfilePaths([PathId; 3]);
 
@@ -64,16 +45,6 @@ impl InputProfileValue {
 }
 
 impl InputProfilePaths {
-    fn path(self, field: &str) -> Option<PathId> {
-        let index = match field {
-            "device" => 0,
-            "glyph-family" => 1,
-            "engaged" => 2,
-            _ => return None,
-        };
-        Some(self.0[index])
-    }
-
     fn values(tree: &UiTree, surface: NodeId, seat: SeatId) -> [InputProfileValue; 3] {
         [
             InputProfileValue::Text(tree.input_device_on(surface, seat).as_str()),
@@ -103,33 +74,6 @@ data_records! {
 }
 
 impl DataStore {
-    pub(super) fn overlay_event_input(
-        &self,
-        overlay: &mut FxHashMap<PathId, UiValue>,
-        event_input: (MountToken, &UiTree, SeatId, NodeId),
-    ) {
-        let (mount, tree, seat, surface) = event_input;
-        if let Some(input) = self
-            .mounts
-            .get(&mount)
-            .and_then(|mount| mount.input.as_ref())
-        {
-            for (path, seat) in std::iter::once((input.profile, seat)).chain(
-                input
-                    .roles
-                    .iter()
-                    .map(|role| (role.profile, role.binding.seat())),
-            ) {
-                overlay.extend(
-                    path.0.into_iter().zip(
-                        InputProfilePaths::values(tree, surface, seat)
-                            .map(InputProfileValue::into_value),
-                    ),
-                );
-            }
-        }
-    }
-
     pub(crate) fn register_mount_input(
         &mut self,
         tree: &UiTree,
@@ -239,10 +183,6 @@ impl DataStore {
             .unwrap_or_else(|| tree.reduced_motion())
     }
 
-    pub(crate) fn has_input_role(&self, token: MountToken, name: &str) -> bool {
-        self.mount_input_role_seat(token, name).is_some()
-    }
-
     fn mount_input_role(&self, token: MountToken, name: &str) -> Option<&MountInputRole> {
         self.mounts
             .get(&token)?
@@ -319,22 +259,6 @@ impl DataStore {
             .map_or(SeatId::PRIMARY, |input| input.seat)
     }
 
-    pub(crate) fn live_mount_presentation_seat(
-        &self,
-        tree: &UiTree,
-        token: MountToken,
-    ) -> Option<SeatId> {
-        match self
-            .mounts
-            .get(&token)
-            .and_then(|mount| mount.input.as_ref())
-        {
-            Some(input) => (tree.input_seat_generation(input.seat) == input.seat_generation)
-                .then_some(input.seat),
-            None => Some(SeatId::PRIMARY),
-        }
-    }
-
     pub(crate) fn mount_presentation_surface(&self, token: MountToken) -> Option<NodeId> {
         Some(self.mounts.get(&token)?.input.as_ref()?.surface)
     }
@@ -354,88 +278,6 @@ impl DataStore {
                 .into_iter()
                 .collect(),
         })
-    }
-
-    pub(crate) fn effect_seat(
-        &self,
-        tree: &UiTree,
-        token: MountToken,
-        role: Option<&str>,
-    ) -> Option<SeatId> {
-        self.mounts.get(&token)?.effect_seat(tree, role)
-    }
-
-    pub(crate) fn reads_mount_input(&self, expr: &Expr) -> bool {
-        self.journal.as_ref().is_some_and(|journal| {
-            self.authored_input_route(journal.mount, std::iter::once(expr))
-                .is_some()
-        })
-    }
-
-    pub(crate) fn authored_input_route<'a>(
-        &self,
-        mount: MountToken,
-        expressions: impl IntoIterator<Item = &'a Expr>,
-    ) -> Option<AuthoredInputRoute> {
-        let input = self.mounts.get(&mount)?.input.as_ref()?;
-        let mut pending = SmallVec::<[PathId; 4]>::from_iter(
-            expressions.into_iter().flat_map(Expr::dependencies),
-        );
-        let mut seen = FxHashSet::default();
-        let mut route = AuthoredInputRoute {
-            surface_generation: input.surface_generation.clone(),
-            origin_seat: false,
-            roles: SmallVec::new(),
-        };
-        while let Some(path) = pending.pop() {
-            if !seen.insert(path) {
-                continue;
-            }
-            if input.profile.0.contains(&path) {
-                route.origin_seat = true;
-            } else if let Some(role) = input
-                .roles
-                .iter()
-                .find(|role| role.profile.0.contains(&path))
-            {
-                if !route
-                    .roles
-                    .iter()
-                    .any(|binding| Arc::ptr_eq(binding, &role.binding))
-                {
-                    route.roles.push(role.binding.clone());
-                }
-            } else if let Some(parent) = self.state.projection_parent(path) {
-                pending.push(parent);
-            } else if let Some(computed) = self.slot(path).and_then(|slot| slot.computed.as_ref()) {
-                pending.extend(computed.expr.dependencies());
-            }
-        }
-        (route.origin_seat || !route.roles.is_empty()).then_some(route)
-    }
-
-    pub(crate) fn scoped_projection_path(&self, name: &str) -> Option<PathId> {
-        let input = self
-            .mounts
-            .get(&self.journal.as_ref()?.mount)?
-            .input
-            .as_ref()?;
-        match name {
-            INPUT_DEVICE_PATH => input.profile.path("device"),
-            REDUCED_MOTION_PATH => Some(input.motion),
-            name => {
-                let name = name.strip_prefix("$input.")?;
-                let Some((role, field)) = name.split_once('.') else {
-                    return input.profile.path(name);
-                };
-                input
-                    .roles
-                    .iter()
-                    .find(|entry| entry.name == role)?
-                    .profile
-                    .path(field)
-            }
-        }
     }
 
     pub(crate) fn set_mount_input_role(

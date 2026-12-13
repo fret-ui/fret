@@ -705,7 +705,6 @@ fn redraw_after_frame(
         || policy == RedrawPolicy::Continuous
         || frame.motion_busy
         || ui.tree.has_active_animations()
-        || ui.store.has_pending_layout_feedback(&ui.tree, ui.root)
         || ui.wake_demand(0).demand == WakeDemand::ContinuousFrame
 }
 

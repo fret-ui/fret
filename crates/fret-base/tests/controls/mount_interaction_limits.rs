@@ -176,11 +176,11 @@ fn restricted_mounts_share_a_surface_without_sharing_modal_input_or_overlay_slot
         ui.tree.open_layer(ui.surface, a_extra),
         Err(TreeError::MountOverlayLimit(1))
     );
-    let mut draft = BlueprintDraft::from_mounted(&a);
+    let draft = BlueprintDraft::from_mounted(&a);
     let mut tighter = a.sandbox_policy().unwrap().clone();
     tighter.limits.max_overlays = 0;
     let issues = draft
-        .apply(&mut ui.tree, &mut ui.store, &mut a, &tighter, [])
+        .apply(&mut ui.tree, &mut ui.store, &mut a, &tighter)
         .unwrap_err();
     assert_eq!(
         issues[0].kind,
@@ -245,7 +245,7 @@ fn restricted_mounts_share_a_surface_without_sharing_modal_input_or_overlay_slot
 
     assert!(ui.tree.close_layer(a_extra.root));
     draft
-        .apply(&mut ui.tree, &mut ui.store, &mut a, &tighter, [])
+        .apply(&mut ui.tree, &mut ui.store, &mut a, &tighter)
         .unwrap();
     assert_eq!(a.sandbox_policy().unwrap().limits.max_overlays, 0);
     assert_eq!(

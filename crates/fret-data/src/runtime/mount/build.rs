@@ -576,6 +576,7 @@ impl MountedBundle {
         scopes: ScopeSelection<'_>,
     ) -> Result<(), BundleError> {
         self.globals.clone_from(&current.globals);
+        self.computed_faults.clone_from(&current.computed_faults);
         for (&slot, value) in &mut self.globals {
             if let Some(current) = current.global_value(store, slot) {
                 *value = current.clone();

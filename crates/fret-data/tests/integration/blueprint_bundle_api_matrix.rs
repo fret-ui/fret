@@ -332,7 +332,7 @@ export component Main() {
     assert!(view.source_span(toggle).is_some());
     assert!(view.property_source(toggle, "value").is_some());
     assert!(view.bundle_projection_error().is_none());
-    assert!(view.schema_compat_warnings().is_empty());
+    assert_eq!(view.mounted_bundle().unwrap().entry_name(), "Main");
     let row = tree.children(view.named_node("records").unwrap())[0];
     assert_eq!(view.authored_row_key(&store, row), Some(u64::MAX));
     assert_eq!(view.authored_row_key(&store, editor), None);

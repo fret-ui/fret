@@ -14,28 +14,13 @@ pub(super) struct MountRuntime {
     pub(super) transactional_row_sources: FxHashSet<PathId>,
     pub(super) bundle_parent: Option<MountToken>,
     pub(super) bundle_action_prompts: FxHashMap<crate::ActionId, SmolStr>,
-    pub(super) sources: MountSources,
+    pub(super) externs: Vec<PathId>,
     pub(super) owned_paths: FxHashSet<PathId>,
     pub(super) changes: MountChanges,
     pub(super) watched: FxHashSet<PathId>,
     pub(super) watched_rows: RowWatches,
     pub(super) projected: FxHashSet<PathId>,
     pub(super) next_projections: FxHashSet<PathId>,
-    pub(super) schema: Option<Box<compat::MountSchema>>,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct MountSources {
-    pub(crate) definitions: Definitions,
-    pub(crate) tokens: FxHashSet<PathId>,
-    pub(crate) scoped_tokens: FxHashSet<PathId>,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct Definitions {
-    pub(crate) externs: Vec<PathId>,
-    pub(crate) state: FxHashSet<PathId>,
-    pub(crate) computed: FxHashSet<PathId>,
 }
 
 #[derive(Debug, Default)]
@@ -77,10 +62,7 @@ impl DroppedMounts {
 impl DataStore {
     accessors! {
         pub(crate) fn mount_changes(&self, token: MountToken) -> Option<&MountChanges> = Some(&self.mounts.get(&token)?.changes);
-        pub(crate) fn mount_namespace(&self, token: MountToken) -> Option<&MountId> =
-            Some(&self.mounts.get(&token)?.namespace);
         pub(crate) fn mount_changes_mut(&mut self, token: MountToken) -> &mut MountChanges = &mut self.mounts.get_mut(&token).expect("active mount").changes;
-        pub(crate) fn mount_sources_mut(&mut self, token: MountToken) -> &mut MountSources = &mut self.mounts.get_mut(&token).expect("active mount").sources;
         pub(crate) fn has_structural_reads(&self, token: MountToken) -> bool = self.mounts.get(&token)
             .is_some_and(|mount| !mount.watched.is_empty() || !mount.watched_rows.is_empty());
     }
@@ -101,57 +83,8 @@ impl DataStore {
             let _ = tree.tick_animations(input.delta_seconds);
         }
         // A drained cue queue can accept pending markers at the existing time sample.
-        self.advance_choreography(tree);
         self.bundle_choreography
             .advance(tree, &self.state.actions, self.privacy_generation);
-    }
-
-    fn advance_choreography(&mut self, tree: &mut UiTree) {
-        let tree_id = tree.id();
-        let wakes = &mut self.choreography_wakes;
-        let ran = self
-            .choreography
-            .advance(tree, &mut self.state.actions, self.privacy_generation);
-        if !ran {
-            wakes.retain(|&(owner, _), _| owner != tree_id);
-            return;
-        }
-        // The choreography store reports whether anything ran. Reuse that time sample
-        // to distinguish settled playbacks from mounts that still need a frame.
-        for (&token, mount) in &self.mounts {
-            if mount.tree != tree_id {
-                continue;
-            }
-            let key = (tree_id, token);
-            let surface = mount.gpu.0;
-            let Some(owner) = tree.occupant_id(surface) else {
-                wakes.remove(&key);
-                continue;
-            };
-            let mut playback = self.choreography.take(tree_id, token);
-            let pending = playback.advance(tree, &mut self.state.actions, self.privacy_generation);
-            self.choreography.put(tree_id, token, playback);
-            if !pending {
-                wakes.remove(&key);
-                continue;
-            }
-            let demand = WakeDemand::ContinuousFrame;
-            if wakes
-                .get(&key)
-                .is_some_and(|(root, wake)| *root == surface && wake.update(demand, None))
-            {
-                continue;
-            }
-            if let Some(wake) = tree.register_scoped_wake(
-                surface,
-                owner,
-                WakeReason::Custom("choreography"),
-                demand,
-                None,
-            ) {
-                wakes.insert(key, (surface, wake));
-            }
-        }
     }
 
     /// Releases a retired tree's mounts, subscriptions, and pending binding work.
@@ -160,8 +93,6 @@ impl DataStore {
         self.compiled_texture_inputs.remove(&tree);
         self.bundle_choreography.remove_tree(tree);
         self.material_paint_revisions.remove(&tree);
-        self.choreography_wakes
-            .retain(|(owner, _), _| *owner != tree);
         self.surface_removals.remove(&tree);
         self.gpu_surface_limits
             .retain(|(owner, _), _| *owner != tree);
@@ -224,14 +155,13 @@ impl DataStore {
                 transactional_row_sources: FxHashSet::default(),
                 bundle_parent: None,
                 bundle_action_prompts: FxHashMap::default(),
-                sources: MountSources::default(),
+                externs: Vec::new(),
                 owned_paths: FxHashSet::default(),
                 changes: MountChanges::default(),
                 watched: FxHashSet::default(),
                 watched_rows: RowWatches::default(),
                 projected: FxHashSet::default(),
                 next_projections: FxHashSet::default(),
-                schema: None,
             },
         );
         if let Some(batch) = &mut self.batch
@@ -501,35 +431,18 @@ impl DataStore {
         if self.mount_roots.get(&root) == Some(&token) {
             self.mount_roots.remove(&root);
         }
-        self.choreography.remove(mount.tree, token);
-        self.choreography_wakes.remove(&(mount.tree, token));
         self.events.retain(|_, events| events.mount != token);
         if let Some(tree) = self.trees.get_mut(&mount.tree) {
             tree.subs.work.remove(&token);
         }
-        let MountSources {
-            definitions,
-            tokens,
-            scoped_tokens,
-        } = mount.sources;
-        let Definitions {
-            externs,
-            state,
-            mut computed,
-        } = definitions;
-        computed.extend(
-            mount
-                .owned_paths
-                .iter()
-                .copied()
-                .filter(|&path| self.slot(path).is_some_and(|slot| slot.computed.is_some())),
-        );
+        let computed: Vec<_> = mount
+            .owned_paths
+            .iter()
+            .copied()
+            .filter(|&path| self.slot(path).is_some_and(|slot| slot.computed.is_some()))
+            .collect();
         let _ = self.replace_computed_internal(computed.into_iter().map(|path| (path, None)));
-        for path in state.into_iter().chain(tokens).chain(scoped_tokens) {
-            self.retire_local_path(path);
-            self.reset_source(path);
-        }
-        for path in externs {
+        for path in mount.externs {
             self.release_extern(path);
         }
         for &path in mount.projected.union(&mount.next_projections) {

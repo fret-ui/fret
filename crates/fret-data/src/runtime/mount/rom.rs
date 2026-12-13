@@ -549,6 +549,21 @@ pub(super) struct Templates {
 }
 
 impl Templates {
+    pub(super) fn entry(&self, bundle: &FretBundle, name: &str) -> Option<&Owner> {
+        self.entries
+            .get(name)
+            .and_then(|id| self.owners.get(id))
+            .or_else(|| {
+                self.owners.values().find(|owner| {
+                    owner
+                        .records
+                        .first()
+                        .is_some_and(|record| record.tag == COMPONENT)
+                        && bundle.string(owner.name) == Some(name)
+                })
+            })
+    }
+
     pub(super) fn same_style_sites(&self, other: &Self) -> bool {
         self.skin_luts == other.skin_luts
             && self.keyframes == other.keyframes

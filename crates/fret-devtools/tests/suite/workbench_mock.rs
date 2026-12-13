@@ -37,6 +37,92 @@ fn frame(mock: &mut AutoMock, epoch: u64) {
     .unwrap();
 }
 
+#[test]
+fn cooked_preview_projects_record_editors_in_abi_order_and_tracks_bindings() {
+    use fret_data::{
+        patch::{BundleHostBindings, CompiledBundleOptions, CompiledModule},
+        runtime::FretBundle,
+    };
+    use fret_devtools::workbench::mock::MockField;
+
+    let bytes = include_bytes!("../../../fret-data/src/runtime/binary_fixtures/host_abi.fretb");
+    let image = FretBundle::from_fretb(bytes, &Default::default()).unwrap();
+    let contact_type = image
+        .externs()
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.name == "host.contact")
+        .unwrap()
+        .type_id;
+    let module = CompiledModule::from_verified_bundle_with_options(
+        image,
+        &[],
+        CompiledBundleOptions {
+            bindings: BundleHostBindings {
+                externs: vec!["host.contact".into()],
+                actions: vec!["host.choose".into()],
+                record_fields: BTreeMap::from([(
+                    contact_type,
+                    vec!["name".into(), "count".into()],
+                )]),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut preview = AutoMock::mount(&module, "Main", environment()).unwrap();
+    let [contact, enabled] = preview.externs() else {
+        panic!("expected the public declarations")
+    };
+    assert!(contact.bound && contact.read_only);
+    assert_eq!(
+        contact.input,
+        MockInput::Fields(vec![
+            MockField {
+                name: "name".into(),
+                input: MockInput::Text
+            },
+            MockField {
+                name: "count".into(),
+                input: MockInput::Slider(MockNumber::Int)
+            },
+        ])
+    );
+    assert_eq!(preview.value("host.contact"), contact.sample().as_ref());
+    assert!(!enabled.bound);
+    assert_eq!(enabled.input, MockInput::Toggle);
+    assert!(!preview.set_value("host.enabled", true.into()));
+    let [choose, fault] = preview.actions() else {
+        panic!("expected the reflected action names")
+    };
+    assert!(choose.bound);
+    assert!(!fault.bound);
+    assert_eq!(fault.payload, Some(MockInput::Other));
+
+    let edited = UiValue::Object(
+        BTreeMap::from([("name".into(), "Lin".into()), ("count".into(), 9.into())]).into(),
+    );
+    assert!(preview.set_value("host.contact", edited.clone()));
+    frame(&mut preview, 1);
+    assert_eq!(preview.value("host.contact"), Some(&edited));
+    assert_eq!(text(&preview, "caption"), "Lin");
+
+    let bytes = include_bytes!("../../../fret-data/tests/binary/fixtures/nullable_ports.fretb");
+    let image = FretBundle::from_fretb(bytes, &Default::default()).unwrap();
+    let module = CompiledModule::from_verified_bundle(image, &[]).unwrap();
+    let mut preview = AutoMock::mount(&module, "Main", environment()).unwrap();
+    let nullable = preview
+        .externs()
+        .iter()
+        .find(|entry| entry.path == "host.maybe_contact")
+        .unwrap();
+    assert!(matches!(nullable.input, MockInput::Nullable(_)));
+    assert!(!nullable.bound);
+    assert_eq!(preview.value("host.maybe_contact"), None);
+    assert!(!preview.set_value("host.maybe_contact", UiValue::List(["Late".into()].into())));
+}
+
 fn node(mock: &AutoMock, key: &str) -> NodeId {
     mock.named_node(key).expect(key)
 }

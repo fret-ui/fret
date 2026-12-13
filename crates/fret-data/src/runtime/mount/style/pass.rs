@@ -62,8 +62,9 @@ impl MountedBundle {
         store: &DataStore,
         initial: bool,
     ) {
-        for &id in &self.rom.globals {
-            let owner = &self.rom.owners[&id];
+        let rom = std::sync::Arc::clone(&self.rom);
+        for &id in &rom.globals {
+            let owner = &rom.owners[&id];
             let declaration = &owner.records[0];
             if declaration.tag == rom::EXTERN || !initial && declaration.tag == rom::STATE {
                 continue;
@@ -72,9 +73,13 @@ impl MountedBundle {
                 if let Some(slot) = binding.slot
                     && (declaration.tag != rom::STATE || !self.globals.contains_key(&slot))
                 {
-                    let inputs = Inputs::app(self, store, None, None, Some(tree));
-                    let value = owned(&self.bundle, binding, &inputs, tree).unwrap_or_default();
-                    self.globals.insert(slot, value);
+                    if declaration.tag == rom::STATE {
+                        let inputs = Inputs::app(self, store, None, None, Some(tree));
+                        let value = owned(&self.bundle, binding, &inputs, tree).unwrap_or_default();
+                        self.globals.insert(slot, value);
+                    } else {
+                        self.global_sample(slot, binding.dag, tree, store);
+                    }
                 }
             }
         }

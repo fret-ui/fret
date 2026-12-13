@@ -122,12 +122,7 @@ impl DataStore {
         let pooled_mounts = self.mounts.values().filter(|mount| mount.pooled);
         dropped_mounts
             .chain(pooled_mounts)
-            .flat_map(|mount| {
-                mount
-                    .owned_paths
-                    .iter()
-                    .chain(&mount.sources.definitions.state)
-            })
+            .flat_map(|mount| mount.owned_paths.iter())
             .copied()
             .collect()
     }

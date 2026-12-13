@@ -34,6 +34,73 @@ use fret_render::{BatchBreakReason, Color, DrawList, Rect};
 use super::common::field as get;
 
 const SKIN: &str = include_str!("../fixtures/observatory.fret");
+
+#[test]
+fn binary_subject_inspection_keeps_value_and_dependency_traces_without_source_maps() {
+    use fret_data::{
+        patch::{BundleHostBindings, CompiledBundleOptions, CompiledModule},
+        runtime::FretBundle,
+    };
+    use fret_devtools::{
+        NodeDependencyTrace, ReactiveEdgeDiagnostic,
+        workbench::mock::{AutoMock, MockInput},
+    };
+
+    let bytes = include_bytes!("../../../fret-data/src/runtime/binary_fixtures/host_abi.fretb");
+    let image = FretBundle::from_fretb(bytes, &Default::default()).unwrap();
+    let module = CompiledModule::from_verified_bundle_with_options(
+        image,
+        &[],
+        CompiledBundleOptions {
+            bindings: BundleHostBindings {
+                externs: vec!["host.contact".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let path = store.path("host.contact");
+    assert!(store.set(path, UiValue::List(["Ada".into(), 7.into()].into())));
+    let mut mount = module
+        .mount(&mut tree, &mut store, "Main", Default::default())
+        .unwrap();
+    let node = mount.named_node("caption").unwrap();
+    assert_eq!(mount.source_span(node), None);
+    assert_eq!(mount.property_source(node, "content"), None);
+    assert_eq!(tree.text_content(node).unwrap().as_str(), "Ada");
+    mount
+        .inspect_style(&mut tree, &mut store, Some(node))
+        .unwrap();
+    let trace = NodeDependencyTrace::inspect(&tree, &store, node, Some(&mount)).unwrap();
+    assert!(
+        trace
+            .bindings
+            .iter()
+            .any(|binding| binding.node == node && binding.path == path)
+    );
+    assert!(trace.graph.roots.contains(&path));
+    let path_trace = ReactiveEdgeDiagnostic::inspect(&store, path).unwrap();
+    assert!(
+        path_trace
+            .paths
+            .iter()
+            .any(|entry| entry.name.as_deref() == Some("host.contact") && !entry.redacted)
+    );
+    assert!(
+        NodeDependencyTrace::inspect(&tree, &store, Default::default(), Some(&mount)).is_none()
+    );
+    let environment = SurfaceEnvironment::new(viewport(), 96.0, 1.0);
+    let preview = AutoMock::mount(&module, "Main", environment).unwrap();
+    let fault = preview
+        .actions()
+        .iter()
+        .find(|action| action.name == "host.fault")
+        .unwrap();
+    assert_eq!(fault.payload, Some(MockInput::Other));
+}
+
 const SUBJECT: &str = r#"
     @fret(1)
 

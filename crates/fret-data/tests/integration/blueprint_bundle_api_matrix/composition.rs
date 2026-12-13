@@ -366,7 +366,6 @@ export component Main() {
         )
         .unwrap();
     let hit = registration.hit();
-    view.set_portal_domain_hit("record", Some(hit.clone()));
     view.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.opening_id(popup), None);
 
@@ -380,7 +379,6 @@ export component Main() {
     );
     request.source = PresentationSource::DomainHit(&hit);
     let opening = tree.open_presentation(request).unwrap();
-    view.set_portal_domain_hit("record", None);
     tree.layout(layout());
     assert_eq!(tree.opening_id(popup), Some(opening));
     assert_eq!(tree.layer_placement(popup).unwrap().target, target);

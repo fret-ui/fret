@@ -11,7 +11,7 @@ data_records! {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-/// Cumulative checked evaluation faults recorded by the store.
+/// Cumulative arithmetic and animation delay faults recorded by the store.
 pub struct EvaluationFaultCounts {
     /// Number of operations with a zero divisor.
     pub zero_divisor: u64,
@@ -33,6 +33,8 @@ impl EvaluationFaultCounts {
             IntegerOverflow => &mut self.integer_overflow,
             NonFinite => &mut self.non_finite,
             InvertedClamp => &mut self.inverted_clamp,
+            InvalidExpression | MissingInput | IncompatibleType | OutOfBounds
+            | ArithmeticDomain | ScratchExhausted | BudgetExceeded | Localization => return,
         };
         *count = count.saturating_add(1);
     }
@@ -66,17 +68,6 @@ enum DerivedValue {
     Formatted,
 }
 
-#[derive(Debug)]
-pub(crate) enum StagedEvalError {
-    HostReadAfterWrite,
-    StringLimit(usize),
-    NonFinite,
-    InexactUnsigned,
-    InvalidOperand,
-    ListScanLimit,
-    Arithmetic(crate::expr::EvalFault),
-}
-
 impl Computed {
     accessors! {
         pub(crate) fn new(expr: Expr, limit: Option<usize>, span: SourceSpan) -> Self = Self {
@@ -103,126 +94,6 @@ impl DataStore {
         *faults = faults.saturating_add(count);
     }
 
-    /// Resolves the reads of an event operation, including queued and staged computed values.
-    pub(crate) fn evaluate_staged(
-        &mut self,
-        expr: &Expr,
-        staged: &StagedWrites,
-        host_writes: &FxHashSet<PathId>,
-        (max_bytes, metrics): (usize, NodeMetrics),
-        event_input: (MountToken, &UiTree, SeatId, NodeId),
-    ) -> Result<UiValue, StagedEvalError> {
-        let mut overlay = staged.0.clone();
-        self.overlay_event_input(&mut overlay, event_input);
-        let mut seen = FxHashSet::default();
-        let mut work: SmallVec<[_; 8]> = expr.dependencies().map(|path| (path, false)).collect();
-        let state = &self.state;
-        while let Some((path, ready)) = work.pop() {
-            let parent = state.projection_parent(path);
-            let slot = state
-                .interner
-                .index(path)
-                .and_then(|index| state.paths.get(index));
-            let computed = slot.and_then(|slot| slot.computed.as_deref());
-            if !ready {
-                if !seen.insert(path) {
-                    continue;
-                }
-                if host_writes.contains(&path) {
-                    return Err(StagedEvalError::HostReadAfterWrite);
-                }
-                if let Some(parent) = parent {
-                    work.extend([(path, true), (parent, false)]);
-                } else if let Some(computed) = computed {
-                    work.push((path, true));
-                    work.extend(computed.expr.dependencies().map(|dep| (dep, false)));
-                }
-                continue;
-            }
-
-            let value = if let Some(parent) = parent {
-                let Some(source) = overlay.get(&parent) else {
-                    continue;
-                };
-                state.project_staged_value(path, source)
-            } else if let Some(computed) = computed.filter(|computed| {
-                slot.is_some_and(|slot| slot.queued)
-                    || computed
-                        .expr
-                        .dependencies()
-                        .any(|dep| overlay.contains_key(&dep))
-            }) {
-                let limit = max_bytes.min(computed.max_string_bytes);
-                let value = state.eval_overlay(
-                    &computed.expr,
-                    &overlay,
-                    &mut self.scratch,
-                    (limit, NodeMetrics::default()),
-                )?;
-                if !value_is_finite(&value) {
-                    return Err(StagedEvalError::NonFinite);
-                }
-                value
-            } else {
-                continue;
-            };
-            if !state.value_equals(path, &value) || slot.is_some_and(|slot| slot.fault.is_some()) {
-                overlay.insert(path, value);
-            }
-        }
-        state.eval_overlay(expr, &overlay, &mut self.scratch, (max_bytes, metrics))
-    }
-
-    pub(crate) fn changes_request_readback(
-        &mut self,
-        staged: &StagedWrites,
-        node: NodeId,
-        property: &str,
-        scope: (MountToken, &UiTree, SeatId, NodeId),
-    ) -> bool {
-        if staged.0.is_empty() {
-            return false;
-        }
-        let (mount, tree, _, _) = scope;
-        let Some(subscriptions) = self.trees.get(&tree.id()) else {
-            return false;
-        };
-        let Some(links) = subscriptions.nodes.get(node) else {
-            return false;
-        };
-        let Some(binding) = links.bindings.iter().find_map(|&id| {
-            let binding = &subscriptions.subs.bindings[id];
-            (binding.owner == mount && binding.effect.is_none() && binding.prop == property)
-                .then_some(&binding.expr)
-        }) else {
-            return false;
-        };
-        if binding
-            .dependencies()
-            .any(|path| self.state.is_redacted(path))
-        {
-            return false;
-        }
-        let limit = links.max_string_bytes.unwrap_or(usize::MAX);
-        let (direct, compiled);
-        let readback = match binding {
-            BindingExpr::Direct(path) => {
-                direct = Expr::Direct(*path);
-                &direct
-            }
-            BindingExpr::Expr(expr) => {
-                compiled = Arc::clone(expr);
-                &compiled
-            }
-        };
-        let hosts = FxHashSet::default();
-        let inputs = (limit, self.layout_sample(tree, node));
-        let before =
-            self.evaluate_staged(readback, &StagedWrites::default(), &hosts, inputs, scope);
-        let after = self.evaluate_staged(readback, staged, &hosts, inputs, scope);
-        matches!((before, after), (Ok(before), Ok(after)) if !values_equal(&before, &after))
-    }
-
     accessors! {
         /// Validates the proposed graph before changing any values, edges, or queued work.
         /// The last replacement for a path wins. Changed expressions invalidate cached results
@@ -239,9 +110,6 @@ impl DataStore {
             let mut changes = FxHashMap::default();
             for (path, replacement) in replacements {
                 let slot = self.slot(path).ok_or(StoreError::InvalidPath(path))?;
-                if replacement.as_ref().is_some_and(|computed| computed.expr.self_metrics() != 0) {
-                    return Err(StoreError::NodeLocalLayout(path));
-                }
                 if slot.computed.as_deref() == replacement.as_ref() {
                     changes.remove(&path);
                     continue;
@@ -337,12 +205,6 @@ impl DataStore {
 
 impl DataStore {
     accessors! {
-        pub(crate) fn evaluate(&mut self, expr: &Expr, max_bytes: usize) -> Result<UiValue, EvalError> =
-            self.state.eval(expr, &mut self.scratch, None, max_bytes);
-        pub(crate) fn evaluate_binding(&mut self, expr: &BindingExpr, max_bytes: usize) -> Result<UiValue, EvalError> =
-            self.evaluate_node_binding(expr, (max_bytes, NodeMetrics::default()));
-        pub(crate) fn evaluate_node_binding(&mut self, expr: &BindingExpr, inputs: (usize, NodeMetrics)) -> Result<UiValue, EvalError> =
-            self.state.eval_binding(expr, &mut self.scratch, None, inputs);
         pub(crate) fn evaluate_derived(&mut self, tree: &mut UiTree) -> usize = {
             self.reap_dropped_mounts();
             if self.batch.is_none() {
@@ -367,7 +229,6 @@ impl DataStore {
             self.flush_compiled_textures(tree, &mut stats);
             stats
         };
-        pub(crate) fn settle(&mut self, validate: Option<&FxHashSet<PathId>>) -> Checked<usize> = self.settle_on(validate, None);
     }
 }
 
@@ -406,20 +267,6 @@ impl DataStore {
                     .map(DerivedValue::Value)
             };
             match value {
-                Ok(DerivedValue::Value(ref value))
-                    if self.state.paths[index]
-                        .local_type
-                        .as_ref()
-                        .is_some_and(|ty| !ty.accepts(value)) =>
-                {
-                    if validate.is_some_and(|paths| paths.contains(&path)) {
-                        return Err(crate::blueprint::invalid(
-                            span,
-                            "computed value does not match its linked type",
-                        )
-                        .into());
-                    }
-                }
                 Ok(DerivedValue::Value(ref value)) if !value_is_finite(value) => {}
                 Ok(value) => {
                     let cause = self.take_computed_cause(path);
@@ -457,20 +304,10 @@ impl DataStore {
         if self.state.values.text(index) == Some(self.formatted.as_str()) {
             return false;
         }
-        let old = self
-            .trees
-            .values()
-            .any(|tree| {
-                tree.subs
-                    .paths
-                    .get(&path)
-                    .is_some_and(|readers| !readers.selectors.is_empty())
-            })
-            .then(|| self.state.values.owned(index));
         self.state.values.set_text(index, &self.formatted);
         let slot = &mut self.state.paths[index];
         slot.revision = slot.revision.wrapping_add(1);
-        self.value_changed_from(path, old.as_ref(), None, cause);
+        self.value_changed_from(path, None, None, cause);
         true
     }
 
@@ -712,35 +549,7 @@ impl StoreState {
         slot.and_then(|slot| slot.computed.as_deref())
             .into_iter()
             .flat_map(|computed| computed.expr.dependencies())
-            .chain(
-                slot.and_then(|slot| slot.state_default.as_deref())
-                    .into_iter()
-                    .flat_map(|expr| expr.dependencies()),
-            )
             .chain(self.projection_parent(path))
-    }
-
-    fn eval_overlay(
-        &self,
-        expr: &Expr,
-        overlay: &FxHashMap<PathId, UiValue>,
-        scratch: &mut EvalScratch,
-        (max_bytes, metrics): (usize, NodeMetrics),
-    ) -> Result<UiValue, StagedEvalError> {
-        expr.evaluate_with_metrics(
-            self.value_slots().with_staged(overlay),
-            self.localizer.as_deref(),
-            scratch,
-            None,
-            (max_bytes, metrics),
-        )
-        .map_err(|error| match error {
-            EvalError::StringLimit => StagedEvalError::StringLimit(max_bytes),
-            EvalError::InexactUnsigned => StagedEvalError::InexactUnsigned,
-            EvalError::InvalidOperand => StagedEvalError::InvalidOperand,
-            EvalError::ListScanLimit => StagedEvalError::ListScanLimit,
-            EvalError::Arithmetic(fault) => StagedEvalError::Arithmetic(fault),
-        })
     }
 
     accessors! {
@@ -754,13 +563,13 @@ impl StoreState {
                 }
                 _ => expr.evaluate_limited(self.value_slots(), self.localizer.as_deref(), scratch, previous, max_bytes),
             };
-        pub(super) fn eval_binding(&self, expr: &BindingExpr, scratch: &mut EvalScratch, previous: Option<&UiValue>, (max_bytes, metrics): (usize, NodeMetrics)) -> Result<UiValue, EvalError> = match expr {
+        pub(super) fn eval_binding(&self, expr: &BindingExpr, scratch: &mut EvalScratch, previous: Option<&UiValue>, max_bytes: usize) -> Result<UiValue, EvalError> = match expr {
             BindingExpr::Direct(path) => {
                 let value = self.value_slots().read_owned(*path)?;
                 if !value.strings_fit(max_bytes) { return Err(EvalError::StringLimit); }
                 Ok(value)
             }
-            BindingExpr::Expr(expr) => expr.evaluate_with_metrics(self.value_slots(), self.localizer.as_deref(), scratch, previous, (max_bytes, metrics)),
+            BindingExpr::Expr(expr) => expr.evaluate_limited(self.value_slots(), self.localizer.as_deref(), scratch, previous, max_bytes),
         };
     }
 }
@@ -793,11 +602,7 @@ impl DataStore {
                 if tree_id != tree.id() {
                     return false;
                 }
-                for &(id, _) in readers
-                    .direct
-                    .iter()
-                    .chain(readers.selectors.values().flatten())
-                {
+                for &(id, _) in readers.iter() {
                     let binding = &partition.subs.bindings[id];
                     if tree.kind(binding.node).is_none() {
                         continue;

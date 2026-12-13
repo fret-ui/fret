@@ -37,7 +37,6 @@ mod lowering;
 mod macros;
 mod motion;
 mod motion_impulses_wave2c;
-mod patch_serde;
 #[cfg(feature = "source")]
 mod privacy_circuit_closure;
 #[cfg(feature = "source")]

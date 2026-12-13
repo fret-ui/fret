@@ -977,3 +977,114 @@ fn source_and_manifest_reject_writes_to_handler_captures() {
         );
     }
 }
+
+#[test]
+fn authored_edits_keep_the_skin_record_and_share_the_intent_transaction() {
+    use fret_core::input::AuthoredEventInput;
+    use fret_core::{ChangeReason, EditMode, EditPhase};
+    use fret_data::frame::AuthoredEdit;
+
+    fn axis_edit() -> TagDescriptor {
+        let mut descriptor =
+            CustomTagSpec::new("axis_edit", &[]).descriptor("test", 1, "test.axis_edit");
+        descriptor.events.push(EventDescriptor {
+            key: "change".into(),
+            owner: "root".into(),
+            payload: PayloadDescriptor::Fields {
+                fields: [("channel", "Int"), ("value", "Number")]
+                    .into_iter()
+                    .map(|(name, kind)| NamedPayloadField {
+                        name: name.into(),
+                        kind: kind.into(),
+                        nullable: false,
+                    })
+                    .collect(),
+            },
+        });
+        descriptor
+    }
+
+    let tag = CustomTagSpec::new("axis_edit", &[]).with_authoring_descriptor(axis_edit);
+    let program = parse_blueprint(
+        r#"@fret(1)
+extern host_value: Number
+action changed(channel: Int, value: Number)
+component AxisEdit() wraps headless::AxisEdit {
+    event change(channel: Int, value: Number)
+    axis_edit &editor
+}
+export component Main() {
+    AxisEdit &editor() {
+        on change(channel: channel, value: value) => {
+            emit write_intent(host_value, value)
+            emit changed(channel: channel, value: value)
+        }
+    }
+}
+"#,
+    )
+    .unwrap()
+    .compile(&[tag])
+    .unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let path = store.path("host_value");
+    assert!(store.set(path, UiValue::F64(10.0)));
+    let mut mount = program
+        .mount(&mut tree, &mut store, "Main", MountOptions::default())
+        .unwrap();
+    let node = mount.named_node("editor").unwrap();
+    let event = EventKind::named("change");
+    let route = mount.event_route(&tree, node, &event).unwrap();
+    let payload = UiValue::from(std::collections::BTreeMap::from([
+        ("channel".into(), UiValue::I64(2)),
+        ("value".into(), UiValue::F64(13.5)),
+    ]));
+    let tx = TransactionId::allocate();
+    let surface = tree.surface_origin(mount.root());
+    for phase in [
+        EditPhase::Begin,
+        EditPhase::Live,
+        EditPhase::Commit,
+        EditPhase::Cancel,
+    ] {
+        let edit = AuthoredEdit {
+            mode: EditMode::RelativeDelta(3.5),
+            phase,
+            reason: ChangeReason::Drag,
+            tx,
+        };
+        assert!(route.dispatch_edit(
+            &mut tree,
+            node,
+            node,
+            &event,
+            AuthoredEventInput {
+                source_kind: ChangeSource::Mouse,
+                seat: SeatId::PRIMARY,
+                surface,
+                tx,
+                point: None,
+                command_context: None,
+                payload: Some(payload.clone()),
+            },
+            edit.clone()
+        ));
+        let actions = store
+            .publish_frame(&mut tree, [&mut mount])
+            .unwrap()
+            .actions;
+        let [intent, trigger] = actions.as_slice() else {
+            panic!("expected an intent and trigger, got {actions:?}")
+        };
+        assert_eq!(intent.edit.as_ref(), Some(&edit));
+        assert_eq!(trigger.edit.as_ref(), Some(&edit));
+        assert!(matches!(intent.action, UiAction::SetPath {
+                path: target, mode: EditMode::RelativeDelta(3.5), phase: actual, reason: ChangeReason::Drag, tx: id, ..
+            } if target == path && actual == phase && id == tx));
+        assert!(
+            matches!(&trigger.action, UiAction::Trigger { payload: Some(value), tx: id, .. } if value == &payload && *id == tx)
+        );
+        assert_eq!(store.get(path), Some(&UiValue::F64(10.0)));
+    }
+}

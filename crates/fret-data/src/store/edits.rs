@@ -29,10 +29,8 @@ impl DataStore {
         }
         let mount = self.mounts.get(&token)?;
         let mut defaults: Vec<_> = mount
-            .sources
-            .definitions
-            .state
-            .union(&mount.owned_paths)
+            .owned_paths
+            .iter()
             .filter(|&&path| self.origin(path) == Some(Local) && self.is_writable(path))
             .filter_map(|&path| Some((path, self.public_value(path)?.clone())))
             .collect();

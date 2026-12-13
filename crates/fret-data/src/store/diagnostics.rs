@@ -1,7 +1,7 @@
 use fret_core::{NodeId, TreeId, UiTree};
 use thiserror::Error;
 
-use super::{DataStore, PathState, StagedWrites};
+use super::{DataStore, StagedWrites};
 use crate::value::{PathId, PathOrigin, UiValue, ValueKind};
 
 /// A diagnostic view of the last published value and direct graph edges of one store path.
@@ -102,16 +102,6 @@ impl InspectionWriteError {
     }
 }
 
-impl PathState {
-    pub(super) fn declared_kind(&self) -> Option<ValueKind> {
-        self.extern_refs
-            .as_ref()
-            .map(|(contract, _)| contract.kind)
-            .filter(|kind| *kind != ValueKind::Null)
-            .or_else(|| self.local_kind.map(|local| local.kind))
-    }
-}
-
 impl DataStore {
     /// Walks up to `limit` named live paths in slot order. Redacted values are `None`.
     /// Use [`Self::inspect_path`] to distinguish uninitialized paths from published nulls.
@@ -163,15 +153,13 @@ impl DataStore {
         } else {
             InspectedValue::Uninitialized
         };
-        let kind = slot.declared_kind().or_else(|| {
-            if self.vector_projection(path).is_some() {
-                Some(ValueKind::F64)
-            } else if let InspectedValue::Public(value) = value {
-                (value != &UiValue::Null).then(|| crate::expr::value_kind(value))
-            } else {
-                None
-            }
-        });
+        let kind = if self.vector_projection(path).is_some() {
+            Some(ValueKind::F64)
+        } else if let InspectedValue::Public(value) = value {
+            (value != &UiValue::Null).then(|| crate::expr::value_kind(value))
+        } else {
+            None
+        };
         let mut dependencies: Vec<_> = self.diagnostic_dependencies(path).collect();
         let mut dependents: Vec<_> = self.path_dependents(path).collect();
         dependencies.sort_unstable();
@@ -185,27 +173,21 @@ impl DataStore {
                 continue;
             }
             if let Some(readers) = partition.subs.paths.get(&path) {
-                subscribers.extend(
-                    readers
-                        .direct
-                        .iter()
-                        .chain(readers.selectors.values().flatten())
-                        .filter_map(|&(id, _)| {
-                            let binding = &partition.subs.bindings[id];
-                            if dropped.contains(&binding.owner)
-                                || live_tree.is_some_and(|live| {
-                                    live.id() == tree && live.kind(binding.node).is_none()
-                                })
-                            {
-                                return None;
-                            }
-                            Some(BindingSubscriber {
-                                tree,
-                                node: binding.node,
-                                property: binding.prop.as_str(),
-                            })
-                        }),
-                );
+                subscribers.extend(readers.iter().filter_map(|&(id, _)| {
+                    let binding = &partition.subs.bindings[id];
+                    if dropped.contains(&binding.owner)
+                        || live_tree.is_some_and(|live| {
+                            live.id() == tree && live.kind(binding.node).is_none()
+                        })
+                    {
+                        return None;
+                    }
+                    Some(BindingSubscriber {
+                        tree,
+                        node: binding.node,
+                        property: binding.prop.as_str(),
+                    })
+                }));
             }
         }
         subscribers.sort_unstable();
@@ -267,10 +249,12 @@ impl DataStore {
             return Err(InspectionWriteError::RevisionConflict);
         }
         self.check_inspection_write_route(path)?;
-        let inferred_kind = match slot.declared_kind() {
-            Some(_) => None,
-            None if self.vector_projection(path).is_some() => Some(ValueKind::F64),
-            None => self.path_kind(path),
+        let inferred_kind = if slot.extern_refs.is_some() {
+            None
+        } else if self.vector_projection(path).is_some() {
+            Some(ValueKind::F64)
+        } else {
+            self.path_kind(path)
         };
         let mut staged = StagedWrites::default();
         self.stage_value(&mut staged, path, value, inferred_kind)?;

@@ -46,6 +46,7 @@ pub use fret_core::{ActionId, ActionInterner, UiAction};
 #[cfg(feature = "source")]
 pub use fret_syntax::ParseLimits;
 pub use handles::{ChannelPath, ChannelScalar, ReadChannelPath, ReadScopedPath};
+pub use motion::scrub::{ScrubTrack, ScrubTrackError};
 pub use patch::{
     ContainerAxisProof, EditorSubmitProvenance, GuardedRowAction, GuardedVirtualDrop, InstanceId,
     PublicationStage, PublishBatchId, SlotId, SlotToken, VirtualRowPool, VirtualRowPoolError,
@@ -54,8 +55,8 @@ pub use patch::{
 pub use reflect::{FieldKind, FieldMeta, FieldRejection, UiReflect, UiSchema};
 pub use sandbox::{
     ActionPermission, BlueprintDraft, GpuAdmissionLimits, GpuAdmissionResource, GpuSurfaceBounds,
-    MountProfile, NodeAddress, PatchOp, SandboxLimit, SandboxLimits, SandboxPolicy, SandboxTags,
-    ValidationIssue, ValidationKind,
+    MountProfile, SandboxLimit, SandboxLimits, SandboxPolicy, SandboxTags, ValidationIssue,
+    ValidationKind,
 };
 pub use schema::sha256::digest_bytes as sha256_digest;
 pub use store::{DataSnapshot, DataStore};

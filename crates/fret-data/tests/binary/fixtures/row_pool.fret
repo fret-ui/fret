@@ -1,0 +1,38 @@
+@fret(1)
+export component Window() {
+    state name: String = "default"
+    text(name)
+}
+export component Authoritative() {
+    state title: String = ""
+    state count: Int = 0
+    state draft: String = ""
+    text(title)
+    text_input(value <=> draft using .enter)
+}
+export component Guarded() {
+    state title: String = ""
+    text(title)
+}
+export component Presentation() {
+    state title: String = ""
+    text(title, opacity: 0.5)
+}
+export component Identity() { text("row") }
+export component Credentials() {
+    state label: String = ""
+    state draft: String = "initial"
+    text_input(value <=> draft)
+}
+export component Selected() {
+    state selected: Bool = false
+    frame
+}
+export component SelectedByDefault() {
+    state selected: Bool = true
+    frame
+}
+export component Snapshot() {
+    state title: String = ""
+    frame
+}

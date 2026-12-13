@@ -46,7 +46,6 @@ impl Projection {
                 Some(BlueprintEntry {
                     name: (!key.is_empty()).then(|| key.into()),
                     value: PropExpr::Literal(value),
-                    annotation: None,
                     span: Default::default(),
                 })
             })

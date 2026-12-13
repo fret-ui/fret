@@ -504,76 +504,166 @@ impl<'a> BundleCandidate<'a> {
     }
 }
 
-#[cfg(feature = "hot-reload")]
-impl PreparedReload {
-    pub(crate) fn impact(
-        &self,
-        old: &MountedBundle,
+pub(crate) struct ReloadImpact {
+    report: crate::patch::PatchImpactReport,
+    route_generations: Vec<SmallVec<[u64; 2]>>,
+}
+
+impl ReloadImpact {
+    pub(crate) fn prepare(
+        mount: &MountedBundle,
+        update: Option<&PreparedBundleUpdate>,
+        tree: &UiTree,
+        store: &DataStore,
+        root_instance: Option<crate::InstanceId>,
         old_span: impl Fn((u16, u32)) -> Option<crate::SourceSpan>,
         new_span: impl Fn((u16, u32)) -> Option<crate::SourceSpan>,
-    ) -> crate::patch::PatchImpactReport {
+    ) -> Self {
         use crate::patch::{
             PatchImpactReport, ReloadDecision, ReloadResetReason, ReloadResources, ReloadSurvivor,
         };
 
-        let mut next_by_old = vec![None; old.nodes.len()];
-        for (next, &prior) in self.plan.previous.iter().enumerate() {
-            if let Some(prior) = prior {
-                next_by_old[prior] = Some((next, &self.candidate.nodes[next]));
+        let structure = update.and_then(PreparedBundleUpdate::structure);
+        let mut next_by_old = Vec::new();
+        if let Some(prepared) = structure {
+            next_by_old.resize(mount.nodes.len(), None);
+            for (next, &prior) in prepared.plan.previous.iter().enumerate() {
+                if let Some(prior) = prior {
+                    next_by_old[prior] = prepared.candidate.nodes.get(next);
+                }
             }
         }
+        let recycled: FxHashSet<_> = match update {
+            Some(PreparedBundleUpdate::Window(window)) => window
+                .plan
+                .recycled
+                .iter()
+                .flat_map(|row| row.nodes.iter().map(|&(index, _)| index))
+                .collect(),
+            _ => FxHashSet::default(),
+        };
         let route_reset = ReloadDecision::Reset(ReloadResetReason::RouteChanged);
-        let old_events: BTreeSet<_> = old.event_sites.iter().map(|site| site.node).collect();
-        let mut survivors: Vec<_> = old
+        let occupant_reset = ReloadDecision::Reset(ReloadResetReason::OccupantChanged);
+        let mut sibling_ordinals = rustc_hash::FxHashMap::default();
+        let mut entries: Vec<_> = mount
             .nodes
             .iter()
-            .zip(next_by_old)
             .enumerate()
-            .map(|(index, (node, next))| {
-                let instance = &old.instances[node.instance];
-                let retained = next.map_or(ReloadDecision::Remove, |_| ReloadDecision::Preserve);
-                let decision = if self.plan.reset_sessions.contains(&node.node) {
+            .map(|(index, node)| {
+                let old_site = (mount.instances[node.instance].owner, node.record);
+                let next_site = match structure {
+                    Some(prepared) => next_by_old[index]
+                        .map(|next| {
+                            (
+                                prepared.candidate.instances[next.instance].owner,
+                                next.record,
+                            )
+                        })
+                        .or_else(|| {
+                            prepared
+                                .plan
+                                .scoped
+                                .as_ref()
+                                .is_some_and(|scope| scope.leaves_node_untouched(index))
+                                .then_some(old_site)
+                        }),
+                    None => Some(old_site),
+                };
+                let retained = if next_site.is_some() {
+                    ReloadDecision::Preserve
+                } else {
+                    ReloadDecision::Remove
+                };
+                let decision = if recycled.contains(&index) {
+                    occupant_reset
+                } else if next_site.is_some()
+                    && structure
+                        .is_some_and(|prepared| prepared.plan.reset_sessions.contains(&node.node))
+                {
                     route_reset
                 } else {
                     retained
                 };
-                let event_route = next
-                    .filter(|(index_next, next)| {
-                        old_events.contains(&index)
-                            || self
-                                .events
-                                .as_ref()
-                                .is_some_and(|events| events.has_route(*index_next))
-                            || !old.same_writebacks(&self.candidate, node, next)
-                    })
-                    .map_or(decision, |_| route_reset);
-                ReloadSurvivor {
+                let retires_positional_drags =
+                    update.is_none() || structure.is_some_and(|prepared| prepared.plan.replacement);
+                let capture = if decision == ReloadDecision::Preserve
+                    && retires_positional_drags
+                    && node.positional
+                    && !node.keyed_row
+                    && tree.drag_source_active(node.node)
+                {
+                    route_reset
+                } else {
+                    decision
+                };
+                let survivor = ReloadSurvivor {
                     previous: node.node,
-                    current: next.map(|_| node.node),
-                    site: old_span((instance.owner, node.record)).unwrap_or_default(),
-                    current_site: next.and_then(|(_, next)| {
-                        new_span((self.candidate.instances[next.instance].owner, next.record))
-                    }),
-                    evidence: old.node_reload_evidence(node),
+                    current: next_site.map(|_| node.node),
+                    site: old_span(old_site).unwrap_or_default(),
+                    current_site: next_site.and_then(&new_span),
+                    evidence: mount.node_reload_evidence(
+                        node,
+                        tree,
+                        root_instance,
+                        &mut sibling_ordinals,
+                    ),
                     decision,
                     resources: ReloadResources {
-                        retained_state: retained,
+                        retained_state: if decision == occupant_reset {
+                            occupant_reset
+                        } else {
+                            retained
+                        },
                         editor: decision,
                         ime: decision,
                         focus: decision,
-                        capture: decision,
+                        capture,
                         host_children: retained,
                         presence: retained,
-                        event_route,
+                        event_route: decision,
                     },
-                }
+                };
+                (
+                    survivor,
+                    store.bundle_route_generations(mount.tree, node.node),
+                )
             })
             .collect();
-        survivors.sort_unstable_by_key(|entry| entry.previous);
-        PatchImpactReport {
-            survivors,
-            entering: Vec::new(),
+        entries.sort_unstable_by_key(|(entry, _)| entry.previous);
+        let (survivors, route_generations) = entries.into_iter().unzip();
+        Self {
+            report: PatchImpactReport {
+                survivors,
+                entering: Vec::new(),
+            },
+            route_generations,
         }
+    }
+
+    pub(crate) fn finish(
+        mut self,
+        mount: &MountedBundle,
+        store: &DataStore,
+    ) -> crate::patch::PatchImpactReport {
+        use crate::patch::{ReloadDecision, ReloadResetReason};
+
+        let mut retained = FxHashSet::default();
+        for (entry, previous) in self.report.survivors.iter_mut().zip(self.route_generations) {
+            if let Some(node) = entry.current {
+                retained.insert(node);
+                if entry.resources.event_route == ReloadDecision::Preserve
+                    && store.bundle_route_generations(mount.tree, node) != previous
+                {
+                    entry.resources.event_route =
+                        ReloadDecision::Reset(ReloadResetReason::RouteChanged);
+                }
+            }
+        }
+        self.report
+            .entering
+            .extend(mount.live_nodes().filter(|node| !retained.contains(node)));
+        self.report.entering.sort_unstable();
+        self.report
     }
 }
 
@@ -591,27 +681,41 @@ impl MountedBundle {
     }
 }
 
-#[cfg(feature = "hot-reload")]
 impl MountedBundle {
-    pub(crate) fn reload_evidence(
+    fn node_reload_evidence(
         &self,
-    ) -> impl Iterator<Item = (NodeId, crate::patch::ReloadEvidence)> {
-        self.nodes
-            .iter()
-            .map(|node| (node.node, self.node_reload_evidence(node)))
-    }
-
-    fn node_reload_evidence(&self, node: &super::Retained) -> crate::patch::ReloadEvidence {
+        node: &super::Retained,
+        tree: &UiTree,
+        root_instance: Option<crate::InstanceId>,
+        ordinals: &mut rustc_hash::FxHashMap<NodeId, usize>,
+    ) -> crate::patch::ReloadEvidence {
         let instance = &self.instances[node.instance];
         let handle = self.rom.owners[&instance.owner]
             .records
             .get(node.record as usize)
             .and_then(|record| self.bundle.string(record.handle));
+        let key = tree.key(node.node);
+        let ordinal = if key.is_none() && handle.is_none() {
+            if !ordinals.contains_key(&node.node)
+                && let Some(parent) = tree.parent(node.node)
+            {
+                ordinals.extend(
+                    tree.children(parent)
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .map(|(ordinal, child)| (child, ordinal)),
+                );
+            }
+            ordinals.get(&node.node).copied()
+        } else {
+            None
+        };
         crate::patch::ReloadEvidence {
-            key: None,
+            key: key.map(Into::into),
             handle: handle.map(Into::into),
-            instance: Some(crate::patch::InstanceId(instance.identity)),
-            ordinal: handle.is_none().then_some(node.record as usize),
+            instance: root_instance.and_then(|root| self.instance_id(root, node.node)),
+            ordinal,
         }
     }
 }
@@ -946,6 +1050,19 @@ impl<'a> PriorState<'a> {
     }
 
     pub(super) fn seed_globals(&self, next: &mut MountedBundle, store: &DataStore) {
+        if next.bundle.same_image(&self.mount.bundle) {
+            for &owner in &next.rom.globals {
+                let owner = &next.rom.owners[&owner];
+                let decl = &owner.records[0];
+                if decl.tag == rom::COMPUTED {
+                    for slot in owner.refs(decl).filter_map(|binding| binding.slot) {
+                        if let Some(value) = self.mount.globals.get(&slot) {
+                            next.globals.insert(slot, value.clone());
+                        }
+                    }
+                }
+            }
+        }
         for (&(owner, ..), &slot) in &next.rom.survivors {
             if next.rom.globals.contains(&owner)
                 && let Some(prior) = self.global_slot(next, owner, slot)
@@ -1796,6 +1913,31 @@ impl MountedBundle {
         store: &mut DataStore,
         options: BundleMountOptions<'_>,
     ) -> Result<(), BundleError> {
+        self.reload_image(bundle, entry, tree, store, options, false)
+            .map(|_| ())
+    }
+
+    /// Reloads a verified image and reports retained identities and session changes.
+    pub fn reload_with_impact(
+        &mut self,
+        bundle: &FretBundle,
+        entry: &str,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        options: BundleMountOptions<'_>,
+    ) -> Result<crate::patch::PatchImpactReport, BundleError> {
+        self.reload_image(bundle, entry, tree, store, options, true)
+    }
+
+    fn reload_image(
+        &mut self,
+        bundle: &FretBundle,
+        entry: &str,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        options: BundleMountOptions<'_>,
+        capture_impact: bool,
+    ) -> Result<crate::patch::PatchImpactReport, BundleError> {
         let host_environment = options.environment;
         let surface = self.sandbox_presentation_surface(tree);
         let environment = store
@@ -1812,6 +1954,9 @@ impl MountedBundle {
             },
             BundleReconcile::default(),
         )?;
+        let impact = capture_impact.then(|| {
+            ReloadImpact::prepare(self, Some(&prepared), tree, store, None, |_| None, |_| None)
+        });
         match prepared {
             PreparedBundleUpdate::Structure(prepared) => {
                 self.publish_reconciliation(*prepared, tree, store)
@@ -1828,7 +1973,7 @@ impl MountedBundle {
             }
         }?;
         self.host_environment = host_environment;
-        Ok(())
+        Ok(impact.map_or_else(Default::default, |impact| impact.finish(self, store)))
     }
 
     pub(crate) fn prepare_replacement(
@@ -1841,7 +1986,7 @@ impl MountedBundle {
         reconcile: BundleReconcile<'_>,
     ) -> Result<PreparedBundleUpdate, BundleError> {
         self.check_owner(tree, store)?;
-        bundle.check_app_header(options)?;
+        self.check_reload_header(bundle, options)?;
         if !reconcile.force
             && let Some(prepared) =
                 self.prepare_presentation_reload(bundle, entry, tree, store, options)
@@ -1861,6 +2006,19 @@ impl MountedBundle {
         .map(PreparedBundleUpdate::Structure)
     }
 
+    fn check_reload_header(
+        &self,
+        bundle: &FretBundle,
+        options: BundleMountOptions<'_>,
+    ) -> Result<(), BundleError> {
+        if let Some(pin) = self.host_schema_pin
+            && bundle.host_schema_hash() != Some(pin)
+        {
+            return Err(fret_loader::LoadError::BindingOrVersionMismatch.into());
+        }
+        bundle.check_app_header(options)
+    }
+
     pub(super) fn prepare_reconciliation(
         &self,
         bundle: &FretBundle,
@@ -1870,7 +2028,7 @@ impl MountedBundle {
         reconcile: BundleReconcile<'_>,
     ) -> Result<Box<PreparedReload>, BundleError> {
         self.check_owner(tree, store)?;
-        bundle.check_app_header(options)?;
+        self.check_reload_header(bundle, options)?;
         let checkpoint = store.action_interner().checkpoint();
         if let Some(scopes) = reconcile.scopes
             && self.scope_boundaries_allow_staging(scopes, tree, store, options.environment)
@@ -2122,7 +2280,12 @@ impl MountedBundle {
                     .into_iter()
                     .flat_map(|parent| std::iter::successors(Some(parent), |&id| tree.parent(id)))
                     .collect();
-                self.refresh_focus_policies(tree, store, |node| ancestors.contains(&node));
+                self.refresh_focus_policies(
+                    tree,
+                    store,
+                    |node| ancestors.contains(&node),
+                    &Default::default(),
+                );
             }
             Ok(())
         } else {
