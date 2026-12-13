@@ -1,6 +1,7 @@
 use allocation_counter::measure;
 use fret_core::layout::{
-    EdgeInsets, FlexDirection, GridTrack, LayoutPass, Length, Overflow, ScrollMode, ViewportMetrics,
+    ContainerTopology, EdgeInsets, FlexDirection, GridTrack, LayoutPass, Length, Overflow,
+    RepetitionCount, RootSizing, ScrollMode, ViewportMetrics,
 };
 use fret_core::{DirtyFlags, NodeId, NodeKind, NodeStyle, UiTree, UiValue};
 use fret_render::{BoxShadow, Color, Corners, QuadDecoration};
@@ -192,6 +193,85 @@ fn hot_style_setters_do_not_clone_authored_grid_tracks_or_decoration() {
     assert_eq!(style.background, Color::WHITE);
     assert_eq!(style.margin, EdgeInsets::ZERO);
     assert_eq!(setter_allocations.count_total, 0);
+}
+
+#[test]
+fn grid_width_and_gap_sync_reuses_warmed_explicit_tracks_without_allocations() {
+    let mut tree = UiTree::new();
+    let grid = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|style| {
+            style.topology = Some(ContainerTopology::Grid);
+            let GridTrack::Single(track) = GridTrack::length(Length::Rem(2.0)) else {
+                unreachable!()
+            };
+            style.grid_template_columns = vec![GridTrack::Repeat {
+                count: RepetitionCount::Count(3),
+                tracks: vec![track],
+                line_names: vec![vec!["cell".into()], vec!["end".into()]],
+            }];
+            style.grid_template_rows = vec![GridTrack::length(Length::Px(16.0))];
+            style.grid_auto_rows = vec![track];
+            style.grid_auto_columns = vec![track];
+            style.height = Length::Px(40.0);
+        }),
+    );
+    let update = |tree: &mut UiTree, width, gap| {
+        {
+            let mut node = tree.node_mut(grid).unwrap();
+            assert!(node.apply_property("width", &UiValue::Length(Length::Px(width))));
+            assert!(node.apply_property("gap", &UiValue::Length(Length::Px(gap))));
+        }
+        let metrics = ViewportMetrics::new([320.0, 200.0]);
+        tree.layout(LayoutPass::new(metrics).for_root(grid, RootSizing::Pane));
+        tree.clear_dirty();
+    };
+    for (width, gap) in [(120.0, 4.0), (160.0, 8.0), (120.0, 4.0)] {
+        update(&mut tree, width, gap);
+    }
+    for (width, gap) in [(160.0, 8.0), (120.0, 4.0)].into_iter().cycle().take(32) {
+        let allocations = measure(|| update(&mut tree, width, gap));
+        assert_eq!(allocations.bytes_total, 0, "{allocations:?}");
+        assert_eq!(tree.bounds(grid).unwrap().width, width);
+        assert_eq!(tree.style(grid).unwrap().gap, Length::Px(gap));
+    }
+}
+
+#[test]
+fn explicit_grid_track_reuse_preserves_viewport_dependencies() {
+    let mut tree = UiTree::new();
+    let grid = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|style| {
+            style.topology = Some(ContainerTopology::Grid);
+            style.width = Length::Px(150.0);
+            style.height = Length::Px(40.0);
+            style.grid_template_columns = vec![
+                GridTrack::length(Length::Vw(10.0)),
+                GridTrack::length(Length::Px(20.0)),
+            ];
+            style.grid_template_rows = vec![GridTrack::length(Length::Px(20.0))];
+        }),
+    );
+    let cell = NodeStyle::default().with(|style| {
+        style.width = Length::Px(10.0);
+        style.height = Length::Px(10.0);
+    });
+    tree.spawn_child(grid, NodeKind::Box, cell.clone()).unwrap();
+    let second = tree.spawn_child(grid, NodeKind::Box, cell).unwrap();
+    let layout = |tree: &mut UiTree, width| {
+        let viewport = ViewportMetrics::new([width, 200.0]);
+        tree.layout(LayoutPass::new(viewport).for_root(grid, RootSizing::Pane));
+        tree.bounds(second).unwrap().x
+    };
+    assert_eq!(layout(&mut tree, 300.0), 30.0);
+    assert!(
+        tree.node_mut(grid)
+            .unwrap()
+            .apply_property("gap", &UiValue::Length(Length::Px(5.0)))
+    );
+    assert_eq!(layout(&mut tree, 300.0), 35.0);
+    assert_eq!(layout(&mut tree, 400.0), 45.0);
 }
 
 #[test]

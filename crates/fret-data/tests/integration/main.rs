@@ -19,6 +19,7 @@ mod native_virtual_audit;
 mod property_projection_parity;
 mod resource_projection;
 mod retained_structure;
+mod scoped_reconciliation;
 mod secret_and_assets_e2e;
 mod secret_and_events_e2e;
 #[cfg(feature = "source")]

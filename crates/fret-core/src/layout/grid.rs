@@ -1,11 +1,12 @@
 use taffy::geometry::Line as SolverLine;
 use taffy::prelude::{TaffyFitContent, TaffyGridLine};
 use taffy::style::{
-    GridPlacement as SolverPlacement, GridTemplateComponent, GridTemplateRepetition,
-    LengthPercentage, MaxTrackSizingFunction, MinTrackSizingFunction, TrackSizingFunction,
+    GenericRepetition, GridPlacement as SolverPlacement, GridTemplateComponent,
+    GridTemplateRepetition, LengthPercentage, MaxTrackSizingFunction, MinTrackSizingFunction,
+    TrackSizingFunction,
 };
 
-use crate::UiValue;
+use crate::{UiValue, tree::style::GridStyle};
 
 use super::{CalcLengths, Length, LengthContext, Line, calc::numeric_length};
 
@@ -18,6 +19,16 @@ pub enum RepetitionCount {
     AutoFill,
     /// Fill the available space, collapsing unoccupied repeated tracks.
     AutoFit,
+}
+
+impl RepetitionCount {
+    fn to_solver(self) -> taffy::style::RepetitionCount {
+        match self {
+            Self::Count(count) => taffy::style::RepetitionCount::Count(count),
+            Self::AutoFill => taffy::style::RepetitionCount::AutoFill,
+            Self::AutoFit => taffy::style::RepetitionCount::AutoFit,
+        }
+    }
 }
 
 /// A grid item's placement at one end of an axis.
@@ -157,21 +168,45 @@ impl GridTrack {
                 tracks,
                 line_names,
             } => GridTemplateComponent::Repeat(GridTemplateRepetition {
-                count: match count {
-                    RepetitionCount::Count(count) => taffy::style::RepetitionCount::Count(*count),
-                    RepetitionCount::AutoFill => taffy::style::RepetitionCount::AutoFill,
-                    RepetitionCount::AutoFit => taffy::style::RepetitionCount::AutoFit,
-                },
+                count: count.to_solver(),
                 tracks: tracks
                     .iter()
                     .map(|track| track.resolve(context, explicit_grid))
                     .collect(),
-                line_names: if line_names.len() == tracks.len() + 1 {
-                    line_names.clone()
-                } else {
-                    Vec::new()
-                },
+                line_names: repeat_line_names(line_names, tracks.len()).to_vec(),
             }),
+        }
+    }
+
+    fn matches_resolved(
+        &self,
+        previous: &TemplateTrack,
+        context: LengthContext<'_>,
+        explicit_grid: bool,
+    ) -> bool {
+        let resolve = |&size: &TrackSize| Track::from(size.resolve(context, explicit_grid));
+        match (self, previous) {
+            (Self::Single(size), TemplateTrack::Single(previous)) => resolve(size) == *previous,
+            (
+                Self::Repeat {
+                    count,
+                    tracks,
+                    line_names,
+                },
+                TemplateTrack::Repeat(previous),
+            ) => {
+                let mut names = previous.lines_names();
+                count.to_solver() == previous.count
+                    && tracks
+                        .iter()
+                        .map(resolve)
+                        .eq(previous.tracks.iter().copied())
+                    && repeat_line_names(line_names, tracks.len())
+                        .iter()
+                        .all(|line| names.next().is_some_and(|previous| previous.eq(line)))
+                    && names.next().is_none()
+            }
+            _ => false,
         }
     }
 
@@ -196,6 +231,45 @@ impl GridTrack {
             Self::Repeat { .. } => None,
         }
     }
+}
+
+fn repeat_line_names(names: &[Vec<String>], tracks: usize) -> &[Vec<String>] {
+    if names.len() == tracks + 1 {
+        names
+    } else {
+        &[]
+    }
+}
+
+pub(super) fn tracks_match(
+    authored: &GridStyle,
+    previous: &GridTracks,
+    context: LengthContext<'_>,
+    explicit_grid: bool,
+) -> bool {
+    let template_matches = |tracks: &[GridTrack], previous: &[TemplateTrack]| {
+        let mut previous = previous.iter();
+        admitted_grid_tracks(tracks, explicit_grid).all(|track| {
+            previous
+                .next()
+                .is_some_and(|resolved| track.matches_resolved(resolved, context, explicit_grid))
+        }) && previous.next().is_none()
+    };
+    let resolve = |&track: &TrackSize| Track::from(track.resolve(context, explicit_grid));
+    // Resolve against the current LengthContext while comparing. This both
+    // notices viewport-relative changes and records units for the next sync.
+    template_matches(&authored.grid_template_rows, &previous.rows)
+        && template_matches(&authored.grid_template_columns, &previous.columns)
+        && authored
+            .grid_auto_rows
+            .iter()
+            .map(resolve)
+            .eq(previous.auto_rows.iter().copied())
+        && authored
+            .grid_auto_columns
+            .iter()
+            .map(resolve)
+            .eq(previous.auto_columns.iter().copied())
 }
 
 impl TrackSize {
@@ -254,10 +328,15 @@ impl TrackSize {
     }
 }
 
-pub(super) fn bounded_grid_tracks(tracks: &[GridTrack]) -> impl Iterator<Item = &GridTrack> {
+pub(super) fn admitted_grid_tracks(
+    tracks: &[GridTrack],
+    explicit_grid: bool,
+) -> impl Iterator<Item = &GridTrack> {
     let mut remaining = 64_usize;
     tracks.iter().map_while(move |track| {
-        remaining = remaining.checked_sub(track.explicit_track_count()?)?;
+        if explicit_grid {
+            remaining = remaining.checked_sub(track.explicit_track_count()?)?;
+        }
         Some(track)
     })
 }
@@ -497,7 +576,7 @@ fn cell_template(track: &'static [TrackSize]) -> &'static [TemplateTrack] {
     }
 }
 
-use super::solve::style::{LengthData, Repetition, SolverStyle, TemplateTrack, Track};
+use super::solve::style::{GridTracks, LengthData, Repetition, SolverStyle, TemplateTrack, Track};
 use taffy::style::{
     BoxGenerationMode, Dimension, GenericGridTemplateComponent, GridTemplateArea,
     LengthPercentageAuto,
@@ -732,7 +811,7 @@ pub(super) fn supplied_axes(
             )
         };
         let mut offset = 0;
-        for entry in bounded_grid_tracks(tracks) {
+        for entry in admitted_grid_tracks(tracks, true) {
             let (sizes, count) = match entry {
                 GridTrack::Single(size) => (core::slice::from_ref(size), 1),
                 GridTrack::Repeat {

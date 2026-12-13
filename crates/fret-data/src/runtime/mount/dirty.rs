@@ -131,6 +131,7 @@ struct Readers {
     paths: FxHashMap<PathId, Edges>,
     env: Edges,
     motion_preference: Edges,
+    surface_motion: Edges,
     theme: FxHashMap<usize, Edges>,
     tokens: Edges,
     token_readers: FxHashMap<Address, SmallVec<[TokenReader; 2]>>,
@@ -139,9 +140,24 @@ struct Readers {
     locale: Edges,
     prompts: Edges,
     materials: Edges,
+    handles: Edges,
+    direction_writers: FxHashSet<usize>,
     pseudo: FxHashMap<NodeId, Edges>,
     outputs: Vec<Edges>,
     parameters: FxHashMap<(usize, u16), Edges>,
+}
+
+fn environment_without_motion(
+    environment: Option<SurfaceEnvironment>,
+) -> Option<SurfaceEnvironment> {
+    environment.map(|mut environment| {
+        environment.reduced_motion = None;
+        environment
+    })
+}
+
+fn reduced_motion(environment: Option<SurfaceEnvironment>) -> Option<bool> {
+    environment.and_then(|environment| environment.reduced_motion)
 }
 
 struct Link<'a> {
@@ -260,11 +276,24 @@ impl Link<'_> {
         }
     }
 
-    fn material(&mut self, binding: super::Binding, target: Target) {
-        self.material_from(&self.mount.bundle, binding, target);
-    }
-
-    fn material_from(&mut self, bundle: &FretBundle, binding: super::Binding, target: Target) {
+    fn property_effects(
+        &mut self,
+        bundle: &FretBundle,
+        binding: super::Binding,
+        subject: usize,
+        target: Target,
+    ) {
+        use BuiltinProp::*;
+        match binding.key {
+            PropKey::Builtin(Direction) => {
+                self.readers.direction_writers.insert(subject);
+            }
+            PropKey::Builtin(
+                LabelledBy | AriaLabelledBy | AriaLabelledby | DescribedBy | AriaDescribedBy
+                | AriaDescribedby | AriaErrormessage | ForwardFocus | ClearText | DragPreview,
+            ) => push(&mut self.readers.handles, target),
+            _ => {}
+        }
         let mount = self.mount;
         if mount.bus.material_bindings.is_empty() || binding.key != PropKey::Material {
             return;
@@ -399,7 +428,7 @@ impl Link<'_> {
             {
                 self.dag_at(binding.dag, None, scope, Some(subject), target);
                 self.pooled_tokens(binding, scope, target);
-                self.material(binding, target);
+                self.property_effects(&self.mount.bundle, binding, subject, target);
             }
             for (index, record) in owner.records.iter().enumerate() {
                 if let (rom::WHEN, [dag, ..]) = (record.tag, owner.payload(record))
@@ -448,7 +477,7 @@ impl Link<'_> {
                     };
                     for &binding in &entry.owner.bindings {
                         dag(self, binding.dag);
-                        self.material_from(&layer.bundle, binding, target);
+                        self.property_effects(&layer.bundle, binding, index, target);
                         if binding.pool != 0
                             || binding.key == PropKey::Builtin(BuiltinProp::BackdropBlur)
                         {
@@ -467,6 +496,7 @@ impl Link<'_> {
                         dag(self, guard);
                     }
                     for track in entry.owner.motion.values() {
+                        self.surface_motion(track, target);
                         for input in [
                             track.duration_dag,
                             track.delay_dag,
@@ -495,6 +525,7 @@ impl Link<'_> {
         subject: usize,
         target: Target,
     ) {
+        self.surface_motion(track, target);
         for dag in [
             track.duration_dag,
             track.delay_dag,
@@ -510,6 +541,12 @@ impl Link<'_> {
             for binding in &owner.bindings {
                 self.dag_at(binding.dag, None, scope, Some(subject), target);
             }
+        }
+    }
+
+    fn surface_motion(&mut self, track: &rom::MotionTrack, target: Target) {
+        if track.flags & rom::MOTION_KEEP == 0 {
+            push(&mut self.readers.surface_motion, target);
         }
     }
 
@@ -587,12 +624,10 @@ impl Link<'_> {
                         push(&mut self.readers.env, target);
                     }
                 }
-                OP_LOAD_TOKEN if source.a < 2 => {
-                    push(&mut self.readers.env, target);
-                    if (source.a, source.b) == (1, 2) {
-                        push(&mut self.readers.motion_preference, target);
-                    }
+                OP_LOAD_TOKEN if (source.a, source.b) == (1, 2) => {
+                    push(&mut self.readers.motion_preference, target);
                 }
+                OP_LOAD_TOKEN if source.a < 2 => push(&mut self.readers.env, target),
                 OP_LOAD_TOKEN => {
                     let address = match layer {
                         Some(layer) if source.a == 2 => layer.imports.get(&source.b).copied(),
@@ -1042,10 +1077,10 @@ impl BranchInputs {
             }
         }
         self.layout = layout;
-        if self.view.0 != view.0 {
+        if environment_without_motion(self.view.0) != environment_without_motion(view.0) {
             mark(&self.readers.env);
         }
-        if self.view.2 != view.2 {
+        if self.view.2 != view.2 || reduced_motion(self.view.0) != reduced_motion(view.0) {
             mark(&self.readers.motion_preference);
         }
         self.view = view;
@@ -1164,6 +1199,8 @@ impl Endpoint {
 #[derive(Default)]
 struct Effects {
     portal_inputs: FxHashMap<NodeId, (Endpoint, Edges)>,
+    attachment_handles: FxHashSet<(usize, u64)>,
+    dynamic_attachment: bool,
     seat_inputs: FxHashMap<SeatId, (u64, Edges, Edges)>,
     removals: Option<RemovalCursor>,
     command_revision: u64,
@@ -1186,16 +1223,11 @@ impl Effects {
         }
         for &index in &mount.portal_sites {
             let site = &mount.nodes[index];
-            let endpoints = ["@portal:to", "@anchor_to:", "@anchor_to:target"]
-                .into_iter()
-                .filter_map(|property| {
-                    let prop = mount.directive_property(site, property)?;
-                    let constant = rom::literal(&mount.bundle, prop.binding.dag)?;
-                    let crate::runtime::bundle::ConstantValue::Bits(handle) = constant.value else {
-                        return None;
-                    };
-                    Some(mount.find_handle((prop.instance, handle))?.1.node)
-                });
+            let endpoints = effects.track_attachment_handles(
+                mount,
+                index,
+                &["@portal:to", "@anchor_to:", "@anchor_to:target"],
+            );
             for node in std::iter::once(site.node).chain(endpoints) {
                 for ancestor in std::iter::successors(Some(node), |&node| tree.parent(node)) {
                     let (_, readers) = effects
@@ -1212,6 +1244,9 @@ impl Effects {
                 .or_insert_with(|| (tree.input_seat_generation(seat), Edges::new(), Edges::new()));
             push(readers, index as u32);
         }
+        for &index in &mount.decorator_sites {
+            effects.track_attachment_handles(mount, index, &["@attach_to:", "@attach_to:target"]);
+        }
         for &index in &mount.focus_sites {
             let seat = mount.site_seat(index as usize);
             let (_, _, readers) = effects
@@ -1223,6 +1258,36 @@ impl Effects {
         effects.removals = (!effects.portal_inputs.is_empty()).then(|| tree.removal_cursor());
         effects.command_revision = tree.context_menu_publication_revision();
         effects
+    }
+
+    fn track_attachment_handles(
+        &mut self,
+        mount: &MountedBundle,
+        index: usize,
+        properties: &[&str],
+    ) -> SmallVec<[NodeId; 3]> {
+        use crate::runtime::bundle::ConstantValue;
+
+        properties
+            .iter()
+            .filter_map(|name| {
+                let prop = mount.directive_property(&mount.nodes[index], name)?;
+                let Some(ConstantValue::Bits(hash)) =
+                    rom::literal(&mount.bundle, prop.binding.dag).map(|constant| constant.value)
+                else {
+                    self.dynamic_attachment = true;
+                    return None;
+                };
+                // Keep the lexical lookup even when there is no live endpoint.
+                // An insertion can also shadow a resolved handle in an outer frame.
+                for frame in std::iter::successors(Some(prop.instance), |&frame| {
+                    mount.instances[frame].lexical_parent
+                }) {
+                    self.attachment_handles.insert((frame, hash));
+                }
+                mount.scoped_handle(prop.instance, hash)
+            })
+            .collect()
     }
 
     fn collect(&mut self, mount: &MountedBundle, tree: &UiTree) {
@@ -1367,6 +1432,7 @@ struct AdmissionInputs {
     locale: bool,
     layout: bool,
     motion_preference: bool,
+    surface_motion: bool,
 }
 
 impl AdmissionInputs {
@@ -1478,6 +1544,7 @@ impl AdmissionInputs {
             locale: !link.readers.locale.is_empty(),
             layout: !link.readers.layout.is_empty(),
             motion_preference: !link.readers.motion_preference.is_empty(),
+            surface_motion: !link.readers.surface_motion.is_empty(),
         }
     }
 }
@@ -1590,7 +1657,7 @@ impl Invalidation {
                     link.dag(guard.dag, Some(guard.instance), scope, target);
                 }
                 link.dag(prop.binding.dag, Some(prop.instance), scope, target);
-                link.material(prop.binding, target);
+                link.property_effects(&mount.bundle, prop.binding, index, target);
                 link.pooled_tokens(prop.binding, scope, target);
                 if prop.binding.key == PropKey::Builtin(BuiltinProp::Skin) {
                     link.skin_choices(prop.binding.dag, scope, index, target, None);
@@ -1624,7 +1691,7 @@ impl Invalidation {
                 let owner = &mount.rom.owners[&mount.instances[caller.instance].owner];
                 for record in &owner.records[caller.record..owner.records[caller.record].end] {
                     for binding in owner.refs(record) {
-                        link.material(binding, target);
+                        link.property_effects(&mount.bundle, binding, index, target);
                         link.pooled_tokens(binding, caller.theme_parent, target);
                         link.dag_at(
                             binding.dag,
@@ -1981,6 +2048,18 @@ impl Invalidation {
         self.effects.portal_inputs.keys().copied()
     }
 
+    pub(super) fn attachment_reads_handle(&self, frame: usize, hash: u64) -> bool {
+        self.effects.attachment_handles.contains(&(frame, hash))
+    }
+
+    pub(super) fn has_dynamic_attachment(&self) -> bool {
+        self.effects.dynamic_attachment
+    }
+
+    pub(super) fn projects_direction(&self, index: usize) -> bool {
+        self.readers.direction_writers.contains(&index)
+    }
+
     pub(super) fn collect_effects(&mut self, mount: &MountedBundle, tree: &UiTree) {
         self.effects.collect(mount, tree);
     }
@@ -2074,6 +2153,9 @@ impl Invalidation {
         environment: Option<SurfaceEnvironment>,
     ) -> bool {
         let includes = |path| inputs.paths.contains(&path);
+        let environment = environment.or(mount.host_environment);
+        let (before_motion, next_motion) =
+            (reduced_motion(self.view.0), reduced_motion(environment));
         (!inputs.paths.is_empty()
             && (store.staged_paths_since(0).any(includes)
                 || self
@@ -2081,9 +2163,13 @@ impl Invalidation {
                     .as_ref()
                     .is_some_and(|sub| sub.any_pending(includes))))
             || inputs.environment
-                && (environment.or(mount.host_environment) != mount.environment
-                    || self.view != Self::view(mount, tree))
-            || inputs.motion_preference && self.view.2 != tree.motion_preference_revision()
+                && (environment_without_motion(environment)
+                    != environment_without_motion(self.view.0)
+                    || self.view.1 != tree.root_direction())
+            || inputs.motion_preference
+                && (self.view.2 != tree.motion_preference_revision()
+                    || before_motion != next_motion)
+            || inputs.surface_motion && (before_motion == Some(true)) != (next_motion == Some(true))
             || inputs.locale
                 && self
                     .locale
@@ -2183,11 +2269,16 @@ impl Invalidation {
                     self.work.extend(readers);
                 }
             });
-        if self.view.0 != view.0 {
+        if environment_without_motion(self.view.0) != environment_without_motion(view.0) {
             self.work.extend(&self.readers.env);
         }
-        if self.view.2 != view.2 {
+        let (before_motion, next_motion) = (reduced_motion(self.view.0), reduced_motion(view.0));
+        if self.view.2 != view.2 || before_motion != next_motion {
             self.work.extend(&self.readers.motion_preference);
+        }
+        // Core already settles live playheads for its own preference revision.
+        if (before_motion == Some(true)) != (next_motion == Some(true)) {
+            self.work.extend(&self.readers.surface_motion);
         }
         self.view = view;
         if let Some(current) = &mut self.locale {
@@ -2312,6 +2403,10 @@ impl Invalidation {
 
     pub(super) fn mark_node(&mut self, index: usize) {
         self.work.nodes.insert(index);
+    }
+
+    pub(super) fn scoped_handles_changed(&mut self) {
+        self.work.extend(&self.readers.handles);
     }
 
     pub(super) fn collect_query_definitions(&mut self, queries: &mut super::queries::Queries) {

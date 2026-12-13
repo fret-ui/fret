@@ -10,7 +10,6 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHasher};
 use slotmap::{Key, KeyData, SecondaryMap, SparseSecondaryMap};
 use smallvec::SmallVec;
 use taffy::geometry::{Rect as Edges, Size};
-use taffy::prelude::Style as TaffyStyle;
 use taffy::style::{
     CalcHandle, Contain, Dimension, Display as TaffyDisplay, LengthPercentage,
     LengthPercentageAuto, Overflow,
@@ -1141,8 +1140,8 @@ impl Solve<'_> {
             })
             .unwrap_or_default();
         let direction = entry.direction.unwrap_or_default();
-        let (mut style, mut units): (TaffyStyle, _) = self.authored.to_taffy(
-            node,
+        let (mut style, mut units, shared_tracks) = self.authored.to_taffy(
+            (node, self.styles.style(entry.style)),
             direction,
             self.viewport,
             gutters(entry.measured),
@@ -1170,7 +1169,7 @@ impl Solve<'_> {
         let after = self.split.contribution(node, row);
         self.split
             .update_parents(self.nodes, entry.parent, before, after);
-        let style = Style::from(style);
+        let style = Style::from_layout(style, shared_tracks);
         let row = &mut self.nodes[node];
         row.reads_parent(&style);
         let (id, changed) = self.styles.sync(node, row.style, style, true);

@@ -20,6 +20,7 @@ use super::{BundleError, DataStore, MountedBundle, mount_error, overlay, rom, tr
 pub(super) enum PortalBinding {
     #[default]
     Parked,
+    Closed,
     SeatRetired,
     Controlled,
     Open {
@@ -149,7 +150,14 @@ impl MountedBundle {
                     continue;
                 }
                 tree.park_layer(id).map_err(tree_error)?;
-                self.portal_bindings.insert(id, PortalBinding::Parked);
+                self.portal_bindings.insert(
+                    id,
+                    if authored_open {
+                        PortalBinding::Parked
+                    } else {
+                        PortalBinding::Closed
+                    },
+                );
                 continue;
             }
             let prior = self.portal_bindings.get(&id);

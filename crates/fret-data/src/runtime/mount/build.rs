@@ -346,6 +346,7 @@ struct Site {
     theme_parent: Option<usize>,
     parent_node: NodeId,
     parent_identity: Option<u64>,
+    boundary_input_role: Option<SmolStr>,
     scope: Option<usize>,
     gates: SmallVec<[Guard; 2]>,
     depth: usize,
@@ -428,6 +429,7 @@ struct FinishComponent {
     callee: u16,
     instance: usize,
     before: usize,
+    first_scope: usize,
     body: Option<usize>,
     handle: Option<SmolStr>,
     projects_directives: bool,
@@ -532,6 +534,7 @@ impl MountedBundle {
                 theme_parent: None,
                 parent_node: root,
                 parent_identity: None,
+                boundary_input_role: None,
                 scope: None,
                 gates: SmallVec::new(),
                 depth: 0,
@@ -671,6 +674,9 @@ impl MountedBundle {
                 theme_parent: None,
                 parent_node: build.mount.root,
                 parent_identity: scope.parent.map(|parent| current.nodes[parent].identity),
+                boundary_input_role: scope
+                    .parent
+                    .and_then(|parent| current.nodes[parent].input_role.clone()),
                 scope: None,
                 ..scope.site.clone()
             };
@@ -1829,6 +1835,7 @@ impl Build<'_> {
             callee,
             instance,
             before,
+            first_scope: self.scopes.len(),
             body,
             handle,
             projects_directives,
@@ -1844,6 +1851,7 @@ impl Build<'_> {
             callee,
             instance,
             before,
+            first_scope,
             body,
             handle,
             projects_directives,
@@ -1872,7 +1880,14 @@ impl Build<'_> {
                 "component directive requires one retained root",
             ));
         }
-        self.link_call_parts(index, &site, instance, before)?;
+        self.link_call_parts(index, &site, instance, before, first_scope)?;
+        if handle.is_some() || body.is_some() {
+            // The caller binds its handle and wrapped events to the first
+            // retained root, including when the component currently has none.
+            for scope in &mut self.scopes[first_scope..] {
+                scope.local &= scope.expansion.nodes.start != before;
+            }
+        }
         if let Some(body) = body
             && self.mount.nodes.len() > before
             && self
@@ -2059,9 +2074,10 @@ impl Build<'_> {
                 }
                 Some(SmolStr::new(role.as_ref()))
             }
-            _ => site
-                .parent
-                .and_then(|parent| self.mount.nodes[parent].input_role.clone()),
+            _ => site.parent.map_or_else(
+                || site.boundary_input_role.clone(),
+                |parent| self.mount.nodes[parent].input_role.clone(),
+            ),
         };
         let has_theme = props
             .iter()
@@ -2252,6 +2268,7 @@ impl Build<'_> {
         site: &Site,
         callee: usize,
         root: usize,
+        first_scope: usize,
     ) -> Result<(), BundleError> {
         let frame = &self.mount.instances[site.instance];
         let caller = frame.state_scope;
@@ -2272,6 +2289,17 @@ impl Build<'_> {
                     }))
             })
             .collect();
+        let links_parts = records.iter().any(|(_, record)| {
+            matches!(record.tag, rom::EXPORT_PART | rom::OVERRIDE_PART)
+                || record.tag == rom::PART && !owner.payload(record).is_empty()
+        });
+        if !records.is_empty() {
+            for scope in &mut self.scopes[first_scope..] {
+                // Forwarding and overrides can see any callee endpoint. A
+                // direct part or command context is attached to the root.
+                scope.local &= !links_parts && scope.expansion.nodes.start != root;
+            }
+        }
         for (index, record) in records {
             if record.tag == rom::COMMAND_CONTEXT {
                 if let Some(node) = self.mount.nodes.get_mut(root) {

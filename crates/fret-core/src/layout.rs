@@ -1,13 +1,13 @@
 //! Incremental layout with a persistent Taffy mirror and per-solve leaf measurements.
 
-use std::cell::Cell;
+use std::{cell::Cell, sync::Arc};
 
 use bitflags::bitflags;
 use fret_render::{FontScope, Rect, UiSurface};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use slotmap::{SlotMap, SparseSecondaryMap};
-use solve::style::SolverStyle;
+use solve::style::{GridTracks, SolverStyle};
 use taffy::CoreStyle;
 use taffy::geometry::{Point, Rect as SolverEdges, Size as SolverSize};
 use taffy::prelude::{Style, auto, length};
@@ -903,6 +903,16 @@ impl Length {
     }
 }
 
+impl SolverStyle {
+    fn from_layout(style: Style, shared_tracks: Option<Arc<GridTracks>>) -> Self {
+        let mut solved = Self::from(style);
+        if shared_tracks.is_some() {
+            solved.grid = shared_tracks;
+        }
+        solved
+    }
+}
+
 impl StyleColumns {
     pub(crate) fn layout_border(
         &self,
@@ -1007,13 +1017,13 @@ impl StyleColumns {
 
     fn to_taffy(
         &self,
-        id: NodeId,
+        (id, previous): (NodeId, &SolverStyle),
         direction: Direction,
         viewport: ViewportMetrics,
         auto_gutters: [bool; 2],
         parent: ParentPlacement,
         query: ContainerQueryLayout,
-    ) -> (Style, UnitFlags) {
+    ) -> (Style, UnitFlags, Option<Arc<GridTracks>>) {
         let layout = &self.layout[id];
         let flags = &self.flags[id];
         if flags.display_for_query(query.display) == Display::Contents {
@@ -1023,6 +1033,7 @@ impl StyleColumns {
                     ..Style::DEFAULT
                 },
                 UnitFlags::empty(),
+                None,
             );
         }
         let units = Cell::default();
@@ -1067,16 +1078,9 @@ impl StyleColumns {
         );
         let explicit_grid = topology == Some(ContainerTopology::Grid);
         let tracks = |tracks: &[GridTrack]| {
-            if explicit_grid {
-                grid::bounded_grid_tracks(tracks)
-                    .map(|track| track.resolve(context, true))
-                    .collect()
-            } else {
-                tracks
-                    .iter()
-                    .map(|track| track.resolve(context, false))
-                    .collect()
-            }
+            grid::admitted_grid_tracks(tracks, explicit_grid)
+                .map(|track| track.resolve(context, explicit_grid))
+                .collect()
         };
         let auto_tracks = |tracks: &[TrackSize]| {
             tracks
@@ -1085,6 +1089,10 @@ impl StyleColumns {
                 .collect()
         };
         let grid = if cell { None } else { self.grid_style(id) };
+        let shared_tracks = previous.grid.as_ref().filter(|tracks| {
+            grid.is_some_and(|grid| grid::tracks_match(grid, tracks, context, explicit_grid))
+        });
+        let grid = grid.filter(|_| shared_tracks.is_none());
         let normal_to_start = |alignment: AlignItems| {
             if topology.is_some() && alignment == AlignItems::NORMAL {
                 AlignItems::START
@@ -1291,7 +1299,7 @@ impl StyleColumns {
             }
         }
         (style.overflow, style.scrollbar_width) = self.solver_overflow(id, auto_gutters);
-        (style, units.get())
+        (style, units.get(), shared_tracks.cloned())
     }
 
     fn solver_overflow(
@@ -2165,8 +2173,8 @@ impl LayoutState {
                     .unwrap_or_default();
                 let entry = &mut nodes[node];
                 let direction = entry.direction.unwrap_or(root_direction);
-                let (mut style, mut units) = styles.to_taffy(
-                    node,
+                let (mut style, mut units, shared_tracks) = styles.to_taffy(
+                    (node, resolved.style(entry.style)),
                     direction,
                     viewport,
                     gutters(entry.measured),
@@ -2184,7 +2192,7 @@ impl LayoutState {
                         |handle, basis| resolved.calc(&styles.calcs, handle, basis),
                     );
                 }
-                let style = SolverStyle::from(style);
+                let style = SolverStyle::from_layout(style, shared_tracks);
                 entry.reads_parent(&style);
                 let baseline = style.display != taffy::Display::None
                     && !entry.contents

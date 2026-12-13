@@ -11,9 +11,9 @@ use smallvec::SmallVec;
 use smol_str::SmolStr;
 
 use super::{
-    BundleError, BundleMountOptions, DataStore, FretBundle, MountedBundle, NodeId, UiTree, UiValue,
-    VirtualAdapterSnapshot, VirtualAdapters, WriteTarget,
-    build::{VirtualRow, VirtualWindow, site_identity, virtual_row_identity},
+    BundleError, BundleMountOptions, DataStore, FretBundle, Instance, MountedBundle, NodeId,
+    UiTree, UiValue, VirtualAdapterSnapshot, VirtualAdapters, WriteTarget,
+    build::{ScopeSelection, VirtualRow, VirtualWindow, site_identity, virtual_row_identity},
     rom, tree_error,
     virtual_window::{
         AdmittedItems, EditPin, EditPins, ReadingView, WindowGeometry, WindowTracks, admit_window,
@@ -23,6 +23,31 @@ use super::{
 
 mod scoped;
 pub(super) use scoped::ScopeScratch;
+
+fn reads_lexical_direction(
+    bundle: &FretBundle,
+    frame: &Instance,
+    crosses_boundary: impl Fn(Option<usize>) -> bool,
+) -> bool {
+    frame
+        .actuals
+        .iter()
+        .map(|actual| (actual.theme_parent, actual.binding))
+        .chain(frame.live_bindings.iter().map(|live| {
+            let (_, anchor, binding) = live.input(None);
+            (anchor, binding)
+        }))
+        .any(|(anchor, binding)| {
+            crosses_boundary(anchor)
+                && bundle.dag(binding.dag).is_some_and(|dag| {
+                    dag.sources().any(|source| {
+                        source.opcode == fret_loader::OP_LOAD_TOKEN
+                            && source.a == 0
+                            && matches!(source.b, 4 | 5 | 8)
+                    })
+                })
+        })
+}
 
 #[derive(Default)]
 struct ReloadPlan {
@@ -1540,7 +1565,9 @@ impl MountedBundle {
 
     pub(super) fn reap_exit_removals(&mut self, tree: &mut UiTree, store: &mut DataStore) {
         self.exit_removals.retain(|&node| {
-            if tree.is_exiting_snapshot(node) {
+            if tree.is_exiting_snapshot(node)
+                || crate::store::in_closing_layer(tree, node, store.closing_layers())
+            {
                 true
             } else {
                 retire_subtree(tree, store, node);
@@ -1866,10 +1893,17 @@ impl MountedBundle {
         self.check_owner(tree, store)?;
         bundle.check_app_header(options)?;
         let checkpoint = store.action_interner().checkpoint();
-        if let Some(scopes) = reconcile.scopes {
+        if let Some(scopes) = reconcile.scopes
+            && self.scope_boundaries_allow_staging(scopes, tree, store, options.environment)
+        {
             let scoped = self
                 .prepare_scoped((tree, store), options, reconcile, scopes)
                 .and_then(|mut prepared| {
+                    if prepared.as_ref().is_some_and(|prepared| {
+                        self.scope_changes_external_links(scopes, &prepared.candidate)
+                    }) {
+                        return Ok(None);
+                    }
                     if reconcile.admission != ReconcileAdmission::Deferred
                         && let Some(prepared) = &mut prepared
                     {
@@ -1924,6 +1958,77 @@ impl MountedBundle {
             store.action_interner_mut().rollback(checkpoint);
         }
         prepared
+    }
+
+    fn scope_boundaries_allow_staging(
+        &self,
+        selection: ScopeSelection<'_>,
+        tree: &UiTree,
+        store: &DataStore,
+        environment: Option<crate::SurfaceEnvironment>,
+    ) -> bool {
+        let dirty = self.invalidation.as_ref();
+        if dirty.is_some_and(|dirty| {
+            // Standalone flushes can close a layer in the same update as a
+            // structural change, before any exit snapshot exists.
+            dirty.has_dynamic_attachment()
+                || dirty.needs_portal_admission(self, tree, store, environment)
+        }) || selection.frames.iter().any(|&frame| {
+            let instance = &self.instances[frame];
+            reads_lexical_direction(&self.bundle, instance, |anchor| anchor.is_some())
+        }) {
+            return false;
+        }
+        selection.indices.iter().all(|&scope| {
+            let parent = self.scopes[scope].parent;
+            let node = parent.map_or(self.root, |parent| self.nodes[parent].node);
+            // The staged range lacks its controller's other parts, a live
+            // exit ancestor's snapshot, and pending lexical direction overrides.
+            self.part_owner_index(parent).is_none()
+                && !tree.is_exiting_snapshot(node)
+                && !crate::store::in_closing_layer(tree, node, &self.closing_layers)
+                && !crate::store::in_closing_layer(tree, node, store.closing_layers())
+                && std::iter::successors(Some(node), |&node| tree.parent(node)).all(|node| {
+                    tree.authored_layout_direction(node)
+                        .is_none_or(|direction| {
+                            direction == fret_core::layout::LayoutDirection::Inherit
+                        })
+                        && self.node_index(node).is_none_or(|index| {
+                            dirty.is_none_or(|dirty| !dirty.projects_direction(index))
+                        })
+                })
+        })
+    }
+
+    fn scope_changes_external_links(
+        &self,
+        selection: ScopeSelection<'_>,
+        candidate: &Self,
+    ) -> bool {
+        // A new handle in a surviving lexical frame can resolve an attachment
+        // whose directive lies outside the staged range, including a parked portal.
+        self.invalidation.as_ref().is_some_and(|dirty| {
+            selection
+                .frames
+                .iter()
+                .zip(&candidate.instances)
+                .any(|(&live, staged)| {
+                    staged
+                        .handles
+                        .keys()
+                        .any(|&hash| dirty.attachment_reads_handle(live, hash))
+                })
+        }) || selection
+            .indices
+            .iter()
+            .any(|&scope| self.scopes[scope].parent.is_some())
+            && candidate.instances[selection.frames.len()..]
+                .iter()
+                .any(|instance| {
+                    // A missing staged anchor here represents the lexical boundary.
+                    // Keep value bindings that read it in the complete candidate.
+                    reads_lexical_direction(&candidate.bundle, instance, |anchor| anchor.is_none())
+                })
     }
 
     pub(crate) fn admit_mount_reconciliation(
@@ -2030,6 +2135,9 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         if prepared.plan.scoped.is_some() {
             let parents = std::mem::take(&mut prepared.plan.scope_parents);
+            if let Some(dirty) = &mut self.invalidation {
+                dirty.scoped_handles_changed();
+            }
             self.commit_scoped(prepared, tree, store)?;
             if !self.focus_policy_sites.is_empty() {
                 let ancestors: FxHashSet<_> = parents
@@ -2374,6 +2482,23 @@ impl MountedBundle {
         }
 
         let mut closing_layers = SmallVec::new();
+        // An authored close can freeze a retained portal in this commit,
+        // before any of its removed descendants are eligible for retirement.
+        for &index in &candidate.portal_sites {
+            if matches!(
+                candidate.portal_bindings.get(&candidate.nodes[index].node),
+                Some(super::portal_binding::PortalBinding::Closed)
+            ) && let Some(prior) = previous[index]
+            {
+                let root = self.nodes[prior].node;
+                if tree.layer_open_generation(root).is_some()
+                    && tree.can_retain_exit(root)
+                    && !self.foreign_portal_opening(root, tree)
+                {
+                    closing_layers.push(root);
+                }
+            }
+        }
         for layer in tree.layers().paint_order() {
             let root = layer.root;
             if tree.layer_open_generation(root).is_none() || !tree.can_retain_exit(root) {
@@ -2622,6 +2747,9 @@ impl MountedBundle {
             let _ = tree.retire_layer(node);
         }
         plan.reverse_exits(self, tree);
+        // Reversals thaw existing snapshots here. This plan's pending removals
+        // stay attached until its newly closing layers establish their snapshots.
+        self.reap_exit_removals(tree, store);
         candidate.closing_layers = plan.closing_layers;
         let reset_sessions = plan.reset_sessions;
         let window_nodes = plan.window_nodes;
