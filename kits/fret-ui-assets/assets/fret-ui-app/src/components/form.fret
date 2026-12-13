@@ -1,7 +1,7 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { ButtonSkin, ButtonSizeSkin } from "./button.fret"
+import { AppTextSkin, ButtonSkin, ButtonSizeSkin } from "./button.fret"
 
 const click_cue: AssetRef<Cue> = "cues/click.wav"
 
@@ -19,6 +19,7 @@ export component Form(
         key: "form",
         w: 100%,
         gap: $AppTokens.space.md,
+        skin: AppTextSkin,
         ...root,
         disabled: disabled,
         cue_asset: click_cue,

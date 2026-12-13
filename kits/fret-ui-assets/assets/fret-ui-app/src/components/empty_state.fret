@@ -1,6 +1,8 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
+import { AppTextSkin } from "./button.fret"
+
 import { Icon, Icons } from "@fret_ui/icons"
 
 import { Kbd } from "./kbd.fret"
@@ -19,6 +21,7 @@ export component EmptyState(
         pad: compact ? $AppTokens.space.sm : $AppTokens.space.xl,
         align_x: .center,
         gap: $AppTokens.space.sm,
+        skin: AppTextSkin,
         text_style: $AppTokens.font.body,
         ...root,
         role: .status,

@@ -8,7 +8,14 @@ export import "./support/themes/index.fret"
 
 export component Story() {
     state tags: List<RowKey> = [1u64, 3u64]
-    col(w: 100%, h: clamp(100vh, .fit, .unbounded), pad: 24dp, bg: $AppTokens.surface.base) {
+    col(
+        w: 100%,
+        h: clamp(100vh, .fit, .unbounded),
+        pad: 24dp,
+        bg: $AppTokens.surface.base,
+        color: $AppTokens.text.primary,
+        text_style: $AppTokens.font.body,
+    ) {
         TagInput(
             label: "Project tags",
             placeholder: "Find a tag",

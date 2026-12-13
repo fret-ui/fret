@@ -3,7 +3,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { AppControl } from "./button.fret"
+import { AppTextSkin, AppControl } from "./button.fret"
 
 import {
     OverlaySurfaceSkin,
@@ -40,7 +40,7 @@ export component Tooltip(
     warm_group: String = "",
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    col(key: message == "" ? "tooltip" : "tooltip_host", w: .fit, ...root)
+    col(key: message == "" ? "tooltip" : "tooltip_host", w: .fit, skin: AppTextSkin, ...root)
         as export part root: Skin<Paint> {
         if message == "" {
             HoverTrigger(label: trigger_label, attached: attached)
@@ -118,6 +118,7 @@ export component HoverCard(
     col(
         key: "hover_card",
         w: .fit,
+        skin: AppTextSkin,
         ...root,
         delay: delay,
         close_delay: close_delay,

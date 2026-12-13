@@ -1,6 +1,8 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
+import { AppTextSkin } from "./button.fret"
+
 export skin PanelSkin {
     pad: $AppTokens.space.lg
     gap: $AppTokens.space.md
@@ -33,7 +35,8 @@ export component Frame(
     description: String = "",
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    col(w: 100%, gap: $AppTokens.space.md, ...root) as export part root: Skin<Paint, Typography> {
+    col(w: 100%, gap: $AppTokens.space.md, skin: AppTextSkin, ...root)
+        as export part root: Skin<Paint, Typography> {
         slot header {
             if title != "" || description != "" {
                 FrameHeading(title: title, description: description)

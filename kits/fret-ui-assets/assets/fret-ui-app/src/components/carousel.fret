@@ -1,7 +1,7 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppControl } from "./button.fret"
+import { AppTextSkin, AppControl } from "./button.fret"
 
 import { Icons } from "@fret_ui/icons"
 
@@ -29,6 +29,7 @@ export component Carousel(
     col &carousel(
         w: 100%,
         gap: $AppTokens.space.sm,
+        skin: AppTextSkin,
         text_style: $AppTokens.font.body,
         ...root,
         page <=> page,

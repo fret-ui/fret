@@ -1,7 +1,7 @@
 @fret(1)
 import "./core.fret"
 
-import { AppControl, ButtonSizeSkin, ButtonSkin } from "./components/button.fret"
+import { AppTextSkin, AppControl, ButtonSizeSkin, ButtonSkin } from "./components/button.fret"
 
 import { ChoiceControlSkin } from "./components/checkbox.fret"
 
@@ -694,8 +694,14 @@ export component Gallery(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     state section: RowKey? = 1
-    col(w: 100%, h: 100%, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body, ...root)
-        as export part root: Skin<Paint, Typography> {
+    col(
+        w: 100%,
+        h: 100%,
+        bg: $AppTokens.surface.base,
+        skin: AppTextSkin,
+        text_style: $AppTokens.font.body,
+        ...root,
+    ) as export part root: Skin<Paint, Typography> {
         flow(
             w: 100%,
             dir: .row,

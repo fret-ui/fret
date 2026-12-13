@@ -5,7 +5,7 @@ import { AppDensityTokens } from "../themes/comfortable.fret"
 
 import { Icons } from "@fret_ui/icons"
 
-import { FocusSkin } from "./button.fret"
+import { AppTextSkin, FocusSkin } from "./button.fret"
 
 export(package) skin EditorInk {
     color: $AppTokens.text.primary
@@ -58,6 +58,7 @@ export component Field(
         key: "field",
         w: 100%,
         gap: $AppTokens.space.xs,
+        skin: AppTextSkin,
         text_style: $AppTokens.font.body,
         ...root,
         a11y_label: label,

@@ -3,7 +3,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { AppControl, ButtonSkin, ButtonSizeSkin, PressButton } from "./button.fret"
+import { AppTextSkin, AppControl, ButtonSkin, ButtonSizeSkin, PressButton } from "./button.fret"
 
 import {
     OverlaySurfaceSkin,
@@ -44,6 +44,7 @@ export component Dialog(
         key: presentation == .Embedded ? "dialog" : null,
         w: 100%,
         gap: $AppTokens.space.sm,
+        skin: AppTextSkin,
         ...root,
     ) as export part root: Skin<Paint> {
         if presentation == .Modal {

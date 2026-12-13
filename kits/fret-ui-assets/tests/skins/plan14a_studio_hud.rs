@@ -1589,11 +1589,18 @@ fn radial_pointer_uses_deadzone_and_angle_even_over_labels() {
     let east = labelled(&ui, "East");
     let [center_x, center_y] = point(&ui, wheel);
     let east_bounds = ui.tree.visual_bounds(east).unwrap();
-    assert!(east_bounds.contains(center_x + 15.0, center_y));
-    radial_click(&mut ui, wheel, [15.0, 0.0]);
+    // Both probes stay inside the East label and the Euclidean deadzone (r < 22);
+    // the second also exceeds a Manhattan radius (17 + 12 > 22) to prove circular deadzone geometry.
+    assert!(east_bounds.contains(center_x + 18.0, center_y));
+    radial_click(&mut ui, wheel, [18.0, 0.0]);
     assert!(triggers(&mut ui).is_empty());
-    assert!(east_bounds.contains(center_x + 11.0, center_y + 13.0));
-    radial_click(&mut ui, wheel, [11.0, 13.0]);
+    assert!(17.0_f32.hypot(12.0) < 22.0 && 17.0 + 12.0 > 22.0);
+    assert!(east_bounds.contains(center_x + 17.0, center_y + 12.0));
+    radial_click(&mut ui, wheel, [17.0, 12.0]);
+    assert!(triggers(&mut ui).is_empty());
+    // Also verify a South-sector probe inside the circular deadzone (angle ~54.8 deg, r ~20.81 < 22).
+    assert!(12.0_f32.hypot(17.0) < 22.0 && 12.0 + 17.0 > 22.0);
+    radial_click(&mut ui, wheel, [12.0, 17.0]);
     assert!(triggers(&mut ui).is_empty());
     radial_click(&mut ui, wheel, [37.0, 38.0]);
     assert_eq!(

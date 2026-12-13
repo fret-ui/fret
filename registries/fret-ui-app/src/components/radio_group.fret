@@ -1,6 +1,8 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
+import { AppTextSkin } from "./button.fret"
+
 import { ChoiceItem } from "./select.fret"
 
 import { ChoiceControlSkin } from "./checkbox.fret"
@@ -21,6 +23,7 @@ export component RadioGroup(
         key: "radio_options",
         w: 100%,
         gap: $AppTokens.space.xs,
+        skin: AppTextSkin,
         ...root,
         value <=>? selected,
         orientation: orientation,

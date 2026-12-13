@@ -3,7 +3,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { Icons } from "@fret_ui/icons"
 
-import { Button, PressButton } from "./button.fret"
+import { AppTextSkin, Button, PressButton } from "./button.fret"
 
 fn page_window(current: Int, last: Int) -> List<Int> {
     last <= 7 ? [1, 2, 3, 4, 5, 6, 7] : current <= 4 ? [1, 2, 3, 4, 5, -2, last] : current >= last - 3 ? [
@@ -34,6 +34,7 @@ export component Pagination(
         dir: .row,
         wrap: true,
         gap: $AppTokens.space.sm,
+        skin: AppTextSkin,
         text_style: $AppTokens.font.body,
         ...root,
         role: .navigation,

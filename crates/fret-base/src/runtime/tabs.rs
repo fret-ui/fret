@@ -1181,6 +1181,9 @@ impl BaseRuntime {
                 self.release_tab_close_widths(tree, id);
             }
         }
+        for &id in &self.indicators {
+            sync_indicator(&mut self.controls, &mut self.timed, tree, id);
+        }
     }
 
     pub(crate) fn sync_control_hover_after_layout(&mut self, tree: &mut UiTree) {
@@ -1189,42 +1192,6 @@ impl BaseRuntime {
         }
         self.reconcile_menu_pointer_focus(tree);
         self.sync_paused_toasts(tree);
-        let indicators: smallvec::SmallVec<[_; 4]> = self.indicators.iter().copied().collect();
-        for id in indicators {
-            self.sync_indicator(tree, id);
-        }
-    }
-
-    fn sync_indicator(&mut self, tree: &mut UiTree, id: ControlId) {
-        let control = &mut self.controls[id];
-        let Some(node) = control.part(INDICATOR) else {
-            return;
-        };
-        let Behavior::Tabs(tabs) = &mut control.behavior else {
-            return;
-        };
-        let header = tabs.selected_tab().map(|tab| tab.header);
-        let valid = header
-            .and_then(|header| {
-                tabs.indicator
-                    .sync_target(tree, node, header, tabs.orientation)
-            })
-            .is_some();
-        tree.set_control_hidden(node, !valid);
-        if !valid {
-            tabs.indicator.clear(tree);
-        }
-        if tabs.indicator.moving() {
-            if !self
-                .timed
-                .schedule_motion(tree, id, node, WakeReason::Animation)
-            {
-                tabs.indicator.settle();
-            }
-        } else {
-            self.timed.remove(&id);
-        }
-        tabs.indicator.apply_paint(tree, node);
     }
 
     pub(super) fn advance_tabs(&mut self, tree: &mut UiTree, id: ControlId, elapsed: Duration) {
@@ -1250,6 +1217,40 @@ impl BaseRuntime {
             self.timed.remove(&id);
         }
     }
+}
+
+fn sync_indicator(
+    controls: &mut slotmap::SlotMap<ControlId, ControlState>,
+    timed: &mut super::timers::TimedControls,
+    tree: &mut UiTree,
+    id: ControlId,
+) {
+    let control = &mut controls[id];
+    let Some(node) = control.part(INDICATOR) else {
+        return;
+    };
+    let Behavior::Tabs(tabs) = &mut control.behavior else {
+        return;
+    };
+    let header = tabs.selected_tab().map(|tab| tab.header);
+    let valid = header
+        .and_then(|header| {
+            tabs.indicator
+                .sync_target(tree, node, header, tabs.orientation)
+        })
+        .is_some();
+    tree.set_control_hidden(node, !valid);
+    if !valid {
+        tabs.indicator.clear(tree);
+    }
+    if tabs.indicator.moving() {
+        if !timed.schedule_motion(tree, id, node, WakeReason::Animation) {
+            tabs.indicator.settle();
+        }
+    } else {
+        timed.remove(&id);
+    }
+    tabs.indicator.apply_paint(tree, node);
 }
 
 fn candidate_tab_key(store: &mut DataStore, part: &ControllerCandidate<'_>) -> Option<RowKey> {

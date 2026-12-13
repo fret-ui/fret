@@ -1,7 +1,7 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppControl } from "./button.fret"
+import { AppTextSkin, AppControl } from "./button.fret"
 
 import { OverlaySurfaceSkin, OverlayTitleSkin, OverlayDescriptionSkin } from "./overlay_motion.fret"
 
@@ -172,6 +172,7 @@ export component Sheet(
         key: "sheet",
         w: 100%,
         gap: $AppTokens.space.sm,
+        skin: AppTextSkin,
         ...root,
         open <=>? open,
         trigger_wrapper: attached,
@@ -225,6 +226,7 @@ export component Drawer(
         key: "drawer",
         w: 100%,
         gap: $AppTokens.space.sm,
+        skin: AppTextSkin,
         ...root,
         open <=>? open,
         trigger_wrapper: attached,

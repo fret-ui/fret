@@ -22,7 +22,10 @@ use fret_data::{
 use fret_render::{DrawCmd, GlyphRunSource, Rect};
 use fret_test::{Finder, FretTester};
 use fret_tooling::{
-    oracle::{LayoutInput, LayoutIssueKind, LayoutPolicy, inspect_layout_in_viewport},
+    oracle::{
+        LayoutInput, LayoutIssueKind, LayoutPolicy, OracleVerdict, TextContrastInput,
+        TextContrastPaint, inspect_layout_in_viewport, inspect_text_contrast,
+    },
     standard_tags,
 };
 
@@ -1119,4 +1122,302 @@ export component Scene() {
         assert_ne!(colors[1], colors[2]);
         assert_ne!(colors[0], colors[2]);
     }
+}
+
+fn assert_drawlist_text_contrast(
+    ui: &mut FretTester,
+    viewport: [u32; 2],
+    context: &str,
+    high_contrast: bool,
+) {
+    let root = ui.root();
+    let backdrop = ui
+        .tree
+        .style(root)
+        .map(|style| style.background)
+        .filter(|color| color.a >= 0.999)
+        .unwrap_or(fret_render::Color::WHITE);
+    let viewport_rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: viewport[0] as f32,
+        height: viewport[1] as f32,
+    };
+    let draw = ui.draw_list().clone();
+    let paint = {
+        let (tree, text) = ui.tree_and_text_cache();
+        TextContrastPaint::capture(tree, root, text, &draw, 1.0, viewport_rect, backdrop)
+    };
+    let empty_uris = std::collections::BTreeMap::new();
+    let mut checked = 0usize;
+    let mut violations = Vec::new();
+    for id in ui.tree.node_ids() {
+        let Some(finding) = inspect_text_contrast(TextContrastInput {
+            tree: &ui.tree,
+            node: id,
+            source: None,
+            file_uris: &empty_uris,
+            viewport: viewport_rect,
+            paint: &paint,
+            root_font_size: 16.0,
+            high_contrast,
+        }) else {
+            continue;
+        };
+        if finding.verdict == OracleVerdict::Pass {
+            checked += 1;
+        } else if finding.verdict == OracleVerdict::Fail {
+            checked += 1;
+            let label = ui
+                .tree
+                .text_content(id)
+                .map(|t| t.as_str().to_owned())
+                .unwrap_or_default();
+            violations.push(format!("{label:?}: {:?}", finding.measurements));
+        }
+    }
+    assert!(
+        checked > 0,
+        "{context}: contrast oracle found zero enforceable text samples"
+    );
+    assert!(
+        violations.is_empty(),
+        "{context}: DrawList WCAG text contrast failures ({checked} checked):\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn official_galleries_keep_readable_text_contrast_across_all_themes() {
+    for (label, theme_file, theme_expr, high_contrast) in [
+        ("app/light", "light.fret", "light", false),
+        ("app/dark", "dark.fret", "dark", false),
+        (
+            "app/high-contrast",
+            "high_contrast.fret",
+            "high_contrast",
+            true,
+        ),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+
+import {{ {theme_expr} }} from "@fret_ui/app/themes/{theme_file}"
+import {{ Gallery }} from "@fret_ui/app/gallery.fret"
+
+export component Scene() {{
+    Gallery(w: 100%, h: 100%) @theme(apply: {theme_expr})
+}}
+"#
+        );
+        let mut ui = mount_cpu_scene(&source, [1220, 860], Direction::Ltr, 1.0);
+        if high_contrast {
+            let root = ui.root();
+            let mut env = SurfaceEnvironment::new(ViewportMetrics::new([1220.0, 860.0]), 96.0, 1.0);
+            env.reduced_motion = Some(true);
+            env.high_contrast = true;
+            ui.store.set_surface_metrics(&ui.tree, root, env);
+            ui.pump(Duration::ZERO).unwrap();
+        }
+        let [group] = Finder::Label("Gallery section")
+            .and(Finder::Role(SemanticsRole::RadioGroup))
+            .find(&ui.snapshot())
+            .try_into()
+            .expect("Gallery section RadioGroup");
+        let section_path = ui
+            .mounted()
+            .unwrap()
+            .write_binding(group, "value")
+            .expect("Gallery section binding")
+            .path;
+        for section in [1u64, 2, 3] {
+            assert!(
+                ui.store
+                    .commit_local_value(section_path, section.into())
+                    .is_some()
+            );
+            ui.pump(Duration::ZERO).unwrap();
+            assert_drawlist_text_contrast(
+                &mut ui,
+                [1220, 860],
+                &format!("{label}/section-{section}"),
+                high_contrast,
+            );
+        }
+    }
+
+    for (label, palette_expr, high_contrast) in [
+        ("studio/dark", ".Dark", false),
+        ("studio/light", ".Light", false),
+        ("studio/slate", ".Slate", false),
+        ("studio/high-contrast", ".HighContrast", true),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+
+import {{ Gallery }} from "@fret_ui/studio/gallery.fret"
+
+export component Scene() {{
+    Gallery(palette: {palette_expr})
+}}
+"#
+        );
+        let mut ui = mount_cpu_scene(&source, [1280, 760], Direction::Ltr, 1.0);
+        if high_contrast {
+            let root = ui.root();
+            let mut env = SurfaceEnvironment::new(ViewportMetrics::new([1280.0, 760.0]), 96.0, 1.0);
+            env.reduced_motion = Some(true);
+            env.high_contrast = true;
+            ui.store.set_surface_metrics(&ui.tree, root, env);
+            ui.pump(Duration::ZERO).unwrap();
+        }
+        assert_drawlist_text_contrast(&mut ui, [1280, 760], label, high_contrast);
+    }
+
+    // Standalone dark-mode & open-overlay check:
+    // Mounting components on a bare dark root (without caller-supplied `color:`) and opening
+    // Dialog/Popover/Sheet/Drawer/Menu/CommandPalette proves every component owns its foreground
+    // token ink through overridable skins.
+    let standalone_dark = r#"@fret(1)
+
+import {
+    Accordion, Alert, AppTokens, Badge, Breadcrumb, Button, CapacityMeter, Card, Checkbox,
+    CheckboxGroup, Collapsible, CommandPalette, ConfirmDialog, Dialog, Drawer, EmptyState,
+    Fieldset, FileDropzone, Frame, HoverCard, Input, Kbd, Menu, Meter, NumberField, Pagination,
+    Popover, ProgressBar, RadioGroup, Select, Sheet, Slider, SparkBar, Spinner, Stepper, Switch,
+    Tabs, Tag, Toggle, Tooltip, dark,
+} from "@fret_ui/app"
+
+export component Scene() {
+    state text_val: String = "Atlas"
+    state num_val: Number? = 8.0
+    state checked: Bool? = true
+    state on_val: Bool = true
+    state slider_val: Number = 50.0
+    state page: Int = 1
+    state tab: RowKey? = 1u64
+    state acc: RowKey? = 1u64
+    state open_col: Bool = true
+    state open_dlg: Bool = true
+    state open_pop: Bool = true
+    state open_sheet: Bool = false
+    state open_drawer: Bool = false
+    state open_confirm: Bool = false
+    state open_cmd: Bool = false
+    state choice: RowKey? = 1u64
+    state checks: List<RowKey> = [1u64]
+    col(w: 100%, h: 100%, pad: 12dp, gap: 8dp, bg: $AppTokens.surface.base) @theme(apply: dark) {
+        Frame(title: "Frame title", description: "Frame desc") {
+            Input(label: "Project name", description: "Export folder", value <=> text_val)
+            NumberField(label: "Samples", value <=> num_val, min: 1, max: 64)
+            Select::<RowKey>(label: "Quality", options: [{ id: 1u64, label: "High" }], selected <=> choice)
+            Slider(label: "Scale", value <=> slider_val)
+            Checkbox(label: "Show grid", checked <=> checked)
+            CheckboxGroup(items: [{ id: 1u64, label: "Alpha" }], selected <=> checks)
+            RadioGroup(items: [{ id: 1u64, label: "Fast" }], selected <=> choice)
+            Switch(label: "Auto-save", checked <=> on_val)
+            Toggle(label: "Snap", checked <=> on_val)
+            Button(label: "Apply")
+            Badge(label: "Ready", tone: .Success)
+            Tag(label: "Draft")
+            Kbd(label: "Ctrl+K")
+            Breadcrumb(items: [{ id: 1u64, label: "Root" }, { id: 2u64, label: "Scene" }])
+            Stepper(steps: [{ id: 1u64, label: "One" }, { id: 2u64, label: "Two" }], current: 1u64)
+            ProgressBar(label: "Export", value: 60.0)
+            Meter(label: "Cache", value: 70.0)
+            SparkBar(label: "Pipeline", value: 65.0)
+            CapacityMeter(label: "Memory", value: 7.2, max: 16.0, value_text: "7.2 GB")
+            Spinner(label: "Syncing", show_label: true)
+            Pagination(page <=> page, page_count: 3)
+            Fieldset(label: "Metadata") {
+                Button(label: "Inspect", variant: .Outline)
+            }
+            FileDropzone(label: "Drop assets", hint: "PNG or TOML")
+            Tabs(items: [{ id: 1u64, label: "General", content: "Tab body" }], selected <=> tab)
+            Accordion::<RowKey?>(items: [{ id: 1u64, label: "Advanced", content: "Acc body" }], expanded <=> acc)
+            Collapsible(open <=> open_col, label: "Details") {
+                Alert(title: "Notice", description: "Saved locally", show_actions: false)
+            }
+            EmptyState(title: "Empty", description: "Nothing here", show_actions: false)
+            Card(title: "Card title", show_footer: false)
+            row(gap: 8dp) {
+                Tooltip(trigger_label: "Info tip", message: "Helpful detail")
+                HoverCard(trigger_label: "Hover info", title: "Card")
+                Popover(open <=> open_pop, trigger_label: "Open pop", title: "Pop", description: "Popover detail")
+                Menu(trigger_label: "Menu btn", items: [{ id: 1u64, label: "Run" }])
+                Sheet(open <=> open_sheet, trigger_label: "Open sheet", title: "Sheet")
+                Drawer(open <=> open_drawer, trigger_label: "Open drawer", title: "Drawer")
+                ConfirmDialog(open <=> open_confirm, trigger_label: "Open confirm", title: "Confirm")
+                CommandPalette(open <=> open_cmd, trigger_label: "Cmd btn", items: [{ id: 1u64, label: "Build" }])
+            }
+        }
+        Dialog(open <=> open_dlg, title: "Project settings") {
+            fill body {
+                Input(label: "Dialog input", description: "Inside slot", value <=> text_val)
+                NumberField(label: "Dialog samples", value <=> num_val, min: 1, max: 64)
+            }
+        }
+    }
+}
+"#;
+    let mut ui = mount_cpu_scene(standalone_dark, [1200, 2200], Direction::Ltr, 1.0);
+    assert_drawlist_text_contrast(
+        &mut ui,
+        [1200, 2200],
+        "app/standalone-dark-components",
+        false,
+    );
+}
+
+#[test]
+fn app_components_honor_caller_skin_inline_color_and_header_part_overrides() {
+    let source = r#"@fret(1)
+
+import { AppTokens, CardFrame, Fieldset, Form, Frame, ProgressBar, Switch, light } from "@fret_ui/app"
+
+skin InverseSkin {
+    bg: #000000
+    color: #FFFFFF
+}
+
+export component Scene() {
+    state enabled: Bool = false
+    col(w: 100%, h: 100%, pad: 12dp, gap: 12dp, bg: $AppTokens.surface.base) @theme(apply: light) {
+        Fieldset(label: "Inverse fieldset", skin: InverseSkin)
+        Switch(label: "Inverse switch", checked <=> enabled, skin: InverseSkin)
+        ProgressBar(label: "Inverse progress", value: 50.0, show_value: false, skin: InverseSkin)
+        Form(label: "Inverse form", skin: InverseSkin)
+        Frame(title: "Root color frame", bg: #000000, color: #FFFFFF)
+        CardFrame(title: "Header override card", show_footer: false) {
+            override part header {
+                bg: #000000
+                color: #FFFFFF
+            }
+        }
+    }
+}
+"#;
+    let mut ui = mount_cpu_scene(source, [640, 480], Direction::Ltr, 1.0);
+    for label in [
+        "Inverse fieldset",
+        "Inverse switch",
+        "Inverse progress",
+        "Root color frame",
+        "Header override card",
+    ] {
+        let node = find_plain_text(&ui.tree, label)
+            .unwrap_or_else(|| panic!("expected visible text {label:?}"));
+        let fg = ui.tree.node_foreground(node);
+        assert!(
+            fg.r > 0.95 && fg.g > 0.95 && fg.b > 0.95,
+            "{label:?} must honor caller white foreground override, got {fg:?}"
+        );
+    }
+    let form_root = only(&ui, Finder::Label("Inverse form"));
+    let form_fg = ui.tree.node_foreground(form_root);
+    assert!(
+        form_fg.r > 0.95 && form_fg.g > 0.95 && form_fg.b > 0.95,
+        "Form root must honor caller skin white foreground override, got {form_fg:?}"
+    );
+    assert_drawlist_text_contrast(&mut ui, [640, 480], "app/caller-override-inverse", false);
 }

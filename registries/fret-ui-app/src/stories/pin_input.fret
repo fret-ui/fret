@@ -1,6 +1,8 @@
 @fret(1)
 import { PinInput } from "../components/pin_input.fret"
 
+import { AppTextSkin } from "../components/button.fret"
+
 import { AppTokens } from "../themes/light.fret"
 
 export import { light } from "../themes/light.fret"
@@ -20,6 +22,7 @@ export component PinInputStory(...root: Props<Layout, Paint, Typography>) {
         pad: $AppTokens.space.xl,
         gap: $AppTokens.space.lg,
         bg: $AppTokens.surface.base,
+        skin: AppTextSkin,
         text_style: $AppTokens.font.body,
         ...root,
     ) {

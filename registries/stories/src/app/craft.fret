@@ -9,7 +9,14 @@ import { AppTokens } from "./support/gallery_palette/index.fret"
 export import "./support/themes/index.fret"
 
 export component Story() {
-    scroll_view(w: 100%, h: 100vh, axis: .y, bg: $AppTokens.surface.base) {
+    scroll_view(
+        w: 100%,
+        h: 100vh,
+        axis: .y,
+        bg: $AppTokens.surface.base,
+        color: $AppTokens.text.primary,
+        text_style: $AppTokens.font.body,
+    ) {
         CraftPage()
     }
 }

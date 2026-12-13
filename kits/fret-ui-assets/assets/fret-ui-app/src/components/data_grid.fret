@@ -1,7 +1,7 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { FocusSkin } from "./button.fret"
+import { AppTextSkin, FocusSkin } from "./button.fret"
 
 export skin GridTileSkin {
     ...FocusSkin
@@ -87,6 +87,7 @@ export component DataGrid(
     col(
         w: 100%,
         bg: $AppTokens.surface.base,
+        skin: AppTextSkin,
         border: { width: 1px, color: $AppTokens.border.subtle },
         radius: $AppTokens.radius.lg,
         overflow: .clip,

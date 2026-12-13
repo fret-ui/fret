@@ -1,7 +1,7 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppControl } from "./button.fret"
+import { AppTextSkin, AppControl } from "./button.fret"
 
 import {
     OverlaySurfaceSkin,
@@ -26,6 +26,7 @@ export component Popover(
     col(
         key: "popover",
         w: .fit,
+        skin: AppTextSkin,
         ...root,
         open <=>? open,
         auto_focus: auto_focus,

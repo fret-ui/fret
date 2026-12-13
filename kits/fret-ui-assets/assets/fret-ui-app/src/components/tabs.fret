@@ -5,7 +5,7 @@ import { AppDensityTokens } from "../themes/comfortable.fret"
 
 import { Icons } from "@fret_ui/icons"
 
-import { FocusSkin } from "./button.fret"
+import { AppTextSkin, FocusSkin } from "./button.fret"
 
 export struct TabItem {
     id: RowKey,
@@ -63,6 +63,7 @@ export component Tabs(
         dir: vertical ? .row : .col,
         w: 100%,
         gap: $AppTokens.space.sm,
+        skin: AppTextSkin,
         ...root,
         value <=>? selected,
         activation: activation,

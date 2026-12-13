@@ -3,7 +3,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
-import { FocusSkin } from "./button.fret"
+import { AppTextSkin, FocusSkin } from "./button.fret"
 
 export component Switch(
     inout checked: Bool = false,
@@ -20,7 +20,7 @@ export component Switch(
         radius: $AppTokens.radius.sm,
         cursor: .pointer,
         border: { width: 1px, color: #00000000 },
-        skin: FocusSkin(invalid: aria_invalid),
+        skin: [AppTextSkin, FocusSkin(invalid: aria_invalid)],
         ...root,
         value <=>? checked,
         a11y_label: label,
