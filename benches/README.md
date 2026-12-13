@@ -1,6 +1,6 @@
 # Fret Benchmarks
 
-## Current Workspace Performance Gates (`0.2.0`)
+## Current Workspace Performance Gates (`0.1.0`)
 
 - **`local_update_10k` (`crates/fret-wgpu/benches/local_update_10k.rs`)**:
   - **Paint-only (`cargo bench -p fret-wgpu --bench local_update_10k`)**: 10,000 visible boxes + 2,000 text nodes; mutate 1 bound color (`DataStore::set`). Gate: CPU p95 **< 0.5 ms**, GPU draw calls **< 10** (observed: 2), steady-frame Rust heap allocations **= 0**.

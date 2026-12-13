@@ -228,7 +228,7 @@ export component Main() {
 
 fn batch(snapshot: &PatchSnapshot, ops: Vec<PatchOp>) -> PatchBatch {
     PatchBatch {
-        protocol: 2,
+        protocol: 1,
         baseline: snapshot.baseline(),
         ops,
     }

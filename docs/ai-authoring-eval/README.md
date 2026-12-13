@@ -1,6 +1,6 @@
 # First-attempt Fret authoring evaluation
 
-Corpus version 2 targets frozen `@fret(1)`. Its 15 tasks include 11 accepted modules, two typed-action compiler rejections, and two `Secret<T>` compiler rejections. Every task uses a self-contained App module with explicit host inputs. This lets the compiler test the corpus independently of the registry migration.
+Corpus version 1 targets frozen `@fret(1)`. Its 15 tasks include 11 accepted modules, two typed-action compiler rejections, and two `Secret<T>` compiler rejections. Every task uses a self-contained App module with explicit host inputs. This lets the compiler test the corpus independently of the registry migration.
 
 Each task directory contains a standalone `prompt.md` and a `reference.fret`. The localization task also supplies two Fluent catalogs. The corpus index records entry names, host contracts, source requirements, and expected diagnostic codes. [Corpus index](cases.json)
 
@@ -43,7 +43,7 @@ The test matches the 15 IDs in `cases.json` to the task directories and checks t
 
 ## Scoring contract
 
-The reference test covers formatting, compiler diagnostics, and binary envelopes. First-attempt scoring for corpus v2 also needs source and host-contract checks and the mounted probes described here. The existing `fret-cli` scorer in `zero_shot_ai_eval.rs` awaits that tooling and mount integration before it can score corpus v2. [Implementation plan](../plans/23-fret-v1-cutover.md)
+The reference test covers formatting, compiler diagnostics, and binary envelopes. First-attempt scoring for corpus v1 adds source and host-contract checks and the mounted probes described here via the `fret-cli` scorer in `zero_shot_ai_eval.rs`. [Implementation plan](../plans/23-fret-v1-cutover.md)
 
 - For an accepted task, check the exported entry, extern names, types and write grants, live write routes, action payloads, and source requirements recorded in `cases.json`. In `nodes`, a `null` property expectation means the property or directive is present with an authored expression. Literal expectations pin spelling or value.
 - For a rejected task, match the single expected compiler diagnostic on the intended control-flow, write, or payload expression.

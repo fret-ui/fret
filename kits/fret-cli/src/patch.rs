@@ -34,7 +34,7 @@ use crate::{
     utf8,
 };
 
-pub(super) const USAGE: &str = "Usage: fret patch <entry.fret> [--ops <protocol-2-batch.json|->] [--sandbox|--commit] [--baseline <version>] [--approval <digest>] \\
+pub(super) const USAGE: &str = "Usage: fret patch <entry.fret> [--ops <protocol-1-batch.json|->] [--sandbox|--commit] [--baseline <version>] [--approval <digest>] \\
 [--writable <file>]... [--data mock.json] [--preview-out|-o|--output|--out <out.png>] [--format human|json] \\
 [--entry <component>] [--root <dir>] [--package @org/pkg=<dir>]... [--builtin] [--catalog <path>]";
 
@@ -279,7 +279,7 @@ pub(super) fn execute(options: Options<'_>) -> CliResult<ResultReport> {
         &disk_snapshot
     };
     let empty_batch = PatchBatch {
-        protocol: 2,
+        protocol: 1,
         baseline: snapshot.baseline(),
         ops: Vec::new(),
     };
@@ -483,7 +483,7 @@ pub(super) fn execute(options: Options<'_>) -> CliResult<ResultReport> {
     }
     let diff = preview::diff(&before, &after.report);
     let report = json!({
-        "protocol": 2,
+        "protocol": 1,
         "baseline": plan.baseline,
         "draft_baseline": next_baseline,
         "approval": approval,

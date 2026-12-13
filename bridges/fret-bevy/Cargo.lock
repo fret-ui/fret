@@ -280,7 +280,7 @@ dependencies = [
 
 [[package]]
 name = "fret-compiler"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-loader",
  "fret-syntax",
@@ -291,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "fret-core"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "bitflags",
  "fret-render",
@@ -310,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "fret-data"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-compiler",
  "fret-core",
@@ -327,11 +327,11 @@ dependencies = [
 
 [[package]]
 name = "fret-loader"
-version = "0.2.0"
+version = "0.1.0"
 
 [[package]]
 name = "fret-render"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "png",
@@ -343,11 +343,11 @@ dependencies = [
 
 [[package]]
 name = "fret-syntax"
-version = "0.2.0"
+version = "0.1.0"
 
 [[package]]
 name = "fret-wgpu"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "etagere",

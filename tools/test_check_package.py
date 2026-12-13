@@ -11,7 +11,7 @@ from tools.check_package import check_archive, check_kit_archive
 
 
 class PackageArchiveTests(unittest.TestCase):
-    ROOT = "test-kit-0.2.0"
+    ROOT = "test-kit-0.1.0"
     ENTRIES = {"Cargo.toml", "src/lib.rs", "build.rs"}
 
     def archive(self, missing=None, extra=()):
@@ -42,17 +42,17 @@ class PackageArchiveTests(unittest.TestCase):
         self.verify(self.archive(extra=["src/main.rs"]), executable=True)
 
     def test_derive_archive_and_readme_are_required(self):
-        self.ROOT = "fret-derive-0.2.0"
+        self.ROOT = "fret-derive-0.1.0"
         with tempfile.TemporaryDirectory() as directory:
             crate = Path(directory)
             archive = crate / f"{self.ROOT}.crate"
             package = {
                 "name": "fret-derive",
-                "version": "0.2.0",
+                "version": "0.1.0",
                 "manifest_path": crate / "Cargo.toml",
             }
             (crate / "README.md").write_bytes(b"README.md")
-            with self.assertRaisesRegex(ValueError, r"fret-derive-0\.2\.0\.crate: invalid archive"):
+            with self.assertRaisesRegex(ValueError, r"fret-derive-0\.1\.0\.crate: invalid archive"):
                 check_kit_archive(crate, package)
             archive.write_bytes(self.archive())
             with self.assertRaisesRegex(ValueError, "missing README.md"):

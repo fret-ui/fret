@@ -110,7 +110,7 @@ flowchart TD
   3. **Batch 3 (Composite, Studio & Game)**: `dialog`, `combobox`, `command_palette`, `data_table`, `data_grid`, `dockspace`, `date_picker`, `timeline`, `graph`, `fret-ui-studio` (`split_scope` + `flow` + multi-`@theme`), `fret-ui-game` & `recipes/hud` (120Hz `phase: .enter/.exit` + real `@mod override` `.fretpak` skin pack);
   4. **Batch 4 (Stories, Parity & Examples)**: All `registries/stories/*` + full mirror to `kits/fret-ui-assets/assets/` (`parity` test green) + all `examples/` (`editor.fret`, `hud.fret`, `phantom_hud.fret`, `three_kingdoms_menu.fret`, `settings-starter`, `egui-coexistence`, `embedded_3d_sandbox`).
 - **Friction-to-Infrastructure Ratchet**: Every authoring/layout/skin friction hit during Batches 1–4 is immediately codified as a new `fret check` lint, `fret fmt` rule, `fret preview --check` oracle, or `check_boundaries.py` check and recorded in `docs/component-craft-standards.md` §5.
-- **Visual Verification**: Run `fret-wgpu` `pixel_tests` and `fret-ui-assets` `pixel_goldens` on remote Metal GPU (`macbook --gui`), inspect rendered PNGs visually via `read_file`, and refresh golden baselines only after confirming visual craft parity/improvement.
+- **Visual Verification**: Run `fret-wgpu` `pixel_tests` and `fret-ui-assets` `pixel_goldens` on a macOS Metal GPU runner, inspect rendered PNGs visually via `read_file`, and refresh golden baselines only after confirming visual craft parity/improvement.
 
 #### Wave 6 — Surrounding Ecosystem Refactor (`editors/`, `bridges/`, `ffi/`, `site/`)
 - **Wave 6A — Editors** *(Can run in parallel early!)*:

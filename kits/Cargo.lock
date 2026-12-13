@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "fret-a11y"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "accesskit",
  "fret-core",
@@ -470,7 +470,7 @@ dependencies = [
 
 [[package]]
 name = "fret-base"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-core",
  "fret-data",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "fret-bindgen"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-core",
  "fret-data",
@@ -495,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "fret-canvas"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-core",
  "fret-render",
@@ -503,7 +503,7 @@ dependencies = [
 
 [[package]]
 name = "fret-cli"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "accesskit_consumer",
  "fluent-syntax",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "fret-compiler"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-loader",
  "fret-syntax",
@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "fret-core"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "bitflags",
  "fret-render",
@@ -561,7 +561,7 @@ dependencies = [
 
 [[package]]
 name = "fret-cpu"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-render",
  "rustc-hash 2.1.4",
@@ -569,7 +569,7 @@ dependencies = [
 
 [[package]]
 name = "fret-data"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-compiler",
  "fret-core",
@@ -586,7 +586,7 @@ dependencies = [
 
 [[package]]
 name = "fret-datetime"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "accesskit_consumer",
  "fret-a11y",
@@ -602,7 +602,7 @@ dependencies = [
 
 [[package]]
 name = "fret-derive"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-data",
  "fret-render",
@@ -614,7 +614,7 @@ dependencies = [
 
 [[package]]
 name = "fret-devtools"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-base",
  "fret-canvas",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "fret-dockspace"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "dockspace",
  "dockspace_chrome",
@@ -639,7 +639,7 @@ dependencies = [
 
 [[package]]
 name = "fret-fluent"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "allocation-counter",
  "fluent-bundle",
@@ -655,7 +655,7 @@ dependencies = [
 
 [[package]]
 name = "fret-game"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "accesskit_consumer",
  "bitflags",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "fret-graph"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-base",
  "fret-canvas",
@@ -697,7 +697,7 @@ dependencies = [
 
 [[package]]
 name = "fret-grid"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-base",
  "fret-core",
@@ -710,7 +710,7 @@ dependencies = [
 
 [[package]]
 name = "fret-inspector"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-base",
  "fret-canvas",
@@ -723,11 +723,11 @@ dependencies = [
 
 [[package]]
 name = "fret-loader"
-version = "0.2.0"
+version = "0.1.0"
 
 [[package]]
 name = "fret-lsp"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "dunce",
  "fret-bindgen",
@@ -744,7 +744,7 @@ dependencies = [
 
 [[package]]
 name = "fret-render"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "png",
@@ -756,11 +756,11 @@ dependencies = [
 
 [[package]]
 name = "fret-syntax"
-version = "0.2.0"
+version = "0.1.0"
 
 [[package]]
 name = "fret-table"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-base",
  "fret-core",
@@ -775,7 +775,7 @@ dependencies = [
 
 [[package]]
 name = "fret-test"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "accesskit_consumer",
  "allocation-counter",
@@ -805,7 +805,7 @@ dependencies = [
 
 [[package]]
 name = "fret-timeline"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-base",
  "fret-canvas",
@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "fret-tooling"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-base",
  "fret-compiler",
@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "fret-ui-assets"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "accesskit_consumer",
  "fret-a11y",
@@ -871,7 +871,7 @@ dependencies = [
 
 [[package]]
 name = "fret-wgpu"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "etagere",

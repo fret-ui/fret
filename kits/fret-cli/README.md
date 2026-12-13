@@ -84,10 +84,10 @@ export component GameHud() {
 ```
 
 Run `fret patch hud.fret --format json` to get the current `baseline`. Save the following
-protocol 2 batch as `ops.json` and substitute the returned baseline for `<baseline>`.
+protocol 1 batch as `ops.json` and substitute the returned baseline for `<baseline>`.
 
 ```json
-{"protocol":2,"baseline":"<baseline>","ops":[{"op":"UpdateState","target":{"document":"hud.fret","owner":"$module","kind":"module"},"name":"selected","expect":{"presence":"present","declaration":"state selected: Bool = false"},"replacement":"state selected: Bool = true"}]}
+{"protocol":1,"baseline":"<baseline>","ops":[{"op":"UpdateState","target":{"document":"hud.fret","owner":"$module","kind":"module"},"name":"selected","expect":{"presence":"present","declaration":"state selected: Bool = false"},"replacement":"state selected: Bool = true"}]}
 ```
 
 ```sh
@@ -116,7 +116,7 @@ contracts, and selected control, component, or token information. `truncated` in
 `version`, and `edits` into a `{ "files": [...] }` batch. Combine nonoverlapping edits from the
 same source version in one file record and review edits whose confidence is `needs_review`.
 
-`apply-and-verify` also accepts the Protocol 2 batch through `--ops`. It compiles, lints, mounts,
+`apply-and-verify` also accepts the Protocol 1 batch through `--ops`. It compiles, lints, mounts,
 and runs CPU and oracle checks on an in-memory candidate before publishing the changed files.
 A failed check leaves every file unchanged. Use `--verify <entry.fret>` for additional entry
 files and `--data <mock.json>` when host values are required. Every edited source must be loaded
@@ -178,7 +178,7 @@ Send the following requests after substituting the source baseline as above.
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"docs","arguments":{"symbol":"tree_view"}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"check","arguments":{"path":"hud.fret","deny_warnings":true}}}
-{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"patch_sandbox","arguments":{"entry":"hud.fret","ops":{"protocol":2,"baseline":"<baseline>","ops":[{"op":"UpdateState","target":{"document":"hud.fret","owner":"$module","kind":"module"},"name":"selected","expect":{"presence":"present","declaration":"state selected: Bool = false"},"replacement":"state selected: Bool = true"}]}}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"patch_sandbox","arguments":{"entry":"hud.fret","ops":{"protocol":1,"baseline":"<baseline>","ops":[{"op":"UpdateState","target":{"document":"hud.fret","owner":"$module","kind":"module"},"name":"selected","expect":{"presence":"present","declaration":"state selected: Bool = false"},"replacement":"state selected: Bool = true"}]}}}}
 {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"preview_check","arguments":{"entry":"hud.fret"}}}
 {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"patch_sandbox","arguments":{"entry":"hud.fret","rollback":true}}}
 {"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"preview_check","arguments":{"entry":"hud.fret"}}}

@@ -20,7 +20,7 @@ exclude = ["benches/fret-bench", "fuzz", "kits"]
 resolver = "2"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 authors = ["Mingzhen Zhuang <superfrankie621@gmail.com>"]
@@ -58,20 +58,20 @@ wgpu = "30.0.2"
 winit = "0.31.0-beta.4"
 zeno = "0.3"
 
-fret-syntax = { version = "0.2.0", path = "crates/fret-syntax" }
-fret-loader = { version = "0.2.0", path = "crates/fret-loader" }
-fret-compiler = { version = "0.2.0", path = "crates/fret-compiler" }
-fret-render = { version = "0.2.0", path = "crates/fret-render" }
-fret-core = { version = "0.2.0", path = "crates/fret-core" }
-fret-cpu = { version = "0.2.0", path = "crates/fret-cpu" }
-fret-data = { version = "0.2.0", path = "crates/fret-data" }
-fret-base = { version = "0.2.0", path = "crates/fret-base" }
-fret-canvas = { version = "0.2.0", path = "crates/fret-canvas" }
-fret-inspector = { version = "0.2.0", path = "crates/fret-inspector" }
-fret-devtools = { version = "0.2.0", path = "crates/fret-devtools" }
-fret-driver = { version = "0.2.0", path = "crates/fret-driver", default-features = false }
-fret-wgpu = { version = "0.2.0", path = "crates/fret-wgpu" }
-fret-a11y = { version = "0.2.0", path = "crates/fret-a11y" }
+fret-syntax = { version = "0.1.0", path = "crates/fret-syntax" }
+fret-loader = { version = "0.1.0", path = "crates/fret-loader" }
+fret-compiler = { version = "0.1.0", path = "crates/fret-compiler" }
+fret-render = { version = "0.1.0", path = "crates/fret-render" }
+fret-core = { version = "0.1.0", path = "crates/fret-core" }
+fret-cpu = { version = "0.1.0", path = "crates/fret-cpu" }
+fret-data = { version = "0.1.0", path = "crates/fret-data" }
+fret-base = { version = "0.1.0", path = "crates/fret-base" }
+fret-canvas = { version = "0.1.0", path = "crates/fret-canvas" }
+fret-inspector = { version = "0.1.0", path = "crates/fret-inspector" }
+fret-devtools = { version = "0.1.0", path = "crates/fret-devtools" }
+fret-driver = { version = "0.1.0", path = "crates/fret-driver", default-features = false }
+fret-wgpu = { version = "0.1.0", path = "crates/fret-wgpu" }
+fret-a11y = { version = "0.1.0", path = "crates/fret-a11y" }
 
 [profile.dev.package.taffy]
 opt-level = 3

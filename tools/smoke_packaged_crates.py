@@ -214,7 +214,7 @@ def mcp_requests(outside: Path, baseline: str) -> str:
         ("check", {"path": "entry.fret"}),
         ("docs", {"symbol": "select"}),
         ("patch_sandbox", {"entry": "entry.fret", "ops": {
-            "protocol": 2, "baseline": baseline, "ops": [{
+            "protocol": 1, "baseline": baseline, "ops": [{
                 "op": "UpdateState",
                 "target": {"document": "entry.fret", "owner": "$module", "kind": "module"},
                 "name": "caption",

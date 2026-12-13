@@ -60,7 +60,7 @@ Enable `app-core` to use `fret_ui_assets::app_core::CONTROL_TAGS` for linking,
 attachment. The feature adds `fret-base` to the provider's dependencies.
 
 ```toml
-fret-ui-assets = { version = "0.2", default-features = false, features = ["app-core"] }
+fret-ui-assets = { version = "0.1", default-features = false, features = ["app-core"] }
 ```
 
 ## Icons
