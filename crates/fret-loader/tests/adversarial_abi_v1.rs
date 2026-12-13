@@ -2,6 +2,287 @@
 
 use fret_loader::*;
 
+mod support;
+
+use support::{build_fretb, fake_digest_parts};
+
+const INVALID_ROM: LoadError = LoadError::InvalidHeaderOrDigest;
+
+fn verify_rom_section(kind: SectionKind, count: u32, bytes: &[u8]) -> Result<(), LoadError> {
+    let mut sections: Vec<(SectionKind, u32, &[u8])> = vec![
+        (SectionKind::StaticAdmission, 1, &[0; STATIC_ADMISSION_LEN]),
+        (SectionKind::StringAndSymPool, 1, b"symbols"),
+        (kind, count, bytes),
+    ];
+    let role = if kind == SectionKind::ModOverrides {
+        BundleRole::Mod
+    } else {
+        sections.push((SectionKind::HostBusBindings, 0, &[0; HOST_BUS_HEADER_LEN]));
+        if kind != SectionKind::TemplateRom {
+            sections.push((SectionKind::TemplateRom, 0, &[0; 16]));
+        }
+        BundleRole::App
+    };
+    sections.sort_unstable_by_key(|&(kind, _, _)| kind as u16);
+    let file = build_fretb(role, 0, [0; 16], &sections, None);
+    verify_fretb_envelope(
+        &file,
+        None,
+        &MountProfile::default(),
+        fake_digest_parts,
+        |_, _| false,
+    )
+    .map(|_| ())
+}
+
+fn append_rom_record(
+    bytes: &mut Vec<u8>,
+    tag: RomRecordTag,
+    subtree_count: u32,
+    flags: u16,
+    refs: &[u32],
+    payload: &[u32],
+) {
+    bytes.extend(tag.to_le_bytes());
+    bytes.extend(u16::try_from(refs.len()).unwrap().to_le_bytes());
+    bytes.extend(subtree_count.to_le_bytes());
+    bytes.extend([0; 8]);
+    bytes.extend(flags.to_le_bytes());
+    bytes.extend(u16::try_from(payload.len()).unwrap().to_le_bytes());
+    for word in refs.iter().chain(payload) {
+        bytes.extend(word.to_le_bytes());
+    }
+}
+
+const COMPONENT_OWNER: usize = 16;
+const COMPONENT_ROOT: usize = COMPONENT_OWNER + ROM_OWNER_HEADER_LEN + 4;
+const COMPONENT_NODE: usize = COMPONENT_ROOT + 2 * ROM_TREE_RECORD_LEN;
+const NODE_BODY: usize = COMPONENT_NODE + ROM_TREE_RECORD_LEN;
+const FILL_SLOT: usize = NODE_BODY + ROM_TREE_RECORD_LEN;
+const SECOND_NODE: usize = FILL_SLOT + ROM_TREE_RECORD_LEN + 4; // The fill has one binding reference.
+const BINDING_ROW: usize = SECOND_NODE + ROM_TREE_RECORD_LEN;
+const EXPORT_ROW: usize = BINDING_ROW + ROM_BINDING_LEN;
+const SURVIVOR_ROW: usize = EXPORT_ROW + 24;
+const GLOBAL_OWNER: usize = SURVIVOR_ROW + 24;
+const GLOBAL_ROOT: usize = GLOBAL_OWNER + ROM_OWNER_HEADER_LEN + 4;
+
+fn template_rom_fixture() -> Vec<u8> {
+    let mut bytes = [1u32, 1, 1, 1].map(u32::to_le_bytes).concat();
+    bytes.extend([0; 8]);
+    bytes.extend(1u32.to_le_bytes()); // One binding.
+    bytes.extend(6u32.to_le_bytes());
+    for (tag, span, flags, refs) in [
+        (RomRecordTag::Component, 6, 0, &[][..]),
+        (RomRecordTag::ComponentBody, 5, 0, &[]),
+        (
+            RomRecordTag::Node,
+            3,
+            ROM_NODE_CLIP_X | ROM_NODE_DECORATIVE,
+            &[],
+        ),
+        (RomRecordTag::NodeBody, 2, 0, &[]),
+        (RomRecordTag::FillSlot, 1, ROM_FILL_RELAY, &[0]),
+        (RomRecordTag::Node, 1, 0, &[]),
+    ] {
+        append_rom_record(&mut bytes, tag, span, flags, refs, &[]);
+    }
+    bytes.extend([0; ROM_BINDING_LEN + 48]); // Binding, export, and survivor rows.
+    bytes.extend(1u16.to_le_bytes()); // A second owner with a distinct ID.
+    bytes.extend([0; ROM_OWNER_HEADER_LEN - 2]);
+    bytes.extend(1u32.to_le_bytes());
+    append_rom_record(&mut bytes, RomRecordTag::State, 1, 0, &[], &[]);
+    bytes
+}
+
+fn verify_template_fixture(bytes: &[u8]) -> Result<(), LoadError> {
+    verify_rom_section(SectionKind::TemplateRom, 1, bytes)
+}
+
+#[test]
+fn template_rom_rejects_unknown_tags_wrong_roots_and_owner_kinds() {
+    let rom = template_rom_fixture();
+    assert_eq!(verify_template_fixture(&rom), Ok(()));
+    for (offset, tag) in [
+        (COMPONENT_NODE, u16::MAX),
+        (GLOBAL_ROOT, 82),
+        (COMPONENT_ROOT, RomRecordTag::State as u16),
+        (GLOBAL_ROOT, RomRecordTag::Component as u16),
+    ] {
+        let mut corrupt = rom.clone();
+        corrupt[offset..offset + 2].copy_from_slice(&tag.to_le_bytes());
+        assert_eq!(
+            verify_template_fixture(&corrupt),
+            Err(INVALID_ROM),
+            "tag at {offset}"
+        );
+    }
+    for (offset, kind) in [
+        (COMPONENT_OWNER, DagOwnerKind::AppSkin),
+        (GLOBAL_OWNER, DagOwnerKind::ModOverride),
+    ] {
+        let mut corrupt = rom.clone();
+        corrupt[offset + 2] = kind as u8;
+        assert_eq!(
+            verify_template_fixture(&corrupt),
+            Err(INVALID_ROM),
+            "owner at {offset}"
+        );
+    }
+}
+
+#[test]
+fn template_rom_checks_preorder_spans_and_local_binding_indices() {
+    let rom = template_rom_fixture();
+    for (offset, value) in [
+        (COMPONENT_ROOT - 4, 0u32), // Missing root.
+        (COMPONENT_ROOT + 4, 5),    // A second root fits in the declared count.
+        (COMPONENT_ROOT + 4, 7),    // Root extends past the declared count.
+        (COMPONENT_NODE + 4, 0),    // A subtree must contain its own record.
+        (NODE_BODY + 4, 3),         // A child extends into its parent's sibling.
+        (FILL_SLOT + 4, u32::MAX),
+        (FILL_SLOT + ROM_TREE_RECORD_LEN, 1), // Binding index equals the local count.
+    ] {
+        let mut corrupt = rom.clone();
+        corrupt[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        assert_eq!(
+            verify_template_fixture(&corrupt),
+            Err(INVALID_ROM),
+            "word at {offset}"
+        );
+    }
+}
+
+#[test]
+fn template_rom_checks_reserved_fields_and_node_and_fill_flags() {
+    let rom = template_rom_fixture();
+    for offset in [
+        COMPONENT_OWNER + 3,
+        GLOBAL_OWNER + 3,
+        BINDING_ROW + 14,
+        EXPORT_ROW + 17,
+        SURVIVOR_ROW + 20,
+    ] {
+        let mut corrupt = rom.clone();
+        corrupt[offset] = 1;
+        assert_eq!(
+            verify_template_fixture(&corrupt),
+            Err(INVALID_ROM),
+            "reserved byte at {offset}"
+        );
+    }
+    for (offset, flags) in [
+        (COMPONENT_NODE + 16, ROM_NODE_DECORATIVE | (1 << 14)),
+        (COMPONENT_NODE + 16, ROM_NODE_COMPONENT | ROM_NODE_TEXT),
+        (FILL_SLOT + 16, ROM_FILL_RELAY | (1 << 1)),
+    ] {
+        let mut corrupt = rom.clone();
+        corrupt[offset..offset + 2].copy_from_slice(&flags.to_le_bytes());
+        assert_eq!(
+            verify_template_fixture(&corrupt),
+            Err(INVALID_ROM),
+            "flags at {offset}"
+        );
+    }
+}
+
+#[test]
+fn template_rom_checks_local_output_port_shape_and_slot_uniqueness() {
+    let mut rom = template_rom_fixture();
+    rom[SECOND_NODE + 18..SECOND_NODE + 20].copy_from_slice(&6u16.to_le_bytes());
+    let ports = [0u32, 0, u32::from(TY_BOOL_ID), 0, 1, u32::from(TY_INT_ID)];
+    rom.splice(
+        BINDING_ROW..BINDING_ROW,
+        ports.map(u32::to_le_bytes).into_iter().flatten(),
+    );
+    assert_eq!(verify_template_fixture(&rom), Ok(()));
+
+    let mut corrupt = rom.clone();
+    corrupt[SECOND_NODE + 16..SECOND_NODE + 18].copy_from_slice(&ROM_NODE_COMPONENT.to_le_bytes());
+    assert_eq!(verify_template_fixture(&corrupt), Err(INVALID_ROM));
+
+    let second_slot = BINDING_ROW + 16;
+    rom[second_slot..second_slot + 4].copy_from_slice(&0u32.to_le_bytes());
+    assert_eq!(verify_template_fixture(&rom), Err(INVALID_ROM));
+}
+
+#[test]
+fn template_rom_rejects_truncated_subtrees_and_binding_tables() {
+    let rom = template_rom_fixture();
+    for end in [
+        NODE_BODY,
+        SECOND_NODE - 1,
+        SECOND_NODE + 1,
+        EXPORT_ROW - 1,
+        rom.len() - 1,
+    ] {
+        assert_eq!(
+            verify_template_fixture(&rom[..end]),
+            Err(INVALID_ROM),
+            "prefix length {end}"
+        );
+    }
+}
+
+#[test]
+fn template_rom_uses_the_mount_depth_limit() {
+    for (depth, expected) in [
+        (128u32, Ok(())),
+        (129, Err(LoadError::QuotaExceededFailClosed)),
+    ] {
+        let mut rom = [1u32, 0, 0, 0].map(u32::to_le_bytes).concat();
+        rom.extend([0; ROM_OWNER_HEADER_LEN]);
+        rom.extend(depth.to_le_bytes());
+        append_rom_record(&mut rom, RomRecordTag::Component, depth, 0, &[], &[]);
+        for span in (1..depth).rev() {
+            append_rom_record(&mut rom, RomRecordTag::NodeBody, span, 0, &[], &[]);
+        }
+        assert_eq!(verify_template_fixture(&rom), expected);
+    }
+}
+
+#[test]
+fn motion_tables_reject_reserved_bits_illegal_flags_and_truncated_tracks() {
+    let track = [0; ROM_MOTION_TRACK_LEN];
+    let mut styles = [0u32, 1, 0, 0].map(u32::to_le_bytes).concat();
+    let style_track = styles.len();
+    styles.extend(track);
+
+    let mut overrides = [1u32, 0, 0, 0].map(u32::to_le_bytes).concat();
+    overrides.extend([0; 28]);
+    overrides[16 + 17] = 1; // Peak concurrent tracks.
+    overrides.extend(1u32.to_le_bytes());
+    let override_track = overrides.len();
+    overrides.extend(track);
+    overrides.extend(1u32.to_le_bytes());
+    append_rom_record(&mut overrides, RomRecordTag::ModPartBody, 1, 0, &[], &[]);
+
+    for (kind, count, track_offset, valid) in [
+        (SectionKind::SkinAndKeyframe, 0, style_track, styles),
+        (SectionKind::ModOverrides, 1, override_track, overrides),
+    ] {
+        assert_eq!(verify_rom_section(kind, count, &valid), Ok(()));
+        for (field, value) in [
+            (12, 1u16 << 10),
+            (12, ROM_MOTION_ENTER | ROM_MOTION_EXIT),
+            (26, 1),
+        ] {
+            let mut corrupt = valid.clone();
+            let offset = track_offset + field;
+            corrupt[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+            assert_eq!(
+                verify_rom_section(kind, count, &corrupt),
+                Err(INVALID_ROM),
+                "{kind:?} at {field}"
+            );
+        }
+        let end = track_offset + ROM_MOTION_TRACK_LEN - 1;
+        assert_eq!(
+            verify_rom_section(kind, count, &valid[..end]),
+            Err(INVALID_ROM)
+        );
+    }
+}
+
 // Test nominal TypeTable fixture:
 // 32: Struct Point { x: Number (3), y: Number (3) } -> PUBLIC
 // 33: SecretWrap(String = 11) -> OUTER_SECRET
@@ -264,6 +545,84 @@ fn run_app_dag(ops: &[[u8; 8]], exp_ty: u16, exp_taint: u8) -> Result<(), LoadEr
         |_, _, _, _| None,
     )
     .map(|_| ())
+}
+
+#[test]
+fn rich_span_requires_base_register_and_zeroed_unused_operands() {
+    let mut ops = [
+        enc_op(
+            OP_LOAD_EXTERN,
+            false,
+            false,
+            false,
+            TY_STRING_ID,
+            TY_STRING_ID,
+            0,
+            0,
+        ),
+        enc_op(
+            OP_LOAD_EXTERN,
+            false,
+            false,
+            false,
+            TY_COLOR_ID,
+            TY_COLOR_ID,
+            0,
+            0,
+        ),
+        enc_op(
+            OP_LOAD_EXTERN,
+            false,
+            false,
+            false,
+            TY_INT_ID,
+            TY_INT_ID,
+            0,
+            0,
+        ),
+        [0; 8],
+    ];
+    for (a, b, c, arg_b, arg_c, expected) in [
+        (true, false, false, 0, 0, Ok(())),
+        (true, true, false, 1, 0, Ok(())),
+        (true, false, true, 0, 2, Ok(())),
+        (true, true, true, 1, 2, Ok(())),
+        (
+            true,
+            false,
+            false,
+            1,
+            0,
+            Err(LoadError::InvalidExprDagTopology),
+        ),
+        (
+            true,
+            true,
+            false,
+            1,
+            2,
+            Err(LoadError::InvalidExprDagTopology),
+        ),
+        (
+            true,
+            false,
+            true,
+            1,
+            2,
+            Err(LoadError::InvalidExprDagTopology),
+        ),
+        (
+            false,
+            false,
+            false,
+            0,
+            0,
+            Err(LoadError::InvalidExprDagTopology),
+        ),
+    ] {
+        ops[3] = enc_op(OP_RICH_SPAN, a, b, c, TY_RICH_SPAN_ID, 0, arg_b, arg_c);
+        assert_eq!(run_app_dag(&ops, TY_RICH_SPAN_ID, TAINT_PUBLIC), expected);
+    }
 }
 
 #[test]

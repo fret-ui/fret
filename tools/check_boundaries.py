@@ -1141,6 +1141,21 @@ def check_no_legacy_dsl(sources: dict[Path, str], errors: list[str]) -> None:
 
 
 OPERATOR_MODE_PREFIXES = ("ARITH_", "COLOR_", "GRADIENT_", "SIZE_")
+# The old scalar VM table dropped ARITH_ from its arithmetic mode names.
+BARE_ARITHMETIC_MODES = frozenset(
+    "ADD SUB MUL DIV REM NEG NOT LT LE GT GE RATIO MIN MAX ABS ROUND FLOOR CEIL SIN COS ATAN2 "
+    "NUMBER PCT CONCAT LENGTH_TO_SIZE LENGTH_TO_TRACK LERP INVERSE_LERP REMAP".split()
+)
+OTHER_OPERATOR_MODES = frozenset({
+    "ARITH_AND", "ARITH_OR", "ARITH_SIZE_BASE", "ARITH_SIZE_END",
+    "FMT_PRECISION_FLAG", "FMT_MAX_PRECISION",
+})
+OPERATOR_MODE_CANDIDATE = re.compile(
+    r"\b(?:" + "|".join(
+        [prefix + r"\w*" for prefix in OPERATOR_MODE_PREFIXES]
+        + sorted(BARE_ARITHMETIC_MODES | OTHER_OPERATOR_MODES)
+    ) + r")\b"
+)
 
 
 def raw_syntax_kind_casts(tokens: list[str]) -> Iterator[int]:
@@ -1186,15 +1201,15 @@ def check_compiled_abi_sources(sources: dict[Path, str], errors: list[str]) -> N
     loader = ROOT / "crates" / "fret-loader"
     emit = ROOT / "crates" / "fret-compiler" / "src" / "emit"
     canonical = [token for token, _ in rust_tokens(sources.get(loader / "src" / "expr_dag.rs", ""))]
-    mode_names = {
+    mode_names = OTHER_OPERATOR_MODES | {
         name for token, name in zip(canonical, canonical[1:])
         if token == "const" and name.startswith(OPERATOR_MODE_PREFIXES)
     }
     for path, source in sorted(sources.items()):
         if path.suffix != ".rs" or path.is_relative_to(loader):
             continue
-        in_emit = path.is_relative_to(emit)
-        has_modes = any(prefix in source for prefix in OPERATOR_MODE_PREFIXES)
+        in_emit = path == emit.with_suffix(".rs") or path.is_relative_to(emit)
+        has_modes = "const" in source and OPERATOR_MODE_CANDIDATE.search(source) is not None
         if not (in_emit or has_modes):
             continue
         lexed = list(rust_tokens(source))
@@ -1206,8 +1221,11 @@ def check_compiled_abi_sources(sources: dict[Path, str], errors: list[str]) -> N
                 errors.append(f"{report_path}:{line}: raw SyntaxKind as u16; use explicit v1 ROM or hash tags")
         if has_modes:
             for index, (keyword, name) in enumerate(zip(tokens, tokens[1:])):
-                if keyword == "const" and name.startswith(OPERATOR_MODE_PREFIXES) and (
-                    name in mode_names or tokens[index + 2:index + 4] == [":", "u16"]
+                if keyword == "const" and (
+                    name in mode_names or (
+                        tokens[index + 2:index + 4] == [":", "u16"]
+                        and (name.startswith(OPERATOR_MODE_PREFIXES) or name in BARE_ARITHMETIC_MODES)
+                    )
                 ):
                     line = source.count("\n", 0, lexed[index][1]) + 1
                     errors.append(f"{report_path}:{line}: {name} redefines a DAG mode; use fret_loader::expr_dag")

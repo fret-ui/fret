@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use fret_loader::*;
 
-use super::{CAPACITY, INVALID, rom};
+use super::{CAPACITY, INVALID};
 use crate::typecheck::expr::length_parts;
 
 const BOUNDS: LoadError = LoadError::ModPolicyOrBoundsViolation;
@@ -48,7 +48,7 @@ pub(super) fn derive_min<'a>(
                 &mut minimum,
             )?;
         }
-        records.take(tracks, rom::TRACK_LEN)?;
+        records.take(tracks, ROM_MOTION_TRACK_LEN)?;
         records.take(u32_at(header, 8)?, 12)?;
         add_tracks(&mut minimum, tracks)?;
     }
@@ -63,7 +63,7 @@ pub(super) fn derive_min<'a>(
             return Err(BOUNDS);
         }
         records.take(u32_at(part, 20)?, 8)?;
-        records.take(tracks, rom::TRACK_LEN)?;
+        records.take(tracks, ROM_MOTION_TRACK_LEN)?;
         add_tracks(&mut minimum, peak)?;
         read_bindings(
             &mut records,

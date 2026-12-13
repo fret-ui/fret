@@ -1189,6 +1189,8 @@ pub fn verify_single_flat_expr_dag(
                 let inner_a = unwrap_secret_of(ta).unwrap_or(ta);
                 if (ta & NULLABLE_TYPE_BIT) != 0
                     || (inner_a != TY_STRING_ID && inner_a != TY_RICH_SPAN_ID)
+                    || (!b_is_reg && arg_b != 0)
+                    || (!c_is_reg && arg_c != 0)
                     || taint_b != TAINT_PUBLIC
                     || taint_c != TAINT_PUBLIC
                 {

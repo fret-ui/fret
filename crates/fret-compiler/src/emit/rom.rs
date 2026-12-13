@@ -394,8 +394,6 @@ pub(super) fn overrides(
     })
 }
 
-pub(super) const TRACK_LEN: usize = 52;
-
 fn pseudo_masks(expr: &dag::Expr) -> Option<(u16, u16)> {
     use dag::ExprKind::*;
     match &expr.kind {

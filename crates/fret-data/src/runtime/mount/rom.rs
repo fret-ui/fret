@@ -7,9 +7,9 @@ use std::{
 
 use fret_loader::{
     BundleRole, DagOwnerKind, LoadError, OP_CONST_SCALAR, ROM_BINDING_LEN, ROM_MOTION_CHOREOGRAPHY,
-    ROM_MOTION_ENTER, ROM_MOTION_EXIT, ROM_MOTION_FLAGS, ROM_MOTION_INFINITE, ROM_MOTION_KEEP,
-    ROM_MOTION_TRANSITION, ROM_NODE_COMPONENT, ROM_NODE_TEXT, ROM_OWNER_HEADER_LEN,
-    ROM_TREE_RECORD_LEN, RomRecordTag, SafeBytes, SectionKind, TAINT_PUBLIC, blake3_64,
+    ROM_MOTION_EXIT, ROM_MOTION_INFINITE, ROM_MOTION_KEEP, ROM_MOTION_TRACK_LEN,
+    ROM_MOTION_TRANSITION, ROM_NODE_COMPONENT, ROM_NODE_TEXT, RomMotionTiming, RomOwnerHeader,
+    RomRecordTag, RomTree, SafeBytes, SectionKind, TAINT_PUBLIC, blake3_64,
 };
 use smol_str::SmolStr;
 
@@ -149,93 +149,54 @@ impl Owner {
         kind: DagOwnerKind,
         bindings: usize,
     ) -> Result<Self, LoadError> {
-        let count = reader.record(4)?.count(0)?;
-        if count == 0 || count > reader.0.len() / ROM_TREE_RECORD_LEN {
-            return Err(INVALID);
-        }
-        let before_records = reader.0.len();
+        let before_records = reader.0.len().checked_sub(4).ok_or(INVALID)?;
+        let mut tree = RomTree::new(&mut reader.0, bindings)?;
         let mut records = Vec::new();
-        records.try_reserve_exact(count).map_err(|_| QUOTA)?;
+        records
+            .try_reserve_exact(tree.record_count())
+            .map_err(|_| QUOTA)?;
         let mut words = Vec::new();
         let mut outputs = BTreeMap::new();
-        let mut ends = [0; 128];
-        let mut depth = 0usize;
         let mut site_ordinal = 0;
-        for index in 0..count {
-            while depth != 0 && ends[depth - 1] == index {
-                depth -= 1;
-            }
-            let header = reader.record(ROM_TREE_RECORD_LEN)?;
-            let tag = RomRecordTag::from_u16(header.short(0)?).ok_or(INVALID)?;
-            let end = index
-                .checked_add(header.count(4)?)
-                .filter(|&e| e > index)
-                .ok_or(INVALID)?;
-            if end > count
-                || (depth == 0 && (index != 0 || end != count))
-                || (depth > 0 && end > ends[depth - 1])
-            {
-                return Err(INVALID);
-            }
-            *ends.get_mut(depth).ok_or(QUOTA)? = end;
-            depth += 1;
-            let symbol = header.word(8)?;
-            let handle = header.word(12)?;
-            for string in [symbol, handle] {
+        for _ in 0..tree.record_count() {
+            let record = tree.read_record()?;
+            for string in [record.symbol, record.handle] {
                 if string != NO_REF && bundle.string(string).is_none() {
                     return Err(INVALID);
                 }
             }
-            let n_refs = usize::from(header.short(2)?);
-            let n_payload = usize::from(header.short(18)?);
-            let flags = header.short(16)?;
+            for port in record.output_ports()? {
+                let [name, slot, ty] = port.map(u32::from_le_bytes);
+                let slot = u16::try_from(slot).map_err(|_| INVALID)?;
+                let ty = u16::try_from(ty).map_err(|_| INVALID)?;
+                if bundle.string(name).is_none()
+                    || bundle.taint(ty) != Some(TAINT_PUBLIC)
+                    || outputs.insert(slot, OutputSite { ty }).is_some()
+                {
+                    return Err(INVALID);
+                }
+            }
             let start = words.len();
-            for (i, raw) in reader
-                .take(n_refs + n_payload, 4)?
-                .0
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .enumerate()
-            {
-                let word = u32::from_le_bytes(*raw);
-                if i < n_refs && word as usize >= bindings {
-                    return Err(INVALID);
-                }
-                words.push(word);
-            }
-            let payload = start + n_refs..words.len();
-            if tag == RomRecordTag::Node && flags & ROM_NODE_TEXT == 0 {
-                let port_start = payload.start + usize::from(flags & ROM_NODE_COMPONENT != 0);
-                let (ports, tail) = words
-                    .get(port_start..payload.end)
-                    .ok_or(INVALID)?
-                    .as_chunks::<3>();
-                if !tail.is_empty() {
-                    return Err(INVALID);
-                }
-                for &[name, slot, ty] in ports {
-                    let slot = u16::try_from(slot).map_err(|_| INVALID)?;
-                    let ty = u16::try_from(ty).map_err(|_| INVALID)?;
-                    if bundle.string(name).is_none()
-                        || bundle.taint(ty) != Some(TAINT_PUBLIC)
-                        || outputs.insert(slot, OutputSite { ty }).is_some()
-                    {
-                        return Err(INVALID);
-                    }
-                }
-            }
+            words.extend(
+                record
+                    .refs
+                    .iter()
+                    .chain(record.payload)
+                    .copied()
+                    .map(u32::from_le_bytes),
+            );
+            let payload_start = start + record.refs.len();
             records.push(Record {
-                tag,
-                end,
-                symbol,
-                handle,
-                flags,
+                tag: record.tag,
+                end: record.end,
+                symbol: record.symbol,
+                handle: record.handle,
+                flags: record.flags,
                 site_ordinal,
-                refs: start..start + n_refs,
-                payload,
+                refs: start..payload_start,
+                payload: payload_start..words.len(),
             });
-            if matches!(tag, RomRecordTag::Node | RomRecordTag::Slot) {
+            if matches!(record.tag, RomRecordTag::Node | RomRecordTag::Slot) {
                 site_ordinal += 1;
             }
         }
@@ -260,9 +221,6 @@ impl Owner {
                     || desc.result_ty != ty
                     || desc.taint != taint
                     || bundle.string(name).is_none()
-                    || r.short(14)? != 0
-                    || pool > 5
-                    || (pool == 0 && handle != 0)
                 {
                     return Err(INVALID);
                 }
@@ -315,27 +273,19 @@ impl Owner {
     fn named(
         bundle: &FretBundle,
         reader: &mut Reader<'_>,
-        role: BundleRole,
-        skin: bool,
+        kind: DagOwnerKind,
     ) -> Result<Self, LoadError> {
-        let record = reader.record(ROM_OWNER_HEADER_LEN)?;
-        let kind = match (role, skin, record.byte(2)?) {
-            (BundleRole::App, false, 0) => DagOwnerKind::AppComponent,
-            (BundleRole::App, true, 1) => DagOwnerKind::AppSkin,
-            (BundleRole::Mod, true, 3) => DagOwnerKind::ModSkin,
-            _ => return Err(INVALID),
-        };
-        let name = record.word(4)?;
-        if record.byte(3)? != 0 || bundle.string(name).is_none() {
+        let owner = RomOwnerHeader::read(&mut reader.0, kind)?;
+        if bundle.string(owner.name).is_none() {
             return Err(INVALID);
         }
         Self::read(
             bundle,
             reader,
-            record.short(0)?,
-            name,
+            owner.id,
+            owner.name,
             kind,
-            record.count(8)?,
+            owner.binding_count,
         )
     }
 
@@ -647,14 +597,7 @@ impl Templates {
             let mut reader = Reader::new(section);
             let header = reader.record(16)?;
             for _ in 0..header.count(0)? {
-                let owner = Owner::named(bundle, &mut reader, BundleRole::App, false)?;
-                if owner
-                    .records
-                    .first()
-                    .is_none_or(|r| r.tag != RomRecordTag::Component)
-                {
-                    return Err(INVALID);
-                }
+                let owner = Owner::named(bundle, &mut reader, DagOwnerKind::AppComponent)?;
                 for &id in owner.payload(&owner.records[0]) {
                     let name = bundle
                         .string(id)
@@ -669,25 +612,22 @@ impl Templates {
             for bytes in reader.take(header.count(4)?, 24)?.0.as_chunks::<24>().0 {
                 let r = SafeBytes(bytes);
                 let caps = r.byte(16)?;
-                if !r.is_all_zero(17, 24)
-                    || rom.caps.insert((r.quad(0)?, r.quad(8)?), caps).is_some()
-                {
+                if rom.caps.insert((r.quad(0)?, r.quad(8)?), caps).is_some() {
                     return Err(INVALID);
                 }
             }
             for raw in reader.take(header.count(8)?, 24)?.0.as_chunks::<24>().0 {
                 let r = SafeBytes(raw);
-                if !r.is_all_zero(20, 24)
-                    || rom
-                        .survivors
-                        .insert((r.short(16)?, r.quad(0)?, r.quad(8)?), r.short(18)?)
-                        .is_some()
+                if rom
+                    .survivors
+                    .insert((r.short(16)?, r.quad(0)?, r.quad(8)?), r.short(18)?)
+                    .is_some()
                 {
                     return Err(INVALID);
                 }
             }
             for _ in 0..header.count(12)? {
-                let owner = Owner::named(bundle, &mut reader, BundleRole::App, false)?;
+                let owner = Owner::named(bundle, &mut reader, DagOwnerKind::AppComponent)?;
                 rom.globals.push(owner.id);
                 rom.insert(owner)?;
             }
@@ -717,8 +657,12 @@ impl Templates {
         if let Some(section) = bundle.section(SectionKind::SkinAndKeyframe) {
             let mut reader = Reader::new(section);
             let header = reader.record(16)?;
+            let kind = match bundle.header().role {
+                BundleRole::App => DagOwnerKind::AppSkin,
+                BundleRole::Mod => DagOwnerKind::ModSkin,
+            };
             for _ in 0..header.count(0)? {
-                let owner = Owner::named(bundle, &mut reader, bundle.header().role, true)?;
+                let owner = Owner::named(bundle, &mut reader, kind)?;
                 rom.insert(owner)?;
             }
             rom.tracks = header.word(4)?;
@@ -970,9 +914,6 @@ impl OverrideGuard {
 pub(super) fn overrides(bundle: &FretBundle) -> Result<Vec<Override>, LoadError> {
     let mut reader = Reader::new(bundle.section(SectionKind::ModOverrides).ok_or(INVALID)?);
     let header = reader.record(16)?;
-    if !header.is_all_zero(4, 16) {
-        return Err(INVALID);
-    }
     let mut out = Vec::new();
     for _ in 0..header.count(0)? {
         let r = reader.record(32)?;
@@ -1013,13 +954,6 @@ pub(super) fn overrides(bundle: &FretBundle) -> Result<Vec<Override>, LoadError>
             DagOwnerKind::ModOverride,
             r.count(24)?,
         )?;
-        if owner
-            .records
-            .first()
-            .is_none_or(|record| record.tag != RomRecordTag::ModPartBody)
-        {
-            return Err(INVALID);
-        }
         for track in tracks {
             let (id, track) = track?;
             if id != owner_id {
@@ -1045,18 +979,24 @@ fn read_tracks<'a>(
     role: BundleRole,
 ) -> Result<impl Iterator<Item = Result<(u16, MotionTrack), LoadError>> + use<'a>, LoadError> {
     Ok(reader
-        .take(count, 52)?
+        .take(count, ROM_MOTION_TRACK_LEN)?
         .0
-        .as_chunks::<52>()
+        .as_chunks::<ROM_MOTION_TRACK_LEN>()
         .0
         .iter()
         .map(move |raw| {
+            let RomMotionTiming {
+                duration_ms,
+                delay_ms,
+                iterations,
+                flags,
+            } = RomMotionTiming::decode(raw)?;
             let r = SafeBytes(raw);
             let track = MotionTrack {
-                duration_ms: r.f32_le(0).ok_or(INVALID)?,
-                delay_ms: r.f32_le(4).ok_or(INVALID)?,
-                iterations: r.f32_le(8).ok_or(INVALID)?,
-                flags: r.short(12)?,
+                duration_ms,
+                delay_ms,
+                iterations,
+                flags,
                 key: r.quad(16)?,
                 frames: r.short(24)?,
                 record: r.count(28)?,
@@ -1067,16 +1007,6 @@ fn read_tracks<'a>(
                 restart_dag: r.word(48)?,
                 name: None,
             };
-            let phases = ROM_MOTION_ENTER | ROM_MOTION_EXIT;
-            if r.short(26)? != 0
-                || track.flags & !ROM_MOTION_FLAGS != 0
-                || track.flags & phases == phases
-                || ![track.duration_ms, track.delay_ms, track.iterations]
-                    .into_iter()
-                    .all(f32::is_finite)
-            {
-                return Err(INVALID);
-            }
             if role == BundleRole::Mod {
                 fret_loader::verify_mod_motion_timing(
                     track.duration_ms,

@@ -270,10 +270,9 @@ impl Verification<'_> {
 
         let mut sources_seen = [false; MAX_DAG_LEN];
         let mut constants_seen = [false; MAX_DAG_LEN];
-        for &[opcode, flags, a0, a1, b0, b1, c0, c1] in dag.ops.as_chunks::<OP_WIDTH>().0 {
+        for &[opcode, _, a0, a1, b0, b1, ..] in dag.ops.as_chunks::<OP_WIDTH>().0 {
             let a = u16::from_le_bytes([a0, a1]);
             let b = u16::from_le_bytes([b0, b1]);
-            let c = u16::from_le_bytes([c0, c1]);
             let source = match opcode {
                 OP_CONST_SCALAR | OP_CONST_COLOR => {
                     *constants_seen.get_mut(usize::from(a)).ok_or(INVALID)? = true;
@@ -282,12 +281,6 @@ impl Verification<'_> {
                 OP_LOAD_I18N => (opcode, a, 0),
                 OP_LOAD_TOKEN | OP_LOAD_PARAM | OP_LOAD_EXTERN | OP_LOAD_STATE
                 | OP_LOAD_CONTEXT | OP_LOAD_CONTAINER | OP_IS_PROVIDED => (opcode, a, b),
-                OP_RICH_SPAN => {
-                    if (flags & 2 == 0 && b != 0) || (flags & 4 == 0 && c != 0) {
-                        return Err(INVALID);
-                    }
-                    continue;
-                }
                 _ => continue,
             };
             let index = find_source(dag.sources, source).ok_or(INVALID)?;

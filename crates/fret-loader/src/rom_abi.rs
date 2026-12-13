@@ -1,6 +1,6 @@
 //! Frozen ABI v1 preorder records shared by TemplateRom, SkinAndKeyframe, and ModOverrides.
 
-use crate::{LoadError, SafeBytes};
+use crate::{BundleRole, DagOwnerKind, LoadError, SafeBytes};
 
 macro_rules! rom_record_tags {
     ($($tag:ident = $number:literal),+ $(,)?) => {
@@ -137,6 +137,7 @@ rom_record_tags! {
 pub const ROM_OWNER_HEADER_LEN: usize = 12;
 pub const ROM_TREE_RECORD_LEN: usize = 20;
 pub const ROM_BINDING_LEN: usize = 20;
+pub const ROM_MOTION_TRACK_LEN: usize = 52;
 
 pub const ROM_NODE_COMPONENT: u16 = 1 << 0;
 pub const ROM_NODE_TEXT: u16 = 1 << 1;
@@ -157,6 +158,20 @@ pub const ROM_NODE_STATIC_BASELINE: u16 = 1 << 13;
 pub const ROM_NODE_LOCKED_SECRET_TEXT: u16 = ROM_NODE_SECRET
     | ROM_NODE_CLIP_X
     | ROM_NODE_CLIP_Y
+    | ROM_NODE_CONSTANT_GEOMETRY
+    | ROM_NODE_STATIC_BASELINE;
+pub const ROM_NODE_FLAGS: u16 = ROM_NODE_COMPONENT
+    | ROM_NODE_TEXT
+    | ROM_NODE_SECRET
+    | ROM_NODE_CLIP_X
+    | ROM_NODE_CLIP_Y
+    | ROM_NODE_TRUNCATE
+    | ROM_NODE_NEAREST
+    | ROM_NODE_RTL
+    | ROM_NODE_NO_HIT
+    | ROM_NODE_DECORATIVE
+    | ROM_NODE_CONTENTS
+    | ROM_NODE_HIDDEN
     | ROM_NODE_CONSTANT_GEOMETRY
     | ROM_NODE_STATIC_BASELINE;
 
@@ -180,44 +195,349 @@ pub const ROM_MOTION_FLAGS: u16 = ROM_MOTION_EXIT
     | ROM_MOTION_CHOREOGRAPHY;
 
 const INVALID: LoadError = LoadError::InvalidHeaderOrDigest;
+const MAX_TREE_DEPTH: usize = 128;
 
-/// Checks section framing and every structural tag before bundle admission.
-/// Symbol, binding, and node payload references require the mount's decoded tables.
+/// Header of a named owner in TemplateRom or SkinAndKeyframe.
+#[derive(Debug, Clone, Copy)]
+pub struct RomOwnerHeader {
+    pub id: u16,
+    pub name: u32,
+    pub binding_count: usize,
+}
+
+impl RomOwnerHeader {
+    pub fn read(bytes: &mut &[u8], kind: DagOwnerKind) -> Result<Self, LoadError> {
+        let header = take(bytes, 1, ROM_OWNER_HEADER_LEN)?;
+        if header.u8_at(2).and_then(DagOwnerKind::from_u8) != Some(kind)
+            || header.u8_at(3) != Some(0)
+        {
+            return Err(INVALID);
+        }
+        Ok(Self {
+            id: header.u16_le(0).ok_or(INVALID)?,
+            name: header.u32_le(4).ok_or(INVALID)?,
+            binding_count: header.u32_le(8).ok_or(INVALID)? as usize,
+        })
+    }
+}
+
+/// A structurally checked preorder record. `end` is the exclusive record index of its subtree.
+#[derive(Debug)]
+pub struct RomTreeRecord<'a> {
+    pub tag: RomRecordTag,
+    pub end: usize,
+    pub symbol: u32,
+    pub handle: u32,
+    pub flags: u16,
+    pub refs: &'a [[u8; 4]],
+    pub payload: &'a [[u8; 4]],
+}
+
+impl<'a> RomTreeRecord<'a> {
+    /// Returns `(name, slot, type)` words for the node's output ports.
+    pub fn output_ports(&self) -> Result<&'a [[[u8; 4]; 3]], LoadError> {
+        if self.tag != RomRecordTag::Node || self.flags & ROM_NODE_TEXT != 0 {
+            return Ok(&[]);
+        }
+        let port_start = usize::from(self.flags & ROM_NODE_COMPONENT != 0);
+        let (ports, tail) = self
+            .payload
+            .get(port_start..)
+            .ok_or(INVALID)?
+            .as_chunks::<3>();
+        tail.is_empty().then_some(ports).ok_or(INVALID)
+    }
+}
+
+/// Reads the declared records of one ROM owner using bounded preorder traversal.
+#[derive(Debug)]
+pub struct RomTree<'cursor, 'bytes> {
+    bytes: &'cursor mut &'bytes [u8],
+    count: usize,
+    binding_count: usize,
+    index: usize,
+    depth: usize,
+    ends: [usize; MAX_TREE_DEPTH],
+}
+
+impl<'cursor, 'bytes> RomTree<'cursor, 'bytes> {
+    pub fn new(bytes: &'cursor mut &'bytes [u8], binding_count: usize) -> Result<Self, LoadError> {
+        let count = take(bytes, 1, 4)?.u32_le(0).ok_or(INVALID)? as usize;
+        if count == 0 || count > bytes.len() / ROM_TREE_RECORD_LEN {
+            return Err(INVALID);
+        }
+        Ok(Self {
+            bytes,
+            count,
+            binding_count,
+            index: 0,
+            depth: 0,
+            ends: [0; MAX_TREE_DEPTH],
+        })
+    }
+
+    pub fn record_count(&self) -> usize {
+        self.count
+    }
+
+    pub fn read_record(&mut self) -> Result<RomTreeRecord<'bytes>, LoadError> {
+        let index = self.index;
+        if index >= self.count {
+            return Err(INVALID);
+        }
+        let mut parent_end = self.parent_end();
+        while parent_end == Some(index) {
+            self.depth -= 1;
+            parent_end = self.parent_end();
+        }
+
+        let header = take(self.bytes, 1, ROM_TREE_RECORD_LEN)?;
+        let end = index
+            .checked_add(header.u32_le(4).ok_or(INVALID)? as usize)
+            .filter(|&end| end > index)
+            .ok_or(INVALID)?;
+        if parent_end.map_or(index != 0 || end != self.count, |limit| end > limit) {
+            return Err(INVALID);
+        }
+        *self
+            .ends
+            .get_mut(self.depth)
+            .ok_or(LoadError::QuotaExceededFailClosed)? = end;
+        self.depth += 1;
+        self.index += 1;
+
+        let tag = header
+            .u16_le(0)
+            .and_then(RomRecordTag::from_u16)
+            .ok_or(INVALID)?;
+        let flags = header.u16_le(16).ok_or(INVALID)?;
+        match tag {
+            RomRecordTag::Node => {
+                let kinds = ROM_NODE_COMPONENT | ROM_NODE_TEXT;
+                if flags & !ROM_NODE_FLAGS != 0 || flags & kinds == kinds {
+                    return Err(INVALID);
+                }
+            }
+            RomRecordTag::FillSlot if flags & !ROM_FILL_RELAY != 0 => return Err(INVALID),
+            _ => {}
+        }
+        let refs = usize::from(header.u16_le(2).ok_or(INVALID)?);
+        let payload = usize::from(header.u16_le(18).ok_or(INVALID)?);
+        let words = take(self.bytes, refs + payload, 4)?.0.as_chunks::<4>().0;
+        let (refs, payload) = words.split_at_checked(refs).ok_or(INVALID)?;
+        if refs
+            .iter()
+            .any(|&word| u32::from_le_bytes(word) as usize >= self.binding_count)
+        {
+            return Err(INVALID);
+        }
+        Ok(RomTreeRecord {
+            tag,
+            end,
+            symbol: header.u32_le(8).ok_or(INVALID)?,
+            handle: header.u32_le(12).ok_or(INVALID)?,
+            flags,
+            refs,
+            payload,
+        })
+    }
+
+    fn parent_end(&self) -> Option<usize> {
+        self.depth
+            .checked_sub(1)
+            .and_then(|index| self.ends.get(index))
+            .copied()
+    }
+}
+
+/// Checks section framing, owner roots, tree topology, and local record fields.
 pub(crate) fn verify_template_rom(mut bytes: &[u8], component_count: u32) -> Result<(), LoadError> {
     let header = take(&mut bytes, 1, 16)?;
     if header.u32_le(0) != Some(component_count) {
         return Err(INVALID);
     }
     for _ in 0..component_count {
-        verify_owner_tags(&mut bytes)?;
+        let owner = RomOwnerHeader::read(&mut bytes, DagOwnerKind::AppComponent)?;
+        verify_tree(&mut bytes, owner.binding_count, |tag| {
+            tag == RomRecordTag::Component
+        })?;
     }
-    take(&mut bytes, header.u32_le(4).ok_or(INVALID)? as usize, 24)?;
-    take(&mut bytes, header.u32_le(8).ok_or(INVALID)? as usize, 24)?;
+    for (count_offset, reserved) in [(4, 17), (8, 20)] {
+        let rows = take(
+            &mut bytes,
+            header.u32_le(count_offset).ok_or(INVALID)? as usize,
+            24,
+        )?;
+        if rows
+            .0
+            .as_chunks::<24>()
+            .0
+            .iter()
+            .any(|row| !SafeBytes(row).is_all_zero(reserved, 24))
+        {
+            return Err(INVALID);
+        }
+    }
     for _ in 0..header.u32_le(12).ok_or(INVALID)? {
-        verify_owner_tags(&mut bytes)?;
+        let owner = RomOwnerHeader::read(&mut bytes, DagOwnerKind::AppComponent)?;
+        verify_tree(&mut bytes, owner.binding_count, |tag| {
+            matches!(
+                tag,
+                RomRecordTag::Extern
+                    | RomRecordTag::State
+                    | RomRecordTag::Computed
+                    | RomRecordTag::ContextDecl
+                    | RomRecordTag::Keymap
+                    | RomRecordTag::ConstDecl
+                    | RomRecordTag::PureAlias
+            )
+        })?;
     }
     bytes.is_empty().then_some(()).ok_or(INVALID)
 }
 
-fn verify_owner_tags(bytes: &mut &[u8]) -> Result<(), LoadError> {
-    let owner = take(bytes, 1, ROM_OWNER_HEADER_LEN)?;
-    let bindings = owner.u32_le(8).ok_or(INVALID)? as usize;
-    let count = take(bytes, 1, 4)?.u32_le(0).ok_or(INVALID)? as usize;
-    if count == 0 || count > bytes.len() / ROM_TREE_RECORD_LEN {
+fn verify_tree(
+    bytes: &mut &[u8],
+    binding_count: usize,
+    valid_root: impl Fn(RomRecordTag) -> bool,
+) -> Result<(), LoadError> {
+    let mut tree = RomTree::new(bytes, binding_count)?;
+    let mut output_slots = [0u64; (u16::MAX as usize + 1) / 64];
+    for index in 0..tree.record_count() {
+        let record = tree.read_record()?;
+        if index == 0 && !valid_root(record.tag) {
+            return Err(INVALID);
+        }
+        match record.tag {
+            RomRecordTag::ForNode if record.payload.len() != 7 => return Err(INVALID),
+            RomRecordTag::State
+                if !record.refs.is_empty() && !matches!(record.payload, [] | [[_, _, 0, 0]]) =>
+            {
+                return Err(INVALID);
+            }
+            _ => {}
+        }
+        for &[_, slot, ty] in record.output_ports()? {
+            let slot = u16::try_from(u32::from_le_bytes(slot)).map_err(|_| INVALID)?;
+            u16::try_from(u32::from_le_bytes(ty)).map_err(|_| INVALID)?;
+            let word = output_slots
+                .get_mut(usize::from(slot) / 64)
+                .ok_or(INVALID)?;
+            let mask = 1u64 << (slot % 64);
+            if *word & mask != 0 {
+                return Err(INVALID);
+            }
+            *word |= mask;
+        }
+    }
+
+    for row in take(bytes, binding_count, ROM_BINDING_LEN)?
+        .0
+        .as_chunks::<ROM_BINDING_LEN>()
+        .0
+    {
+        let row = SafeBytes(row);
+        let pool = row.u8_at(13).ok_or(INVALID)?;
+        if pool > 5 || row.u16_le(14) != Some(0) || (pool == 0 && row.u32_le(16) != Some(0)) {
+            return Err(INVALID);
+        }
+    }
+    Ok(())
+}
+
+/// Timing and phase fields shared by the two v1 motion track tables.
+#[derive(Debug, Clone, Copy)]
+pub struct RomMotionTiming {
+    pub duration_ms: f32,
+    pub delay_ms: f32,
+    pub iterations: f32,
+    pub flags: u16,
+}
+
+impl RomMotionTiming {
+    pub fn decode(record: &[u8; ROM_MOTION_TRACK_LEN]) -> Result<Self, LoadError> {
+        let raw = SafeBytes(record);
+        let duration_ms = raw.f32_le(0).ok_or(INVALID)?;
+        let delay_ms = raw.f32_le(4).ok_or(INVALID)?;
+        let iterations = raw.f32_le(8).ok_or(INVALID)?;
+        let flags = raw.u16_le(12).ok_or(INVALID)?;
+        let phases = ROM_MOTION_ENTER | ROM_MOTION_EXIT;
+        if raw.u16_le(26) != Some(0)
+            || flags & !ROM_MOTION_FLAGS != 0
+            || flags & phases == phases
+            || ![duration_ms, delay_ms, iterations]
+                .into_iter()
+                .all(f32::is_finite)
+        {
+            return Err(INVALID);
+        }
+        Ok(Self {
+            duration_ms,
+            delay_ms,
+            iterations,
+            flags,
+        })
+    }
+}
+
+fn verify_tracks(bytes: &mut &[u8], count: usize) -> Result<(), LoadError> {
+    for record in take(bytes, count, ROM_MOTION_TRACK_LEN)?
+        .0
+        .as_chunks::<ROM_MOTION_TRACK_LEN>()
+        .0
+    {
+        RomMotionTiming::decode(record)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_skin_and_keyframes(
+    mut bytes: &[u8],
+    owner_count: u32,
+    role: BundleRole,
+) -> Result<(), LoadError> {
+    let header = take(&mut bytes, 1, 16)?;
+    if header.u32_le(0) != Some(owner_count) {
         return Err(INVALID);
     }
-    for _ in 0..count {
-        let header = take(bytes, 1, ROM_TREE_RECORD_LEN)?;
-        header
-            .u16_le(0)
-            .and_then(RomRecordTag::from_u16)
-            .ok_or(INVALID)?;
-        let refs = usize::from(header.u16_le(2).ok_or(INVALID)?);
-        let payload = usize::from(header.u16_le(18).ok_or(INVALID)?);
-        take(bytes, refs + payload, 4)?;
+    let kind = match role {
+        BundleRole::App => DagOwnerKind::AppSkin,
+        BundleRole::Mod => DagOwnerKind::ModSkin,
+    };
+    for _ in 0..owner_count {
+        let owner = RomOwnerHeader::read(&mut bytes, kind)?;
+        verify_tree(&mut bytes, owner.binding_count, |_| true)?;
     }
-    take(bytes, bindings, ROM_BINDING_LEN)?;
-    Ok(())
+    verify_tracks(&mut bytes, header.u32_le(4).ok_or(INVALID)? as usize)?;
+    take(&mut bytes, header.u32_le(8).ok_or(INVALID)? as usize, 12)?;
+    for _ in 0..header.u32_le(12).ok_or(INVALID)? {
+        let lut = take(&mut bytes, 1, 16)?;
+        take(&mut bytes, usize::from(lut.u16_le(6).ok_or(INVALID)?), 8)?;
+        for _ in 0..lut.u16_le(8).ok_or(INVALID)? {
+            let row = take(&mut bytes, 1, 4)?;
+            take(&mut bytes, row.u32_le(0).ok_or(INVALID)? as usize, 8)?;
+        }
+        take(&mut bytes, usize::from(lut.u16_le(10).ok_or(INVALID)?), 2)?;
+    }
+    bytes.is_empty().then_some(()).ok_or(INVALID)
+}
+
+pub(crate) fn verify_mod_overrides(mut bytes: &[u8], part_count: u32) -> Result<(), LoadError> {
+    let header = take(&mut bytes, 1, 16)?;
+    if header.u32_le(0) != Some(part_count) || !header.is_all_zero(4, 16) {
+        return Err(INVALID);
+    }
+    for _ in 0..part_count {
+        let part = take(&mut bytes, 1, 32)?;
+        take(&mut bytes, part.u32_le(20).ok_or(INVALID)? as usize, 8)?;
+        verify_tracks(&mut bytes, part.u32_le(28).ok_or(INVALID)? as usize)?;
+        verify_tree(
+            &mut bytes,
+            part.u32_le(24).ok_or(INVALID)? as usize,
+            |tag| tag == RomRecordTag::ModPartBody,
+        )?;
+    }
+    bytes.is_empty().then_some(()).ok_or(INVALID)
 }
 
 fn take<'a>(bytes: &mut &'a [u8], count: usize, width: usize) -> Result<SafeBytes<'a>, LoadError> {

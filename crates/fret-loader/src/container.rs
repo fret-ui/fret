@@ -229,7 +229,7 @@ pub fn verify_fretpak_envelope(
 }
 
 /// Verifies the `.fretb` header, content digest, signature policy, zero-gap section
-/// directory, and TemplateRom record framing and tags.
+/// directory, and the structural records and motion tracks in the ROM sections.
 pub fn verify_fretb_envelope(
     raw_file: &[u8],
     expected_binding_hash: Option<[u8; 16]>,
@@ -377,11 +377,16 @@ pub fn verify_fretb_envelope(
         if role == BundleRole::App && kind == SectionKind::ModOverrides {
             return Err(LoadError::InvalidHeaderOrDigest);
         }
-        if kind == SectionKind::TemplateRom {
-            let section = r
-                .slice(sec_off, sec_len)
-                .ok_or(LoadError::InvalidHeaderOrDigest)?;
-            crate::rom_abi::verify_template_rom(section, elem_cnt)?;
+        let section = r
+            .slice(sec_off, sec_len)
+            .ok_or(LoadError::InvalidHeaderOrDigest)?;
+        match kind {
+            SectionKind::SkinAndKeyframe => {
+                crate::rom_abi::verify_skin_and_keyframes(section, elem_cnt, role)?
+            }
+            SectionKind::TemplateRom => crate::rom_abi::verify_template_rom(section, elem_cnt)?,
+            SectionKind::ModOverrides => crate::rom_abi::verify_mod_overrides(section, elem_cnt)?,
+            _ => {}
         }
 
         *slot = Some(SectionEntry {
