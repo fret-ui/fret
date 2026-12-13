@@ -601,7 +601,7 @@ fn every_embedded_blueprint_compiles() {
                             continue;
                         }
                         let compilation = project(uri, |_| None);
-                        if compilation.bundle.is_none() {
+                        if compilation.bundle().is_none() {
                             local.push((idx, format!("{uri}: {:?}", compilation.diagnostics)));
                         }
                     }
@@ -740,7 +740,7 @@ fn named_icons_reference_distinct_embedded_geometry() {
 fn stories_index_keeps_projection_headroom_below_limit() {
     let compilation = project("@fret_ui/stories/src/index.fret", |_| None);
     assert!(
-        compilation.bundle.is_some(),
+        compilation.bundle().is_some(),
         "{:?}",
         compilation.diagnostics
     );

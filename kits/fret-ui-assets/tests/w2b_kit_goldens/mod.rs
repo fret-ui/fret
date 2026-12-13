@@ -695,7 +695,7 @@ export component Scene() {
         "unexpected compiler errors: {:?}",
         compiled.diagnostics
     );
-    let bundle = compiled.bundle.expect("compiled FretBundle");
+    let bundle = compiled.bundle().cloned().expect("compiled FretBundle");
     let tex = TextureId(77);
     let textures = [(bundle.asset(0).expect("sprite image asset").digest, tex)];
     let mut tree = UiTree::new();
