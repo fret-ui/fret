@@ -101,8 +101,12 @@ export component InventorySlotCard(
         on press => emit self::activate()
         text(label, truncate: true, font_weight: 600, selectable: false)
         if show_rarity {
-            text(rarity_name, color: ink, font_weight: 700, selectable: false)
-                as export part rarity_badge: Skin<Paint, Typography>
+            text(
+                rarity_name,
+                color: activation.enabled ? ink : $GameTokens.muted,
+                font_weight: 700,
+                selectable: false,
+            ) as export part rarity_badge: Skin<Paint, Typography>
         }
         if selected && details != "" {
             text(details, overflow_wrap: .anywhere, color: $GameTokens.muted, selectable: false)
@@ -119,7 +123,11 @@ export component InventorySlotCard(
         if activation.badge != "" {
             text(
                 activation.badge,
-                color: activation_ink(activation.reason),
+                color: activation.enabled ? activation_ink(activation.reason) : mix_color(
+                    activation_ink(activation.reason),
+                    $GameTokens.muted,
+                    0.55,
+                ),
                 font_numeric: .tabular,
                 truncate: true,
                 selectable: false,

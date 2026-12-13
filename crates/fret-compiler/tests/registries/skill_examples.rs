@@ -1,4 +1,4 @@
-use fret_compiler::{CompileOptions, MemoryPackageFs, Severity, compile_package, format_source};
+use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package, format_source};
 use fret_loader::{MountProfile, blake3_128_domain, verify_fretb_envelope};
 
 const SKILL: &str = include_str!("../../../../.agents/skills/fret-authoring/SKILL.md");
@@ -71,23 +71,10 @@ fn authoring_skill_is_concise_and_all_fret_examples_compile_and_verify() {
             );
             fs.insert_text("src/main.fret", &source);
             let out = compile_package(&fs, "", None, &CompileOptions::default());
-            let errors: Vec<_> = out
-                .diagnostics
-                .iter()
-                .filter(|d| d.severity == Severity::Error)
-                .collect();
             assert!(
-                errors.is_empty(),
-                "{doc_name} block #{idx} failed compilation:\n{errors:#?}\nsource:\n{source}"
-            );
-            let warnings: Vec<_> = out
-                .diagnostics
-                .iter()
-                .filter(|d| d.severity == Severity::Warning)
-                .collect();
-            assert!(
-                warnings.is_empty(),
-                "{doc_name} block #{idx} emitted warnings:\n{warnings:#?}\nsource:\n{source}"
+                out.diagnostics.is_empty(),
+                "{doc_name} block #{idx} must compile with zero diagnostics:\n{:#?}\nsource:\n{source}",
+                out.diagnostics
             );
             let bytes = out
                 .fretb

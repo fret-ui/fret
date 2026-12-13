@@ -50,7 +50,7 @@ export component SearchInput(
             text(
                 f"{count}",
                 font_numeric: .tabular,
-                color: $AppTokens.text.muted,
+                color: disabled ? $AppTokens.text.disabled : $AppTokens.text.muted,
                 role: .status,
                 a11y_live: .polite,
                 a11y_label: count == 1 ? "1 match" : f"{count} matches",

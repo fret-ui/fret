@@ -176,8 +176,20 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
     LintRuleSpec {
         name: "physical_edge_in_rtl_project",
         group: LintGroup::Layout,
-        default_level: LintLevel::Allow,
-        summary: "physical left/right edge authored in a package declaring RTL locales",
+        default_level: LintLevel::Warn,
+        summary: "physical left/right edge outside an LTR island in a library or RTL package",
+    },
+    LintRuleSpec {
+        name: "fixed_height_text_leaf",
+        group: LintGroup::Layout,
+        default_level: LintLevel::Warn,
+        summary: "explicit fixed or stretch height top-pins the text within its own leaf",
+    },
+    LintRuleSpec {
+        name: "unaligned_sized_container",
+        group: LintGroup::Layout,
+        default_level: LintLevel::Warn,
+        summary: "a sized single-line control leaves its label or icon at the top edge",
     },
     LintRuleSpec {
         name: "misplaced_controller_config",
@@ -271,6 +283,30 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         group: LintGroup::A11y,
         default_level: LintLevel::Warn,
         summary: "overlay binds read-only open without a dismiss route or duplicates an exclusive trigger/close part",
+    },
+    LintRuleSpec {
+        name: "stale_change_prop_emit",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Warn,
+        summary: "a value event forwards the enclosing component's old input instead of the event payload",
+    },
+    LintRuleSpec {
+        name: "unprojected_control_pseudo",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Warn,
+        summary: "a visual rule needs a pseudo-state its control part cannot receive",
+    },
+    LintRuleSpec {
+        name: "dead_disabled_child_color",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Warn,
+        summary: "a text or icon color shadows its ancestor's disabled ink",
+    },
+    LintRuleSpec {
+        name: "clipped_fixed_dp_text_container",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Warn,
+        summary: "a fixed dp or px height clips text as accessibility text scale grows",
     },
     // Mod ABI evolution group (fret semver-check)
     LintRuleSpec {

@@ -1,0 +1,70 @@
+//! Native visual projections mirrored from Base's `ControlSpec` contracts.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use super::Controller;
+
+// The compiler has no runtime dependency on fret-base. Like native event
+// signatures, these contracts include state attributes that the v1 runtime
+// exposes as pseudo-states (for example data-active and data-scrubbing).
+pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'static str] {
+    use Controller::*;
+    match (controller, part) {
+        (Toggle | Switch, None | Some("trigger")) => &["checked", "invalid"],
+        (Checkbox, None | Some("trigger")) | (CheckboxGroup, Some("item" | "trigger")) => {
+            &["checked", "indeterminate", "invalid"]
+        }
+        (RadioGroup | ToggleGroup, Some("item")) => &["checked", "invalid"],
+        (CheckboxGroup | RadioGroup | ToggleGroup, None) => &["invalid"],
+        (HoldButton, None | Some("trigger")) => &["active"],
+        (TextEdit, None) => &["invalid"],
+        (Field, None | Some("input" | "error")) | (Fieldset | Form, None) => &["invalid"],
+        (PinInput, Some("input")) => &["invalid"],
+        (PinInput, Some("slot")) => &["active"],
+        (DragNumber, None | Some("input" | "handle" | "decrease" | "increase")) => {
+            &["dragging", "indeterminate", "invalid"]
+        }
+        (Slider, None | Some("track" | "thumb" | "fill"))
+        | (SplitPane, None | Some("handle"))
+        | (ScrollBar, None | Some("track" | "thumb" | "viewport"))
+        | (
+            ScrollArea,
+            None
+            | Some(
+                "viewport" | "horizontal_track" | "horizontal_thumb" | "vertical_track"
+                | "vertical_thumb",
+            ),
+        ) => &["active", "invalid"],
+        (Meter, None | Some("fill" | "reading")) | (Listbox, None) => &["invalid"],
+        (Select | Combobox | Autocomplete | CommandPalette, None | Some("trigger" | "content"))
+        | (Combobox | Autocomplete | CommandPalette, Some("input"))
+        | (CommandPalette, Some("results")) => &["open", "invalid"],
+        (Listbox | Select | Combobox | Autocomplete | CommandPalette, Some("option")) => {
+            &["selected", "active"]
+        }
+        (Collapsible | Accordion, Some("trigger" | "content")) => &["open", "invalid"],
+        (Collapsible | Accordion | Tabs | TreeView | SlotTransfer, None)
+        | (Tabs, Some("strip")) => &["invalid"],
+        // Hosts can register the tab itself as a drag destination. The engine's
+        // DRAG_OVER bit remains visible alongside the tab selection projection.
+        (Tabs, Some("tab")) => &["selected", "invalid", "active", "drop_target"],
+        (Tabs, Some("panel")) => &["invalid", "active"],
+        (Menu, None | Some("trigger")) | (Overlay, None | Some("content" | "trigger")) => {
+            &["open", "invalid"]
+        }
+        (Overlay, Some("safe_action" | "close" | "authored_close")) => &["invalid"],
+        (MenuItemCheckbox | MenuItemRadio, None) => &["checked", "invalid"],
+        (MenuItemCheckbox | MenuItemRadio, Some("indicator")) => &["checked"],
+        (RadialMenu, None) => &["invalid"],
+        (RadialMenu, Some("item")) => &["selected"],
+        (ToastViewport, None | Some("trigger")) => &["open"],
+        (ToastViewport, Some("item")) => &["open", "active"],
+        (TreeView, Some("item" | "row")) => &["selected", "open", "active", "drop_target"],
+        (TreeView, Some("trigger")) => &["open"],
+        (TreeView, Some("toggle")) => &["checked"],
+        (Carousel, Some("slide" | "dot")) => &["active"],
+        (Carousel, None | Some("autoplay_toggle")) => &["checked"],
+        (SlotTransfer, Some("slot")) => &["dragging", "drop_target", "invalid"],
+        (InputCapture, None | Some("trigger")) => &["active"],
+        _ => &[],
+    }
+}

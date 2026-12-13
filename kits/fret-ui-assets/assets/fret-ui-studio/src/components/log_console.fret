@@ -142,7 +142,7 @@ component LogFilter(
 ) wraps headless::Checkbox {
     event change()
 
-    row(
+    row &filter(
         skin: StudioSelectionSkin,
         align_y: .center,
         a11y_label: f"Show {label}",
@@ -156,7 +156,9 @@ component LogFilter(
                 skin: LogTimeSkin,
                 color: $StudioTokens.text.secondary,
                 selectable: false,
-            )
+            ) @visual_from(&filter, .disabled) {
+                when .disabled { color: $StudioTokens.text.disabled }
+            }
         }
     }
 }

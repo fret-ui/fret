@@ -549,7 +549,7 @@ export component ColorPickerPopover(
                         ) as export part hex: Skin<Paint, Typography> {
                             on change(value) => emit self::hex_change(value)
                         }
-                        button(
+                        button &close_picker(
                             skin: StudioIconButtonSkin,
                             align_x: .center,
                             align_y: .center,
@@ -565,7 +565,9 @@ export component ColorPickerPopover(
                                 size: 16px,
                                 color: $StudioTokens.text.secondary,
                                 a11y: .decorative,
-                            )
+                            ) @visual_from(&close_picker, .disabled) {
+                                when .disabled { color: $StudioTokens.text.disabled }
+                            }
                         }
                     }
                     if view.invalid_part == "hex" {

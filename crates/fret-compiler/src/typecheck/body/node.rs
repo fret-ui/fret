@@ -1,5 +1,7 @@
 //! Node actuals, controller inputs, and root property forwarding.
 
+use crate::typecheck::structure::lints::events::{edited_input, is_value_event};
+
 use super::*;
 
 impl Checker<'_> {
@@ -450,6 +452,11 @@ impl Checker<'_> {
             env.native_events = NativeEvents::default();
             env.catalog_control = node_properties.custom;
             env.attached_component = attached_component.map(|owner| (owner, env.parent_axes));
+            env.edited_input = if events.iter().any(|event| is_value_event(event)) {
+                edited_input(&seen)
+            } else {
+                None
+            };
             env.parent_axes = if let Some((owner, parent)) = env.attached_component {
                 self.slot_parent_axes(owner, String::new(), parent)
             } else if seen.get("display").and_then(scalar) == Some(blake3_64(b"contents")) {

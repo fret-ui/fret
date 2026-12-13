@@ -13,8 +13,8 @@ mod channels;
 mod handles;
 mod host_slots;
 pub(crate) use host_slots::host_slot_contracts;
-#[path = "lints.rs"]
-mod lints;
+#[path = "lints/mod.rs"]
+pub(super) mod lints;
 use handles::{check_handles, lacks_portal_host};
 mod motion;
 mod slots;
@@ -28,7 +28,7 @@ use slots::{Flow, Slots, check_fills, check_slot_root, collect_slots, repeated_f
 use motion::{
     Frames, check_track_limit, collect_frames, directive_caps, split_numeric, track_peak,
 };
-pub(super) use motion::{measure, milliseconds};
+pub(super) use motion::{evaluate_when, measure, milliseconds};
 pub(crate) use motion::{mod_track_peak, motion_timing, motion_track_name};
 
 use fret_loader::schema::{BuiltinProp, MOD_ALLOWED_CAPS as MOD_CAPS};
@@ -1302,6 +1302,7 @@ fn check_overrides(
 
 pub(crate) fn check_structure(
     program: &LinkedProgram,
+    catalogs: &crate::catalog::PackageCatalogs,
     diagnostics: &mut Vec<CompilerDiagnostic>,
     collect_contracts: bool,
 ) -> Structure {
@@ -1386,32 +1387,7 @@ pub(crate) fn check_structure(
                 continue;
             };
             let source = Source { program, module };
-            let mut refs = Vec::new();
-            for node in linked.ast.syntax().descendants() {
-                let expr = match node.kind() {
-                    K::Actual => ast::Actual::cast(node)
-                        .filter(|arg| key(arg.key()).as_deref() == Some("row_template"))
-                        .and_then(|arg| actual_value(&arg)),
-                    K::Property => ast::Property::cast(node)
-                        .filter(|prop| key(prop.key()).as_deref() == Some("row_template"))
-                        .and_then(|prop| prop.value()),
-                    K::Param => ast::Param::cast(node)
-                        .filter(|param| param.name().map(name).as_deref() == Some("row_template"))
-                        .and_then(|param| param.default_value()),
-                    _ => None,
-                };
-                if let Some(expr) = expr {
-                    for sub in expr.syntax().descendants().filter_map(Expr::cast) {
-                        if let Some(token) =
-                            literal(&sub).filter(|t| matches!(t.kind(), K::String | K::Raw))
-                            && let Some(text) = fret_syntax::decode_string_literal(token.text())
-                            && !text.is_empty()
-                        {
-                            refs.push(text);
-                        }
-                    }
-                }
-            }
+            let refs = row_template_references(&linked.ast);
             for authored in refs {
                 if !seen_refs.insert((module, authored.clone())) {
                     continue;
@@ -1477,7 +1453,32 @@ pub(crate) fn check_structure(
             }
         }
     }
-    lints::check_source_lints(program, &repeated, diagnostics);
+    let mut lint_row_templates = row_template_targets.clone();
+    if program
+        .packages
+        .get(program.root)
+        .is_some_and(|package| package.manifest.role == PackageRole::Library)
+    {
+        for &module in program.emission_modules() {
+            let Some(linked) = program.modules.get(module) else {
+                continue;
+            };
+            let source = Source { program, module };
+            lint_row_templates.extend(row_template_references(&linked.ast).into_iter().filter_map(
+                |reference| {
+                    let (origin, target) = source.resolve(&reference)?;
+                    (target.kind() == K::Component).then(|| origin.at(target))
+                },
+            ));
+        }
+    }
+    lints::check_source_lints(
+        program,
+        catalogs,
+        &repeated,
+        &lint_row_templates,
+        diagnostics,
+    );
     let overrides = check_overrides(program, &components, &frames, diagnostics);
     let mut verified_roots = BTreeMap::new();
     let mut delegated = BTreeSet::new();
@@ -1547,4 +1548,34 @@ pub(crate) fn check_structure(
         delegated_only: delegated.difference(&standalone).copied().collect(),
         component_order: ordered,
     }
+}
+
+fn row_template_references(linked: &ast::Module) -> Vec<String> {
+    let mut refs = Vec::new();
+    for node in linked.syntax().descendants() {
+        let expr = match node.kind() {
+            K::Actual => ast::Actual::cast(node)
+                .filter(|arg| key(arg.key()).as_deref() == Some("row_template"))
+                .and_then(|arg| actual_value(&arg)),
+            K::Property => ast::Property::cast(node)
+                .filter(|prop| key(prop.key()).as_deref() == Some("row_template"))
+                .and_then(|prop| prop.value()),
+            K::Param => ast::Param::cast(node)
+                .filter(|param| param.name().map(name).as_deref() == Some("row_template"))
+                .and_then(|param| param.default_value()),
+            _ => None,
+        };
+        if let Some(expr) = expr {
+            for sub in expr.syntax().descendants().filter_map(Expr::cast) {
+                if let Some(token) =
+                    literal(&sub).filter(|t| matches!(t.kind(), K::String | K::Raw))
+                    && let Some(text) = fret_syntax::decode_string_literal(token.text())
+                    && !text.is_empty()
+                {
+                    refs.push(text);
+                }
+            }
+        }
+    }
+    refs
 }

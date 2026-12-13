@@ -93,6 +93,7 @@ component ActionButton(label: String, ...root: Props<Layout, Paint>) wraps headl
     row &surface(
         ...root,
         skin: ActionButtonSkin(),
+        align_y: .center,
         a11y_label: label,
     ) as export part surface: Skin<Paint> {
         on press => emit self::activate()

@@ -57,7 +57,14 @@ export component Combobox(
         ) as export part trigger: Skin<Paint, Typography> {
             text(placeholder, w: 1fr, truncate: true, selectable: false)
                 as export part value_label: Skin<Paint, Typography>
-            Icon(glyph: $Icons.chevron_down, color: $AppTokens.text.secondary, a11y: .decorative)
+            Icon(
+                glyph: $Icons.chevron_down,
+                size: 16px,
+                color: $AppTokens.text.secondary,
+                a11y: .decorative,
+            ) @visual_from(&trigger, .disabled) {
+                when .disabled { color: $AppTokens.text.disabled }
+            }
         }
         col(w: 272dp, skin: [OverlaySurfaceSkin, PopupMotionSkin], pad: $AppTokens.space.xs)
             as export part content: Skin<Paint> {
@@ -169,7 +176,7 @@ export component TagInput(
                                 truncate: true,
                                 selectable: false,
                             )
-                            frame(
+                            frame &remove_chip(
                                 skin: ChipCloseSkin(high_contrast: $env.prefers_high_contrast),
                                 item_key: tag,
                                 a11y_label: f"Remove {label}",
@@ -179,7 +186,9 @@ export component TagInput(
                                     size: 12px,
                                     color: $AppTokens.text.secondary,
                                     a11y: .decorative,
-                                )
+                                ) @visual_from(&remove_chip, .disabled) {
+                                    when .disabled { color: $AppTokens.text.disabled }
+                                }
                             }
                         }
                     }

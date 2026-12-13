@@ -4,6 +4,8 @@
 
 import "@fret_ui/app" as app
 
+import { ButtonSurfaceSkin } from "@fret_ui/app/components/button.fret"
+
 import { Icon, Icons } from "@fret_ui/icons"
 
 import {
@@ -54,12 +56,13 @@ const recent_exports: List<WorkspaceExport> = [
 ]
 
 skin RenderQualityOptionSkin {
-    ...app::ButtonSkin(variant: .Outline)
+    ...ButtonSurfaceSkin(variant: .Outline)
     ...app::ButtonSizeSkin(size: .Sm)
     when .checked {
         bg: $app::AppTokens.accent.selection_subtle
         border_color: $app::AppTokens.accent.selection
     }
+    when .invalid && !.disabled { border_color: $app::AppTokens.status.danger }
     when .focus_visible {
         outline: { width: 2px, offset: 2px, color: $app::AppTokens.border.focus }
     }
@@ -358,6 +361,7 @@ component RenderQuality(items: List<app::ChoiceItem>, inout selected: String? = 
         for item in items key item.label {
             row(
                 skin: RenderQualityOptionSkin,
+                align_y: .center,
                 item_key: item.label,
                 a11y_label: item.label,
                 disabled: item.disabled,

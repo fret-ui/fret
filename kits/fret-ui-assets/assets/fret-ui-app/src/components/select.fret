@@ -127,7 +127,14 @@ component SelectControl<K>(
                 truncate: true,
                 selectable: false,
             ) as export part value_label: Skin<Paint, Typography>
-            Icon(glyph: $Icons.chevron_down, color: $AppTokens.text.secondary, a11y: .decorative)
+            Icon(
+                glyph: $Icons.chevron_down,
+                size: 16px,
+                color: $AppTokens.text.secondary,
+                a11y: .decorative,
+            ) @visual_from(&trigger, .disabled) {
+                when .disabled { color: $AppTokens.text.disabled }
+            }
         }
         col(
             key: "select_options",

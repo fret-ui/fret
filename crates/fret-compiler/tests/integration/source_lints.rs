@@ -1,7 +1,16 @@
 use fret_compiler::{CompileOptions, CompileOutput, MemoryPackageFs, Severity, compile_package};
 
 fn check(source: &str, lints: &str) -> CompileOutput {
+    check_package(source, lints, "app", true)
+}
+
+fn check_package(source: &str, lints: &str, role: &str, rtl_locale: bool) -> CompileOutput {
     let mut fs = MemoryPackageFs::new();
+    let i18n = if rtl_locale {
+        "[i18n]\ncanonical = 'locales/en-US.ftl'\nlocales = ['en-US', 'az-Arab']\n"
+    } else {
+        ""
+    };
     fs.insert_text(
         "ui/fret.toml",
         format!(
@@ -9,18 +18,18 @@ fn check(source: &str, lints: &str) -> CompileOutput {
 [package]
 name = 'ui'
 version = '1.0.0'
-role = 'app'
+role = '{role}'
 entry = 'src/main.fret'
-[i18n]
-canonical = 'locales/en-US.ftl'
-locales = ['en-US', 'az-Arab']
+{i18n}
 [lints]
 {lints}
 "#
         ),
     );
-    fs.insert_text("ui/locales/en-US.ftl", "");
-    fs.insert_text("ui/locales/az-Arab.ftl", "");
+    if rtl_locale {
+        fs.insert_text("ui/locales/en-US.ftl", "");
+        fs.insert_text("ui/locales/az-Arab.ftl", "");
+    }
     let source = format!("@fret(1)\n{source}");
     let parsed = fret_syntax::parse(&source);
     assert!(parsed.is_ok(), "{:#?}", parsed.diagnostics());
@@ -104,6 +113,36 @@ fn every_layout_perf_and_a11y_lint_uses_manifest_levels() {
             "layout",
             "physical_edge_in_rtl_project",
             "export component App() { row(pad_left: 8dp) }\n",
+        ),
+        (
+            "layout",
+            "fixed_height_text_leaf",
+            "export component App() { text(\"Label\", h: 24dp) }",
+        ),
+        (
+            "layout",
+            "unaligned_sized_container",
+            "export component App() { button(h: 32dp) { text(\"Label\") } }",
+        ),
+        (
+            "a11y",
+            "stale_change_prop_emit",
+            "export component App(value: String) { event changed(String); text_input(value: value) { on change(next) => emit self::changed(value) } }",
+        ),
+        (
+            "a11y",
+            "unprojected_control_pseudo",
+            "export component App() { row { when .checked { bg: #fff } } }",
+        ),
+        (
+            "a11y",
+            "dead_disabled_child_color",
+            "export component App() { button { when .disabled { color: #666 }; text(\"Label\", color: #fff) } }",
+        ),
+        (
+            "a11y",
+            "clipped_fixed_dp_text_container",
+            "export component App() { row(h: 24dp, overflow: .clip) { text(\"Label\") } }",
         ),
         ("perf", "theme_geom_invalidation_hotspot", THEME),
         ("perf", "exit_snapshot_long_duration", MOTION),
@@ -464,8 +503,16 @@ export component App() {
 }
 
 fn assert_lint_count(source: &str, rule: &str, count: usize) {
-    let output = check(source, "");
+    assert_output_lint_count(source, &check(source, ""), rule, count);
+}
+
+fn assert_output_lint_count(source: &str, output: &CompileOutput, rule: &str, count: usize) {
     assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
+    assert_diagnostic_count(source, output, rule, count);
+}
+
+fn assert_diagnostic_count(source: &str, output: &CompileOutput, rule: &str, count: usize) {
+    assert_eq!(lint(output, rule), (count > 0).then_some(Severity::Warning));
     assert_eq!(
         output
             .diagnostics
@@ -476,6 +523,731 @@ fn assert_lint_count(source: &str, rule: &str, count: usize) {
         "{source}\n{:#?}",
         output.diagnostics,
     );
+}
+
+#[test]
+fn fixed_text_height_checks_the_resting_leaf_size_and_preserves_wrapping_boxes() {
+    for (properties, count) in [
+        ("h: 24dp", 1),
+        ("h: 24px, max_lines: 1", 1),
+        ("h: 1.5rem", 1),
+        ("h: .fill", 1),
+        ("h: clamp(12dp, 24dp, 40dp)", 1),
+        ("h: clamp(24dp, .fit, 24dp)", 1),
+        ("h: clamp(1.5rem, .fit, 1.5rem)", 1),
+        ("h: clamp(0dp, tall ? .fill : .fit, .unbounded)", 1),
+        ("h: tall ? .fit : 24dp", 1),
+        ("skin: Caption", 1),
+        ("skin: Caption, h: .fit", 0),
+        ("h: .auto", 0),
+        ("h: clamp(24dp, .fit, .unbounded)", 0),
+        ("w: 80dp", 0),
+        ("w: 80dp, h: 60dp, max_lines: 2", 0),
+        (
+            "w: 80dp, h: 60dp, overflow: .clip, overflow_wrap: .anywhere",
+            0,
+        ),
+        ("w: 80dp, h: 24dp, overflow: .clip, truncate: true", 1),
+        (
+            "w: 80dp, h: 24dp, overflow: .clip, overflow_wrap: .normal",
+            1,
+        ),
+    ] {
+        assert_lint_count(
+            &format!(
+                "skin Large {{ h: 30dp }}\nskin Caption {{ ...Large }}\nexport component App(tall: Bool) {{ text(\"Caption\", {properties}) }}"
+            ),
+            "fixed_height_text_leaf",
+            count,
+        );
+    }
+    for (properties, count) in [("h: 24dp", 0), ("h: 24dp, truncate: true", 1)] {
+        assert_lint_count(
+            &format!(r#"export component App() {{ text("Line one\nLine two", {properties}) }}"#),
+            "fixed_height_text_leaf",
+            count,
+        );
+    }
+}
+
+#[test]
+fn sized_control_lint_checks_label_alignment_without_linting_page_structure() {
+    for (body, count) in [
+        ("button(h: 24dp) { text(\"Save\") }", 1),
+        (
+            "row(role: .button, h: 32dp, align_y: .stretch) { text(\"Save\") }",
+            1,
+        ),
+        ("col(role: .button, h: 32dp) { text(\"Save\") }", 1),
+        (
+            "row(role: .button, h: clamp(24dp, .fit, .unbounded)) { text(\"Save\") }",
+            1,
+        ),
+        (
+            "row(h: 32dp) { on press => emit save(); text(\"Save\") }",
+            1,
+        ),
+        ("row(skin: Pill) { text(\"New\") }", 1),
+        ("button(h: 32dp, align_y: .center) { text(\"Save\") }", 0),
+        ("row(role: .button, skin: Centered) { text(\"Save\") }", 0),
+        (
+            "row(role: .button, h: 32dp) { text(\"Save\", self_align_y: .center) }",
+            0,
+        ),
+        (
+            "row(role: .button, h: 32dp) { text(\"Save\", self_align_y: .start); spacer(4dp) }",
+            1,
+        ),
+        (
+            "row(role: .button, h: 32dp) { frame(a11y: .decorative); text(\"Save\", self_align_y: .stretch) }",
+            1,
+        ),
+        (
+            "row(role: .button, h: 32dp) { text(\"Save\", self_align_y: .end); spacer(4dp) }",
+            0,
+        ),
+        ("row(role: .button, h: 16dp) { text(\"Save\") }", 0),
+        ("button(h: clamp(0dp, 16dp, 48dp)) { text(\"Save\") }", 0),
+        ("row(role: .button, h: .fit) { text(\"Save\") }", 0),
+        ("row(h: 40dp) { text(\"Report title\") }", 0),
+        (
+            "col(h: 360dp) { text(\"Title\"); text(\"Description\") }",
+            0,
+        ),
+        (
+            "col(h: 360dp, role: .button) { row { text(\"Section\") }; text(\"Description\") }",
+            0,
+        ),
+        (
+            "scroll_view(h: 80dp) { col(h: .fit) { text(\"Contents\") } }",
+            0,
+        ),
+        ("button(h: 80dp) { text(\"Long label\", max_lines: 2) }", 0),
+        ("row(h: 32dp) { spacer(24dp) }", 0),
+    ] {
+        assert_lint_count(
+            &format!(
+                "action save()\nskin Pill {{ h: 24dp; bg: #333; radius: 12dp }}\nskin Centered {{ h: 32dp; align_y: .center }}\nexport component App() {{ {body} }}"
+            ),
+            "unaligned_sized_container",
+            count,
+        );
+    }
+}
+
+#[test]
+fn change_lint_distinguishes_input_slots_from_payloads_and_unrelated_arguments() {
+    for (handler, count) in [
+        ("on change => emit self::changed(value)", 1),
+        ("on change(next) => emit self::changed(value)", 1),
+        (
+            "on change(value: next) => { if next != value { emit self::changed(value) } }",
+            1,
+        ),
+        ("on change(next) => set draft = value", 1),
+        ("on change(next) => emit write_intent(accepted, value)", 1),
+        ("on change(next) => emit self::changed(next)", 0),
+        ("on change(value) => emit self::changed(value)", 0),
+        ("on change(next) => set draft = next", 0),
+        ("on change => emit self::changed(label)", 0),
+        ("on change(next) => emit self::history(value, next)", 0),
+        (
+            "on change(next) => emit self::snapshot({ current: value })",
+            1,
+        ),
+        (
+            "on change(next) => emit self::snapshot({ current: next })",
+            0,
+        ),
+        ("on submit => emit self::changed(value)", 0),
+    ] {
+        assert_lint_count(
+            &format!(
+                r#"
+struct Snapshot {{ current: String }}
+export component App(value: String, label: String, inout accepted: String = "") {{
+    state draft: String = ""
+    event changed(String)
+    event history(previous: String, next: String)
+    event snapshot(Snapshot)
+    text_input(value: value) {{ {handler} }}
+}}
+"#
+            ),
+            "stale_change_prop_emit",
+            count,
+        );
+    }
+    for event in ["change", "input", "select"] {
+        for (payload, binder, forwarded, count) in [
+            ("(String)", "(next)", "old_prop", 1),
+            ("(value: String)", "", "old_prop", 1),
+            ("(String)", "(next)", "next", 0),
+            ("()", "", "old_prop", 0),
+        ] {
+            assert_lint_count(
+                &format!(
+                    r#"
+component Editor(value: String) {{ event {event}{payload}; text(value) }}
+export component App(old_prop: String) {{
+    event changed(String)
+    Editor(value: old_prop) {{ on {event}{binder} => emit self::changed({forwarded}) }}
+}}
+"#
+                ),
+                "stale_change_prop_emit",
+                count,
+            );
+        }
+    }
+}
+
+#[test]
+fn change_lint_tracks_the_edited_field_through_forwarded_value_branches() {
+    for (actual, output, count) in [
+        ("form.name", "value", 0),
+        ("form.name", "form.title", 0),
+        ("draft", "value", 0),
+        ("draft", "draft", 1),
+        ("form.name", "form.name", 1),
+        ("form.name", "source ? fresh : form.name", 1),
+        ("form.name", "if_empty ?? form.name", 1),
+        ("form.name", "source ? fresh : form.title", 0),
+        ("form.name", "if_empty ?? form.title", 0),
+    ] {
+        assert_lint_count(
+            &format!(
+                r#"
+struct Form {{ name: String; title: String }}
+component Editor(value: String) {{ event change(value: String, source: Bool); text(value) }}
+export component App(form: Form, draft: String, value: String, if_empty: String?) {{
+    event changed(value: String, source: Bool)
+    Editor(value: {actual}) {{
+        on change(value: fresh, source: source) => emit self::changed(value: {output}, source: source)
+    }}
+}}
+"#
+            ),
+            "stale_change_prop_emit",
+            count,
+        );
+    }
+}
+
+#[test]
+fn control_pseudo_lint_uses_the_projection_of_the_actual_part() {
+    let rule = "unprojected_control_pseudo";
+    for state in [
+        "checked",
+        "selected",
+        "dragging",
+        "drop_target",
+        "indeterminate",
+        "open",
+        "invalid",
+        "active",
+    ] {
+        assert_lint_count(
+            &format!(
+                "skin StateCue {{ when .{state} {{ bg: #fff }} }}\nexport component App() {{ button(skin: StateCue) }}"
+            ),
+            rule,
+            1,
+        );
+    }
+    for (body, count) in [
+        (r#"checkbox(value: true, skin: Checked)"#, 0),
+        (r#"button(selected: true, skin: Selected)"#, 0),
+        (r#"button(skin: Conditional)"#, 0),
+        (r#"button(skin: [Conditional, Checked])"#, 1),
+        (r#"button(skin: Fallback)"#, 0),
+        (r#"button(skin: DisabledRule)"#, 0),
+        (r#"row { text("Label", skin: Checked) }"#, 1),
+        (r#"row(aria_expanded: true) { when .open { bg: #fff } }"#, 0),
+        (
+            r#"row &target { text("Label", skin: Checked) @visual_from(&target, .checked) }"#,
+            1,
+        ),
+        (
+            r#"row { button &target; text("Label", skin: Checked) @visual_from(&target, .checked) }"#,
+            1,
+        ),
+        (
+            r#"row { row &target(aria_expanded: true); text("Label") @visual_from(&target, .open) { when .open { color: #fff } } }"#,
+            0,
+        ),
+        (
+            r#"row { text("Label", focusable: true, hit: .none, skin: Pointer) }"#,
+            0,
+        ),
+        (
+            r#"row { text("Label", selectable: true, skin: Pointer) }"#,
+            0,
+        ),
+        (r#"row { text("Label", skin: Pointer) }"#, 1),
+        (r#"row { text("Label", hit: .opaque, skin: FocusOnly) }"#, 1),
+        (
+            r#"row { text("Label", focus_mode: .all, skin: FocusOnly) }"#,
+            0,
+        ),
+        (
+            r#"row { text("Label", focus_mode: .none, hit: .opaque, skin: FocusOnly) }"#,
+            1,
+        ),
+        (r#"button { text("Label", hit: .none, skin: Pointer) }"#, 1),
+        (
+            r#"button &target { text("Label", hit: .none, skin: Pointer) @visual_from(&target, .hover, .pressed, .focus_visible) }"#,
+            0,
+        ),
+        (
+            r#"button { text("Label", hit: .none) { when .focus_visible { color: #fff } } }"#,
+            1,
+        ),
+        (r#"Plain(skin: Checked)"#, 0),
+        (
+            r#"checkbox(value: true) { box as part trigger; box(skin: Checked) as part indicator }"#,
+            1,
+        ),
+        (
+            r#"checkbox(value: true) { box &target(skin: Checked) as part trigger; box(skin: Checked) as part indicator @visual_from(&target, .checked) }"#,
+            0,
+        ),
+    ] {
+        assert_lint_count(
+            &format!(
+                r#"
+skin Checked {{ when .checked {{ opacity: 0.5 }} }}
+skin Selected {{ when .selected {{ opacity: 0.5 }} }}
+skin Conditional {{ when .hover && !.checked {{ opacity: 0.5 }} }}
+skin Fallback {{ when .hover || .checked {{ opacity: 0.5 }} }}
+skin DisabledRule {{ when false {{ when .checked {{ opacity: 0.5 }} }} }}
+skin Pointer {{ when .hover || .pressed || .focus_visible {{ color: #fff }} }}
+skin FocusOnly {{ when .focus_visible {{ color: #fff }} }}
+component Plain(...root: Props<Paint>) {{ row(...root) }}
+export component App() {{ {body} }}
+"#
+            ),
+            rule,
+            count,
+        );
+    }
+    assert_lint_count(
+        r#"
+skin Checked { when .checked { bg: #fff } }
+export component App() wraps headless::Checkbox {
+    row(value: true) {
+        frame(skin: Checked) as part trigger
+        box(skin: Checked) as part indicator
+    }
+}
+"#,
+        rule,
+        1,
+    );
+    assert_lint_count(
+        r#"
+skin Scrubbing { when .dragging { bg: #fff } }
+component Editor(...root: Props<Paint>) { text_input(skin: Scrubbing, ...root) }
+export component App(value: Number?) wraps headless::DragNumber {
+    row(value: value) { Editor() as part input }
+}
+"#,
+        rule,
+        0,
+    );
+}
+
+#[test]
+fn control_pseudo_lint_matches_native_controller_parts() {
+    for (source, dead) in [
+        (
+            r#"
+skin Mixed { when .indeterminate { bg: #fff } }
+export component App(value: Number?) wraps headless::DragNumber {
+    row(value: value, skin: Mixed) {
+        text_input(skin: Mixed) as part input
+        box(skin: Mixed) as part handle
+        button(skin: Mixed) as part decrease
+        button(skin: Mixed) as part increase
+        box(skin: Mixed, key: "dead_mixed")
+    }
+}
+"#,
+            &["dead_mixed"][..],
+        ),
+        (
+            r#"
+skin Invalid { when .invalid { bg: #fff } }
+export component App() wraps headless::Field {
+    col(skin: Invalid) {
+        text_input(skin: Invalid) as part input
+        box(skin: Invalid) as part error
+        text("dead_field_label", skin: Invalid) as part label
+    }
+}
+"#,
+            &["dead_field_label"][..],
+        ),
+        (
+            r#"
+skin Active { when .active { bg: #fff } }
+export component App(inout! page: Int) wraps headless::Carousel {
+    col(page <=> page) {
+        box(skin: Active) as part slide
+        button(skin: Active) as part dot
+        button(skin: Active) as part previous
+        button(skin: Active) as part next
+    }
+}
+"#,
+            &["part previous", "part next"][..],
+        ),
+        (
+            r#"
+skin Invalid { when .invalid { bg: #fff } }
+export component App(inout open: Bool = false) wraps headless::AlertDialog {
+    col &host(open <=>? open, skin: Invalid) @portal_host(space: .local, clip: .surface, modal: .surface) {
+        button(skin: Invalid) as part trigger
+        col(skin: Invalid) as part content @portal(to: &host) {
+            button(skin: Invalid) as part safe_action
+            button(skin: Invalid) as part close
+            box(skin: Invalid, key: "dead_dialog_decoration")
+        }
+    }
+}
+"#,
+            &["dead_dialog_decoration"][..],
+        ),
+    ] {
+        let rule = "unprojected_control_pseudo";
+        let output = check(source, "");
+        assert_output_lint_count(source, &output, rule, dead.len());
+        let module = format!("@fret(1)\n{source}");
+        let spans = output
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == rule)
+            .filter_map(|diagnostic| diagnostic.span)
+            .filter_map(|(start, end)| module.get(start as usize..end as usize))
+            .collect::<Vec<_>>();
+        for site in dead {
+            assert!(
+                spans.iter().any(|span| span.contains(site)),
+                "{site}: {spans:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn skin_lints_use_reachable_selectors_and_discrete_spread_arguments() {
+    for (skin, count) in [
+        ("[Base, enabled ? Guarded : null]", 1),
+        ("[Base, enabled ? Guarded(armed: false) : null]", 0),
+        ("match enabled { true => Guarded, false => Base }", 1),
+        ("match false { true => Guarded, false => Base }", 0),
+        ("(enabled ? Base : null) ?? Guarded", 1),
+        ("(false ? Guarded : null) ?? Base", 0),
+        ("(true ? Base : null) ?? Guarded", 0),
+        ("Layer", 0),
+        ("Layer(mode: .On)", 1),
+    ] {
+        assert_lint_count(
+            &format!(
+                r#"
+enum Mode {{ Off, On }}
+skin Base {{ opacity: 1.0 }}
+skin Guarded(armed: Bool = true) {{ when armed && .checked {{ color: #fff }} }}
+skin ModeSkin(mode: Mode) {{ when mode == .On && .checked {{ color: #fff }} }}
+skin Layer(mode: Mode = .Off) {{ ...ModeSkin(mode: mode) }}
+export component App(enabled: Bool) {{ row(skin: {skin}) }}
+"#
+            ),
+            "unprojected_control_pseudo",
+            count,
+        );
+    }
+    assert_lint_count(
+        r#"
+skin Sized(tall: Bool = false) { when tall { h: 24dp } }
+skin Layer(tall: Bool = true) { ...Sized(tall: tall) }
+export component App(enabled: Bool) {
+    col {
+        text("Otherwise intrinsic", skin: [Sized, enabled ? Layer : null])
+        text("Always intrinsic", skin: Layer(tall: false))
+    }
+}
+"#,
+        "fixed_height_text_leaf",
+        1,
+    );
+}
+
+#[test]
+fn disabled_ink_lint_checks_ancestral_and_local_skin_rules() {
+    for (parent, child, count) in [
+        ("skin: Dim", r#"text("Save", color: #fff)"#, 1),
+        ("skin: Dim", r#"frame { text("Save", skin: Ink) }"#, 1),
+        ("skin: Dim", r#"text("Save")"#, 0),
+        (
+            "skin: Dim",
+            r#"text("Save", color: #fff) { when .disabled { color: #666 } }"#,
+            0,
+        ),
+        (
+            "skin: Dim",
+            r#"text("Save", skin: OwnDim) @visual_from(&control, .disabled)"#,
+            0,
+        ),
+        ("skin: Dim", r#"text("Save", color: #666)"#, 0),
+        ("skin: SameInk", r#"text("Save", color: #111)"#, 0),
+        ("skin: UnreachableInk", r#"text("Save", color: #fff)"#, 0),
+        (
+            "skin: Dim",
+            r#"text("Save", color: #fff) { when .disabled { cursor: .default } }"#,
+            1,
+        ),
+        (
+            "skin: Dim",
+            r#"text("Save", color: disabled ? #fff : #fff)"#,
+            1,
+        ),
+        (
+            "skin: Dim",
+            r#"text("Save", color: disabled ? #666 : #fff)"#,
+            0,
+        ),
+        ("skin: Opacity", r#"text("Save", color: #fff)"#, 0),
+        ("color: #666", r#"text("Save", color: #fff)"#, 0),
+        (
+            "skin: Dim",
+            r#"frame(color: #bbb) { text("Save", color: #fff) }"#,
+            0,
+        ),
+    ] {
+        assert_lint_count(
+            &format!(
+                r#"
+skin Dim {{ when .disabled {{ color: #666 }} }}
+skin SameInk {{ color: #fff; when .disabled {{ color: #fff }} }}
+skin UnreachableInk(enabled: Bool = false) {{ when enabled && .disabled {{ color: #666 }} }}
+skin Opacity {{ when .disabled {{ opacity: 0.5 }} }}
+skin Ink {{ color: #fff }}
+skin OwnDim {{ ...Ink; ...Dim }}
+export component App(disabled: Bool) {{ button &control(disabled: disabled, {parent}) {{ {child} }} }}
+"#
+            ),
+            "dead_disabled_child_color",
+            count,
+        );
+    }
+}
+
+#[test]
+fn clipped_text_lint_checks_only_fixed_non_scaling_block_sizes() {
+    for (properties, content, count) in [
+        ("h: 24dp, overflow: .clip", r#"text("Title")"#, 1),
+        ("h: 24px, overflow_y: .clip", r#"text("Title")"#, 1),
+        (
+            "h: clamp(12dp, 24dp, .unbounded), overflow: .clip",
+            r#"text("Title")"#,
+            1,
+        ),
+        (
+            "h: clamp(24dp, .fit, 24dp), overflow: .clip",
+            r#"text("Title")"#,
+            1,
+        ),
+        ("skin: Viewport", r#"text("Title")"#, 1),
+        ("h: 24dp, overflow_x: .clip", r#"text("Title")"#, 0),
+        (
+            "h: 24dp, overflow: .clip, overflow_y: .visible",
+            r#"text("Title")"#,
+            0,
+        ),
+        ("h: 1.5rem, overflow: .clip", r#"text("Title")"#, 0),
+        (
+            "h: $Tokens.font.title * 2, overflow: .clip",
+            r#"text("Title")"#,
+            0,
+        ),
+        ("h: .fit, overflow: .clip", r#"text("Title")"#, 0),
+        (
+            "h: clamp(24dp, .fit, .unbounded), overflow: .clip",
+            r#"text("Title")"#,
+            0,
+        ),
+        (
+            "h: clamp(24dp, .fit, 88dp), overflow: .clip",
+            r#"text("Title")"#,
+            0,
+        ),
+        ("h: 24dp, overflow: .clip", "box", 0),
+        ("h: 24dp, overflow: .clip", r#"Caption(label: "Title")"#, 1),
+        (
+            "h: $Tokens.control.height, overflow: .clip",
+            r#"Caption(label: "Title")"#,
+            1,
+        ),
+        (
+            "h: $Tokens.control.mixed, overflow: .clip",
+            r#"Caption(label: "Title")"#,
+            0,
+        ),
+        ("skin: Viewport, h: .fit", r#"text("Title")"#, 0),
+    ] {
+        assert_lint_count(
+            &format!(
+                r#"
+tokens Tokens {{
+    font {{ title: Length = 1rem }}
+    control {{ height: Length = 24dp; mixed: Length = 24dp }}
+}}
+theme scaled for Tokens {{ control {{ height = 28px; mixed = 1.5rem }} }}
+skin Viewport {{ h: 24dp; overflow_y: .clip }}
+component Caption(label: String) {{ TextLeaf(label: label) }}
+component TextLeaf(label: String) {{ text(label) }}
+export component App() {{ row({properties}) {{ {content} }} }}
+"#
+            ),
+            "clipped_fixed_dp_text_container",
+            count,
+        );
+    }
+}
+
+#[test]
+fn rtl_library_lint_catches_edges_without_i18n_and_inherits_physical_order_islands() {
+    let rule = "physical_edge_in_rtl_project";
+    for (body, count) in [
+        (
+            "row(pad_left: 4dp, pad_right: 4dp, margin_left: 4dp, margin_right: 4dp)",
+            4,
+        ),
+        ("box(left: 4dp, right: 4dp)", 2),
+        (
+            "row(border_left: { width: 1px, color: #fff }, border_right: { width: 1px, color: #fff })",
+            2,
+        ),
+        ("row(radius_top_left: 4dp, radius_bottom_right: 4dp)", 2),
+        (
+            "stack { box(anchor: .top_left); box(anchor: .bottom_right) }",
+            2,
+        ),
+        ("row(pad: { left: 4dp, right: 4dp })", 1),
+        (
+            "row(direction: .ltr, pad_left: 4dp) { row { box(margin_right: 4dp) } }",
+            0,
+        ),
+        (
+            "row(direction: .ltr) { row(direction: .rtl, pad_left: 4dp) }",
+            1,
+        ),
+        ("row(skin: Island) { row(pad_right: 4dp) }", 0),
+        ("row(direction: .ltr) { row(skin: Physical) }", 0),
+        ("row { row(skin: Physical) }", 1),
+        (
+            "row(direction: rtl ? .rtl : .ltr) { row(skin: Physical) }",
+            1,
+        ),
+        (
+            "row(direction: rtl ? .ltr : .ltr) { row(skin: Physical) }",
+            0,
+        ),
+        (
+            "row(direction: .ltr) { when rtl { direction: .rtl }; row(skin: Physical) }",
+            1,
+        ),
+        (
+            "row(direction: .ltr) { row(skin: MaybeRtl) { row(skin: Physical) } }",
+            1,
+        ),
+        ("row { row(skin: Conditional(island: true)) }", 0),
+        ("row { row(skin: Conditional(island: false)) }", 1),
+    ] {
+        let source = format!(
+            r#"
+skin Island {{ direction: .ltr; pad_left: 4dp }}
+skin Physical {{ pad_left: 4dp }}
+skin MaybeRtl {{ when .disabled {{ direction: .rtl }} }}
+skin Conditional(island: Bool) {{ when island {{ direction: .ltr }}; ...Physical }}
+export component App(rtl: Bool) {{ {body} }}
+"#
+        );
+        let output = check_package(&source, "", "library", false);
+        // Physical spellings can also be rejected by the single-slot grammar.
+        assert_diagnostic_count(&source, &output, rule, count);
+    }
+    let source = "export component App() { row(pad_left: 4dp) }";
+    assert_diagnostic_count(source, &check_package(source, "", "app", false), rule, 0);
+    let logical = r#"
+component Arbitrary(left: Length, right: Length) { box(w: left + right) }
+export component App() {
+    row(pad: { start: 4dp }, margin: { end: 4dp }) {
+        box(anchor: .bottom_end)
+        Arbitrary(left: 4dp, right: 4dp)
+    }
+}
+"#;
+    let output = check_package(logical, "", "library", false);
+    assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
+    let public = "export skin AnyDirection { pad_left: 8dp }\nexport component App() { row(direction: .ltr, skin: AnyDirection) }";
+    assert_diagnostic_count(
+        public,
+        &check_package(public, "", "library", false),
+        rule,
+        1,
+    );
+}
+
+#[test]
+fn stretch_lint_checks_both_conditional_branches_with_the_same_size_basis_rules() {
+    for (body, count) in [
+        ("row(w: .fit) { box(w: horizontal ? 1fr : .fill) }", 1),
+        (
+            "col(w: .fit) { box(w: horizontal ? 80dp : (true ? .fill : .fit)) }",
+            1,
+        ),
+        ("col(h: .fit) { frame(h: horizontal ? 1fr : .auto) }", 1),
+        (
+            "col(w: .fit) { box(skin: Stretch(horizontal: horizontal)) }",
+            1,
+        ),
+        ("row(w: .fit) { spacer(horizontal ? 1fr : 8dp) }", 1),
+        ("row(w: 80dp) { box(w: horizontal ? 1fr : .fill) }", 0),
+        (
+            "col(w: .fit) { box(w: horizontal ? 1fr : .fill); box(w: 80dp) }",
+            0,
+        ),
+        (
+            "col(w: .fit) { box(w: horizontal ? clamp(16dp, 1fr, .unbounded) : .fit) }",
+            0,
+        ),
+        (
+            "col(w: .fit) { box(w: clamp(16dp, horizontal ? 1fr : .fill, .unbounded)) }",
+            0,
+        ),
+        ("col(w: .fit) { box(w: horizontal ? 12dp : .fit) }", 0),
+        ("col(w: .fit) { box(w: true ? 12dp : .fill) }", 0),
+        ("col(w: horizontal ? .fit : 160dp) { box(w: .fill) }", 1),
+        ("col(w: horizontal ? 120dp : 160dp) { box(w: .fill) }", 0),
+        (
+            "col(w: .fit) { box(w: horizontal ? .fill : .auto); box(w: horizontal ? 60dp : 80dp) }",
+            0,
+        ),
+        (
+            "col(w: .fit) { box(w: horizontal ? .fill : .auto); box(w: horizontal ? 60dp : .auto) }",
+            1,
+        ),
+    ] {
+        assert_lint_count(
+            &format!(
+                "skin Stretch(horizontal: Bool) {{ w: horizontal ? 1fr : .fit }}\nexport component App(horizontal: Bool) {{ {body} }}"
+            ),
+            "empty_stretch_in_fit",
+            count,
+        );
+    }
 }
 
 #[test]

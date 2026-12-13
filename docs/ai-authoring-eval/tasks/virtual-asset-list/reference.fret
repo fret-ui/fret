@@ -24,6 +24,7 @@ export component AssetList() {
             row &option(
                 w: 1fr,
                 h: 24dp,
+                align_y: .center,
                 pad_x: 8dp,
                 role: .option,
                 a11y_label: item.label,

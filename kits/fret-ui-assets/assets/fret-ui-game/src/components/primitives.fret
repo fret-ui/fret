@@ -35,7 +35,7 @@ export skin HudFocusSkin {
     }
 }
 
-export skin HudActionSkin(high_contrast: Bool = false) {
+export skin HudActionSurfaceSkin(high_contrast: Bool = false) {
     ...HudTypography
     ...HudFocusSkin
     h: clamp(44dp * $GameViewportTokens.scale, .fit, .unbounded)
@@ -49,18 +49,22 @@ export skin HudActionSkin(high_contrast: Bool = false) {
     cursor: .pointer
     @transition(prop: .bg, duration: 80ms, curve: .ease_out)
     @transition(prop: .border_color, duration: 80ms, curve: .ease_out)
-    when .hover && !.disabled && !.selected { border_color: $GameTokens.ink }
+    when .hover && !.disabled { border_color: $GameTokens.ink }
     when .pressed && !.disabled {
         bg: $GameTokens.track
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
-    when .selected { border_color: $GameTokens.accent }
     when .disabled {
         border_style: .dashed
         opacity: high_contrast ? ratio(1.0) : $GameTokens.disabled_opacity
         color: $GameTokens.muted
         cursor: .auto
     }
+}
+
+export skin HudActionSkin(high_contrast: Bool = false) {
+    ...HudActionSurfaceSkin(high_contrast: high_contrast)
+    when .selected { border_color: $GameTokens.accent }
 }
 
 export component HudButton(

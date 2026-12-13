@@ -442,21 +442,24 @@ fn pseudo_bit(value: &ast::DotEnum) -> Option<u16> {
     1u16.checked_shl(u32::try_from(bit).ok()?)
 }
 
-fn possible_when(condition: Expr, bucket: u16) -> Option<bool> {
+pub(in crate::typecheck) fn evaluate_when(
+    condition: Expr,
+    pseudo: &impl Fn(u16) -> Option<bool>,
+) -> Option<bool> {
     match ungroup(condition)? {
         Expr::Literal(value) => match value.value()?.text() {
             "true" => Some(true),
             "false" => Some(false),
             _ => None,
         },
-        Expr::DotEnum(value) => Some(bucket & pseudo_bit(&value)? != 0),
+        Expr::DotEnum(value) => pseudo(pseudo_bit(&value)?),
         Expr::Prefix(value) if value.operator()?.kind() == K::Bang => {
-            Some(!possible_when(value.operand()?, bucket)?)
+            Some(!evaluate_when(value.operand()?, pseudo)?)
         }
         Expr::Binary(value) => {
             let mut operands = value.operands();
-            let left = possible_when(operands.next()?, bucket);
-            let right = possible_when(operands.next()?, bucket);
+            let left = evaluate_when(operands.next()?, pseudo);
+            let right = evaluate_when(operands.next()?, pseudo);
             match value.operator()?.kind() {
                 K::And if left == Some(false) || right == Some(false) => Some(false),
                 K::Or if left == Some(true) || right == Some(true) => Some(true),
@@ -516,9 +519,10 @@ pub(super) fn track_peak(
             .values()
             .filter(|sites| {
                 sites.iter().any(|conditions| {
-                    conditions
-                        .iter()
-                        .all(|condition| possible_when(condition.clone(), bucket) != Some(false))
+                    conditions.iter().all(|condition| {
+                        evaluate_when(condition.clone(), &|bit| Some(bucket & bit != 0))
+                            != Some(false)
+                    })
                 })
             })
             .take(usize::from(MOD_TRACK_LIMIT) + 1)

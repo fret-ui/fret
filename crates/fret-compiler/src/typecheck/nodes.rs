@@ -180,7 +180,7 @@ pub const ELEMENT_PROPERTIES: &[(&str, &[&str])] = &[
     ("host_slot", &["key"]),
 ];
 
-fn element_properties(tag: &str) -> Option<&'static [&'static str]> {
+pub(super) fn element_properties(tag: &str) -> Option<&'static [&'static str]> {
     Some(match tag {
         "box" | "row" | "col" | "stack" | "frame" | "divider" => &[],
         "flow" => &["dir", "axis", "reverse"],

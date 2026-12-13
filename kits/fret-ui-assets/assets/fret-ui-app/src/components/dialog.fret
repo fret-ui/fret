@@ -3,7 +3,13 @@ import { AppTokens } from "../themes/light.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { AppTextSkin, AppControl, ButtonSkin, ButtonSizeSkin, PressButton } from "./button.fret"
+import {
+    AppTextSkin,
+    ButtonSurfaceSkin,
+    ButtonSizeSkin,
+    PressButton,
+    ValidatedAppControl,
+} from "./button.fret"
 
 import {
     OverlaySurfaceSkin,
@@ -176,7 +182,7 @@ component ModalDialog(
         row(
             key: "dialog_trigger",
             w: .fit,
-            skin: AppControl(high_contrast: $env.prefers_high_contrast),
+            skin: ValidatedAppControl(high_contrast: $env.prefers_high_contrast),
             display: attached ? .contents : .auto,
             a11y_label: trigger_label,
         ) as export part trigger: Skin<Paint, Typography> {
@@ -252,9 +258,9 @@ component DialogPanel(
                 skin: OverlayTitleSkin,
                 selectable: false,
             ) as export part title: Skin<Paint, Typography>
-            button(
+            button &dialog_close(
                 key: "dialog_close",
-                skin: [ButtonSkin(variant: .Ghost), ButtonSizeSkin(size: .Icon)],
+                skin: [ButtonSurfaceSkin(variant: .Ghost), ButtonSizeSkin(size: .Icon)],
                 w: 28px,
                 a11y_label: "Close",
             ) as export part close: Skin<Paint> {
@@ -265,7 +271,9 @@ component DialogPanel(
                     color: $AppTokens.text.secondary,
                     a11y: .decorative,
                     anchor: .center,
-                )
+                ) @visual_from(&dialog_close, .disabled) {
+                    when .disabled { color: $AppTokens.text.disabled }
+                }
             }
         }
         scroll_view(
@@ -304,7 +312,8 @@ component DialogActions(
     if show_cancel {
         button(
             key: "dialog_cancel",
-            skin: [ButtonSkin(variant: .Outline), ButtonSizeSkin],
+            skin: [ButtonSurfaceSkin(variant: .Outline), ButtonSizeSkin],
+            align_y: .center,
             a11y_label: cancel_label,
             autofocus: true,
         ) as export part close: Skin<Paint> {

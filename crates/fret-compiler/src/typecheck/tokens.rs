@@ -686,7 +686,7 @@ fn segment(key: &str) -> String {
     }
 }
 
-fn token_key(key: ast::TokenKey) -> Option<String> {
+pub(super) fn token_key(key: ast::TokenKey) -> Option<String> {
     let t = key.spelling()?;
     if matches!(t.kind(), K::String | K::Raw) {
         string(t)

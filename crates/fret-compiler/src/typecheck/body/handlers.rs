@@ -21,6 +21,9 @@ impl Checker<'_> {
                 .write_value()
                 .and_then(|e| self.expr(site, env, e, Some(ty)))
             {
+                if env.edit_handler.is_previous(&value) {
+                    self.stale_change_prop(site, emit.syntax());
+                }
                 self.emit_value(site, emit.syntax(), "write_intent", value, None);
             }
             return Some(());
@@ -59,6 +62,7 @@ impl Checker<'_> {
                 .insert((site.owner, emit.syntax().range().start));
         }
         let mut written = BTreeSet::new();
+        let mut previous_inputs = Vec::new();
         for (i, arg) in emit.arguments().enumerate() {
             let Some((index, ty)) = port_argument(&fields, arg.key(), i) else {
                 self.error(
@@ -81,6 +85,12 @@ impl Checker<'_> {
             let expression = arg.value()?;
             let span = expression.syntax().range();
             let value = self.expr(site, env, expression, Some(ty))?;
+            // A field explicitly named `previous` can deliberately carry history.
+            if fields[index].0.as_deref() != Some("previous")
+                && env.edit_handler.is_previous(&value)
+            {
+                previous_inputs.push(arg.syntax().clone());
+            }
             if host_action {
                 self.portable_action_payload(site, arg.syntax(), &value);
             }
@@ -97,6 +107,10 @@ impl Checker<'_> {
                 "E205",
                 "missing action or event payload argument",
             );
+        } else {
+            for input in previous_inputs {
+                self.stale_change_prop(site, &input);
+            }
         }
         Some(())
     }
@@ -130,6 +144,13 @@ impl Checker<'_> {
             parameters
         };
         let mut env = env.clone();
+        env.edit_handler = self.edit_handler(
+            site,
+            &env,
+            event.text(),
+            parameters.as_ref(),
+            on.binding_fields().any(|binding| !binding.is_rest()),
+        );
         let mut seen = BTreeSet::new();
         for (index, binding) in on
             .binding_fields()

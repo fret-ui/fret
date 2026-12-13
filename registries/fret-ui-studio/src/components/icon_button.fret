@@ -22,7 +22,6 @@ export(package) skin StudioButtonSkin {
         bg: $StudioTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
-    when .active && !.disabled { border: { width: 1px, color: $StudioTokens.border.strong } }
     when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
     when .disabled { color: $StudioTokens.text.disabled }
 }
@@ -100,11 +99,11 @@ export(package) skin StudioSelectionSkin(selected: Bool = false) {
         bg: $StudioTokens.accent.subtle
         color: $StudioTokens.accent.text
     }
-    when .active && !.disabled { border: { width: 1px, color: $StudioTokens.border.strong } }
-    when .drop_target && !.disabled {
-        bg: $StudioTokens.status.success_tint
-        border_color: $StudioTokens.status.success
-    }
     when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
     when .disabled { color: $StudioTokens.text.disabled }
+}
+
+export(package) skin StudioOptionSkin {
+    ...StudioSelectionSkin
+    when .active && !.disabled { border: { width: 1px, color: $StudioTokens.border.strong } }
 }

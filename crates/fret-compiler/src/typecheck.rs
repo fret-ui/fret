@@ -34,6 +34,7 @@ use crate::{
 };
 use resources::Resources;
 use structure::Structure;
+use structure::lints::events::EditHandler;
 use tokens::TokenTables;
 use types::{InferencePattern, Substitution, Ty, TypeError, Types};
 
@@ -153,6 +154,8 @@ struct Env {
     native_events: nodes::NativeEvents,
     catalog_control: Option<ControlId>,
     attached_component: Option<(u16, body::Axes)>,
+    edited_input: Option<Expr>,
+    edit_handler: EditHandler,
 }
 
 impl Env {
@@ -339,7 +342,8 @@ pub(crate) fn check(
     collect_contracts: bool,
 ) -> CheckOutput {
     let mut diagnostics = Vec::new();
-    let structure = structure::check_structure(program, &mut diagnostics, collect_contracts);
+    let structure =
+        structure::check_structure(program, catalogs, &mut diagnostics, collect_contracts);
     let mut checker = Checker::new(
         program,
         fs,

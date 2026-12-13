@@ -225,7 +225,9 @@ export component OptionStack(
         row(w: 1fr, gap: 8dp, align_y: .center) {
             text(draft.username, w: 100dp, truncate: true, selectable: true)
             // Extrinsic fixed box + clipping prevents secret length from affecting sibling layout.
-            text(draft.api_token, w: 180dp, h: 24dp, truncate: true, selectable: false)
+            row(w: 180dp, h: 1.75rem, align_y: .center) {
+                text(draft.api_token, w: 100%, truncate: true, selectable: false)
+            }
         }
         for item in items key item.id {
             row(

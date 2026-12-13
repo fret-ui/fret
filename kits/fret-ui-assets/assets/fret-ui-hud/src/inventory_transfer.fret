@@ -1,5 +1,7 @@
 @fret(1)
-import { GameTokens, GameViewportTokens, HudActionSkin } from "@fret_ui/game"
+import { GameTokens, GameViewportTokens } from "@fret_ui/game"
+
+import { HudActionSurfaceSkin } from "@fret_ui/game/components/primitives.fret"
 
 export struct TransferSlotItem {
     id: RowKey;
@@ -12,7 +14,7 @@ export struct TransferIntent {
 }
 
 skin TransferSlotSkin(high_contrast: Bool = false) {
-    ...HudActionSkin(high_contrast: high_contrast)
+    ...HudActionSurfaceSkin(high_contrast: high_contrast)
     bg: $GameTokens.panel
     when .drop_target && !.disabled {
         when .invalid {
