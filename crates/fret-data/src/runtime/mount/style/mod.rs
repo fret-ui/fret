@@ -79,21 +79,7 @@ pub(super) struct Inputs<'a> {
 }
 
 pub(super) fn layout_direction(tree: &UiTree, node: NodeId) -> Direction {
-    use LayoutDirection::{Inherit, Ltr, Rtl};
-    let surface = tree.interaction_root(node);
-    if tree
-        .local_bounds(surface)
-        .is_some_and(|rect| rect.width > 0.0 || rect.height > 0.0)
-    {
-        return tree.resolved_layout_direction(node);
-    }
-    std::iter::successors(Some(node), |&node| tree.parent(node))
-        .find_map(|node| match tree.authored_layout_direction(node)? {
-            Ltr => Some(Direction::Ltr),
-            Rtl => Some(Direction::Rtl),
-            Inherit => None,
-        })
-        .unwrap_or_else(|| tree.root_direction())
+    tree.resolved_layout_direction(node)
 }
 
 impl<'a> Inputs<'a> {

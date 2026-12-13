@@ -49,6 +49,8 @@ pub enum Type {
     NodeRef,
     /// A homogeneous list of values of the identified type.
     List(TypeId),
+    /// A fixed sequence with a declared type for each slot.
+    Tuple(Vec<TypeId>),
     /// A homogeneous map with the identified value type.
     Map(TypeId),
     /// A structural record of named fields.
@@ -171,6 +173,7 @@ impl LinkedType {
                     pending.push(*item);
                 }
                 Type::Nominal(index) => pending.extend(member_types(&self.graph.nominal[*index].1)),
+                Type::Tuple(items) => pending.extend(items.iter().copied()),
                 Type::PayloadFields(fields) | Type::Record(fields) => {
                     pending.extend(fields.iter().map(|(_, ty)| *ty))
                 }
@@ -295,6 +298,14 @@ impl TypeGraph {
             Type::Consensus(inner) => wrap("Consensus", *inner),
             Type::Action(Some(inner)) => wrap("Action", *inner),
             Type::Nullable(inner) => format!("{}?", self.stable_type_name(*inner)),
+            Type::Tuple(items) => format!(
+                "({})",
+                items
+                    .iter()
+                    .map(|&ty| self.stable_type_name(ty))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             _ => self.type_spelling(id).unwrap_or_default(),
         }
     }
@@ -353,6 +364,7 @@ impl TypeGraph {
                             .copied(),
                     );
                 }
+                Type::Tuple(items) => pending.extend(items.iter().copied()),
                 Type::PayloadFields(fields) | Type::Record(fields) => {
                     pending.extend(fields.iter().map(|(_, ty)| *ty));
                 }
@@ -386,6 +398,12 @@ impl TypeGraph {
             | (Type::Consensus(a), Type::Consensus(b))
             | (Type::Action(Some(a)), Type::Action(Some(b))) => {
                 self.same_inner(*a, other, *b, visited)
+            }
+            (Type::Tuple(a), Type::Tuple(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .zip(b)
+                        .all(|(&a, &b)| self.same_inner(a, other, b, visited))
             }
             (Type::PayloadFields(a), Type::PayloadFields(b))
             | (Type::Record(a), Type::Record(b)) => {
@@ -459,7 +477,7 @@ impl TypeGraph {
             Type::Scalar(_, kind) => kind.storage_name(),
             Type::Action(_) => "action",
             Type::Union(_) | Type::NodeRef => "string",
-            Type::List(_) => "list",
+            Type::List(_) | Type::Tuple(_) => "list",
             Type::Map(_) | Type::Record(_) | Type::PayloadFields(_) => "object",
             Type::Auto => "length",
             Type::Size | Type::TrackSize => "any",
@@ -531,7 +549,7 @@ impl TypeGraph {
                 *expected == kind || *expected == ValueKind::F64 && kind == ValueKind::I64
             }
             Type::Action(_) | Type::Union(_) | Type::NodeRef => kind == ValueKind::Str,
-            Type::List(_) => kind == ValueKind::List,
+            Type::List(_) | Type::Tuple(_) => kind == ValueKind::List,
             Type::Map(_) | Type::Record(_) | Type::PayloadFields(_) => kind == ValueKind::Object,
             Type::Auto => kind == ValueKind::Length,
             Type::TrackSize => matches!(kind, ValueKind::Length | ValueKind::Str),
@@ -549,12 +567,64 @@ impl TypeGraph {
     }
 
     pub(crate) fn accepts(&self, id: TypeId, value: &UiValue, depth: usize) -> bool {
-        if depth >= MAX_WIRE_DEPTH || !self.accepts_kind(id, crate::expr::value_kind(value)) {
+        self.accepts_value(id, value, depth, false)
+    }
+
+    pub(crate) fn accepts_action(&self, id: TypeId, value: &UiValue) -> bool {
+        self.accepts_value(id, value, 0, true)
+    }
+
+    fn accepts_value(&self, id: TypeId, value: &UiValue, depth: usize, action: bool) -> bool {
+        if depth >= MAX_WIRE_DEPTH {
+            return false;
+        }
+        let ty = &self.types[self.nonnull(id).0];
+        let accepts = |id, value| self.accepts_value(id, value, depth + 1, action);
+        if action {
+            match (ty, value) {
+                (Type::Scalar(_, ValueKind::Length) | Type::Size, value)
+                    if *value != UiValue::Null =>
+                {
+                    return crate::ActionWireEnvelope::decode_length_payload(
+                        value,
+                        *ty == Type::Size,
+                    )
+                    .is_some();
+                }
+                (Type::Nominal(index), UiValue::List(values)) => match &self.nominal[*index].1 {
+                    Members::Struct(fields) => {
+                        return fields.len() == values.len()
+                            && fields
+                                .iter()
+                                .zip(values.iter())
+                                .all(|((_, ty, _), value)| accepts(*ty, value));
+                    }
+                    Members::Enum(cases) => {
+                        return matches!(values.as_ref(), [UiValue::U64(tag), value]
+                                if usize::try_from(*tag).ok().and_then(|tag| cases.get(tag)).and_then(|(_, ty)| *ty).is_some_and(|ty| accepts(ty, value)));
+                    }
+                    Members::Tagged(..) => {}
+                },
+                (Type::Nominal(index), UiValue::U64(tag)) => {
+                    return matches!(&self.nominal[*index].1, Members::Enum(cases)
+                        if usize::try_from(*tag).ok().and_then(|tag| cases.get(tag)).is_some_and(|(_, ty)| ty.is_none()));
+                }
+                (Type::PayloadFields(fields), UiValue::List(values)) => {
+                    return fields.len() == values.len()
+                        && fields
+                            .iter()
+                            .zip(values.iter())
+                            .all(|((_, ty), value)| accepts(*ty, value));
+                }
+                _ => {}
+            }
+        }
+        if !self.accepts_kind(id, crate::expr::value_kind(value)) {
             return false;
         }
         if fret_core::layout::CalcLengths::has_expression_tag(value) {
             return matches!(
-                self.types[self.nonnull(id).0],
+                ty,
                 Type::Scalar(_, ValueKind::Length) | Type::Size | Type::TrackSize
             ) && fret_core::layout::CalcLengths::is_expression(value);
         }
@@ -562,7 +632,7 @@ impl TypeGraph {
             return false;
         }
         let next = depth + 1;
-        match (&self.types[self.nonnull(id).0], value) {
+        match (ty, value) {
             (Type::Auto, UiValue::Length(length)) => *length == Length::Auto,
             (ty @ (Type::Scalar(_, ValueKind::Length) | Type::Size), value)
                 if *value != UiValue::Null =>
@@ -573,18 +643,23 @@ impl TypeGraph {
                 crate::patch::rich_text::valid_structured(value)
             }
             (Type::List(item), UiValue::List(values)) => {
-                values.iter().all(|value| self.accepts(*item, value, next))
+                values.iter().all(|value| accepts(*item, value))
             }
-            (Type::Map(item), UiValue::Object(values)) => values
-                .values()
-                .all(|value| self.accepts(*item, value, next)),
+            (Type::Tuple(items), UiValue::List(values)) => {
+                items.len() == values.len()
+                    && items
+                        .iter()
+                        .zip(values.iter())
+                        .all(|(&item, value)| accepts(item, value))
+            }
+            (Type::Map(item), UiValue::Object(values)) => {
+                values.values().all(|value| accepts(*item, value))
+            }
             (Type::PayloadFields(fields) | Type::Record(fields), UiValue::Object(values)) => {
                 fields.len() == values.len()
-                    && fields.iter().all(|(name, ty)| {
-                        values
-                            .get(name)
-                            .is_some_and(|value| self.accepts(*ty, value, next))
-                    })
+                    && fields
+                        .iter()
+                        .all(|(name, ty)| values.get(name).is_some_and(|value| accepts(*ty, value)))
             }
             (Type::TrackSize, UiValue::Str(value)) => crate::expr::valid_track_text(value),
             (Type::Nominal(index), UiValue::Object(values)) => match &self.nominal[*index].1 {
@@ -595,19 +670,21 @@ impl TypeGraph {
                         && fields.iter().all(|(name, ty, required)| {
                             values
                                 .get(name)
-                                .map_or(!required, |value| self.accepts(*ty, value, next))
+                                .map_or(!action && !required, |value| accepts(*ty, value))
                         })
                 }
-                Members::Enum(_) => self.accepts_variant(id, values.iter(), values.len(), next),
+                Members::Enum(_) => {
+                    self.accepts_variant(id, values.iter(), values.len(), next, action)
+                }
                 Members::Tagged(tag, cases) => values
                     .get(tag)
                     .and_then(UiValue::as_str)
                     .and_then(|case| cases.iter().find(|(name, _)| name == case))
-                    .is_some_and(|(_, ty)| self.accepts(*ty, value, next)),
+                    .is_some_and(|(_, ty)| accepts(*ty, value)),
             },
             (Type::Consensus(_), UiValue::Object(values)) => {
                 values.get("Same") != Some(&UiValue::Null)
-                    && self.accepts_variant(id, values.iter(), values.len(), next)
+                    && self.accepts_variant(id, values.iter(), values.len(), next, action)
             }
             (Type::Nominal(_) | Type::Consensus(_), UiValue::Str(name)) => {
                 self.case(id, name) == Some(None)
@@ -631,6 +708,7 @@ impl TypeGraph {
         mut fields: impl Iterator<Item = (&'a SmolStr, &'a UiValue)>,
         len: usize,
         depth: usize,
+        action: bool,
     ) -> bool {
         len == 1
             && fields.next().is_some_and(|(key, value)| {
@@ -640,9 +718,9 @@ impl TypeGraph {
                             .as_object()
                             .filter(|fields| fields.len() == 1)
                             .and_then(|fields| fields.get("fields"))
-                            .is_some_and(|fields| self.accepts(ty, fields, depth + 1))
+                            .is_some_and(|fields| self.accepts_value(ty, fields, depth + 1, action))
                     } else {
-                        self.accepts(ty, value, depth)
+                        self.accepts_value(ty, value, depth, action)
                     }
                 })
             })
@@ -910,6 +988,12 @@ pub(crate) fn bundle_types(
                     .and_then(|(_, id)| *id)
                     .unwrap_or(unsupported),
             ),
+            NominalTypeKind::Tuple => Type::Tuple(
+                members
+                    .into_iter()
+                    .map(|(_, id)| id.unwrap_or(unsupported))
+                    .collect(),
+            ),
             _ => continue,
         };
         linker.graph.types[ids[&id].0] = shape;
@@ -1041,6 +1125,7 @@ fn verify_acyclic(graph: &TypeGraph, span: SourceSpan) -> Parsed<()> {
                 | Type::Nullable(item)
                 | Type::Consensus(item)
                 | Type::Action(Some(item)) => pending.push(*item),
+                Type::Tuple(items) => pending.extend(items.iter().copied()),
                 Type::PayloadFields(fields) | Type::Record(fields) => {
                     pending.extend(fields.iter().map(|(_, ty)| *ty))
                 }
@@ -1202,6 +1287,14 @@ impl TypeGraph {
             Type::Size => Some("Size".into()),
             Type::TrackSize => Some("TrackSize".into()),
             Type::List(inner) => Some(format!("List<{}>", self.type_spelling(*inner)?)),
+            Type::Tuple(items) => {
+                let items = items
+                    .iter()
+                    .map(|&ty| self.type_spelling(ty))
+                    .collect::<Option<Vec<_>>>()?;
+                let comma = if items.len() == 1 { "," } else { "" };
+                Some(format!("({}{comma})", items.join(", ")))
+            }
             Type::Map(inner) => Some(format!("Map<{}>", self.type_spelling(*inner)?)),
             Type::Consensus(inner) => Some(format!("Consensus<{}>", self.type_spelling(*inner)?)),
             Type::Action(Some(inner)) => Some(format!("Action<{}>", self.type_spelling(*inner)?)),

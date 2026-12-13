@@ -1,9 +1,7 @@
 use std::collections::HashMap;
-use std::iter::successors;
 use std::time::{Duration, Instant};
 
 use fret_core::input::{InputDeviceId, PointerPhase as Mouse, ScrollPhase};
-use fret_core::layout::LayoutPass;
 use fret_core::{
     CursorIcon, InputEvent, InputOrigin, InputResponse, InputSample, PointerButton, PointerId,
 };
@@ -375,59 +373,9 @@ impl HostedSurface {
         {
             input.root = self.root;
             self.flush_mounts_with_app(surface, Some(input), text, app)?;
-            let focused_editor = self
-                .tree
-                .focused()
-                .is_some_and(|id| self.tree.text_edit(id).is_some());
-            if focused_editor || self.input_layout_pending(input, text) {
-                self.solve_layout_with_app(surface, input, text, app);
-            }
-            self.sync_scrolled_tree_views();
-            self.controls.sync_layout(&mut self.tree);
-            if self.input_layout_pending(input, text) {
-                self.solve_layout_with_app(surface, input, text, app);
-            }
-            self.tree.reconcile_active_pointer_hover();
+            self.layout_with_app(surface, input, text, app)?;
         }
         Ok(())
-    }
-
-    fn sync_scrolled_tree_views(&mut self) {
-        // Scroll invalidates the viewport's hit geometry without requiring a layout pass.
-        let mut controls: Vec<_> = self
-            .tree
-            .dirty_nodes()
-            .iter()
-            .copied()
-            .filter(|&node| self.tree.scroll_axes(node)[1])
-            .filter_map(|viewport| {
-                successors(Some(viewport), |&node| self.tree.parent(node))
-                    .filter_map(|node| self.controls.control(node))
-                    .find(|&control| self.controls.tree_view(control).is_some())
-            })
-            .collect();
-        controls.sort_unstable();
-        controls.dedup();
-        for control in controls {
-            let _ = self
-                .controls
-                .refresh_tree_view(&mut self.tree, &mut self.store, control);
-        }
-    }
-
-    pub(super) fn input_layout_pending(
-        &self,
-        input: SurfaceFrameInput,
-        text: &mut fret_core::text::TextLayoutCache,
-    ) -> bool {
-        let mut pass = LayoutPass::new(input.viewport)
-            .for_surface(input.render_surface())
-            .for_root(self.root, input.root_sizing)
-            .with_text(text, input.scale_factor());
-        if let Some(mapping) = input.mapping() {
-            pass = pass.with_mapping(mapping);
-        }
-        self.tree.needs_layout(&pass)
     }
 }
 
@@ -575,6 +523,7 @@ fn input_layout_tracks_pending_geometry_independent_of_paint_invalidation() {
     #[derive(Default)]
     struct App {
         flushes: usize,
+        feedback_checks: usize,
     }
     impl HostApp for App {
         fn flush_surface_mounts(
@@ -582,8 +531,15 @@ fn input_layout_tracks_pending_geometry_independent_of_paint_invalidation() {
             _: SurfaceId,
             runtime: &mut UiSurfaceRuntime<'_>,
         ) -> Result<(), fret_data::BlueprintError> {
-            self.flushes += 1;
-            runtime.flush(std::iter::empty())
+            let feedback = runtime.is_layout_feedback();
+            if feedback {
+                self.feedback_checks += 1;
+            } else {
+                self.flushes += 1;
+            }
+            runtime.flush(std::iter::empty())?;
+            assert_eq!(runtime.has_flushed(), !feedback);
+            Ok(())
         }
     }
 
@@ -611,18 +567,19 @@ fn input_layout_tracks_pending_geometry_independent_of_paint_invalidation() {
     };
     let normal = frame(SurfaceCoordinates::new([320, 180], 1.0, 1.0));
 
-    assert!(ui.input_layout_pending(normal, &mut text));
+    assert!(normal.needs_layout(&ui.tree, &mut text));
     ui.prepare_input_layout(SurfaceId::ROOT, &movement, normal, &mut text, &mut app)
         .unwrap();
     assert_eq!(ui.tree.bounds(root).unwrap().width, 320.0);
     assert_eq!(ui.tree.bounds(child).unwrap().width, 24.0);
-    assert!(!ui.input_layout_pending(normal, &mut text));
+    assert!(!normal.needs_layout(&ui.tree, &mut text));
 
     ui.tree.mark_dirty(child, DirtyFlags::PAINT);
-    assert!(!ui.input_layout_pending(normal, &mut text));
+    assert!(!normal.needs_layout(&ui.tree, &mut text));
     ui.prepare_input_layout(SurfaceId::ROOT, &movement, normal, &mut text, &mut app)
         .unwrap();
     assert_eq!(app.flushes, 2);
+    assert_eq!(app.feedback_checks, 2);
 
     ui.tree
         .node_mut(child)
@@ -630,25 +587,25 @@ fn input_layout_tracks_pending_geometry_independent_of_paint_invalidation() {
         .edit_style(|style| style.width = Length::Px(48.0))
         .unwrap();
     ui.tree.clear_dirty();
-    assert!(ui.input_layout_pending(normal, &mut text));
+    assert!(normal.needs_layout(&ui.tree, &mut text));
     ui.prepare_input_layout(SurfaceId::ROOT, &movement, normal, &mut text, &mut app)
         .unwrap();
     assert_eq!(ui.tree.bounds(child).unwrap().width, 48.0);
-    assert!(!ui.input_layout_pending(normal, &mut text));
+    assert!(!normal.needs_layout(&ui.tree, &mut text));
 
     let resized = frame(SurfaceCoordinates::new([400, 180], 1.0, 1.0));
-    assert!(ui.input_layout_pending(resized, &mut text));
+    assert!(resized.needs_layout(&ui.tree, &mut text));
     ui.prepare_input_layout(SurfaceId::ROOT, &movement, resized, &mut text, &mut app)
         .unwrap();
     assert_eq!(ui.tree.bounds(root).unwrap().width, 400.0);
 
     let retina = frame(SurfaceCoordinates::new([800, 360], 2.0, 1.0));
     assert_eq!(retina.viewport, resized.viewport);
-    assert!(ui.input_layout_pending(retina, &mut text));
+    assert!(retina.needs_layout(&ui.tree, &mut text));
     ui.prepare_input_layout(SurfaceId::ROOT, &movement, retina, &mut text, &mut app)
         .unwrap();
     assert_eq!(ui.tree.surface_mapping(root), retina.mapping());
-    assert!(!ui.input_layout_pending(retina, &mut text));
+    assert!(!retina.needs_layout(&ui.tree, &mut text));
 }
 
 #[cfg(test)]

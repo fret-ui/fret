@@ -26,7 +26,7 @@ fn fret_encode_3<const WIRE: ::core::primitive::bool>(value: ::fret_render::Colo
 }
 
 #[allow(dead_code)]
-fn fret_decode_3(value: &::fret_data::UiValue) -> ::core::option::Option<::fret_render::Color> {
+fn fret_decode_3<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::fret_render::Color> {
     <::fret_render::Color as ::fret_data::UiValueCodec>::decode(value)
 }
 
@@ -81,7 +81,7 @@ fn fret_encode_0<const WIRE: ::core::primitive::bool>(value: Telemetry) -> ::cor
 }
 
 #[allow(dead_code)]
-fn fret_decode_0(value: &::fret_data::UiValue) -> ::core::option::Option<Telemetry> {
+fn fret_decode_0<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<Telemetry> {
     let field = |index: ::core::primitive::usize, name: &::core::primitive::str| match value {
         ::fret_data::UiValue::List(fields) if fields.len() == 5 => fields.get(index),
         ::fret_data::UiValue::Object(fields) if fields.len() == 5 => fields.get(name),
@@ -90,7 +90,7 @@ fn fret_decode_0(value: &::fret_data::UiValue) -> ::core::option::Option<Telemet
     ::core::option::Option::Some(Telemetry {
         ready: fret_decode_1(field(0, "ready")?)?,
         counter: fret_decode_2(field(1, "counter")?)?,
-        tint: fret_decode_3(field(2, "tint")?)?,
+        tint: fret_decode_3::<WIRE>(field(2, "tint")?)?,
         weight: fret_decode_4(field(3, "weight")?)?,
         value: fret_decode_5(field(4, "value")?)?,
     })
@@ -98,7 +98,7 @@ fn fret_decode_0(value: &::fret_data::UiValue) -> ::core::option::Option<Telemet
 
 #[allow(dead_code)]
 impl Telemetry {
-    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_0(value) }
+    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_0::<false>(value) }
     pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_0::<false>(self) }
 }
 
@@ -280,7 +280,7 @@ impl Paths {
 
     pub fn intern(store: &mut ::fret_data::DataStore) -> Self {
         Self {
-            telemetry: ReadSchemaPath { id: store.path(Self::TELEMETRY), decode: fret_decode_0 },
+            telemetry: ReadSchemaPath { id: store.path(Self::TELEMETRY), decode: fret_decode_0::<false> },
         }
     }
 
@@ -361,7 +361,7 @@ impl ViewModel {
         if store.id() != self.store {
             return ::core::result::Result::Err(ViewModelSyncError::WrongStore);
         }
-        self.state.telemetry = store.public_value(self.key_0).and_then(fret_decode_0);
+        self.state.telemetry = store.public_value(self.key_0).and_then(fret_decode_0::<false>);
         ::core::result::Result::Ok(())
     }
 

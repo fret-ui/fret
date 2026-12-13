@@ -22,6 +22,7 @@ use crate::records;
 pub(super) mod tests;
 
 // Winit's constructor accepts lengths strictly below its advertised limit.
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 pub(super) const IME_SURROUNDING_MAX_BYTES: usize = ImeSurroundingText::MAX_TEXT_BYTES - 1;
 
 /// The native input and window operations required by a hosted surface.
@@ -191,6 +192,7 @@ impl PlatformWindowSeam for dyn Window + '_ {
             }
             ImeUpdate::Disable => ImeRequest::Disable,
             ImeUpdate::CursorArea(rect) => ImeRequest::Update(area(rect)),
+            #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
             ImeUpdate::Surrounding {
                 text,
                 cursor,

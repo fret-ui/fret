@@ -1,6 +1,9 @@
 //! Controller attachment metadata for a verified mount.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use fret_core::UiTree;
 use fret_core::input::{CueSpec, HapticKind};
@@ -17,7 +20,7 @@ use crate::{
 pub(super) struct ControlChanges {
     instance: InstanceId,
     nodes: FxHashMap<NodeId, u32>,
-    spawned: BTreeSet<NodeId>,
+    spawned: BTreeMap<NodeId, AtomicBool>,
     removed: BTreeSet<NodeId>,
     removed_host_attachments: BTreeSet<NodeId>,
     pub(super) structure: StructureChanges,
@@ -146,7 +149,7 @@ impl Default for ControlChanges {
         Self {
             instance: InstanceId(next_id()),
             nodes: FxHashMap::default(),
-            spawned: BTreeSet::new(),
+            spawned: BTreeMap::new(),
             removed: BTreeSet::new(),
             removed_host_attachments: BTreeSet::new(),
             structure: StructureChanges::default(),
@@ -156,12 +159,26 @@ impl Default for ControlChanges {
 }
 
 impl ControlChanges {
+    fn cancel_unobserved_spawn(&mut self, node: NodeId) -> bool {
+        self.spawned
+            .remove(&node)
+            .is_some_and(|observed| !observed.into_inner())
+    }
+
     pub(super) fn node_index(&self, node: NodeId) -> Option<usize> {
         Some((*self.nodes.get(&node)? & !LIVE) as usize)
     }
 }
 
 impl MountedBundle {
+    /// Retains removals for nodes observed by a controller before its first delta drain.
+    #[doc(hidden)]
+    pub fn observe_pending_spawns(&self) {
+        for observed in self.control_changes.spawned.values() {
+            observed.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Identifies this attachment across structural updates and compatible reloads.
     pub fn root_instance(&self) -> InstanceId {
         self.control_changes.instance
@@ -230,9 +247,9 @@ impl MountedBundle {
                 self.changed_parts.insert(node);
                 self.reset_sessions.insert(node);
             } else {
-                changes.spawned.insert(node);
+                changes.spawned.insert(node, AtomicBool::new(false));
             }
-        } else if !changes.spawned.remove(&node) {
+        } else if !changes.cancel_unobserved_spawn(node) {
             changes.removed.insert(node);
         }
     }
@@ -247,8 +264,8 @@ impl MountedBundle {
 
     pub(super) fn retire_control_nodes(&mut self) {
         let changes = &mut self.control_changes;
-        for (node, index) in changes.nodes.drain() {
-            if index & LIVE != 0 && !changes.spawned.remove(&node) {
+        for (node, index) in std::mem::take(&mut changes.nodes) {
+            if index & LIVE != 0 && !changes.cancel_unobserved_spawn(node) {
                 changes.removed.insert(node);
             }
         }
@@ -281,7 +298,10 @@ impl MountedBundle {
             if managed.contains(node) {
                 return true;
             }
-            let unpublished = changes.spawned.remove(node);
+            let unpublished = changes
+                .spawned
+                .remove(node)
+                .is_some_and(|observed| !observed.into_inner());
             if unpublished && !removed_host_attachments.contains(node) {
                 changes.structure.cancel_unpublished_removal(*node);
             } else if *index & LIVE != 0 {
@@ -312,7 +332,11 @@ impl MountedBundle {
 
     pub(crate) fn take_control_membership(
         &mut self,
-    ) -> (BTreeSet<NodeId>, BTreeSet<NodeId>, BTreeSet<NodeId>) {
+    ) -> (
+        BTreeMap<NodeId, AtomicBool>,
+        BTreeSet<NodeId>,
+        BTreeSet<NodeId>,
+    ) {
         let changes = &mut self.control_changes;
         (
             std::mem::take(&mut changes.spawned),
@@ -381,14 +405,14 @@ impl MountedBundle {
             |node| {
                 (node == self.root || changes.nodes.contains_key(&node)) && !removed.contains(&node)
             },
-            |node| spawned.contains(&node),
+            |node| spawned.contains_key(&node),
         );
         let surviving = |node: &NodeId| {
             changes
                 .nodes
                 .get(node)
                 .is_some_and(|index| index & LIVE != 0)
-                && !spawned.contains(node)
+                && !spawned.contains_key(node)
         };
         let mut props_changed: Vec<_> = self.changed_properties.drain().filter(surviving).collect();
         props_changed.sort_unstable();
@@ -401,7 +425,7 @@ impl MountedBundle {
             .filter(surviving)
             .collect();
         MountDelta {
-            spawned: spawned.into_iter().collect(),
+            spawned: spawned.into_keys().collect(),
             removed: removed.into_iter().collect(),
             props_changed,
             parts_changed,

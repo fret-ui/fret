@@ -40,6 +40,61 @@ pub type LayoutFeedbackMounts<'a, 'mount> = (
     &'a mut [&'mount mut MountedBundle],
 );
 
+/// Inputs admitted together with mounts and pending writes in a logical frame.
+#[doc(hidden)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FrameMountInputs<'a> {
+    /// The presenting surface's layout dimensions, when supplied.
+    pub metrics: Option<SurfaceFrameInput>,
+    /// The publication epoch, including for batches without a layout pass.
+    pub frame_epoch: Option<u64>,
+    /// Sampled platform preferences and a fallback viewport.
+    pub environment: Option<FrameEnvironment<'a>>,
+}
+
+/// Platform environment sampled by the host for a presenting root.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct FrameEnvironment<'a> {
+    /// The presenting root when no frame metrics were supplied.
+    pub root: NodeId,
+    /// Platform preferences and last sampled geometry.
+    pub surface: SurfaceEnvironment,
+    /// Locale used when the application has no localizer.
+    pub system_locale: Option<&'a str>,
+}
+
+impl FrameMountInputs<'_> {
+    pub(crate) fn stage(self, tree: &UiTree, store: &mut DataStore) {
+        let Self {
+            metrics,
+            frame_epoch: _,
+            environment,
+        } = self;
+        if let Some(FrameEnvironment {
+            mut root,
+            mut surface,
+            system_locale,
+        }) = environment
+        {
+            if let Some(input) = metrics {
+                let geometry = input.surface_metrics();
+                root = input.root;
+                surface.viewport = geometry.viewport;
+                surface.dpi = geometry.dpi;
+                surface.scale = geometry.scale;
+            }
+            store.set_surface_environment(tree, root, surface);
+            store.set_system_locale(
+                system_locale,
+                crate::i18n::document_direction(system_locale),
+            );
+        } else if let Some(input) = metrics {
+            input.publish_metrics(tree, store);
+        }
+    }
+}
+
 impl PublishedBatch {
     /// Returns the stage assigned to a published batch.
     pub const fn stage(&self) -> PublicationStage {
@@ -291,6 +346,10 @@ impl SurfaceFrameInput {
 
     /// Publishes layout dimensions before flushing surface bindings.
     pub fn publish_metrics(self, tree: &UiTree, store: &mut DataStore) {
+        store.set_surface_metrics(tree, self.root, self.surface_metrics());
+    }
+
+    fn surface_metrics(self) -> SurfaceEnvironment {
         let (dpi, scale) = if let Some(mapping) = self.mapping {
             (mapping.dpi(), mapping.scale())
         } else if matches!(self.surface, UiSurface::WorldSpace3D { .. }) {
@@ -298,16 +357,24 @@ impl SurfaceFrameInput {
         } else {
             (self.scale_factor(), self.scale_factor())
         };
-        store.set_surface_metrics(
-            tree,
-            self.root,
-            SurfaceEnvironment::new(self.viewport, dpi, scale),
-        );
+        SurfaceEnvironment::new(self.viewport, dpi, scale)
     }
 
     /// Resolves layout without advancing the frame clock or extracting paint.
     pub fn layout(self, tree: &mut UiTree, text: &mut TextLayoutCache) {
         self.layout_with_measure(tree, text, |_, _, _, _, _| Size::ZERO);
+    }
+
+    /// Reports whether this surface still needs a geometry solve.
+    pub fn needs_layout(self, tree: &UiTree, text: &mut TextLayoutCache) -> bool {
+        let mut pass = LayoutPass::new(self.viewport)
+            .for_surface(self.surface)
+            .for_root(self.root, self.root_sizing)
+            .with_text(text, self.scale_factor());
+        if let Some(mapping) = self.mapping {
+            pass = pass.with_mapping(mapping);
+        }
+        tree.needs_layout(&pass)
     }
 
     /// Resolves layout using caller-provided intrinsic sizes for non-text leaves.
@@ -528,10 +595,10 @@ impl SurfaceFrame<'_> {
     pub fn finish_with_mount_context<'overlay, T>(
         self,
         input: SurfaceFrameInput,
-        mounts: LayoutFeedbackMounts<'_, '_>,
+        mut mounts: LayoutFeedbackMounts<'_, '_>,
         mut context: T,
-        mut layout: impl FnMut(&mut T, SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
-        publish: impl FnMut(
+        layout: impl FnMut(&mut T, SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
+        mut publish: impl FnMut(
             &mut T,
             &mut UiTree,
             &mut DataStore,
@@ -540,14 +607,24 @@ impl SurfaceFrame<'_> {
         overlay: impl FnOnce(T) -> Option<&'overlay mut dyn PaintOverlay>,
     ) -> Result<SurfaceFrameResult, BlueprintError> {
         self.try_finish_with_layout(input, |frame| {
-            layout(&mut context, input, frame.tree, frame.text);
-            settle_layout_feedback(
-                (frame.tree, frame.store, frame.text),
+            frame.settle_layout_with_feedback(
                 input,
-                mounts,
                 &mut context,
                 layout,
-                publish,
+                |context, frame, allow_publication| {
+                    let SurfaceFrame { tree, store, .. } = frame;
+                    let (mounts, bundles) = &mut mounts;
+                    let pending = mounts
+                        .iter()
+                        .any(|mount| mount.has_pending_container_feedback(tree, input.root))
+                        || bundles
+                            .iter()
+                            .any(|bundle| bundle.has_pending_container_feedback(tree, input.root));
+                    if pending && allow_publication {
+                        publish(context, tree, store, (mounts, bundles))?;
+                    }
+                    Ok::<_, BlueprintError>(pending)
+                },
             )?;
             Ok(overlay(context))
         })
@@ -562,7 +639,8 @@ impl SurfaceFrame<'_> {
             .unwrap_or_else(|never| match never {})
     }
 
-    fn try_finish_with_layout<'overlay, E>(
+    #[doc(hidden)]
+    pub fn try_finish_with_layout<'overlay, E>(
         mut self,
         input: SurfaceFrameInput,
         layout: impl FnOnce(&mut Self) -> Result<Option<&'overlay mut dyn PaintOverlay>, E>,
@@ -633,6 +711,59 @@ impl SurfaceFrame<'_> {
     ) {
         settle_container_metrics(self.tree, self.store, self.text, input, layout);
     }
+
+    /// Settles layout with a host-provided mount group that can be borrowed between solves.
+    /// `feedback` reports pending mount work and publishes it when within the pass limit.
+    #[doc(hidden)]
+    pub fn settle_layout_with_feedback<T, E>(
+        &mut self,
+        input: SurfaceFrameInput,
+        context: &mut T,
+        mut layout: impl FnMut(&mut T, SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
+        mut feedback: impl FnMut(&mut T, &mut SurfaceFrame<'_>, bool) -> Result<bool, E>,
+    ) -> Result<(), E> {
+        let Self {
+            tree,
+            store,
+            text,
+            paint_cache,
+            draw_list,
+        } = self;
+        tree.try_with_deferred_pointer_hover(|tree| {
+            layout(context, input, tree, text);
+            settle_layout_feedback(
+                (tree, store, text),
+                input,
+                context,
+                layout,
+                |context, tree, store, text, allow| {
+                    feedback(
+                        context,
+                        &mut SurfaceFrame {
+                            tree,
+                            store,
+                            text,
+                            paint_cache,
+                            draw_list,
+                        },
+                        allow,
+                    )
+                },
+            )
+        })
+    }
+
+    /// Borrows the same surface resources for a nested publication.
+    #[doc(hidden)]
+    pub fn reborrow(&mut self) -> SurfaceFrame<'_> {
+        SurfaceFrame {
+            tree: self.tree,
+            store: self.store,
+            text: self.text,
+            paint_cache: self.paint_cache,
+            draw_list: self.draw_list,
+        }
+    }
 }
 
 fn settle_container_metrics(
@@ -645,10 +776,9 @@ fn settle_container_metrics(
     settle_layout_feedback(
         (tree, store, text),
         input,
-        (&mut [], &mut []),
         &mut (),
         |(), input, tree, text| layout(input, tree, text),
-        |(), _, _, _| Ok::<_, Infallible>(()),
+        |(), _, _, _, _| Ok::<_, Infallible>(false),
     )
     .unwrap_or_else(|never| match never {});
 }
@@ -658,32 +788,28 @@ const BUNDLE_LAYOUT_FEEDBACK_LIMIT: usize = 4;
 fn settle_layout_feedback<T, E>(
     (tree, store, text): (&mut UiTree, &mut DataStore, &mut TextLayoutCache),
     input: SurfaceFrameInput,
-    (mounts, bundles): LayoutFeedbackMounts<'_, '_>,
     context: &mut T,
     mut layout: impl FnMut(&mut T, SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
-    mut publish: impl FnMut(
+    mut feedback: impl FnMut(
         &mut T,
         &mut UiTree,
         &mut DataStore,
-        LayoutFeedbackMounts<'_, '_>,
-    ) -> Result<(), E>,
+        &mut TextLayoutCache,
+        bool,
+    ) -> Result<bool, E>,
 ) -> Result<(), E> {
     let mut binding_passes = None;
     let mut bundle_passes = 0;
     loop {
-        let pending = mounts
-            .iter()
-            .any(|mount| mount.has_pending_container_feedback(tree, input.root))
-            || bundles
-                .iter()
-                .any(|bundle| bundle.has_pending_container_feedback(tree, input.root));
-        let project = pending && bundle_passes < BUNDLE_LAYOUT_FEEDBACK_LIMIT;
+        let allow_publication = bundle_passes < BUNDLE_LAYOUT_FEEDBACK_LIMIT;
+        let pending = tree
+            .with_layout_feedback(|tree| feedback(context, tree, store, text, allow_publication))?;
+        let project = pending && allow_publication;
         let mut relayout = false;
         if project {
-            tree.with_layout_feedback(|tree| publish(context, tree, store, (mounts, bundles)))?;
             text.prune_removed(tree);
             bundle_passes += 1;
-            relayout = !tree.has_settled_surface_layout(input.root);
+            relayout = input.needs_layout(tree, text);
         }
 
         if store.pending_layout_feedback(tree, input.root, true) {
@@ -692,7 +818,7 @@ fn settle_layout_feedback<T, E>(
             if *remaining != 0 {
                 *remaining -= 1;
                 store.flush(tree);
-                relayout = true;
+                relayout |= input.needs_layout(tree, text);
             }
         }
         if !relayout {

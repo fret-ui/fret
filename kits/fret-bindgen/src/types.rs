@@ -32,16 +32,24 @@ impl Codec {
     }
 
     fn encoder(&self, wire: &str) -> String {
-        let name = format!("fret_encode_{}", self.index);
+        self.function("encode", wire)
+    }
+
+    pub fn decode(&self) -> String {
+        self.decoder("false")
+    }
+
+    pub(super) fn decoder(&self, wire: &str) -> String {
+        self.function("decode", wire)
+    }
+
+    fn function(&self, operation: &str, wire: &str) -> String {
+        let name = format!("fret_{operation}_{}", self.index);
         if self.wire {
             format!("{name}::<{wire}>")
         } else {
             name
         }
-    }
-
-    pub fn decode(&self) -> String {
-        format!("fret_decode_{}", self.index)
     }
 }
 
@@ -274,7 +282,7 @@ impl<'a> Codecs<'a> {
             );
             let decode = format!(
                 "let {VALUE}::List(values) = value else {{ return {OPTION}::None }};\nvalues.iter().map({}).collect()",
-                elem.decode()
+                elem.decoder("WIRE")
             );
             return Ok(self.emit(id, rust, signature, elem.wire, &encode, &decode));
         }
@@ -297,7 +305,7 @@ impl<'a> Codecs<'a> {
                 let _ = write!(rust, "{}, ", child.rust);
                 let _ = write!(signature, "{}, ", child.signature);
                 let _ = write!(encode, "{}(value.{index})?, ", child.encoder("WIRE"));
-                let _ = write!(decode, "{}(&fields[{index}])?, ", child.decode());
+                let _ = write!(decode, "{}(&fields[{index}])?, ", child.decoder("WIRE"));
             }
             rust.push(')');
             signature.push(')');
@@ -353,7 +361,7 @@ impl<'a> Codecs<'a> {
         );
         let decode = format!(
             "match value {{\n    {VALUE}::Null => {OPTION}::Some({OPTION}::None),\n    value => {}(value).map({OPTION}::Some),\n}}",
-            inner.decode(),
+            inner.decoder("WIRE"),
         );
         let codec = self.allocate(rust, signature, inner.wire);
         self.render_codec(&codec, &encode, &decode);
@@ -397,7 +405,12 @@ impl<'a> Codecs<'a> {
                 VALUE,
                 encode,
             ),
-            (codec.decode(), format!("&{VALUE}"), rust.as_str(), decode),
+            (
+                format!("fret_decode_{}{generic}", codec.index),
+                format!("&{VALUE}"),
+                rust.as_str(),
+                decode,
+            ),
         ] {
             let _ = writeln!(
                 self.code,
@@ -465,7 +478,7 @@ impl<'a> Codecs<'a> {
         encode.push_str("].into()))\n}");
         self.code.push_str("}\n");
         let mut decode = String::new();
-        decode_fields(&mut decode, &fields, rust, "");
+        decode_fields(&mut decode, &fields, rust, "", "WIRE");
         self.signatures.insert(rust.clone(), signature);
         self.render_codec(codec, &encode, &decode);
         self.render_conversions(codec);
@@ -549,7 +562,7 @@ match (tag, payload) {{
                     let _ = writeln!(
                         decode,
                         "    ({tag}, {OPTION}::Some(value)) => {}(value).map({constructor}),",
-                        ty.decode(),
+                        ty.decoder("WIRE"),
                     );
                 }
                 Payload::NamedFields(fields) => {
@@ -569,7 +582,7 @@ match (tag, payload) {{
                     encode.push_str("].into())].into()))\n        }\n    }\n");
                     let _ = writeln!(decode, "    ({tag}, {OPTION}::Some(value)) => {{");
                     decode.push_str("        let value = if named {\n            value.as_object().filter(|fields| fields.len() == 1)?.get(\"fields\")?\n        } else { value };\n");
-                    decode_fields(&mut decode, fields, &constructor, "        ");
+                    decode_fields(&mut decode, fields, &constructor, "        ", "WIRE");
                     decode.push_str("    }\n");
                 }
             }
@@ -595,32 +608,21 @@ match (tag, payload) {{
 }
 
 fn length_codec(allow_auto: bool) -> (String, String) {
-    let rust = scalar_rust(ValueKind::Length);
-    let valid = if allow_auto {
-        format!("{VALUE}::Length(value).length().is_some()")
-    } else {
-        format!("value != {rust}::Auto && {VALUE}::Length(value).length().is_some()")
-    };
     let envelope = "::fret_data::ActionWireEnvelope";
+    let portable = format!("{envelope}::decode_length_payload(value, {allow_auto})");
+    let decode = if allow_auto {
+        let fit = "::fret_core::layout::Length::MaxContent";
+        format!(
+            "match value {{\n    {VALUE}::Length({fit}) if !WIRE => {OPTION}::Some({fit}),\n    _ => {portable},\n}}"
+        )
+    } else {
+        portable
+    };
     let encode = format!(
-        r#"if !({valid}) {{ return {OPTION}::None; }}
-let value = {VALUE}::Length(value);
-if WIRE {{ {envelope}::encode_payload_with_codec("length-text", value) }} else {{ {OPTION}::Some(value) }}"#
-    );
-    let decode = format!(
-        r#"let value = match value {{
-    {VALUE}::Str(_) => {envelope}::decode_payload_with_codec("length-text", value)?.as_length(),
-    {VALUE}::I64(value) => {{
-        let px = *value as ::core::primitive::f32;
-        (px as ::core::primitive::i128 == ::core::primitive::i128::from(*value)).then_some({rust}::Px(px))
-    }}
-    {VALUE}::F64(value) => {{
-        let px = *value as ::core::primitive::f32;
-        (px.is_finite() && ::core::primitive::f64::from(px) == *value).then_some({rust}::Px(px))
-    }}
-    _ => <{rust} as ::fret_data::UiValueCodec>::decode(value),
-}}?;
-({valid}).then_some(value)"#
+        r#"let stored = {VALUE}::Length(value);
+let value = &stored;
+{decode}?;
+if WIRE {{ {envelope}::encode_payload_with_codec("length-text", stored) }} else {{ {OPTION}::Some(stored) }}"#
     );
     (encode, decode)
 }

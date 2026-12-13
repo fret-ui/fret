@@ -370,7 +370,7 @@ impl MountedBlueprint {
             let changes = store.mount_changes_mut(self.token);
             if changes.track_changes {
                 for &id in &resets.nodes {
-                    if changes.pending.get(&id) != Some(&Change::Spawned) {
+                    if !matches!(changes.pending.get(&id), Some(Change::Spawned { .. })) {
                         changes.sessions_reset.insert(id);
                     }
                 }

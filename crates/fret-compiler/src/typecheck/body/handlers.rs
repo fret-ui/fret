@@ -30,6 +30,7 @@ impl Checker<'_> {
             .program
             .resolve(site.module, &n)
             .and_then(|symbol| ast::Action::cast(symbol.node.clone()).map(|a| (symbol.module, a)));
+        let host_action = action.is_some();
         let fields = if let Some((module, decl)) = action {
             let host = decl
                 .host_name()
@@ -77,8 +78,17 @@ impl Checker<'_> {
                 );
                 return None;
             }
-            let value = self.expr(site, env, arg.value()?, Some(ty))?;
-            self.emit_value(site, arg.syntax(), &n, value, u16::try_from(index).ok());
+            let expression = arg.value()?;
+            let span = expression.syntax().range();
+            let value = self.expr(site, env, expression, Some(ty))?;
+            if host_action {
+                self.portable_action_payload(site, arg.syntax(), &value);
+            }
+            if let Some(dag) =
+                self.emit_value(site, arg.syntax(), &n, value, u16::try_from(index).ok())
+            {
+                self.checked.emit_sources.push((dag, site.module, span));
+            }
         }
         if written.len() != fields.len() {
             self.error(

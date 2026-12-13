@@ -113,6 +113,7 @@ pub(crate) fn decode_fields(
     fields: &[Field<Codec>],
     constructor: &str,
     indent: &str,
+    wire: &str,
 ) {
     let len = fields.len();
     let _ = writeln!(
@@ -134,7 +135,7 @@ pub(crate) fn decode_fields(
             out,
             "{indent}    {}: {}(field({index}, {:?})?)?,",
             field.ident,
-            field.ty.decode(),
+            field.ty.decoder(wire),
             field.source
         );
     }

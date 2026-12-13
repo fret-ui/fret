@@ -1637,9 +1637,7 @@ export component Main() {
     assert!(!ui.open("context_panel") && !ui.open("child_panel"));
 }
 
-#[test]
-fn stationary_scroll_reconciles_mouse_highlight_without_claiming_keyboard_focus() {
-    let source = r#"
+const SCROLLING_MENU: &str = r#"
 @fret(1)
 export component Main() {
     row {
@@ -1659,7 +1657,10 @@ export component Main() {
     }
 }
 "#;
-    let mut ui = Ui::new(source);
+
+#[test]
+fn stationary_scroll_reconciles_mouse_highlight_without_claiming_keyboard_focus() {
+    let mut ui = Ui::new(SCROLLING_MENU);
     ui.activate("trigger", SeatId::PRIMARY).unwrap();
     ui.pump(0);
     ui.hover("one");
@@ -1688,6 +1689,53 @@ export component Main() {
     ui.dispatch(wheel(-32.0));
     ui.pump(450);
     assert_eq!(ui.tree.focused(), Some(ui.node("three")));
+}
+
+#[test]
+fn final_hover_retargets_pointer_focus_on_an_additional_menu_controller() {
+    use fret_base::UiSurfaceRuntime;
+    use fret_data::frame::{SurfaceFrame, SurfaceFrameInput};
+
+    let mut ui = Ui::new(SCROLLING_MENU);
+    ui.activate("trigger", SeatId::PRIMARY).unwrap();
+    ui.pump(0);
+    ui.hover("one");
+    let (one, two, scroller) = (ui.node("one"), ui.node("two"), ui.node("scroller"));
+    let root = ui.root();
+    let pointer = PointerId::Mouse;
+    assert_eq!(ui.tree.focused(), Some(one));
+    assert_eq!(ui.tree.pointer_hit_in(root, pointer), Some(one));
+
+    let input = SurfaceFrameInput::new(root, ViewportMetrics::new([760.0, 510.0]), 1.0, 0.0);
+    let mut primary = BaseRuntime::default();
+    UiSurfaceRuntime::new(
+        SurfaceFrame {
+            tree: &mut ui.tree,
+            store: &mut ui.store,
+            text: &mut ui.text,
+            paint_cache: &mut Default::default(),
+            draw_list: &mut Default::default(),
+        },
+        &mut primary,
+    )
+    .layout_for_input_with_feedback(
+        input,
+        &mut (&mut ui.mount, &mut ui.base),
+        |_, input, tree, text| {
+            input.layout(tree, text);
+            let _ = tree.set_scroll_offset(scroller, [0.0, 32.0]);
+            assert_eq!(tree.scroll_offset(scroller), [0.0, 32.0]);
+            assert_eq!(tree.pointer_hit_in(root, pointer), Some(one));
+        },
+        |(mount, controls), runtime| {
+            let effects = runtime.publish_with_controller_mount([], (mount, controls))?;
+            assert_eq!(effects.id.0, 0);
+            Ok::<_, fret_data::BlueprintError>(())
+        },
+    )
+    .unwrap();
+    assert_eq!(ui.tree.pointer_hit_in(root, pointer), Some(two));
+    assert_eq!(ui.tree.focused(), Some(two));
 }
 
 #[test]

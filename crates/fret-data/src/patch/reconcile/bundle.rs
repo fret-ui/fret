@@ -312,7 +312,7 @@ impl MountedBlueprint {
         };
         publication.start_projection(closing);
         let result = tree.defer_observer_invalidations(|tree| {
-            tree.begin_frame();
+            tree.begin_mount_frame(None);
             publication.sync_tree_language(tree);
             publication.release_reserved_overlays(tree);
             if reconcile.reset {
@@ -556,30 +556,36 @@ impl MountedBlueprint {
         for id in removed {
             changes.parts_changed.remove(&id);
             let had_host_children = removed_host_attachments.contains(&id);
-            if !had_host_children && changes.pending.get(&id) == Some(&Change::Spawned) {
+            if !had_host_children
+                && changes.pending.get(&id) == Some(&Change::Spawned { observed: false })
+            {
                 changes.authored_structure.cancel_unpublished_removal(id);
             }
             changes.record_removal(id, had_host_children);
         }
-        for id in spawned {
+        for id in spawned.into_keys() {
             if changes.pending.get(&id) == Some(&Change::Removed) {
                 changes.pending.remove(&id);
                 changes.part_changed(id);
                 changes.sessions_reset.insert(id);
             } else {
-                changes.record(id, Change::Spawned);
+                changes.record(id, Change::Spawned { observed: false });
             }
         }
         for id in mount.changed_properties.drain() {
             changes.changed(id);
         }
         for id in std::mem::take(&mut mount.changed_parts) {
-            if changes.track_changes && changes.pending.get(&id) != Some(&Change::Spawned) {
+            if changes.track_changes
+                && !matches!(changes.pending.get(&id), Some(Change::Spawned { .. }))
+            {
                 changes.parts_changed.insert(id);
             }
         }
         for id in std::mem::take(&mut mount.reset_sessions) {
-            if changes.track_changes && changes.pending.get(&id) != Some(&Change::Spawned) {
+            if changes.track_changes
+                && !matches!(changes.pending.get(&id), Some(Change::Spawned { .. }))
+            {
                 changes.sessions_reset.insert(id);
             }
         }
@@ -731,7 +737,7 @@ impl MountedBlueprint {
         store.mount_changes_mut(self.token).structural_dirty = false;
         mount.publish_sandbox_surface(store, tree, surface);
         if let Some(program) = replacement {
-            mount.refresh_global_sources(program.bundle.as_ref().expect("source bundle"));
+            mount.refresh_source_metadata(program.bundle.as_ref().expect("source bundle"));
             self.program = program;
         }
         let presence = mount.take_presence_changes();

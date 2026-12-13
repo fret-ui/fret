@@ -1,8 +1,10 @@
 use core::fmt;
+use std::collections::BTreeMap;
 
 use fret_core::{runtime::StrRef, value::UiValue};
 use fret_loader::*;
 use fret_render::Color;
+use smol_str::SmolStr;
 
 use super::scalar::{Gradient, GradientValue, LengthValue, SizeAtom, SizeValue, Track, TrackValue};
 use super::text::{Piece, ResolveText, Rich, Span, Text};
@@ -819,7 +821,16 @@ impl<'a> ValueRef<'a> {
         tree: &impl ResolveText,
         allow_secret: bool,
     ) -> VmResult<UiValue> {
-        super::stored::encode(self.read, self.slot, tree, allow_secret)
+        super::stored::encode(self.read, self.slot, tree, allow_secret, None)
+    }
+
+    pub(in crate::runtime) fn to_host_action_value(
+        self,
+        tree: &impl ResolveText,
+        fields: &BTreeMap<u16, Vec<SmolStr>>,
+        allow_secret: bool,
+    ) -> VmResult<UiValue> {
+        super::stored::encode(self.read, self.slot, tree, allow_secret, Some(fields))
     }
 }
 

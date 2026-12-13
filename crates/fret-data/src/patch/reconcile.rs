@@ -170,7 +170,7 @@ fn refresh_node_with_effects(
 }
 
 data_records! {
-    [PartialEq, Eq] enum Change { Spawned, Properties, Removed, }
+    [PartialEq, Eq] enum Change { Spawned { observed: bool }, Properties, Removed, }
     [PartialEq, Eq] enum SessionCompatibility { Preserve, Reset, ReplaceOccupant, }
     [Default] struct SessionResets {
         nodes: FxHashSet<NodeId>, focus: SmallVec<[(SeatId, NodeId); 1]>, reload: ReloadPlan,
@@ -335,7 +335,7 @@ impl MountChanges {
         pub(crate) fn has_subtree_bindings(&self) -> bool = !self.subtree_bindings.is_empty();
         pub(crate) fn changed(&mut self, id: NodeId) -> () = { self.record(id, Change::Properties); };
         fn part_changed(&mut self, id: NodeId) -> () = {
-            if self.track_changes && self.pending.get(&id) != Some(&Change::Spawned) {
+            if self.track_changes && !matches!(self.pending.get(&id), Some(Change::Spawned { .. })) {
                 self.parts_changed.insert(id);
             }
             self.changed(id);
@@ -470,7 +470,7 @@ impl MountChanges {
         fn record_removal(&mut self, id: NodeId, host_container: bool) -> () = {
             if self.track_changes {
                 self.sessions_reset.remove(&id);
-                if self.pending.remove(&id) != Some(Change::Spawned) || host_container {
+                if self.pending.remove(&id) != Some(Change::Spawned { observed: false }) || host_container {
                     self.pending.insert(id, Change::Removed);
                 }
             }
@@ -745,7 +745,8 @@ fn set_controller_output(store: &mut DataStore, path: PathId, value: &UiValue) -
 }
 
 impl MountedBlueprint {
-    pub(crate) fn has_pending_container_feedback(&self, tree: &UiTree, surface: NodeId) -> bool {
+    #[doc(hidden)]
+    pub fn has_pending_container_feedback(&self, tree: &UiTree, surface: NodeId) -> bool {
         #[cfg(feature = "source")]
         if let Some(mount) = &self.mounted_bundle {
             return mount.has_pending_container_feedback(tree, surface);
@@ -1388,6 +1389,18 @@ impl MountedBlueprint {
         /// Returns the host's confirmation prompt for a sandboxed action.
         pub fn action_confirmation(&self, store: &DataStore, action: ActionId) -> Option<&str> =
             { self.check_store(store).ok()?; store.mount_changes(self.token)?; self.sandbox()?.confirmation(store.action_interner().resolve(action)?) };
+        /// Retains removals for nodes already observed by a controller at attachment.
+        /// The initial additions remain available to other delta consumers.
+        #[doc(hidden)]
+        pub fn observe_pending_spawns(&self, store: &mut DataStore) -> () = {
+            if self.check_store(store).is_ok() && store.mount_changes(self.token).is_some() {
+                for change in store.mount_changes_mut(self.token).pending.values_mut() {
+                    if let Change::Spawned { observed } = change {
+                        *observed = true;
+                    }
+                }
+            }
+        };
         /// Drains the coalesced changes recorded with [`MountOptions::track_changes`].
         /// Returns an empty delta when tracking is disabled or the mount is not active in `store`.
         pub fn take_delta(&self, store: &mut DataStore) -> MountDelta = {
@@ -1426,7 +1439,7 @@ impl MountChanges {
         {
             let (reordered, dirty_parents) = self.authored_structure.take(
                 |node| self.pending.get(&node) != Some(&Change::Removed),
-                |node| self.pending.get(&node) == Some(&Change::Spawned),
+                |node| matches!(self.pending.get(&node), Some(Change::Spawned { .. })),
             );
             self.reordered.extend(reordered);
             self.dirty_parents.extend(dirty_parents);
@@ -1435,7 +1448,7 @@ impl MountChanges {
         delta.dirty_parents.extend(self.dirty_parents.drain());
         for (id, change) in self.pending.drain() {
             match change {
-                Change::Spawned => &mut delta.spawned,
+                Change::Spawned { .. } => &mut delta.spawned,
                 Change::Properties => &mut delta.props_changed,
                 Change::Removed => &mut delta.removed,
             }
@@ -2103,6 +2116,13 @@ impl MountedBlueprint {
         pub fn unmount(&mut self, tree: &mut UiTree, store: &mut DataStore) -> MountDelta = {
             self.decorators.clear();
             if self.check_owner(tree, store).is_err() || store.mount_changes(self.token).is_none() { return MountDelta::default(); }
+            // Base retires its entire attachment on root loss. The final public delta
+            // still coalesces undelivered additions that had no host attachment.
+            for change in store.mount_changes_mut(self.token).pending.values_mut() {
+                if let Change::Spawned { observed } = change {
+                    *observed = false;
+                }
+            }
             #[cfg(feature = "source")]
             if self.mounted_bundle.is_some() { return self.unmount_bundle(tree, store); }
             let root = std::mem::take(&mut self.root);

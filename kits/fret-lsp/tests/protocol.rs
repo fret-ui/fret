@@ -3759,6 +3759,32 @@ async fn unclosed_fill_completes_remaining_named_arguments_after_trivia() {
 }
 
 #[tokio::test]
+async fn action_hover_recovers_from_direct_and_mutual_recursive_aliases() {
+    let root = tempfile::tempdir().unwrap();
+    let file = uri(&root.path().join("actions.fret"));
+    let source = "@fret(1)\ntype Loop = List<Loop>\ntype A = List<B>\ntype B = List<A>\naction send(Loop)\naction relay(A)\n";
+    let mut lsp = Session::new(root.path()).await;
+    lsp.open(&file, 1, source).await;
+    assert!(!lsp.diagnostics(&file, Some(1)).await.is_empty());
+
+    for action in ["send", "relay"] {
+        let byte = source.find(&format!("action {action}")).unwrap() + "action ".len();
+        let hover = lsp
+            .request("textDocument/hover", at(&file, source, byte))
+            .await;
+        let markdown = hover["contents"]["value"].as_str().unwrap();
+        assert!(
+            markdown.contains("Declared `ActionWireEnvelope`"),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains(&format!(r#""action":"{action}""#)),
+            "{markdown}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn typed_action_hover_shows_exact_wire_envelopes() {
     let root = tempfile::tempdir().unwrap();
     fs::write(
@@ -3857,6 +3883,79 @@ export component Main() { button { on click => { emit pause(); emit note(null) }
             json!({"action": action, "payload": payload}),
             "{site}"
         );
+    }
+}
+
+#[tokio::test]
+async fn host_action_size_diagnostics_and_hover_use_the_portable_domain() {
+    let root = tempfile::tempdir().unwrap();
+    let file = uri(&root.path().join("sizes.fret"));
+    let source = r#"@fret(1)
+struct Bounds { width: Size, offset: Length }
+enum Measurement { Named(bounds: Bounds) }
+action resize(Size)
+action measure(List<Measurement>)
+keymap {
+    @shortcut("F2", resize(VALUE))
+    @shortcut("F3", measure([.Named(bounds: { width: VALUE, offset: 2rem })]))
+}
+component Local() {
+    event resize(Size)
+    row(w: 120px) {
+        frame(w: .fill) { on click => emit self::resize(.fit) }
+        frame(w: flex_fit(1)) { on click => emit self::resize(fr(1)) }
+        frame(w: clamp(12px, .fit, 60px))
+    }
+}
+export component Main() {
+    col {
+        Local
+        button { on click => emit resize(VALUE) }
+        button { on click => emit measure([.Named(bounds: { width: VALUE, offset: 2rem })]) }
+    }
+}
+"#;
+    let mut lsp = Session::new(root.path()).await;
+    lsp.open(&file, 1, &source.replace("VALUE", "24px")).await;
+    assert!(lsp.diagnostics(&file, Some(1)).await.is_empty());
+    for (version, (sizing, portable)) in (2..).zip([
+        (".auto", true),
+        ("50%", true),
+        ("100%", true),
+        (".fit", false),
+        (".fill", false),
+        ("fr(1)", false),
+        ("flex_fit(1)", false),
+        ("clamp(12px, 24px, 60px)", false),
+    ]) {
+        let source = source.replace("VALUE", sizing);
+        lsp.change(&file, version, json!([{"text": source}])).await;
+        let diagnostics = lsp.diagnostics(&file, Some(version)).await;
+        assert_eq!(
+            diagnostics.len(),
+            if portable { 0 } else { 4 },
+            "{sizing}: {diagnostics:?}"
+        );
+        for diagnostic in diagnostics {
+            assert_eq!(diagnostic["code"], "E205");
+            let message = diagnostic["message"].as_str().unwrap();
+            assert!(
+                message.contains("Size in a host action payload"),
+                "{message}"
+            );
+        }
+        let hover = lsp
+            .request(
+                "textDocument/hover",
+                at(&file, &source, source.find("action measure").unwrap() + 8),
+            )
+            .await;
+        let markdown = hover["contents"]["value"].as_str().unwrap();
+        assert!(
+            markdown.contains("Host action `Size` values are portable lengths or `\"auto\"`"),
+            "{markdown}"
+        );
+        assert!(markdown.contains("`dp` to logical `px`"), "{markdown}");
     }
 }
 

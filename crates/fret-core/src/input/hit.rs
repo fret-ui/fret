@@ -436,6 +436,7 @@ impl UiTree {
             let origin = [layout.x, layout.y];
             if TRACE
                 && self.styles.flags[id].pointer_filter == PointerFilter::IgnoreSelf
+                && !eligibility.is_pointer_hittable()
                 && layout_point.is_some_and(|[x, y]| bounds.contains(x, y))
             {
                 skipped(id, RoutingReason::PointerFilter);

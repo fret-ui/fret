@@ -311,10 +311,10 @@ impl AutoMock {
         if settled.acknowledge(runtime.frame.tree, runtime.frame.store, runtime.controls) {
             runtime.flush([&mut self.mount])?;
         }
-        Ok(runtime.finish(input, |input, tree, text| {
+        runtime.finish(input, |input, tree, text| {
             input.layout(tree, text);
             None
-        }))
+        })
     }
 
     /// A presenter can request additional frames while a delayed commit awaits settlement.

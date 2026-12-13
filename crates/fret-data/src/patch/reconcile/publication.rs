@@ -1,6 +1,6 @@
 use super::controller::RetainedCandidatePaths;
 use super::*;
-use crate::frame::{EditSettlement, PublishedBatch};
+use crate::frame::{EditSettlement, FrameMountInputs, PublishedBatch};
 use crate::patch::events::StagedActions;
 use crate::runtime::MountedBundle;
 use crate::runtime::mount::{PreparedReload, ThemeTopology};
@@ -10,9 +10,8 @@ mod binary;
 use binary::BundlePlan;
 
 #[derive(Default)]
-struct MountBatch {
-    metrics: Option<crate::frame::SurfaceFrameInput>,
-    frame_epoch: Option<u64>,
+struct MountBatch<'a> {
+    frame: FrameMountInputs<'a>,
     drain_actions: bool,
     layout_feedback: bool,
     replacement: Option<(MountToken, Arc<CompiledModule>)>,
@@ -323,7 +322,10 @@ impl DataStore {
             tree,
             mounts,
             MountBatch {
-                metrics,
+                frame: FrameMountInputs {
+                    metrics,
+                    ..Default::default()
+                },
                 drain_actions,
                 allow_direct: true,
                 ..Default::default()
@@ -345,7 +347,10 @@ impl DataStore {
             tree,
             mounts,
             MountBatch {
-                metrics,
+                frame: FrameMountInputs {
+                    metrics,
+                    ..Default::default()
+                },
                 drain_actions,
                 ..Default::default()
             },
@@ -400,7 +405,7 @@ impl DataStore {
         &mut self,
         tree: &mut UiTree,
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
-        batch: MountBatch,
+        batch: MountBatch<'_>,
         controllers: &mut impl MountPublication,
     ) -> Result<PublishedBatch> {
         self.publish_mount_batches(&mut [TreeMounts::new(tree, mounts)], &batch, controllers)
@@ -410,7 +415,7 @@ impl DataStore {
     fn publish_mount_batches(
         &mut self,
         groups: &mut [TreeMounts<'_, '_>],
-        batch: &MountBatch,
+        batch: &MountBatch<'_>,
         controllers: &mut impl MountPublication,
     ) -> Result<SmallVec<[PublishedBatch; 1]>> {
         let mut workspaces = std::mem::take(&mut self.mount_workspaces);
@@ -429,14 +434,23 @@ impl DataStore {
     fn publish_prepared_groups(
         &mut self,
         groups: &mut [TreeMounts<'_, '_>],
-        batch: &MountBatch,
+        batch: &MountBatch<'_>,
         controllers: &mut impl MountPublication,
     ) -> Result<SmallVec<[PublishedBatch; 1]>> {
         if groups.is_empty() {
             return Ok(SmallVec::new());
         }
         for group in &mut *groups {
-            let begin_frame = !batch.layout_feedback && group.has_bundles();
+            let epoch = batch.frame.frame_epoch.or_else(|| {
+                batch
+                    .frame
+                    .metrics
+                    .and_then(crate::frame::SurfaceFrameInput::frame_epoch)
+            });
+            let begin_frame = !batch.layout_feedback
+                && (epoch.is_some()
+                    || group.tree.active_frame_epoch().is_some()
+                    || group.has_bundles());
             let TreeMounts {
                 tree,
                 mounts,
@@ -458,15 +472,7 @@ impl DataStore {
                 // Frame-owned reclamation can invalidate retained nodes. Run it
                 // before taking the candidate's live-tree snapshot.
                 if begin_frame {
-                    if let Some(epoch) = batch.frame_epoch.or_else(|| {
-                        batch
-                            .metrics
-                            .and_then(crate::frame::SurfaceFrameInput::frame_epoch)
-                    }) {
-                        tree.begin_frame_for_epoch(epoch);
-                    } else {
-                        tree.begin_frame();
-                    }
+                    tree.begin_mount_frame(epoch);
                 }
                 // External destruction revokes authority independently of admission.
                 for mount in mounts {
@@ -488,9 +494,10 @@ impl DataStore {
         }
         let mut store = self.begin_publication();
         let direct = batch.allow_direct
+            && batch.frame.environment.is_none()
             && matches!(&*groups, [TreeMounts { tree, mounts, bundles, .. }]
                 if !mounts.is_empty() && bundles.is_empty()
-                    && batch.metrics.is_none_or(|input| store.surface_metrics_unchanged(tree, input))
+                    && batch.frame.metrics.is_none_or(|input| store.surface_metrics_unchanged(tree, input))
                     && mounts.iter().all(|mount| mount.can_flush_layout_directly(tree, &store))
                     && store.can_publish_layout_directly(tree, None, true));
         if !direct && let Err(error) = store.prepare_mount_batches(groups, batch, controllers) {
@@ -542,6 +549,13 @@ impl DataStore {
             return Err(error.into());
         }
         store.commit_publication_inputs();
+        if let Some(reduced) = batch
+            .frame
+            .environment
+            .and_then(|env| env.surface.reduced_motion)
+        {
+            groups[0].tree.set_reduced_motion(reduced);
+        }
         for TreeMounts {
             tree,
             mounts,
@@ -553,6 +567,7 @@ impl DataStore {
         {
             tree.defer_observer_invalidations(|tree| {
                 actions.retire_settlements(tree);
+                store.remember_local_receipts(tree, &actions.settlements);
                 for (entry, changed) in workspace.presence.drain(..) {
                     match entry {
                         MountIndex::Blueprint(index) => {
@@ -587,7 +602,7 @@ impl DataStore {
                     }
                 }
                 store.flush(tree);
-                if batch.metrics.is_none() && !batch.layout_feedback {
+                if batch.frame.metrics.is_none() && !batch.layout_feedback {
                     store.settle_focus_requests(tree, None);
                 }
             });
@@ -596,8 +611,15 @@ impl DataStore {
         drop(store);
         let published = groups
             .iter_mut()
-            .filter(|_| !batch.layout_feedback)
             .map(|group| {
+                if batch.layout_feedback {
+                    return PublishedBatch {
+                        id,
+                        actions: Vec::new(),
+                        confirmations: Vec::new(),
+                        settlements: Vec::new(),
+                    };
+                }
                 let actions = std::mem::take(&mut group.actions);
                 group.tree.defer_observer_invalidations(|tree| {
                     self.deliver_mount_batch(tree, id, batch.drain_actions, actions)
@@ -696,6 +718,9 @@ impl DataStore {
         mut actions: StagedActions,
     ) -> PublishedBatch {
         self.retire_local_edit_occupants(tree);
+        for fault in actions.faults.drain(..) {
+            tree.record_diagnostic(fault);
+        }
         let (actions, confirmations, settlements) = if drain_actions {
             if let Some(mut deferred) = self.deferred_frame_actions.remove(&tree.id()) {
                 deferred.append(actions);
@@ -713,7 +738,6 @@ impl DataStore {
             }
             (Vec::new(), Vec::new(), settlements)
         };
-        self.remember_local_receipts(tree, &settlements);
         PublishedBatch {
             id,
             actions,
@@ -725,14 +749,13 @@ impl DataStore {
     fn prepare_mount_batches(
         &mut self,
         groups: &mut [TreeMounts<'_, '_>],
-        batch: &MountBatch,
+        batch: &MountBatch<'_>,
         controllers: &mut impl MountPublication,
     ) -> Checked<()> {
         self.admit_joint_resources();
         self.prepare_mount(MountToken::default(), |store| {
-            if let Some(input) = batch.metrics {
-                input.publish_metrics(groups[0].tree, store);
-            }
+            batch.frame.stage(groups[0].tree, store);
+            store.sync_localizer();
             if !batch.layout_feedback {
                 store.stage_ingress();
                 for group in &mut *groups {
@@ -774,7 +797,7 @@ impl DataStore {
     fn prepare_mount_admissions(
         &mut self,
         groups: &mut [TreeMounts<'_, '_>],
-        batch: &MountBatch,
+        batch: &MountBatch<'_>,
         controllers: &mut impl MountPublication,
     ) -> Checked<()> {
         for TreeMounts {
@@ -881,7 +904,7 @@ impl DataStore {
     fn settle_mount_candidates(
         &mut self,
         groups: &mut [TreeMounts<'_, '_>],
-        batch: &MountBatch,
+        batch: &MountBatch<'_>,
         controllers: &mut impl MountPublication,
     ) -> Checked<()> {
         // An expansion can update another mount's inputs. Settle only ranked work and
@@ -1062,7 +1085,7 @@ impl DataStore {
         &mut self,
         tree: &mut UiTree,
         mount: &MountedBlueprint,
-        batch: &MountBatch,
+        batch: &MountBatch<'_>,
         settlements: &[EditSettlement],
         controllers: &mut impl MountPublication,
         previous_candidate: Option<&PreparedTree>,

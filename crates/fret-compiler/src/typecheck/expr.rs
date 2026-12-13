@@ -12,8 +12,8 @@ use crate::emit::dag::{
     ARITH_LERP, ARITH_LT, ARITH_MAX, ARITH_MIN, ARITH_MUL, ARITH_NEG, ARITH_NOT, ARITH_NUMBER,
     ARITH_PCT, ARITH_RATIO, ARITH_REM, ARITH_REMAP, ARITH_ROUND, ARITH_SIN, ARITH_SUB,
     COLOR_LINEAR_RGBA, COLOR_MIX, COLOR_OKLCH, COLOR_SRGBA, COLOR_WITH_ALPHA, GRADIENT_CONIC,
-    GRADIENT_LINEAR, GRADIENT_RADIAL, SIZE_FIT_CONTENT, SIZE_FLEX_FIT, SIZE_FR, SIZE_MINMAX,
-    SIZE_REPEAT, SIZE_TRACK_FR,
+    GRADIENT_LINEAR, GRADIENT_RADIAL, SIZE_FIT_CONTENT, SIZE_FLEX_FIT, SIZE_FR, SIZE_FROM_LENGTH,
+    SIZE_MINMAX, SIZE_REPEAT, SIZE_TRACK_FR,
 };
 
 mod composites;
@@ -199,6 +199,17 @@ impl Checker<'_> {
             self.assign(site, &syntax, value, ty)
         } else {
             Some(value)
+        }
+    }
+
+    pub(super) fn portable_action_payload(&mut self, site: Site, node: &SyntaxNode, value: &Expr) {
+        if self.static_values().contains_nonportable_action_size(value) {
+            self.error(
+                site,
+                node,
+                "E205",
+                "Size in a host action payload must be a portable length or `.auto`",
+            );
         }
     }
 
@@ -1272,6 +1283,165 @@ impl Checker<'_> {
 }
 
 impl<'a> StaticValues<'a> {
+    fn contains_nonportable_action_size(&self, value: &'a Expr) -> bool {
+        let mut pending = vec![value];
+        let mut visited = BTreeSet::new();
+        while let Some(input) = pending.pop() {
+            for value in self.origins(input).flatten() {
+                if !visited.insert(std::ptr::from_ref(value)) {
+                    continue;
+                }
+                match &value.kind {
+                    ExprKind::Composite { slots } => pending.extend(slots.iter().map(|(_, v)| v)),
+                    ExprKind::Enum { payload, .. } => pending.extend(payload.as_deref()),
+                    ExprKind::Wrap(inner) => pending.push(inner),
+                    ExprKind::Apply {
+                        opcode: OP_PURE_ARITH,
+                        mode: mode @ (ARITH_MIN | ARITH_MAX),
+                        args,
+                    } if matches!(base(value.ty), TY_SIZE_SPEC_ID | TY_LENGTH_ID)
+                        && let [a, b] = args.as_slice() =>
+                    {
+                        let unbounded = |arg| {
+                            self.scalar(arg)
+                                .is_some_and(|bits| length_parts(bits).0 == 8)
+                        };
+                        // The VM picks the other operand for min with .unbounded.
+                        match (*mode, unbounded(a), unbounded(b)) {
+                            (ARITH_MIN, true, false) => pending.push(b),
+                            (ARITH_MIN, false, true) => pending.push(a),
+                            _ => pending.extend([a, b]),
+                        }
+                    }
+                    ExprKind::Unary {
+                        opcode: OP_PURE_ARITH,
+                        mode: ARITH_LENGTH_TO_SIZE,
+                        value: length,
+                    } => pending.push(length),
+                    ExprKind::Apply {
+                        opcode: OP_CONSTRUCT_SIZE,
+                        mode: SIZE_FROM_LENGTH,
+                        args,
+                    } => pending.extend(args),
+                    _ if base(value.ty) == TY_LENGTH_ID && self.nonportable_length(value) => {
+                        return true;
+                    }
+                    _ if base(value.ty) == TY_SIZE_SPEC_ID => {
+                        // The fixed tags are .fit, fractions (including .fill), .split_lead and .unbounded.
+                        if scalar(value).is_some_and(|bits| {
+                            matches!(length_parts(bits).0, 1 | SIZE_TAG_FR | 7 | 8)
+                        }) || value.size_clamp().is_some()
+                            || matches!(
+                                value.kind,
+                                ExprKind::Apply {
+                                    opcode: OP_CONSTRUCT_SIZE,
+                                    mode: SIZE_FR | SIZE_FLEX_FIT,
+                                    ..
+                                }
+                            )
+                        {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
+    fn nonportable_length(&self, value: &'a Expr) -> bool {
+        let mut budget = 256;
+        self.length_terms(value, &mut budget, 0)
+            .is_some_and(|terms| {
+                let units = terms.iter().filter(|&&term| term != 0.0).count();
+                units > 1
+                    && (terms[2..].iter().any(|&term| term != 0.0)
+                        || !(terms[0] + terms[1]).is_finite())
+            })
+    }
+
+    /// Evaluates unit coefficients without a viewport. Unknown inputs stay dynamic.
+    fn length_terms(&self, value: &'a Expr, budget: &mut usize, depth: usize) -> Option<[f32; 8]> {
+        const UNITS: [u32; 8] = [
+            LEN_TAG_PX,
+            LEN_TAG_DP,
+            LEN_TAG_REM,
+            LENGTH_PERCENT,
+            LEN_TAG_VW,
+            LEN_TAG_VH,
+            LEN_TAG_VMIN,
+            LEN_TAG_VMAX,
+        ];
+        *budget = budget.checked_sub(1)?;
+        if depth >= 64 {
+            return None;
+        }
+        if let Some(bits) = scalar(value) {
+            let (unit, bits) = length_parts(bits);
+            let lane = UNITS.iter().position(|&tag| unit == tag)?;
+            let mut terms = [0.0; 8];
+            terms[lane] = f32::from_bits(bits);
+            return Some(terms);
+        }
+        let mut terms =
+            |value| self.known(value, |origin| self.length_terms(origin, budget, depth + 1));
+        let number =
+            |value: &'a Expr| unpack_number(&constant(base(value.ty), self.scalar(value)?));
+        let result = match &value.kind {
+            ExprKind::Unary {
+                opcode: OP_PURE_ARITH,
+                mode: ARITH_NEG,
+                value,
+            } => terms(value)?.map(|value| -value),
+            ExprKind::Binary {
+                opcode: OP_PURE_ARITH,
+                mode: mode @ (ARITH_ADD | ARITH_SUB),
+                left,
+                right,
+            } => {
+                let mut left = terms(left)?;
+                let sign = if *mode == ARITH_SUB { -1.0 } else { 1.0 };
+                for (left, right) in left.iter_mut().zip(terms(right)?) {
+                    *left += sign * right;
+                }
+                left
+            }
+            ExprKind::Binary {
+                opcode: OP_PURE_ARITH,
+                mode: mode @ (ARITH_MUL | ARITH_DIV),
+                left,
+                right,
+            } => {
+                let (length, factor) = if base(left.ty) == TY_LENGTH_ID {
+                    (left, right)
+                } else {
+                    (right, left)
+                };
+                let factor = number(factor)?;
+                terms(length)?.map(|value| {
+                    let value = f64::from(value);
+                    (if *mode == ARITH_DIV {
+                        value / factor
+                    } else {
+                        value * factor
+                    }) as f32
+                })
+            }
+            ExprKind::Apply {
+                opcode: OP_PURE_ARITH,
+                mode: ARITH_PCT,
+                args,
+            } => {
+                let mut terms = [0.0; 8];
+                terms[3] = number(args.first()?)? as f32;
+                terms
+            }
+            _ => return None,
+        };
+        result.iter().all(|term| term.is_finite()).then_some(result)
+    }
+
     fn contains_percent_length(&self, value: &'a Expr) -> bool {
         let mut pending = vec![value];
         let mut visited = BTreeSet::new();

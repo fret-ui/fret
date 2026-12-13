@@ -158,7 +158,7 @@ fn fret_encode_7<const WIRE: ::core::primitive::bool>(value: Status) -> ::core::
 }
 
 #[allow(dead_code)]
-fn fret_decode_7(value: &::fret_data::UiValue) -> ::core::option::Option<Status> {
+fn fret_decode_7<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<Status> {
     let tag_for = |name: &::core::primitive::str| match name {
         "Ready" => ::core::option::Option::Some(0),
         "Failed" => ::core::option::Option::Some(1),
@@ -188,7 +188,7 @@ fn fret_decode_7(value: &::fret_data::UiValue) -> ::core::option::Option<Status>
 
 #[allow(dead_code)]
 impl Status {
-    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_7(value) }
+    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_7::<false>(value) }
     pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_7::<false>(self) }
 }
 
@@ -201,59 +201,59 @@ fn fret_encode_11<const WIRE: ::core::primitive::bool>(value: ::core::option::Op
 }
 
 #[allow(dead_code)]
-fn fret_decode_11(value: &::fret_data::UiValue) -> ::core::option::Option<::core::option::Option<Status>> {
+fn fret_decode_11<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::core::option::Option<Status>> {
     match value {
         ::fret_data::UiValue::Null => ::core::option::Option::Some(::core::option::Option::None),
-        value => fret_decode_7(value).map(::core::option::Option::Some),
+        value => fret_decode_7::<WIRE>(value).map(::core::option::Option::Some),
     }
 }
 
 #[allow(dead_code)]
 fn fret_encode_14<const WIRE: ::core::primitive::bool>(value: ::fret_core::layout::Length) -> ::core::option::Option<::fret_data::UiValue> {
-    if !(value != ::fret_core::layout::Length::Auto && ::fret_data::UiValue::Length(value).length().is_some()) { return ::core::option::Option::None; }
-    let value = ::fret_data::UiValue::Length(value);
-    if WIRE { ::fret_data::ActionWireEnvelope::encode_payload_with_codec("length-text", value) } else { ::core::option::Option::Some(value) }
+    let stored = ::fret_data::UiValue::Length(value);
+    let value = &stored;
+    ::fret_data::ActionWireEnvelope::decode_length_payload(value, false)?;
+    if WIRE { ::fret_data::ActionWireEnvelope::encode_payload_with_codec("length-text", stored) } else { ::core::option::Option::Some(stored) }
 }
 
 #[allow(dead_code)]
-fn fret_decode_14(value: &::fret_data::UiValue) -> ::core::option::Option<::fret_core::layout::Length> {
-    let value = match value {
-        ::fret_data::UiValue::Str(_) => ::fret_data::ActionWireEnvelope::decode_payload_with_codec("length-text", value)?.as_length(),
-        ::fret_data::UiValue::I64(value) => {
-            let px = *value as ::core::primitive::f32;
-            (px as ::core::primitive::i128 == ::core::primitive::i128::from(*value)).then_some(::fret_core::layout::Length::Px(px))
-        }
-        ::fret_data::UiValue::F64(value) => {
-            let px = *value as ::core::primitive::f32;
-            (px.is_finite() && ::core::primitive::f64::from(px) == *value).then_some(::fret_core::layout::Length::Px(px))
-        }
-        _ => <::fret_core::layout::Length as ::fret_data::UiValueCodec>::decode(value),
-    }?;
-    (value != ::fret_core::layout::Length::Auto && ::fret_data::UiValue::Length(value).length().is_some()).then_some(value)
+fn fret_decode_14<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::fret_core::layout::Length> {
+    ::fret_data::ActionWireEnvelope::decode_length_payload(value, false)
 }
 
 #[allow(dead_code)]
 fn fret_encode_15<const WIRE: ::core::primitive::bool>(value: ::fret_core::layout::Length) -> ::core::option::Option<::fret_data::UiValue> {
-    if !(::fret_data::UiValue::Length(value).length().is_some()) { return ::core::option::Option::None; }
-    let value = ::fret_data::UiValue::Length(value);
-    if WIRE { ::fret_data::ActionWireEnvelope::encode_payload_with_codec("length-text", value) } else { ::core::option::Option::Some(value) }
+    let stored = ::fret_data::UiValue::Length(value);
+    let value = &stored;
+    match value {
+        ::fret_data::UiValue::Length(::fret_core::layout::Length::MaxContent) if !WIRE => ::core::option::Option::Some(::fret_core::layout::Length::MaxContent),
+        _ => ::fret_data::ActionWireEnvelope::decode_length_payload(value, true),
+    }?;
+    if WIRE { ::fret_data::ActionWireEnvelope::encode_payload_with_codec("length-text", stored) } else { ::core::option::Option::Some(stored) }
 }
 
 #[allow(dead_code)]
-fn fret_decode_15(value: &::fret_data::UiValue) -> ::core::option::Option<::fret_core::layout::Length> {
-    let value = match value {
-        ::fret_data::UiValue::Str(_) => ::fret_data::ActionWireEnvelope::decode_payload_with_codec("length-text", value)?.as_length(),
-        ::fret_data::UiValue::I64(value) => {
-            let px = *value as ::core::primitive::f32;
-            (px as ::core::primitive::i128 == ::core::primitive::i128::from(*value)).then_some(::fret_core::layout::Length::Px(px))
-        }
-        ::fret_data::UiValue::F64(value) => {
-            let px = *value as ::core::primitive::f32;
-            (px.is_finite() && ::core::primitive::f64::from(px) == *value).then_some(::fret_core::layout::Length::Px(px))
-        }
-        _ => <::fret_core::layout::Length as ::fret_data::UiValueCodec>::decode(value),
-    }?;
-    (::fret_data::UiValue::Length(value).length().is_some()).then_some(value)
+fn fret_decode_15<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::fret_core::layout::Length> {
+    match value {
+        ::fret_data::UiValue::Length(::fret_core::layout::Length::MaxContent) if !WIRE => ::core::option::Option::Some(::fret_core::layout::Length::MaxContent),
+        _ => ::fret_data::ActionWireEnvelope::decode_length_payload(value, true),
+    }
+}
+
+#[allow(dead_code)]
+fn fret_encode_16<const WIRE: ::core::primitive::bool>(value: ::core::option::Option<::fret_core::layout::Length>) -> ::core::option::Option<::fret_data::UiValue> {
+    match value {
+        ::core::option::Option::Some(value) => fret_encode_14::<WIRE>(value),
+        ::core::option::Option::None => ::core::option::Option::Some(::fret_data::UiValue::Null),
+    }
+}
+
+#[allow(dead_code)]
+fn fret_decode_16<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::core::option::Option<::fret_core::layout::Length>> {
+    match value {
+        ::fret_data::UiValue::Null => ::core::option::Option::Some(::core::option::Option::None),
+        value => fret_decode_14::<WIRE>(value).map(::core::option::Option::Some),
+    }
 }
 
 #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::cmp::PartialEq)]
@@ -264,6 +264,7 @@ pub enum Measurement {
         width: ::fret_core::layout::Length,
         id: ::core::primitive::u64,
     },
+    Offset(::core::option::Option<::fret_core::layout::Length>),
 }
 
 #[allow(dead_code)]
@@ -286,15 +287,20 @@ fn fret_encode_13<const WIRE: ::core::primitive::bool>(value: Measurement) -> ::
                 ::core::option::Option::Some(::fret_data::UiValue::List([::fret_data::UiValue::U64(2), ::fret_data::UiValue::List([fret_encode_15::<false>(field_0)?, fret_encode_8(field_1)?, ].into())].into()))
             }
         }
+        Measurement::Offset(value) => {
+            let payload = fret_encode_16::<WIRE>(value)?;
+            ::core::option::Option::Some(if WIRE { ::fret_data::UiValue::Object(::std::collections::BTreeMap::from([("Offset".into(), payload)]).into()) } else { ::fret_data::UiValue::List([::fret_data::UiValue::U64(3), payload].into()) })
+        }
     }
 }
 
 #[allow(dead_code)]
-fn fret_decode_13(value: &::fret_data::UiValue) -> ::core::option::Option<Measurement> {
+fn fret_decode_13<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<Measurement> {
     let tag_for = |name: &::core::primitive::str| match name {
         "Idle" => ::core::option::Option::Some(0),
         "Track" => ::core::option::Option::Some(1),
         "Area" => ::core::option::Option::Some(2),
+        "Offset" => ::core::option::Option::Some(3),
         _ => ::core::option::Option::None,
     };
     let (tag, payload, named) = match value {
@@ -312,7 +318,7 @@ fn fret_decode_13(value: &::fret_data::UiValue) -> ::core::option::Option<Measur
     };
     match (tag, payload) {
         (0, ::core::option::Option::None) => ::core::option::Option::Some(Measurement::Idle),
-        (1, ::core::option::Option::Some(value)) => fret_decode_14(value).map(Measurement::Track),
+        (1, ::core::option::Option::Some(value)) => fret_decode_14::<WIRE>(value).map(Measurement::Track),
         (2, ::core::option::Option::Some(value)) => {
             let value = if named {
                 value.as_object().filter(|fields| fields.len() == 1)?.get("fields")?
@@ -323,22 +329,23 @@ fn fret_decode_13(value: &::fret_data::UiValue) -> ::core::option::Option<Measur
                 _ => ::core::option::Option::None,
             };
             ::core::option::Option::Some(Measurement::Area {
-                width: fret_decode_15(field(0, "width")?)?,
+                width: fret_decode_15::<WIRE>(field(0, "width")?)?,
                 id: fret_decode_8(field(1, "id")?)?,
             })
         }
+        (3, ::core::option::Option::Some(value)) => fret_decode_16::<WIRE>(value).map(Measurement::Offset),
         _ => ::core::option::Option::None,
     }
 }
 
 #[allow(dead_code)]
 impl Measurement {
-    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_13(value) }
+    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_13::<false>(value) }
     pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_13::<false>(self) }
 }
 
 #[allow(dead_code)]
-fn fret_encode_16<const WIRE: ::core::primitive::bool>(value: ::core::option::Option<::fret_core::layout::Length>) -> ::core::option::Option<::fret_data::UiValue> {
+fn fret_encode_17<const WIRE: ::core::primitive::bool>(value: ::core::option::Option<::fret_core::layout::Length>) -> ::core::option::Option<::fret_data::UiValue> {
     match value {
         ::core::option::Option::Some(value) => fret_encode_15::<WIRE>(value),
         ::core::option::Option::None => ::core::option::Option::Some(::fret_data::UiValue::Null),
@@ -346,23 +353,23 @@ fn fret_encode_16<const WIRE: ::core::primitive::bool>(value: ::core::option::Op
 }
 
 #[allow(dead_code)]
-fn fret_decode_16(value: &::fret_data::UiValue) -> ::core::option::Option<::core::option::Option<::fret_core::layout::Length>> {
+fn fret_decode_17<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::core::option::Option<::fret_core::layout::Length>> {
     match value {
         ::fret_data::UiValue::Null => ::core::option::Option::Some(::core::option::Option::None),
-        value => fret_decode_15(value).map(::core::option::Option::Some),
+        value => fret_decode_15::<WIRE>(value).map(::core::option::Option::Some),
     }
 }
 
 #[allow(dead_code)]
-fn fret_encode_17<const WIRE: ::core::primitive::bool>(value: ::std::vec::Vec<::core::option::Option<::fret_core::layout::Length>>) -> ::core::option::Option<::fret_data::UiValue> {
-    let values = value.into_iter().map(fret_encode_16::<WIRE>).collect::<::core::option::Option<::std::vec::Vec<_>>>()?;
+fn fret_encode_18<const WIRE: ::core::primitive::bool>(value: ::std::vec::Vec<::core::option::Option<::fret_core::layout::Length>>) -> ::core::option::Option<::fret_data::UiValue> {
+    let values = value.into_iter().map(fret_encode_17::<WIRE>).collect::<::core::option::Option<::std::vec::Vec<_>>>()?;
     ::core::option::Option::Some(::fret_data::UiValue::List(values.into()))
 }
 
 #[allow(dead_code)]
-fn fret_decode_17(value: &::fret_data::UiValue) -> ::core::option::Option<::std::vec::Vec<::core::option::Option<::fret_core::layout::Length>>> {
+fn fret_decode_18<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::std::vec::Vec<::core::option::Option<::fret_core::layout::Length>>> {
     let ::fret_data::UiValue::List(values) = value else { return ::core::option::Option::None };
-    values.iter().map(fret_decode_16).collect()
+    values.iter().map(fret_decode_17::<WIRE>).collect()
 }
 
 #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::cmp::PartialEq)]
@@ -377,54 +384,54 @@ fn fret_encode_12<const WIRE: ::core::primitive::bool>(value: PlayerStats) -> ::
     if WIRE {
         let fields = ::std::collections::BTreeMap::from([
             ("measure".into(), fret_encode_13::<true>(field_0)?),
-            ("sizes".into(), fret_encode_17::<true>(field_1)?),
+            ("sizes".into(), fret_encode_18::<true>(field_1)?),
         ]);
         ::core::option::Option::Some(::fret_data::UiValue::Object(fields.into()))
     } else {
-        ::core::option::Option::Some(::fret_data::UiValue::List([fret_encode_13::<false>(field_0)?, fret_encode_17::<false>(field_1)?, ].into()))
+        ::core::option::Option::Some(::fret_data::UiValue::List([fret_encode_13::<false>(field_0)?, fret_encode_18::<false>(field_1)?, ].into()))
     }
 }
 
 #[allow(dead_code)]
-fn fret_decode_12(value: &::fret_data::UiValue) -> ::core::option::Option<PlayerStats> {
+fn fret_decode_12<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<PlayerStats> {
     let field = |index: ::core::primitive::usize, name: &::core::primitive::str| match value {
         ::fret_data::UiValue::List(fields) if fields.len() == 2 => fields.get(index),
         ::fret_data::UiValue::Object(fields) if fields.len() == 2 => fields.get(name),
         _ => ::core::option::Option::None,
     };
     ::core::option::Option::Some(PlayerStats {
-        measure: fret_decode_13(field(0, "measure")?)?,
-        sizes: fret_decode_17(field(1, "sizes")?)?,
+        measure: fret_decode_13::<WIRE>(field(0, "measure")?)?,
+        sizes: fret_decode_18::<WIRE>(field(1, "sizes")?)?,
     })
 }
 
 #[allow(dead_code)]
 impl PlayerStats {
-    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_12(value) }
+    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_12::<false>(value) }
     pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_12::<false>(self) }
 }
 
 #[allow(dead_code)]
-fn fret_encode_18(value: :: core :: primitive :: f32) -> ::core::option::Option<::fret_data::UiValue> {
+fn fret_encode_19(value: :: core :: primitive :: f32) -> ::core::option::Option<::fret_data::UiValue> {
     let value = <:: core :: primitive :: f32 as ::fret_data::UiValueCodec>::encode(value)?;
     fret_decode_4(&value)?;
     ::core::option::Option::Some(value)
 }
 
 #[allow(dead_code)]
-fn fret_decode_18(value: &::fret_data::UiValue) -> ::core::option::Option<:: core :: primitive :: f32> {
+fn fret_decode_19(value: &::fret_data::UiValue) -> ::core::option::Option<:: core :: primitive :: f32> {
     fret_decode_4(value)?;
     <:: core :: primitive :: f32 as ::fret_data::UiValueCodec>::decode(value)
 }
 
 #[allow(dead_code)]
-fn fret_encode_20(value: ::std::vec::Vec<::core::option::Option<::std::sync::Arc<::core::primitive::str>>>) -> ::core::option::Option<::fret_data::UiValue> {
+fn fret_encode_21(value: ::std::vec::Vec<::core::option::Option<::std::sync::Arc<::core::primitive::str>>>) -> ::core::option::Option<::fret_data::UiValue> {
     let values = value.into_iter().map(fret_encode_10).collect::<::core::option::Option<::std::vec::Vec<_>>>()?;
     ::core::option::Option::Some(::fret_data::UiValue::List(values.into()))
 }
 
 #[allow(dead_code)]
-fn fret_decode_20(value: &::fret_data::UiValue) -> ::core::option::Option<::std::vec::Vec<::core::option::Option<::std::sync::Arc<::core::primitive::str>>>> {
+fn fret_decode_21(value: &::fret_data::UiValue) -> ::core::option::Option<::std::vec::Vec<::core::option::Option<::std::sync::Arc<::core::primitive::str>>>> {
     let ::fret_data::UiValue::List(values) = value else { return ::core::option::Option::None };
     values.iter().map(fret_decode_10).collect()
 }
@@ -438,23 +445,23 @@ pub struct Report {
 }
 
 #[allow(dead_code)]
-fn fret_encode_19<const WIRE: ::core::primitive::bool>(value: Report) -> ::core::option::Option<::fret_data::UiValue> {
+fn fret_encode_20<const WIRE: ::core::primitive::bool>(value: Report) -> ::core::option::Option<::fret_data::UiValue> {
     let Report { sequence: field_0, status: field_1, note: field_2, aliases: field_3 } = value;
     if WIRE {
         let fields = ::std::collections::BTreeMap::from([
             ("sequence".into(), fret_encode_8(field_0)?),
             ("status".into(), fret_encode_7::<true>(field_1)?),
             ("note".into(), fret_encode_10(field_2)?),
-            ("aliases".into(), fret_encode_20(field_3)?),
+            ("aliases".into(), fret_encode_21(field_3)?),
         ]);
         ::core::option::Option::Some(::fret_data::UiValue::Object(fields.into()))
     } else {
-        ::core::option::Option::Some(::fret_data::UiValue::List([fret_encode_8(field_0)?, fret_encode_7::<false>(field_1)?, fret_encode_10(field_2)?, fret_encode_20(field_3)?, ].into()))
+        ::core::option::Option::Some(::fret_data::UiValue::List([fret_encode_8(field_0)?, fret_encode_7::<false>(field_1)?, fret_encode_10(field_2)?, fret_encode_21(field_3)?, ].into()))
     }
 }
 
 #[allow(dead_code)]
-fn fret_decode_19(value: &::fret_data::UiValue) -> ::core::option::Option<Report> {
+fn fret_decode_20<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<Report> {
     let field = |index: ::core::primitive::usize, name: &::core::primitive::str| match value {
         ::fret_data::UiValue::List(fields) if fields.len() == 4 => fields.get(index),
         ::fret_data::UiValue::Object(fields) if fields.len() == 4 => fields.get(name),
@@ -462,35 +469,35 @@ fn fret_decode_19(value: &::fret_data::UiValue) -> ::core::option::Option<Report
     };
     ::core::option::Option::Some(Report {
         sequence: fret_decode_8(field(0, "sequence")?)?,
-        status: fret_decode_7(field(1, "status")?)?,
+        status: fret_decode_7::<WIRE>(field(1, "status")?)?,
         note: fret_decode_10(field(2, "note")?)?,
-        aliases: fret_decode_20(field(3, "aliases")?)?,
+        aliases: fret_decode_21(field(3, "aliases")?)?,
     })
 }
 
 #[allow(dead_code)]
 impl Report {
-    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_19(value) }
-    pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_19::<false>(self) }
+    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_20::<false>(value) }
+    pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_20::<false>(self) }
 }
 
 #[allow(dead_code)]
-fn fret_encode_21<const WIRE: ::core::primitive::bool>(value: ::fret_render::Color) -> ::core::option::Option<::fret_data::UiValue> {
+fn fret_encode_22<const WIRE: ::core::primitive::bool>(value: ::fret_render::Color) -> ::core::option::Option<::fret_data::UiValue> {
     if WIRE { ::core::option::Option::None } else { <::fret_render::Color as ::fret_data::UiValueCodec>::encode(value) }
 }
 
 #[allow(dead_code)]
-fn fret_decode_21(value: &::fret_data::UiValue) -> ::core::option::Option<::fret_render::Color> {
+fn fret_decode_22<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::fret_render::Color> {
     <::fret_render::Color as ::fret_data::UiValueCodec>::decode(value)
 }
 
 #[allow(dead_code)]
-fn fret_encode_22(value: ::core::primitive::i64) -> ::core::option::Option<::fret_data::UiValue> {
+fn fret_encode_23(value: ::core::primitive::i64) -> ::core::option::Option<::fret_data::UiValue> {
     <::core::primitive::i64 as ::fret_data::UiValueCodec>::encode(value)
 }
 
 #[allow(dead_code)]
-fn fret_decode_22(value: &::fret_data::UiValue) -> ::core::option::Option<::core::primitive::i64> {
+fn fret_decode_23(value: &::fret_data::UiValue) -> ::core::option::Option<::core::primitive::i64> {
     <::core::primitive::i64 as ::fret_data::UiValueCodec>::decode(value)
 }
 
@@ -500,62 +507,62 @@ pub struct Some {
 }
 
 #[allow(dead_code)]
-fn fret_encode_25<const WIRE: ::core::primitive::bool>(value: Some) -> ::core::option::Option<::fret_data::UiValue> {
+fn fret_encode_26<const WIRE: ::core::primitive::bool>(value: Some) -> ::core::option::Option<::fret_data::UiValue> {
     let Some { color: field_0 } = value;
     if WIRE {
         let fields = ::std::collections::BTreeMap::from([
-            ("color".into(), fret_encode_21::<true>(field_0)?),
+            ("color".into(), fret_encode_22::<true>(field_0)?),
         ]);
         ::core::option::Option::Some(::fret_data::UiValue::Object(fields.into()))
     } else {
-        ::core::option::Option::Some(::fret_data::UiValue::List([fret_encode_21::<false>(field_0)?, ].into()))
+        ::core::option::Option::Some(::fret_data::UiValue::List([fret_encode_22::<false>(field_0)?, ].into()))
     }
 }
 
 #[allow(dead_code)]
-fn fret_decode_25(value: &::fret_data::UiValue) -> ::core::option::Option<Some> {
+fn fret_decode_26<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<Some> {
     let field = |index: ::core::primitive::usize, name: &::core::primitive::str| match value {
         ::fret_data::UiValue::List(fields) if fields.len() == 1 => fields.get(index),
         ::fret_data::UiValue::Object(fields) if fields.len() == 1 => fields.get(name),
         _ => ::core::option::Option::None,
     };
     ::core::option::Option::Some(Some {
-        color: fret_decode_21(field(0, "color")?)?,
+        color: fret_decode_22::<WIRE>(field(0, "color")?)?,
     })
 }
 
 #[allow(dead_code)]
 impl Some {
-    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_25(value) }
-    pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_25::<false>(self) }
+    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_26::<false>(value) }
+    pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_26::<false>(self) }
 }
 
 #[allow(dead_code)]
-fn fret_encode_26<const WIRE: ::core::primitive::bool>(value: ::core::option::Option<::fret_render::Color>) -> ::core::option::Option<::fret_data::UiValue> {
+fn fret_encode_27<const WIRE: ::core::primitive::bool>(value: ::core::option::Option<::fret_render::Color>) -> ::core::option::Option<::fret_data::UiValue> {
     match value {
-        ::core::option::Option::Some(value) => fret_encode_21::<WIRE>(value),
+        ::core::option::Option::Some(value) => fret_encode_22::<WIRE>(value),
         ::core::option::Option::None => ::core::option::Option::Some(::fret_data::UiValue::Null),
     }
 }
 
 #[allow(dead_code)]
-fn fret_decode_26(value: &::fret_data::UiValue) -> ::core::option::Option<::core::option::Option<::fret_render::Color>> {
+fn fret_decode_27<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::core::option::Option<::fret_render::Color>> {
     match value {
         ::fret_data::UiValue::Null => ::core::option::Option::Some(::core::option::Option::None),
-        value => fret_decode_21(value).map(::core::option::Option::Some),
+        value => fret_decode_22::<WIRE>(value).map(::core::option::Option::Some),
     }
 }
 
 #[allow(dead_code)]
-fn fret_encode_27<const WIRE: ::core::primitive::bool>(value: ::std::vec::Vec<::core::option::Option<::fret_render::Color>>) -> ::core::option::Option<::fret_data::UiValue> {
-    let values = value.into_iter().map(fret_encode_26::<WIRE>).collect::<::core::option::Option<::std::vec::Vec<_>>>()?;
+fn fret_encode_28<const WIRE: ::core::primitive::bool>(value: ::std::vec::Vec<::core::option::Option<::fret_render::Color>>) -> ::core::option::Option<::fret_data::UiValue> {
+    let values = value.into_iter().map(fret_encode_27::<WIRE>).collect::<::core::option::Option<::std::vec::Vec<_>>>()?;
     ::core::option::Option::Some(::fret_data::UiValue::List(values.into()))
 }
 
 #[allow(dead_code)]
-fn fret_decode_27(value: &::fret_data::UiValue) -> ::core::option::Option<::std::vec::Vec<::core::option::Option<::fret_render::Color>>> {
+fn fret_decode_28<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::std::vec::Vec<::core::option::Option<::fret_render::Color>>> {
     let ::fret_data::UiValue::List(values) = value else { return ::core::option::Option::None };
-    values.iter().map(fret_decode_26).collect()
+    values.iter().map(fret_decode_27::<WIRE>).collect()
 }
 
 #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::cmp::PartialEq)]
@@ -568,32 +575,32 @@ pub enum Paint {
 }
 
 #[allow(dead_code)]
-fn fret_encode_24<const WIRE: ::core::primitive::bool>(value: Paint) -> ::core::option::Option<::fret_data::UiValue> {
+fn fret_encode_25<const WIRE: ::core::primitive::bool>(value: Paint) -> ::core::option::Option<::fret_data::UiValue> {
     match value {
         Paint::Flat(value) => {
-            let payload = fret_encode_21::<WIRE>(value)?;
+            let payload = fret_encode_22::<WIRE>(value)?;
             ::core::option::Option::Some(if WIRE { ::fret_data::UiValue::Object(::std::collections::BTreeMap::from([("Flat".into(), payload)]).into()) } else { ::fret_data::UiValue::List([::fret_data::UiValue::U64(0), payload].into()) })
         }
         Paint::Layer(value) => {
-            let payload = fret_encode_25::<WIRE>(value)?;
+            let payload = fret_encode_26::<WIRE>(value)?;
             ::core::option::Option::Some(if WIRE { ::fret_data::UiValue::Object(::std::collections::BTreeMap::from([("Layer".into(), payload)]).into()) } else { ::fret_data::UiValue::List([::fret_data::UiValue::U64(1), payload].into()) })
         }
         Paint::Stack { colors: field_0 } => {
             if WIRE {
                 let fields = ::std::collections::BTreeMap::from([
-                    ("colors".into(), fret_encode_27::<true>(field_0)?),
+                    ("colors".into(), fret_encode_28::<true>(field_0)?),
                 ]);
                 let payload = ::fret_data::UiValue::Object(::std::collections::BTreeMap::from([("fields".into(), ::fret_data::UiValue::Object(fields.into()))]).into());
                 ::core::option::Option::Some(::fret_data::UiValue::Object(::std::collections::BTreeMap::from([("Stack".into(), payload)]).into()))
             } else {
-                ::core::option::Option::Some(::fret_data::UiValue::List([::fret_data::UiValue::U64(2), ::fret_data::UiValue::List([fret_encode_27::<false>(field_0)?, ].into())].into()))
+                ::core::option::Option::Some(::fret_data::UiValue::List([::fret_data::UiValue::U64(2), ::fret_data::UiValue::List([fret_encode_28::<false>(field_0)?, ].into())].into()))
             }
         }
     }
 }
 
 #[allow(dead_code)]
-fn fret_decode_24(value: &::fret_data::UiValue) -> ::core::option::Option<Paint> {
+fn fret_decode_25<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<Paint> {
     let tag_for = |name: &::core::primitive::str| match name {
         "Flat" => ::core::option::Option::Some(0),
         "Layer" => ::core::option::Option::Some(1),
@@ -614,8 +621,8 @@ fn fret_decode_24(value: &::fret_data::UiValue) -> ::core::option::Option<Paint>
         _ => return ::core::option::Option::None,
     };
     match (tag, payload) {
-        (0, ::core::option::Option::Some(value)) => fret_decode_21(value).map(Paint::Flat),
-        (1, ::core::option::Option::Some(value)) => fret_decode_25(value).map(Paint::Layer),
+        (0, ::core::option::Option::Some(value)) => fret_decode_22::<WIRE>(value).map(Paint::Flat),
+        (1, ::core::option::Option::Some(value)) => fret_decode_26::<WIRE>(value).map(Paint::Layer),
         (2, ::core::option::Option::Some(value)) => {
             let value = if named {
                 value.as_object().filter(|fields| fields.len() == 1)?.get("fields")?
@@ -626,7 +633,7 @@ fn fret_decode_24(value: &::fret_data::UiValue) -> ::core::option::Option<Paint>
                 _ => ::core::option::Option::None,
             };
             ::core::option::Option::Some(Paint::Stack {
-                colors: fret_decode_27(field(0, "colors")?)?,
+                colors: fret_decode_28::<WIRE>(field(0, "colors")?)?,
             })
         }
         _ => ::core::option::Option::None,
@@ -635,23 +642,23 @@ fn fret_decode_24(value: &::fret_data::UiValue) -> ::core::option::Option<Paint>
 
 #[allow(dead_code)]
 impl Paint {
-    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_24(value) }
-    pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_24::<false>(self) }
+    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_25::<false>(value) }
+    pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_25::<false>(self) }
 }
 
 #[allow(dead_code)]
-fn fret_encode_28<const WIRE: ::core::primitive::bool>(value: ::core::option::Option<Paint>) -> ::core::option::Option<::fret_data::UiValue> {
+fn fret_encode_29<const WIRE: ::core::primitive::bool>(value: ::core::option::Option<Paint>) -> ::core::option::Option<::fret_data::UiValue> {
     match value {
-        ::core::option::Option::Some(value) => fret_encode_24::<WIRE>(value),
+        ::core::option::Option::Some(value) => fret_encode_25::<WIRE>(value),
         ::core::option::Option::None => ::core::option::Option::Some(::fret_data::UiValue::Null),
     }
 }
 
 #[allow(dead_code)]
-fn fret_decode_28(value: &::fret_data::UiValue) -> ::core::option::Option<::core::option::Option<Paint>> {
+fn fret_decode_29<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::core::option::Option<Paint>> {
     match value {
         ::fret_data::UiValue::Null => ::core::option::Option::Some(::core::option::Option::None),
-        value => fret_decode_24(value).map(::core::option::Option::Some),
+        value => fret_decode_25::<WIRE>(value).map(::core::option::Option::Some),
     }
 }
 
@@ -661,43 +668,55 @@ pub struct Option {
 }
 
 #[allow(dead_code)]
-fn fret_encode_23<const WIRE: ::core::primitive::bool>(value: Option) -> ::core::option::Option<::fret_data::UiValue> {
+fn fret_encode_24<const WIRE: ::core::primitive::bool>(value: Option) -> ::core::option::Option<::fret_data::UiValue> {
     let Option { paint: field_0 } = value;
     if WIRE {
         let fields = ::std::collections::BTreeMap::from([
-            ("paint".into(), fret_encode_28::<true>(field_0)?),
+            ("paint".into(), fret_encode_29::<true>(field_0)?),
         ]);
         ::core::option::Option::Some(::fret_data::UiValue::Object(fields.into()))
     } else {
-        ::core::option::Option::Some(::fret_data::UiValue::List([fret_encode_28::<false>(field_0)?, ].into()))
+        ::core::option::Option::Some(::fret_data::UiValue::List([fret_encode_29::<false>(field_0)?, ].into()))
     }
 }
 
 #[allow(dead_code)]
-fn fret_decode_23(value: &::fret_data::UiValue) -> ::core::option::Option<Option> {
+fn fret_decode_24<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<Option> {
     let field = |index: ::core::primitive::usize, name: &::core::primitive::str| match value {
         ::fret_data::UiValue::List(fields) if fields.len() == 1 => fields.get(index),
         ::fret_data::UiValue::Object(fields) if fields.len() == 1 => fields.get(name),
         _ => ::core::option::Option::None,
     };
     ::core::option::Option::Some(Option {
-        paint: fret_decode_28(field(0, "paint")?)?,
+        paint: fret_decode_29::<WIRE>(field(0, "paint")?)?,
     })
 }
 
 #[allow(dead_code)]
 impl Option {
-    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_23(value) }
-    pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_23::<false>(self) }
+    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_24::<false>(value) }
+    pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_24::<false>(self) }
 }
 
 #[allow(dead_code)]
-fn fret_encode_31(value: ::core::primitive::bool) -> ::core::option::Option<::fret_data::UiValue> {
+fn fret_encode_30<const WIRE: ::core::primitive::bool>(value: (::fret_core::layout::Length, ::fret_core::layout::Length, )) -> ::core::option::Option<::fret_data::UiValue> {
+    ::core::option::Option::Some(::fret_data::UiValue::List([fret_encode_15::<WIRE>(value.0)?, fret_encode_14::<WIRE>(value.1)?, ].into()))
+}
+
+#[allow(dead_code)]
+fn fret_decode_30<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<(::fret_core::layout::Length, ::fret_core::layout::Length, )> {
+    let ::fret_data::UiValue::List(fields) = value else { return ::core::option::Option::None };
+    if fields.len() != 2 { return ::core::option::Option::None; }
+    ::core::option::Option::Some((fret_decode_15::<WIRE>(&fields[0])?, fret_decode_14::<WIRE>(&fields[1])?, ))
+}
+
+#[allow(dead_code)]
+fn fret_encode_33(value: ::core::primitive::bool) -> ::core::option::Option<::fret_data::UiValue> {
     <::core::primitive::bool as ::fret_data::UiValueCodec>::encode(value)
 }
 
 #[allow(dead_code)]
-fn fret_decode_31(value: &::fret_data::UiValue) -> ::core::option::Option<::core::primitive::bool> {
+fn fret_decode_33(value: &::fret_data::UiValue) -> ::core::option::Option<::core::primitive::bool> {
     <::core::primitive::bool as ::fret_data::UiValueCodec>::decode(value)
 }
 
@@ -707,34 +726,34 @@ pub struct Copy {
 }
 
 #[allow(dead_code)]
-fn fret_encode_30<const WIRE: ::core::primitive::bool>(value: Copy) -> ::core::option::Option<::fret_data::UiValue> {
+fn fret_encode_32<const WIRE: ::core::primitive::bool>(value: Copy) -> ::core::option::Option<::fret_data::UiValue> {
     let Copy { active: field_0 } = value;
     if WIRE {
         let fields = ::std::collections::BTreeMap::from([
-            ("active".into(), fret_encode_31(field_0)?),
+            ("active".into(), fret_encode_33(field_0)?),
         ]);
         ::core::option::Option::Some(::fret_data::UiValue::Object(fields.into()))
     } else {
-        ::core::option::Option::Some(::fret_data::UiValue::List([fret_encode_31(field_0)?, ].into()))
+        ::core::option::Option::Some(::fret_data::UiValue::List([fret_encode_33(field_0)?, ].into()))
     }
 }
 
 #[allow(dead_code)]
-fn fret_decode_30(value: &::fret_data::UiValue) -> ::core::option::Option<Copy> {
+fn fret_decode_32<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<Copy> {
     let field = |index: ::core::primitive::usize, name: &::core::primitive::str| match value {
         ::fret_data::UiValue::List(fields) if fields.len() == 1 => fields.get(index),
         ::fret_data::UiValue::Object(fields) if fields.len() == 1 => fields.get(name),
         _ => ::core::option::Option::None,
     };
     ::core::option::Option::Some(Copy {
-        active: fret_decode_31(field(0, "active")?)?,
+        active: fret_decode_33(field(0, "active")?)?,
     })
 }
 
 #[allow(dead_code)]
 impl Copy {
-    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_30(value) }
-    pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_30::<false>(self) }
+    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_32::<false>(value) }
+    pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_32::<false>(self) }
 }
 
 #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::cmp::PartialEq)]
@@ -743,41 +762,41 @@ pub struct Clone {
 }
 
 #[allow(dead_code)]
-fn fret_encode_29<const WIRE: ::core::primitive::bool>(value: Clone) -> ::core::option::Option<::fret_data::UiValue> {
+fn fret_encode_31<const WIRE: ::core::primitive::bool>(value: Clone) -> ::core::option::Option<::fret_data::UiValue> {
     let Clone { copy: field_0 } = value;
     if WIRE {
         let fields = ::std::collections::BTreeMap::from([
-            ("copy".into(), fret_encode_30::<true>(field_0)?),
+            ("copy".into(), fret_encode_32::<true>(field_0)?),
         ]);
         ::core::option::Option::Some(::fret_data::UiValue::Object(fields.into()))
     } else {
-        ::core::option::Option::Some(::fret_data::UiValue::List([fret_encode_30::<false>(field_0)?, ].into()))
+        ::core::option::Option::Some(::fret_data::UiValue::List([fret_encode_32::<false>(field_0)?, ].into()))
     }
 }
 
 #[allow(dead_code)]
-fn fret_decode_29(value: &::fret_data::UiValue) -> ::core::option::Option<Clone> {
+fn fret_decode_31<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<Clone> {
     let field = |index: ::core::primitive::usize, name: &::core::primitive::str| match value {
         ::fret_data::UiValue::List(fields) if fields.len() == 1 => fields.get(index),
         ::fret_data::UiValue::Object(fields) if fields.len() == 1 => fields.get(name),
         _ => ::core::option::Option::None,
     };
     ::core::option::Option::Some(Clone {
-        copy: fret_decode_30(field(0, "copy")?)?,
+        copy: fret_decode_32::<WIRE>(field(0, "copy")?)?,
     })
 }
 
 #[allow(dead_code)]
 impl Clone {
-    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_29(value) }
-    pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_29::<false>(self) }
+    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_31::<false>(value) }
+    pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_31::<false>(self) }
 }
 
 #[allow(dead_code)]
 pub const ENGINE_SCHEMA_DIGEST: &::core::primitive::str = "dce7d5738fb16fa94c56a6c804e5d3ca540d806ddceb1dd23a78fe20abe9f499";
 
 #[allow(dead_code)]
-pub const HOST_SCHEMA_HASH: HostSchemaHash = [1, 11, 60, 119, 0, 24, 22, 247, 200, 155, 84, 193, 237, 149, 73, 247];
+pub const HOST_SCHEMA_HASH: HostSchemaHash = [107, 238, 97, 96, 177, 49, 9, 195, 240, 4, 177, 173, 170, 74, 75, 21];
 
 /// Fingerprint of all five verified ABI v1 host bus tables.
 pub type HostSchemaHash = [::core::primitive::u8; 16];
@@ -886,6 +905,7 @@ pub struct Paths {
     pub hud_pending: ReadSchemaPath<::core::option::Option<Status>>,
     pub hud_player: SchemaPath<PlayerStats>,
     pub hud_scale: SchemaPath<:: core :: primitive :: f32>,
+    pub hud_width: ::fret_data::PathKey<::fret_core::layout::Length>,
     pub report: SchemaPath<Report>,
 }
 
@@ -897,6 +917,7 @@ impl Paths {
     pub const HUD_PENDING: &::core::primitive::str = "hud.pending";
     pub const HUD_PLAYER: &::core::primitive::str = "hud.player";
     pub const HUD_SCALE: &::core::primitive::str = "hud.scale";
+    pub const HUD_WIDTH: &::core::primitive::str = "hud.width";
     pub const REPORT: &::core::primitive::str = "report";
 
     pub fn intern(store: &mut ::fret_data::DataStore) -> Self {
@@ -904,15 +925,16 @@ impl Paths {
             hud_alpha: SchemaPath { id: store.path(Self::HUD_ALPHA), decode: fret_decode_1, encode: fret_encode_1 },
             hud_optional_alpha: SchemaPath { id: store.path(Self::HUD_OPTIONAL_ALPHA), decode: fret_decode_3, encode: fret_encode_3 },
             hud_optional_scale: SchemaPath { id: store.path(Self::HUD_OPTIONAL_SCALE), decode: fret_decode_6, encode: fret_encode_6 },
-            hud_pending: ReadSchemaPath { id: store.path(Self::HUD_PENDING), decode: fret_decode_11 },
-            hud_player: SchemaPath { id: store.path(Self::HUD_PLAYER), decode: fret_decode_12, encode: fret_encode_12::<false> },
-            hud_scale: SchemaPath { id: store.path(Self::HUD_SCALE), decode: fret_decode_18, encode: fret_encode_18 },
-            report: SchemaPath { id: store.path(Self::REPORT), decode: fret_decode_19, encode: fret_encode_19::<false> },
+            hud_pending: ReadSchemaPath { id: store.path(Self::HUD_PENDING), decode: fret_decode_11::<false> },
+            hud_player: SchemaPath { id: store.path(Self::HUD_PLAYER), decode: fret_decode_12::<false>, encode: fret_encode_12::<false> },
+            hud_scale: SchemaPath { id: store.path(Self::HUD_SCALE), decode: fret_decode_19, encode: fret_encode_19 },
+            hud_width: store.key(Self::HUD_WIDTH),
+            report: SchemaPath { id: store.path(Self::REPORT), decode: fret_decode_20::<false>, encode: fret_encode_20::<false> },
         }
     }
 
-    pub fn extern_paths(&self) -> [::fret_data::PathId; 7] {
-        [self.hud_alpha.id(), self.hud_optional_alpha.id(), self.hud_optional_scale.id(), self.hud_pending.id(), self.hud_player.id(), self.hud_scale.id(), self.report.id(), ]
+    pub fn extern_paths(&self) -> [::fret_data::PathId; 8] {
+        [self.hud_alpha.id(), self.hud_optional_alpha.id(), self.hud_optional_scale.id(), self.hud_pending.id(), self.hud_player.id(), self.hud_scale.id(), self.hud_width.id(), self.report.id(), ]
     }
 
     pub fn writer<'a>(&'a self, store: &'a mut ::fret_data::DataStore) -> PathWriter<'a> {
@@ -978,6 +1000,15 @@ impl PathWriter<'_> {
         self.paths.hud_scale.set(self.store, value)
     }
 
+    pub fn get_hud_width(&self) -> ::core::option::Option<<::fret_core::layout::Length as ::fret_data::UiValueCodec>::Borrowed<'_>> {
+        self.store.get_typed_ref(self.paths.hud_width)
+    }
+
+    #[must_use]
+    pub fn set_hud_width(&mut self, value: ::fret_core::layout::Length) -> ::core::primitive::bool {
+        self.store.set_typed(self.paths.hud_width, value)
+    }
+
     pub fn get_report(&self) -> ::core::option::Option<Report> {
         self.paths.report.get(self.store)
     }
@@ -997,6 +1028,7 @@ struct ViewModelState {
     hud_pending: ::core::option::Option<::core::option::Option<Status>>,
     hud_player: ::core::option::Option<PlayerStats>,
     hud_scale: ::core::option::Option<:: core :: primitive :: f32>,
+    hud_width: ::core::option::Option<::fret_core::layout::Length>,
     report: ::core::option::Option<Report>,
 }
 
@@ -1014,7 +1046,8 @@ pub struct ViewModel {
     key_3: ::fret_data::PathId,
     key_4: ::fret_data::PathId,
     key_5: ::fret_data::PathId,
-    key_6: ::fret_data::PathId,
+    key_6: ::fret_data::PathKey<::fret_core::layout::Length>,
+    key_7: ::fret_data::PathId,
 }
 
 #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq)]
@@ -1050,7 +1083,8 @@ impl ViewModel {
             key_3: store.path("hud.pending"),
             key_4: store.path("hud.player"),
             key_5: store.path("hud.scale"),
-            key_6: store.path("report"),
+            key_6: store.key("hud.width"),
+            key_7: store.path("report"),
         })
     }
 
@@ -1063,10 +1097,11 @@ impl ViewModel {
         self.state.hud_alpha = store.public_value(self.key_0).and_then(fret_decode_1);
         self.state.hud_optional_alpha = store.public_value(self.key_1).and_then(fret_decode_3);
         self.state.hud_optional_scale = store.public_value(self.key_2).and_then(fret_decode_6);
-        self.state.hud_pending = store.public_value(self.key_3).and_then(fret_decode_11);
-        self.state.hud_player = store.public_value(self.key_4).and_then(fret_decode_12);
-        self.state.hud_scale = store.public_value(self.key_5).and_then(fret_decode_18);
-        self.state.report = store.public_value(self.key_6).and_then(fret_decode_19);
+        self.state.hud_pending = store.public_value(self.key_3).and_then(fret_decode_11::<false>);
+        self.state.hud_player = store.public_value(self.key_4).and_then(fret_decode_12::<false>);
+        self.state.hud_scale = store.public_value(self.key_5).and_then(fret_decode_19);
+        self.state.hud_width = store.public_value(self.key_6.id()).and_then(<::fret_core::layout::Length as ::fret_data::UiValueCodec>::decode);
+        self.state.report = store.public_value(self.key_7).and_then(fret_decode_20::<false>);
         ::core::result::Result::Ok(())
     }
 
@@ -1140,14 +1175,25 @@ impl ViewModel {
         }
     }
 
+    pub fn set_hud_width(&mut self, value: ::fret_core::layout::Length) {
+        let value = ::core::option::Option::Some(value);
+        if self.state.hud_width == value {
+            self.pending.hud_width = ::core::option::Option::None;
+            self.dirty_words[0] &= !0x40;
+        } else if self.pending.hud_width != value {
+            self.pending.hud_width = value;
+            self.dirty_words[0] |= 0x40;
+        }
+    }
+
     pub fn set_report(&mut self, value: Report) {
         let value = ::core::option::Option::Some(value);
         if self.state.report == value {
             self.pending.report = ::core::option::Option::None;
-            self.dirty_words[0] &= !0x40;
+            self.dirty_words[0] &= !0x80;
         } else if self.pending.report != value {
             self.pending.report = value;
-            self.dirty_words[0] |= 0x40;
+            self.dirty_words[0] |= 0x80;
         }
     }
 
@@ -1200,14 +1246,21 @@ impl ViewModel {
                     5 => {
                         let key = self.key_5;
                         let value = self.pending.hud_scale.as_ref().expect("dirty view model field");
-                        let changed = Self::publish(store, key, "hud.scale", value, fret_encode_18)?;
+                        let changed = Self::publish(store, key, "hud.scale", value, fret_encode_19)?;
                         self.state.hud_scale = self.pending.hud_scale.take();
                         changed
                     }
                     6 => {
-                        let key = self.key_6;
+                        let key = self.key_6.id();
+                        let value = self.pending.hud_width.as_ref().expect("dirty view model field");
+                        let changed = Self::publish(store, key, "hud.width", value, <::fret_core::layout::Length as ::fret_data::UiValueCodec>::encode)?;
+                        self.state.hud_width = self.pending.hud_width.take();
+                        changed
+                    }
+                    7 => {
+                        let key = self.key_7;
                         let value = self.pending.report.as_ref().expect("dirty view model field");
-                        let changed = Self::publish(store, key, "report", value, fret_encode_19::<false>)?;
+                        let changed = Self::publish(store, key, "report", value, fret_encode_20::<false>)?;
                         self.state.report = self.pending.report.take();
                         changed
                     }
@@ -1262,8 +1315,11 @@ pub enum Action {
         name: ::std::sync::Arc<::core::primitive::str>,
     },
     HudUpdate(Report),
+    OptionalLength(::core::option::Option<::fret_core::layout::Length>),
     Paint(Option),
+    Pair((::fret_core::layout::Length, ::fret_core::layout::Length, )),
     Pause,
+    Resize(::fret_core::layout::Length),
     Tint {
         style: Clone,
         color: ::fret_render::Color,
@@ -1299,7 +1355,7 @@ impl Action {
 
     fn decode(name: &::core::primitive::str, payload: ::core::option::Option<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
         match name {
-            Actions::CHOOSE => payload.and_then(fret_decode_21).map(Self::Choose).ok_or(::fret_data::ActionWireError::InvalidValue),
+            Actions::CHOOSE => payload.and_then(fret_decode_22::<true>).map(Self::Choose).ok_or(::fret_data::ActionWireError::InvalidValue),
             Actions::EDITOR_NOTE => payload.and_then(fret_decode_10).map(Self::EditorNote).ok_or(::fret_data::ActionWireError::InvalidValue),
             Actions::HUD_CAST => payload.and_then(fret_decode_8).map(Self::HudCast).ok_or(::fret_data::ActionWireError::InvalidValue),
             Actions::HUD_LAYOUT => payload.and_then(|value| {
@@ -1309,12 +1365,12 @@ impl Action {
                     _ => ::core::option::Option::None,
                 };
                 ::core::option::Option::Some(Self::HudLayout {
-                    stats: fret_decode_12(field(0, "stats")?)?,
-                    size: fret_decode_15(field(1, "size")?)?,
-                    offset: fret_decode_14(field(2, "offset")?)?,
+                    stats: fret_decode_12::<true>(field(0, "stats")?)?,
+                    size: fret_decode_15::<true>(field(1, "size")?)?,
+                    offset: fret_decode_14::<true>(field(2, "offset")?)?,
                 })
             }).ok_or(::fret_data::ActionWireError::InvalidValue),
-            Actions::HUD_MEASUREMENT => payload.and_then(fret_decode_13).map(Self::HudMeasurement).ok_or(::fret_data::ActionWireError::InvalidValue),
+            Actions::HUD_MEASUREMENT => payload.and_then(fret_decode_13::<true>).map(Self::HudMeasurement).ok_or(::fret_data::ActionWireError::InvalidValue),
             Actions::HUD_RENAME => payload.and_then(|value| {
                 let field = |index: ::core::primitive::usize, name: &::core::primitive::str| match value {
                     ::fret_data::UiValue::List(fields) if fields.len() == 2 => fields.get(index),
@@ -1322,13 +1378,16 @@ impl Action {
                     _ => ::core::option::Option::None,
                 };
                 ::core::option::Option::Some(Self::HudRename {
-                    gen_: fret_decode_22(field(0, "gen")?)?,
+                    gen_: fret_decode_23(field(0, "gen")?)?,
                     name: fret_decode_9(field(1, "name")?)?,
                 })
             }).ok_or(::fret_data::ActionWireError::InvalidValue),
-            Actions::HUD_UPDATE => payload.and_then(fret_decode_19).map(Self::HudUpdate).ok_or(::fret_data::ActionWireError::InvalidValue),
-            Actions::PAINT => payload.and_then(fret_decode_23).map(Self::Paint).ok_or(::fret_data::ActionWireError::InvalidValue),
+            Actions::HUD_UPDATE => payload.and_then(fret_decode_20::<true>).map(Self::HudUpdate).ok_or(::fret_data::ActionWireError::InvalidValue),
+            Actions::OPTIONAL_LENGTH => payload.and_then(fret_decode_16::<true>).map(Self::OptionalLength).ok_or(::fret_data::ActionWireError::InvalidValue),
+            Actions::PAINT => payload.and_then(fret_decode_24::<true>).map(Self::Paint).ok_or(::fret_data::ActionWireError::InvalidValue),
+            Actions::PAIR => payload.and_then(fret_decode_30::<true>).map(Self::Pair).ok_or(::fret_data::ActionWireError::InvalidValue),
             Actions::PAUSE => payload.is_none().then_some(Self::Pause).ok_or(::fret_data::ActionWireError::InvalidValue),
+            Actions::RESIZE => payload.and_then(fret_decode_15::<true>).map(Self::Resize).ok_or(::fret_data::ActionWireError::InvalidValue),
             Actions::TINT => payload.and_then(|value| {
                 let field = |index: ::core::primitive::usize, name: &::core::primitive::str| match value {
                     ::fret_data::UiValue::List(fields) if fields.len() == 2 => fields.get(index),
@@ -1336,8 +1395,8 @@ impl Action {
                     _ => ::core::option::Option::None,
                 };
                 ::core::option::Option::Some(Self::Tint {
-                    style: fret_decode_29(field(0, "style")?)?,
-                    color: fret_decode_21(field(1, "color")?)?,
+                    style: fret_decode_31::<true>(field(0, "style")?)?,
+                    color: fret_decode_22::<true>(field(1, "color")?)?,
                 })
             }).ok_or(::fret_data::ActionWireError::InvalidValue),
             _ => ::core::result::Result::Err(::fret_data::ActionWireError::UnknownAction),
@@ -1346,7 +1405,7 @@ impl Action {
 
     pub fn into_envelope(self) -> ::core::result::Result<::fret_data::ActionWireEnvelope, ::fret_data::ActionWireError> {
         let (action, payload) = match self {
-            Self::Choose(value) => (Actions::CHOOSE, ::fret_data::ActionWirePayload::Payload(fret_encode_21::<true>(value).ok_or(::fret_data::ActionWireError::InvalidValue)?)),
+            Self::Choose(value) => (Actions::CHOOSE, ::fret_data::ActionWirePayload::Payload(fret_encode_22::<true>(value).ok_or(::fret_data::ActionWireError::InvalidValue)?)),
             Self::EditorNote(value) => (Actions::EDITOR_NOTE, ::fret_data::ActionWirePayload::Payload(fret_encode_10(value).ok_or(::fret_data::ActionWireError::InvalidValue)?)),
             Self::HudCast(value) => (Actions::HUD_CAST, ::fret_data::ActionWirePayload::Payload(fret_encode_8(value).ok_or(::fret_data::ActionWireError::InvalidValue)?)),
             Self::HudLayout { stats: field_0, size: field_1, offset: field_2 } => {
@@ -1360,18 +1419,21 @@ impl Action {
             Self::HudMeasurement(value) => (Actions::HUD_MEASUREMENT, ::fret_data::ActionWirePayload::Payload(fret_encode_13::<true>(value).ok_or(::fret_data::ActionWireError::InvalidValue)?)),
             Self::HudRename { gen_: field_0, name: field_1 } => {
                 let fields = ::std::collections::BTreeMap::from([
-                    ("gen".into(), fret_encode_22(field_0).ok_or(::fret_data::ActionWireError::InvalidValue)?),
+                    ("gen".into(), fret_encode_23(field_0).ok_or(::fret_data::ActionWireError::InvalidValue)?),
                     ("name".into(), fret_encode_9(field_1).ok_or(::fret_data::ActionWireError::InvalidValue)?),
                 ]);
                 (Actions::HUD_RENAME, ::fret_data::ActionWirePayload::Fields(fields.into()))
             },
-            Self::HudUpdate(value) => (Actions::HUD_UPDATE, ::fret_data::ActionWirePayload::Payload(fret_encode_19::<true>(value).ok_or(::fret_data::ActionWireError::InvalidValue)?)),
-            Self::Paint(value) => (Actions::PAINT, ::fret_data::ActionWirePayload::Payload(fret_encode_23::<true>(value).ok_or(::fret_data::ActionWireError::InvalidValue)?)),
+            Self::HudUpdate(value) => (Actions::HUD_UPDATE, ::fret_data::ActionWirePayload::Payload(fret_encode_20::<true>(value).ok_or(::fret_data::ActionWireError::InvalidValue)?)),
+            Self::OptionalLength(value) => (Actions::OPTIONAL_LENGTH, ::fret_data::ActionWirePayload::Payload(fret_encode_16::<true>(value).ok_or(::fret_data::ActionWireError::InvalidValue)?)),
+            Self::Paint(value) => (Actions::PAINT, ::fret_data::ActionWirePayload::Payload(fret_encode_24::<true>(value).ok_or(::fret_data::ActionWireError::InvalidValue)?)),
+            Self::Pair(value) => (Actions::PAIR, ::fret_data::ActionWirePayload::Payload(fret_encode_30::<true>(value).ok_or(::fret_data::ActionWireError::InvalidValue)?)),
             Self::Pause => (Actions::PAUSE, ::fret_data::ActionWirePayload::NoPayload),
+            Self::Resize(value) => (Actions::RESIZE, ::fret_data::ActionWirePayload::Payload(fret_encode_15::<true>(value).ok_or(::fret_data::ActionWireError::InvalidValue)?)),
             Self::Tint { style: field_0, color: field_1 } => {
                 let fields = ::std::collections::BTreeMap::from([
-                    ("style".into(), fret_encode_29::<true>(field_0).ok_or(::fret_data::ActionWireError::InvalidValue)?),
-                    ("color".into(), fret_encode_21::<true>(field_1).ok_or(::fret_data::ActionWireError::InvalidValue)?),
+                    ("style".into(), fret_encode_31::<true>(field_0).ok_or(::fret_data::ActionWireError::InvalidValue)?),
+                    ("color".into(), fret_encode_22::<true>(field_1).ok_or(::fret_data::ActionWireError::InvalidValue)?),
                 ]);
                 (Actions::TINT, ::fret_data::ActionWirePayload::Fields(fields.into()))
             },
@@ -1390,13 +1452,16 @@ pub struct Actions {
     pub hud_measurement: ::fret_data::ActionId,
     pub hud_rename: ::fret_data::ActionId,
     pub hud_update: ::fret_data::ActionId,
+    pub optional_length: ::fret_data::ActionId,
     pub paint: ::fret_data::ActionId,
+    pub pair: ::fret_data::ActionId,
     pub pause: ::fret_data::ActionId,
+    pub resize: ::fret_data::ActionId,
     pub tint: ::fret_data::ActionId,
 }
 
 #[allow(dead_code)]
-pub const HOST_ACTION_NAMES: &[&::core::primitive::str] = &["choose", "editor.note", "hud.cast", "hud.layout", "hud.measurement", "hud.rename", "hud.update", "paint", "pause", "tint"];
+pub const HOST_ACTION_NAMES: &[&::core::primitive::str] = &["choose", "editor.note", "hud.cast", "hud.layout", "hud.measurement", "hud.rename", "hud.update", "optional_length", "paint", "pair", "pause", "resize", "tint"];
 
 #[allow(dead_code)]
 impl Actions {
@@ -1407,8 +1472,11 @@ impl Actions {
     pub const HUD_MEASUREMENT: &::core::primitive::str = "hud.measurement";
     pub const HUD_RENAME: &::core::primitive::str = "hud.rename";
     pub const HUD_UPDATE: &::core::primitive::str = "hud.update";
+    pub const OPTIONAL_LENGTH: &::core::primitive::str = "optional_length";
     pub const PAINT: &::core::primitive::str = "paint";
+    pub const PAIR: &::core::primitive::str = "pair";
     pub const PAUSE: &::core::primitive::str = "pause";
+    pub const RESIZE: &::core::primitive::str = "resize";
     pub const TINT: &::core::primitive::str = "tint";
 
     pub fn intern(store: &mut ::fret_data::DataStore) -> Self {
@@ -1421,8 +1489,11 @@ impl Actions {
             hud_measurement: interner.intern(Self::HUD_MEASUREMENT),
             hud_rename: interner.intern(Self::HUD_RENAME),
             hud_update: interner.intern(Self::HUD_UPDATE),
+            optional_length: interner.intern(Self::OPTIONAL_LENGTH),
             paint: interner.intern(Self::PAINT),
+            pair: interner.intern(Self::PAIR),
             pause: interner.intern(Self::PAUSE),
+            resize: interner.intern(Self::RESIZE),
             tint: interner.intern(Self::TINT),
         }
     }
@@ -1443,8 +1514,11 @@ impl Actions {
         if id == self.hud_measurement { return ::core::option::Option::Some(Self::HUD_MEASUREMENT); }
         if id == self.hud_rename { return ::core::option::Option::Some(Self::HUD_RENAME); }
         if id == self.hud_update { return ::core::option::Option::Some(Self::HUD_UPDATE); }
+        if id == self.optional_length { return ::core::option::Option::Some(Self::OPTIONAL_LENGTH); }
         if id == self.paint { return ::core::option::Option::Some(Self::PAINT); }
+        if id == self.pair { return ::core::option::Option::Some(Self::PAIR); }
         if id == self.pause { return ::core::option::Option::Some(Self::PAUSE); }
+        if id == self.resize { return ::core::option::Option::Some(Self::RESIZE); }
         if id == self.tint { return ::core::option::Option::Some(Self::TINT); }
         ::core::option::Option::None
     }

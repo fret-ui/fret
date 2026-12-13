@@ -101,11 +101,9 @@ impl Signature<'_> {
             let mut notes = WireNotes::default();
             match &self.payload {
                 Payload::Absent => {}
-                Payload::Value(node) => notes.authored(index, self.document, node, 0),
+                Payload::Value(node) => notes.authored(index, self.document, std::iter::once(node)),
                 Payload::Fields(fields) => {
-                    for field in fields {
-                        notes.authored(index, self.document, &field.ty, 0);
-                    }
+                    notes.authored(index, self.document, fields.iter().map(|field| &field.ty))
                 }
             }
             notes.append(&mut doc);
@@ -130,7 +128,7 @@ impl Signature<'_> {
             WireNotes::linked(graph, *ty).append(&mut doc);
         } else {
             let mut notes = WireNotes::default();
-            notes.authored(index, self.document, &field.ty, 0);
+            notes.authored(index, self.document, std::iter::once(&field.ty));
             notes.append(&mut doc);
         }
         doc
@@ -183,6 +181,12 @@ fn linked_value(graph: &TypeGraph, id: TypeId, budget: &mut usize) -> Option<Val
         Type::RowKey => unsigned(),
         Type::Auto | Type::Size | Type::TrackSize => json!("auto"),
         Type::List(ty) => Value::Array(value(*ty, budget).into_iter().collect()),
+        Type::Tuple(items) => Value::Array(
+            items
+                .iter()
+                .map(|&ty| value(ty, budget))
+                .collect::<Option<_>>()?,
+        ),
         Type::PayloadFields(fields) | Type::Record(fields) => Value::Object(
             fields
                 .iter()
@@ -226,6 +230,14 @@ fn authored_value(
     let (document, ty, nullable) = underlying_type(index, document, ty.clone());
     if nullable {
         return Some(Value::Null);
+    }
+    if let Some(tuple) = ty.tuple() {
+        return Some(Value::Array(
+            tuple
+                .elements()
+                .map(|ty| authored_value(index, document, &ty, budget))
+                .collect::<Option<_>>()?,
+        ));
     }
     let name = ty.name()?;
     let kind = path(&name);
@@ -308,6 +320,8 @@ struct WireNotes {
     unsigned: bool,
     signed: bool,
     enumeration: bool,
+    length: bool,
+    size: bool,
 }
 
 impl WireNotes {
@@ -324,12 +338,15 @@ impl WireNotes {
                     notes.unsigned |=
                         matches!(kind, ValueKind::U64 | ValueKind::List | ValueKind::Object);
                     notes.signed |= *kind == ValueKind::I64;
+                    notes.length |= *kind == ValueKind::Length;
                 }
+                Some(Type::Size) => notes.size = true,
                 Some(Type::Value | Type::RowKey) => {
                     notes.unsigned = true;
                     notes.signed = true;
                 }
                 Some(Type::Nullable(ty) | Type::List(ty)) => pending.push(*ty),
+                Some(Type::Tuple(items)) => pending.extend(items.iter().copied()),
                 Some(Type::PayloadFields(fields) | Type::Record(fields)) => {
                     pending.extend(fields.iter().map(|(_, ty)| *ty))
                 }
@@ -354,24 +371,80 @@ impl WireNotes {
         notes
     }
 
-    fn authored(&mut self, index: &Index, document: &DocumentIndex, ty: &TypeExpr, depth: usize) {
-        if depth >= 32 {
-            return;
-        }
-        let (document, ty, _) = underlying_type(index, document, ty.clone());
-        let Some(name) = ty.name() else { return };
-        match path(&name).as_str() {
-            "u64" | "RowKey" => self.unsigned = true,
-            "Int" => self.signed = true,
-            "List" => {
-                if let Some(item) = ty.arguments().and_then(|args| args.types().next()) {
-                    self.authored(index, document, &item, depth + 1);
-                }
+    fn authored<'a>(
+        &mut self,
+        index: &Index,
+        document: &DocumentIndex,
+        types: impl Iterator<Item = &'a TypeExpr>,
+    ) {
+        const MAX_TYPES: usize = 256;
+        let mut budget = MAX_TYPES;
+        let mut enqueue = |pending: &mut Vec<_>, document, ty| {
+            budget = budget.checked_sub(1)?;
+            pending.push((document, ty));
+            Some(())
+        };
+        let mut pending = Vec::new();
+        for ty in types {
+            if enqueue(&mut pending, document, ty.clone()).is_none() {
+                break;
             }
-            _ => {
-                self.enumeration |= nominal(index, document, &name).is_some_and(|site| {
-                    site.symbol().kind == fret_tooling::semantic::SymbolKind::Enum
-                });
+        }
+        let mut seen = HashSet::new();
+        let mut nominals = HashSet::new();
+        while let Some((document, ty)) = pending.pop() {
+            let (document, ty, _) = underlying_type(index, document, ty);
+            if !seen.insert((document.uri(), ty.syntax().range())) {
+                continue;
+            }
+            if let Some(tuple) = ty.tuple() {
+                for item in tuple.elements() {
+                    if enqueue(&mut pending, document, item).is_none() {
+                        break;
+                    }
+                }
+                continue;
+            }
+            let Some(name) = ty.name() else { continue };
+            match path(&name).as_str() {
+                "u64" | "RowKey" => self.unsigned = true,
+                "Int" => self.signed = true,
+                "Length" | "NonPercentLength" => self.length = true,
+                "Size" => self.size = true,
+                "List" => {
+                    if let Some(item) = ty.arguments().and_then(|args| args.types().next()) {
+                        enqueue(&mut pending, document, item);
+                    }
+                }
+                _ => {
+                    let Some(site) = nominal(index, document, &name) else {
+                        continue;
+                    };
+                    if !nominals.insert((site.index.uri(), site.id)) {
+                        continue;
+                    }
+                    let Some(declaration) = site.syntax() else {
+                        continue;
+                    };
+                    if let Some(enumeration) = ast::Enum::cast(declaration.clone()) {
+                        self.enumeration = true;
+                        for payload in enumeration.cases().filter_map(|case| case.payload()) {
+                            let mut types = payload
+                                .positional()
+                                .into_iter()
+                                .chain(payload.fields().filter_map(|field| field.type_expr()));
+                            if types.any(|ty| enqueue(&mut pending, site.index, ty).is_none()) {
+                                break;
+                            }
+                        }
+                    } else if let Some(record) = ast::Struct::cast(declaration) {
+                        for ty in record.fields().filter_map(|field| field.type_expr()) {
+                            if enqueue(&mut pending, site.index, ty).is_none() {
+                                break;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -389,6 +462,12 @@ impl WireNotes {
         }
         if self.enumeration {
             doc.push_str("\n\nAn enum case uses `\"Case\"`, `{\"Case\":value}` or `{\"Case\":{\"fields\":{…}}}` according to its declaration.");
+        }
+        if self.length || self.size {
+            doc.push_str("\n\nPortable lengths use finite `px`, `dp`, `rem`, `%`, `vw`, `vh`, `vmin` or `vmax`. The wire normalizes `dp` to logical `px` and accepts numbers that fit exactly in an `f32` as logical pixels.");
+        }
+        if self.size {
+            doc.push_str("\n\nHost action `Size` values are portable lengths or `\"auto\"` (`.auto` in Fret). Layout and local events also support `.fit`, `.fill`, fractions, `flex_fit(...)`, `clamp(...)`, `.split_lead` and `.unbounded`.");
         }
     }
 }

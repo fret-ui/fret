@@ -1,3 +1,4 @@
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_render::Color;
 #[cfg(feature = "backend-wgpu")]
 use std::time::Instant;
@@ -21,6 +22,7 @@ use fret_core::{UiScalePolicy, UiScaleSnap};
 
 #[derive(Clone, Copy)]
 pub(in crate::session) struct WindowOptions {
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
     pub(in crate::session) clear_color: Color,
     #[cfg(feature = "backend-wgpu")]
     pub(super) present_mode: wgpu::PresentMode,
@@ -38,6 +40,7 @@ pub(in crate::session) struct WindowOptions {
 impl From<&HostConfig> for WindowOptions {
     fn from(config: &HostConfig) -> Self {
         Self {
+            #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
             clear_color: config.clear_color,
             #[cfg(feature = "backend-wgpu")]
             present_mode: config.present_mode,

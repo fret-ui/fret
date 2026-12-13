@@ -588,7 +588,7 @@ impl HostApp for GalleryApp {
         let Some(mount) = self.mounts.get_mut(&id) else {
             return Ok(());
         };
-        if id == DUAL_SURFACE {
+        if id == DUAL_SURFACE && !runtime.is_layout_feedback() {
             self.settings.refresh(runtime.frame.store, mount);
         }
         let mut collection_error = None;
@@ -599,18 +599,16 @@ impl HostApp for GalleryApp {
                 collection_error.get_or_insert(error);
             }
         })?;
-        let _ = runtime.controls.take_delta();
+        if runtime.has_flushed() {
+            let _ = runtime.controls.take_delta();
+        }
         if let Some(error) = collection_error {
             return Err(error);
         }
-        if id == APP_SURFACE {
+        if id == APP_SURFACE && runtime.is_layout_feedback() {
             self.collections
                 .sync(runtime, mount)
                 .map_err(|error| BlueprintError::new(Default::default(), error.to_string()))?;
-            if let Some(input) = self.collections.frame_input() {
-                input.layout(runtime.frame.tree, runtime.frame.text);
-                runtime.controls.sync_layout(runtime.frame.tree);
-            }
         }
         Ok(())
     }
@@ -2145,6 +2143,15 @@ mod tests {
     fn resident_collection_rows_follow_the_active_theme() -> Result<()> {
         let (mut gallery, [(id, mut ui), _, _]) = HeadlessGallery::new()?;
         let mount = &gallery.app.mounts[&id];
+        let slider = mount
+            .live_nodes()
+            .find_map(|node| {
+                (mount.tag(node) == Some("slider"))
+                    .then(|| ui.controls.control(node))
+                    .flatten()
+                    .map(|control| (node, control))
+            })
+            .expect("initial section has an attached slider");
         let section = mount
             .live_nodes()
             .find_map(|node| mount.state_path(Some(node), "section"))
@@ -2160,6 +2167,8 @@ mod tests {
         ] {
             gallery.app.theme = theme;
             step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+            assert!(ui.tree.kind(slider.0).is_none());
+            assert!(ui.controls.state(slider.1).is_none());
             let label = verification::text_node(&ui, "Review.png")?;
             assert_eq!(label, *row.get_or_insert(label));
             let ink = ui

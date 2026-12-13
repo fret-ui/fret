@@ -302,7 +302,8 @@ fn scrollbar_gesture_is_scroll_motion_while_it_holds_the_viewport_lease() {
             scale_factor: 1.0,
         },
         &mut TextLayoutCache::new(),
-    );
+    )
+    .unwrap();
     assert_eq!(ui.tree.scroll_limit(viewport), [0.0, 220.0]);
     let rect = ui.tree.bounds(thumb).unwrap();
     let point = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];

@@ -164,6 +164,14 @@ impl DataStore {
             _ => {}
         }
         if host {
+            if phase == EditPhase::Commit
+                && matches!(selected_writer, WriterAuthority::ProjectedHostPath { .. })
+                && proposal
+                    .and_then(|proposal| proposal.address_revision)
+                    .is_some_and(|revision| self.revision(bound) != Some(revision))
+            {
+                return (None, Some(SettlementOutcome::Superseded));
+            }
             let (base, mode) = if let Some(lens) = self.value_lenses.get(&path)
                 && selected.is_none()
                 && !matches!(selected_writer, WriterAuthority::ProjectedHostPath { .. })

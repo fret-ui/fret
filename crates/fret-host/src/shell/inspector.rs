@@ -10,7 +10,7 @@ use fret_core::{
     observe::UiObserver,
     paint::PaintExtractionStats,
 };
-use fret_data::{DataStore, frame::PublishedAction, store::StoreId};
+use fret_data::{DataStore, frame::PublishedAction, patch::InstanceId, store::StoreId};
 #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu", test))]
 use fret_devtools::RendererPrepareFallback;
 use fret_devtools::{
@@ -115,17 +115,17 @@ impl HostedSurface {
         {
             if !detached && matches!(event, InputEvent::KeyDown { repeat: false, .. }) {
                 if self.inspector.tools.is_open() {
-                    let mut mounts: Vec<_> = app.frame_mounts(surface).collect();
+                    let mut mounts: Vec<_> = app.frame_mount_group(surface).0.collect();
                     self.inspector
                         .tools
                         .close(&mut self.tree, &mut self.store, &mut mounts)?;
                     self.inspector.clear();
-                    self.inspector.bundle.sync(
+                    self.inspector.flush_pending_bundle_release(
                         &mut self.tree,
                         &mut self.store,
                         self.root,
-                        app.frame_bundles(surface),
-                        None,
+                        app,
+                        surface,
                     )?;
                 } else {
                     self.inspector
@@ -137,7 +137,7 @@ impl HostedSurface {
         // DevTools owns the matched release even if F12 closed the panel between press and release.
         let mut mounts = Vec::new();
         if self.inspector.tools.is_open() {
-            mounts.extend(app.frame_mounts(surface));
+            mounts.extend(app.frame_mount_group(surface).0);
         }
         let consumed = self.inspector.tools.pick_input_for_device(
             &mut self.tree,
@@ -171,7 +171,7 @@ impl HostedSurface {
         if actions.is_empty() {
             return Ok(());
         }
-        let mut mounts: Vec<_> = app.frame_mounts(surface).collect();
+        let mut mounts: Vec<_> = app.frame_mount_group(surface).0.collect();
         let mut result = Ok(());
         let mut resets = Vec::new();
         actions.retain(|item| {
@@ -227,14 +227,14 @@ impl HostedSurface {
         if self.inspector.is_open() {
             return result;
         }
-        let cleanup = self.inspector.bundle.sync(
+        let cleanup = self.inspector.flush_pending_bundle_release(
             &mut self.tree,
             &mut self.store,
             self.root,
-            app.frame_bundles(surface),
-            None,
+            app,
+            surface,
         );
-        result.and(cleanup.map_err(HostError::from))
+        result.and(cleanup)
     }
 
     pub(super) fn inspector_cues(&mut self, cues: &[UiCue]) {
@@ -306,16 +306,14 @@ impl HostInspector {
             return false;
         };
         let same_tree = owner.root.tree == tree.id();
-        if same_tree && owner.store == store.id() {
+        let same_store = owner.store == store.id();
+        if same_tree && same_store {
             if tree.occupant_id(root) == Some(owner.root) {
                 return false;
             }
-            let _ = self
-                .bundle
-                .sync(tree, store, root, app.frame_bundles(surface), None);
-            let mut mounts: Vec<_> = app.frame_mounts(surface).collect();
+            let mut mounts: Vec<_> = app.frame_mount_group(surface).0.collect();
             if self.tools.close(tree, store, &mut mounts).is_ok() {
-                *self = Self::default();
+                self.clear();
                 return true;
             }
         }
@@ -332,7 +330,15 @@ impl HostInspector {
                 let _ = tree.remove_subtree(panel);
             }
         }
-        *self = Self::default();
+        let bundle = if same_tree && same_store {
+            std::mem::take(&mut self.bundle)
+        } else {
+            BundleInspection::default()
+        };
+        *self = Self {
+            bundle,
+            ..Self::default()
+        };
         true
     }
 
@@ -346,6 +352,30 @@ impl HostInspector {
 
     pub fn is_open(&self) -> bool {
         self.tools.is_open()
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_pending_bundle_release(&self) -> bool {
+        self.bundle.has_pending_release()
+    }
+
+    pub(super) fn flush_pending_bundle_release(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        root: NodeId,
+        app: &mut impl HostApp,
+        surface: SurfaceId,
+    ) -> Result<(), HostError> {
+        if self.bundle.needs_sync() {
+            self.bundle
+                .sync(tree, store, root, app.frame_mount_group(surface).1, None)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn forget_unmounted_bundle(&mut self, instance: InstanceId) {
+        self.bundle.forget_unmounted(instance);
     }
 
     pub(super) fn measure(&self) -> Option<Instant> {
@@ -368,12 +398,14 @@ impl HostInspector {
         }
     }
 
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     pub(super) fn layout_finished(&mut self, started: Option<Instant>) {
         if let Some(started) = started {
             self.record_layout(started.elapsed());
         }
     }
 
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     fn record_layout(&mut self, layout: Duration) {
         if let Some(frame) = &mut self.timings {
             frame.layout += layout;
@@ -483,14 +515,10 @@ impl HostInspector {
         } else {
             None
         };
-        self.bundle.sync(
-            frame.tree,
-            frame.store,
-            root,
-            app.frame_bundles(surface),
-            selected,
-        )?;
-        let mounts = &mut app.frame_mounts(surface).collect::<Vec<_>>();
+        let (mounts, bundles) = app.frame_mount_group(surface);
+        self.bundle
+            .sync(frame.tree, frame.store, root, bundles, selected)?;
+        let mounts = &mut mounts.collect::<Vec<_>>();
         if self.tools.is_open() {
             self.appearance
                 .refresh(&mut self.tools, frame.tree, frame.store, root, mounts)?;

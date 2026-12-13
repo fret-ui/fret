@@ -1334,6 +1334,14 @@ fn type_label(graph: &TypeGraph, ty: TypeId) -> Option<String> {
         Type::Size => "Size".into(),
         Type::TrackSize => "TrackSize".into(),
         Type::List(inner) => format!("List<{}>", type_label(graph, *inner)?),
+        Type::Tuple(items) => format!(
+            "({})",
+            items
+                .iter()
+                .map(|&item| type_label(graph, item))
+                .collect::<Option<Vec<_>>>()?
+                .join(", ")
+        ),
         Type::Map(inner) => format!("Map<{}>", type_label(graph, *inner)?),
         Type::Record(fields) | Type::PayloadFields(fields) => fields
             .iter()

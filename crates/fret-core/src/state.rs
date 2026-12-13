@@ -298,6 +298,17 @@ pub enum FrameDiagnosticRecord {
         /// Count of mounts rejected by the publication attempt.
         rejected_mounts: usize,
     },
+    /// Records an expression fault that suppressed an authored emission.
+    Fault {
+        /// Node whose handler evaluated the argument.
+        node: NodeId,
+        /// Bundle-local expression DAG index.
+        dag: u32,
+        /// Authored argument range, when source metadata is available.
+        span: Option<crate::semantics::SourceSpan>,
+        /// The VM's description of the fault. Contains no expression values.
+        message: &'static str,
+    },
     /// Records the combined scheduling demand for a surface.
     WakeDecision {
         /// Root whose producers were evaluated.

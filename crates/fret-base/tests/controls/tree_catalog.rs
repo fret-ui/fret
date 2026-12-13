@@ -11,9 +11,9 @@ use fret_base::{
     TreeRow, TreeView, TreeViewError, TreeViewSkin, UiSurfaceRuntime, VirtualAxis,
 };
 use fret_core::{
-    ChangeSource, EditMode, EditPhase, FrameDiagnosticRecord, FrameDiagnosticSink, FrameStage,
-    InputEvent, KeyCode, KeyStroke, NavDirection, NodeId, NodeKind, NodeStyle, PointerButton,
-    PointerId, SeatId, TreeId, UiAction, UiTree,
+    ChangeSource, EditMode, EditPhase, EventKind, FrameDiagnosticRecord, FrameDiagnosticSink,
+    FrameStage, InputEvent, KeyCode, KeyStroke, NavDirection, NodeId, NodeKind, NodeStyle,
+    PointerButton, PointerId, SeatId, TreeId, UiAction, UiTree,
     behaviors::RowKey,
     input::{CueId, CueSpec, CueTrigger, DragKindId, DropTarget, DropZone, InputResponse},
     layout::{LayoutPass, Length, Position, ViewportMetrics},
@@ -806,6 +806,63 @@ fn declarative_skin_follows_bound_template_capacity_and_overscan() {
 }
 
 #[test]
+fn feedback_refreshes_virtual_rows_before_hit_test() {
+    let source = r#"
+@fret(1)
+tokens RowTokens as row_tokens { opacity: Number = 1.0 }
+export component SeedLedger() {
+    col(w: 100vw, h: 80px) @container(axis: .inline) {
+        if container.w > 200px { frame(w: .fill, h: 60px) }
+        tree_view &ledger(key: "ledger", w: .fill, h: 1fr,
+            row_height: 20, row_template: "HerbariumSlip", row_capacity: 8, row_overscan: 0) {
+            scroll_view &cabinet(key: "cabinet", w: .fill, h: 1fr, axis: .y) {
+                host_slot &drawers(key: "drawers", w: .fill, h: .fit) as part content
+            }
+        }
+    }
+}
+"#
+    .to_owned()
+        + row_template_body();
+    let mut scene = Scene::from_source(&source);
+    let mut text = TextLayoutCache::new();
+    let mut paint_cache = PaintCache::default();
+    let mut draw_list = DrawList::new();
+    let root = scene.mount.root();
+    let mut step = |scene: &mut Scene, width| {
+        UiSurfaceRuntime::new(
+            SurfaceFrame {
+                tree: &mut scene.tree,
+                store: &mut scene.store,
+                text: &mut text,
+                paint_cache: &mut paint_cache,
+                draw_list: &mut draw_list,
+            },
+            &mut scene.runtime,
+        )
+        .step(
+            SurfaceFrameInput::new(root, ViewportMetrics::new([width, 80.0]), 1.0, 0.0),
+            [&mut scene.mount],
+        )
+        .unwrap();
+    };
+    step(&mut scene, 184.0);
+    scene.set_rows((0..8).map(|index| TreeRow::new(row_key(index), "Specimen")));
+    step(&mut scene, 184.0);
+    assert_eq!(scene.view().mounted_rows().count(), 4);
+    let removed = scene.view().slot_token(&row_key(3)).unwrap();
+
+    step(&mut scene, 240.0);
+    assert_eq!(scene.view().mounted_rows().count(), 1);
+    assert!(!scene.view().accepts_slot_token(removed));
+    let row = scene.view().row_node(&row_key(0)).unwrap();
+    let hit = scene.tree.hit_test(root, [8.0, 70.0]).unwrap();
+    assert!(
+        std::iter::successors(Some(hit), |&node| scene.tree.parent(node)).any(|node| node == row)
+    );
+}
+
+#[test]
 fn declarative_skin_retries_a_rejected_capacity_after_viewport_resize() {
     let source = SCENE.replace("@fret(1)", "@fret(1)\nextern readonly capacity: Int?").replace(
         "row_height: 20",
@@ -859,6 +916,76 @@ fn declarative_skin_retries_a_rejected_capacity_after_viewport_resize() {
     assert!(scene.view().row_node(&key).is_some());
     assert!(!scene.view().accepts_slot_token(old_token));
     assert!(scene.tree.kind(old_node).is_none());
+}
+
+#[test]
+fn standalone_publication_keeps_actions_when_neither_tree_pool_fits() {
+    let source = SCENE
+        .replace(
+            "@fret(1)",
+            "@fret(1)\nextern readonly capacity: Int?\naction committed()",
+        )
+        .replace(
+            "row_height: 20",
+            r#"row_height: 20, row_template: "HerbariumSlip", row_capacity: capacity, row_overscan: 0"#,
+        )
+        .replace("h: 80px", "h: 100vh")
+        .replace(
+            "as export part content\n",
+            "as export part content\n            frame &commit(w: 0px, h: 0px) { on click => emit committed() }\n",
+        )
+        + row_template_body();
+    let mut scene = Scene::from_source(&source);
+    let capacity = scene.store.key::<i64>("capacity");
+    assert!(scene.store.set_typed(capacity, 4));
+    scene.frame();
+    scene.set_rows((0..8).map(|index| TreeRow::new(row_key(index), "Specimen")));
+    assert_eq!(scene.view().mounted_rows().count(), 4);
+    let old_slot = scene.view().slot_token(&row_key(0)).unwrap();
+
+    scene.height = 120.0;
+    scene.layout();
+    assert_eq!(
+        scene
+            .tree
+            .scroll_viewport_rect(scene.viewport)
+            .unwrap()
+            .height,
+        120.0
+    );
+    assert!(scene.store.set_typed(capacity, 3));
+    assert!(scene.tree.trigger(
+        scene.mount.named_node("commit").unwrap(),
+        &EventKind::Click,
+        ChangeSource::Programmatic
+    ));
+    let publish = |scene: &mut Scene| {
+        UiSurfaceRuntime::new(
+            SurfaceFrame {
+                tree: &mut scene.tree,
+                store: &mut scene.store,
+                text: &mut TextLayoutCache::new(),
+                paint_cache: &mut PaintCache::default(),
+                draw_list: &mut DrawList::new(),
+            },
+            &mut scene.runtime,
+        )
+        .publish([&mut scene.mount], |_, _, _, _| {})
+        .unwrap()
+    };
+    let actions = publish(&mut scene).into_actions().collect::<Vec<_>>();
+    let committed = scene.mount.host_action("committed").unwrap();
+    assert!(
+        matches!(actions.as_slice(), [UiAction::Trigger { action, .. }] if *action == committed)
+    );
+    assert_eq!(scene.view().mounted_rows().count(), 4);
+    assert!(scene.view().accepts_slot_token(old_slot));
+    assert!(publish(&mut scene).actions.is_empty());
+
+    scene.height = 60.0;
+    scene.frame();
+    assert_eq!(scene.view().mounted_rows().count(), 3);
+    assert!(!scene.view().accepts_slot_token(old_slot));
 }
 
 #[test]

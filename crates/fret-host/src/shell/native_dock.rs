@@ -69,6 +69,7 @@ impl DockWindowBinding {
         }
     }
 
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     pub fn admit(&mut self, presented: SurfacePaintIdentity) -> bool {
         if self.pane != presented || self.live {
             return false;

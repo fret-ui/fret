@@ -197,24 +197,6 @@ impl BaseRuntime {
         }
     }
 
-    pub(super) fn advance_leaf(
-        &mut self,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-        id: ControlId,
-        elapsed: Duration,
-    ) {
-        match self.controls[id].behavior {
-            crate::controls::Behavior::Carousel(_) => {
-                super::carousel::Carousel::advance(self, tree, store, id, elapsed)
-            }
-            crate::controls::Behavior::Typewriter(_) => {
-                super::typewriter::Typewriter::advance(self, tree, id)
-            }
-            _ => {}
-        }
-    }
-
     pub(super) fn advance_timer_clock(&mut self, tree: &mut UiTree, elapsed: Duration) {
         if self.timed.clock.injected_at.is_none() {
             self.pause_elapsed_toasts(tree);
@@ -315,6 +297,16 @@ impl BaseRuntime {
         store: &mut DataStore,
         clock: FrameClockSample,
     ) {
+        self.advance_with_frame_preferences(tree, store, clock, tree.reduced_motion());
+    }
+
+    pub(crate) fn advance_with_frame_preferences(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        clock: FrameClockSample,
+        reduced_motion: bool,
+    ) {
         if self.owner.is_some() && !self.owns(tree, store)
             || !self.accept_frame_epoch(tree.id(), clock.frame_epoch)
         {
@@ -322,7 +314,13 @@ impl BaseRuntime {
         }
         self.sample_timer_time(tree, clock.monotonic_ns);
         let elapsed = Duration::try_from_secs_f32(clock.dt_seconds).unwrap_or_default();
-        self.advance(tree, store, self.frame.saturating_add(1), elapsed);
+        self.advance_with_motion_preference(
+            tree,
+            store,
+            self.frame.saturating_add(1),
+            elapsed,
+            reduced_motion,
+        );
     }
 
     /// Reports controller wake demand for a surface, in the injected frame clock's clock domain.

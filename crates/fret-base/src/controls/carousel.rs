@@ -903,7 +903,6 @@ impl Carousel {
         tree: &mut UiTree,
         store: &mut DataStore,
         id: ControlId,
-        _elapsed: Duration,
     ) {
         let control = &runtime.controls[id];
         let Behavior::Carousel(carousel) = &control.behavior else {

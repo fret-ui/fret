@@ -15,7 +15,7 @@ fn pool_admission_error(error: VirtualRowPoolError) -> BlueprintError {
     }
 }
 
-fn tree_admission_error(error: TreeViewError) -> BlueprintError {
+pub(in crate::runtime) fn tree_admission_error(error: TreeViewError) -> BlueprintError {
     match error {
         TreeViewError::Pool(error) => pool_admission_error(error),
         error => BlueprintError::new(Default::default(), error.to_string()),
@@ -31,7 +31,10 @@ pub(in crate::runtime) struct TreeViewPoolReload {
 pub(in crate::runtime) type TreeViewPoolReloads = SmallVec<[TreeViewPoolReload; 2]>;
 
 enum ResidentPoolUpdate {
-    Source(PreparedRowPoolReload),
+    Source {
+        prepared: PreparedRowPoolReload,
+        source_changed: bool,
+    },
     Window {
         prepared: Box<PreparedRowWindow<RowKey>>,
         indices: Vec<usize>,
@@ -58,7 +61,7 @@ pub(in crate::runtime) type TreeViewPoolMounts = SmallVec<[TreeViewPoolMount; 2]
 impl TreeViewPoolReload {
     pub(in crate::runtime) fn closing_layers(&self) -> impl Iterator<Item = NodeId> + '_ {
         let (source, window) = match &self.prepared {
-            ResidentPoolUpdate::Source(plan) => (Some(plan), None),
+            ResidentPoolUpdate::Source { prepared, .. } => (Some(prepared), None),
             ResidentPoolUpdate::Window { prepared, .. } => (None, Some(prepared)),
         };
         source
@@ -188,7 +191,8 @@ impl BaseRuntime {
                 });
                 continue;
             }
-            let prepared = if same_source && rows.skin.matches(&skin) {
+            let source_changed = !same_source || !rows.skin.matches(&skin);
+            let prepared = if !source_changed {
                 rows.pool.prepare_resident_flush(tree, store)
             } else {
                 rows.pool.prepare_module_reload_with_themes(
@@ -202,7 +206,10 @@ impl BaseRuntime {
                 plans.push(TreeViewPoolReload {
                     control: id,
                     skin,
-                    prepared: ResidentPoolUpdate::Source(prepared),
+                    prepared: ResidentPoolUpdate::Source {
+                        prepared,
+                        source_changed,
+                    },
                 });
             }
         }
@@ -497,10 +504,16 @@ impl BaseRuntime {
             }
             rows.dirty |= rows.skin.overscan != skin.overscan;
             rows.skin = skin;
-            rows.failed_window = None;
             view.pending_skin = None;
             match prepared {
-                ResidentPoolUpdate::Source(prepared) => {
+                ResidentPoolUpdate::Source {
+                    prepared,
+                    source_changed,
+                } => {
+                    // Reprojecting resident rows does not admit the rejected window.
+                    if source_changed {
+                        rows.failed_window = None;
+                    }
                     rows.pool.publish_module_reload(tree, store, prepared);
                     // The cascade may have rewritten properties owned by the virtual layout.
                     if let Some(axis) = &current_axis {
@@ -527,6 +540,7 @@ impl BaseRuntime {
                     string_row_key,
                     axis,
                 } => {
+                    rows.failed_window = None;
                     let previous: SmallVec<[_; 32]> = rows.by_node.keys().copied().collect();
                     rows.pool.publish_window(tree, store, *prepared);
                     rows.string_row_key = string_row_key;

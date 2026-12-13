@@ -673,7 +673,7 @@ impl Editor {
             primary.root,
         )?;
         primary.flush_with_mount_deltas(text, [&mut mount], |_, _, _, _| {})?;
-        primary.layout(screen(SIZE), text);
+        primary.layout(screen(SIZE), text)?;
         let workspace = Workspace {
             mount,
             hierarchy,
@@ -707,7 +707,7 @@ impl Editor {
             &console_mount,
             find(&console_ui, "console_list")?,
         )?;
-        console_ui.layout(screen(SIZE), text);
+        console_ui.layout(screen(SIZE), text)?;
         let (preview, mut preview_ui) = Preview::new(
             blueprint,
             preview,
@@ -789,7 +789,7 @@ impl Editor {
         if ui.tree.bounds(ui.root).is_none_or(|bounds| {
             (bounds.width, bounds.height) != input.render_surface().logical_size()
         }) {
-            ui.layout_with_app(SCENE, input, text, self);
+            ui.layout_with_app(SCENE, input, text, self)?;
         }
         let elapsed = Duration::from_secs_f32(input.delta_seconds.max(0.0));
         self.workspace.hierarchy.prepare(ui, elapsed)?;
@@ -980,17 +980,22 @@ impl HostApp for Editor {
                     document,
                     ..
                 } = &mut self.workspace;
-                report(assets.sync(
-                    runtime.frame.tree,
-                    runtime.frame.store,
-                    runtime.controls,
-                    mount,
-                ));
-                inspector.capture_color_text_commits(runtime.frame.tree, runtime.frame.store);
+                if !runtime.is_layout_feedback() {
+                    report(assets.sync(
+                        runtime.frame.tree,
+                        runtime.frame.store,
+                        runtime.controls,
+                        mount,
+                    ));
+                    inspector.capture_color_text_commits(runtime.frame.tree, runtime.frame.store);
+                }
                 runtime.flush_with_controller_mount(
                     [&mut *mount, inspector.skin_mount()],
                     hierarchy.controller_mount(),
                 )?;
+                if !runtime.has_flushed() {
+                    return Ok(());
+                }
                 report(hierarchy.project(runtime.frame.tree, &document.targets.objects));
                 inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store);
                 report(diagnostics.sync(

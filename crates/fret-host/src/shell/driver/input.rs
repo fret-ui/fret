@@ -3505,7 +3505,7 @@ impl<A: HostApp> Driver<A> {
                 .or(window
                     .pane_placement
                     .filter(|_| window.active == Some(surface)))
-                .map(|pane| window.pane_input(pane, ui, 0.0, 0, window.input_mapping()))
+                .map(|pane| window.pane_input(pane, ui, 0.0, window.input_mapping()))
         } else {
             Some(window.frame_input(ui, 0.0))
         };

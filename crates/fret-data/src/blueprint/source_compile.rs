@@ -22,6 +22,7 @@ pub(crate) struct SourceCompilation {
     pub(crate) declarations: Arc<[BlueprintNode]>,
     pub(crate) host_types: fret_compiler::HostTypes,
     pub(crate) node_sources: NodeSources,
+    pub(crate) emit_spans: Arc<[(u32, SourceSpan)]>,
     pub(crate) global_sources: BTreeMap<u16, SmolStr>,
     pub(crate) row_templates: BTreeMap<(u32, SmolStr), SmolStr>,
     pub(crate) internal_row_entries: BTreeSet<SmolStr>,
@@ -271,7 +272,16 @@ pub(crate) fn finish_compilation<'a>(
         standalone_file: None,
         declarations: Arc::default(),
         host_types: output.host_types,
-        node_sources: NodeSources::new(&output.node_sources, snapshot),
+        node_sources: NodeSources::new(&output.node_sources, &snapshot),
+        emit_spans: output
+            .emit_sources
+            .iter()
+            .filter_map(|source| {
+                let (file_id, _) = snapshot(&source.path)?;
+                let (start, end) = source.span;
+                Some((source.dag, span(file_id, TextRange::new(start, end))))
+            })
+            .collect(),
         global_sources: BTreeMap::new(),
         row_templates,
         internal_row_entries,

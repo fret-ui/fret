@@ -68,10 +68,19 @@ struct App {
 }
 
 impl HostApp for App {
-    fn frame_bundles(&mut self, id: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
-        (id == SurfaceId::ROOT)
-            .then_some(&mut self.mount)
-            .into_iter()
+    fn frame_mount_group(
+        &mut self,
+        id: SurfaceId,
+    ) -> (
+        impl Iterator<Item = &mut fret_data::patch::MountedBlueprint>,
+        impl Iterator<Item = &mut MountedBundle>,
+    ) {
+        (
+            std::iter::empty(),
+            (id == SurfaceId::ROOT)
+                .then_some(&mut self.mount)
+                .into_iter(),
+        )
     }
 
     fn on_actions(
@@ -352,4 +361,121 @@ fn binary_mount_shares_host_input_publication_inspection_and_wake_scheduling() {
         assert_eq!(*seat, fret_core::SeatId::PRIMARY);
         assert_eq!(*surface, ui.surface_origin());
     }
+}
+
+fn query_surface(source: &str) -> (HostedSurface, App) {
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mount = bundle_fixture::compile_bundle(source)
+        .mount("App", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let ui = HostedSurface::new(tree, store, BaseRuntime::default(), mount.root());
+    let app = App {
+        mount,
+        actions: Vec::new(),
+        errors: Vec::new(),
+    };
+    (ui, app)
+}
+
+#[test]
+fn bundle_paint_queries_settle_on_first_paint_and_resize_without_an_extra_solve() {
+    use fret_render::{Color, DrawCmd};
+
+    let (mut ui, mut app) = query_surface(
+        r##"@fret(1)
+export component App() {
+    col(w: 100vw, h: 80px) @container(axis: .inline) {
+        frame &tile(w: 30px, h: 20px, opacity: container.w / 400px, bg: #336699) {
+            when container.w > 100px { bg: #cc8844 }
+        }
+    }
+}
+"##,
+    );
+    let tile = app.mount.named_node("tile").unwrap();
+    let mut text = TextLayoutCache::new();
+    for (width, opacity, bg) in [
+        (80.0, 0.2, Color::from_srgb8(0x33, 0x66, 0x99, 255)),
+        (160.0, 0.4, Color::from_srgb8(0xcc, 0x88, 0x44, 255)),
+    ] {
+        let input = SurfaceFrameInput::new(ui.root, ViewportMetrics::new([width, 80.0]), 1.0, 0.0);
+        let layout = ui.tree.settled_layout_revision();
+        let frame = ui
+            .step_with_app(SurfaceId::ROOT, input, &mut text, &mut app)
+            .unwrap();
+        assert!(frame.repainted);
+        assert_eq!(ui.tree.settled_layout_revision(), layout + 1);
+        assert!(!input.needs_layout(&ui.tree, &mut text));
+        let style = ui.tree.style(tile).unwrap();
+        assert_eq!((style.background, style.opacity), (bg, opacity));
+        assert!(ui.draw_list().commands().iter().any(|cmd| matches!(cmd,
+            DrawCmd::SdfQuad { fill, opacity: alpha, .. } if *fill == bg && *alpha == opacity
+        )));
+    }
+}
+
+#[test]
+fn bundle_structural_queries_settle_before_input_geometry_and_paint_extraction() {
+    use fret_render::{Color, DrawCmd};
+
+    let (mut ui, mut app) = query_surface(
+        r##"@fret(1)
+export component App() {
+    col(w: 100vw, h: 80px) @container(axis: .inline) {
+        if container.w > 100px { frame &wide(w: container.w / 2, h: 40px, bg: #ffffff) }
+        else { frame &narrow(w: 20px, h: 15px, bg: #000000) }
+    }
+}
+"##,
+    );
+    let mut text = TextLayoutCache::new();
+    let input = |width| {
+        SurfaceFrameInput::new(
+            app.mount.root(),
+            ViewportMetrics::new([width, 80.0]),
+            1.0,
+            0.0,
+        )
+    };
+    let (small, large) = (input(80.0), input(160.0));
+    ui.step_with_app(SurfaceId::ROOT, small, &mut text, &mut app)
+        .unwrap();
+    let narrow = app.mount.named_node("narrow").unwrap();
+    assert_eq!(ui.tree.bounds(narrow).unwrap().width, 20.0);
+    assert!(app.mount.named_node("wide").is_none());
+
+    let point = [60.0, 10.0];
+    let press = InputEvent::PointerDown {
+        id: PointerId::Mouse,
+        point,
+        button: PointerButton::Primary,
+    };
+    ui.prepare_input_layout(SurfaceId::ROOT, &press, large, &mut text, &mut app)
+        .unwrap();
+    let wide = app.mount.named_node("wide").unwrap();
+    let bounds = ui.tree.bounds(wide).unwrap();
+    assert_eq!(bounds.width, 80.0);
+    assert_eq!(ui.tree.hit_test(ui.root, point), Some(wide));
+    assert!(ui.tree.kind(narrow).is_none());
+    assert!(!large.needs_layout(&ui.tree, &mut text));
+
+    let layout = ui.tree.settled_layout_revision();
+    ui.step_with_app(SurfaceId::ROOT, large, &mut text, &mut app)
+        .unwrap();
+    assert_eq!(ui.tree.bounds(wide), Some(bounds));
+    assert_eq!(ui.tree.settled_layout_revision(), layout);
+    assert!(ui.draw_list().commands().iter().any(|cmd| matches!(cmd,
+        DrawCmd::SdfQuad { fill: Color::WHITE, bounds: painted, .. } if *painted == bounds
+    )));
+
+    ui.step_with_app(SurfaceId::ROOT, small, &mut text, &mut app)
+        .unwrap();
+    assert!(ui.tree.kind(wide).is_none());
+    let narrow = app.mount.named_node("narrow").unwrap();
+    let bounds = ui.tree.bounds(narrow).unwrap();
+    assert_eq!(bounds.width, 20.0);
+    assert!(!small.needs_layout(&ui.tree, &mut text));
+    assert!(ui.draw_list().commands().iter().any(|cmd| matches!(cmd,
+        DrawCmd::SdfQuad { fill: Color::BLACK, bounds: painted, .. } if *painted == bounds
+    )));
 }

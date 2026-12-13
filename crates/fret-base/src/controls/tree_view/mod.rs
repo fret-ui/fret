@@ -1,7 +1,7 @@
 mod drag_drop;
 mod input;
 mod model;
-mod pool_reload;
+pub(in crate::runtime) mod pool_reload;
 mod projection;
 mod rename;
 mod row_pool;

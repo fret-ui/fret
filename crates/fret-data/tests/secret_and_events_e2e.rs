@@ -25,6 +25,7 @@ component Trigger() {
         text("Go")
     }
 }
+
 export component Main() {
     state received: Int = 0
     out value: Int = received
@@ -72,6 +73,155 @@ export component Main() {
         "bare emit must forward to caller handler: {actions:?}"
     );
     assert_eq!(mounted.output(0), Some(&UiValue::I64(42)));
+}
+
+const DIRECTION_ACTION: &str = r#"@fret(1)
+action direction(Bool)
+export component Main() {
+    col {
+        frame &inherited(w: 40px, h: 20px, opacity: $view.is_rtl ? 0.5 : 1.0) {
+            on click => emit direction($view.is_rtl)
+        }
+        frame &explicit(w: 40px, h: 20px, direction: .ltr) {
+            on click => emit direction($view.is_rtl)
+        }
+    }
+}
+"#;
+
+fn direction_actions(
+    tree: &mut UiTree,
+    store: &mut DataStore,
+    mount: &mut fret_data::runtime::MountedBundle,
+) -> Vec<bool> {
+    for handle in ["inherited", "explicit"] {
+        assert!(tree.trigger(
+            mount.named_node(handle).unwrap(),
+            &EventKind::Click,
+            ChangeSource::Programmatic,
+        ));
+    }
+    store
+        .publish_frame_with_bundles(tree, [], [mount])
+        .unwrap()
+        .into_actions()
+        .map(|action| {
+            let UiAction::Trigger {
+                payload: Some(UiValue::Bool(rtl)),
+                ..
+            } = action
+            else {
+                panic!("expected a direction action: {action:?}");
+            };
+            rtl
+        })
+        .collect()
+}
+
+#[test]
+fn action_direction_uses_the_presentation_override_and_explicit_node_direction() {
+    use fret_core::layout::{Direction, RootSizing};
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = FretBundle::compile_single_module(DIRECTION_ACTION)
+        .unwrap()
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                actions: &["direction"],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let viewport = ViewportMetrics::new([120.0, 80.0]);
+    for direction in [Direction::Rtl, Direction::Ltr] {
+        tree.layout(
+            LayoutPass::new(viewport)
+                .for_root(mount.root(), RootSizing::Surface)
+                .with_direction(direction),
+        );
+        assert_eq!(
+            direction_actions(&mut tree, &mut store, &mut mount),
+            [direction.is_rtl(), false]
+        );
+        assert_eq!(
+            tree.resolved_layout_direction(mount.named_node("inherited").unwrap()),
+            direction
+        );
+        assert_eq!(
+            tree.resolved_layout_direction(mount.named_node("explicit").unwrap()),
+            Direction::Ltr
+        );
+    }
+}
+
+#[test]
+fn localizer_revision_reaches_actions_in_the_same_publication_as_layout() {
+    use fret_core::layout::Direction;
+    use fret_data::i18n::{L10nRequest, Localizer};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct Locale(Arc<AtomicBool>);
+    impl Localizer for Locale {
+        fn revision(&self) -> u64 {
+            u64::from(self.0.load(Ordering::Relaxed))
+        }
+        fn locale(&self) -> &str {
+            if self.0.load(Ordering::Relaxed) {
+                "ar"
+            } else {
+                "en"
+            }
+        }
+        fn direction(&self) -> Direction {
+            if self.0.load(Ordering::Relaxed) {
+                Direction::Rtl
+            } else {
+                Direction::Ltr
+            }
+        }
+        fn format(&self, _: &L10nRequest<'_>, _: &mut String) -> bool {
+            false
+        }
+    }
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let rtl = Arc::new(AtomicBool::new(false));
+    store.set_localizer(Some(Box::new(Locale(rtl.clone()))));
+    let mut mount = FretBundle::compile_single_module(DIRECTION_ACTION)
+        .unwrap()
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                actions: &["direction"],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let pass = || LayoutPass::new(ViewportMetrics::new([120.0, 80.0]));
+    tree.layout(pass());
+    assert_eq!(
+        direction_actions(&mut tree, &mut store, &mut mount),
+        [false, false]
+    );
+    rtl.store(true, Ordering::Relaxed);
+    assert_eq!(tree.root_direction(), Direction::Ltr);
+    assert_eq!(
+        direction_actions(&mut tree, &mut store, &mut mount),
+        [true, false]
+    );
+    tree.layout(pass());
+    let inherited = mount.named_node("inherited").unwrap();
+    assert_eq!(tree.root_direction(), Direction::Rtl);
+    assert_eq!(tree.resolved_layout_direction(inherited), Direction::Rtl);
+    assert_eq!(tree.style(inherited).unwrap().opacity, 0.5);
 }
 
 #[test]

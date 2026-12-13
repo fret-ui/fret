@@ -789,10 +789,10 @@ mod tests {
 
         fn sync(&mut self) -> Result<()> {
             self.mount.flush(&mut self.ui.tree, &mut self.ui.store)?;
-            self.ui.layout(screen([640, 120]), &mut self.text);
+            self.ui.layout(screen([640, 120]), &mut self.text)?;
             self.console.sync(&mut self.ui)?;
             self.mount.flush(&mut self.ui.tree, &mut self.ui.store)?;
-            self.ui.layout(screen([640, 120]), &mut self.text);
+            self.ui.layout(screen([640, 120]), &mut self.text)?;
             Ok(())
         }
 

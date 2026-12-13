@@ -127,7 +127,8 @@ fn primary_selection_paste_commits_field_and_invalidates_validation_in_one_turn(
     ui.layout(
         crate::session::SurfaceCoordinates::new([200, 60], 1.0, 1.0).surface(),
         &mut text,
-    );
+    )
+    .unwrap();
     assert!(ui.tree.set_focus_in(root, editor));
     assert!(ui.tree.set_text_selection_utf16(editor, [5, 5]));
     let validation = ui

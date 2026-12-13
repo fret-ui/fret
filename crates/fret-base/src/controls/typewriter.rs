@@ -399,6 +399,21 @@ impl Typewriter {
         Self::sync_deadline(runtime, tree, id);
     }
 
+    pub(crate) fn refresh_timers(runtime: &mut BaseRuntime, tree: &mut UiTree) {
+        let active: smallvec::SmallVec<[_; 8]> = runtime
+            .controls
+            .iter()
+            .filter_map(|(id, control)| {
+                matches!(control.behavior, Behavior::Typewriter(_))
+                    .then_some(id)
+                    .filter(|_| tree.interaction_mount_live(control.root))
+            })
+            .collect();
+        for id in active {
+            runtime.project(tree, id);
+        }
+    }
+
     fn sync_deadline(runtime: &mut BaseRuntime, tree: &UiTree, id: ControlId) {
         let Some(control) = runtime.controls.get_mut(id) else {
             return;
@@ -433,6 +448,7 @@ impl Typewriter {
             return;
         };
         if tw.effective_reduced_motion(tree) {
+            Self::sync_timer(runtime, tree, id);
             runtime.project(tree, id);
             return;
         }
@@ -463,18 +479,24 @@ impl Typewriter {
         id: ControlId,
         root: fret_core::NodeId,
     ) {
-        let _ = runtime.emit_control_action(
-            tree,
-            id,
-            EditOrigin {
-                target: root,
-                surface: tree.interaction_root(root),
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Programmatic,
-            },
-            "complete",
-            None,
-        );
+        let surface = tree.interaction_root(root);
+        if runtime
+            .emit_control_action(
+                tree,
+                id,
+                EditOrigin {
+                    target: root,
+                    surface,
+                    seat: SeatId::PRIMARY,
+                    source: ChangeSource::Programmatic,
+                },
+                "complete",
+                None,
+            )
+            .is_some()
+        {
+            tree.request_anim_frame(surface);
+        }
     }
 }
 

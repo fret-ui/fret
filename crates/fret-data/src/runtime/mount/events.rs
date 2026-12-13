@@ -6,8 +6,8 @@ use std::{
 };
 
 use fret_core::{
-    ActionId, AuthoredEvent, EventKind, NodeId, PseudoState, SeatId, UiAction, WriteBinding,
-    layout::Direction,
+    ActionId, AuthoredEvent, EventKind, FrameDiagnosticRecord, NodeId, PseudoState, SeatId,
+    UiAction, WriteBinding, layout::Length,
 };
 use fret_loader::{
     ACTION_FLAG_HAS_SECRET_FIELD, ActionDesc, Blake3Hasher, DagOwnerKind,
@@ -32,6 +32,9 @@ use super::{
 };
 
 type Effects = SmallVec<[UiAction; 4]>;
+type Faults = SmallVec<[FrameDiagnosticRecord; 1]>;
+#[cfg(feature = "source")]
+type EmitSpans = Arc<[(u32, fret_core::semantics::SourceSpan)]>;
 type Cell = (usize, u8, u16);
 type Values = BTreeMap<Cell, UiValue>;
 type Lenses = BTreeMap<WriteTarget, BTreeMap<SmallVec<[ValueField; 2]>, PathId>>;
@@ -56,6 +59,15 @@ pub(super) struct Scope {
 impl Scope {
     pub(super) fn token(&self) -> MountToken {
         self.registration.token
+    }
+
+    #[cfg(feature = "source")]
+    pub(super) fn refresh_emit_spans(&self, bundle: &FretBundle) {
+        *self
+            .image
+            .emit_spans
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = bundle.emit_spans();
     }
 }
 
@@ -98,6 +110,8 @@ impl PreparedEvents {
 #[derive(Debug)]
 struct Image {
     bundle: FretBundle,
+    #[cfg(feature = "source")]
+    emit_spans: RwLock<EmitSpans>,
     rom: Arc<rom::Templates>,
     pools: Arc<Pools>,
     externs: BTreeMap<u16, (PathId, u16)>,
@@ -1043,6 +1057,8 @@ impl MountedBundle {
         let has_handlers = !sites.is_empty();
         let mut image = Image {
             bundle: self.bundle.clone(),
+            #[cfg(feature = "source")]
+            emit_spans: RwLock::new(self.bundle.emit_spans()),
             rom: self.rom.clone(),
             pools: self.pools.clone(),
             externs: self
@@ -1209,22 +1225,27 @@ impl MountedBundle {
 
     pub(super) fn deactivate_events(&mut self, tree: &mut UiTree, store: &mut DataStore) {
         self.clear_event_routes(tree, store);
-        if let Some(scope) = self.event_scope.take() {
-            store.remove_mount(scope.registration.token);
-        }
+        self.retire_events(tree, store);
     }
 
     pub(super) fn clear_event_routes(&self, tree: &mut UiTree, store: &mut DataStore) {
-        if let Some(scope) = &self.event_scope {
-            store.preserve_bundle_edit_paths(tree, scope.registration.token);
+        if self.event_scope.is_some() {
             for Site { node, .. } in &self.event_sites {
                 store.retire_node_events(tree, self.nodes[*node].node);
             }
         }
     }
 
-    pub(super) fn retire_events(self, store: &mut DataStore) {
-        if let Some(scope) = self.event_scope {
+    pub(super) fn preserve_event_edit_paths(&self, tree: &UiTree, store: &mut DataStore) {
+        if let Some(scope) = &self.event_scope {
+            store.preserve_bundle_edit_paths(tree, scope.registration.token);
+        }
+    }
+
+    pub(super) fn retire_events(&mut self, tree: &UiTree, store: &mut DataStore) {
+        // Surviving lenses transfer to the next scope before we hold the retiring ones.
+        self.preserve_event_edit_paths(tree, store);
+        if let Some(scope) = self.event_scope.take() {
             store.remove_mount(scope.registration.token);
         }
     }
@@ -1524,7 +1545,7 @@ impl BundleEventRoute {
         tree: &UiTree,
         store: &DataStore,
         event: &AuthoredEvent,
-    ) -> Option<(StagedWrites, Effects)> {
+    ) -> Option<(StagedWrites, Effects, Faults)> {
         let frames = self
             .image
             .frames
@@ -1535,11 +1556,23 @@ impl BundleEventRoute {
             .globals
             .read()
             .unwrap_or_else(PoisonError::into_inner);
-        let environment = *self
-            .image
-            .environment
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
+        let environment = store
+            .surface_environment(event.surface.tree, event.surface.root)
+            .or_else(|| {
+                *self
+                    .image
+                    .environment
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+            });
+        let rtl = tree
+            .layout_direction_for(
+                self.node,
+                store
+                    .locale_direction()
+                    .unwrap_or_else(|| tree.root_direction()),
+            )
+            .is_rtl();
         let input_roles = self
             .image
             .input_roles
@@ -1565,6 +1598,7 @@ impl BundleEventRoute {
             themes: &themes,
             theme_scope: self.theme_scope,
             environment,
+            rtl,
             input_roles: &input_roles,
             presentation_seat,
             event,
@@ -1574,6 +1608,7 @@ impl BundleEventRoute {
             locals: StagedWrites::default(),
             host_writes: StagedWrites::default(),
             actions: SmallVec::new(),
+            faults: SmallVec::new(),
         };
         if let Some(signature) = &self.signature {
             let values = script.native_payload(signature, event.payload.as_ref())?;
@@ -1590,7 +1625,7 @@ impl BundleEventRoute {
             .actions
             .iter()
             .all(|action| tree.accepts_action(action))
-            .then_some((script.locals, script.actions))
+            .then_some((script.locals, script.actions, script.faults))
     }
 
     pub(crate) fn changes_request_readback(
@@ -1652,6 +1687,7 @@ impl BundleEventRoute {
             themes: &themes,
             theme_scope,
             environment,
+            rtl: false,
             input_roles: &input_roles,
             presentation_seat,
             event,
@@ -1661,6 +1697,7 @@ impl BundleEventRoute {
             locals: StagedWrites::default(),
             host_writes: StagedWrites::default(),
             actions: SmallVec::new(),
+            faults: SmallVec::new(),
         };
         let before = before_script.eval(frame, dag);
         before_script.locals = staged.clone();
@@ -1691,6 +1728,7 @@ struct Script<'a> {
     themes: &'a ThemeScopes,
     theme_scope: Option<usize>,
     environment: Option<SurfaceEnvironment>,
+    rtl: bool,
     input_roles: &'a [(SmolStr, SeatId)],
     presentation_seat: SeatId,
     event: &'a AuthoredEvent,
@@ -1700,6 +1738,7 @@ struct Script<'a> {
     locals: StagedWrites,
     host_writes: StagedWrites,
     actions: Effects,
+    faults: Faults,
 }
 
 impl<'a> Script<'a> {
@@ -1867,10 +1906,31 @@ impl<'a> Script<'a> {
         };
         let mut values = SmallVec::<[Option<(u32, UiValue)>; 4]>::from_elem(None, args.len());
         for &[dag, ordinal, key] in args {
-            let Some(value) = self.evaluate_with_privacy(frame, dag, projection, allows_secret)
-            else {
-                // Expression faults suppress the individual emission.
-                return Some(());
+            let value = match self.evaluate_with_privacy(frame, dag, projection, allows_secret) {
+                Ok(value) => value,
+                Err(fault) => {
+                    #[cfg(feature = "source")]
+                    let span = {
+                        let spans = self
+                            .image
+                            .emit_spans
+                            .read()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        spans
+                            .binary_search_by_key(&dag, |&(id, _)| id)
+                            .ok()
+                            .map(|index| spans[index].1)
+                    };
+                    #[cfg(not(feature = "source"))]
+                    let span = None;
+                    self.faults.push(FrameDiagnosticRecord::Fault {
+                        node: self.event.source,
+                        dag,
+                        span,
+                        message: fault.message(),
+                    });
+                    return Some(());
+                }
             };
             if values
                 .get_mut(ordinal as usize)?
@@ -1944,7 +2004,9 @@ impl<'a> Script<'a> {
             return None;
         }
         let allow_secret = privacy == PathPrivacy::Secret;
-        let value = self.evaluate_with_privacy(frame, value, Projection::Local, allow_secret)?;
+        let value = self
+            .evaluate_with_privacy(frame, value, Projection::Local, allow_secret)
+            .ok()?;
         let staged = if host {
             &mut self.host_writes
         } else {
@@ -2053,11 +2115,12 @@ impl<'a> Script<'a> {
     }
 
     fn eval(&mut self, frame: usize, id: u32) -> Option<UiValue> {
-        self.evaluate_with_privacy(frame, id, Projection::Local, false)
+        self.evaluate(frame, id, Projection::Local)
     }
 
     fn evaluate(&mut self, frame: usize, id: u32, projection: Projection) -> Option<UiValue> {
         self.evaluate_with_privacy(frame, id, projection, false)
+            .ok()
     }
 
     fn evaluate_with_privacy(
@@ -2066,7 +2129,7 @@ impl<'a> Script<'a> {
         id: u32,
         projection: Projection,
         allow_secret: bool,
-    ) -> Option<UiValue> {
+    ) -> vm::VmResult<UiValue> {
         let mut cache = Values::new();
         self.eval_with(
             Expression {
@@ -2094,15 +2157,17 @@ impl<'a> Script<'a> {
         depth: usize,
         projection: Projection,
         allow_secret: bool,
-    ) -> Option<UiValue> {
-        let slot = self.frames.get(frame)?;
-        let dag = self.image.bundle.dag(id)?;
-        if depth >= MAX_DEPTH
-            || dag.owner != slot.owner
-            || (!allow_secret && dag.taint != TAINT_PUBLIC)
-            || dag.kind != DagOwnerKind::AppComponent
-        {
-            return None;
+    ) -> vm::VmResult<UiValue> {
+        let slot = self.frames.get(frame).ok_or(vm::VmFault::InvalidDag)?;
+        let dag = self.image.bundle.dag(id).ok_or(vm::VmFault::InvalidDag)?;
+        if depth >= MAX_DEPTH {
+            return Err(vm::VmFault::Budget);
+        }
+        if dag.owner != slot.owner || dag.kind != DagOwnerKind::AppComponent {
+            return Err(vm::VmFault::InvalidDag);
+        }
+        if !allow_secret && dag.taint != TAINT_PUBLIC {
+            return Err(vm::VmFault::Type);
         }
         for source in dag.sources() {
             let local = (frame, source.opcode, source.a);
@@ -2112,7 +2177,7 @@ impl<'a> Script<'a> {
             }
             if let Some(&expression) = self.frames[key.0].computed.get(&(source.opcode, source.a)) {
                 if !pending.insert(key) {
-                    return None;
+                    return Err(vm::VmFault::InvalidDag);
                 }
                 let value = self.eval_with(
                     expression,
@@ -2126,9 +2191,6 @@ impl<'a> Script<'a> {
                 cache.insert(key, value);
             }
         }
-        let rtl = self
-            .node
-            .is_some_and(|node| super::style::layout_direction(self.tree, node) == Direction::Rtl);
         let pseudo = self
             .node
             .map_or(0, |node| event_pseudo_bits(self.tree, node));
@@ -2143,7 +2205,7 @@ impl<'a> Script<'a> {
             environment: self.environment,
             input_roles: self.input_roles,
             presentation_seat: self.presentation_seat,
-            rtl,
+            rtl: self.rtl,
             pseudo,
             index: frame,
             captures: &self.captures,
@@ -2158,23 +2220,20 @@ impl<'a> Script<'a> {
             &input,
             &mut vm::Scratch::Detached(self.tree, &mut self.scratch),
             |result, scratch| match projection {
-                Projection::Local => result.value().to_owned_value(scratch, allow_secret).ok(),
-                Projection::Host => host_value_with_privacy(
-                    result.value(),
-                    &self.image.fields,
-                    scratch,
-                    0,
-                    allow_secret,
-                ),
-                Projection::Index(register) => result
-                    .register_value(register)?
-                    .as_u64()
-                    .map(UiValue::U64)
-                    .or_else(|| result.register_value(register)?.as_i64().map(UiValue::I64)),
+                Projection::Local => result.value().to_owned_value(scratch, allow_secret),
+                Projection::Host => {
+                    host_action_value(result.value(), &self.image.fields, scratch, allow_secret)
+                }
+                Projection::Index(register) => {
+                    let value = result.register_value(register).ok_or(vm::VmFault::Bounds)?;
+                    value
+                        .as_u64()
+                        .map(UiValue::U64)
+                        .or_else(|| value.as_i64().map(UiValue::I64))
+                        .ok_or(vm::VmFault::Type)
+                }
             },
-        )
-        .ok()
-        .flatten()
+        )?
     }
 }
 
@@ -2203,17 +2262,16 @@ pub(super) fn host_value(
     tree: &impl vm::ResolveText,
     depth: usize,
 ) -> Option<UiValue> {
-    host_value_inner(value, fields, tree, depth, None, false)
+    host_value_inner(value, fields, tree, depth, None)
 }
 
-fn host_value_with_privacy(
+pub(super) fn host_action_value(
     value: vm::ValueRef<'_>,
     fields: &BTreeMap<u16, Vec<SmolStr>>,
     tree: &impl vm::ResolveText,
-    depth: usize,
     allow_secret: bool,
-) -> Option<UiValue> {
-    host_value_inner(value, fields, tree, depth, None, allow_secret)
+) -> vm::VmResult<UiValue> {
+    value.to_host_action_value(tree, fields, allow_secret)
 }
 
 pub(super) fn controller_value(
@@ -2247,7 +2305,7 @@ pub(super) fn controller_value(
     {
         return Some(UiValue::Vec2([x, y]));
     }
-    host_value_inner(value, fields, tree, 0, previous, false)
+    host_value_inner(value, fields, tree, 0, previous)
 }
 
 fn host_value_inner(
@@ -2256,7 +2314,6 @@ fn host_value_inner(
     tree: &impl vm::ResolveText,
     depth: usize,
     previous: Option<&UiValue>,
-    allow_secret: bool,
 ) -> Option<UiValue> {
     if depth >= MAX_DEPTH {
         return None;
@@ -2264,13 +2321,19 @@ fn host_value_inner(
     if let Some(length) = value.as_length() {
         return length.to_core(1.0).map(UiValue::Length);
     }
-    if let Some(vm::SizeValue::Simple(vm::SizeAtom::Length(length))) = value.as_size() {
-        return length.to_core(1.0).map(UiValue::Length);
+    match value.as_size() {
+        Some(vm::SizeValue::Simple(vm::SizeAtom::Length(length))) => {
+            return length.to_core(1.0).map(UiValue::Length);
+        }
+        Some(vm::SizeValue::Simple(vm::SizeAtom::Auto)) => {
+            return Some(UiValue::Length(Length::Auto));
+        }
+        _ => {}
     }
     if let Some(color) = value.as_color() {
         return Some(UiValue::Color(color));
     }
-    if (allow_secret || value.taint() == TAINT_PUBLIC)
+    if value.taint() == TAINT_PUBLIC
         && let Some(names) = fields.get(&(value.ty() & !fret_loader::NULLABLE_TYPE_BIT))
         && value.len() == Some(names.len())
     {
@@ -2281,8 +2344,7 @@ fn host_value_inner(
                     .field(i)
                     .zip(previous.get(name))
                     .is_some_and(|(value, old)| {
-                        host_value_inner(value, fields, tree, depth + 1, Some(old), allow_secret)
-                            .as_ref()
+                        host_value_inner(value, fields, tree, depth + 1, Some(old)).as_ref()
                             == Some(old)
                     })
             })
@@ -2295,14 +2357,14 @@ fn host_value_inner(
             .map(|(i, name)| {
                 Some((
                     name.clone(),
-                    host_value_inner(value.field(i)?, fields, tree, depth + 1, None, allow_secret)?,
+                    host_value_inner(value.field(i)?, fields, tree, depth + 1, None)?,
                 ))
             })
             .collect::<Option<BTreeMap<_, _>>>()
             .map(UiValue::from);
     }
     if !fields.is_empty()
-        && (allow_secret || value.taint() == TAINT_PUBLIC)
+        && value.taint() == TAINT_PUBLIC
         && value.is_list_or_tuple()
         && let Some(len) = value.len()
     {
@@ -2310,15 +2372,7 @@ fn host_value_inner(
             && previous.len() == len
             && (0..len).all(|i| {
                 value.field(i).is_some_and(|item| {
-                    host_value_inner(
-                        item,
-                        fields,
-                        tree,
-                        depth + 1,
-                        Some(&previous[i]),
-                        allow_secret,
-                    )
-                    .as_ref()
+                    host_value_inner(item, fields, tree, depth + 1, Some(&previous[i])).as_ref()
                         == Some(&previous[i])
                 })
             })
@@ -2326,12 +2380,12 @@ fn host_value_inner(
             return Some(UiValue::List(previous.clone()));
         }
         return (0..len)
-            .map(|i| host_value_inner(value.field(i)?, fields, tree, depth + 1, None, allow_secret))
+            .map(|i| host_value_inner(value.field(i)?, fields, tree, depth + 1, None))
             .collect::<Option<Vec<_>>>()
             .map(|items| UiValue::List(items.into()));
     }
     if !fields.is_empty()
-        && let Some((variant, payload)) = value.as_enum_variant(allow_secret)
+        && let Some((variant, payload)) = value.as_enum_variant(false)
     {
         let tag = UiValue::U64(u64::from(variant));
         return match payload {
@@ -2339,7 +2393,7 @@ fn host_value_inner(
             Some(payload) => Some(UiValue::List(
                 [
                     tag,
-                    host_value_inner(payload, fields, tree, depth + 1, None, allow_secret)?,
+                    host_value_inner(payload, fields, tree, depth + 1, None)?,
                 ]
                 .into(),
             )),
@@ -2351,7 +2405,7 @@ fn host_value_inner(
     {
         return Some(previous.clone());
     }
-    value.to_owned_value(tree, allow_secret).ok()
+    value.to_owned_value(tree, false).ok()
 }
 
 struct Place {

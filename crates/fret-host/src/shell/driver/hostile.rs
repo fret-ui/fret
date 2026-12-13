@@ -102,7 +102,8 @@ export component PaneB() {
             scale_factor: 1.0,
         },
         &mut text,
-    );
+    )
+    .unwrap();
     let [drag, pan_a, pan_b, momentum, wheel, click_a, click_b] = [
         "drag", "pan-a", "pan-b", "momentum", "wheel", "click-a", "click-b",
     ]

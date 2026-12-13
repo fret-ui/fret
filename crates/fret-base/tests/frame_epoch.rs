@@ -80,12 +80,14 @@ fn refresh_and_mixed_publication_keep_quota_diagnostics_for_one_tree_epoch() {
             .publish_with_bundles([&mut blueprint], [&mut bundle], |_, _, _, _| {})
             .unwrap();
         check(surface.frame.tree);
-        surface.finish_with_context(
-            input,
-            (),
-            |(), input, tree, text| input.layout(tree, text),
-            |()| None,
-        );
+        surface
+            .finish_with_context(
+                input,
+                (),
+                |(), input, tree, text| input.layout(tree, text),
+                |()| None,
+            )
+            .unwrap();
         check(&tree);
     }
 }

@@ -155,10 +155,10 @@ impl<'a> StaticValues<'a> {
         })
     }
 
-    pub(super) fn known<T: Eq>(
+    pub(super) fn known<T: PartialEq>(
         &self,
         value: &'a Expr,
-        resolve: impl Fn(&'a Expr) -> Option<T>,
+        mut resolve: impl FnMut(&'a Expr) -> Option<T>,
     ) -> Option<T> {
         let mut origins = self.origins(value).map(|origin| resolve(origin?));
         let first = origins.next()??;

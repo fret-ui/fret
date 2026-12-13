@@ -80,8 +80,8 @@ impl UiTree {
     /// Reuses frame string storage, retires completed explicit exit snapshots, and settles
     /// per-frame Mod quota diagnostics.
     ///
-    /// Call once per frame only when driving bindings manually without `MountedBundle::flush`;
-    /// `MountedBundle::flush` invokes this method itself and clears prior Mod diagnostics on entry.
+    /// Call once per frame when driving bindings manually. Mount publications in
+    /// an active host frame share its preparation, including scratch and diagnostics.
     pub fn begin_frame(&mut self) {
         self.frame_scratch.reset_frame();
         self.reclaim_exit_snapshots();
@@ -96,6 +96,28 @@ impl UiTree {
             .is_none_or(|previous| epoch > previous)
         {
             self.prepared_frame_epoch = Some(epoch);
+            self.begin_frame();
+        }
+    }
+
+    /// The host frame currently accepting publications on this tree.
+    #[doc(hidden)]
+    pub fn active_frame_epoch(&self) -> Option<u64> {
+        self.active_frame_epoch
+    }
+
+    /// Sets the lifetime of a host frame, including nested mount publications.
+    #[doc(hidden)]
+    pub fn set_active_frame_epoch(&mut self, epoch: Option<u64>) {
+        self.active_frame_epoch = epoch;
+    }
+
+    /// Prepares a mount publication in its owning frame, or starts a standalone frame.
+    #[doc(hidden)]
+    pub fn begin_mount_frame(&mut self, epoch: Option<u64>) {
+        if let Some(epoch) = self.active_frame_epoch.or(epoch) {
+            self.begin_frame_for_epoch(epoch);
+        } else {
             self.begin_frame();
         }
     }

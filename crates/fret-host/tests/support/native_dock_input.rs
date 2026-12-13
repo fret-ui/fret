@@ -153,7 +153,8 @@ fn a_file_drop_credential_expires_with_its_tree_occupant_or_registration() {
     let mapping = SurfaceCoordinates::new([180, 120], 1.0, 1.0).mapping();
     let cursor = PhysicalPosition::new(20.0, 20.0);
     let mut ui = pane();
-    ui.layout(mapping.render_surface(), &mut TextLayoutCache::new());
+    ui.layout(mapping.render_surface(), &mut TextLayoutCache::new())
+        .unwrap();
     let hit = FileDropHit::at(None, Some(LEFT), mapping, cursor).unwrap();
     assert_eq!(ui.tree.hit_test(ui.root, hit.point), Some(ui.root));
     let capture = |ui: &mut HostedSurface| FileDropTarget::capture(ui, hit, cursor).unwrap();
@@ -199,7 +200,7 @@ fn a_file_drop_survives_distant_layout_changes_but_cannot_fall_back_to_an_ancest
     );
     ui.tree
         .set_drop_target(ui.root, Some(DropTarget::new(DragKindId::EXTERNAL_FILES)));
-    ui.layout(mapping.render_surface(), &mut text);
+    ui.layout(mapping.render_surface(), &mut text).unwrap();
     let point = [20.0, 15.0];
     let cursor = PhysicalPosition::from(point.map(f64::from));
     let hit = FileDropHit::at(None, Some(LEFT), mapping, cursor).unwrap();
@@ -212,7 +213,7 @@ fn a_file_drop_survives_distant_layout_changes_but_cannot_fall_back_to_an_ancest
         .unwrap()
         .edit_style(|style| style.width = Length::Px(70.0))
         .unwrap();
-    ui.layout(mapping.render_surface(), &mut text);
+    ui.layout(mapping.render_surface(), &mut text).unwrap();
     assert_ne!(ui.tree.surface_geometry_revision(ui.root), geometry);
     assert_eq!(ui.tree.visual_bounds(receiver), target.bounds);
     assert!(target.is_current_in(&mut ui));

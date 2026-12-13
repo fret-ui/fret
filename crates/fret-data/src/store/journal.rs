@@ -918,6 +918,7 @@ impl DataStore {
                 || !journal.attributions.is_empty()
                 || journal.evaluation_faults != self.evaluation_faults
                 || journal.environment.locale_revision != self.state.environment.locale_revision
+                || journal.environment.system_locale != self.state.environment.system_locale
                 || journal.topology.is_some()
             {
                 batch.checkpoints.push(journal);
@@ -1118,5 +1119,61 @@ impl StoreState {
             || current.is_some_and(|slot| slot.fault != before.fault);
         (changed || current.is_some_and(|slot| slot.input_generation != before.input_generation))
             .then_some(changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{L10nRequest, Localizer};
+    use fret_core::layout::Direction;
+
+    #[test]
+    fn rejected_fallback_locale_is_restored_with_localizer() {
+        struct Locale;
+        impl Localizer for Locale {
+            fn revision(&self) -> u64 {
+                1
+            }
+            fn locale(&self) -> &str {
+                "fr"
+            }
+            fn direction(&self) -> Direction {
+                Direction::Ltr
+            }
+            fn format(&self, _: &L10nRequest<'_>, _: &mut String) -> bool {
+                false
+            }
+        }
+
+        let mut store = DataStore::new();
+        let mut tree = UiTree::new();
+        store.set_system_locale(Some("en-US"), Direction::Ltr);
+        store.set_localizer(Some(Box::new(Locale)));
+        store.sync_localizer();
+        let revision = store.state.environment.locale_revision;
+        let mut publication = store.begin_publication();
+        publication
+            .prepare_mount(MountToken::default(), |store| {
+                store.set_system_locale(Some("ar-EG"), Direction::Rtl);
+                assert_eq!(store.state.environment.locale_revision, revision);
+                Ok(())
+            })
+            .unwrap();
+        publication.reject_publication(&mut tree);
+        drop(publication);
+        assert_eq!(
+            store
+                .state
+                .environment
+                .system_locale
+                .as_ref()
+                .map(|(_, tag)| tag.as_str()),
+            Some("en-US")
+        );
+        store.set_localizer(None);
+        store.sync_localizer();
+        store.sync_tree_language(&mut tree);
+        assert_eq!(tree.root_direction(), Direction::Ltr);
     }
 }

@@ -3,21 +3,22 @@ use std::{
     time::Instant,
 };
 
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+use dockspace::LayoutDirection;
 use dockspace::{
     CloseOutcome, ClosePolicy, CloseResolution, CloseScope, DockDocument, DockLayout, DockNode,
     DockPolicy, DockRoot, Dockspace, DragSource, DropZone, ExternalKey, ItemId, ItemKeyMap,
-    LayoutDirection, LogicalPoint, LogicalRect, LogicalSize, RootId, SurfaceId as DockSurfaceId,
-    TabDecl, TabKey, UnknownKeyPolicy,
+    LogicalPoint, LogicalRect, LogicalSize, RootId, SurfaceId as DockSurfaceId, TabDecl, TabKey,
+    UnknownKeyPolicy,
 };
-use fret_core::{
-    PointerButton, PointerId,
-    input::InputDeviceId,
-    text::{ResolvedTextStyle, TextLayoutCache},
-};
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+use fret_core::text::ResolvedTextStyle;
+use fret_core::{PointerButton, PointerId, input::InputDeviceId, text::TextLayoutCache};
 use fret_dockspace::{
     DockChromeState, DockInputController, PaneCapture, PanePlacement, SolvedSurface, StaticMetrics,
-    TabLabelMeasurer, TabTextNodes,
 };
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+use fret_dockspace::{TabLabelMeasurer, TabTextNodes};
 use fret_render::{DrawList, SurfaceMapping};
 
 use super::{
@@ -106,10 +107,11 @@ pub(super) struct DockContainer {
     items: HashMap<SurfaceId, ItemId>,
     pub(super) presented: Option<DockPresentation>,
     pane_presentations: HashMap<ItemId, PanePresentation>,
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     presentation_epoch: u64,
     pub(super) list: DrawList,
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     pub(super) titles: TabTextNodes,
-    pub(super) epoch: u64,
     pub(super) swallowed_release: HashSet<DockContact>,
     pub(super) hovered: HashMap<DockContact, ItemId>,
     pub(super) captures: HashMap<DockContact, DockPaneCapture>,
@@ -136,8 +138,10 @@ pub(super) struct DockPresentation {
 }
 
 struct PanePresentation {
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     placement: PanePlacement,
     generation: u64,
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     last_seen: u64,
 }
 
@@ -173,10 +177,11 @@ impl DockContainer {
             items,
             presented: None,
             pane_presentations: HashMap::new(),
+            #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
             presentation_epoch: 0,
             list: DrawList::new(),
+            #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
             titles: TabTextNodes::new(),
-            epoch: 0,
             swallowed_release: HashSet::new(),
             hovered: HashMap::new(),
             captures: HashMap::new(),
@@ -527,6 +532,7 @@ impl DockContainer {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     pub(super) fn prepare(
         &mut self,
         app: &impl HostApp,
@@ -578,6 +584,7 @@ impl DockContainer {
         Ok(solved)
     }
 
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     pub(super) fn commit_presentation(&mut self, surface: SolvedSurface, mapping: SurfaceMapping) {
         self.presentation_epoch = self.presentation_epoch.wrapping_add(1);
         let epoch = self.presentation_epoch;
@@ -610,6 +617,7 @@ impl DockContainer {
     }
 }
 
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 pub(super) fn chrome_text_style() -> ResolvedTextStyle<'static> {
     static STYLE: std::sync::LazyLock<fret_core::text::TextStyle> =
         std::sync::LazyLock::new(Default::default);

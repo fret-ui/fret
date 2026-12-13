@@ -30,7 +30,8 @@ fn editor() -> (HostedSurface, TextLayoutCache) {
     ui.layout(
         SurfaceCoordinates::new([240, 60], 1.0, 1.0).surface(),
         &mut text,
-    );
+    )
+    .unwrap();
     (ui, text)
 }
 
@@ -210,7 +211,7 @@ fn native_ime_candidate_area_tracks_nested_scroll_and_transforms_at_each_dpi() {
         assert!(tree.set_focus_in(root, editor));
         let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
         let mut text = TextLayoutCache::new();
-        ui.layout(coordinates.surface(), &mut text);
+        ui.layout(coordinates.surface(), &mut text).unwrap();
 
         let mut ime = ImeCache::default();
         let mut settle = |ui: &HostedSurface| {

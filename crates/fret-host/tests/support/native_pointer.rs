@@ -60,7 +60,7 @@ fn number_surface() -> (HostedSurface, NodeId, SurfaceCoordinates) {
     let mut text = TextLayoutCache::new();
     text.register_font_bytes(ttf_noto_sans::REGULAR);
     let coordinates = SurfaceCoordinates::new([200, 200], 2.0, 1.0);
-    ui.layout(coordinates.surface(), &mut text);
+    ui.layout(coordinates.surface(), &mut text).unwrap();
     (ui, number, coordinates)
 }
 
@@ -243,7 +243,8 @@ fn resized_surface_measures_custom_height_before_routing_pointer_input() {
         frame_input(root, old.surface(), 0.0),
         &mut text,
         &mut app,
-    );
+    )
+    .unwrap();
     assert_eq!(ui.tree.bounds(button).unwrap().height, 25.0);
     let point = [90.0, 35.0];
     assert_eq!(ui.tree.hit_test(root, [point[0], point[1]]), None);

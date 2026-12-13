@@ -261,6 +261,8 @@ pub struct CompileOutput {
     pub host_types: HostTypes,
     /// Source-only locations for rendered template records, outside the binary image.
     pub node_sources: Vec<NodeSource>,
+    /// Source-only locations of handler emission arguments, keyed by expression DAG.
+    pub emit_sources: Vec<EmitSource>,
     /// Lexically resolved `row_template` string references mapped to ROM entry names.
     pub row_templates: Vec<RowTemplateEntry>,
     /// ROM entry names emitted solely to support non-root `row_template` targets.
@@ -269,6 +271,17 @@ pub struct CompileOutput {
     pub usage: ManifestUsageReport,
     /// Verified SVG icon payloads (`kind == 1`), keyed by their 16-byte BLAKE3 digest.
     pub icon_assets: Vec<([u8; 16], Vec<u8>)>,
+}
+
+/// Byte range of a handler emission argument in its source module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmitSource {
+    /// Expression DAG index in the compiled bundle.
+    pub dag: u32,
+    /// Normalized compiler input path of the source module.
+    pub path: String,
+    /// Inclusive start and exclusive end byte offsets.
+    pub span: (u32, u32),
 }
 
 /// Linker provenance for a source module, keyed by its normalized compiler input path.
@@ -480,6 +493,7 @@ fn compile_package_inner(
                 output.abi_snapshot = artifacts.snapshot;
                 output.host_types = artifacts.host_types;
                 output.node_sources = artifacts.node_sources;
+                output.emit_sources = artifacts.emit_sources;
                 output.row_templates = artifacts.row_templates;
                 output.internal_row_entries = artifacts.internal_row_entries;
                 output.icon_assets = artifacts.icon_assets;

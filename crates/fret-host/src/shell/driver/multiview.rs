@@ -154,6 +154,7 @@ impl<A: HostApp> Driver<A> {
         Ok(())
     }
 
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
     pub(super) fn accept_dock_window_frame(
         &mut self,
         id: HostWindowId,

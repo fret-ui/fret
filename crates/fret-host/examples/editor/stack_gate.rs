@@ -55,7 +55,7 @@ fn check_workbench() -> Result<()> {
         compile_editor(&source)?,
     )?;
     ui.flush_with_mount_deltas(&mut text, [&mut editor.workspace.mount], |_, _, _, _| {})?;
-    ui.layout(screen(SIZE), &mut text);
+    ui.layout(screen(SIZE), &mut text)?;
     let reloaded = ui.tree.style(workspace).unwrap().background;
     assert_ne!(reloaded, original);
     assert_eq!(find(&ui, "viewport")?, viewport);
@@ -83,7 +83,7 @@ fn check_workbench() -> Result<()> {
             .contains("loop exceeds its @bounded maximum"),
         "{error}"
     );
-    ui.layout(screen(SIZE), &mut text);
+    ui.layout(screen(SIZE), &mut text)?;
     assert_eq!(ui.tree.len(), nodes);
     assert_eq!(find(&ui, "viewport")?, viewport);
     assert_eq!(ui.tree.bounds(viewport), Some(bounds));

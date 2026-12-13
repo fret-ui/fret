@@ -1,5 +1,8 @@
 //! Native windows, shared renderer resources, and per-window input and presentation state.
 
+#[cfg(test)]
+#[path = "../../tests/support/bundle_fixture.rs"]
+mod bundle_fixture;
 mod clipboard;
 mod commands;
 #[cfg(feature = "backend-cpu")]
@@ -243,8 +246,9 @@ records! {
         active_touches: Vec<PointerId>,
         accessibility_scroll: window::AccessibilityScroll,
         clock: SurfaceClock,
+        pending_environment: Option<environment::NativeSurfaceEnvironment>,
+        completed_frame_epoch: u64,
         published_actions: Vec<PublishedAction>,
-        bundle_receipts: Vec<fret_data::frame::EditSettlement>,
         delivered_edits: EditLeases,
     }
 }
@@ -267,8 +271,9 @@ impl HostedSurface {
                 active_touches: Vec::new(),
                 accessibility_scroll: Default::default(),
                 clock: SurfaceClock::new(Instant::now()),
+                pending_environment: None,
+                completed_frame_epoch: 0,
                 published_actions: Vec::new(),
-                bundle_receipts: Vec::new(),
                 delivered_edits: EditLeases::default(),
             }
         };
@@ -458,7 +463,34 @@ impl HostedSurface {
     }
 
     fn next_native_frame_epoch(&self) -> u64 {
-        self.controls.frame_counter().saturating_add(1)
+        self.tree.active_frame_epoch().unwrap_or_else(|| {
+            self.completed_frame_epoch
+                .max(self.controls.frame_counter())
+                .saturating_add(1)
+        })
+    }
+
+    fn join_frame_epoch(&mut self, epoch: Option<u64>) -> u64 {
+        let epoch = self
+            .tree
+            .active_frame_epoch()
+            .or(epoch)
+            .unwrap_or_else(|| self.next_native_frame_epoch());
+        self.tree.set_active_frame_epoch(Some(epoch));
+        epoch
+    }
+
+    fn close_frame_epoch(&mut self) {
+        if let Some(epoch) = self.tree.active_frame_epoch() {
+            self.completed_frame_epoch = self.completed_frame_epoch.max(epoch);
+            self.tree.set_active_frame_epoch(None);
+        }
+    }
+
+    fn with_redraw_epoch<R>(&mut self, redraw: impl FnOnce(&mut Self) -> R) -> R {
+        let result = redraw(self);
+        self.close_frame_epoch();
+        result
     }
 
     fn native_frame_clock(&self, dt_seconds: f32, now: Instant) -> FrameClockSample {
@@ -513,10 +545,15 @@ impl HostedSurface {
     }
 
     /// Resolves layout with caller-provided fonts and the default intrinsic sizes.
-    pub fn layout(&mut self, surface: UiSurface, text: &mut TextLayoutCache) {
+    pub fn layout(
+        &mut self,
+        surface: UiSurface,
+        text: &mut TextLayoutCache,
+    ) -> Result<(), HostError> {
         let input = frame_input(self.root, surface, 0.0);
         self.control_frame(text)
-            .layout_for_input(input, SurfaceFrameInput::layout);
+            .layout_for_input(input, SurfaceFrameInput::layout)?;
+        Ok(())
     }
 
     /// Resolves layout with the application's intrinsic measurement hook.
@@ -526,23 +563,32 @@ impl HostedSurface {
         mut input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
         app: &mut impl HostApp,
-    ) {
+    ) -> Result<(), HostError> {
         input.root = self.root;
-        self.control_frame(text)
-            .layout_for_input(input, |input, tree, text| {
-                input.layout_with_measure(tree, text, app_measure(app, surface));
-            });
-    }
-
-    fn solve_layout_with_app(
-        &mut self,
-        surface: SurfaceId,
-        mut input: SurfaceFrameInput,
-        text: &mut TextLayoutCache,
-        app: &mut impl HostApp,
-    ) {
-        input.root = self.root;
-        input.layout_with_measure(&mut self.tree, text, app_measure(app, surface));
+        let mut context = AppLayout {
+            app,
+            surface,
+            #[cfg(feature = "devtools")]
+            root: self.root,
+            #[cfg(feature = "devtools")]
+            inspector: &mut self.inspector,
+        };
+        UiSurfaceRuntime::new(
+            SurfaceFrame {
+                tree: &mut self.tree,
+                store: &mut self.store,
+                text,
+                paint_cache: &mut self.paint_cache,
+                draw_list: &mut self.list,
+            },
+            &mut self.controls,
+        )
+        .layout_for_input_with_feedback(
+            input,
+            &mut context,
+            AppLayout::solve,
+            AppLayout::feedback,
+        )
     }
 
     pub fn draw_list(&self) -> &DrawList {
@@ -616,80 +662,80 @@ impl HostedSurface {
     /// Runs the same retained frame step as the window driver.
     pub fn step<'mount>(
         &mut self,
-        mut input: SurfaceFrameInput,
+        input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
     ) -> Result<SurfaceFrameResult, HostError> {
-        #[cfg(feature = "devtools")]
-        self.abandon_untraced_frame();
-        input.root = self.root;
-        Ok(self.control_frame(text).step(input, mounts)?)
+        self.step_manually(input, text, |runtime, input| runtime.step(input, mounts))
     }
 
     /// Presents using the monotonic clock sample shared by this tree's presenting roots.
     pub fn step_with_clock<'mount>(
         &mut self,
-        mut input: SurfaceFrameInput,
+        input: SurfaceFrameInput,
         clock: FrameClockSample,
         text: &mut TextLayoutCache,
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
     ) -> Result<SurfaceFrameResult, HostError> {
-        #[cfg(feature = "devtools")]
-        self.abandon_untraced_frame();
-        input.root = self.root;
-        Ok(self
-            .control_frame(text)
-            .with_clock(clock)
-            .step(input, mounts)?)
+        self.step(input.with_clock(clock), text, mounts)
     }
 
     /// Runs the embedded frame with Base controls and application overlays in paint order.
     pub fn step_with_overlay<'mount>(
         &mut self,
-        mut input: SurfaceFrameInput,
+        input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
         overlay: &mut dyn PaintOverlay,
     ) -> Result<SurfaceFrameResult, HostError> {
-        #[cfg(feature = "devtools")]
-        self.abandon_untraced_frame();
-        input.root = self.root;
-        Ok(self
-            .control_frame(text)
-            .step_with_overlay(input, mounts, overlay)?)
+        self.step_manually(input, text, |runtime, input| {
+            runtime.step_with_overlay(input, mounts, overlay)
+        })
     }
 
     /// Dispatches mount deltas before layout and paint in an embedded frame.
     pub fn step_with_mount_deltas<'mount>(
         &mut self,
-        mut input: SurfaceFrameInput,
+        input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
         receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
     ) -> Result<SurfaceFrameResult, HostError> {
-        #[cfg(feature = "devtools")]
-        self.abandon_untraced_frame();
-        input.root = self.root;
-        Ok(self
-            .control_frame(text)
-            .step_with_mount_deltas(input, mounts, receive)?)
+        self.step_manually(input, text, |runtime, input| {
+            runtime.step_with_mount_deltas(input, mounts, receive)
+        })
     }
 
     /// Dispatches mount deltas before layout and paints the application overlay in retained order.
     pub fn step_with_overlay_and_mount_deltas<'mount>(
         &mut self,
-        mut input: SurfaceFrameInput,
+        input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
         overlay: &mut dyn PaintOverlay,
         receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
     ) -> Result<SurfaceFrameResult, HostError> {
+        self.step_manually(input, text, |runtime, input| {
+            runtime.step_with_overlay_and_mount_deltas(input, mounts, overlay, receive)
+        })
+    }
+
+    fn step_manually(
+        &mut self,
+        mut input: SurfaceFrameInput,
+        text: &mut TextLayoutCache,
+        step: impl FnOnce(
+            UiSurfaceRuntime<'_>,
+            SurfaceFrameInput,
+        ) -> Result<SurfaceFrameResult, fret_data::BlueprintError>,
+    ) -> Result<SurfaceFrameResult, HostError> {
         #[cfg(feature = "devtools")]
         self.abandon_untraced_frame();
         input.root = self.root;
-        Ok(self
-            .control_frame(text)
-            .step_with_overlay_and_mount_deltas(input, mounts, overlay, receive)?)
+        Ok(self.with_redraw_epoch(|ui| {
+            let epoch = ui.join_frame_epoch(input.frame_epoch());
+            step(ui.control_frame(text), input.with_frame_epoch(epoch))
+        })?)
     }
 
     #[cfg(feature = "devtools")]
@@ -720,29 +766,23 @@ impl HostedSurface {
         app: &mut impl HostApp,
     ) -> Result<SurfaceFrameResult, HostError> {
         input.root = self.root;
-        let mut clock = self.native_frame_clock(input.delta_seconds, now);
-        clock.frame_epoch = input.frame_epoch().unwrap_or(clock.frame_epoch);
-        input = input.with_clock(clock);
-        #[cfg(feature = "devtools")]
-        let bindings_started = {
-            self.inspector.clear_batches(&mut self.tree, self.root);
-            self.inspector.begin_frame()
-        };
-        self.tree
-            .flush_diagnostics(clock.frame_epoch, fret_core::FrameStage::InputArbitration);
-        let mut runtime = self.control_frame(text);
-        runtime.set_frame_metrics(input);
-        runtime.advance(std::time::Duration::ZERO);
-        let flushed = mounts::flush_app_mounts(&mut runtime, app, surface, Some(input));
-        if let Err(error) = flushed {
+        let result = self.with_redraw_epoch(|ui| {
+            let epoch = ui.join_frame_epoch(input.frame_epoch());
+            let clock = ui.native_frame_clock(input.delta_seconds, now);
+            input = input.with_clock(clock);
             #[cfg(feature = "devtools")]
-            self.inspector.abandon_frame();
-            return Err(error);
-        }
-        self.retry_bundle_receipts(app, surface);
-        #[cfg(feature = "devtools")]
-        self.inspector.bindings_finished(bindings_started);
-        let result = self.finish_app_frame(surface, input, clock, text, app);
+            let bindings_started = {
+                ui.inspector.clear_batches(&mut ui.tree, ui.root);
+                ui.inspector.begin_frame()
+            };
+            ui.tree
+                .flush_diagnostics(epoch, fret_core::FrameStage::InputArbitration);
+            ui.flush_app_mounts(surface, Some(input), epoch, text, app, false)
+                .and_then(|(_, error)| error.map_or(Ok(()), Err))?;
+            #[cfg(feature = "devtools")]
+            ui.inspector.bindings_finished(bindings_started);
+            ui.finish_app_frame(surface, input, clock, text, app)
+        });
         #[cfg(feature = "devtools")]
         if result.is_ok() {
             self.inspector.complete_frame(None);
@@ -761,10 +801,36 @@ impl HostedSurface {
         app: &mut impl HostApp,
     ) -> Result<SurfaceFrameResult, HostError> {
         input.root = self.root;
+        input = input.with_clock(clock);
         #[cfg(feature = "devtools")]
-        let inspector = &mut self.inspector;
+        {
+            self.inspector.detach_if_foreign(
+                &mut self.tree,
+                &mut self.store,
+                self.root,
+                app,
+                surface,
+            );
+            self.inspector.present(&mut self.tree, self.root)?;
+        }
+        let context = AppLayout {
+            app,
+            surface,
+            #[cfg(feature = "devtools")]
+            root: self.root,
+            #[cfg(feature = "devtools")]
+            inspector: &mut self.inspector,
+        };
         #[cfg(feature = "devtools")]
-        let inspect = inspector.is_open();
+        let layout_started = context.inspector.measure();
+        #[cfg(feature = "devtools")]
+        let mut paint_started = None;
+        #[cfg(feature = "devtools")]
+        let mut overlay = devtools_skin::DiagnosticOverlay {
+            root: self.root,
+            marks: &[],
+            app: None,
+        };
         let runtime = UiSurfaceRuntime::new(
             SurfaceFrame {
                 tree: &mut self.tree,
@@ -776,56 +842,59 @@ impl HostedSurface {
             &mut self.controls,
         )
         .with_clock(clock);
+        let result = runtime.finish_with_layout_feedback(
+            input,
+            context,
+            AppLayout::solve,
+            AppLayout::feedback,
+            |context, _frame| -> Result<Option<&mut dyn PaintOverlay>, HostError> {
+                #[cfg(feature = "devtools")]
+                {
+                    let AppLayout {
+                        app,
+                        inspector,
+                        root,
+                        ..
+                    } = context;
+                    if inspector.is_open() {
+                        inspector.sync(_frame, root, app, surface)?;
+                        // New inspector rows or a replaced skin can dirty the panel's own geometry.
+                        if input.needs_layout(_frame.tree, _frame.text) {
+                            _frame.tree.with_deferred_pointer_hover(|tree| {
+                                input.layout_with_measure(
+                                    tree,
+                                    _frame.text,
+                                    app_measure(app, surface),
+                                );
+                            });
+                        }
+                        paint_started = layout_started.map(|_| Instant::now());
+                        overlay.marks = &inspector.marks;
+                        overlay.app = app.paint_overlay(surface);
+                        return Ok(Some(&mut overlay));
+                    }
+                    inspector.flush_pending_bundle_release(
+                        _frame.tree,
+                        _frame.store,
+                        root,
+                        app,
+                        surface,
+                    )?;
+                    Ok(app.paint_overlay(surface))
+                }
+                #[cfg(not(feature = "devtools"))]
+                Ok(context.app.paint_overlay(surface))
+            },
+        )?;
         #[cfg(feature = "devtools")]
-        let mut runtime = runtime;
-        let layout = |app: &mut &mut _,
-                      input: SurfaceFrameInput,
-                      tree: &mut UiTree,
-                      text: &mut TextLayoutCache| {
-            input.layout_with_measure(tree, text, app_measure(*app, surface));
-        };
-        #[cfg(feature = "devtools")]
-        if inspect
-            && !inspector.detach_if_foreign(
-                runtime.frame.tree,
-                runtime.frame.store,
-                self.root,
-                app,
-                surface,
-            )
-        {
-            inspector.present(runtime.frame.tree, self.root)?;
-            let layout_start = inspector.measure();
-            layout(
-                &mut &mut *app,
-                input,
-                runtime.frame.tree,
-                runtime.frame.text,
+        if let Some((layout, paint)) = layout_started.zip(paint_started) {
+            self.inspector.record_paint(
+                paint.saturating_duration_since(layout),
+                paint.elapsed(),
+                result.repainted.then(|| self.paint_cache.last_stats()),
             );
-            inspector.layout_finished(layout_start);
-            inspector.sync(&mut runtime.frame, self.root, app, surface)?;
-            let mut overlay = devtools_skin::DiagnosticOverlay {
-                root: self.root,
-                marks: &inspector.marks,
-                app: None,
-            };
-            let layout_started = inspector.measure();
-            let mut paint_started = None;
-            let result = runtime.finish_with_context(input, app, layout, |app| {
-                paint_started = layout_started.map(|_| Instant::now());
-                overlay.app = app.paint_overlay(surface);
-                Some(&mut overlay)
-            });
-            if let Some((layout, paint)) = layout_started.zip(paint_started) {
-                inspector.record_paint(
-                    paint.saturating_duration_since(layout),
-                    paint.elapsed(),
-                    result.repainted.then(|| self.paint_cache.last_stats()),
-                );
-            }
-            return Ok(result);
         }
-        Ok(runtime.finish_with_context(input, app, layout, |app| app.paint_overlay(surface)))
+        Ok(result)
     }
 
     fn cursor_with_app(&self, surface: SurfaceId, app: &impl HostApp) -> CursorIcon {
@@ -834,7 +903,8 @@ impl HostedSurface {
     }
 
     fn control_frame<'a>(&'a mut self, text: &'a mut TextLayoutCache) -> UiSurfaceRuntime<'a> {
-        UiSurfaceRuntime::new(
+        let epoch = self.tree.active_frame_epoch();
+        let mut runtime = UiSurfaceRuntime::new(
             SurfaceFrame {
                 tree: &mut self.tree,
                 store: &mut self.store,
@@ -843,7 +913,11 @@ impl HostedSurface {
                 draw_list: &mut self.list,
             },
             &mut self.controls,
-        )
+        );
+        if let Some(epoch) = epoch {
+            runtime.set_frame_epoch(epoch);
+        }
+        runtime
     }
 
     fn suspend(&mut self) {
@@ -896,6 +970,30 @@ fn frame_input(root: NodeId, surface: UiSurface, dt: f32) -> SurfaceFrameInput {
         dt,
     )
     .for_surface(surface)
+}
+
+struct AppLayout<'a, A> {
+    app: &'a mut A,
+    surface: SurfaceId,
+    #[cfg(feature = "devtools")]
+    root: NodeId,
+    #[cfg(feature = "devtools")]
+    inspector: &'a mut HostInspector,
+}
+
+impl<A: HostApp> AppLayout<'_, A> {
+    fn solve(&mut self, input: SurfaceFrameInput, tree: &mut UiTree, text: &mut TextLayoutCache) {
+        input.layout_with_measure(tree, text, app_measure(self.app, self.surface));
+    }
+
+    fn feedback(&mut self, runtime: &mut UiSurfaceRuntime<'_>) -> Result<(), HostError> {
+        let result = mounts::flush_surface_mounts(self.app, self.surface, runtime);
+        #[cfg(feature = "devtools")]
+        for instance in runtime.take_retired_bundles() {
+            self.inspector.forget_unmounted_bundle(instance);
+        }
+        result.map_err(HostError::from)
+    }
 }
 
 fn app_measure(
@@ -1058,11 +1156,17 @@ pub trait HostApp {
         std::iter::empty()
     }
 
-    /// Supplies verified `.fretb` mounts owned by this surface's tree and store.
-    /// Attach their controllers with [`BaseRuntime::attach_bundle`] when creating the surface.
-    /// The host settles their bindings, controller changes, and actions before presentation.
-    fn frame_bundles(&mut self, _id: SurfaceId) -> impl Iterator<Item = &mut MountedBundle> {
-        std::iter::empty()
+    /// Borrows source mounts and verified `.fretb` mounts together for the default flush.
+    /// Override this to supply direct bundles, and attach their controllers with
+    /// [`BaseRuntime::attach_bundle`] when creating the surface.
+    fn frame_mount_group(
+        &mut self,
+        id: SurfaceId,
+    ) -> (
+        impl Iterator<Item = &mut MountedBlueprint>,
+        impl Iterator<Item = &mut MountedBundle>,
+    ) {
+        (self.frame_mounts(id), std::iter::empty())
     }
 
     /// Supplies source-backed mounts for input layout, presentation, or accessibility publication.
@@ -1070,13 +1174,17 @@ pub trait HostApp {
     /// Override this to call [`UiSurfaceRuntime::flush_with_mount_deltas`] for external kit
     /// controllers. Supply all interdependent mounts in a single runtime flush. See
     /// [`HostedSurface::flush_with_mount_deltas`] for tracking and unmount
-    /// behavior. Expose the same mounts through [`Self::frame_mounts`] for DevTools.
+    /// behavior. Include any direct mounts through [`UiSurfaceRuntime::flush_with_bundles`].
+    /// Expose the mounts through [`Self::frame_mount_group`] for DevTools. This hook also runs
+    /// during layout feedback and can check [`UiSurfaceRuntime::is_layout_feedback`] before
+    /// collecting input or other frame-only work.
     fn flush_surface_mounts(
         &mut self,
         id: SurfaceId,
         runtime: &mut UiSurfaceRuntime<'_>,
     ) -> Result<(), BlueprintError> {
-        runtime.flush(self.frame_mounts(id))
+        let (mounts, bundles) = self.frame_mount_group(id);
+        runtime.flush_with_bundles(mounts, bundles, |_, _, _, _| {})
     }
 
     /// Runs before the session destroys a surface, while its tree and store are still available.

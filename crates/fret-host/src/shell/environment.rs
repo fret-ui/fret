@@ -1,8 +1,5 @@
 use fret_core::layout::{Edges, RootSizing, ViewportMetrics};
-use fret_data::{
-    Breakpoints, ColorScheme, SurfaceEnvironment, frame::SurfaceFrameInput,
-    i18n::document_direction,
-};
+use fret_data::{Breakpoints, ColorScheme, SurfaceEnvironment, frame::SurfaceFrameInput};
 use winit::window::{Theme, Window};
 
 use super::{HostApp, HostedSurface, SurfaceCoordinates};
@@ -22,6 +19,12 @@ pub struct HostEnvironment {
     pub locale: Option<String>,
     pub safe_area: Edges<f32>,
     pub breakpoints: Breakpoints,
+}
+
+#[derive(Debug)]
+pub(super) struct NativeSurfaceEnvironment {
+    pub surface: SurfaceEnvironment,
+    pub locale: Option<String>,
 }
 
 impl Default for HostEnvironment {
@@ -116,12 +119,10 @@ impl HostEnvironment {
         environment.reduced_transparency = preferences.reduced_transparency;
         environment.reduced_motion = Some(preferences.reduced_motion);
         input.viewport.root_font_size = environment.viewport.root_font_size;
-        ui.store
-            .set_surface_environment(&ui.tree, ui.root, environment);
-        ui.tree.set_reduced_motion(preferences.reduced_motion);
-        let locale = preferences.locale.as_deref();
-        ui.store
-            .set_system_locale(locale, document_direction(locale));
+        ui.pending_environment = Some(NativeSurfaceEnvironment {
+            surface: environment,
+            locale: preferences.locale,
+        });
         preferences.safe_area
     }
 
