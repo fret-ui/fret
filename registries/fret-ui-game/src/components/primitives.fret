@@ -19,6 +19,16 @@ export skin HudPanelSkin {
     radius: $GameTokens.radius
 }
 
+export skin HudReadoutSkin(backing: Bool = true) {
+    ...HudTypography
+    when backing {
+        bg: $GameTokens.panel
+        radius: $GameTokens.radius
+        pad_x: $GameTokens.space_sm * $GameViewportTokens.scale
+        pad_y: $GameTokens.space_xs * $GameViewportTokens.scale
+    }
+}
+
 export skin HudFocusSkin {
     when .focus_visible {
         outline: { width: $GameTokens.focus_width, color: $GameTokens.accent, offset: 2dp }

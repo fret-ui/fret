@@ -56,6 +56,8 @@ export component DataTable(
     selected: RowKey? = null,
     empty: Bool = false,
     empty_label: String = "No entries",
+    loading: Bool = false,
+    loading_label: String = "Loading entries…",
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event sort(column: RowKey)
@@ -70,6 +72,7 @@ export component DataTable(
         key: "studio_data_table",
         a11y_role: .table,
         a11y_label: label,
+        aria_busy: loading,
     ) as export part table: Skin<Paint> {
         slot header
         if len(columns) > 0 {
@@ -110,11 +113,17 @@ export component DataTable(
                 }
             }
         }
-        if empty || (rows != null && len(rows ?? []) == 0) {
+        if loading || empty || (rows != null && len(rows ?? []) == 0) {
             scroll_view(w: 1fr, h: viewport_height, axis: .y, a11y_label: label)
                 as export part viewport: Skin<Layout, Paint> {
-                slot empty {
-                    TableEmpty(label: empty_label)
+                if loading {
+                    slot loading {
+                        TableStatus(label: loading_label)
+                    }
+                } else {
+                    slot empty {
+                        TableStatus(label: empty_label)
+                    }
                 }
             }
         } else if let inline_rows = rows {
@@ -160,7 +169,7 @@ export component DataTable(
     }
 }
 
-component TableEmpty(label: String) {
+component TableStatus(label: String) {
     text(
         label,
         w: 1fr,

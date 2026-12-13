@@ -6,11 +6,12 @@
 
 use std::{sync::Arc, time::Duration};
 
+use fret_base::{RowKey, TreeRow};
 use fret_core::{
-    CursorIcon, InputEvent, KeyCode, KeyStroke, Modifiers, NodeId, NodeKind, PointerId,
-    PseudoState, UiTree,
+    CursorIcon, InputEvent, KeyCode, KeyStroke, Modifiers, NodeId, NodeKind, PointerFilter,
+    PointerId, PseudoState, SeatId, UiAction, UiTree, UiValue,
     input::NavDirection,
-    layout::{Direction, Display, ViewportMetrics},
+    layout::{Direction, Display, Edges, ViewportMetrics},
     runtime::AxisSizing,
     semantics::{SemanticsFlags, SemanticsRole},
     text::{Blob, TextContent},
@@ -19,8 +20,11 @@ use fret_data::{
     DataStore, SurfaceEnvironment,
     patch::{EnvironmentScope, MountOptions},
 };
-use fret_render::{DrawCmd, GlyphRunSource, Rect};
-use fret_test::{Finder, FretTester};
+use fret_render::{Color, DrawCmd, GlyphRunSource, Rect};
+use fret_test::{
+    Finder, FretTester, Role,
+    golden::{CpuGoldenRenderer, RgbaImage},
+};
 use fret_tooling::{
     oracle::{LayoutInput, LayoutIssueKind, LayoutPolicy, inspect_layout_in_viewport},
     standard_tags,
@@ -38,23 +42,39 @@ fn mount_cpu_scene(
     direction: Direction,
     font_scale: f32,
 ) -> FretTester {
+    let size = viewport.map(|extent| extent as f32);
+    mount_cpu_scene_with(
+        source,
+        ViewportMetrics::new(size),
+        direction,
+        font_scale,
+        DataStore::new(),
+        true,
+    )
+}
+
+fn mount_cpu_scene_with(
+    source: &str,
+    viewport: ViewportMetrics,
+    direction: Direction,
+    font_scale: f32,
+    mut store: DataStore,
+    reduced_motion: bool,
+) -> FretTester {
     let blueprint = package_fixtures::fixture(source);
-    let mut store = DataStore::new();
     let locale = if direction == Direction::Rtl {
         "ar"
     } else {
         "en-US"
     };
     store.set_system_locale(Some(locale), direction);
-    let size = (viewport[0] as f32, viewport[1] as f32);
-    let mut env = SurfaceEnvironment::new(ViewportMetrics::new(size.into()), 96.0, 1.0)
-        .with_font_scale(font_scale);
-    env.reduced_motion = Some(true);
+    let mut env = SurfaceEnvironment::new(viewport, 96.0, 1.0).with_font_scale(font_scale);
+    env.reduced_motion = Some(reduced_motion);
     let tags = standard_tags();
     let mut ui = FretTester::mount_with_options(
         blueprint,
         "Scene",
-        size,
+        viewport.size.into(),
         &tags,
         store,
         MountOptions {
@@ -66,7 +86,7 @@ fn mount_cpu_scene(
     ui.set_viewport(env.viewport);
     let root = ui.root();
     ui.store.set_surface_metrics(&ui.tree, root, env);
-    ui.tree.set_reduced_motion(true);
+    ui.tree.set_reduced_motion(reduced_motion);
     ui.text_cache().font_collection_mut().clear();
     for bytes in [INTER, MONO] {
         assert_eq!(
@@ -97,6 +117,101 @@ fn find_plain_text(tree: &UiTree, text: &str) -> Option<NodeId> {
     })
 }
 
+#[track_caller]
+fn required_text(ui: &FretTester, caption: &str) -> NodeId {
+    let nodes: Vec<_> = ui
+        .tree
+        .node_ids()
+        .filter(|&id| {
+            ui.tree.is_painted(id)
+                && matches!(ui.tree.text_content(id), Some(TextContent::Plain(s)) if s == caption)
+        })
+        .collect();
+    let [node]: [_; 1] = nodes
+        .try_into()
+        .unwrap_or_else(|nodes| panic!("expected one painted {caption:?}, got {nodes:?}"));
+    required_bounds(ui, node);
+    node
+}
+
+#[track_caller]
+fn required_bounds(ui: &FretTester, node: NodeId) -> Rect {
+    assert!(ui.tree.is_painted(node), "{node:?} is hidden");
+    let rect = ui.tree.visual_bounds(node).expect("target has no geometry");
+    assert!(
+        [rect.x, rect.y, rect.width, rect.height]
+            .into_iter()
+            .all(f32::is_finite)
+            && rect.width > 0.0
+            && rect.height > 0.0,
+        "{node:?} has invalid geometry: {rect:?}"
+    );
+    rect
+}
+
+#[track_caller]
+fn assert_layout(ui: &mut FretTester, viewport: [u32; 2], scale: f32, fixture: &str) {
+    assert_layout_with_overscan(ui, viewport, scale, fixture, None);
+}
+
+#[track_caller]
+fn assert_layout_with_overscan(
+    ui: &mut FretTester,
+    viewport: [u32; 2],
+    scale: f32,
+    fixture: &str,
+    ruler_track: Option<NodeId>,
+) {
+    let mut text = std::mem::take(ui.text_cache());
+    let inspection = inspect_layout_in_viewport(
+        LayoutInput {
+            tree: &ui.tree,
+            root: ui.root(),
+            source: None,
+            text: &mut text,
+            text_scale: scale,
+            policy: LayoutPolicy::Preview,
+        },
+        Rect::new(0.0, 0.0, viewport[0] as f32, viewport[1] as f32),
+    );
+    *ui.text_cache() = text;
+    let failures: Vec<_> = inspection
+        .issues
+        .iter()
+        .filter(|issue| {
+            // The timeline ruler positions ticks in track coordinates and clips their X overflow.
+            if matches!(issue.kind, LayoutIssueKind::ChildOverflow { container }
+                if Some(container) == ruler_track && ui.tree.parent(issue.node) == ruler_track)
+                && issue
+                    .finding
+                    .overflow_px
+                    .is_some_and(|[_, top, _, bottom]| top == 0.0 && bottom == 0.0)
+            {
+                return false;
+            }
+            matches!(
+                issue.kind,
+                LayoutIssueKind::InvalidRect
+                    | LayoutIssueKind::ZeroWidth
+                    | LayoutIssueKind::ZeroHeight
+                    | LayoutIssueKind::ChildOverflow { .. }
+            )
+        })
+        .map(|issue| {
+            (
+                &issue.kind,
+                issue.node,
+                ui.tree.text_content(issue.node),
+                &issue.finding.measurements,
+            )
+        })
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "{fixture}: layout failures: {failures:?}"
+    );
+}
+
 fn collect_property_rows(ui: &FretTester) -> Vec<NodeId> {
     ui.mounted()
         .unwrap()
@@ -122,6 +237,17 @@ fn key_down(ui: &mut FretTester, key: KeyCode) {
         repeat: false,
     });
     ui.pump(Duration::ZERO).unwrap();
+}
+
+#[track_caller]
+fn assert_action(ui: &mut FretTester, name: &str, value: Option<UiValue>) {
+    let output = ui.take_output();
+    assert!(
+        matches!(output.actions.as_slice(), [UiAction::Trigger { action, payload, .. }]
+            if ui.store.action_interner().resolve(*action) == Some(name) && *payload == value),
+        "expected {name} {value:?}, got {:?}",
+        output.actions
+    );
 }
 
 #[track_caller]
@@ -687,53 +813,30 @@ export component Scene() {
 
 #[test]
 fn studio_gallery_property_rows_never_overlap_across_viewports_themes_and_text_scales() {
-    for theme in ["studio_light", "studio_dark", "studio_high_contrast"] {
-        let theme_module = match theme {
-            "studio_light" => "@fret_ui/studio/themes/light.fret",
-            "studio_dark" => "@fret_ui/studio/themes/dark.fret",
-            _ => "@fret_ui/studio/themes/high_contrast.fret",
-        };
+    for palette in ["Light", "Dark", "HighContrast"] {
         let source = format!(
             r#"@fret(1)
 
 import {{ Gallery }} from "@fret_ui/studio/gallery.fret"
-import {{ {theme} }} from "{theme_module}"
 
 export component Scene() {{
-    Gallery(w: 100%, h: 100%) @theme(apply: {theme})
+    Gallery(w: 100%, h: 100%, palette: .{palette})
 }}
 "#
         );
         for (viewport, scale) in [([672, 560], 1.0), ([1220, 860], 1.0), ([672, 560], 2.0)] {
             let mut ui = mount_cpu_scene(&source, viewport, Direction::Ltr, scale);
-            let label = format!("{theme} {}x{} @{scale}x", viewport[0], viewport[1]);
+            let label = format!("{palette} {}x{} @{scale}x", viewport[0], viewport[1]);
+            let track_label = required_text(&ui, "Tracks");
+            let ruler = ui.tree.parent(track_label).unwrap();
+            let [_, track]: [_; 2] = ui.tree.children(ruler).try_into().unwrap();
+            // The narrow 2× gallery clips its fixed timeline rows and preview tiles.
+            // Check property-row geometry in that viewport below.
+            if scale == 1.0 {
+                assert_layout_with_overscan(&mut ui, viewport, scale, &label, Some(track));
+            }
 
-            // 1. No invalid rects in shared layout oracle.
-            let vp = Rect::new(0.0, 0.0, viewport[0] as f32, viewport[1] as f32);
-            let mut text = std::mem::take(ui.text_cache());
-            let inspection = inspect_layout_in_viewport(
-                LayoutInput {
-                    tree: &ui.tree,
-                    root: ui.root(),
-                    source: None,
-                    text: &mut text,
-                    text_scale: scale,
-                    policy: LayoutPolicy::Preview,
-                },
-                vp,
-            );
-            *ui.text_cache() = text;
-            let invalid: Vec<_> = inspection
-                .issues
-                .iter()
-                .filter(|issue| matches!(issue.kind, LayoutIssueKind::InvalidRect))
-                .collect();
-            assert!(
-                invalid.is_empty(),
-                "{label}: invalid layout rects: {invalid:?}"
-            );
-
-            // 2. Adjacent PropertyRow siblings inside the same parent must never overlap vertically.
+            // Adjacent PropertyRow siblings inside the same parent must never overlap vertically.
             let rows = collect_property_rows(&ui);
             assert!(
                 rows.len() >= 3,
@@ -742,10 +845,10 @@ export component Scene() {{
             );
             for (i, &a) in rows.iter().enumerate() {
                 let pa = ui.tree.parent(a);
-                let ba = ui.tree.bounds(a).unwrap();
+                let ba = required_bounds(&ui, a);
                 for &b in &rows[i + 1..] {
                     if ui.tree.parent(b) == pa {
-                        let bb = ui.tree.bounds(b).unwrap();
+                        let bb = required_bounds(&ui, b);
                         assert!(
                             !rects_overlap(ba, bb, 0.5),
                             "{label}: sibling PropertyRows overlap: {ba:?} vs {bb:?}"
@@ -754,18 +857,12 @@ export component Scene() {{
                 }
             }
 
-            // 3. Explicit regression guard for the narrow Studio Inspector "Keyed" / "Focal length" trap.
-            if let (Some(keyed), Some(focal)) = (
-                find_plain_text(&ui.tree, "Keyed"),
-                find_plain_text(&ui.tree, "Focal length"),
-            ) {
-                let kb = ui.tree.bounds(keyed).unwrap();
-                let fb = ui.tree.bounds(focal).unwrap();
-                assert!(
-                    kb.y + kb.height <= fb.y + 0.25,
-                    "{label}: 'Keyed' ({kb:?}) overlaps 'Focal length' ({fb:?})"
-                );
-            }
+            let keyed = required_bounds(&ui, required_text(&ui, "Keyed"));
+            let focal = required_bounds(&ui, required_text(&ui, "Focal length"));
+            assert!(
+                keyed.y + keyed.height <= focal.y + 0.25,
+                "{label}: 'Keyed' ({keyed:?}) overlaps 'Focal length' ({focal:?})"
+            );
         }
     }
 }
@@ -1085,7 +1182,8 @@ export component Scene() {
 }
 "#;
     for dir in [Direction::Ltr, Direction::Rtl] {
-        let ui = mount_cpu_scene(source, [480, 220], dir, 1.0);
+        let mut ui = mount_cpu_scene(source, [480, 280], dir, 1.0);
+        assert_layout(&mut ui, [480, 280], 1.0, "combat vitals and cast bars");
         let [ward]: [_; 1] = Finder::Label("Ward")
             .and(Finder::Role(SemanticsRole::ProgressIndicator))
             .find(&ui.snapshot())
@@ -1118,5 +1216,885 @@ export component Scene() {
         assert_ne!(colors[0], colors[1]);
         assert_ne!(colors[1], colors[2]);
         assert_ne!(colors[0], colors[2]);
+    }
+}
+
+#[test]
+fn recycled_workbench_outliner_rows_use_live_keys_actions_and_disclosure() {
+    let source = r#"@fret(1)
+import { WorkbenchOutliner } from "@fret_ui/studio"
+
+export component Scene() {
+    col(w: 100%, h: 100%, pad: 12dp) {
+        WorkbenchOutliner(w: 100%, h: 150dp)
+    }
+}
+"#;
+    let first_key = RowKey::Uint(9_007_199_254_740_999);
+    let replacement_key = RowKey::Int(-7);
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut ui = mount_cpu_scene(source, [360, 180], direction, 1.0);
+        let outline = only(&ui, Finder::Key("outline"));
+        let control = ui.base.control(outline).unwrap();
+        let set_rows = |ui: &mut FretTester, rows: Vec<TreeRow<RowKey>>| {
+            ui.with_mount(|tree, store, base, _| {
+                base.set_tree_view_rows_by_key(tree, store, control, rows)
+            })
+            .unwrap()
+            .unwrap();
+            ui.pump(Duration::ZERO).unwrap();
+        };
+        let row = |ui: &FretTester, key| {
+            ui.base
+                .tree_view(control)
+                .unwrap()
+                .row_node_by_key(key)
+                .unwrap()
+        };
+        let mut child = TreeRow::new_typed("first-child", "First child");
+        child.parent = Some(first_key.clone());
+        set_rows(
+            &mut ui,
+            vec![TreeRow::new_typed(first_key.clone(), "Mesh"), child],
+        );
+        let slot = row(&ui, &first_key);
+        let old_occupant = ui.tree.occupant_id(slot).unwrap();
+        let chevron = ui.tree.find_by_key(slot, "disclosure-chevron").unwrap();
+        let trigger = ui.tree.parent(chevron).unwrap();
+        let assert_chevron = |ui: &FretTester, open| {
+            required_bounds(ui, chevron);
+            let [x, y, ..] = ui.tree.world_affine(chevron).unwrap().to_cols_array();
+            assert!(ui.tree.style(chevron).unwrap().mirror_rtl);
+            assert_eq!(ui.tree.resolved_layout_direction(chevron), direction);
+            assert_eq!(
+                ui.tree.pseudo_state(trigger).contains(PseudoState::OPEN),
+                open
+            );
+            if open {
+                let down = if direction == Direction::Rtl {
+                    -1.0
+                } else {
+                    1.0
+                };
+                assert!(x.abs() < 1e-5 && (y - down).abs() < 1e-5);
+            } else {
+                assert_eq!([x, y], [1.0, 0.0]);
+            }
+        };
+        assert_chevron(&ui, false);
+        for expanded in [true, false, true] {
+            assert!(
+                ui.with_mount(|tree, store, base, _| {
+                    base.set_tree_row_expanded(
+                        tree,
+                        store,
+                        control,
+                        &first_key.focus_key(),
+                        expanded,
+                    )
+                })
+                .unwrap()
+                .unwrap()
+            );
+            ui.pump(Duration::ZERO).unwrap();
+            assert_chevron(&ui, expanded);
+        }
+
+        let hide = Finder::Label("Hide Mesh").and(Finder::Role(SemanticsRole::Button));
+        ui.click(&hide, true).unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        assert_action(
+            &mut ui,
+            "studio.outliner.visibility",
+            Some(UiValue::from(first_key.focus_key())),
+        );
+
+        set_rows(&mut ui, vec![]);
+        let mut child = TreeRow::new_typed("replacement-child", "Replacement child");
+        child.parent = Some(replacement_key.clone());
+        set_rows(
+            &mut ui,
+            vec![TreeRow::new_typed(replacement_key.clone(), "Camera"), child],
+        );
+        assert_eq!(
+            row(&ui, &replacement_key),
+            slot,
+            "the test must reuse a slot"
+        );
+        assert!(!old_occupant.is_live_in(&ui.tree));
+        assert_chevron(&ui, false);
+
+        let view = ui.base.tree_view(control).unwrap();
+        let mount = view.row_mount(&replacement_key.focus_key()).unwrap();
+        let projection = mount.state_path(None, "projection").unwrap();
+        let publish = |ui: &mut FretTester, key: &RowKey, visible, locked, available: [bool; 3]| {
+            let [visibility, lock, layers] = available;
+            let actions = UiValue::Object(Arc::new(
+                [
+                    ("visible".into(), UiValue::Bool(visible)),
+                    ("locked".into(), UiValue::Bool(locked)),
+                    ("can_toggle_visibility".into(), UiValue::Bool(visibility)),
+                    ("can_toggle_lock".into(), UiValue::Bool(lock)),
+                    ("can_change_layer".into(), UiValue::Bool(layers)),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            let value = UiValue::Object(Arc::new(
+                [
+                    ("key".into(), UiValue::from(key.focus_key())),
+                    ("actions".into(), actions),
+                    ("disabled".into(), UiValue::Bool(false)),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            assert!(ui.store.set(projection, value));
+            ui.pump(Duration::ZERO).unwrap();
+        };
+        let visibility = ui.tree.find_by_key(slot, "visibility").unwrap();
+        let glyph = ui.tree.children(visibility)[0];
+        let eye = ui.tree.kind(glyph).unwrap().clone();
+        assert!(matches!(&eye, NodeKind::Icon { .. }));
+        publish(&mut ui, &first_key, false, true, [false; 3]);
+        only(&ui, Finder::Label("Hide Camera"));
+        publish(&mut ui, &replacement_key, false, true, [true, true, false]);
+        assert!(
+            Finder::Label("Change layer for Camera")
+                .find(&ui.snapshot())
+                .is_empty()
+        );
+        let show = Finder::Label("Show Camera").and(Finder::Role(SemanticsRole::Button));
+        assert_eq!(
+            only(
+                &ui,
+                Finder::Label("Show Camera").and(Finder::Role(SemanticsRole::Button))
+            ),
+            visibility
+        );
+        assert!(matches!(ui.tree.kind(glyph), Some(NodeKind::Icon { .. })));
+        assert!(
+            ui.tree.kind(glyph).unwrap() != &eye,
+            "the live visibility glyph must switch"
+        );
+        ui.click(&show, true).unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        assert_action(
+            &mut ui,
+            "studio.outliner.visibility",
+            Some(UiValue::from(replacement_key.focus_key())),
+        );
+        only(&ui, Finder::Label("Show Camera"));
+
+        let unlock = only(
+            &ui,
+            Finder::Label("Unlock Camera").and(Finder::Role(SemanticsRole::Button)),
+        );
+        assert!(ui.tree.set_focus_in(ui.root(), unlock));
+        key_down(&mut ui, KeyCode::Enter);
+        ui.dispatch(InputEvent::KeyUp {
+            stroke: KeyStroke::logical(KeyCode::Enter, Modifiers::default()),
+        });
+        ui.pump(Duration::ZERO).unwrap();
+        assert_action(
+            &mut ui,
+            "studio.outliner.lock",
+            Some(UiValue::from(replacement_key.focus_key())),
+        );
+
+        publish(&mut ui, &replacement_key, true, false, [false, false, true]);
+        for label in ["Hide Camera", "Lock Camera"] {
+            assert!(Finder::Label(label).find(&ui.snapshot()).is_empty());
+        }
+        publish(&mut ui, &replacement_key, true, false, [true; 3]);
+        only(&ui, Finder::Label("Hide Camera"));
+        only(&ui, Finder::Label("Lock Camera"));
+        ui.by_role(Role::Button, "Change layer for Camera")
+            .invoke()
+            .unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        assert_action(
+            &mut ui,
+            "studio.outliner.layer",
+            Some(UiValue::from(replacement_key.focus_key())),
+        );
+        assert_layout(&mut ui, [360, 180], 1.0, "pooled workbench outliner");
+        if direction == Direction::Ltr {
+            capture_fixture(&ui, "studio-outliner-recycled.png");
+        }
+    }
+}
+
+#[test]
+fn studio_collections_switch_from_loading_to_empty_to_rows() {
+    let source = r#"@fret(1)
+import { DataTable, TreeOutliner, WorkbenchOutliner } from "@fret_ui/studio"
+
+extern readonly loading: Bool
+extern readonly empty: Bool
+action visibility(RowKey)
+
+export component Scene() {
+    col(w: 100%, h: 100%, gap: 8dp) {
+        DataTable(loading: loading, empty: empty, viewport_height: 64dp,
+            rows: [{ id: 1u64, cells: [{ id: 1u64, label: "Stale file" }] }])
+        WorkbenchOutliner(loading: loading, empty: empty, h: 128dp, projected_items: [
+            { item: { id: 2u64, label: "Stale mesh" }, actions: { visible: false, locked: true, can_change_layer: false } },
+        ]) {
+            on visibility(id) => emit visibility(id)
+        }
+        TreeOutliner(label: "Virtual outline", loading: loading, empty: empty,
+            view_height: 64dp, loading_label: "Loading hierarchy", empty_label: "No hierarchy")
+    }
+}
+"#;
+    let mut store = DataStore::new();
+    let loading = store.path("loading");
+    let empty = store.path("empty");
+    assert!(store.set(loading, false.into()));
+    assert!(store.set(empty, false.into()));
+    let size = [360, 340];
+    let mut ui = mount_cpu_scene_with(
+        source,
+        ViewportMetrics::new([360.0, 340.0]),
+        Direction::Ltr,
+        1.0,
+        store,
+        true,
+    );
+    let outline = only(
+        &ui,
+        Finder::Label("Virtual outline").and(Finder::Role(SemanticsRole::Tree)),
+    );
+    let control = ui.base.control(outline).unwrap();
+    ui.with_mount(|tree, store, base, _| {
+        base.set_tree_view_rows_by_key(
+            tree,
+            store,
+            control,
+            [TreeRow::new_typed(3u64, "Stale branch")],
+        )
+    })
+    .unwrap()
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    for caption in ["Stale file", "Stale mesh", "Stale branch"] {
+        required_text(&ui, caption);
+    }
+
+    let show = Finder::Label("Show Stale mesh").and(Finder::Role(SemanticsRole::Button));
+    only(&ui, Finder::Label("Unlock Stale mesh"));
+    assert!(
+        Finder::Label("Change layer for Stale mesh")
+            .find(&ui.snapshot())
+            .is_empty()
+    );
+    let actions = ["Loading entries…", "Loading objects…", "Loading hierarchy"];
+    let empty_labels = ["No entries", "No objects", "No hierarchy"];
+    assert!(ui.store.set(loading, true.into()));
+    assert!(ui.store.set(empty, true.into()));
+    for (loading, active, absent) in [
+        (true, actions, empty_labels),
+        (false, empty_labels, actions),
+    ] {
+        if !loading {
+            let loading_path = ui.store.path("loading");
+            assert!(ui.store.set(loading_path, false.into()));
+        }
+        ui.pump(Duration::ZERO).unwrap();
+        assert!(show.find(&ui.snapshot()).is_empty());
+        for caption in active {
+            required_text(&ui, caption);
+        }
+        for caption in absent
+            .into_iter()
+            .chain(["Stale file", "Stale mesh", "Stale branch"])
+        {
+            assert!(
+                find_plain_text(&ui.tree, caption).is_none(),
+                "unexpected {caption}"
+            );
+        }
+        assert_layout(&mut ui, size, 1.0, "studio collection feedback");
+    }
+    assert!(ui.store.set(empty, false.into()));
+    ui.pump(Duration::ZERO).unwrap();
+    ui.click(&show, true).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    assert_action(&mut ui, "visibility", Some(2u64.into()));
+}
+
+#[test]
+fn workbench_inspector_projects_mixed_values_and_reset_capability_independently() {
+    let source = r#"@fret(1)
+import { WorkbenchInspector } from "@fret_ui/studio"
+export component Scene() {
+    WorkbenchInspector(w: 100%, h: 100%, model: { targets: [1u64, 2u64], groups: [{
+        id: 1u64, label: "Selection", fields: [
+            { id: 1u64, label: "Mixed only", path: "mixed", value: .Number(null), status: { mixed: true } },
+            { id: 2u64, label: "Overridden", path: "override", value: .Number(2.0), status: { overridden: true } },
+            { id: 3u64, label: "Mixed override", path: "partial", value: .Number(null), status: { overridden: true, mixed: true } },
+            { id: 4u64, label: "No reset path", value: .Number(4.0), status: { overridden: true } },
+        ],
+    }] })
+}
+"#;
+    let size = [464, 360];
+    let mut ui = mount_cpu_scene(source, size, Direction::Ltr, 1.0);
+    assert_layout(&mut ui, size, 1.0, "WorkbenchInspector");
+    for (label, overridden, reset) in [
+        ("Mixed only", false, false),
+        ("Overridden", true, true),
+        ("Mixed override", true, true),
+        ("No reset path", true, false),
+    ] {
+        let parent = ui.tree.parent(required_text(&ui, label)).unwrap();
+        let column = ui.tree.style(parent).unwrap();
+        let marker = column.border_inline_colors[0].unwrap_or(column.border_color);
+        assert_eq!(marker.a > 0.0, overridden, "{label}");
+        let revert = format!("Revert {label}");
+        let buttons = Finder::Label(&revert)
+            .and(Finder::Role(SemanticsRole::Button))
+            .find(&ui.snapshot());
+        assert_eq!(buttons.len(), usize::from(reset), "{label}");
+    }
+    for label in ["Mixed only: Mixed values", "Mixed override: Mixed values"] {
+        let status = only(
+            &ui,
+            Finder::Label(label).and(Finder::Role(SemanticsRole::Status)),
+        );
+        required_bounds(&ui, status);
+    }
+}
+
+#[test]
+fn radial_wheel_chips_fit_at_default_size_when_rotated_and_scaled() {
+    let size = [300, 300];
+    for count in [2, 4, 6, 8] {
+        let mut items = r#"{ id: "0", label: "Deploy shield" }"#.to_owned();
+        for index in 1..count {
+            use std::fmt::Write as _;
+            write!(items, ", {{ id: \"{index}\", label: \"Action {index}\" }}").unwrap();
+        }
+        for angle in [0, 22, 45] {
+            let source = format!(
+                r#"@fret(1)
+import {{ RadialWheel }} from "@fret_ui/hud_recipes/radial_wheel.fret"
+
+export component Scene() {{
+    col(w: 100%, h: 100%, pad: 12dp) {{
+        RadialWheel(items: [{items}], start_angle: {angle})
+    }}
+}}
+"#
+            );
+            for scale in [1.0, 2.0] {
+                let mut ui = mount_cpu_scene(&source, size, Direction::Ltr, scale);
+                let wheel = only(
+                    &ui,
+                    Finder::Label("Action wheel").and(Finder::Role(SemanticsRole::Menu)),
+                );
+                let bounds = required_bounds(&ui, wheel);
+                assert_eq!([bounds.width, bounds.height], [264.0; 2]);
+                let center = [
+                    bounds.x + bounds.width / 2.0,
+                    bounds.y + bounds.height / 2.0,
+                ];
+                let fixture = format!("{count} sectors, {angle} degrees, {scale}x text");
+                let sectors: Vec<_> = (0..count)
+                    .map(|index| {
+                        let label = if index == 0 {
+                            "Deploy shield".to_owned()
+                        } else {
+                            format!("Action {index}")
+                        };
+                        only(
+                            &ui,
+                            Finder::Label(&label).and(Finder::Role(SemanticsRole::MenuItem)),
+                        )
+                    })
+                    .collect();
+                let mut rects = Vec::new();
+                let mut text = std::mem::take(ui.text_cache());
+                for (index, sector) in sectors.iter().copied().enumerate() {
+                    let rect = required_bounds(&ui, sector);
+                    let chip = ui.tree.find_by_key(sector, "radial-chip").unwrap();
+                    required_bounds(&ui, chip);
+                    if count > 4 {
+                        let caption = (index + 1).to_string();
+                        assert_eq!(ui.tree.text_content(chip).unwrap().as_str(), caption);
+                        let metrics = text.full_text_metrics(&ui.tree, chip).unwrap();
+                        let available = ui.tree.content_bounds(sector).unwrap();
+                        assert!(
+                            metrics.size[0] <= available.width + 0.5
+                                && metrics.size[1] <= available.height + 0.5,
+                            "{fixture} {caption}: {metrics:?} in {available:?}"
+                        );
+                    }
+                    for x in [rect.x, rect.x + rect.width] {
+                        for y in [rect.y, rect.y + rect.height] {
+                            assert!(
+                                (x - center[0]).hypot(y - center[1]) < bounds.width / 2.0,
+                                "{fixture}: {rect:?} crosses the rim"
+                            );
+                        }
+                    }
+                    for &other in &rects {
+                        assert!(
+                            !rects_overlap(rect, other, 0.0),
+                            "{fixture}: {rect:?} overlaps {other:?}"
+                        );
+                    }
+                    rects.push(rect);
+                }
+                *ui.text_cache() = text;
+
+                let root = ui.root();
+                let control = ui.base.control(wheel).unwrap();
+                let radians = (angle as f32).to_radians();
+                assert!(ui.tree.set_focus_in(root, wheel));
+                assert_eq!(
+                    ui.base.aim_radial_menu(
+                        &mut ui.tree,
+                        root,
+                        SeatId::PRIMARY,
+                        control,
+                        [radians.cos(), radians.sin()],
+                        0.0
+                    ),
+                    Some(sectors[0])
+                );
+                ui.pump(Duration::ZERO).unwrap();
+                let hub = ui.tree.find_by_key(sectors[0], "radial-hub").unwrap();
+                let [caption]: [_; 1] = ui.tree.children(hub).try_into().unwrap();
+                assert_eq!(
+                    ui.tree.text_content(caption).unwrap().as_str(),
+                    "Deploy shield"
+                );
+                required_bounds(&ui, caption);
+                let hub_bounds = required_bounds(&ui, hub);
+                assert!((hub_bounds.x + hub_bounds.width / 2.0 - center[0]).abs() < 1.0);
+                assert!((hub_bounds.y + hub_bounds.height / 2.0 - center[1]).abs() < 1.0);
+                assert!(
+                    rects
+                        .into_iter()
+                        .all(|rect| !rects_overlap(rect, hub_bounds, 0.0))
+                );
+                if count == 8 && angle == 22 && scale == 2.0 {
+                    capture_fixture(&ui, "radial-8-rotated-2x.png");
+                }
+                assert_layout(&mut ui, size, scale, &fixture);
+            }
+        }
+    }
+}
+
+#[test]
+fn keybind_recapture_retires_the_cancel_notice_and_its_description() {
+    let source = r#"@fret(1)
+import { KeybindCapture } from "@fret_ui/hud_recipes/keybind_capture.fret"
+extern readonly capturing: Bool
+extern readonly conflict: String
+action cancelled()
+
+export component Scene() {
+    KeybindCapture &capture(capturing: capturing, conflict: conflict) {
+        on cancel => emit cancelled()
+    }
+}
+"#;
+    for reduced_motion in [false, true] {
+        let mut store = DataStore::new();
+        let capturing = store.path("capturing");
+        let conflict = store.path("conflict");
+        assert!(store.set(capturing, false.into()));
+        assert!(store.set(conflict, "".into()));
+        let mut ui = mount_cpu_scene_with(
+            source,
+            ViewportMetrics::new([440.0, 144.0]),
+            Direction::Ltr,
+            1.0,
+            store,
+            reduced_motion,
+        );
+        let trigger = only(&ui, Finder::Label("Interact: Key(E)"));
+        let capture = ui.mounted().unwrap().named_node("capture").unwrap();
+        let control = ui.base.control(capture).unwrap();
+        let arm = |ui: &mut FretTester| {
+            ui.by_role(Role::Button, "Interact: Key(E)")
+                .invoke()
+                .unwrap();
+            assert!(ui.base.input_capture_is_armed(control));
+            assert!(ui.store.set(capturing, true.into()));
+            ui.pump(Duration::ZERO).unwrap();
+            ui.pump(Duration::from_millis(1)).unwrap();
+            assert_eq!(
+                only(ui, Finder::Label("Interact: Press a key or button")),
+                trigger
+            );
+            assert!(
+                ui.tree
+                    .semantic_node(trigger)
+                    .unwrap()
+                    .described_by
+                    .is_none()
+            );
+        };
+        arm(&mut ui);
+        key_down(&mut ui, KeyCode::Escape);
+        assert_action(&mut ui, "cancelled", None);
+        assert!(ui.store.set(capturing, false.into()));
+        ui.pump(Duration::ZERO).unwrap();
+        let notice = required_text(&ui, "Capture cancelled");
+        assert_eq!(
+            ui.tree.semantic_node(trigger).unwrap().described_by,
+            Some(notice)
+        );
+
+        arm(&mut ui);
+        assert!(
+            find_plain_text(&ui.tree, "Capture cancelled").is_none(),
+            "reduced motion: {reduced_motion}"
+        );
+        assert!(ui.store.set(capturing, false.into()));
+        ui.pump(Duration::ZERO).unwrap();
+        assert!(
+            find_plain_text(&ui.tree, "Capture cancelled").is_none(),
+            "reduced motion: {reduced_motion}"
+        );
+        assert!(
+            ui.tree
+                .semantic_node(trigger)
+                .unwrap()
+                .described_by
+                .is_none()
+        );
+
+        key_down(&mut ui, KeyCode::Escape);
+        assert_action(&mut ui, "cancelled", None);
+        assert!(ui.store.set(conflict, "Already bound to Jump".into()));
+        ui.pump(Duration::ZERO).unwrap();
+        let status = required_text(&ui, "Already bound to Jump");
+        assert_eq!(
+            ui.tree.semantic_node(trigger).unwrap().described_by,
+            Some(status)
+        );
+        assert!(find_plain_text(&ui.tree, "Capture cancelled").is_none());
+        arm(&mut ui);
+        assert!(find_plain_text(&ui.tree, "Already bound to Jump").is_none());
+    }
+}
+
+#[test]
+fn hud_safe_frame_insets_preserve_physical_edges_with_asymmetric_safe_areas() {
+    for (profile, band, inset) in [
+        ("Desktop", "Action", 0.0),
+        ("Handheld", "Action", 0.0),
+        ("Tv", "Title", 0.05),
+    ] {
+        let source = format!(
+            r##"@fret(1)
+import {{ HudSafeFrame }} from "@fret_ui/game"
+extern readonly use_safe_area: Bool
+
+export component Scene() {{
+    stack(w: 480dp, h: 300dp) {{
+        HudSafeFrame(viewport: .{profile}, band: .{band}, respect_safe_area: use_safe_area) {{
+            fill content {{ frame(w: 100%, h: 100%, bg: #afe) }}
+        }}
+    }}
+}}
+"##
+        );
+        let mut viewport = ViewportMetrics::new([480.0, 300.0]);
+        viewport.safe_area = Edges {
+            left: 43.0,
+            right: 9.0,
+            top: 21.0,
+            bottom: 37.0,
+        };
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let mut store = DataStore::new();
+            let use_safe_area = store.path("use_safe_area");
+            assert!(store.set(use_safe_area, true.into()));
+            let mut ui = mount_cpu_scene_with(&source, viewport, direction, 1.0, store, true);
+            for physical in [true, false] {
+                if !physical {
+                    assert!(ui.store.set(use_safe_area, false.into()));
+                    ui.pump(Duration::ZERO).unwrap();
+                }
+                let safe = only(&ui, Finder::Key("game-safe-inner"));
+                let actual = required_bounds(&ui, safe);
+                let [w, h] = viewport.size;
+                let area = if physical {
+                    viewport.safe_area
+                } else {
+                    Edges::default()
+                };
+                let w = w - area.left - area.right;
+                let h = h - area.top - area.bottom;
+                let expected = [
+                    area.left + w * inset,
+                    area.top + h * inset,
+                    w * (1.0 - 2.0 * inset),
+                    h * (1.0 - 2.0 * inset),
+                ];
+                for (actual, expected) in [actual.x, actual.y, actual.width, actual.height]
+                    .into_iter()
+                    .zip(expected)
+                {
+                    assert!(
+                        (actual - expected).abs() <= 0.5,
+                        "{profile}, {direction:?}, physical {physical}: {actual} != {expected}"
+                    );
+                }
+                assert_layout(&mut ui, [480, 300], 1.0, profile);
+            }
+        }
+    }
+}
+
+#[test]
+fn inventory_grid_forwards_selected_details_and_activation_status() {
+    let source = r#"@fret(1)
+import { InventoryGrid, InventorySlot } from "@fret_ui/game"
+extern readonly equipped: RowKey?
+extern readonly legacy: List<InventorySlot>
+action equip(RowKey)
+
+export component Scene() {
+    col(gap: 8dp) {
+        InventoryGrid(slots: legacy)
+        InventoryGrid(selected: equipped, slot_views: [
+            { item: { id: 1u64, label: "Relay", rarity: .Rare }, show_rarity: true, details: "Equipped relay" },
+            { item: { id: 2u64, label: "Ward" }, cooldown: 0.5, insufficient_resource: true, allow_cooldown_queue: true },
+            { item: { id: 3u64, label: "Beacon" }, details: "Signals allies", cooldown: 0.4, allow_cooldown_queue: true },
+            { item: { id: 4u64, label: "Dash" }, cooldown: 0.8 },
+        ]) {
+            on activate(id) => emit equip(id)
+        }
+    }
+}
+"#;
+    let mut store = DataStore::new();
+    let equipped = store.path("equipped");
+    let legacy = store.path("legacy");
+    let old_card = UiValue::Object(Arc::new(
+        [
+            ("id".into(), 5u64.into()),
+            ("label".into(), "Wrench".into()),
+            ("quantity".into(), 2i64.into()),
+            ("rarity".into(), 0u64.into()),
+            ("disabled".into(), false.into()),
+        ]
+        .into_iter()
+        .collect(),
+    ));
+    assert!(store.set(legacy, vec![old_card].into()));
+    assert!(store.set(equipped, 1u64.into()));
+    let mut ui = mount_cpu_scene_with(
+        source,
+        ViewportMetrics::new([500.0, 320.0]),
+        Direction::Ltr,
+        1.0,
+        store,
+        true,
+    );
+    let button = |label| Finder::Label(label).and(Finder::Role(SemanticsRole::Button));
+    required_bounds(&ui, only(&ui, button("Wrench")));
+    required_text(&ui, "×2");
+    let relay = only(&ui, button("Relay, ▲ Rare"));
+    let beacon = only(&ui, button("Beacon, Cooldown, queue available"));
+    for label in ["Ward, Insufficient resource", "Dash, Cooldown"] {
+        assert!(
+            ui.tree
+                .semantic_flags(only(&ui, button(label)))
+                .contains(SemanticsFlags::DISABLED)
+        );
+        assert!(ui.by_role(Role::Button, label).invoke().is_err());
+    }
+    required_text(&ui, "▲ Rare");
+    required_text(&ui, "OOM");
+    required_text(&ui, "Equipped relay");
+    assert!(ui.tree.pseudo_state(relay).contains(PseudoState::SELECTED));
+    ui.by_role(Role::Button, "Beacon, Cooldown, queue available")
+        .invoke()
+        .unwrap();
+    assert_action(&mut ui, "equip", Some(3u64.into()));
+    assert!(ui.tree.pseudo_state(relay).contains(PseudoState::SELECTED));
+    assert!(!ui.tree.pseudo_state(beacon).contains(PseudoState::SELECTED));
+    assert!(ui.store.set(equipped, 3u64.into()));
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(!ui.tree.pseudo_state(relay).contains(PseudoState::SELECTED));
+    assert!(ui.tree.pseudo_state(beacon).contains(PseudoState::SELECTED));
+    assert!(find_plain_text(&ui.tree, "Equipped relay").is_none());
+    required_text(&ui, "Signals allies");
+    assert_layout(&mut ui, [500, 320], 1.0, "inventory grid");
+}
+
+fn save_capture(image: &RgbaImage, name: &str) {
+    if let Some(dir) = std::env::var_os("FRET_CRAFT_CAPTURE_DIR") {
+        image
+            .save_png(&std::path::PathBuf::from(dir).join(name))
+            .unwrap();
+    }
+}
+
+fn capture_fixture(ui: &FretTester, name: &str) {
+    if std::env::var_os("FRET_CRAFT_CAPTURE_DIR").is_some() {
+        let image = CpuGoldenRenderer::default().capture(ui).unwrap().image;
+        save_capture(&image, name);
+    }
+}
+
+fn luminance([r, g, b, a]: [u8; 4]) -> f32 {
+    let color = Color::from_srgb8(r, g, b, a);
+    0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
+}
+
+fn contrast(a: f32, b: f32) -> f32 {
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[test]
+fn standalone_vitals_and_resource_labels_have_contrast_over_white() {
+    let size = [408, 300];
+    for (theme, name) in [("null", "default"), ("hud_high_contrast", "high-contrast")] {
+        let source = format!(
+            r##"@fret(1)
+import {{ VitalBar, hud_high_contrast }} from "@fret_ui/game"
+import {{ ResourceBar }} from "@fret_ui/hud_recipes/resource_bar.fret"
+
+export component Scene() {{
+    col(w: 100%, h: 100%, bg: #fff, pad: 12dp, gap: 12dp) @theme(apply: {theme}) {{
+        VitalBar(label: "Hull", readout: "86 / 100", current: 0.86, w: 228dp)
+        VitalBar(label: "Critical armor", readout: "18 / 100", current: 0.18, w: 228dp)
+        ResourceBar(label: "Reserve", readout: "32 / 100", current: 0.32, w: 228dp)
+        col(w: 244dp, bg: #111, pad: 8dp, gap: 8dp) {{
+            VitalBar(label: "Panel vitals", current: 0.4, backing: false)
+            ResourceBar(label: "Panel reserve", current: 0.4, backing: false)
+        }}
+    }}
+}}
+"##
+        );
+        let mut ui = mount_cpu_scene(&source, size, Direction::Ltr, 1.0);
+        let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+        assert_layout(&mut ui, size, 1.0, name);
+        assert_eq!(image.pixel(3, 3), Some([255; 4]));
+        for caption in [
+            "Hull",
+            "86 / 100",
+            "Critical armor",
+            "18 / 100",
+            "Reserve",
+            "32 / 100",
+        ] {
+            let label = required_text(&ui, caption);
+            let bar = ui.tree.parent(ui.tree.parent(label).unwrap()).unwrap();
+            let rect = required_bounds(&ui, label);
+            let backing = required_bounds(&ui, bar);
+            let alpha = ui.tree.style(bar).unwrap().background.a;
+            assert!(alpha > 0.0 && (alpha == 1.0) == (name == "high-contrast"));
+            let bg = luminance(
+                image
+                    .pixel(
+                        (backing.x + 5.0) as u32,
+                        (rect.y + rect.height / 2.0) as u32,
+                    )
+                    .unwrap(),
+            );
+            let mut brightest: f32 = 0.0;
+            for y in rect.y.ceil() as u32..(rect.y + rect.height).floor() as u32 {
+                for x in rect.x.ceil() as u32..(rect.x + rect.width).floor() as u32 {
+                    brightest = brightest.max(luminance(image.pixel(x, y).unwrap()));
+                }
+            }
+            let ratio = contrast(brightest, bg);
+            assert!(
+                brightest > bg && ratio >= 4.5,
+                "{name} {caption}: {ratio:.2}:1"
+            );
+        }
+        for caption in ["Panel vitals", "Panel reserve"] {
+            let label = required_text(&ui, caption);
+            let bar = ui.tree.parent(ui.tree.parent(label).unwrap()).unwrap();
+            assert_eq!(ui.tree.style(bar).unwrap().background.a, 0.0);
+        }
+        save_capture(&image, &format!("bright-hud-{name}.png"));
+    }
+}
+
+#[test]
+fn color_picker_dual_stroke_is_visible_over_the_gradient_and_matching_swatch() {
+    let size = [450, 500];
+    for palette in ["studio_light", "studio_dark", "studio_high_contrast"] {
+        for (body, finder, sample, name) in [
+            (
+                r#"ColorPickerPopover(
+                    w: 248dp, open: true,
+                    picker_view: { linear: $StudioTokens.border.focus, plane_color: $StudioTokens.border.focus,
+                        plane_x: 50%, plane_y: 50% },
+                )"#,
+                Finder::Key("color-picker-sv"),
+                &[0.2, 0.8][..],
+                "plane",
+            ),
+            (
+                r#"ColorPickerPalette(w: 248dp, swatches: { saved: [{ id: 1u64, label: "Focus match",
+                    display: $StudioTokens.border.focus, color: $StudioTokens.border.focus }] })"#,
+                Finder::Label("Focus match").and(Finder::Role(SemanticsRole::Button)),
+                &[0.5][..],
+                "swatch",
+            ),
+        ] {
+            let source = format!(
+                r#"@fret(1)
+import {{ ColorPickerPalette, ColorPickerPopover, StudioTokens, {palette} }} from "@fret_ui/studio"
+export component Scene() {{
+    col(w: 100%, h: 100%, pad: 16dp, bg: $StudioTokens.surface.panel) @theme(apply: {palette}) {{
+        {body}
+    }}
+}}
+"#
+            );
+            let mut ui = mount_cpu_scene(&source, size, Direction::Ltr, 1.0);
+            let target = only(&ui, finder);
+            let stroke = ui.tree.find_by_key(target, "picker-focus-stroke").unwrap();
+            assert_eq!(ui.tree.style(stroke).unwrap().opacity, 0.0);
+            assert_eq!(
+                ui.tree.style(stroke).unwrap().pointer_filter,
+                PointerFilter::IgnoreTree
+            );
+            let rect = required_bounds(&ui, stroke);
+            let mut renderer = CpuGoldenRenderer::default();
+            let rest = renderer.capture(&ui).unwrap().image;
+            assert!(ui.tree.set_focus_in(ui.root(), target));
+            key_down(&mut ui, KeyCode::Character("q".into()));
+            assert!(
+                ui.tree
+                    .pseudo_state(target)
+                    .contains(PseudoState::FOCUS_VISIBLE)
+            );
+            assert_eq!(ui.tree.style(stroke).unwrap().opacity, 1.0);
+            let focused = renderer.capture(&ui).unwrap().image;
+            assert_eq!(required_bounds(&ui, stroke), rect);
+            for &position in sample {
+                let x = (rect.x + rect.width * position) as u32;
+                for y in [
+                    rect.y.ceil() as u32,
+                    (rect.y + rect.height).floor() as u32 - 5,
+                ] {
+                    let mut cue: f32 = 0.0;
+                    for y in y..y + 5 {
+                        let after = luminance(focused.pixel(x, y).unwrap());
+                        let before = luminance(rest.pixel(x, y).unwrap());
+                        cue = cue.max(contrast(before, after));
+                    }
+                    assert!(cue >= 3.0, "{palette} {name} ({x}, {y}): {cue:.2}:1");
+                }
+            }
+            save_capture(&focused, &format!("color-picker-{name}-{palette}.png"));
+        }
     }
 }

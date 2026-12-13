@@ -40,6 +40,15 @@ export struct InventorySlot {
     disabled: Bool = false
 }
 
+export struct InventorySlotView {
+    item: InventorySlot
+    show_rarity: Bool = false
+    details: String = ""
+    cooldown: Number = 0.0
+    insufficient_resource: Bool = false
+    allow_cooldown_queue: Bool = false
+}
+
 export component InventorySlotCard(
     id: RowKey = 0u64,
     label: String = "Empty",
@@ -119,9 +128,33 @@ export component InventorySlotCard(
     }
 }
 
+component InventoryGridCard(view: InventorySlotView, selected: RowKey?, card_width: Length) {
+    event activate(RowKey)
+
+    InventorySlotCard(
+        id: view.item.id,
+        label: view.item.label,
+        quantity: view.item.quantity,
+        rarity: view.item.rarity,
+        selected: selected == view.item.id,
+        disabled: view.item.disabled,
+        show_rarity: view.show_rarity,
+        details: view.details,
+        cooldown: view.cooldown,
+        insufficient_resource: view.insufficient_resource,
+        allow_cooldown_queue: view.allow_cooldown_queue,
+        w: clamp(0dp, 100%, card_width),
+    ) {
+        on activate => emit self::activate(view.item.id)
+    }
+}
+
+/// Supply `slot_views` for cards with live details or activation status.
 export component InventoryGrid(
     slots: List<InventorySlot> = [],
     label: String = "Inventory",
+    selected: RowKey? = null,
+    slot_views: List<InventorySlotView>? = null,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     event activate(RowKey)
@@ -138,17 +171,21 @@ export component InventoryGrid(
         hit: .passthrough,
         ...root,
     ) as export part root: Skin<Paint> {
-        for item in slots key item.id {
-            InventorySlotCard(
-                id: item.id,
-                label: item.label,
-                quantity: item.quantity,
-                rarity: item.rarity,
-                selected: false,
-                disabled: item.disabled,
-                w: clamp(0dp, 100%, card_width),
-            ) {
-                on activate => emit self::activate(item.id)
+        if let views = slot_views {
+            for view in views key view.item.id {
+                InventoryGridCard(view: view, selected: selected, card_width: card_width) {
+                    on activate(id) => emit self::activate(id)
+                }
+            }
+        } else {
+            for item in slots key item.id {
+                InventoryGridCard(
+                    view: { item: item },
+                    selected: selected,
+                    card_width: card_width,
+                ) {
+                    on activate(id) => emit self::activate(id)
+                }
             }
         }
     }

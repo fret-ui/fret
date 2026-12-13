@@ -3,7 +3,7 @@ import { GameTokens } from "../tokens.fret"
 
 import { GameViewportTokens } from "../themes/desktop.fret"
 
-import { HudFill, HudPanelSkin, HudTypography } from "./primitives.fret"
+import { HudFill, HudPanelSkin, HudReadoutSkin } from "./primitives.fret"
 
 export enum ResourceKind { Health, Mana, Stamina, Shield }
 
@@ -50,6 +50,7 @@ component VitalTrack(
     }
 }
 
+/// Set `backing` to false when the readout already sits on an opaque HUD panel.
 export component VitalBar(
     label: String = "Health",
     kind: ResourceKind = .Health,
@@ -58,6 +59,7 @@ export component VitalBar(
     shield: Number = 0.0,
     readout: String = "",
     segmented: Bool = false,
+    backing: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     let fraction = clamp(0.0, current, 1.0)
@@ -65,7 +67,7 @@ export component VitalBar(
     let critical = kind == .Health && fraction <= 0.25
     let ink = critical ? $GameTokens.signal.danger : resource_ink(kind)
     col &vital(
-        skin: HudTypography,
+        skin: HudReadoutSkin(backing: backing),
         gap: $GameTokens.space_xs * $GameViewportTokens.scale,
         hit: .none,
         role: .progressbar,

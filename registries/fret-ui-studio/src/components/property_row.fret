@@ -108,12 +108,14 @@ component PropertyActionButton(
 export component PropertyRow(
     label: String = "Property",
     label_indent: Length = 0dp,
+    // The override marker and reset affordance describe stored overrides.
     overridden: Bool = false,
     modified: Bool = false,
     keyframe_state: KeyframeState = .None,
     read_only: Bool = false,
     disabled: Bool = false,
     reason: String = "",
+    // Mixed consensus describes the values across the selection.
     mixed: Bool = false,
     can_reset: Bool = false,
     can_keyframe: Bool = false,
