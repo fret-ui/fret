@@ -386,29 +386,41 @@ InspectorSection(label: "Controlled", expanded <=> inspector_expanded) {
     );
 }
 
-#[test]
-fn studio_dock_hover_survives_widget_reconciliation() {
+fn assert_studio_dock_hover_survives_reconciliation(palette: &str) {
     let mut pack = RegistryFixture::read("studio");
-    for palette in ["dark", "light", "high-contrast"] {
-        let mut tester = mount_gallery(studio_workspace(&mut pack, palette), STUDIO_SIZE, false);
-        let finder = Finder::Label("Timeline").and(Finder::Role(SemanticsRole::Tab));
-        let [tab] = finder.find(&tester.snapshot()).try_into().unwrap();
-        let idle = tester.tree.style(tab).unwrap().background;
-        tester.hover(&finder, true).unwrap();
-        tester.pump(Duration::ZERO).unwrap();
-        tester.pump(Duration::from_millis(30)).unwrap();
-        let hovered = registry_palette("studio", palette)("$surface.hover");
-        let intermediate = tester.tree.style(tab).unwrap().background;
-        assert_ne!(intermediate, idle, "{palette}");
-        assert_ne!(intermediate, hovered, "{palette}");
-        // DockTabSkin's hover transition runs for 90 ms.
-        tester.pump(Duration::from_millis(60)).unwrap();
-        assert_eq!(
-            tester.tree.style(tab).unwrap().background,
-            hovered,
-            "{palette}"
-        );
-    }
+    let mut tester = mount_gallery(studio_workspace(&mut pack, palette), STUDIO_SIZE, false);
+    let finder = Finder::Label("Timeline").and(Finder::Role(SemanticsRole::Tab));
+    let [tab] = finder.find(&tester.snapshot()).try_into().unwrap();
+    let idle = tester.tree.style(tab).unwrap().background;
+    tester.hover(&finder, true).unwrap();
+    tester.pump(Duration::ZERO).unwrap();
+    tester.pump(Duration::from_millis(30)).unwrap();
+    let hovered = registry_palette("studio", palette)("$surface.hover");
+    let intermediate = tester.tree.style(tab).unwrap().background;
+    assert_ne!(intermediate, idle, "{palette}");
+    assert_ne!(intermediate, hovered, "{palette}");
+    // DockTabSkin's hover transition runs for 90 ms.
+    tester.pump(Duration::from_millis(60)).unwrap();
+    assert_eq!(
+        tester.tree.style(tab).unwrap().background,
+        hovered,
+        "{palette}"
+    );
+}
+
+#[test]
+fn studio_dark_dock_hover_survives_widget_reconciliation() {
+    assert_studio_dock_hover_survives_reconciliation("dark");
+}
+
+#[test]
+fn studio_light_dock_hover_survives_widget_reconciliation() {
+    assert_studio_dock_hover_survives_reconciliation("light");
+}
+
+#[test]
+fn studio_high_contrast_dock_hover_survives_widget_reconciliation() {
+    assert_studio_dock_hover_survives_reconciliation("high-contrast");
 }
 
 #[test]

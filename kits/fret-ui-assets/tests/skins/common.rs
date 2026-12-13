@@ -54,6 +54,7 @@ impl TreeChangeHandler for IgnoreChanges {
 #[track_caller]
 pub(super) fn mount_app_fixture(
     palette: &str,
+    imports: &str,
     declarations: &str,
     body: &str,
     (width, height): (f32, f32),
@@ -62,7 +63,8 @@ pub(super) fn mount_app_fixture(
     let palette_module = palette.replace('-', "_");
     let source = format!(
         r#"@fret(1)
-import "@fret_ui/app"
+{imports}
+import {{ AppTokens }} from "@fret_ui/app/themes/light.fret"
 import {{ {palette_module} }} from "@fret_ui/app/themes/{palette_module}.fret"
 {declarations}
 export component Fixture() {{

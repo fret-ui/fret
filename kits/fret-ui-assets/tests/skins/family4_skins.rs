@@ -1,4 +1,7 @@
-use std::time::Duration;
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
 use fret_a11y::{Accessibility, ActionResult, GraftTarget, accesskit};
@@ -8,7 +11,7 @@ use fret_core::{
     semantics::{SemanticsActions, SemanticsRole},
     text::TextLayoutCache,
 };
-use fret_data::UiValue;
+use fret_data::{UiValue, patch::MountOptions};
 use fret_test::{FretTester, ddmin};
 
 use super::common::{key, record};
@@ -178,19 +181,27 @@ export component Main() {
 "#;
 
 fn mount(source: &'static str, orientation: &str) -> FretTester {
-    let blueprint = crate::package_fixtures::fixture(source);
-    if source == APP {
-        let diagnostics = blueprint
-            .clone()
-            .compile(fret_base::CONTROL_TAGS)
-            .unwrap()
-            .analyze();
-        assert!(
-            diagnostics.errors.is_empty(),
-            "strict menu schema: {:?}",
-            diagnostics.errors
-        );
-    }
+    static APP_MODULE: OnceLock<Arc<fret_data::patch::CompiledModule>> = OnceLock::new();
+    static STUDIO_MODULE: OnceLock<Arc<fret_data::patch::CompiledModule>> = OnceLock::new();
+    static INDEPENDENT_MODULE: OnceLock<Arc<fret_data::patch::CompiledModule>> = OnceLock::new();
+    let compile = || {
+        let module = crate::package_fixtures::compile(source, fret_base::CONTROL_TAGS);
+        if source == APP {
+            let diagnostics = module.analyze();
+            assert!(
+                diagnostics.errors.is_empty(),
+                "strict menu schema: {:?}",
+                diagnostics.errors
+            );
+        }
+        module
+    };
+    let module = match source {
+        APP => Arc::clone(APP_MODULE.get_or_init(compile)),
+        STUDIO => Arc::clone(STUDIO_MODULE.get_or_init(compile)),
+        INDEPENDENT => Arc::clone(INDEPENDENT_MODULE.get_or_init(compile)),
+        _ => compile(),
+    };
     let mut store = fret_data::DataStore::new();
     let items = if source == STUDIO {
         [
@@ -243,12 +254,12 @@ fn mount(source: &'static str, orientation: &str) -> FretTester {
         let path = store.path(key);
         assert!(store.set(path, value));
     }
-    let mut ui = FretTester::mount_with_store(
-        blueprint,
+    let mut ui = FretTester::mount_compiled(
+        module,
         "Main",
         (620.0, 430.0),
-        fret_base::CONTROL_TAGS,
         store,
+        MountOptions::default(),
     )
     .unwrap();
     ui.pump(Duration::ZERO).unwrap();
@@ -783,8 +794,7 @@ fn replay(source: &'static str, orientation: &str, ops: &[UiOp]) -> Result<(), &
     Ok(())
 }
 
-#[test]
-fn official_and_independent_skins_replay_family_controls_in_a_live_accesskit_consumer() {
+fn replay_family_controls_in_live_accesskit(skin: &str, source: &'static str) {
     let sequence = [
         UiOp::Radial,
         UiOp::Toolbar,
@@ -798,28 +808,37 @@ fn official_and_independent_skins_replay_family_controls_in_a_live_accesskit_con
         UiOp::Escape,
         UiOp::Open,
     ];
-    for (skin, source) in [
-        ("App", APP),
-        ("Studio", STUDIO),
-        ("Independent", INDEPENDENT),
-    ] {
-        for orientation in ["horizontal", "vertical"] {
-            let mut seed = 129_u32;
-            for round in 0..5 {
-                let mut ops = sequence.to_vec();
-                if round != 0 {
-                    for index in (1..ops.len()).rev() {
-                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                        ops.swap(index, seed as usize % (index + 1));
-                    }
+    for orientation in ["horizontal", "vertical"] {
+        let mut seed = 129_u32;
+        for round in 0..5 {
+            let mut ops = sequence.to_vec();
+            if round != 0 {
+                for index in (1..ops.len()).rev() {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    ops.swap(index, seed as usize % (index + 1));
                 }
-                if let Err(issue) = replay(source, orientation, &ops) {
-                    let minimal = ddmin(&ops, |ops| replay(source, orientation, ops) == Err(issue));
-                    panic!("{skin} {orientation}: {issue}: {minimal:?}");
-                }
+            }
+            if let Err(issue) = replay(source, orientation, &ops) {
+                let minimal = ddmin(&ops, |ops| replay(source, orientation, ops) == Err(issue));
+                panic!("{skin} {orientation}: {issue}: {minimal:?}");
             }
         }
     }
+}
+
+#[test]
+fn app_skin_replays_controls_in_a_live_accesskit_consumer() {
+    replay_family_controls_in_live_accesskit("App", APP);
+}
+
+#[test]
+fn studio_skin_replays_controls_in_a_live_accesskit_consumer() {
+    replay_family_controls_in_live_accesskit("Studio", STUDIO);
+}
+
+#[test]
+fn independent_skin_replays_controls_in_a_live_accesskit_consumer() {
+    replay_family_controls_in_live_accesskit("Independent", INDEPENDENT);
 }
 
 #[test]

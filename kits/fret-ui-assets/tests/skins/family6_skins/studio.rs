@@ -24,11 +24,11 @@ export component Main() {
 }
 "#,
     );
-    let select = crate::common::unique(
+    let select = crate::skins::common::unique(
         &ui,
         Finder::Role(SemanticsRole::Button).and(Finder::Label("Mesh")),
     );
-    let expand = crate::common::unique(
+    let expand = crate::skins::common::unique(
         &ui,
         Finder::Role(SemanticsRole::Button).and(Finder::Label("Expand Mesh")),
     );

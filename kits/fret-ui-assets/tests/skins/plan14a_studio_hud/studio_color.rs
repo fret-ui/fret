@@ -17,7 +17,7 @@ use fret_test::{Finder, FretTester};
 use super::{
     A11y, click, key, labelled, mount, mount_studio_inspector, point, pump, store, triggers,
 };
-use crate::common::{control_for_part, node, unique};
+use crate::skins::common::{control_for_part, node, unique};
 
 const COLOR_PICKER_IMPORTS: &str = r#"
 import "@fret_ui/studio/components/color_picker_popover.fret" as studio

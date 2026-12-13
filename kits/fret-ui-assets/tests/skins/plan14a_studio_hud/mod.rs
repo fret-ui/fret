@@ -4,7 +4,7 @@ mod inspector_enum;
 mod studio_color;
 mod studio_tools;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
 use fret_a11y::{Accessibility, GraftTarget, accesskit};
@@ -12,11 +12,14 @@ use fret_core::{
     InputEvent, KeyCode, KeyStroke, NodeId, PointerButton, PointerId, SeatId, UiAction, UiValue,
     input::PointerPhase, semantics::SemanticsRole, text::TextLayoutCache,
 };
-use fret_data::{DataStore, UiBlueprint, patch::CustomTagSpec};
+use fret_data::{
+    DataStore, UiBlueprint,
+    patch::{CompiledModule, CustomTagSpec, MountOptions},
+};
 use fret_inspector::{DocumentId, ModelInspectorParts, TargetId};
 use fret_test::FretTester;
 
-use crate::common::{inspector_model_types, inspector_store};
+use crate::skins::common::{inspector_model_types, inspector_store};
 
 const HUD: &[(&str, &[u8], &[u8])] = &[
     (
@@ -114,6 +117,10 @@ fn mount_with_cues(
     size: (f32, f32),
     cue: Option<&str>,
 ) -> FretTester {
+    mount_compiled(&compile_with_cues(imports, body, cue), store, size)
+}
+
+fn compile_with_cues(imports: &str, body: &str, cue: Option<&str>) -> Arc<CompiledModule> {
     let imports = imports.replacen("@fret(1)", "", 1);
     let source = format!(
         r#"
@@ -145,10 +152,22 @@ fn mount_with_cues(
     );
     let blueprint = load_with_cues(&source, cue);
     let tags = tags(ModelInspectorParts::TAG_SPEC);
-    let analysis = blueprint.clone().compile(&tags).unwrap().analyze();
+    let module = blueprint.compile(&tags).unwrap();
+    let analysis = module.analyze();
     assert!(analysis.errors.is_empty(), "{:?}", analysis.errors);
     assert!(analysis.warnings.is_empty(), "{:?}", analysis.warnings);
-    let mut ui = FretTester::mount_with_store(blueprint, "Main", size, &tags, store).unwrap();
+    module
+}
+
+fn mount_compiled(module: &Arc<CompiledModule>, store: DataStore, size: (f32, f32)) -> FretTester {
+    let mut ui = FretTester::mount_compiled(
+        Arc::clone(module),
+        "Main",
+        size,
+        store,
+        MountOptions::default(),
+    )
+    .unwrap();
     pump(&mut ui);
     ui
 }

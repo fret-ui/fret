@@ -2,12 +2,13 @@ use std::{path::PathBuf, time::Duration};
 
 use fret_data::UiValue;
 use fret_test::Finder;
-#[cfg(feature = "registry-goldens")]
-use fret_test::golden::{GoldenRenderer, GoldenTolerance};
+use fret_test::golden::GoldenTolerance;
 
 use crate::{
+    capture_gpu,
     fixtures::{RegistryFixture, mounted_path},
     gallery::{APP_SIZE, STUDIO_SIZE, mount_gallery, revision},
+    palette::{DUAL_SIZE, dual_registry},
 };
 
 pub(super) fn path(name: &str) -> PathBuf {
@@ -15,7 +16,6 @@ pub(super) fn path(name: &str) -> PathBuf {
 }
 
 fn compare_goldens(kind: &'static str, size: [u32; 2], cases: &[(&str, &str, bool)]) {
-    let mut renderer = GoldenRenderer::new().unwrap();
     let mut pack = RegistryFixture::read(kind);
     let prefix = format!("@fret_ui/{kind}/");
     for &(case, theme, rtl) in cases {
@@ -27,7 +27,7 @@ fn compare_goldens(kind: &'static str, size: [u32; 2], cases: &[(&str, &str, boo
             glyphs.iter().all(|glyph| glyph.key.glyph_id != 0),
             "{kind}/{case} contains a .notdef glyph"
         );
-        let capture = renderer.capture(&tester, size).unwrap();
+        let capture = capture_gpu(&tester, size).unwrap();
         assert!(capture.stats.draw_calls > 0 && capture.stats.glyph_instances > 0);
         capture
             .assert_golden(
@@ -102,7 +102,6 @@ export component Fixture() {
         .tree
         .parent(checkbox_glyph)
         .expect("Checkbox indicator frame");
-    let mut renderer = GoldenRenderer::new().unwrap();
 
     for (state, stroke_y, background_y) in
         [(UiValue::Bool(true), 8.0, 12.0), (UiValue::Null, 12.0, 8.0)]
@@ -121,9 +120,7 @@ export component Fixture() {
                 ) && tester.tree.style(child).is_some_and(|s| s.opacity > 0.5)
             })
             .expect("visible Checkbox glyph for current state");
-        let capture = renderer
-            .capture(&tester, SIZE.map(|side| side * 2))
-            .unwrap();
+        let capture = capture_gpu(&tester, SIZE.map(|side| side * 2)).unwrap();
         let red_at = |node, x: f32, y: f32| {
             let bounds = tester.tree.content_bounds(node).unwrap();
             let x = 2.0 * (bounds.x + x * bounds.width / 24.0);
@@ -149,4 +146,32 @@ pub(super) fn studio_goldens_use_srgb() {
             ("hc", "high-contrast", false),
         ],
     );
+}
+
+pub(super) fn dual_registry_goldens_keep_both_palettes_in_the_same_surface() {
+    let (mut tester, scheme, _) = dual_registry();
+    for (color_scheme, dark) in [("dark", true), ("light", false)] {
+        let _ = tester.store.set(scheme, dark.into());
+        tester.pump_until_settled().unwrap();
+        assert!(
+            tester
+                .draw_list()
+                .glyphs()
+                .iter()
+                .all(|glyph| glyph.key.glyph_id != 0)
+        );
+        let capture = capture_gpu(&tester, DUAL_SIZE).unwrap();
+        capture
+            .assert_golden(
+                &path(&format!(
+                    "../fret-test/tests/goldens/dual-{color_scheme}.png"
+                )),
+                GoldenTolerance {
+                    // Allows ±3 UNORM8 LSB variance between Apple Metal and Vulkan linear-to-sRGB ROP rounding.
+                    max_channel_delta: 3,
+                    max_differing_pixels: 32,
+                },
+            )
+            .unwrap();
+    }
 }

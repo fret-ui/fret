@@ -10,7 +10,7 @@ use fret_render::DrawList;
 use fret_test::{FretTester, golden::GoldenTolerance};
 use fret_tooling::oracle::OracleVerdict;
 
-use crate::fixtures::{
+use super::fixtures::{
     assert_gpu_and_cpu_parity, capture_gpu, maybe_save_artifact, mount_dynamic_scene,
 };
 

@@ -10,13 +10,13 @@ use fret_inspector::ModelInspectorParts;
 use fret_test::{Finder, FretTester};
 
 use super::{
-    A11y, LiveChanges, click, labelled, mount, mount_with_cues, point, pump, rows, store, tags,
-    triggers,
+    A11y, LiveChanges, click, compile_with_cues, labelled, mount, mount_compiled, point, pump,
+    rows, store, tags, triggers,
 };
 use crate::{
-    common::{node, unique},
     craft_harness::record,
     package_fixtures::part,
+    skins::common::{node, unique},
 };
 
 fn hud_item(component: &str, id: u64, text_key: &str, label: &str) -> UiValue {
@@ -159,151 +159,170 @@ fn collapsed_quest_completion_announces_once_and_progress_is_silent() {
     assert_eq!(objectives.find(&ui.snapshot()).len(), 1);
 }
 
+fn assert_hud_pointer_and_gamepad_agree(
+    item_type: &str,
+    official: &str,
+    minimal: &str,
+    target: &str,
+    action: &str,
+    payload: Option<UiValue>,
+) {
+    let imports = format!("{HUD_IMPORTS}\nextern readonly options: List<hud::{item_type}>");
+    for (imports, body) in [(imports.as_str(), official), ("", minimal)] {
+        let module = compile_with_cues(imports, body, None);
+        let make_ui = || {
+            mount_compiled(
+                &module,
+                store([("options", rows([hud_item(action, 1, "first", "First")]))]),
+                (400.0, 460.0),
+            )
+        };
+        let mut ui = make_ui();
+        let binding = if target == "Action wheel" {
+            radial_wheel(&ui, "Action wheel")
+        } else {
+            labelled(&ui, target)
+        };
+        let other = node(&ui, "other");
+        let second_seat = SeatId(3);
+        assert!(ui.tree.set_focus_for_seat(ui.root(), second_seat, other));
+        let a11y = A11y::new(&ui);
+        if target == "Action wheel" {
+            let [x, y] = point(&ui, binding);
+            for phase in [
+                PointerPhase::Down(PointerButton::Primary),
+                PointerPhase::Up(PointerButton::Primary),
+            ] {
+                ui.dispatch(phase.at(PointerId::Mouse, [x + 65.0, y]));
+            }
+            pump(&mut ui);
+        } else {
+            assert_eq!(a11y.node(binding).role(), accesskit::Role::Button);
+            click(&mut ui, binding);
+        }
+        let pointer = triggers(&mut ui);
+        assert_eq!(ui.tree.focused_for_seat(second_seat), Some(other));
+        let mut ui = make_ui();
+        let binding = if target == "Action wheel" {
+            radial_wheel(&ui, "Action wheel")
+        } else {
+            labelled(&ui, target)
+        };
+        let other = node(&ui, "other");
+        assert!(ui.tree.set_focus_for_seat(ui.root(), second_seat, other));
+        assert!(
+            ui.tree
+                .set_focus_for_seat(ui.root(), SeatId::PRIMARY, binding)
+        );
+        if target == "Action wheel" {
+            let control = ui.base.control(binding).unwrap();
+            let root = ui.root();
+            assert!(
+                ui.base
+                    .aim_radial_menu(
+                        &mut ui.tree,
+                        root,
+                        SeatId::PRIMARY,
+                        control,
+                        [1.0, 0.0],
+                        0.0
+                    )
+                    .is_some()
+            );
+        }
+        ui.dispatch(InputEvent::Confirm {
+            device: ActiveInputDevice::Gamepad,
+            seat: SeatId::PRIMARY,
+        });
+        pump(&mut ui);
+        let gamepad = triggers(&mut ui);
+        assert_eq!(
+            pointer,
+            [(action.into(), payload.clone(), SeatId::PRIMARY)],
+            "{target}"
+        );
+        assert_eq!(pointer, gamepad, "{target}");
+        assert_eq!(ui.tree.focused_for_seat(second_seat), Some(other));
+    }
+}
+
 #[test]
-fn hud_pointer_and_gamepad_agree_without_stealing_the_other_seat() {
-    for (item_type, official, minimal, target, action, payload) in [
-        (
-            "HotbarSlot",
-            r#"hud::Hotbar(slots: options, current: 1u64) {
+fn hotbar_pointer_and_gamepad_agree_without_stealing_the_other_seat() {
+    assert_hud_pointer_and_gamepad_agree(
+        "HotbarSlot",
+        r#"hud::Hotbar(slots: options, current: 1u64) {
     on activate(id) => emit activate(id)
 }"#,
-            r#"
+        r#"
 frame(role: .group) {
     button(a11y_label: "First", w: 64px, h: 40px, selected: true) {
         on click => emit activate(1u64)
     }
 }
 "#,
-            "First",
-            "activate",
-            Some(1_u64.into()),
-        ),
-        (
-            "DialogChoice",
-            r#"hud::DialogBox(speaker: "Guide", line: "Keep going.", choices: options) {
+        "First",
+        "activate",
+        Some(1_u64.into()),
+    );
+}
+
+#[test]
+fn dialog_box_pointer_and_gamepad_agree_without_stealing_the_other_seat() {
+    assert_hud_pointer_and_gamepad_agree(
+        "DialogChoice",
+        r#"hud::DialogBox(speaker: "Guide", line: "Keep going.", choices: options) {
     on choose(id) => emit choose(id)
 }"#,
-            r#"
+        r#"
 frame(role: .group) {
     button(a11y_label: "First", w: 64px, h: 40px) {
         on click => emit choose(1u64)
     }
 }
 "#,
-            "First",
-            "choose",
-            Some(1_u64.into()),
-        ),
-        (
-            "Quest",
-            r#"hud::QuestTracker(quests: options, show_track: true) {
+        "First",
+        "choose",
+        Some(1_u64.into()),
+    );
+}
+
+#[test]
+fn quest_tracker_pointer_and_gamepad_agree_without_stealing_the_other_seat() {
+    assert_hud_pointer_and_gamepad_agree(
+        "Quest",
+        r#"hud::QuestTracker(quests: options, show_track: true) {
     on track(id) => emit track(id)
 }"#,
-            r#"
+        r#"
 frame(role: .group) {
     button(a11y_label: "Track: First", w: 100px, h: 40px) {
         on click => emit track(1u64)
     }
 }
 "#,
-            "Track: First",
-            "track",
-            Some(1_u64.into()),
-        ),
-        (
-            "RadialItem",
-            r#"hud::RadialWheel(items: options) {
+        "Track: First",
+        "track",
+        Some(1_u64.into()),
+    );
+}
+
+#[test]
+fn radial_wheel_pointer_and_gamepad_agree_without_stealing_the_other_seat() {
+    assert_hud_pointer_and_gamepad_agree(
+        "RadialItem",
+        r#"hud::RadialWheel(items: options) {
     on select(id) => emit aim(id)
 }"#,
-            r#"
+        r#"
 radial_menu &wheel(key: "wheel", a11y_label: "Action wheel", w: 264px, h: 264px, value: null) {
     on change(value) => emit aim(value)
     frame(a11y_label: "First", item_key: "first", w: 64px, h: 40px) as part item
 }
 "#,
-            "Action wheel",
-            "aim",
-            Some("first".into()),
-        ),
-    ] {
-        let imports = format!("{HUD_IMPORTS}\nextern readonly options: List<hud::{item_type}>");
-        for (imports, body) in [(imports.as_str(), official), ("", minimal)] {
-            let make_ui = || {
-                mount(
-                    imports,
-                    body,
-                    store([("options", rows([hud_item(action, 1, "first", "First")]))]),
-                    (400.0, 460.0),
-                )
-            };
-            let mut ui = make_ui();
-            let binding = if target == "Action wheel" {
-                radial_wheel(&ui, "Action wheel")
-            } else {
-                labelled(&ui, target)
-            };
-            let other = node(&ui, "other");
-            let second_seat = SeatId(3);
-            assert!(ui.tree.set_focus_for_seat(ui.root(), second_seat, other));
-            let a11y = A11y::new(&ui);
-            if target == "Action wheel" {
-                let [x, y] = point(&ui, binding);
-                for phase in [
-                    PointerPhase::Down(PointerButton::Primary),
-                    PointerPhase::Up(PointerButton::Primary),
-                ] {
-                    ui.dispatch(phase.at(PointerId::Mouse, [x + 65.0, y]));
-                }
-                pump(&mut ui);
-            } else {
-                assert_eq!(a11y.node(binding).role(), accesskit::Role::Button);
-                click(&mut ui, binding);
-            }
-            let pointer = triggers(&mut ui);
-            assert_eq!(ui.tree.focused_for_seat(second_seat), Some(other));
-            let mut ui = make_ui();
-            let binding = if target == "Action wheel" {
-                radial_wheel(&ui, "Action wheel")
-            } else {
-                labelled(&ui, target)
-            };
-            let other = node(&ui, "other");
-            assert!(ui.tree.set_focus_for_seat(ui.root(), second_seat, other));
-            assert!(
-                ui.tree
-                    .set_focus_for_seat(ui.root(), SeatId::PRIMARY, binding)
-            );
-            if target == "Action wheel" {
-                let control = ui.base.control(binding).unwrap();
-                let root = ui.root();
-                assert!(
-                    ui.base
-                        .aim_radial_menu(
-                            &mut ui.tree,
-                            root,
-                            SeatId::PRIMARY,
-                            control,
-                            [1.0, 0.0],
-                            0.0
-                        )
-                        .is_some()
-                );
-            }
-            ui.dispatch(InputEvent::Confirm {
-                device: ActiveInputDevice::Gamepad,
-                seat: SeatId::PRIMARY,
-            });
-            pump(&mut ui);
-            let gamepad = triggers(&mut ui);
-            assert_eq!(
-                pointer,
-                [(action.into(), payload.clone(), SeatId::PRIMARY)],
-                "{target}"
-            );
-            assert_eq!(pointer, gamepad, "{target}");
-            assert_eq!(ui.tree.focused_for_seat(second_seat), Some(other));
-        }
-    }
+        "Action wheel",
+        "aim",
+        Some("first".into()),
+    );
 }
 
 fn radial_options() -> UiValue {
@@ -648,120 +667,135 @@ row(gap: 16px) {
     );
 }
 
-#[test]
-fn hud_cue_profiles_keep_haptics_and_seat_on_activation() {
+fn assert_hud_cue_profile(item_type: &str, call: &str, event: &str, label: &str) {
     const CUE: &str = "menu_select.wav";
     const CUE_ID: &str = "menu_select";
-    for (item_type, call, event, label) in [
-        (
-            "HotbarSlot",
-            "hud::Hotbar(slots: options",
-            "activate",
-            "East",
-        ),
-        (
-            "DialogChoice",
-            "hud::DialogBox(choices: options",
-            "choose",
-            "East",
-        ),
-        (
-            "Quest",
-            "hud::QuestTracker(quests: options, show_track: true",
-            "track",
-            "Track: East",
-        ),
-        (
-            "RadialItem",
-            "hud::RadialWheel(items: options, value: selection, size: 180",
-            "select",
-            "Action wheel",
-        ),
-    ] {
-        let imports = format!(
-            "{HUD_IMPORTS}\nextern readonly options: List<hud::{item_type}>\nextern selection: String"
+    let imports = format!(
+        "{HUD_IMPORTS}\nextern readonly options: List<hud::{item_type}>\nextern selection: String"
+    );
+    for configured in [false, true] {
+        let radial = label == "Action wheel";
+        let config = if configured {
+            format!(r#", feedback: {{ asset: "{CUE}", haptic: "light" }}"#)
+        } else {
+            String::new()
+        };
+        let module = compile_with_cues(
+            &imports,
+            &format!(
+                "{call}{config}) {{ on {event}(id) => emit {action}(id) }}",
+                action = if radial { "choose_radial" } else { "choose" }
+            ),
+            configured.then_some(CUE),
         );
-        for configured in [false, true] {
-            for gamepad in [false, true] {
-                let radial = label == "Action wheel";
-                let config = if configured {
-                    format!(r#", feedback: {{ asset: "{CUE}", haptic: "light" }}"#)
-                } else {
-                    String::new()
+        for gamepad in [false, true] {
+            let mut ui = mount_compiled(
+                &module,
+                store([
+                    ("options", rows([hud_item(event, 1, "east", "East")])),
+                    ("selection", "old".into()),
+                ]),
+                (400.0, 420.0),
+            );
+            let target = if radial {
+                radial_wheel(&ui, "Action wheel")
+            } else {
+                labelled(&ui, label)
+            };
+            let seat = if gamepad { SeatId(1) } else { SeatId::PRIMARY };
+            if gamepad && radial {
+                radial_confirm(&mut ui, target, seat, [1.0, 0.0]);
+            } else if gamepad {
+                assert!(ui.tree.set_focus_for_seat(ui.root(), seat, target));
+                ui.dispatch(InputEvent::Confirm {
+                    device: ActiveInputDevice::Gamepad,
+                    seat,
+                });
+            } else if radial {
+                radial_click(&mut ui, target, [45.0, 0.0]);
+            } else {
+                click(&mut ui, target);
+            }
+            let mut output = ui.take_output();
+            if radial {
+                let write = output
+                    .actions
+                    .iter()
+                    .find(|action| matches!(action, UiAction::Trigger { .. }))
+                    .unwrap();
+                let canonical = "east".into();
+                let path = ui.store.path("selection");
+                assert!(ui.store.set(path, UiValue::clone(&canonical)));
+                let revision = ui.store.revision(path).unwrap();
+                assert!(ui.acknowledge_base_write(
+                    write,
+                    fret_base::WriteOutcome::Accepted {
+                        canonical,
+                        revision
+                    }
+                ));
+                output.cues.extend(ui.take_output().cues);
+            }
+            if configured {
+                let [cue] = output.cues.as_slice() else {
+                    panic!("{label} gamepad={gamepad}: {:?}", output.cues);
                 };
-                let mut ui = mount_with_cues(
-                    &imports,
-                    &format!(
-                        "{call}{config}) {{ on {event}(id) => emit {action}(id) }}",
-                        action = if radial { "choose_radial" } else { "choose" }
-                    ),
-                    store([
-                        ("options", rows([hud_item(event, 1, "east", "East")])),
-                        ("selection", "old".into()),
-                    ]),
-                    (400.0, 420.0),
-                    configured.then_some(CUE),
+                assert_eq!(cue.cue.0.as_str(), CUE_ID);
+                assert_eq!(cue.haptic, fret_core::input::HapticKind::Light);
+                assert_eq!(cue.seat, seat);
+                assert_eq!(
+                    cue.trigger,
+                    if radial {
+                        fret_core::CueTrigger::ValueChange
+                    } else {
+                        fret_core::CueTrigger::Click
+                    }
                 );
-                let target = if radial {
-                    radial_wheel(&ui, "Action wheel")
-                } else {
-                    labelled(&ui, label)
-                };
-                let seat = if gamepad { SeatId(1) } else { SeatId::PRIMARY };
-                if gamepad && radial {
-                    radial_confirm(&mut ui, target, seat, [1.0, 0.0]);
-                } else if gamepad {
-                    assert!(ui.tree.set_focus_for_seat(ui.root(), seat, target));
-                    ui.dispatch(InputEvent::Confirm {
-                        device: ActiveInputDevice::Gamepad,
-                        seat,
-                    });
-                } else if radial {
-                    radial_click(&mut ui, target, [45.0, 0.0]);
-                } else {
-                    click(&mut ui, target);
-                }
-                let mut output = ui.take_output();
-                if radial {
-                    let write = output
-                        .actions
-                        .iter()
-                        .find(|action| matches!(action, UiAction::Trigger { .. }))
-                        .unwrap();
-                    let canonical = "east".into();
-                    let path = ui.store.path("selection");
-                    assert!(ui.store.set(path, UiValue::clone(&canonical)));
-                    let revision = ui.store.revision(path).unwrap();
-                    assert!(ui.acknowledge_base_write(
-                        write,
-                        fret_base::WriteOutcome::Accepted {
-                            canonical,
-                            revision
-                        }
-                    ));
-                    output.cues.extend(ui.take_output().cues);
-                }
-                if configured {
-                    let [cue] = output.cues.as_slice() else {
-                        panic!("{label} gamepad={gamepad}: {:?}", output.cues);
-                    };
-                    assert_eq!(cue.cue.0.as_str(), CUE_ID);
-                    assert_eq!(cue.haptic, fret_core::input::HapticKind::Light);
-                    assert_eq!(cue.seat, seat);
-                    assert_eq!(
-                        cue.trigger,
-                        if radial {
-                            fret_core::CueTrigger::ValueChange
-                        } else {
-                            fret_core::CueTrigger::Click
-                        }
-                    );
-                } else {
-                    assert!(output.cues.is_empty());
-                }
+            } else {
+                assert!(output.cues.is_empty());
             }
         }
     }
+}
+
+#[test]
+fn hotbar_cue_profile_keeps_haptics_and_seat_on_activation() {
+    assert_hud_cue_profile(
+        "HotbarSlot",
+        "hud::Hotbar(slots: options",
+        "activate",
+        "East",
+    );
+}
+
+#[test]
+fn dialog_box_cue_profile_keeps_haptics_and_seat_on_activation() {
+    assert_hud_cue_profile(
+        "DialogChoice",
+        "hud::DialogBox(choices: options",
+        "choose",
+        "East",
+    );
+}
+
+#[test]
+fn quest_tracker_cue_profile_keeps_haptics_and_seat_on_activation() {
+    assert_hud_cue_profile(
+        "Quest",
+        "hud::QuestTracker(quests: options, show_track: true",
+        "track",
+        "Track: East",
+    );
+}
+
+#[test]
+fn radial_wheel_cue_profile_keeps_haptics_and_seat_on_activation() {
+    assert_hud_cue_profile(
+        "RadialItem",
+        "hud::RadialWheel(items: options, value: selection, size: 180",
+        "select",
+        "Action wheel",
+    );
 }
 
 #[test]

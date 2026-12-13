@@ -2,8 +2,7 @@ mod contrast;
 mod inspector;
 mod layout;
 mod overlays;
-#[cfg(feature = "registry-goldens")]
-mod pixels;
+gpu_only! { mod pixels; }
 mod surface_updates;
 mod text_inputs;
 
@@ -23,7 +22,7 @@ use skrifa::{
 };
 use zeno::{Angle, Fill, Point, Transform, Verb, bounds as path_bounds};
 
-use crate::fixtures::{RegistryFixture, keyed, mount_registry_fixture, tags};
+use crate::fixtures::{keyed, mount_registry_fixture, tags};
 
 #[derive(Default)]
 struct ScaleContext {
@@ -70,23 +69,39 @@ const SIZE: [u32; 2] = [512, 384];
 const SCALE: f32 = 2.0;
 const TICK: Duration = Duration::from_millis(16);
 
-fn mount(registry: &'static str, theme: &str, body: &str, store: DataStore) -> FretTester {
-    mount_with_declarations(registry, theme, "", body, store)
+fn mount(
+    registry: &'static str,
+    theme: &str,
+    modules: &[&str],
+    body: &str,
+    store: DataStore,
+) -> FretTester {
+    mount_with_declarations(registry, theme, modules, "", body, store)
 }
 
 fn mount_with_declarations(
     registry: &'static str,
     theme: &str,
+    modules: &[&str],
     declarations: &str,
     body: &str,
     store: DataStore,
 ) -> FretTester {
-    mount_with_materials(registry, theme, declarations, body, store, Vec::new())
+    mount_with_materials(
+        registry,
+        theme,
+        modules,
+        declarations,
+        body,
+        store,
+        Vec::new(),
+    )
 }
 
 fn mount_with_materials(
     registry: &'static str,
     theme: &str,
+    modules: &[&str],
     declarations: &str,
     body: &str,
     store: DataStore,
@@ -106,11 +121,16 @@ fn mount_with_materials(
         ),
         _ => (theme.as_str(), "AppTokens"),
     };
+    let imports = modules
+        .iter()
+        .map(|name| format!("import \"@fret_ui/{registry}/components/{name}.fret\""))
+        .collect::<Vec<_>>()
+        .join("\n");
     let source = format!(
         r#"
         @fret(1)
 
-        import "@fret_ui/{registry}"
+        {imports}
         import {{ {theme_name} }} from "@fret_ui/{registry}/themes/{theme}.fret"
         import {{ {tokens} }} from "@fret_ui/{registry}/themes/{base_theme}.fret"
         {declarations}
@@ -130,9 +150,7 @@ fn mount_with_materials(
     if materials.is_empty() {
         mount_fixture(registry, source, store)
     } else {
-        let mut pack = RegistryFixture::read(registry);
-        pack.replace("fixture.fret", source);
-        let module = pack.load("fixture.fret").compile(&tags()).unwrap();
+        let module = crate::package_fixtures::compile(&source, &tags());
         let mut admission = fret_data::patch::MountAdmissionOptions::default();
         admission.mount.track_changes = true;
         admission.materials = materials;

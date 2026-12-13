@@ -27,9 +27,22 @@ stack(w: 0px, h: 0px, overflow: .clip, hit: .none, a11y: .decorative) {
 }
 "#;
 
+const IMPORTS: &str = r#"
+import "@fret_ui/app/components/button.fret"
+import "@fret_ui/app/components/checkbox.fret"
+import "@fret_ui/app/components/checkbox_group.fret"
+import "@fret_ui/app/components/radio_group.fret"
+import "@fret_ui/app/components/scroll_area.fret"
+import "@fret_ui/app/components/segmented_control.fret"
+import "@fret_ui/app/components/slider.fret"
+import "@fret_ui/app/components/switch.fret"
+import "@fret_ui/app/components/tabs.fret"
+import "@fret_ui/app/components/toggle.fret"
+"#;
+
 fn mount(palette: &str, declarations: &str, body: &str, store: DataStore) -> FretTester {
     let body = format!("{body}\n{VALUE_TOKENS}");
-    let mut ui = mount_app_fixture(palette, declarations, &body, (500.0, 630.0), store);
+    let mut ui = mount_app_fixture(palette, IMPORTS, declarations, &body, (500.0, 630.0), store);
     settle(&mut ui);
     ui
 }

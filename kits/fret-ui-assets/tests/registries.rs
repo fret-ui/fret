@@ -1,3 +1,13 @@
+// The visual QA scenarios are shared by both runners. Select the pixel probes by
+// test target so enabling registry-goldens never changes the CPU suite.
+macro_rules! gpu_only {
+    ($($tokens:tt)*) => {};
+}
+
+macro_rules! cpu_only {
+    ($($tokens:tt)*) => { $($tokens)* };
+}
+
 #[path = "registries/accessibility.rs"]
 mod accessibility;
 #[path = "registries/app_gallery.rs"]
@@ -14,13 +24,14 @@ mod component_behavior;
 mod cpu_preview;
 #[path = "fixtures/craft_harness.rs"]
 pub mod craft_harness;
+#[path = "fixtures/dynamic_scene.rs"]
+mod dynamic_scene;
+#[path = "registries/dynamic_state.rs"]
+mod dynamic_state;
 #[path = "registries/fixtures.rs"]
 mod fixtures;
 #[path = "registries/gallery.rs"]
 mod gallery;
-#[cfg(feature = "registry-goldens")]
-#[path = "registries/goldens.rs"]
-mod goldens;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "../../fret-test/tests/zag_matrix_app/live_access.rs"]
 mod live_access;
@@ -54,28 +65,17 @@ mod zag_studio_canvas;
 #[cfg(not(target_arch = "wasm32"))]
 use fixtures::{keyed, mount_registry_fixture, tags};
 
-// Keep the registry golden tests addressable by their existing exact names.
+#[path = "pixel_goldens/cpu.rs"]
+mod cpu_goldens;
+#[path = "craft_oracle/mod.rs"]
+mod craft_oracle_sweep;
+#[path = "pixel_goldens/fixture.rs"]
+mod pixel_fixture;
+mod skins;
+#[cfg(feature = "manifest-json")]
+#[path = "stories_catalog/mod.rs"]
+mod stories_catalog;
 
-#[cfg(feature = "registry-goldens")]
-#[test]
-fn app_goldens_use_srgb_without_missing_glyphs() {
-    goldens::app_goldens_use_srgb_without_missing_glyphs();
-}
-
-#[cfg(feature = "registry-goldens")]
-#[test]
-fn app_checkbox_states_and_toast_dismiss_render_visible_strokes() {
-    goldens::app_checkbox_states_and_toast_dismiss_render_visible_strokes();
-}
-
-#[cfg(feature = "registry-goldens")]
-#[test]
-fn dual_registry_goldens_keep_both_palettes_in_the_same_surface() {
-    palette::dual_registry_goldens_keep_both_palettes_in_the_same_surface();
-}
-
-#[cfg(feature = "registry-goldens")]
-#[test]
-fn studio_goldens_use_srgb() {
-    goldens::studio_goldens_use_srgb();
-}
+#[cfg(feature = "manifest-json")]
+#[path = "fixtures/story_batches.rs"]
+mod story_batches;

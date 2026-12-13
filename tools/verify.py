@@ -51,7 +51,7 @@ GPU_CHECKS = (
     (*TEST, "-p", "fret-wgpu", "--test", "wave5c_upload_scroll", "--test", "wave6_plan15a",
      "--test", "wave6_plan15c_wesl"),
     (*TEST, *KITS, "-p", "fret-ui-assets", "--features", "registry-goldens",
-     "--test", "pixel_goldens", "--test", "dynamic_state_goldens", "--test", "w2b_kit_goldens",
+     "--test", "gpu_goldens",
      "--", "--nocapture"),
     (*TEST, *KITS, "-p", "fret-test", "--features", "golden",
      "--test", "golden", "--test", "external_widget", "--test", "stress_helios_breach",
@@ -59,8 +59,6 @@ GPU_CHECKS = (
     (*TEST, *KITS, "-p", "fret-test", "--features", "golden", "--test", "suite",
      "--", "--ignored", "--exact", "stress_phantom_stage::phantom_stage_headless_pixels_show_the_slot_and_copy_boundary",
      "stress_pie_chaos::play_in_editor_preserves_gpu_glyph_residency"),
-    (*TEST, *KITS, "-p", "fret-ui-assets", "--features", "registry-goldens", "--test", "registries",
-     "--", "--nocapture"),
     (*TEST, *KITS, "-p", "fret-cli", "--features", "gpu", "--test", "preview",
      "phantom_renders_offscreen_around_the_unavailable_host_render_slot", "--", "--exact"),
 )

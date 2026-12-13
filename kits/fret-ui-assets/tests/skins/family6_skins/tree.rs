@@ -174,7 +174,7 @@ fn compact_pooled_outliner_accessories_emit_the_bound_row_key() {
         ("Lock Mesh", "studio.outliner.lock"),
         ("Change layer for Mesh", "studio.outliner.layer"),
     ] {
-        let accessory = crate::common::unique(&ui, Finder::Label(label));
+        let accessory = crate::skins::common::unique(&ui, Finder::Label(label));
         let bounds = ui.tree.visual_bounds(accessory).unwrap();
         let hit = ui.tree.hit_test(
             ui.root(),

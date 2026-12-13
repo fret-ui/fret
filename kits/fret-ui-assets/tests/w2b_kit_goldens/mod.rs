@@ -1,9 +1,7 @@
-#![cfg(feature = "registry-goldens")]
-
-#[path = "fixtures/craft_harness.rs"]
-pub mod craft_harness;
-
-use craft_harness::{APP_FONTS, pin_fonts, save_capture, set_fixture_locale};
+use crate::{
+    capture_gpu,
+    craft_harness::{APP_FONTS, pin_fonts, save_capture, set_fixture_locale},
+};
 
 use std::{
     env,
@@ -67,7 +65,6 @@ fn mount_story(
 
 #[test]
 fn gpu_cpu_parity_app_controls_light_dark_hc_and_rtl() {
-    let mut gpu = GoldenRenderer::new().unwrap();
     let mut cpu = CpuGoldenRenderer::default();
     let parity = GoldenTolerance {
         max_channel_delta: 6,
@@ -124,7 +121,7 @@ export component Scene() {{
 
         let resting_draw = ui.draw_list().clone();
         let cpu_img = cpu.capture(&ui).unwrap();
-        let gpu_img = gpu.capture(&ui, cpu_img.image.size()).unwrap();
+        let gpu_img = capture_gpu(&ui, cpu_img.image.size()).unwrap();
         maybe_save_artifact(name, &gpu_img.image);
         gpu_img.assert_cpu_parity(name, &cpu_img, parity).unwrap();
 
@@ -136,7 +133,7 @@ export component Scene() {{
         ui.dispatch(tab);
         ui.pump(Duration::from_millis(16)).unwrap();
         let focused_draw = ui.draw_list().clone();
-        let focused_gpu = gpu.capture(&ui, cpu_img.image.size()).unwrap();
+        let focused_gpu = capture_gpu(&ui, cpu_img.image.size()).unwrap();
         if theme == "dark" && direction == Direction::Ltr {
             maybe_save_artifact("w2b_app_dark_focused", &focused_gpu.image);
         }
@@ -169,7 +166,6 @@ export component Scene() {{
 
 #[test]
 fn gpu_cpu_parity_studio_workbench_dense_rows() {
-    let mut gpu = GoldenRenderer::new().unwrap();
     let mut cpu = CpuGoldenRenderer::default();
     let parity = GoldenTolerance {
         max_channel_delta: 8,
@@ -221,7 +217,7 @@ export component Scene() {{
         let scene_root = ui.tree.children(ui.root())[0];
         seen_backgrounds.push(ui.tree.style(scene_root).unwrap().background);
         let cpu_img = cpu.capture(&ui).unwrap();
-        let gpu_img = gpu.capture(&ui, cpu_img.image.size()).unwrap();
+        let gpu_img = capture_gpu(&ui, cpu_img.image.size()).unwrap();
         maybe_save_artifact(name, &gpu_img.image);
         gpu_img.assert_cpu_parity(name, &cpu_img, parity).unwrap();
     }
@@ -253,13 +249,12 @@ export component Scene() {
     }
 }
 "#;
-    let mut gpu = GoldenRenderer::new().unwrap();
     let mut cpu = CpuGoldenRenderer::default();
     let mut ui = mount_story(source, [360, 196], 1.0, Direction::Ltr, DataStore::new());
     ui.pump(Duration::ZERO).unwrap();
 
     let cpu_img = cpu.capture(&ui).unwrap();
-    let gpu_img = gpu.capture(&ui, cpu_img.image.size()).unwrap();
+    let gpu_img = capture_gpu(&ui, cpu_img.image.size()).unwrap();
     maybe_save_artifact("w2b_game_hud_surface", &gpu_img.image);
     gpu_img
         .assert_cpu_parity(
@@ -285,7 +280,9 @@ export component Scene() {
         QuadPaint::default(),
     );
     assert_eq!(pool.emit_draw_list(&mut list, None, 1.0), 12);
-    let fallback_capture = gpu.capture_draw_list(&list, [320, 192], 1.0).unwrap();
+    let fallback_capture = crate::gpu_renderer()
+        .capture_draw_list(&list, [320, 192], 1.0)
+        .unwrap();
     maybe_save_artifact("w2b_particles_cpu_fallback", &fallback_capture.image);
     assert!(fallback_capture.image.bytes().iter().any(|&c| c > 120));
 }
@@ -790,6 +787,3 @@ export component Scene() {
         )
         .unwrap();
 }
-
-#[path = "fixtures/packages.rs"]
-pub mod package_fixtures;

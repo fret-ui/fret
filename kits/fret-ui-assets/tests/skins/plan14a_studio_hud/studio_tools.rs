@@ -10,7 +10,7 @@ use fret_inspector::ModelInspectorParts;
 use fret_test::Finder;
 
 use super::{A11y, click, labelled, mount, point, pump, tags, triggers};
-use crate::common::{node, unique};
+use crate::skins::common::{node, unique};
 
 #[test]
 fn outliner_skins_expose_the_same_visible_indent_guide_slots() {

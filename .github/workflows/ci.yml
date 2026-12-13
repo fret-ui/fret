@@ -337,7 +337,7 @@ jobs:
       - name: Run registry GPU pixel tests and CPU/GPU parity
         env:
           FRET_GOLDEN_ARTIFACT_DIR: ${{ runner.temp }}/fret-golden-artifacts
-        run: cargo test --locked --manifest-path kits/Cargo.toml -p fret-ui-assets --features registry-goldens --test pixel_goldens --test dynamic_state_goldens --test w2b_kit_goldens -- --nocapture
+        run: cargo test --locked --manifest-path kits/Cargo.toml -p fret-ui-assets --features registry-goldens --test gpu_goldens -- --nocapture
 
       - name: Compare GPU goldens for harness and registries
         if: ${{ !cancelled() }}
@@ -345,7 +345,6 @@ jobs:
           FRET_GOLDEN_ARTIFACT_DIR: ${{ runner.temp }}/fret-golden-artifacts
         run: |
           cargo test --locked --manifest-path kits/Cargo.toml -p fret-test --features golden --test golden --test external_widget --test stress_helios_breach -- --nocapture
-          cargo test --locked --manifest-path kits/Cargo.toml -p fret-ui-assets --features registry-goldens --test registries -- --nocapture
 
       - name: Run Phantom GPU preview test
         run: cargo test --locked --manifest-path kits/Cargo.toml -p fret-cli --features gpu --test preview phantom_renders_offscreen_around_the_unavailable_host_render_slot -- --exact

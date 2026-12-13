@@ -224,14 +224,12 @@ fn app_gallery_craft_defaults_and_layout_hold_across_themes_directions_and_scale
     );
 }
 
-#[test]
-fn official_galleries_keep_readable_text_contrast_across_all_themes() {
+fn assert_app_gallery_text_contrast(theme: &str, high_contrast: bool) {
     CraftMatrix::new(&[MatrixCase::new([1220, 860])]).run_with_setup(
-        &[
-            ("app/light", ("light", false)),
-            ("app/dark", ("dark", false)),
-            ("app/high-contrast", ("high_contrast", true)),
-        ],
+        &[(
+            &format!("app/{}", theme.replace('_', "-")),
+            (theme, high_contrast),
+        )],
         |_, &(theme, _)| app_gallery_source(theme),
         |&(_, high_contrast), _, scene| scene.high_contrast(high_contrast),
         |&(_, high_contrast), case, mut ui, label| {
@@ -263,16 +261,28 @@ fn official_galleries_keep_readable_text_contrast_across_all_themes() {
             }
         },
     );
+}
 
+#[test]
+fn app_gallery_light_keeps_readable_text_contrast() {
+    assert_app_gallery_text_contrast("light", false);
+}
+
+#[test]
+fn app_gallery_dark_keeps_readable_text_contrast() {
+    assert_app_gallery_text_contrast("dark", false);
+}
+
+#[test]
+fn app_gallery_high_contrast_keeps_readable_text_contrast() {
+    assert_app_gallery_text_contrast("high_contrast", true);
+}
+
+fn assert_studio_gallery_text_contrast(name: &str, palette: &str, high_contrast: bool) {
     CraftMatrix::new(&[MatrixCase::new([1280, 760])])
         .text_contrast()
         .run_with_setup(
-            &[
-                ("studio/dark", (".Dark", false)),
-                ("studio/light", (".Light", false)),
-                ("studio/slate", (".Slate", false)),
-                ("studio/high-contrast", (".HighContrast", true)),
-            ],
+            &[(&format!("studio/{name}"), (palette, high_contrast))],
             |_, &(palette_expr, _)| {
                 format!(
                     r#"@fret(1)
@@ -288,7 +298,30 @@ export component Scene() {{
             |&(_, high_contrast), _, scene| scene.high_contrast(high_contrast),
             |_, _, _, _| {},
         );
+}
 
+#[test]
+fn studio_gallery_dark_keeps_readable_text_contrast() {
+    assert_studio_gallery_text_contrast("dark", ".Dark", false);
+}
+
+#[test]
+fn studio_gallery_light_keeps_readable_text_contrast() {
+    assert_studio_gallery_text_contrast("light", ".Light", false);
+}
+
+#[test]
+fn studio_gallery_slate_keeps_readable_text_contrast() {
+    assert_studio_gallery_text_contrast("slate", ".Slate", false);
+}
+
+#[test]
+fn studio_gallery_high_contrast_keeps_readable_text_contrast() {
+    assert_studio_gallery_text_contrast("high-contrast", ".HighContrast", true);
+}
+
+#[test]
+fn standalone_dark_app_components_keep_readable_text_contrast() {
     // Standalone dark-mode & open-overlay check:
     // Mounting components on a bare dark root (without caller-supplied `color:`) and opening
     // Dialog/Popover/Sheet/Drawer/Menu/CommandPalette proves every component owns its foreground

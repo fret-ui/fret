@@ -1,7 +1,10 @@
 mod activation;
 mod tabs;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
 use fret_a11y::{
@@ -12,10 +15,13 @@ use fret_core::{
     InputEvent, KeyCode, KeyStroke, Modifiers, NodeId, PointerId, SeatId, UiAction,
     input::PointerPhase, semantics::SemanticsRole, text::TextLayoutCache,
 };
-use fret_data::{DataStore, UiValue};
+use fret_data::{
+    DataStore, UiValue,
+    patch::{CompiledModule, MountOptions},
+};
 use fret_test::{Finder, FretTester};
 
-use crate::common::{node, unique};
+use crate::skins::common::{node, unique};
 
 const OFFICIAL: &str = r##"@fret(1)
 
@@ -384,7 +390,16 @@ action select(RowKey?) = "select"
 "#;
 
 fn mount(source: &str, template: &str) -> FretTester {
-    let blueprint = crate::package_fixtures::fixture(&format!("{source}\n{CONTRACT}"));
+    static OFFICIAL_MODULE: OnceLock<Arc<CompiledModule>> = OnceLock::new();
+    static INDEPENDENT_MODULE: OnceLock<Arc<CompiledModule>> = OnceLock::new();
+    let compile = || {
+        crate::package_fixtures::compile(&format!("{source}\n{CONTRACT}"), fret_base::CONTROL_TAGS)
+    };
+    let module = match source {
+        OFFICIAL => Arc::clone(OFFICIAL_MODULE.get_or_init(compile)),
+        INDEPENDENT => Arc::clone(INDEPENDENT_MODULE.get_or_init(compile)),
+        _ => compile(),
+    };
     let mut store = DataStore::new();
     let rows = |tabs| {
         [(1_u64, "Alpha"), (2, "Beta"), (3, "Gamma")].map(|(key, label)| {
@@ -451,12 +466,12 @@ fn mount(source: &str, template: &str) -> FretTester {
         let path = store.path(path);
         assert!(store.set(path, value));
     }
-    let mut ui = FretTester::mount_with_store(
-        blueprint,
+    let mut ui = FretTester::mount_compiled(
+        module,
         template,
         (480.0, 600.0),
-        fret_base::CONTROL_TAGS,
         store,
+        MountOptions::default(),
     )
     .unwrap();
     ui.pump(Duration::ZERO).unwrap();

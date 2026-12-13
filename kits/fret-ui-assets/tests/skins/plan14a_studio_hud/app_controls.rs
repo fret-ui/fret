@@ -9,7 +9,7 @@ use fret_data::DataStore;
 use fret_test::FretTester;
 
 use super::{A11y, click, key, labelled, mount, point, pump, rows, store, triggers};
-use crate::{common::node, craft_harness::record, package_fixtures::part};
+use crate::{craft_harness::record, package_fixtures::part, skins::common::node};
 
 fn slide(id: u64, label: &str) -> UiValue {
     record([("id", id.into()), ("label", label.into())])

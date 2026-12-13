@@ -1,7 +1,4 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::{collections::BTreeSet, time::Duration};
 
 use fret_core::semantics::SemanticsRole;
 use fret_data::{DataStore, UiBlueprint, UiValue};
@@ -20,6 +17,7 @@ use crate::{
     },
     gallery::{APP_SIZE, app_menu_item, gallery_section, mount_gallery, revision},
     package_fixtures,
+    palette::schema_fields,
 };
 
 const TOKENS: [&str; 36] = [
@@ -141,41 +139,6 @@ const STUDIO_FILES: [&str; 24] = [
     "node_graph",
     "timeline_editor",
 ];
-
-fn token_key(key: ast::TokenKey) -> String {
-    let token = key.spelling().unwrap();
-    fret_syntax::decode_string_literal(token.text()).unwrap_or_else(|| token.text().to_owned())
-}
-
-pub(super) fn schema_fields(tokens: &ast::Tokens) -> BTreeMap<String, ast::TokenField> {
-    fn collect(
-        group: ast::TokenGroup,
-        prefix: &str,
-        fields: &mut BTreeMap<String, ast::TokenField>,
-    ) {
-        let prefix = format!("{prefix}{}.", token_key(group.key().unwrap()));
-        for field in group.fields() {
-            let name = format!("{prefix}{}", token_key(field.key().unwrap()));
-            assert!(fields.insert(name, field).is_none());
-        }
-        for child in group.groups() {
-            collect(child, &prefix, fields);
-        }
-    }
-
-    let mut fields = BTreeMap::new();
-    for field in tokens.fields() {
-        assert!(
-            fields
-                .insert(token_key(field.key().unwrap()), field)
-                .is_none()
-        );
-    }
-    for group in tokens.groups() {
-        collect(group, "", &mut fields);
-    }
-    fields
-}
 
 #[test]
 fn catalogs_parse_every_file_and_include_the_canonical_tokens() {
@@ -357,7 +320,6 @@ fn app_components_are_live_across_gallery_pages_and_catalog_fixture() {
         sources.extend(live_component_sources(&pack, &ui, &gallery));
         components.extend(live_component_names(&pack, &ui, &gallery));
     }
-    assert_registry_token_values("app");
     pack.replace(
         "app-live.fret",
         include_str!("../fixtures/app_live.fret").into(),
@@ -404,28 +366,18 @@ fn app_components_are_live_across_gallery_pages_and_catalog_fixture() {
     ui.pump(Duration::ZERO).unwrap();
     sources.extend(live_component_sources(&pack, &ui, &fixture));
     components.extend(live_component_names(&pack, &ui, &fixture));
-    let stories = [
-        (
-            pack.load("@fret_ui/stories/app/controls.fret"),
-            (720.0, 760.0),
-        ),
-        (
-            pack.load("@fret_ui/stories/app/datetime.fret"),
-            (768.0, 440.0),
-        ),
-        (
-            pack.load("@fret_ui/stories/app/pin_input.fret"),
-            (560.0, 544.0),
-        ),
-        (
-            pack.load("@fret_ui/stories/app/tag_input.fret"),
-            (560.0, 420.0),
-        ),
-        (
-            pack.load("@fret_ui/stories/app/overlays.fret"),
-            (720.0, 760.0),
-        ),
-        (
+    // The coverage oracle uses the union of live components from every fixture.
+    let stories = std::thread::scope(|scope| {
+        let pack = &pack;
+        let stories = [
+            ("@fret_ui/stories/app/controls.fret", (720.0, 760.0)),
+            ("@fret_ui/stories/app/datetime.fret", (768.0, 440.0)),
+            ("@fret_ui/stories/app/pin_input.fret", (560.0, 544.0)),
+            ("@fret_ui/stories/app/tag_input.fret", (560.0, 420.0)),
+            ("@fret_ui/stories/app/overlays.fret", (720.0, 760.0)),
+        ]
+        .map(|(uri, size)| scope.spawn(move || (pack.load(uri), size)));
+        let standalone = (
             package_fixtures::fixture(
                 r#"@fret(1)
 import { RadioGroup, ScrollArea, light } from "@fret_ui/app"
@@ -442,8 +394,13 @@ export component Story() {
 "#,
             ),
             (720.0, 640.0),
-        ),
-    ];
+        );
+        stories
+            .into_iter()
+            .map(|story| story.join().unwrap())
+            .chain([standalone])
+            .collect::<Vec<_>>()
+    });
     for (blueprint, size) in &stories {
         let mut ui =
             mount_registry_blueprint("app", "Story", blueprint.clone(), *size, DataStore::new());
@@ -520,6 +477,11 @@ export component Story() {
         missing.is_empty(),
         "missing live App components: {missing:?}"
     );
+}
+
+#[test]
+fn app_catalog_tokens_match_the_registry() {
+    assert_registry_token_values("app");
 }
 
 pub(super) fn assert_registry_token_values(registry: &'static str) {

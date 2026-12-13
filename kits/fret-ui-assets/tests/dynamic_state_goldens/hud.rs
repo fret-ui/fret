@@ -13,7 +13,7 @@ use fret_test::{
 
 use crate::{
     craft_harness::{key_down, only as find},
-    fixtures::{
+    dynamic_state_goldens::fixtures::{
         STATE_TOLERANCE, assert_gpu_and_cpu_parity, assert_pixel_color, mount_dynamic_scene,
         mount_dynamic_scene_with_store, mouse,
     },

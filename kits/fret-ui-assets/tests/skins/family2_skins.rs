@@ -6,7 +6,10 @@ use fret_core::{
     CommandDescriptor, InputEvent, KeyCode, NavDirection, NodeId, PseudoState, SeatId, UiAction,
     text::TextLayoutCache,
 };
-use fret_data::UiValue;
+use fret_data::{
+    UiValue,
+    patch::{CompiledModule, MountOptions},
+};
 use fret_test::{FretTester, ddmin};
 
 use super::common::key;
@@ -175,8 +178,7 @@ export component Main() {{
     }
 }
 
-fn mount(kind: Kind, official: bool) -> FretTester {
-    let blueprint = crate::package_fixtures::fixture(&kind.source(official));
+fn mount(module: &Arc<CompiledModule>) -> FretTester {
     let mut store = fret_data::DataStore::new();
     let options = store.path("options");
     let rows = [(1, "Aster", false), (2, "Birch", true), (3, "Cedar", false)].map(
@@ -193,12 +195,12 @@ fn mount(kind: Kind, official: bool) -> FretTester {
         },
     );
     assert!(store.set(options, UiValue::List(rows.into())));
-    let mut ui = FretTester::mount_with_store(
-        blueprint,
+    let mut ui = FretTester::mount_compiled(
+        Arc::clone(module),
         "Main",
         (520.0, 420.0),
-        fret_base::CONTROL_TAGS,
         store,
+        MountOptions::default(),
     )
     .unwrap();
     for label in ["Aster", "Birch", "Cedar"] {
@@ -250,12 +252,13 @@ enum UiOp {
 }
 
 fn replay(
+    module: &Arc<CompiledModule>,
     kind: Kind,
     official: bool,
     operations: &[UiOp],
     check_commit: bool,
 ) -> Result<(), &'static str> {
-    let mut ui = mount(kind, official);
+    let mut ui = mount(module);
     let (launcher, owner) = kind.parts(&ui);
     let root = ui.root();
     assert!(ui.tree.set_focus_for_seat(root, SeatId::PRIMARY, launcher));
@@ -499,8 +502,7 @@ fn replay(
     Ok(())
 }
 
-#[test]
-fn collections_replay_into_a_live_accesskit_consumer_on_two_skins() {
+fn replay_both_skins_in_live_accesskit(kind: Kind) {
     const OPS: [UiOp; 10] = [
         UiOp::Next,
         UiOp::Previous,
@@ -513,40 +515,64 @@ fn collections_replay_into_a_live_accesskit_consumer_on_two_skins() {
         UiOp::FocusOutside,
         UiOp::Frame,
     ];
-    for kind in [
-        Kind::Listbox,
-        Kind::Select,
-        Kind::Combobox,
-        Kind::Autocomplete,
-        Kind::Palette,
-        Kind::StudioPalette,
-    ] {
-        for official in [false, true] {
-            replay(
-                kind,
-                official,
-                &[UiOp::Next, UiOp::Accept, UiOp::Frame],
-                true,
-            )
-            .unwrap_or_else(|invariant| panic!("{kind:?} official={official}: {invariant}"));
-            let mut seed = 173_u32;
-            for _ in 0..4 {
-                let operations: Vec<_> = (0..24)
-                    .map(|_| {
-                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                        OPS[(seed >> 24) as usize % OPS.len()]
-                    })
-                    .collect();
-                if let Err(invariant) = replay(kind, official, &operations, false) {
-                    let minimal = ddmin(&operations, |candidate| {
-                        replay(kind, official, candidate, false) == Err(invariant)
-                    })
-                    .unwrap();
-                    panic!(
-                        "{kind:?} official={official}: {invariant}; minimized operations: {minimal:?}"
-                    );
-                }
+    for official in [false, true] {
+        let module =
+            crate::package_fixtures::compile(&kind.source(official), fret_base::CONTROL_TAGS);
+        replay(
+            &module,
+            kind,
+            official,
+            &[UiOp::Next, UiOp::Accept, UiOp::Frame],
+            true,
+        )
+        .unwrap_or_else(|invariant| panic!("{kind:?} official={official}: {invariant}"));
+        let mut seed = 173_u32;
+        for _ in 0..4 {
+            let operations: Vec<_> = (0..24)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    OPS[(seed >> 24) as usize % OPS.len()]
+                })
+                .collect();
+            if let Err(invariant) = replay(&module, kind, official, &operations, false) {
+                let minimal = ddmin(&operations, |candidate| {
+                    replay(&module, kind, official, candidate, false) == Err(invariant)
+                })
+                .unwrap();
+                panic!(
+                    "{kind:?} official={official}: {invariant}; minimized operations: {minimal:?}"
+                );
             }
         }
     }
+}
+
+#[test]
+fn listbox_replays_into_a_live_accesskit_consumer_on_two_skins() {
+    replay_both_skins_in_live_accesskit(Kind::Listbox);
+}
+
+#[test]
+fn select_replays_into_a_live_accesskit_consumer_on_two_skins() {
+    replay_both_skins_in_live_accesskit(Kind::Select);
+}
+
+#[test]
+fn combobox_replays_into_a_live_accesskit_consumer_on_two_skins() {
+    replay_both_skins_in_live_accesskit(Kind::Combobox);
+}
+
+#[test]
+fn autocomplete_replays_into_a_live_accesskit_consumer_on_two_skins() {
+    replay_both_skins_in_live_accesskit(Kind::Autocomplete);
+}
+
+#[test]
+fn palette_replays_into_a_live_accesskit_consumer_on_two_skins() {
+    replay_both_skins_in_live_accesskit(Kind::Palette);
+}
+
+#[test]
+fn studio_palette_replays_into_a_live_accesskit_consumer_on_two_skins() {
+    replay_both_skins_in_live_accesskit(Kind::StudioPalette);
 }

@@ -19,7 +19,7 @@ use fret_test::FretTester;
 #[cfg(feature = "registry-goldens")]
 use super::capture_skin;
 use super::{BANDS, Consumer, band_key, key, mount_with_store, shift_page_down};
-use crate::{common::record, craft_harness::keyed};
+use crate::{craft_harness::keyed, skins::common::record};
 
 pub(super) const TABLE_SKINS: [(&str, &str, &str, &str); 2] = [
     (
