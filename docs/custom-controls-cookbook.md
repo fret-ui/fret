@@ -152,9 +152,9 @@ caller's pass. The host also owns clocks, windows, and platform services.
 
 ## Validation checklist
 
-- `cargo nextest run -p fret-compiler --test ai_eval_references` formats and
+- `cargo nextest run -p fret-compiler --test registries ai_eval_references::` formats and
   compiles the cookbook's Fret examples and verifies their `.fretb` envelopes.
-- `cargo test -p fret-compiler --test skill_examples` covers source examples,
+- `cargo test -p fret-compiler --test registries skill_examples::` covers source examples,
   formatting idempotence, compilation, and `.fretb` envelope verification.
 - With the v1 CLI, use `fret check <file.fret> --deny-warnings` for source and
   manifest contracts and `fret preview <file.fret> --check --backend cpu` for

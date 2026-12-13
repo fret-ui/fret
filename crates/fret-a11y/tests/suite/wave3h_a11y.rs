@@ -1,4 +1,4 @@
-use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
+use accesskit_consumer::{NodeRef, Tree};
 use fret_a11y::accesskit::{
     Action, ActionData, ActionRequest, NodeId as AccessId, Role, TreeId, TreeUpdate,
 };
@@ -15,19 +15,12 @@ use fret_core::{
 use fret_data::{DataStore, UiValue, parse_blueprint};
 use fret_render::Rect;
 
+use crate::fixtures::IgnoreChanges;
+
 const TARGET: GraftTarget = GraftTarget {
     tree_id: TreeId::ROOT,
     scale: 1.0,
 };
-
-struct IgnoreChanges;
-
-impl TreeChangeHandler for IgnoreChanges {
-    fn node_added(&mut self, _: &NodeRef) {}
-    fn node_removed(&mut self, _: &NodeRef) {}
-    fn node_updated(&mut self, _: &NodeRef, _: &NodeRef) {}
-    fn focus_moved(&mut self, _: Option<&NodeRef>, _: Option<&NodeRef>) {}
-}
 
 struct Editor {
     tree: UiTree,

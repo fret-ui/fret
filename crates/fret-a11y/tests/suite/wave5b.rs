@@ -3,7 +3,7 @@ use std::{collections::HashMap, ops::Range, time::Duration};
 use accesskit::{
     Action, ActionData, ActionRequest, Node, NodeId as AccessId, Role, TreeId, TreeUpdate,
 };
-use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
+use accesskit_consumer::{NodeRef, Tree};
 use fret_a11y::{
     A11yFrame, A11yScrollFrame, A11yValueUpdate, Accessibility, ActionResult, GraftTarget,
     VirtualItem, VirtualViewport,
@@ -19,21 +19,14 @@ use fret_core::{
     text::{TextEditConfig, TextLayoutCache},
 };
 
+use crate::fixtures::IgnoreChanges;
+
 const WINDOW: GraftTarget = GraftTarget {
     tree_id: TreeId::ROOT,
     scale: 1.0,
 };
 const ROWS: usize = 100_000;
 const ROW_HEIGHT: f32 = 20.0;
-
-struct IgnoreChanges;
-
-impl TreeChangeHandler for IgnoreChanges {
-    fn node_added(&mut self, _: &NodeRef) {}
-    fn node_updated(&mut self, _: &NodeRef, _: &NodeRef) {}
-    fn node_removed(&mut self, _: &NodeRef) {}
-    fn focus_moved(&mut self, _: Option<&NodeRef>, _: Option<&NodeRef>) {}
-}
 
 #[derive(Default)]
 struct Consumer(Option<Tree>);

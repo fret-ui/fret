@@ -1,15 +1,14 @@
 use std::{collections::BTreeSet, fs, path::Path};
 
-use fret_compiler::{
-    CompileOptions, CompileOutput, MANIFEST_FILENAME, MemoryPackageFs, compile_package,
-    format_source,
-};
+use fret_compiler::{CompileOptions, MANIFEST_FILENAME, MemoryPackageFs, format_source};
 use fret_loader::{
     BundleRole, DOMAIN_HOSTABI, OP_LOAD_STATE, SafeBytes, SectionKind, blake3_64,
     blake3_128_domain, verify_flat_expr_dag_directory, verify_fretb_envelope,
     verify_host_bus_bindings,
 };
 use fret_syntax::ast::{AstNode, Component};
+
+use crate::registry_support::{compile_clean_with_options, read_source, repo_root};
 
 const STUDIO_PACKAGE: &str = "registries/fret-ui-studio";
 const ICONS_PACKAGE: &str = "registries/fret-ui-icons";
@@ -195,10 +194,6 @@ export component RegistryStudio() {
 }
 "##;
 
-fn workspace() -> &'static Path {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-}
-
 fn collect_files(root: &Path, directory: &Path, extension: &str, files: &mut BTreeSet<String>) {
     let entries = fs::read_dir(directory)
         .unwrap_or_else(|error| panic!("failed to read {}: {error}", directory.display()));
@@ -235,44 +230,30 @@ fn assert_manifest_filename(root: &Path) {
 fn registry_fs() -> MemoryPackageFs {
     let mut package_fs = MemoryPackageFs::new();
     for package in [STUDIO_PACKAGE, ICONS_PACKAGE] {
-        assert_manifest_filename(&workspace().join(package));
+        assert_manifest_filename(&repo_root().join(package));
     }
     let mut files = BTreeSet::from([
         format!("{STUDIO_PACKAGE}/{MANIFEST_FILENAME}"),
         format!("{ICONS_PACKAGE}/{MANIFEST_FILENAME}"),
     ]);
     files.extend(STUDIO_MODULES.map(|module| format!("{STUDIO_PACKAGE}/{module}")));
-    let studio_locales = workspace().join(STUDIO_PACKAGE).join("locales");
+    let studio_locales = repo_root().join(STUDIO_PACKAGE).join("locales");
     if studio_locales.is_dir() {
-        collect_files(workspace(), &studio_locales, "ftl", &mut files);
+        collect_files(repo_root(), &studio_locales, "ftl", &mut files);
     }
-    let icons = workspace().join(ICONS_PACKAGE);
-    collect_files(workspace(), &icons.join("src"), "fret", &mut files);
-    collect_files(workspace(), &icons.join("assets"), "svg", &mut files);
+    let icons = repo_root().join(ICONS_PACKAGE);
+    collect_files(repo_root(), &icons.join("src"), "fret", &mut files);
+    collect_files(repo_root(), &icons.join("assets"), "svg", &mut files);
     for path in files {
-        let bytes = read_file(&workspace().join(&path));
+        let bytes = read_file(&repo_root().join(&path));
         package_fs.insert_bytes(path, bytes);
     }
     package_fs
 }
 
-fn compile_clean(
-    package_fs: &MemoryPackageFs,
-    root: &str,
-    options: &CompileOptions,
-) -> CompileOutput {
-    let output = compile_package(package_fs, root, None, options);
-    assert!(
-        output.diagnostics.is_empty(),
-        "{root} compilation diagnostics:\n{:#?}",
-        output.diagnostics
-    );
-    output
-}
-
 #[test]
 fn studio_inventory_exports_and_format_are_canonical() {
-    let root = workspace().join(STUDIO_PACKAGE);
+    let root = repo_root().join(STUDIO_PACKAGE);
     assert_manifest_filename(&root);
     let mut actual = BTreeSet::new();
     collect_files(&root, &root, "fret", &mut actual);
@@ -297,7 +278,7 @@ fn studio_inventory_exports_and_format_are_canonical() {
             Some(module),
             "{public_path}"
         );
-        let source = fs::read_to_string(root.join(module))
+        let source = read_source(root.join(module))
             .unwrap_or_else(|error| panic!("failed to read {module}: {error}"));
         assert!(
             source.starts_with("@fret(1)\n"),
@@ -311,7 +292,8 @@ fn studio_inventory_exports_and_format_are_canonical() {
 
 #[test]
 fn studio_library_compiles_cleanly() {
-    let output = compile_clean(&registry_fs(), STUDIO_PACKAGE, &CompileOptions::default());
+    let output =
+        compile_clean_with_options(&registry_fs(), STUDIO_PACKAGE, &CompileOptions::default());
     assert!(output.fretb.is_none(), "Studio must compile as a library");
 }
 
@@ -322,7 +304,7 @@ fn linked_studio_app_compiles_and_verifies() {
     package_fs.insert_text("registry_studio/src/main.fret", APP_SOURCE);
 
     let options = CompileOptions::default();
-    let output = compile_clean(&package_fs, "registry_studio", &options);
+    let output = compile_clean_with_options(&package_fs, "registry_studio", &options);
     let snapshot = output.abi_snapshot.expect("Studio App ABI snapshot");
     let bytes = output.fretb.expect("linked Studio App .fretb");
     let (header, sections) = verify_fretb_envelope(
@@ -410,7 +392,7 @@ fn linked_studio_app_compiles_and_verifies() {
 }
 
 fn studio_public_components() -> BTreeSet<String> {
-    let root = workspace().join(STUDIO_PACKAGE);
+    let root = repo_root().join(STUDIO_PACKAGE);
     STUDIO_MODULES
         .iter()
         .flat_map(|module| {

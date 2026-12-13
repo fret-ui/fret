@@ -1,5 +1,4 @@
-mod support;
-
+use crate::support::{Bundle, compile};
 use fret_compiler::semver_check::{AbiSnapshot, HostSlotPresence, diff_app_abi};
 use fret_compiler::{
     CompilerDiagnostic, MemoryPackageFs, ResolvedLintConfig, Severity, blake3_64, parse_manifest,
@@ -8,7 +7,6 @@ use fret_loader::{
     BundleRole, ENTRY_PORT_FLAG_INOUT, ENTRY_PORT_FLAG_REQUIRED, EntryPortKind,
     SLOT_TYPE_TAG_DISCRETE_ENUM, SectionKind, verify_host_bus_bindings,
 };
-use support::{Bundle, compile};
 
 const ROOT: &str = "dashboard";
 const MANIFEST_PATH: &str = "dashboard/fret.toml";

@@ -1,10 +1,11 @@
 use fret_compiler::{CompileOptions, MemoryPackageFs, Severity, compile_package, format_source};
 use fret_loader::{MountProfile, blake3_128_domain, verify_fretb_envelope};
 
-const SKILL: &str = include_str!("../../../.agents/skills/fret-authoring/SKILL.md");
+const SKILL: &str = include_str!("../../../../.agents/skills/fret-authoring/SKILL.md");
 const BEST_PRACTICES: &str =
-    include_str!("../../../.agents/skills/fret-authoring/references/best-practices.md");
-const RECIPES: &str = include_str!("../../../.agents/skills/fret-authoring/references/recipes.md");
+    include_str!("../../../../.agents/skills/fret-authoring/references/best-practices.md");
+const RECIPES: &str =
+    include_str!("../../../../.agents/skills/fret-authoring/references/recipes.md");
 
 fn fenced_fret_blocks(markdown: &str) -> Vec<String> {
     let mut blocks = Vec::new();

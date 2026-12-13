@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package, format_source};
 use fret_loader::{blake3_128_domain, verify_fretb_envelope};
 
+use crate::registry_support::{read_source, repo_root};
+
 const APP_MANIFEST: &str = r#"
 [package]
 name = "site_example"
@@ -63,7 +65,7 @@ fn collect_modules(directory: &Path, paths: &mut Vec<PathBuf>) -> std::io::Resul
 
 #[test]
 fn all_site_demo_modules_compile_format_and_verify() {
-    let demos = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site/demos");
+    let demos = repo_root().join("site/demos");
     let mut paths = Vec::new();
     collect_modules(&demos, &mut paths).expect("discover .fret modules under site/demos");
     paths.sort();
@@ -90,8 +92,8 @@ fn all_site_demo_modules_compile_format_and_verify() {
         "site/demos .fret inventory drifted from expected presets and stories"
     );
     for (path, label) in paths.iter().zip(actual.iter()) {
-        let source = fs::read_to_string(path)
-            .unwrap_or_else(|error| panic!("could not read {label}: {error}"));
+        let source =
+            read_source(path).unwrap_or_else(|error| panic!("could not read {label}: {error}"));
         let formatted = verify_module(label, &source);
         assert_eq!(formatted, source, "{label} must match `fret fmt` output");
     }
@@ -100,7 +102,7 @@ fn all_site_demo_modules_compile_format_and_verify() {
 
 #[test]
 fn all_readme_fret_examples_compile_format_and_verify() {
-    let markdown = include_str!("../../../README.md");
+    let markdown = include_str!("../../../../README.md");
     let mut lines = markdown.lines().enumerate();
     let mut count = 0;
     while let Some((line, text)) = lines.next() {

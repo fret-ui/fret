@@ -1,11 +1,9 @@
-mod support;
-
+use crate::support::{Bundle, compile};
 use fret_compiler::{
     CompileOutput, HostSlotPresence, MemoryPackageFs, ResolvedLintConfig, Severity, diff_app_abi,
 };
 use fret_loader::{BundleRole, SafeBytes, SectionKind};
 use fret_syntax::SyntaxKind as K;
-use support::{Bundle, compile};
 
 fn app(source: &str, library: &str) -> CompileOutput {
     let mut fs = MemoryPackageFs::new();

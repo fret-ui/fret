@@ -29,7 +29,7 @@ fret check path/to/module.fret --deny-warnings
 fret preview path/to/module.fret --check --backend cpu
 ```
 
-In the Fret source checkout, `cargo nextest run -p fret-compiler --test skill_examples --test ai_eval_references`
+In the Fret source checkout, `cargo nextest run -p fret-compiler --test registries -E 'test(/^(skill_examples|ai_eval_references)::/)'`
 checks frozen examples through the compiler and loader APIs. In that checkout,
 `docs/plans/23-fret-v1-cutover.md` tracks CLI and runtime integration.
 

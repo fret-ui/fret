@@ -5,10 +5,10 @@ Set `FRET_EXAMPLES_DIR` to run with a different copy of the assets.
 
 The showcase sources declare `export component` entries under `@fret(1)`. Skins use `when`
 for control state, and the HUD palettes use typed `tokens` and `theme` declarations.
-Run the compiler integration test to check all seven modules. [Example source test](../crates/fret-compiler/tests/examples_v1.rs)
+Run the compiler integration test to check all seven modules. [Example source test](../crates/fret-compiler/tests/registries/examples_v1.rs)
 
 ```sh
-cargo nextest run -p fret-compiler --test examples_v1
+cargo nextest run -p fret-compiler --test registries examples_v1::
 ```
 
 The native and WASM launch commands describe the host integration. Full playback requires

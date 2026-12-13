@@ -2,7 +2,7 @@ use accesskit::{
     Action, ActionRequest, AutoComplete, Invalid, NodeId as AccessId, Role, Toggled, TreeId,
     TreeUpdate,
 };
-use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
+use accesskit_consumer::Tree;
 use fret_a11y::{Accessibility, ActionResult, GraftTarget};
 use fret_base::{BaseRuntime, ControlEvent, ControlInput, TreeRow};
 use fret_core::{
@@ -13,13 +13,7 @@ use fret_core::{
 };
 use fret_data::{DataStore, UiValue, parse_blueprint, patch::MountedBlueprint};
 
-struct IgnoreChanges;
-impl TreeChangeHandler for IgnoreChanges {
-    fn node_added(&mut self, _: &NodeRef) {}
-    fn node_removed(&mut self, _: &NodeRef) {}
-    fn node_updated(&mut self, _: &NodeRef, _: &NodeRef) {}
-    fn focus_moved(&mut self, _: Option<&NodeRef>, _: Option<&NodeRef>) {}
-}
+use crate::fixtures::IgnoreChanges;
 
 const PAPER_MACHINE: &str = r#"
 @fret(1)

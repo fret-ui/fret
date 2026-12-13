@@ -2,9 +2,7 @@ use fret_compiler::{CompileOptions, CompileOutput, MemoryPackageFs, Severity, co
 use fret_loader::{BundleRole, SafeBytes, SectionKind};
 use fret_syntax::SyntaxKind;
 
-#[allow(dead_code)]
-mod support;
-use support::Bundle;
+use crate::support::Bundle;
 
 fn package(role: &str, source: &str) -> CompileOutput {
     let mut fs = MemoryPackageFs::new();

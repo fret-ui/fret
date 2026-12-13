@@ -1,5 +1,4 @@
-mod support;
-
+use crate::support::{Bundle, compile};
 use fret_compiler::{
     CompileOutput, MemoryPackageFs, Severity, blake3_64, compile_package,
     contract::{BUILTIN_PROPERTY_KEYWORDS, COMMON_PROPERTIES},
@@ -12,7 +11,6 @@ use fret_loader::{
         text_shadow_record,
     },
 };
-use support::{Bundle, compile};
 
 fn files(source: &str) -> MemoryPackageFs {
     let mut fs = MemoryPackageFs::new();

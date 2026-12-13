@@ -13,13 +13,13 @@ Run these commands from the repository root.
 | Change | Run | What to check |
 | --- | --- | --- |
 | Grammar and recovery | `cargo nextest run -p fret-syntax` | Reconstruct original bytes, including malformed input. Check diagnostic byte ranges, revision handling, and incremental recovery. |
-| Package, skin, and binding contracts | `cargo nextest run -p fret-compiler --test exemplars --test structure --test semantics --test source_lints` | Check the entry, declared host inputs, slot and port contracts, `when` precedence, and the allowed properties of exported parts. Pin the diagnostic for each rejected source. |
-| Formatting | `cargo nextest run -p fret-compiler --test format` | Check idempotence, comment preservation, and successful compilation after formatting. |
-| Information flow | `cargo nextest run -p fret-compiler --test secret` | Check outer `Secret<T>` and public structure containing secret fields. Assert public branches, writes, and geometry restrictions at their source spans. |
+| Package, skin, and binding contracts | `cargo nextest run -p fret-compiler --test integration -E 'test(/^(exemplars|structure|semantics|source_lints)::/)'` | Check the entry, declared host inputs, slot and port contracts, `when` precedence, and the allowed properties of exported parts. Pin the diagnostic for each rejected source. |
+| Formatting | `cargo nextest run -p fret-compiler --test integration format::` | Check idempotence, comment preservation, and successful compilation after formatting. |
+| Information flow | `cargo nextest run -p fret-compiler --test integration secret::` | Check outer `Secret<T>` and public structure containing secret fields. Assert public branches, writes, and geometry restrictions at their source spans. |
 | `.fretb` and `.fretpak` verification | `cargo nextest run -p fret-loader --test container_and_bus --test adversarial_abi_v1` | Verify v1 headers, section order, digests, typed bindings, resource bounds, and taint. Pin the loader's rejection codes and check that tightening a security or budget limit preserves earlier rejections. |
-| Mod ABI evolution | `cargo nextest run -p fret-compiler --test semver_check` | Diff exported parts, capability masks, token ABIs, and the host schema. Check compatible additions and the diagnostics for removals, narrowing, or retyping. |
+| Mod ABI evolution | `cargo nextest run -p fret-compiler --test integration semver_check::` | Diff exported parts, capability masks, token ABIs, and the host schema. Check compatible additions and the diagnostics for removals, narrowing, or retyping. |
 | Shipped source and documentation | `python3 tools/check_boundaries.py` and `python3 tools/check_docs.py` | Check that authored registries and demos use the v1 syntax. Resolve repository-relative Markdown links and anchors, including links inside skill packages. |
-| AI authoring references | `cargo nextest run -p fret-compiler --test ai_eval_references` | Discover all 15 task directories. Format and compile each reference. Verify the `.fretb` envelopes for 11 zero-diagnostic App references. Require `E501` for both Secret cases and `E205` for both action payload cases, with no bundle emitted for any rejection. |
+| AI authoring references | `cargo nextest run -p fret-compiler --test registries ai_eval_references::` | Discover all 15 task directories. Format and compile each reference. Verify the `.fretb` envelopes for 11 zero-diagnostic App references. Require `E501` for both Secret cases and `E205` for both action payload cases, with no bundle emitted for any rejection. |
 
 The reference test exercises the compiler and loader. The eval rubric also
 calls for mounted checks, including a host wire round-trip for the action

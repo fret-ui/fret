@@ -1,0 +1,56 @@
+nextest-version = "0.9.115"
+
+[test-groups.gpu]
+max-threads = 2
+
+[test-groups.gpu-sw]
+max-threads = 1
+
+[test-groups.heavy-compile]
+max-threads = 1
+
+[profile.default]
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[[profile.default.overrides]]
+filter = """
+    binary(=pixel_goldens) | binary(=dynamic_state_goldens) | binary(=w2b_kit_goldens)
+    | (package(=fret-test) & (binary(=golden) | binary(=stress_helios_breach)
+        | (binary(=suite) & test(/^stress_(phantom_stage|pie_chaos)::/))))
+    | (package(=fret-ui-assets) & binary(=registries)
+        & test(/goldens|^visual_qa::/))
+"""
+test-group = "gpu"
+slow-timeout = { period = "60s", terminate-after = 4 }
+
+[profile.fast]
+inherits = "default"
+default-filter = """
+    not (binary(=pixel_goldens) | binary(=dynamic_state_goldens) | binary(=w2b_kit_goldens)
+    | binary(=stories_catalog) | binary(=craft_oracle_sweep)
+    | (package(=fret-test) & (binary(=golden) | binary(=stress_helios_breach)
+        | (binary(=suite) & test(/^stress_(phantom_stage|pie_chaos)::/))))
+    | (package(=fret-ui-assets) & (binary(=registries) | binary(=skins)
+        | (binary(=parity) & test(=story_sources_are_executable_embedded_documents)))))
+"""
+slow-timeout = { period = "20s", terminate-after = 4 }
+
+[profile.ci]
+inherits = "default"
+fail-fast = false
+status-level = "pass"
+final-status-level = "slow"
+slow-timeout = { period = "60s", terminate-after = 6 }
+
+[profile.ci-sw-gpu]
+inherits = "ci"
+
+[[profile.ci-sw-gpu.overrides]]
+filter = """
+    binary(=pixel_goldens) | binary(=dynamic_state_goldens) | binary(=w2b_kit_goldens)
+    | (package(=fret-test) & (binary(=golden) | binary(=stress_helios_breach)
+        | (binary(=suite) & test(/^stress_(phantom_stage|pie_chaos)::/))))
+    | (package(=fret-ui-assets) & binary(=registries)
+        & test(/goldens|^visual_qa::/))
+"""
+test-group = "gpu-sw"
