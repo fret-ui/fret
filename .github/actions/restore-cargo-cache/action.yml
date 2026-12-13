@@ -10,47 +10,42 @@ inputs:
     description: Target bucket (`native`, `wasm32-unknown-unknown`).
     required: false
     default: native
-  workspaces:
-    description: Which workspace targets to restore (`all`, `root`, `kits`, `root-kits`).
+  lookup-only:
+    description: Check whether today's snapshot exists without downloading it.
     required: false
-    default: all
+    default: 'false'
 
 outputs:
   cache-hit:
-    description: Whether an exact lockfile cache was restored.
+    description: Whether today's exact snapshot was found.
     value: ${{ steps.restore.outputs.cache-hit }}
+  key:
+    description: Key for today's snapshot.
+    value: ${{ steps.config.outputs.key }}
+  paths:
+    description: Paths shared by the cache save and restore actions.
+    value: ${{ steps.config.outputs.paths }}
 
 runs:
   using: composite
   steps:
-    - name: Compute cache paths
-      id: paths
+    - name: Compute cache key and paths
+      id: config
       shell: bash
       env:
-        WORKSPACES: ${{ inputs.workspaces }}
+        PREFIX: fret-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.toolchain }}-${{ inputs.target }}-${{ hashFiles('.github/actions/install-rust/action.yml') }}-
+        LOCK_HASH: ${{ hashFiles('**/Cargo.lock') }}
       run: |
+        set -euo pipefail
         {
+          echo "key=${PREFIX}${LOCK_HASH}-$(date -u +%Y%m%d)"
+          echo "lock-prefix=${PREFIX}${LOCK_HASH}-"
+          echo "prefix=${PREFIX}"
           echo "paths<<EOF"
           echo "~/.cargo/registry/index/"
           echo "~/.cargo/registry/cache/"
           echo "~/.cargo/git/db/"
-          case "$WORKSPACES" in
-            root)
-              echo "target/"
-              ;;
-            kits)
-              echo "kits/target/"
-              ;;
-            root-kits)
-              echo "target/"
-              echo "kits/target/"
-              ;;
-            *)
-              echo "target/"
-              echo "kits/target/"
-              echo "fuzz/target/"
-              ;;
-          esac
+          echo "$CARGO_TARGET_DIR/"
           echo "EOF"
         } >> "$GITHUB_OUTPUT"
 
@@ -58,10 +53,9 @@ runs:
       id: restore
       uses: actions/cache/restore@v6
       with:
-        path: ${{ steps.paths.outputs.paths }}
-        # Exact match intentionally left open-ended so restore-keys pick the latest daily snapshot
-        # produced by `.github/workflows/update-caches.yml`.
-        key: fret-ci-v1-${{ runner.os }}-${{ inputs.toolchain }}-${{ inputs.target }}-${{ hashFiles('Cargo.lock', 'kits/Cargo.lock', 'fuzz/Cargo.lock') }}-
+        path: ${{ steps.config.outputs.paths }}
+        key: ${{ steps.config.outputs.key }}
+        lookup-only: ${{ inputs.lookup-only }}
         restore-keys: |
-          fret-ci-v1-${{ runner.os }}-${{ inputs.toolchain }}-${{ inputs.target }}-${{ hashFiles('Cargo.lock', 'kits/Cargo.lock', 'fuzz/Cargo.lock') }}-
-          fret-ci-v1-${{ runner.os }}-${{ inputs.toolchain }}-${{ inputs.target }}-
+          ${{ steps.config.outputs.lock-prefix }}
+          ${{ steps.config.outputs.prefix }}

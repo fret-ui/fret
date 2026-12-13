@@ -1,153 +1,152 @@
 //! Compile the native examples' portable modules with browser-owned resource entry points.
-//! The exact substitutions keep the retained controllers and render passes in one source.
+//! The browser adapters keep the retained controllers and render passes in one source.
 
 use std::{env, fs, path::Path};
 
-fn replace(source: String, from: &str, to: &str) -> String {
-    assert_eq!(source.matches(from).count(), 1, "expected one `{from}`");
-    source.replace(from, to)
+struct Example {
+    path: &'static str,
+    source: String,
 }
 
-fn section<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
-    let (_, after) = source.split_once(start).expect(start);
-    let (body, _) = after.split_once(end).expect(end);
-    &source[source.len() - after.len() - start.len()..][..start.len() + body.len()]
-}
+impl Example {
+    fn read(path: &'static str) -> Self {
+        let file = Path::new("../../crates/fret-host/examples").join(path);
+        println!("cargo:rerun-if-changed={}", file.display());
+        let source = fs::read_to_string(&file)
+            .unwrap_or_else(|error| panic!("could not read {}: {error}", file.display()))
+            .replace("\r\n", "\n");
+        // Modules included from OUT_DIR need ordinary comments in place of inner doc comments.
+        let source = source
+            .split_inclusive('\n')
+            .flat_map(|line| match line.strip_prefix("//!") {
+                Some(doc) => ["//", doc],
+                None => ["", line],
+            })
+            .collect();
+        Self { path, source }
+    }
 
-fn remove(source: String, start: &str, end: &str) -> String {
-    let part = section(&source, start, end);
-    assert_eq!(source.matches(part).count(), 1);
-    source.replace(part, "")
-}
+    fn split_at_anchor<'a>(&self, source: &'a str, anchor: &str) -> (&'a str, &'a str) {
+        let (before, after) = source
+            .split_once(anchor)
+            .unwrap_or_else(|| panic!("{}: missing anchor {anchor:?}", self.path));
+        assert!(
+            !after.contains(anchor),
+            "{}: repeated anchor {anchor:?}",
+            self.path
+        );
+        (before, after)
+    }
 
-fn example(path: &str) -> String {
-    let path = Path::new("../../crates/fret-host/examples").join(path);
-    println!("cargo:rerun-if-changed={}", path.display());
-    // Modules included from OUT_DIR use the original file's code and ordinary comments.
-    fs::read_to_string(path)
-        .expect("read native example source")
-        .replace("\r\n", "\n")
-        .replace("//!", "//")
+    fn replace(&mut self, anchor: &str, replacement: &str) {
+        let (before, after) = self.split_at_anchor(&self.source, anchor);
+        self.source = [before, replacement, after].concat();
+    }
+
+    // Extract a block beginning at `start`, leaving the following item at `end` in place.
+    fn take_before(&mut self, start: &str, end: &str) -> String {
+        let (before, rest) = self.split_at_anchor(&self.source, start);
+        let (body, after) = self.split_at_anchor(rest, end);
+        let block = [start, body].concat();
+        self.source = [before, end, after].concat();
+        block
+    }
+
+    fn truncate_before(&mut self, anchor: &str) {
+        self.source = self.split_at_anchor(&self.source, anchor).0.to_owned();
+    }
 }
 
 fn game_state(
-    path: &str,
+    path: &'static str,
+    demo: &str,
     font_start: &str,
     font_end: &str,
     after_a11y: &str,
     source_from: &str,
     source_to: &str,
-) -> String {
-    let source = example(path);
-    let source = remove(source, "const SOURCE: &str", "\n");
-    let source = remove(source, font_start, font_end);
-    let source = remove(source, "    pub fn accessibility_action(", after_a11y);
-    let source = replace(
-        source,
+) -> Example {
+    let mut source = Example::read(path);
+    source.replace(
+        &format!("const SOURCE: &str = include_str!(\"../../../../examples/{demo}.fret\");"),
+        "",
+    );
+    source.take_before(font_start, font_end);
+    source.take_before("    pub fn accessibility_action(", after_a11y);
+    source.replace(
         "pub fn new()",
         "pub fn new(source: &str, text: TextLayoutCache)",
     );
-    let source = replace(source, source_from, source_to);
-    let source = replace(source, "sync::Arc, ", "");
-    replace(
-        source,
-        "text::{Blob, TextLayoutCache}",
-        "text::TextLayoutCache",
-    )
+    source.replace(source_from, source_to);
+    source.replace("sync::Arc, ", "");
+    source.replace("text::{Blob, TextLayoutCache}", "text::TextLayoutCache");
+    source
 }
 
 fn phantom_gpu() -> String {
-    let source = example("phantom_hud/gpu.rs");
-    let source = source.replace(
-        "register_external_texture(",
-        "register_external_texture_async(",
-    );
-    let source = replace(
-        source,
-        "renderer.register_external_texture_async(sprite.id, texture)?;",
+    let mut source = Example::read("phantom_hud/gpu.rs");
+    source.truncate_before("#[cfg(test)]\n");
+    source.replace(
+        "renderer.register_external_texture(sprite.id, texture)?;",
         "renderer.register_external_texture_async(sprite.id, texture).await?;",
     );
-    let source = replace(
-        source,
+    source.replace(
         "pub fn new(adapter: &wgpu::Adapter, format: wgpu::TextureFormat, hud: &Hud)",
         "pub async fn new(adapter: &wgpu::Adapter, device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat, hud: &Hud, surface: UiSurface)",
     );
-    let source = replace(
-        source,
+    source.replace(
         "        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;\n",
         "",
     );
-    let source = replace(source, "        Ok(Self {", "        let mut gpu = Self {");
-    let source = replace(
-        source,
+    source.replace("        Ok(Self {", "        let mut gpu = Self {");
+    source.replace(
         "            attachments: None,\n        })",
         "            attachments: None,\n        };\n        gpu.prepare_arena(hud, surface).await?;\n        Ok(gpu)",
     );
-    let prepare = section(
-        &source,
-        "        let bounds = hud",
-        "        let attachments =",
-    )
-    .replace("            )?;", "            ).await?;");
-    let source = remove(
-        source,
-        "        let bounds = hud",
-        "        let attachments =",
+    source.replace(
+        "self.renderer.register_external_texture(\n                ARENA_TEXTURE,",
+        "self.renderer.register_external_texture_async(\n                ARENA_TEXTURE,",
     );
-    let source = replace(
-        source,
+    source.replace(
+        "            )?;\n            self.attachments =",
+        "            ).await?;\n            self.attachments =",
+    );
+    let prepare = source.take_before("        let bounds = hud", "        let attachments =");
+    source.replace(
         "    pub fn draw(",
         &format!(
             "    async fn prepare_arena(&mut self, hud: &Hud, surface: UiSurface) -> Result<()> {{\n{prepare}        Ok(())\n    }}\n\n    pub fn draw("
         ),
     );
-    let source = replace(
-        source,
+    source.replace(
         "let [width, height] = size.map",
         "let [width, height] = attachments.size.map",
     );
-    source
-        .split_once("#[cfg(test)]")
-        .expect("native GPU test")
-        .0
-        .into()
+    source.source
 }
 
 fn kingdoms_gpu() -> String {
-    let source = example("three_kingdoms_menu/gpu.rs");
-    let source = replace(source, "use std::path::Path;\n\n", "");
-    let source = remove(
-        source,
-        "    /// Headless real-GPU",
-        "}\n\nstruct StagePipeline",
-    );
-    let source = replace(
-        source,
+    let mut source = Example::read("three_kingdoms_menu/gpu.rs");
+    source.replace("use std::path::Path;\n\n", "");
+    source.take_before("    /// Headless real-GPU", "}\n\nstruct StagePipeline");
+    source.replace(
         "    pub fn new(\n        adapter: &wgpu::Adapter,",
         "    pub async fn new(\n        adapter: &wgpu::Adapter,\n        device: wgpu::Device,\n        queue: wgpu::Queue,",
     );
-    let source = replace(
-        source,
+    source.replace(
         "        app: &Showcase,\n    ) -> Result<Self>",
         "        sprites: &[super::art::SpriteArt],\n    ) -> Result<Self>",
     );
-    let source = replace(
-        source,
-        "for sprite in &app.sprites",
-        "for sprite in sprites",
-    );
-    let source = replace(
-        source,
+    source.replace("for sprite in &app.sprites", "for sprite in sprites");
+    source.replace(
         "        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;\n",
         "",
     );
-    let source = replace(
-        source,
+    source.replace(
         "renderer.register_external_texture(sprite.id, texture)?;",
         "renderer.register_external_texture_async(sprite.id, texture).await?;",
     );
-    replace(
-        source,
+    source.replace(
         "    pub fn draw(",
         r#"    pub async fn upload(&mut self, id: fret_render::TextureId, size: [u32; 2], rgba: &[u8]) -> Result<()> {
         let texture = upload_srgb_sprite(&self.device, &self.queue, Some("Three Kingdoms sprite"), size, &[rgba], TextureSamplerDesc::LINEAR)?;
@@ -156,47 +155,43 @@ fn kingdoms_gpu() -> String {
     }
 
     pub fn draw("#,
-    )
+    );
+    source.source
 }
 
 fn studio_scene() -> String {
-    let source = example("editor/scene.rs");
-    let source = remove(source, "pub(super) const SV_MATERIAL", "const SHADER:");
-    let source = replace(source, ", MaterialId, QUAD_SHADER_PRELUDE", "");
-    let source = replace(
-        source,
+    let mut source = Example::read("editor/scene.rs");
+    source.take_before("pub(super) const SV_MATERIAL", "const SHADER:");
+    source.replace(", MaterialId, QUAD_SHADER_PRELUDE", "");
+    source.replace(
         "ExternalTextureDesc, MaterialDesc, PassTargetKey, WgpuUiRenderer",
         "ExternalTextureDesc, WgpuUiRenderer",
     );
-    let source = replace(
-        source,
+    source.replace(
         "pub fn new(device: &wgpu::Device, renderer: &mut WgpuUiRenderer) -> Self",
         "pub async fn new(device: &wgpu::Device, renderer: &mut WgpuUiRenderer) -> Result<Self, fret_wgpu::RenderError>",
     );
-    let source = replace(
-        source,
+    source.replace(
         ".register_external_texture(TEXTURE, descriptor)\n            .expect(\"register the editor scene color texture\");",
         ".register_external_texture_async(TEXTURE, descriptor).await?;",
     );
-    let source = replace(
-        source,
+    source.replace(
         "        Self {\n            pipeline,",
         "        Ok(Self {\n            pipeline,",
     );
-    let source = replace(
-        source,
+    source.replace(
         "            depth,\n        }",
         "            depth,\n        })",
     );
-    replace(
-        source,
+    source.replace(
         "    pub fn orbit(&mut self",
         r#"    pub fn zoom(&mut self, dy: f32) {
         self.distance = (self.distance * (dy * 0.0018).exp()).clamp(4.5, 18.0);
     }
 
     pub fn orbit(&mut self"#,
-    )
+    );
+    source.source
 }
 
 fn main() {
@@ -207,42 +202,39 @@ fn main() {
     let out = env::var_os("OUT_DIR").expect("Cargo output directory");
     let out = Path::new(&out);
 
-    let phantom = game_state(
+    let mut phantom = game_state(
         "phantom_hud/hud.rs",
+        "phantom_hud",
         "        let mut text = TextLayoutCache::new();",
         "        let find =",
         "    pub fn set_reduced_motion",
         "\"phantom_hud\",\n            SOURCE,",
         "\"phantom_hud\",\n            source,",
     );
-    let phantom = replace(
-        phantom,
+    phantom.replace(
         "#[path = \"../support/sprite_bundle.rs\"]\nmod sprite_bundle;\nuse sprite_bundle::{SpriteBundle, encode_png};",
         "use super::sprite_bundle::{self, SpriteBundle, encode_png};",
     );
-    let kingdoms = game_state(
+    let mut kingdoms = game_state(
         "three_kingdoms_menu/state.rs",
+        "three_kingdoms_menu",
         "        // Enable system fonts",
         "        let _stage_slot",
         "    fn surface_runtime",
         "\"three_kingdoms_menu\", SOURCE,",
         "\"three_kingdoms_menu\", source,",
     );
-    let kingdoms = replace(kingdoms, ", SeatId", "");
-    let kingdoms = replace(
-        kingdoms,
+    kingdoms.truncate_before("#[cfg(test)]\nmod tests {");
+    kingdoms.replace(", SeatId", "");
+    kingdoms.replace(
         "let art::SceneArt { sprites, pngs } = art::load_all_sprites()?;",
         "let art::SceneArt { sprites, pngs } = art::browser_scene_art()?;",
     );
-    let kingdoms = kingdoms
-        .split_once("#[cfg(test)]")
-        .map_or(kingdoms.clone(), |(head, _)| head.to_owned());
-    let art = example("three_kingdoms_menu/art.rs");
-    let art = remove(art, "fn decode_png(", "fn point_in_poly(");
-    let art = replace(art, "use std::io::Cursor;\n\n", "");
-    let (art, _) = art
-        .split_once("pub(super) fn load_all_sprites")
-        .expect("native sprite loader");
+    let mut art = Example::read("three_kingdoms_menu/art.rs");
+    art.truncate_before("pub(super) fn load_all_sprites(");
+    art.take_before("fn decode_png(", "fn point_in_poly(");
+    art.replace("use std::io::Cursor;\n\n", "");
+    let art = art.source;
     let art = format!(
         r#"{art}pub(super) fn procedural_sprites() -> Vec<SpriteArt> {{
     vec![render_gold_crown(), render_swallowtail_ribbon()]
@@ -274,16 +266,24 @@ pub(super) fn browser_scene_art() -> Result<SceneArt, Box<dyn std::error::Error>
     );
 
     for (name, source) in [
-        ("sprite_bundle.rs", example("support/sprite_bundle.rs")),
-        ("phantom_hud.rs", phantom),
+        (
+            "sprite_bundle.rs",
+            Example::read("support/sprite_bundle.rs").source,
+        ),
+        ("phantom_hud.rs", phantom.source),
         ("phantom_gpu.rs", phantom_gpu()),
-        ("arena.wgsl", example("phantom_hud/arena.wgsl")),
-        ("kingdoms_state.rs", kingdoms),
+        ("arena.wgsl", Example::read("phantom_hud/arena.wgsl").source),
+        ("kingdoms_state.rs", kingdoms.source),
         ("kingdoms_art.rs", art),
         ("kingdoms_gpu.rs", kingdoms_gpu()),
-        ("stage.wgsl", example("three_kingdoms_menu/stage.wgsl")),
+        (
+            "stage.wgsl",
+            Example::read("three_kingdoms_menu/stage.wgsl").source,
+        ),
         ("studio_scene.rs", studio_scene()),
     ] {
-        fs::write(out.join(name), source).expect("write browser example module");
+        let path = out.join(name);
+        fs::write(&path, source)
+            .unwrap_or_else(|error| panic!("could not write {}: {error}", path.display()));
     }
 }

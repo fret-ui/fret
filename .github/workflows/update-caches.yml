@@ -13,8 +13,12 @@ on:
       - 'crates/**'
       - 'kits/**'
       - 'fuzz/**'
+      - 'ffi/**'
+      - 'bridges/**'
+      - 'benches/fret-bench/**'
       - 'registries/**'
       - 'examples/**'
+      - 'site/wasm-demos/**'
       - '.github/actions/**'
       - '.github/workflows/update-caches.yml'
       - 'tools/prune_ci_cache.py'
@@ -25,6 +29,7 @@ on:
 # MUST stay 100% identical across `update-caches.yml`, `ci.yml`, and `pages.yml`
 # so Cargo build fingerprints always hit the pre-warmed Tier-1 caches.
 env:
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
@@ -39,7 +44,7 @@ jobs:
   warm-caches:
     name: Warm Cache (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -50,7 +55,6 @@ jobs:
             target_bucket: native
             rust_target: ""
             components: clippy
-            workspaces: all
             mode: ubuntu-native
 
           - label: macos-stable
@@ -59,7 +63,6 @@ jobs:
             target_bucket: native
             rust_target: ""
             components: ""
-            workspaces: all
             mode: macos-native
 
           - label: windows-stable
@@ -68,7 +71,6 @@ jobs:
             target_bucket: native
             rust_target: ""
             components: ""
-            workspaces: all
             mode: windows-native
 
           - label: ubuntu-wasm32
@@ -77,52 +79,20 @@ jobs:
             target_bucket: wasm32-unknown-unknown
             rust_target: wasm32-unknown-unknown
             components: ""
-            workspaces: root-kits
             mode: wasm32
 
     steps:
-      - name: Get UTC date stamp
-        id: date
-        shell: bash
-        run: echo "date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
-
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Compute cache paths
-        id: paths
-        shell: bash
-        env:
-          WORKSPACES: ${{ matrix.workspaces }}
-        run: |
-          {
-            echo "paths<<EOF"
-            echo "~/.cargo/registry/index/"
-            echo "~/.cargo/registry/cache/"
-            echo "~/.cargo/git/db/"
-            case "$WORKSPACES" in
-              root-kits)
-                echo "target/"
-                echo "kits/target/"
-                ;;
-              *)
-                echo "target/"
-                echo "kits/target/"
-                echo "fuzz/target/"
-                ;;
-            esac
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      # Bevy-style short-circuit: skip entire build if today's exact lockfile cache already exists
       - name: Probe today's exact Tier-1 cache
         id: exact
-        uses: actions/cache/restore@v6
+        uses: ./.github/actions/restore-cargo-cache
         with:
-          path: ${{ steps.paths.outputs.paths }}
-          key: fret-ci-v1-${{ runner.os }}-${{ matrix.toolchain }}-${{ matrix.target_bucket }}-${{ hashFiles('Cargo.lock', 'kits/Cargo.lock', 'fuzz/Cargo.lock') }}-${{ steps.date.outputs.date }}
-          lookup-only: true
+          toolchain: ${{ matrix.toolchain }}
+          target: ${{ matrix.target_bucket }}
+          lookup-only: 'true'
 
       # Seed from the previous day's/lockfile's cache so warming only compiles delta crates
       - name: Restore prior Tier-1 cache as warm seed
@@ -131,7 +101,6 @@ jobs:
         with:
           toolchain: ${{ matrix.toolchain }}
           target: ${{ matrix.target_bucket }}
-          workspaces: ${{ matrix.workspaces }}
 
       - name: Install Rust toolchain
         if: steps.exact.outputs.cache-hit != 'true'
@@ -145,64 +114,68 @@ jobs:
         if: steps.exact.outputs.cache-hit != 'true' && matrix.mode != 'wasm32'
         uses: ./.github/actions/install-linux-deps
 
-      - name: Warm Ubuntu native dependencies & workspace rlibs (check + clippy + test + fuzz)
+      - name: Warm native workspace test dependencies
+        if: steps.exact.outputs.cache-hit != 'true' && matrix.target_bucket == 'native'
+        shell: bash
+        run: |
+          cargo test --no-run --locked -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-a11y -p fret-driver -p fret-host
+          cargo test --no-run --locked -p fret-core --features complex-scripts
+          cargo test --no-run --locked -p fret-wgpu --lib
+          cargo test --no-run --locked -p fret-wgpu --features vello
+          cargo test --no-run --locked --manifest-path kits/Cargo.toml --workspace
+          cargo test --no-run --locked --manifest-path kits/Cargo.toml -p fret-game -p fret-ui-assets --features fret-game/graph,fret-ui-assets/app-core
+          cargo test --no-run --locked --manifest-path fuzz/Cargo.toml --test corpus
+          cargo test --no-run --locked --manifest-path bridges/fret-bevy/Cargo.toml
+          cargo build --locked --manifest-path ffi/fret-ffi/Cargo.toml --lib
+
+      - name: Warm Ubuntu lint dependencies
         if: steps.exact.outputs.cache-hit != 'true' && matrix.mode == 'ubuntu-native'
         shell: bash
         run: |
-          cargo test --no-run --locked -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-a11y -p fret-driver -p fret-host -p fret-wgpu
-          cargo check --locked -p fret-core --features complex-scripts
           cargo check --locked -p fret-wgpu --features vello
-          cargo test --no-run --locked --manifest-path kits/Cargo.toml --workspace
           cargo check --locked --manifest-path kits/Cargo.toml -p fret-cli --features gpu
-          cargo test --no-run --locked --manifest-path fuzz/Cargo.toml --test corpus
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo clippy --locked --manifest-path kits/Cargo.toml --workspace --all-targets -- -D warnings
 
-      - name: Warm macOS native + GPU golden dependencies
+      - name: Warm macOS GPU golden dependencies
         if: steps.exact.outputs.cache-hit != 'true' && matrix.mode == 'macos-native'
         shell: bash
         run: |
-          cargo test --no-run --locked -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-a11y -p fret-driver -p fret-host -p fret-wgpu
-          cargo test --no-run --locked -p fret-wgpu --features vello
-          cargo test --no-run --locked --manifest-path kits/Cargo.toml --workspace
           cargo test --no-run --locked --manifest-path kits/Cargo.toml -p fret-ui-assets --features registry-goldens
           cargo test --no-run --locked --manifest-path kits/Cargo.toml -p fret-test --features golden
           cargo test --no-run --locked --manifest-path kits/Cargo.toml -p fret-cli --features gpu
-          cargo test --no-run --locked --manifest-path fuzz/Cargo.toml --test corpus
+          cargo test --no-run --locked --manifest-path kits/Cargo.toml -p fret-graph --features gpu-tests --test shader_graph
 
-      - name: Warm Windows native dependencies
-        if: steps.exact.outputs.cache-hit != 'true' && matrix.mode == 'windows-native'
-        shell: bash
-        run: |
-          cargo test --no-run --locked -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-a11y -p fret-driver -p fret-host -p fret-wgpu
-          cargo test --no-run --locked -p fret-wgpu --features vello
-          cargo test --no-run --locked --manifest-path kits/Cargo.toml --workspace
-          cargo test --no-run --locked --manifest-path fuzz/Cargo.toml --test corpus
-
-      - name: Warm WASM checks and sandbox release dependencies for preflight and Pages
+      - name: Warm WASM checks, browser tests, and release builds for CI and Pages
         if: steps.exact.outputs.cache-hit != 'true' && matrix.mode == 'wasm32'
         shell: bash
         run: |
           cargo check --locked --target wasm32-unknown-unknown -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-wgpu -p fret-a11y -p fret-driver
           cargo check --locked --target wasm32-unknown-unknown -p fret-wgpu --features vello
           cargo check --locked --target wasm32-unknown-unknown -p fret-wgpu --example embedded_3d_sandbox
-          cargo build --release --locked --target wasm32-unknown-unknown -p fret-wgpu --example embedded_3d_sandbox
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-datetime -p fret-dockspace -p fret-game -p fret-graph -p fret-table -p fret-timeline -p fret-grid -p fret-fluent -p fret-tooling -p fret-ui-assets
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-game --features graph
+          cargo check --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --all-targets
+          cargo build --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --lib
+          cargo build --release --locked --target wasm32-unknown-unknown -p fret-wgpu --example embedded_3d_sandbox
+          cargo build --release --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --lib --bins
 
       - name: Prune transient test/example executables before saving cache
         if: steps.exact.outputs.cache-hit != 'true'
         shell: bash
+        env:
+          CACHE_PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
         run: |
-          if [[ "${RUNNER_OS:-}" == "Windows" ]]; then
-            python tools/prune_ci_cache.py target kits/target fuzz/target
+          if [[ "${{ matrix.target_bucket }}" == "wasm32-unknown-unknown" ]]; then
+            # Keep the release WASM examples used by the sandbox and Pages jobs.
+            "$CACHE_PYTHON" tools/prune_ci_cache.py "$CARGO_TARGET_DIR/debug" "$CARGO_TARGET_DIR/wasm32-unknown-unknown/debug"
           else
-            python3 tools/prune_ci_cache.py target kits/target fuzz/target
+            "$CACHE_PYTHON" tools/prune_ci_cache.py "$CARGO_TARGET_DIR"
           fi
 
       - name: Save compact Tier-1 cache
         if: steps.exact.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: ${{ steps.paths.outputs.paths }}
-          key: fret-ci-v1-${{ runner.os }}-${{ matrix.toolchain }}-${{ matrix.target_bucket }}-${{ hashFiles('Cargo.lock', 'kits/Cargo.lock', 'fuzz/Cargo.lock') }}-${{ steps.date.outputs.date }}
+          path: ${{ steps.exact.outputs.paths }}
+          key: ${{ steps.exact.outputs.key }}

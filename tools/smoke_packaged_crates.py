@@ -15,7 +15,7 @@ import tarfile
 import tempfile
 from time import monotonic
 
-from check_package import KIT_PACKAGES, workspace_members
+from check_package import publishable_members
 
 DIRECT_DEPS = (
     "fret-base", "fret-core", "fret-data", "fret-dockspace", "fret-grid", "fret-host",
@@ -61,14 +61,13 @@ def unpack(path: Path, destination: Path) -> Path:
 
 
 def workspace(root: Path, core: Path, kits: Path) -> None:
-    companion_packages = [
-        package for package in workspace_members("kits/Cargo.toml") if package["name"] in KIT_PACKAGES
-    ]
-    manifests = [(core, workspace_members("Cargo.toml")), (kits, companion_packages)]
+    manifests = [(core, publishable_members("Cargo.toml")), (kits, publishable_members("kits/Cargo.toml"))]
     packages = {}
     for archive_dir, members in manifests:
         for pkg in members:
             name, version = pkg["name"], pkg["version"]
+            if name in packages:
+                raise ValueError(f"duplicate publishable crate name: {name}")
             path = unpack(archive_dir / f"{name}-{version}.crate", root / "unpacked")
             packages[name] = (version, path.relative_to(root).as_posix())
 
@@ -84,6 +83,8 @@ def workspace(root: Path, core: Path, kits: Path) -> None:
         '[package]', 'name = "fret-packaged-smoke"', 'version = "0.0.0"', 'edition = "2024"',
         '[workspace]', 'resolver = "2"', f"members = {json.dumps(members)}",
         '[profile.dev]', 'debug = 0',
+        '[profile.dev.package."*"]', 'opt-level = 2', 'debug = 0',
+        '[profile.dev.package.taffy]', 'opt-level = 3',
         '[dependencies]', *dependencies, '[patch.crates-io]', *patches, '',
     ]), encoding="utf-8")
     host_lock = root / packages["fret-host"][1] / "Cargo.lock"
@@ -104,7 +105,7 @@ def smoke(root: Path, mode: str) -> None:
         return result.stdout.decode("utf-8") if isinstance(result.stdout, bytes) else result.stdout
 
     assert not (root / "registries").exists()
-    cargo("check", "-p", "fret-derive", "-p", "fret-host", "-p", "fret-tooling")
+    cargo("check", "--workspace", "--lib", "--bins")
     docs = cargo("run", "--quiet", "-p", "fret-cli", "--bin", "fret", "--", "docs", "select", capture=True)
     if not docs or "data-active" not in docs or "Minimal Skin" not in docs:
         raise ValueError("packaged CLI could not query the shared control schema")
