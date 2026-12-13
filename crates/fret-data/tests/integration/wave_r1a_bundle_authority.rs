@@ -557,8 +557,9 @@ export component MisplacedCheck() wraps headless::Checkbox {
 
 #[test]
 fn action_payload_serializes_nested_record_lists_as_named_objects() {
-    let source =
-        include_str!("../../../docs/ai-authoring-eval/tasks/wire-action-envelopes/reference.fret");
+    let source = include_str!(
+        "../../../../docs/ai-authoring-eval/tasks/wire-action-envelopes/reference.fret"
+    );
     let bp = parse_blueprint(source).unwrap();
     let mut tree = UiTree::new();
     let mut store = DataStore::new();

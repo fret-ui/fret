@@ -1,7 +1,5 @@
 #![cfg(feature = "source")]
 
-use std::sync::Arc;
-
 use fret_data::asset::{
     AssetBytes, AssetLoader, AssetProvider, AssetStatus, AssetUri, LoadOutcome,
     MemoryAssetProvider, PackageRootError, PackageRoots, load_blueprint,
@@ -532,6 +530,8 @@ fn parse_budget_applies_to_each_imported_physical_document() {
 
 #[cfg(feature = "hot-reload")]
 mod reload_config {
+    use std::sync::Arc;
+
     use super::*;
     use fret_compiler::{CompileOptions, MemoryPackageFs};
     use fret_core::{NodeId, NodeKind, NodeStyle, UiTree};

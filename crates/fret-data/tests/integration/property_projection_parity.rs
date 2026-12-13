@@ -160,7 +160,7 @@ fn controller_keyword_contract_stays_in_sync_with_runtime_decoder() {
 const APP_MANIFEST: &str =
     "[package]\nname = 'projection'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n";
 const IMAGE: &str = "assets/photo.png";
-const FONT: &[u8] = include_bytes!("../../../registries/fret-ui-app/fonts/InterVariable.ttf");
+const FONT: &[u8] = include_bytes!("../../../../registries/fret-ui-app/fonts/InterVariable.ttf");
 
 fn package(source: &str, manifest_suffix: &str) -> MemoryPackageFs {
     let mut fs = MemoryPackageFs::new();
@@ -1630,6 +1630,7 @@ export component Main() {
     }
 }
 
+#[cfg(feature = "hot-reload")]
 #[test]
 fn authored_semantics_apply_and_release_each_field_without_erasing_host_feedback() {
     use fret_core::semantics::{
@@ -2025,6 +2026,7 @@ export component Main() {
     }
 }
 
+#[cfg(feature = "hot-reload")]
 #[test]
 fn authored_focus_forwarding_and_linked_clear_release_on_gate_and_reload() {
     use fret_data::{
@@ -2092,6 +2094,7 @@ export component Main() {
     check(&mut tree, false);
 }
 
+#[cfg(feature = "hot-reload")]
 #[test]
 fn collaborator_reload_preserves_handle_anchored_draft_ime_and_keyed_actions() {
     use fret_core::{InputEvent, text::Utf16Range};
