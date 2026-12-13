@@ -107,6 +107,92 @@ impl<'state> StagedRecording<'state> {
     }
 }
 
+/// Scoped renderer access while Vello texture changes await submission.
+///
+/// ```compile_fail,E0596
+/// use fret_wgpu::{VelloRingRecording, WgpuUiRenderer};
+/// fn exchange(recording: &mut VelloRingRecording<'_>, spare: &mut WgpuUiRenderer) {
+///     std::mem::swap(&mut **recording, spare);
+/// }
+/// ```
+#[cfg(feature = "vello")]
+#[derive(Debug)]
+pub struct VelloRingRecording<'renderer> {
+    renderer: &'renderer mut WgpuUiRenderer,
+}
+
+#[cfg(feature = "vello")]
+impl VelloRingRecording<'_> {
+    pub(super) fn new(renderer: &mut WgpuUiRenderer) -> VelloRingRecording<'_> {
+        VelloRingRecording { renderer }
+    }
+
+    /// Stages the UI draw list using the current producer views and upload ring.
+    pub fn prepare_with_ring<'state>(
+        &'state mut self,
+        state: &'state mut UiPassState,
+        list: &DrawList,
+        target: PassTargetKey,
+        surface: UiSurface,
+        fonts: &impl FontResolver,
+        upload: FrameRingUpload<'_>,
+    ) -> Result<StagingUploadToken<'state>, RenderError> {
+        self.renderer
+            .prepare_with_ring(state, list, target, surface, fonts, upload)
+    }
+
+    /// Stages the UI draw list for an explicitly sized attachment.
+    pub fn prepare_with_ring_for_attachment<'state>(
+        &'state mut self,
+        state: &'state mut UiPassState,
+        list: &DrawList,
+        target: (PassTargetKey, UiSurface, [u32; 2]),
+        fonts: &impl FontResolver,
+        upload: FrameRingUpload<'_>,
+    ) -> Result<StagingUploadToken<'state>, RenderError> {
+        self.renderer
+            .prepare_with_ring_for_attachment(state, list, target, fonts, upload)
+    }
+
+    /// Stages updates to texture IDs outside the active Vello producer batch.
+    pub fn texture_transaction(&mut self) -> super::TextureTransaction<'_> {
+        self.renderer.texture_transaction()
+    }
+
+    /// Registers a texture outside the active Vello producer batch.
+    pub fn register_external_texture(
+        &mut self,
+        id: TextureId,
+        desc: super::ExternalTextureDesc,
+    ) -> Result<(), RenderError> {
+        self.renderer.register_external_texture(id, desc)
+    }
+
+    /// Awaits validation of a replacement texture outside the active Vello producer batch.
+    pub async fn update_external_texture_async(
+        &mut self,
+        id: TextureId,
+        desc: super::ExternalTextureDesc,
+    ) -> Result<bool, RenderError> {
+        self.renderer.update_external_texture_async(id, desc).await
+    }
+
+    /// Removes a texture outside the active Vello producer batch.
+    #[must_use]
+    pub fn unregister_external_texture(&mut self, id: TextureId) -> bool {
+        self.renderer.unregister_external_texture(id)
+    }
+}
+
+#[cfg(feature = "vello")]
+impl std::ops::Deref for VelloRingRecording<'_> {
+    type Target = WgpuUiRenderer;
+
+    fn deref(&self) -> &Self::Target {
+        self.renderer
+    }
+}
+
 impl StagingUploadToken<'_> {
     /// Returns preparation statistics for the staged frame.
     pub fn stats(&self) -> FrameStats {
@@ -310,12 +396,9 @@ impl PrepareUploads<'_> {
 }
 
 impl WgpuUiRenderer {
-    /// Uses the final views from a Vello producer prepass in a combined ring submission.
-    /// Pass the same encoder used by the producer. The callback returns the accepted index
-    /// with its result, or discards the encoder and returns `None` or an error.
-    /// While recording, texture IDs in the producer batch can be sampled but cannot be changed
-    /// or removed. Update these IDs in the Vello prepass before opening the submission.
-    /// Use [`Self::submit_ring_with_vello_async`] on browser WebGPU.
+    /// Compatibility entry point for native callbacks that take a mutable renderer.
+    /// The texture transaction retains its original registry even if the callback moves
+    /// the renderer. Use [`Self::submit_ring_with_vello_recording`] for scoped access.
     #[cfg(feature = "vello")]
     pub fn submit_ring_with_vello<T, E>(
         &mut self,
@@ -325,7 +408,26 @@ impl WgpuUiRenderer {
     where
         E: From<crate::VelloLayerError>,
     {
+        self.submit_ring_with_vello_recording(prepass, |recording| frame(recording.renderer))
+    }
+
+    /// Uses the final views from a Vello producer prepass in a combined ring submission.
+    /// Pass the same encoder used by the producer. The callback returns the accepted index
+    /// with its result, or discards the encoder and returns `None` or an error.
+    /// While recording, texture IDs in the producer batch can be sampled but cannot be changed
+    /// or removed. Update these IDs in the Vello prepass before opening the submission.
+    /// Use [`Self::submit_ring_with_vello_async`] on browser WebGPU.
+    #[cfg(feature = "vello")]
+    pub fn submit_ring_with_vello_recording<T, E>(
+        &mut self,
+        prepass: crate::VelloPrepass<'_>,
+        frame: impl FnOnce(VelloRingRecording<'_>) -> Result<Option<(wgpu::SubmissionIndex, T)>, E>,
+    ) -> Result<Option<T>, E>
+    where
+        E: From<crate::VelloLayerError>,
+    {
         let mut textures = self.texture_transaction();
+        textures.keep_ring_registry();
         let prepass = prepass.stage_registry(|id, desc| textures.stage(TextureId(id.0), desc))?;
         let renderer = textures
             .ring_renderer(prepass.pending_ids().map(|id| TextureId(id.0)))
@@ -342,12 +444,12 @@ impl WgpuUiRenderer {
 
     /// Awaits validation of all Vello texture changes before recording the combined frame.
     /// The callback can await submission validation before returning the accepted index.
-    /// The same texture mutation rules as [`Self::submit_ring_with_vello`] apply.
+    /// The same texture mutation rules as [`Self::submit_ring_with_vello_recording`] apply.
     #[cfg(feature = "vello")]
     pub async fn submit_ring_with_vello_async<T, E>(
         &mut self,
         prepass: crate::VelloPrepass<'_>,
-        frame: impl AsyncFnOnce(&mut Self) -> Result<Option<(wgpu::SubmissionIndex, T)>, E>,
+        frame: impl AsyncFnOnce(VelloRingRecording<'_>) -> Result<Option<(wgpu::SubmissionIndex, T)>, E>,
     ) -> Result<Option<T>, E>
     where
         E: From<crate::VelloLayerError>,
@@ -676,6 +778,11 @@ impl WgpuUiRenderer {
         if !Arc::ptr_eq(&state.renderer_id, &self.id) {
             return Err(RenderError::ForeignPassState);
         }
+        let target = if let Some(presentation) = &state.sdr_surface {
+            presentation.render_target(target)?
+        } else {
+            target
+        };
         let atlas_revision = if let Some(sandbox) = &state.sandbox {
             sandbox.public.revision()
         } else {
@@ -720,7 +827,9 @@ impl WgpuUiRenderer {
         if (signature.world_space || signature.sandbox.is_some()) && !offsets.is_empty() {
             return Err(RenderError::UnsupportedDrawCommand);
         }
-        let pixel_extent = extent.unwrap_or_else(|| viewport_size.map(|size| size.ceil() as u32));
+        let pixel_extent = extent
+            .or_else(|| state.sdr_surface.as_ref().map(|surface| surface.extent))
+            .unwrap_or_else(|| viewport_size.map(|size| size.ceil() as u32));
         let reuse = self
             .prepare_fallback(state, signature, pixel_extent, uploads, atlas_revision)
             .or_else(|| {
@@ -811,7 +920,12 @@ impl WgpuUiRenderer {
                 .limits()
                 .max_texture_dimension_2d
                 .min(signature.admission.max_attachment_dimension),
+            presentation_blit: state.sdr_surface.as_ref().is_some_and(|p| p.needs_blit()),
         };
+        if pass.presentation_blit {
+            self.validate_attachment_size(pixel_extent)?;
+            super::admission::attachment_budget(&pass)?;
+        }
         let previous = state.prepared.as_ref().is_some_and(|frame| {
             !frame.awaiting_staging_submission
                 && !frame.unresolved_font
@@ -1039,13 +1153,19 @@ impl WgpuUiRenderer {
                 }
                 Pipeline::Sprite(id) | Pipeline::BgImage(id) | Pipeline::External(id) => {
                     let id = TextureId(id);
-                    state
+                    let texture = state
                         .revisions
                         .textures
                         .get_mut(&id)
-                        .expect("collected texture revision")
-                        .binding
-                        .get_or_insert_with(|| Arc::clone(&self.textures[&id]));
+                        .ok_or(RenderError::MissingTexture(id))?;
+                    if texture.binding.is_none() {
+                        texture.binding = Some(
+                            self.textures
+                                .get(&id)
+                                .filter(|slot| slot.geometry_revision == texture.geometry_revision)
+                                .ok_or(RenderError::InvalidatedTextureCandidate)?,
+                        );
+                    }
                     match batch.key.pipeline {
                         Pipeline::BgImage(_) => {
                             indexed_paint[IndexedPaint::BgImage as usize] = true;
@@ -1159,6 +1279,9 @@ impl WgpuUiRenderer {
                 state.revisions.textures.clear();
             })?;
         stats.instance_upload_bytes += paint_uploads.bytes;
+        if let Some(presentation) = &mut state.sdr_surface {
+            presentation.prepare(self, pixel_extent);
+        }
         state.pipeline_pins = [Some(target), layer_target]
             .map(|key| key.map(|key| Arc::clone(self.pipeline_owners.entry(key).or_default())));
         state.prepared = Some(pass);
@@ -1320,29 +1443,39 @@ impl WgpuUiRenderer {
     }
 
     fn resources_current(&self, revisions: &ResourceRevisions) -> bool {
-        revisions.textures.iter().all(|(id, prepared)| {
-            self.textures
-                .get(id)
-                .is_some_and(|slot| slot.geometry_revision == prepared.geometry_revision)
-        }) && revisions.materials.iter().all(|(id, target, revision)| {
-            self.materials
-                .get(&(*id, *target))
-                .is_some_and(|material| material.revision == *revision)
-        })
+        let textures_current = revisions.textures.is_empty()
+            || self.textures.read(|entries| {
+                revisions.textures.iter().all(|(id, prepared)| {
+                    entries
+                        .slots
+                        .get(id)
+                        .is_some_and(|slot| slot.geometry_revision == prepared.geometry_revision)
+                })
+            });
+        textures_current
+            && revisions.materials.iter().all(|(id, target, revision)| {
+                self.materials
+                    .get(&(*id, *target))
+                    .is_some_and(|material| material.revision == *revision)
+            })
     }
 
     fn refresh_texture_bindings(&self, revisions: &mut ResourceRevisions) -> bool {
         let mut changed = false;
         for (id, prepared) in &mut revisions.textures {
-            if let Some(binding) = &mut prepared.binding {
-                let current = &self.textures[id];
+            if let Some(binding) = &mut prepared.binding
+                && let Some(current) = self
+                    .textures
+                    .get(id)
+                    .filter(|slot| slot.geometry_revision == prepared.geometry_revision)
+            {
                 let content_revision = current.content_revision();
                 if prepared.content_revision != content_revision {
                     prepared.content_revision = content_revision;
                     changed = true;
                 }
-                if !Arc::ptr_eq(current, binding) {
-                    *binding = Arc::clone(current);
+                if !Arc::ptr_eq(&current, binding) {
+                    *binding = current;
                     changed = true;
                 }
             }

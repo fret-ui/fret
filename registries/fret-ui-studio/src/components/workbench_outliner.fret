@@ -1,20 +1,26 @@
 @fret(1)
 import { Icons } from "@fret_ui/icons"
 
-import { StudioTokens } from "../themes/dark.fret"
-
 import { IconButton } from "./icon_button.fret"
 
 import { StudioInputSkin } from "./scrub_number.fret"
 
 import { OutlinerItem, OutlinerRow } from "./outliner_row.fret"
 
-import { TreeOutliner } from "./tree_outliner.fret"
+import { OutlinerActions, TreeOutliner } from "./tree_outliner.fret"
+
+import { StudioTokens } from "../themes/dark.fret"
+
+export struct WorkbenchOutlinerItem {
+    item: OutlinerItem
+    actions: OutlinerActions = {}
+}
 
 export component WorkbenchOutlinerRow(
     item: OutlinerItem = { id: 0u64, label: "Object" },
-    visible: Bool = true,
-    locked: Bool = false,
+    actions: OutlinerActions = {},
+    visible: Bool = actions.visible,
+    locked: Bool = actions.locked,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event rename(key: RowKey, label: String)
@@ -44,23 +50,29 @@ export component WorkbenchOutlinerRow(
         on expand(key) => emit self::expand(key)
         fill accessories {
             IconButton(
+                key: "visibility",
                 label: visible ? f"Hide {item.label}" : f"Show {item.label}",
                 icon: visible ? $Icons.eye : $Icons.eye_off,
-                disabled: item.disabled,
                 icon_color: visible ? $StudioTokens.text.secondary : $StudioTokens.text.muted,
+                display: actions.can_toggle_visibility ? .auto : .none,
+                disabled: item.disabled,
             ) {
                 on activate => emit self::visibility(item.id)
             }
             IconButton(
+                key: "lock",
                 label: locked ? f"Unlock {item.label}" : f"Lock {item.label}",
                 icon: locked ? $Icons.lock : $Icons.unlock,
+                display: actions.can_toggle_lock ? .auto : .none,
                 disabled: item.disabled,
             ) {
                 on activate => emit self::lock(item.id)
             }
             IconButton(
+                key: "layer",
                 label: f"Change layer for {item.label}",
                 icon: $Icons.layers,
+                display: actions.can_change_layer ? .auto : .none,
                 disabled: item.disabled,
             ) as export part layer = trigger: Skin<Paint> {
                 on activate => emit self::layer(item.id)
@@ -69,12 +81,18 @@ export component WorkbenchOutlinerRow(
     }
 }
 
+/// For virtual rows, publish `WorkbenchOutlinerRowProjection` to the live row mount's
+/// `projection` state. Use the row's `focus_key()` for both the projection key and
+/// the `studio.outliner.*` action payloads.
+/// Use `projected_items` for inline rows with live action state.
 export component WorkbenchOutliner(
     items: List<OutlinerItem>? = null,
     inout query: String = "",
     inout selection: List<RowKey> = [],
     swipe_toggle: Bool = false,
     empty: Bool = false,
+    loading: Bool = false,
+    projected_items: List<WorkbenchOutlinerItem>? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event search(query: String)
@@ -88,9 +106,11 @@ export component WorkbenchOutliner(
 
     TreeOutliner(
         items: items,
+        inline_rows: len(projected_items ?? []) > 0 || len(items ?? []) > 0,
         selection <=>? selection,
         swipe_toggle: swipe_toggle,
         empty: empty,
+        loading: loading,
         view_height: 1fr,
         compact: true,
         row_capacity: 160,
@@ -115,9 +135,19 @@ export component WorkbenchOutliner(
         }
         fill rows {
             slot rows {
-                if let inline_items = items {
+                if let projected = projected_items {
+                    for row in projected key row.item.id {
+                        WorkbenchOutlinerRow(item: row.item, actions: row.actions) as part option {
+                            on rename(key, label) => emit self::rename(key, label)
+                            on expand(key) => emit self::expand(key)
+                            on visibility(key) => emit self::visibility(key)
+                            on lock(key) => emit self::lock(key)
+                            on layer(key) => emit self::layer(key)
+                        }
+                    }
+                } else if let inline_items = items {
                     for item in inline_items key item.id {
-                        WorkbenchOutlinerRow(item: item) as part item {
+                        WorkbenchOutlinerRow(item: item) as part option {
                             on rename(key, label) => emit self::rename(key, label)
                             on expand(key) => emit self::expand(key)
                             on visibility(key) => emit self::visibility(key)

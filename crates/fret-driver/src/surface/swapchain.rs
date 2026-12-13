@@ -1,5 +1,5 @@
 use fret_render::{Color, ColorTransfer, Rect, SurfaceMapping};
-use fret_wgpu::{UiPassState, WgpuUiRenderer};
+use fret_wgpu::{PassTargetKey, SdrPresentationAlpha, UiPassState, WgpuUiRenderer};
 
 use super::{GpuError, SharedGpuContext, gpu::checked_surface_configuration, gpu_error};
 
@@ -248,6 +248,30 @@ fn calibrated_configuration(
     ))
 }
 
+fn unorm_srgb_view(format: wgpu::TextureFormat) -> Option<wgpu::TextureFormat> {
+    use wgpu::TextureFormat as Format;
+    matches!(format, Format::Rgba8Unorm | Format::Bgra8Unorm).then(|| format.add_srgb_suffix())
+}
+
+fn select_srgb_view(
+    config: &mut wgpu::SurfaceConfiguration,
+    supported: impl FnOnce(wgpu::TextureFormat) -> bool,
+) {
+    if presentation_alpha(config) == SdrPresentationAlpha::Opaque
+        && let Some(format) = unorm_srgb_view(config.format).filter(|format| supported(*format))
+    {
+        config.view_formats.push(format);
+    }
+}
+
+fn presentation_alpha(config: &wgpu::SurfaceConfiguration) -> SdrPresentationAlpha {
+    use wgpu::CompositeAlphaMode as Alpha;
+    match config.alpha_mode {
+        Alpha::PreMultiplied | Alpha::Inherit => SdrPresentationAlpha::Premultiplied,
+        _ => SdrPresentationAlpha::Opaque,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,6 +296,90 @@ mod tests {
             present_modes: vec![PresentMode::Fifo],
             alpha_modes: vec![Alpha::PreMultiplied],
             usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        }
+    }
+
+    #[test]
+    fn unorm_swapchain_requests_a_compatible_view_only_with_backend_support() {
+        let mut caps = capabilities();
+        for format in [
+            Format::Bgra8Unorm,
+            Format::Rgba8Unorm,
+            Format::Bgra8UnormSrgb,
+        ] {
+            caps.formats = vec![format];
+            let (mut config, _) = config_from_capabilities(
+                &caps,
+                [800, 600],
+                4096,
+                GpuOptions::default(),
+                &wgpu::DisplayHdrInfo::default(),
+            )
+            .unwrap();
+            assert_eq!(config.format, format);
+            select_srgb_view(&mut config, |_| false);
+            assert!(config.view_formats.is_empty());
+            select_srgb_view(&mut config, |view| view.is_srgb());
+            assert_eq!(
+                config.view_formats.as_slice(),
+                if format.is_srgb() {
+                    None
+                } else {
+                    Some(format.add_srgb_suffix())
+                }
+                .as_slice()
+            );
+        }
+    }
+
+    #[test]
+    fn unorm_clear_matches_the_composition_attachment_and_alpha_mode() {
+        let mut caps = capabilities();
+        caps.formats = vec![Format::Bgra8Unorm];
+        let (mut config, _) = config_from_capabilities(
+            &caps,
+            [800, 600],
+            4096,
+            GpuOptions::default(),
+            &wgpu::DisplayHdrInfo::default(),
+        )
+        .unwrap();
+        let color = Color::from_linear(0.25, 0.5, 1.0, 0.5);
+        let expected = wgpu::Color {
+            r: 0.125,
+            g: 0.25,
+            b: 0.5,
+            a: 0.5,
+        };
+        for (mode, alpha, format) in [
+            (
+                Alpha::Opaque,
+                SdrPresentationAlpha::Opaque,
+                Format::Bgra8UnormSrgb,
+            ),
+            (
+                Alpha::PreMultiplied,
+                SdrPresentationAlpha::Premultiplied,
+                Format::Rgba16Float,
+            ),
+            (
+                Alpha::Inherit,
+                SdrPresentationAlpha::Premultiplied,
+                Format::Rgba16Float,
+            ),
+        ] {
+            config.alpha_mode = mode;
+            config.view_formats.clear();
+            select_srgb_view(&mut config, |_| true);
+            assert_eq!(presentation_alpha(&config), alpha);
+            assert_eq!(
+                config.view_formats.as_slice(),
+                format.is_srgb().then_some(format).as_slice()
+            );
+            assert_eq!(
+                presentation_clear(color, &config, Some(format), 1.0),
+                expected
+            );
         }
     }
 
@@ -459,6 +567,41 @@ pub fn native_pass(
     pass
 }
 
+fn presentation_pass(
+    renderer: &WgpuUiRenderer,
+    config: &wgpu::SurfaceConfiguration,
+    calibration: SurfaceCalibration,
+) -> UiPassState {
+    let srgb_view = config
+        .view_formats
+        .contains(&config.format.add_srgb_suffix());
+    let extended_linear = config.color_space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear;
+    let mut pass = renderer
+        .create_sdr_surface_pass_state_with_alpha(
+            config.format,
+            [config.width, config.height],
+            srgb_view,
+            presentation_alpha(config),
+        )
+        .unwrap_or_else(|| {
+            native_pass(renderer, config.format, extended_linear, calibration.white)
+        });
+    calibration.apply(&mut pass, config);
+    pass
+}
+
+fn presentation_clear(
+    color: Color,
+    config: &wgpu::SurfaceConfiguration,
+    sdr_format: Option<wgpu::TextureFormat>,
+    white: f32,
+) -> wgpu::Color {
+    let format = sdr_format.unwrap_or(config.format);
+    let extended_linear = config.color_space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear
+        || sdr_format == Some(wgpu::TextureFormat::Rgba16Float);
+    window_clear(color, format, extended_linear, white)
+}
+
 #[derive(Debug)]
 pub struct WindowGpu {
     pub pass: UiPassState,
@@ -488,20 +631,21 @@ impl WindowGpu {
         ))? {
             return Ok(false);
         }
-        let extended_linear = config.color_space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear;
-        if self.config.format != config.format || self.config.color_space != config.color_space {
-            self.pass = native_pass(
-                &gpu.renderer,
-                config.format,
-                extended_linear,
-                calibration.white,
-            );
+        if self.config.format != config.format
+            || self.config.color_space != config.color_space
+            || self.config.view_formats != config.view_formats
+            || presentation_alpha(&self.config) != presentation_alpha(&config)
+        {
+            self.pass = presentation_pass(&gpu.renderer, &config, calibration);
+        } else {
+            calibration.apply(&mut self.pass, &config);
+            self.pass
+                .set_sdr_surface_extent([config.width, config.height]);
         }
-        calibration.apply(&mut self.pass, &config);
-        self.clear_color = window_clear(
+        self.clear_color = presentation_clear(
             policy.options.clear_color,
-            config.format,
-            extended_linear,
+            &config,
+            self.pass.sdr_surface_format(),
             calibration.white,
         );
         self.paper_white = calibration.white;
@@ -534,8 +678,7 @@ impl WindowGpu {
             &mut slots,
         )?;
         ring.finish(encoder)?;
-        record_window_pass(
-            renderer,
+        renderer.render_screen_to_texture_with_slots(
             layers.state(),
             encoder,
             texture,
@@ -659,18 +802,11 @@ impl WindowGpu {
         calibration: SurfaceCalibration,
         policy: SwapchainPolicy,
     ) -> Self {
-        let extended_linear = config.color_space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear;
-        let mut pass = native_pass(
-            &gpu.renderer,
-            config.format,
-            extended_linear,
-            calibration.white,
-        );
-        calibration.apply(&mut pass, &config);
-        let clear_color = window_clear(
+        let pass = presentation_pass(&gpu.renderer, &config, calibration);
+        let clear_color = presentation_clear(
             policy.options.clear_color,
-            config.format,
-            extended_linear,
+            &config,
+            pass.sdr_surface_format(),
             calibration.white,
         );
         Self {
@@ -700,14 +836,25 @@ fn select_configuration(
     } else {
         wgpu::DisplayHdrInfo::default()
     };
-    calibrated_configuration(
+    let (mut config, calibration) = calibrated_configuration(
         &caps,
         size,
         gpu.device.limits().max_texture_dimension_2d,
         policy,
         &display,
     )
-    .ok_or_else(|| gpu_error("window surface unsupported by shared adapter"))
+    .ok_or_else(|| gpu_error("window surface unsupported by shared adapter"))?;
+    select_srgb_view(&mut config, |format| {
+        gpu.adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS)
+            && gpu
+                .renderer
+                .validate_target(PassTargetKey::new(format))
+                .is_ok()
+    });
+    Ok((config, calibration))
 }
 
 pub(super) fn record_window_frame(
@@ -726,34 +873,5 @@ pub(super) fn record_window_frame(
         fret_wgpu::BackdropSource::Clear(clear_color),
         &mut slots,
     )?;
-    record_window_pass(renderer, state, encoder, texture, clear_color, slots)
-}
-
-fn record_window_pass(
-    renderer: &WgpuUiRenderer,
-    state: &UiPassState,
-    encoder: &mut wgpu::CommandEncoder,
-    texture: &wgpu::Texture,
-    clear_color: wgpu::Color,
-    slots: impl for<'pass> FnMut(fret_wgpu::RenderSlotCall, &mut wgpu::RenderPass<'pass>),
-) -> Result<(), fret_wgpu::RenderError> {
-    let extent = [texture.width(), texture.height()];
-    let view = texture.create_view(&Default::default());
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &view,
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(clear_color),
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        ..Default::default()
-    });
-    renderer.render_screen_with_slots(
-        state,
-        &mut fret_wgpu::UiRenderPass::new(&mut pass, extent),
-        slots,
-    )
+    renderer.render_screen_to_texture_with_slots(state, encoder, texture, clear_color, slots)
 }

@@ -13,13 +13,18 @@ export enum HudSafeBand { Title, Action }
 
 export enum HudViewport { Desktop, Handheld, Tv }
 
+/// The theme margins are measured inside the physical safe area. Set
+/// `respect_safe_area` to false inside a host pane that has already applied those insets.
 export component HudSafeFrame(
     band: HudSafeBand = .Action,
     viewport: HudViewport? = null,
     high_contrast: Bool = $env.prefers_high_contrast,
     label: String = "HUD safe area",
+    respect_safe_area: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) {
+    let left = $view.is_rtl ? $view.safe_end : $view.safe_start
+    let right = $view.is_rtl ? $view.safe_start : $view.safe_end
     stack &safe_frame(
         w: .fill,
         h: .fill,
@@ -36,18 +41,32 @@ export component HudSafeFrame(
             ],
         )
         as export part root: Skin<Paint> {
-        stack &safe_inner(
-            key: "game-safe-inner",
-            size: pct(
-                100.0 - 200.0 * (
-                    band == .Title ? $GameViewportTokens.title_inset : $GameViewportTokens.action_inset
-                ),
-            ),
-            anchor: .center,
+        stack(
+            w: .fill,
+            h: .fill,
             hit: .passthrough,
-            color: $GameTokens.ink,
-        ) as export part content: Skin<Paint, Typography> {
-            slot content {}
+            pad_top: respect_safe_area ? $view.safe_top : 0dp,
+            pad_bottom: respect_safe_area ? $view.safe_bottom : 0dp,
+            pad_start: respect_safe_area ? left : 0dp,
+            pad_end: respect_safe_area ? right : 0dp,
+        ) {
+            when .rtl && respect_safe_area {
+                pad_start: right
+                pad_end: left
+            }
+            stack &safe_inner(
+                key: "game-safe-inner",
+                size: pct(
+                    100.0 - 200.0 * (
+                        band == .Title ? $GameViewportTokens.title_inset : $GameViewportTokens.action_inset
+                    ),
+                ),
+                anchor: .center,
+                hit: .passthrough,
+                color: $GameTokens.ink,
+            ) as export part content: Skin<Paint, Typography> {
+                slot content {}
+            }
         }
     }
 }

@@ -5,6 +5,13 @@ import { GameViewportTokens } from "@fret_ui/game/themes/desktop.fret"
 
 import { HudActionSkin, HudLabel, HudPanelSkin } from "@fret_ui/game/components/primitives.fret"
 
+skin CapturePromptSkin {
+    truncate: true
+    font_numeric: .tabular
+    text_align: .center
+    color: $GameTokens.accent
+}
+
 /// The host projects capture status and accepts or rejects binding changes.
 export component KeybindCapture(
     action_label: String = "Interact",
@@ -20,8 +27,8 @@ export component KeybindCapture(
     state capture_cancelled: Bool = false
 
     let prompt = capturing ? "Press a key or button" : binding
-    let show_cancelled = capture_cancelled || cancelled
-    let feedback = show_cancelled ? "Capture cancelled" : conflict
+    let show_cancelled = !capturing && conflict == "" && (capture_cancelled || cancelled)
+    let feedback = capturing ? "" : show_cancelled ? "Capture cancelled" : conflict
 
     col &capture(
         value: binding,
@@ -49,6 +56,7 @@ export component KeybindCapture(
                 a11y_label: f"{action_label}: {prompt}",
                 described_by: feedback == "" ? null : &status,
             ) as export part trigger: Skin<Paint, Typography, Motion> {
+                on click => set capture_cancelled = false
                 when capturing {
                     outline: {
                         width: $GameTokens.focus_width,
@@ -56,15 +64,7 @@ export component KeybindCapture(
                         offset: 2dp,
                     }
                 }
-                text(
-                    prompt,
-                    truncate: true,
-                    font_numeric: .tabular,
-                    text_align: .center,
-                    color: $GameTokens.accent,
-                    selectable: false,
-                    a11y: .decorative,
-                )
+                text(prompt, skin: CapturePromptSkin, selectable: false, a11y: .decorative)
             }
         }
         if feedback != "" {

@@ -25,6 +25,20 @@ fn vs_filter(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32>
     return vec4<f32>(2.0 * unit.x - 1.0, 1.0 - 2.0 * unit.y, 0.0, 1.0);
 }
 
+override FRET_PRESENT_PREMULTIPLIED: bool = false;
+
+@fragment
+fn fs_present_srgb(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let color = textureLoad(image, vec2<i32>(position.xy), 0);
+    if FRET_PRESENT_PREMULTIPLIED {
+        if color.a > 0.0 {
+            return vec4<f32>(fret_linear_to_srgb(color.rgb / color.a) * color.a, color.a);
+        }
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(fret_linear_to_srgb(color.rgb), color.a);
+}
+
 fn load_linear(pixel: vec2<i32>) -> vec4<f32> {
     let last = vec2<i32>(blur_params.extent) - 1;
     let texel = textureLoad(image, clamp(pixel, vec2<i32>(0), last), 0);
@@ -176,14 +190,14 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     let refs = fret_instances[word + 3u];
     let rect = fret_float_word(word + 2u);
     let uv = fret_mix_uv(rect, input.unit);
-    let dx = dpdx(uv);
-    let dy = dpdy(uv);
+    let span = rect.zw - rect.xy;
+    let dx = dpdx(input.unit) * span;
+    let dy = dpdy(input.unit) * span;
     var texel: vec4<f32>;
     if (refs.y & FRET_LAYER_IMAGE) != 0u {
         texel = filter_layer_sample(input, refs, sample_layer_texture(rect, uv, dx, dy));
     } else {
-        let atlas_rect = select(FRET_FULL_UV, rect, (refs.y & (1u << 11u)) != 0u);
-        texel = fret_sample_image(image, image_sampler, uv, atlas_rect, dx, dy, refs.y);
+        texel = fret_sample_image(image, image_sampler, uv, rect, dx, dy, refs.y);
     }
     let color = external_color(input, refs, texel);
     return fret_dither_sdr(fret_discard_transparent(color), input.position.xy);

@@ -43,8 +43,9 @@ fn fret_sampled_linear(texel: vec4<f32>, flags: u32) -> vec4<f32> {
 }
 
 fn fret_mix_uv(rect: vec4<f32>, unit: vec2<f32>) -> vec2<f32> {
-    // Preserve a constant coordinate exactly, including at texel boundaries.
-    return select(mix(rect.xy, rect.zw, unit), rect.xy, rect.xy == rect.zw);
+    // Match UvRect::interpolate without rounding the difference of the endpoints.
+    let coord = fma(rect.xy, 1.0 - unit, rect.zw * unit);
+    return select(coord, rect.xy, rect.xy == rect.zw);
 }
 
 fn fret_atlas_axes(rect: vec4<f32>) -> vec2<bool> {
@@ -58,6 +59,31 @@ fn fret_atlas_coord(coord: vec2<f32>, rect: vec4<f32>, size: vec2<f32>) -> vec2<
     let hi = max(rect.xy, rect.zw);
     let inset = min(0.5 / size, 0.5 * (hi - lo));
     return select(coord, clamp(coord, lo + inset, hi - inset), fret_atlas_axes(rect));
+}
+
+fn fret_mip_atlas_axes(rect: vec4<f32>) -> vec2<bool> {
+    return fret_atlas_axes(rect) & (rect.xy != rect.zw);
+}
+
+fn fret_mip_atlas_texels(rect: vec4<f32>, size: vec2<f32>) -> vec4<f32> {
+    // Round inward to texel boundaries, allowing for normalized UV roundoff.
+    let epsilon = size * 1.0e-7;
+    let first = ceil(saturate(min(rect.xy, rect.zw)) * size - epsilon);
+    let end = floor(saturate(max(rect.xy, rect.zw)) * size + epsilon);
+    return vec4<f32>(first, end);
+}
+
+fn fret_atlas_lod(tex: texture_2d<f32>, rect: vec4<f32>, lod: f32) -> f32 {
+    let axes = fret_mip_atlas_axes(rect);
+    if !any(axes) { return lod; }
+    // A mip with no texel wholly inside a partial axis cannot isolate this region.
+    var level = u32(ceil(lod));
+    while level > 0u {
+        let bounds = fret_mip_atlas_texels(rect, vec2<f32>(textureDimensions(tex, level)));
+        if !any(axes & (bounds.xy >= bounds.zw)) { break; }
+        level -= 1u;
+    }
+    return min(lod, f32(level));
 }
 
 fn fret_texel_axis(uv: f32, size: f32, mode: u32) -> f32 {
@@ -91,9 +117,20 @@ fn fret_sample_image_level(tex: texture_2d<f32>, coord: vec2<f32>, rect: vec4<f3
     let size = vec2<i32>(textureDimensions(tex, level));
     let extent = vec2<f32>(size);
     var uv = coord;
-    if linear { uv = fret_atlas_coord(uv, rect, extent); }
-    let position = vec2<f32>(fret_texel_axis(uv.x, extent.x, address.x),
+    if level == 0u && linear {
+        uv = fret_atlas_coord(coord, rect, extent);
+    }
+    var position = vec2<f32>(fret_texel_axis(uv.x, extent.x, address.x),
                             fret_texel_axis(uv.y, extent.y, address.y));
+    if level > 0u {
+        let axes = fret_mip_atlas_axes(rect);
+        if any(axes) {
+            let bounds = fret_mip_atlas_texels(rect, extent);
+            let lo = bounds.xy + 0.5;
+            let hi = bounds.zw - 0.5;
+            position = select(position, clamp(position, lo, max(lo, hi)), axes);
+        }
+    }
     if !linear {
         let pixel = vec2<i32>(floor(position));
         let lo = saturate(min(rect.xy, rect.zw));
@@ -121,7 +158,12 @@ fn fret_sample_image(tex: texture_2d<f32>, samp: sampler, coord: vec2<f32>, rect
     }
     let size = vec2<f32>(textureDimensions(tex));
     let levels = textureNumLevels(tex);
-    if (flags & 3u) == 1u && (levels == 1u || !any(fret_atlas_axes(rect))) {
+    let hardware = (flags & 3u) == 1u;
+    if hardware && !any(fret_atlas_axes(rect)) {
+        return textureSampleGrad(tex, samp, coord, dx, dy);
+    }
+    // A partial atlas can use the half-texel inset only for linear filtering.
+    if hardware && levels == 1u && params.w == 1u && (params.z & 3u) == 3u {
         return textureSampleGrad(tex, samp, fret_atlas_coord(coord, rect, size), dx, dy);
     }
 
@@ -131,11 +173,11 @@ fn fret_sample_image(tex: texture_2d<f32>, samp: sampler, coord: vec2<f32>, rect
     let minor = min(lengths.x, lengths.y);
     let taps = u32(clamp(ceil(major / max(minor, 1.0)), 1.0, f32(params.w)));
     let footprint = max(minor, major / f32(taps));
-    let lod = clamp(log2(max(footprint, 1.0e-8)), 0.0, f32(levels - 1u));
+    let linear = (params.z & select(1u, 2u, footprint > 1.0)) != 0u;
+    let lod = fret_atlas_lod(tex, rect, clamp(log2(max(footprint, 1.0e-8)), 0.0, f32(levels - 1u)));
     let mip_linear = (params.z & 4u) != 0u;
     let low = u32(select(floor(lod + 0.5), floor(lod), mip_linear));
     let high = min(low + 1u, levels - 1u);
-    let linear = (params.z & select(1u, 2u, footprint > 1.0)) != 0u;
     let axis = select(dy, dx, lengths.x >= lengths.y);
     var sum = vec4<f32>(0.0);
     for (var i = 0u; i < taps; i += 1u) {

@@ -1587,15 +1587,12 @@ fn radial_pointer_uses_deadzone_and_angle_even_over_labels() {
     );
     let wheel = radial_wheel(&ui, "Action wheel");
     let east = labelled(&ui, "East");
-    let [center_x, center_y] = point(&ui, wheel);
-    let east_bounds = ui.tree.visual_bounds(east).unwrap();
-    // Both probes stay inside the East label and the Euclidean deadzone (r < 22);
-    // the second also exceeds a Manhattan radius (17 + 12 > 22) to prove circular deadzone geometry.
-    assert!(east_bounds.contains(center_x + 18.0, center_y));
+    assert_eq!(ui.tree.hit_test(ui.root(), point(&ui, east)), Some(wheel));
+    // Both probes stay inside the Euclidean deadzone (r < 22); the second also exceeds a
+    // Manhattan radius (17 + 12 > 22) to prove circular deadzone geometry.
     radial_click(&mut ui, wheel, [18.0, 0.0]);
     assert!(triggers(&mut ui).is_empty());
     assert!(17.0_f32.hypot(12.0) < 22.0 && 17.0 + 12.0 > 22.0);
-    assert!(east_bounds.contains(center_x + 17.0, center_y + 12.0));
     radial_click(&mut ui, wheel, [17.0, 12.0]);
     assert!(triggers(&mut ui).is_empty());
     // Also verify a South-sector probe inside the circular deadzone (angle ~54.8 deg, r ~20.81 < 22).
@@ -3069,7 +3066,7 @@ fn property_inspector_emits_color_updates_and_reverts_model_overrides() {
     let rim = unique(&ui, button("Rim"));
     assert_eq!(mount.part(rim), Some("trigger"));
     let reset_finder = || button("Revert Tint").within(Finder::Id(row));
-    let reset = unique(&ui, reset_finder());
+    assert!(reset_finder().find(&ui.snapshot()).is_empty());
     let control = control_for_part(&ui, swatch);
     let panel = ui
         .base
@@ -3192,7 +3189,7 @@ fn property_inspector_emits_color_updates_and_reverts_model_overrides() {
     .unwrap();
     pump(&mut ui);
     assert!(!ui.tree.layers().contains(panel));
-    assert_eq!(ui.tree.occupant_id(reset).unwrap().node, reset);
+    let reset = unique(&ui, reset_finder());
     assert!(ui.tree.set_focus_in(surface, reset));
     key(&mut ui, KeyCode::Enter);
     let [(name, Some(path), SeatId::PRIMARY)] = &triggers(&mut ui)[..] else {

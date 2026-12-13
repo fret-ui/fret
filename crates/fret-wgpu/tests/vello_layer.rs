@@ -893,7 +893,7 @@ fn ring_vello_rejects_same_id_mutations_and_publishes_only_accepted_changes() {
         }
         let result = pollster::block_on(ui.submit_ring_with_vello_async::<_, VelloLayerError>(
             prepass,
-            async |ui| {
+            async |mut ui| {
                 assert!(matches!(
                     ui.update_external_texture_async(TEXTURE, original.clone()).await,
                     Err(RenderError::PendingTextureMutation(id)) if id == TEXTURE
@@ -1015,7 +1015,7 @@ fn ring_vello_protects_same_view_redraws_in_sync_and_async_callbacks() {
     .unwrap()
     .unwrap();
     let original = layers.external_texture(ID).unwrap().clone();
-    let assert_protected = |ui: &mut WgpuUiRenderer| {
+    let assert_protected = |ui: &mut fret_wgpu::VelloRingRecording<'_>| {
         assert!(!ui.unregister_external_texture(TEXTURE));
         assert!(matches!(
             ui.register_external_texture(TEXTURE, original.clone()),
@@ -1054,8 +1054,8 @@ fn ring_vello_protects_same_view_redraws_in_sync_and_async_callbacks() {
         let result = if is_async {
             pollster::block_on(ui.submit_ring_with_vello_async::<_, VelloLayerError>(
                 prepass,
-                async |ui| {
-                    assert_protected(ui);
+                async |mut ui| {
+                    assert_protected(&mut ui);
                     assert!(matches!(
                         ui.texture_transaction().stage_async(TEXTURE, Some(original.clone())).await,
                         Err(RenderError::PendingTextureMutation(id)) if id == TEXTURE
@@ -1064,8 +1064,8 @@ fn ring_vello_protects_same_view_redraws_in_sync_and_async_callbacks() {
                 },
             ))
         } else {
-            ui.submit_ring_with_vello::<_, VelloLayerError>(prepass, |ui| {
-                assert_protected(ui);
+            ui.submit_ring_with_vello_recording::<_, VelloLayerError>(prepass, |mut ui| {
+                assert_protected(&mut ui);
                 Ok(commit.then(|| (queue.submit([encoder.finish()]), ())))
             })
         };
@@ -1074,6 +1074,46 @@ fn ring_vello_protects_same_view_redraws_in_sync_and_async_callbacks() {
         ui.register_external_texture(TEXTURE, original.clone())
             .unwrap();
     }
+}
+
+#[test]
+fn rejected_legacy_ring_callback_restores_the_original_registry_after_swap() {
+    let (adapter, device, queue) = device_and_queue();
+    let mut layers = VelloLayerRenderer::new(&device, &queue);
+    let mut ui = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut spare = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut prepass = layers.begin_prepass();
+    prepass
+        .render(
+            &mut encoder,
+            ID,
+            1,
+            &solid_scene(16, 16, [0, 255, 0, 255]),
+            &TextureBindings::new(),
+            Default::default(),
+        )
+        .unwrap();
+    ui.submit_ring_with_vello::<_, VelloLayerError>(prepass, |_| {
+        Ok(Some((queue.submit([encoder.finish()]), ())))
+    })
+    .unwrap()
+    .unwrap();
+
+    let mut prepass = layers.begin_prepass();
+    assert!(prepass.remove(ID));
+    let result = ui
+        .submit_ring_with_vello::<(), VelloLayerError>(prepass, |renderer| {
+            assert_eq!(renderer.external_texture_count(), 0);
+            std::mem::swap(renderer, &mut spare);
+            Ok(None)
+        })
+        .unwrap();
+    assert_eq!(result, None);
+    assert_eq!(ui.external_texture_count(), 0);
+    assert_eq!(spare.external_texture_count(), 1);
+    assert!(spare.mark_texture_updated(TEXTURE));
+    assert!(layers.external_texture(ID).is_some());
 }
 
 #[test]

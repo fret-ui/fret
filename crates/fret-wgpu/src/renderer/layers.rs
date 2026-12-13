@@ -725,6 +725,7 @@ impl UiPassState {
                 .backdrop
                 .as_ref()
                 .map_or(0, |backdrop| backdrop.attachment_bytes())
+            + self.presentation_attachment_bytes()
     }
 }
 
@@ -964,6 +965,8 @@ impl WgpuUiRenderer {
         }
         state.last_stats.reset_prepasses();
         if state.layers.is_none() && state.backdrop.is_none() {
+            state.last_stats.peak_offscreen_attachment_bytes =
+                state.presentation_attachment_bytes();
             return Ok(());
         }
         self.validate_attachment_size(attachment_size)?;

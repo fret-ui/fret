@@ -86,9 +86,11 @@ component RadialMenuView(
     event change(String?)
     let count = max(2, len(items))
     let dense = count > 4
-    let radius = size * (dense ? 0.31 : 0.22)
-    // Bound the label diagonal by both adjacent-center spacing and the wheel edge.
-    let label_space = min(2.0 * radius * sin(0.5turn / count), size * 0.36)
+    let radius = size * (dense ? 0.355 : 0.35)
+    let chord = 2.0 * radius * sin(0.5turn / count)
+    // Bound the chip diagonal by both the adjacent-center chord and the wheel rim.
+    let chip_span = max(0.0, min(chord - 1.0, size - 2.0 * radius - 4.0))
+    let hub_span = max(0.0, 2.0 * radius - chip_span - 4.0)
 
     RadialMenuSurface(
         value: value,
@@ -105,29 +107,62 @@ component RadialMenuView(
             stack(w: .fill, h: .fill, hit: .passthrough, direction: .ltr) {
                 for item, index in items key item.id {
                     let angle = start_angle * 1deg + 1turn * (1.0 * index / max(1, len(items)))
-                    frame(
-                        w: label_space * 0.85dp,
-                        h: clamp(0dp, 1.75rem, label_space * 0.5dp),
+                    let x = cos(angle) * radius * 1dp
+                    let y = sin(angle) * radius * 1dp
+                    stack &sector(
+                        skin: RadialWedgeSkin(cue: cue),
+                        w: chip_span * 0.916dp,
+                        h: clamp(0dp, 1.75rem, chip_span * 0.40dp),
                         anchor: .center,
-                        offset_x: cos(angle) * radius * 1dp,
-                        offset_y: sin(angle) * radius * 1dp,
-                        hit: .passthrough,
-                    ) {
+                        offset_x: x,
+                        offset_y: y,
+                        item_key: item.id,
+                        disabled: item.disabled,
+                        a11y_label: item.label,
+                        role: .menu_item,
+                        hit: .none,
+                    ) as export part item: Skin<Paint, Typography, Motion> {
                         text(
-                            item.label,
-                            skin: RadialWedgeSkin(cue: cue),
+                            dense ? (item.disabled ? item.label : f"{index + 1}") : item.label,
+                            key: "radial-chip",
                             w: 100%,
-                            h: 100%,
-                            font_size: 0.75rem,
+                            h: .fit,
+                            anchor: .center,
+                            font_size: size <= 180 ? 0.5rem : 0.6875rem,
+                            line_height: 1.15x,
+                            max_lines: 1,
                             truncate: true,
                             text_align: .center,
-                            item_key: item.id,
-                            disabled: item.disabled,
-                            a11y_label: item.label,
-                            role: .menu_item,
-                            hit: .none,
                             selectable: false,
-                        ) as export part item: Skin<Paint, Typography, Motion>
+                            a11y: .decorative,
+                        )
+                        stack(
+                            key: "radial-hub",
+                            w: hub_span * (size <= 180 ? 0.707dp : 0.80dp),
+                            h: hub_span * (size <= 180 ? 0.707dp : 0.60dp),
+                            anchor: .center,
+                            offset_x: -x,
+                            offset_y: -y,
+                            display: .none,
+                            color: $GameTokens.ink,
+                            overflow: .clip,
+                            hit: .none,
+                            a11y: .decorative,
+                        ) @visual_from(&sector, .selected) {
+                            when .selected { display: .auto }
+                            text(
+                                item.label,
+                                w: 100%,
+                                h: .fit,
+                                anchor: .center,
+                                font_size: size <= 180 ? 0.6875rem : 0.75rem,
+                                line_height: size <= 180 ? 1.1x : 1.2x,
+                                max_lines: 2,
+                                overflow_wrap: .anywhere,
+                                text_align: .center,
+                                selectable: false,
+                            )
+                        }
                     }
                 }
             }

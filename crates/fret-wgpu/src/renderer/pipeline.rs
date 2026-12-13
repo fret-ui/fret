@@ -3,6 +3,7 @@
 use super::{
     PassTargetKey, WgpuUiRenderer,
     indexed_paint::{IndexedPaint, PaintLayout},
+    presentation::SrgbBlit,
     primitive_shader::PRIMITIVE_SHADER_PRELUDE,
 };
 use fret_render::glyph::{GLYPH_MATH_WGSL, glyph_mask_wgsl};
@@ -80,6 +81,7 @@ pub(super) struct BuiltinShaders {
     shaders: [(wgpu::ShaderModule, wgpu::PipelineLayout); 4],
     distance_layout: wgpu::PipelineLayout,
     paint_layouts: [OnceLock<PaintLayout>; 2],
+    pub(super) srgb_blits: [OnceLock<SrgbBlit>; 4],
 }
 
 impl BuiltinShaders {
@@ -133,6 +135,7 @@ impl BuiltinShaders {
             shaders,
             distance_layout,
             paint_layouts: Default::default(),
+            srgb_blits: Default::default(),
         }
     }
 

@@ -400,24 +400,15 @@ impl Painter2D {
                 union,
             } => {
                 paths.emit(&mut next, out, stroke.color, |previous| {
-                    let mask = if let Some(triangles) =
-                        union.joined_triangles(points, stroke, closed)
-                    {
-                        path_mask(
-                            triangles.iter().map(|triangle| triangle.as_slice()),
-                            previous,
-                        )
-                    } else {
-                        let mut data = String::new();
-                        let bounds = union.visit_fallback_contours(points, closed, |contour| {
-                            write_contour(&mut data, contour);
-                        })?;
-                        Some(Icon::new_with_mask_identity(
-                            [IconPath::new(data, IconStyle::Fill)],
-                            bounds,
-                            previous,
-                        ))
-                    };
+                    let mask =
+                        if let Some(triangles) = union.joined_triangles(points, stroke, closed) {
+                            path_mask(
+                                triangles.iter().map(|triangle| triangle.as_slice()),
+                                previous,
+                            )
+                        } else {
+                            union.fallback_mask(points, closed, previous)
+                        };
                     mask.map(PathGeometry::Mask)
                 });
             }
@@ -852,6 +843,59 @@ mod tests {
 
     fn icon_ids(list: &DrawList) -> Vec<IconId> {
         list.icons().iter().map(Icon::id).collect()
+    }
+
+    #[test]
+    fn over_budget_repeated_stroke_rasterizes_opaque_ink() {
+        use fret_render::raster::{IconRasterSize, IconRasterizer, RasterImage};
+
+        let mut painter = Painter2D::new();
+        painter.push(CanvasCmd::Polyline {
+            points: (0..=32_768)
+                .map(|i| [if i % 2 == 0 { 0.0 } else { 32.0 }, 4.0])
+                .collect(),
+            stroke_width: 4.0,
+            color: Color::WHITE,
+            closed: false,
+        });
+        let mut list = DrawList::new();
+        painter.emit_draw_list(&mut list, 0.25);
+        let [icon] = list.icons() else {
+            panic!("expected a single stroke mask");
+        };
+        let mut mask = RasterImage::default();
+        let size = IconRasterSize::new(icon, icon.view_box(), [1.0; 2], 64).unwrap();
+        assert!(IconRasterizer::default().render(icon, size, &mut mask));
+        assert_eq!(mask.data[2 * 32 + 16], 255);
+        assert_eq!(icon.paths().len(), 1);
+        assert_eq!(icon.paths()[0].data.matches('M').count(), 1);
+    }
+
+    #[test]
+    fn over_budget_straight_stroke_has_no_raster_seams() {
+        use fret_render::raster::{IconRasterSize, IconRasterizer, RasterImage};
+
+        let mut painter = Painter2D::new();
+        painter.push(CanvasCmd::Polyline {
+            points: (0..=32_768)
+                .map(|i| [i as f32 * (528.0 / 32_768.0), 4.0])
+                .collect(),
+            stroke_width: 4.0,
+            color: Color::WHITE,
+            closed: false,
+        });
+        let mut list = DrawList::new();
+        painter.emit_draw_list(&mut list, 0.25);
+        let [icon] = list.icons() else {
+            panic!("expected a single stroke mask");
+        };
+        let mut mask = RasterImage::default();
+        let size = IconRasterSize::new(icon, icon.view_box(), [1.0; 2], 1024).unwrap();
+        assert!(IconRasterizer::default().render(icon, size, &mut mask));
+        assert_eq!(mask.placement.width, 528);
+        let middle = &mask.data[2 * 528..3 * 528];
+        assert_eq!(middle[16], 255, "coverage at x = 16.5");
+        assert!(middle.iter().all(|&coverage| coverage == 255));
     }
 
     #[test]

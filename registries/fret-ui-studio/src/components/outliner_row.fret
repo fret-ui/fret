@@ -84,6 +84,7 @@ export component OutlinerRow(
         w: 1fr,
         align_y: .center,
         skin: OutlinerRowSkin(selected: selected, compact: compact),
+        hit: .opaque,
         ...root,
         item_key: row_key,
         a11y_label: label,
@@ -172,6 +173,7 @@ export(package) component OutlinerPoolRow(
                     size: compact ? 12dp : 14dp,
                     mirror_rtl: true,
                     a11y: .decorative,
+                    hit: .none,
                 ) @visual_from(&trigger, .open) {
                     when .open { transform: { rotate: 90deg } }
                     when .open && .rtl { transform: { rotate: -90deg } }
