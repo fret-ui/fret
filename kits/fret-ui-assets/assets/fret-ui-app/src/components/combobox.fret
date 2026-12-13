@@ -3,7 +3,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
-import { Icons } from "@fret_ui/icons"
+import { Icon, Icons } from "@fret_ui/icons"
 
 import { AppControl } from "./button.fret"
 
@@ -57,10 +57,9 @@ export component Combobox(
         ) as export part trigger: Skin<Paint, Typography> {
             text(placeholder, w: 1fr, truncate: true, selectable: false)
                 as export part value_label: Skin<Paint, Typography>
-            icon(
-                $Icons.chevron_down,
+            Icon(
+                glyph: $Icons.chevron_down,
                 size: 16px,
-                stroke_width: 2.25px,
                 color: $AppTokens.text.secondary,
                 a11y: .decorative,
             ) @visual_from(&trigger, .disabled) {
@@ -182,10 +181,9 @@ export component TagInput(
                                 item_key: tag,
                                 a11y_label: f"Remove {label}",
                             ) as export part chip_remove: Skin<Paint> {
-                                icon(
-                                    $Icons.close,
+                                Icon(
+                                    glyph: $Icons.close,
                                     size: 12px,
-                                    stroke_width: 3px,
                                     color: $AppTokens.text.secondary,
                                     a11y: .decorative,
                                 ) @visual_from(&remove_chip, .disabled) {

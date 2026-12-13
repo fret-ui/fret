@@ -30,6 +30,10 @@ skin AssetPickerOptionSkin {
     when .active && !.disabled {
         box_shadow: { inset: true, spread: 2px, color: $StudioTokens.border.focus }
     }
+    when .drop_target && !.disabled {
+        bg: $StudioTokens.status.success_tint
+        border_color: $StudioTokens.status.success
+    }
     when .disabled { bg: $StudioTokens.surface.input }
 }
 

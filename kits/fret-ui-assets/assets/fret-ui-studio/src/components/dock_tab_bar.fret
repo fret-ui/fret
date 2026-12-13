@@ -17,7 +17,7 @@ export struct DockTab {
     reorder_target: DockReorderEdge? = null
 }
 
-skin DockTabSkin(group_focused: Bool = true, reordering: Bool = false) {
+skin DockTabSkin(group_focused: Bool = true) {
     bg: $StudioTokens.surface.frame
     color: $StudioTokens.text.primary
     border_bottom_width: 2px
@@ -33,7 +33,7 @@ skin DockTabSkin(group_focused: Bool = true, reordering: Bool = false) {
         bg: $StudioTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
-    when reordering && !.disabled { border_bottom_color: $StudioTokens.status.success }
+    when .drop_target && !.disabled { bg: $StudioTokens.status.success_tint }
     when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
     when .disabled { color: $StudioTokens.text.disabled }
 }
@@ -87,10 +87,7 @@ export component DockTabBar(
                         stack &dock_tab(
                             w: clamp(48dp, .fit, 240dp),
                             h: 1fr,
-                            skin: DockTabSkin(
-                                group_focused: group_focused,
-                                reordering: tab.reorder_target != null,
-                            ),
+                            skin: DockTabSkin(group_focused: group_focused),
                             item_key: tab.id,
                             dirty: tab.dirty,
                             closable: tab.closable,

@@ -88,10 +88,13 @@ export component RegistryFoundations(contrast: Bool = false) {
     col(bg: $AppTokens.surface.base, gap: $AppTokens.space.sm, text_style: $AppTokens.font.body)
         @theme(apply: [contrast ? high_contrast : dark, comfortable]) {
         icon($Icons.check, size: 16px)
-        Icon(glyph: $Icons.warning, size: 20px, a11y_label: "Warning")
-        text("App", h: $AppDensityTokens.control.height, text_style: $AppTokens.font.code)
-        frame(bg: $StudioTokens.surface.panel) @theme(apply: [contrast ? studio_high_contrast : slate_dark, compact]) {
-            text("Studio", h: $StudioDensityTokens.control.height, text_style: $StudioTokens.font.body)
+        Icon(glyph: $Icons.warning, size: 20px, color: null, a11y_label: "Warning")
+        row(h: clamp($AppDensityTokens.control.height, .fit, .unbounded), align_y: .center) {
+            text("App", text_style: $AppTokens.font.code)
+        }
+        row(h: clamp($StudioDensityTokens.control.height, .fit, .unbounded), align_y: .center, bg: $StudioTokens.surface.panel)
+            @theme(apply: [contrast ? studio_high_contrast : slate_dark, compact]) {
+            text("Studio", text_style: $StudioTokens.font.body)
         }
         frame(bg: $GameTokens.panel) @theme(apply: [contrast ? hud_high_contrast : GameTokens, tv]) {
             text("Game", w: pct(100.0 - 200.0 * $GameViewportTokens.title_inset), text_style: $GameTokens.label)
@@ -226,6 +229,12 @@ fn linked_registry_app_emits_resources_and_tokens() {
     let output = compile_clean(&package_fs, "registry_app");
     let snapshot = output.abi_snapshot.expect("App ABI snapshot");
     let bytes = output.fretb.expect("linked App .fretb");
+    assert_eq!(
+        snapshot
+            .export_parts
+            .get(&("Icon".to_owned(), "root".to_owned())),
+        Some(&fret_loader::schema::CAP_PAINT)
+    );
     let (header, sections) = verify_fretb_envelope(
         &bytes,
         Some(snapshot.host_schema_hash),

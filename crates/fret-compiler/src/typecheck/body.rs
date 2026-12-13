@@ -1083,9 +1083,7 @@ impl Checker<'_> {
                             .value()
                             .and_then(|e| self.expr(site, env, e, Some(place.ty)))
                     {
-                        if env.edit_handler.is_previous(&value)
-                            && !env.edit_handler.reads_payload(&value)
-                        {
+                        if env.edit_handler.is_previous(&value) {
                             self.stale_change_prop(site, set.syntax());
                         }
                         self.emit_value(site, target.syntax(), "place", place, None);

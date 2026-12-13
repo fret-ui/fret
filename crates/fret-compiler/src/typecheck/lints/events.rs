@@ -20,14 +20,33 @@ const VALUE_INPUTS: &[&str] = &[
     "keys",
 ];
 
-fn parameter_slot(value: &Expr) -> Option<u16> {
-    match value.kind {
-        ExprKind::Load {
-            opcode: OP_LOAD_PARAM,
-            a,
-            ..
-        } => Some(a),
-        _ => None,
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InputPath {
+    slot: u16,
+    fields: Vec<u16>,
+}
+
+impl InputPath {
+    fn of(value: &Expr) -> Option<Self> {
+        match &value.kind {
+            ExprKind::Load {
+                opcode: OP_LOAD_PARAM,
+                a,
+                ..
+            } => Some(Self {
+                slot: *a,
+                fields: Vec::new(),
+            }),
+            ExprKind::Field {
+                receiver, index, ..
+            } => {
+                let mut path = Self::of(receiver)?;
+                path.fields.push(*index);
+                Some(path)
+            }
+            ExprKind::Wrap(value) => Self::of(value),
+            _ => None,
+        }
     }
 }
 
@@ -35,32 +54,18 @@ pub(in crate::typecheck) fn is_value_event(event: &str) -> bool {
     matches!(event, "change" | "input" | "select")
 }
 
-pub(in crate::typecheck) fn edited_inputs(actuals: &BTreeMap<String, Expr>) -> Vec<u16> {
+pub(in crate::typecheck) fn edited_input(actuals: &BTreeMap<String, Expr>) -> Option<Expr> {
     VALUE_INPUTS
         .iter()
-        .filter_map(|input| parameter_slot(actuals.get(*input)?))
-        .collect()
+        .find_map(|input| actuals.get(*input).cloned())
 }
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::typecheck) struct EditHandler {
-    previous_inputs: Vec<u16>,
-    payload_slots: Vec<u16>,
+    previous_inputs: Vec<InputPath>,
 }
 
 impl EditHandler {
-    pub(in crate::typecheck) fn bind_payload(&mut self, slot: u16) {
-        self.payload_slots.push(slot);
-    }
-
-    pub(in crate::typecheck) fn reads_payload(&self, value: &Expr) -> bool {
-        !self.previous_inputs.is_empty()
-            && !self.payload_slots.is_empty()
-            && value.preorder().any(|value| {
-                parameter_slot(value).is_some_and(|slot| self.payload_slots.contains(&slot))
-            })
-    }
-
     pub(in crate::typecheck) fn is_previous(&self, value: &Expr) -> bool {
         if self.previous_inputs.is_empty() {
             return false;
@@ -72,7 +77,12 @@ impl EditHandler {
                 ..
             } => self.is_previous(value),
             ExprKind::Composite { slots } => slots.iter().any(|(_, value)| self.is_previous(value)),
-            _ => parameter_slot(value).is_some_and(|slot| self.previous_inputs.contains(&slot)),
+            ExprKind::Branch { yes, no, .. }
+            | ExprKind::Coalesce {
+                left: yes,
+                right: no,
+            } => self.is_previous(yes) || self.is_previous(no),
+            _ => InputPath::of(value).is_some_and(|path| self.previous_inputs.contains(&path)),
         }
     }
 }
@@ -96,24 +106,38 @@ impl Checker<'_> {
             .range((site.owner, 0)..=(site.owner, u32::MAX))
             .map(|(_, &slot)| slot)
             .collect();
+        let component_input =
+            |value| InputPath::of(value).filter(|path| component_params.contains(&path.slot));
+        if let Some(input) = &env.edited_input {
+            // A resolved value port can read local state or an extern. In either
+            // case a similarly named component parameter is unrelated to the edit.
+            if parameters.is_none_or(|fields| {
+                fields.iter().any(|(field, ty)| {
+                    VALUE_INPUTS.contains(&field.as_deref().unwrap_or("value"))
+                        && base(input.ty) == base(*ty)
+                })
+            }) && let Some(path) = component_input(input)
+            {
+                handler.previous_inputs.push(path);
+            }
+            return handler;
+        }
         for (input, local) in &env.locals {
-            let Some(slot) =
-                parameter_slot(&local.value).filter(|slot| component_params.contains(slot))
-            else {
+            let Some(path) = component_input(&local.value) else {
                 continue;
             };
-            let actual_value = env.edited_inputs.contains(&slot);
             let matches_payload = parameters.map_or_else(
-                || actual_value || input == "value",
+                || input == "value",
                 |fields| {
                     fields.iter().any(|(field, ty)| {
-                        (actual_value || input == field.as_deref().unwrap_or("value"))
+                        VALUE_INPUTS.contains(&field.as_deref().unwrap_or("value"))
+                            && input == field.as_deref().unwrap_or("value")
                             && base(local.value.ty) == base(*ty)
                     })
                 },
             );
             if matches_payload {
-                handler.previous_inputs.push(slot);
+                handler.previous_inputs.push(path);
             }
         }
         handler

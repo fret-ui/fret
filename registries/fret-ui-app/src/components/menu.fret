@@ -32,8 +32,8 @@ export struct MenuCheckRequest {
     checked: Bool
 }
 
-skin MenuEntrySkin(selected: Bool = false) {
-    ...FocusSkin
+skin MenuEntrySkin(selected: Bool = false, validates: Bool = true) {
+    ...FocusSkin(validates: validates)
     w: 100%
     h: clamp($AppDensityTokens.control.row_height, .fit, 88dp)
     pad_x: $AppTokens.space.sm
@@ -88,7 +88,7 @@ component MenuCaption(item: MenuItem, ...root: Props<Layout, Paint, Typography>)
 component MenuOption(item: MenuItem, selected: RowKey?, close_on_select: Bool?) wraps headless::MenuItem {
     event select(RowKey)
     row(
-        skin: MenuEntrySkin(selected: item.id == selected),
+        skin: MenuEntrySkin(selected: item.id == selected, validates: false),
         align_y: .center,
         item_key: item.id,
         a11y_label: item.label,
@@ -495,10 +495,9 @@ export component Menu(
             when .open && !.disabled { bg: $AppTokens.accent.subtle }
             slot trigger {
                 text(trigger_label, selectable: false)
-                icon(
-                    $Icons.chevron_down,
+                Icon(
+                    glyph: $Icons.chevron_down,
                     size: 14px,
-                    stroke_width: 1.5px * (24px / 14px),
                     color: $AppTokens.text.muted,
                     a11y: .decorative,
                 ) @visual_from(&trigger, .disabled) {

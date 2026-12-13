@@ -17,11 +17,11 @@ pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'
         (CheckboxGroup | RadioGroup | ToggleGroup, None) => &["invalid"],
         (HoldButton, None | Some("trigger")) => &["active"],
         (TextEdit, None) => &["invalid"],
-        (Field, None | Some("input")) | (Fieldset | Form, None) => &["invalid"],
+        (Field, None | Some("input" | "error")) | (Fieldset | Form, None) => &["invalid"],
         (PinInput, Some("input")) => &["invalid"],
         (PinInput, Some("slot")) => &["active"],
         (DragNumber, None | Some("input" | "handle" | "decrease" | "increase")) => {
-            &["dragging", "invalid"]
+            &["dragging", "indeterminate", "invalid"]
         }
         (Slider, None | Some("track" | "thumb" | "fill"))
         | (SplitPane, None | Some("handle"))
@@ -44,10 +44,14 @@ pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'
         (Collapsible | Accordion, Some("trigger" | "content")) => &["open", "invalid"],
         (Collapsible | Accordion | Tabs | TreeView | SlotTransfer, None)
         | (Tabs, Some("strip")) => &["invalid"],
-        (Tabs, Some("tab")) => &["selected", "invalid", "active"],
+        // Hosts can register the tab itself as a drag destination. The engine's
+        // DRAG_OVER bit remains visible alongside the tab selection projection.
+        (Tabs, Some("tab")) => &["selected", "invalid", "active", "drop_target"],
         (Tabs, Some("panel")) => &["invalid", "active"],
-        (Menu, None | Some("trigger")) | (Overlay, None | Some("content")) => &["open", "invalid"],
-        (Overlay, Some("trigger")) => &["open"],
+        (Menu, None | Some("trigger")) | (Overlay, None | Some("content" | "trigger")) => {
+            &["open", "invalid"]
+        }
+        (Overlay, Some("safe_action" | "close" | "authored_close")) => &["invalid"],
         (MenuItemCheckbox | MenuItemRadio, None) => &["checked", "invalid"],
         (MenuItemCheckbox | MenuItemRadio, Some("indicator")) => &["checked"],
         (RadialMenu, None) => &["invalid"],
@@ -57,7 +61,7 @@ pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'
         (TreeView, Some("item" | "row")) => &["selected", "open", "active", "drop_target"],
         (TreeView, Some("trigger")) => &["open"],
         (TreeView, Some("toggle")) => &["checked"],
-        (Carousel, Some("slide" | "dot" | "previous" | "next")) => &["active"],
+        (Carousel, Some("slide" | "dot")) => &["active"],
         (Carousel, None | Some("autoplay_toggle")) => &["checked"],
         (SlotTransfer, Some("slot")) => &["dragging", "drop_target", "invalid"],
         (InputCapture, None | Some("trigger")) => &["active"],

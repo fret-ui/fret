@@ -5,7 +5,7 @@ use fret_compiler::{
 };
 use fret_loader::{BundleRole, blake3_128_domain, verify_fretb_envelope};
 
-use crate::registry_support::{check_fixture_warnings, read_source};
+use crate::registry_support::read_source;
 
 const CASES: &str = include_str!("../../../../docs/ai-authoring-eval/cases.json");
 const COOKBOOK: &str = include_str!("../../../../docs/custom-controls-cookbook.md");
@@ -136,18 +136,13 @@ fn cookbook_fret_examples_compile_and_verify() {
             source.push_str(line);
             source.push('\n');
         }
-        let expected: &[_] = if count == 2 {
-            &[("unaligned_sized_container", "row &surface(")]
-        } else {
-            &[]
-        };
-        check_cookbook_example(&source, expected)
+        check_cookbook_example(&source)
             .unwrap_or_else(|error| panic!("cookbook example {count}: {error}"));
     }
     assert!(count >= 2, "expected both cookbook Fret examples");
 }
 
-fn check_cookbook_example(source: &str, expected: &[(&str, &str)]) -> Result<(), String> {
+fn check_cookbook_example(source: &str) -> Result<(), String> {
     let mut package = MemoryPackageFs::new();
     let mut manifest = APP_MANIFEST.to_owned();
     if source.contains(r#""@fret_ui/app""#) {
@@ -185,9 +180,10 @@ export component Button(label: String) {
     let changed = (formatted != source).then_some(formatted.as_str());
     for example in std::iter::once(source).chain(changed) {
         package.insert_text("cookbook/src/reference.fret", example);
-        let output = compile_package(&package, "cookbook", None, &options);
-        check_fixture_warnings(&output, example, expected)?;
-        check_app_bundle(output, &options)?;
+        check_app_bundle(
+            compile_package(&package, "cookbook", None, &options),
+            &options,
+        )?;
     }
     Ok(())
 }
@@ -280,19 +276,7 @@ fn check_reference(task: &Path, expected_error: Option<Rejection>) -> Result<(),
     let output = compile_package(&package, "", None, &options);
     match expected_error {
         Some(rejection) => check_rejection(&output, &source, rejection),
-        None => {
-            const ALIGNMENT: &str = "unaligned_sized_container";
-            let expected: &[_] = match task.file_name().and_then(|id| id.to_str()) {
-                Some("app-profile-form") => {
-                    &[(ALIGNMENT, "frame &editor("), (ALIGNMENT, "row &save(")]
-                }
-                Some("game-shield-hud") => &[(ALIGNMENT, "Shield details")],
-                Some("virtual-asset-list") => &[(ALIGNMENT, "row &option(")],
-                _ => &[],
-            };
-            check_fixture_warnings(&output, &source, expected)?;
-            check_app_bundle(output, &options)
-        }
+        None => check_app_bundle(output, &options),
     }
 }
 
@@ -334,6 +318,9 @@ fn check_rejection(
 }
 
 fn check_app_bundle(output: CompileOutput, options: &CompileOptions) -> Result<(), String> {
+    if !output.diagnostics.is_empty() {
+        return Err(format!("unexpected diagnostics: {:#?}", output.diagnostics));
+    }
     let bytes = output.fretb.ok_or("missing .fretb output")?;
     let (header, _) = verify_fretb_envelope(
         &bytes,

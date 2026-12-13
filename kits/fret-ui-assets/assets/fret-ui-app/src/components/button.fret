@@ -17,7 +17,7 @@ export(package) skin AppTextSkin {
     color: $AppTokens.text.primary
 }
 
-skin NeutralFocusSkin {
+export(package) skin NeutralFocusSkin {
     when .focus_visible && !.disabled {
         border_color: $AppTokens.border.focus
         outline: {
@@ -27,9 +27,9 @@ skin NeutralFocusSkin {
     }
 }
 
-export(package) skin FocusSkin(invalid: Bool = false) {
+export(package) skin FocusSkin(invalid: Bool = false, validates: Bool = true) {
     ...NeutralFocusSkin
-    when .focus_visible && !.disabled && (invalid || .invalid) {
+    when validates && .focus_visible && !.disabled && (invalid || .invalid) {
         border_color: $AppTokens.status.danger
         outline: {
             width: $AppTokens.focus.halo_width,
@@ -200,9 +200,7 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
     }
 }
 
-export skin ButtonSkin(variant: ButtonVariant = .Solid) {
-    ...ButtonSurfaceSkin(variant: variant)
-    when .selected && !.disabled && !.focus_visible { border_color: $AppTokens.accent.selection }
+export(package) skin ButtonValidationSkin(variant: ButtonVariant = .Solid) {
     when .invalid && !.disabled {
         border_color: $AppTokens.status.danger
         when .focus_visible {
@@ -221,6 +219,12 @@ export skin ButtonSkin(variant: ButtonVariant = .Solid) {
             }
         }
     }
+}
+
+export skin ButtonSkin(variant: ButtonVariant = .Solid) {
+    ...ButtonSurfaceSkin(variant: variant)
+    when .selected && !.disabled && !.focus_visible { border_color: $AppTokens.accent.selection }
+    ...ButtonValidationSkin(variant: variant)
 }
 
 keyframes rotate_loading { from { rotate: 0deg } to { rotate: 360deg } }

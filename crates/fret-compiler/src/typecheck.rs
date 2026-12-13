@@ -154,7 +154,7 @@ struct Env {
     native_events: nodes::NativeEvents,
     catalog_control: Option<ControlId>,
     attached_component: Option<(u16, body::Axes)>,
-    edited_inputs: Vec<u16>,
+    edited_input: Option<Expr>,
     edit_handler: EditHandler,
 }
 

@@ -1,7 +1,14 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppTextSkin, AppControl, Button, ButtonSurfaceSkin, ButtonSizeSkin } from "./button.fret"
+import {
+    AppTextSkin,
+    ValidatedAppControl,
+    Button,
+    ButtonSurfaceSkin,
+    ButtonValidationSkin,
+    ButtonSizeSkin,
+} from "./button.fret"
 
 import {
     OverlaySurfaceSkin,
@@ -9,6 +16,13 @@ import {
     OverlayDescriptionSkin,
     ModalMotionSkin,
 } from "./overlay_motion.fret"
+
+skin SafeActionSkin {
+    ...ButtonSurfaceSkin(variant: .Outline)
+    ...ButtonValidationSkin(variant: .Outline)
+    ...ButtonSizeSkin
+    align_y: .center
+}
 
 /// Confirmation of irreversible actions. The controller owns focus and dismissal.
 export component ConfirmDialog(
@@ -48,7 +62,7 @@ export component ConfirmDialog(
     ) as export part root: Skin<Paint> {
         on open_change => emit self::open_change()
         row(
-            skin: AppControl(high_contrast: $env.prefers_high_contrast),
+            skin: ValidatedAppControl(high_contrast: $env.prefers_high_contrast),
             w: .fit,
             display: attached ? .contents : .auto,
             a11y_label: trigger_label,
@@ -117,7 +131,7 @@ export component ConfirmDialog(
                 slot footer {
                     row(
                         key: "confirm_dialog_cancel",
-                        skin: [ButtonSurfaceSkin(variant: .Outline), ButtonSizeSkin],
+                        skin: SafeActionSkin,
                         a11y_label: cancel_label,
                     ) as export part safe_action: Skin<Paint, Typography> {
                         on click => {
@@ -182,10 +196,8 @@ export component AlertDialog(
             slot body
         }
         fill footer {
-            row(
-                skin: [ButtonSurfaceSkin(variant: .Outline), ButtonSizeSkin],
-                a11y_label: cancel_label,
-            ) as export part safe_action: Skin<Paint, Typography> {
+            row(skin: SafeActionSkin, a11y_label: cancel_label)
+                as export part safe_action: Skin<Paint, Typography> {
                 text(cancel_label, selectable: false)
             }
             slot actions {

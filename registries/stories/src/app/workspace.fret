@@ -361,6 +361,7 @@ component RenderQuality(items: List<app::ChoiceItem>, inout selected: String? = 
         for item in items key item.label {
             row(
                 skin: RenderQualityOptionSkin,
+                align_y: .center,
                 item_key: item.label,
                 a11y_label: item.label,
                 disabled: item.disabled,

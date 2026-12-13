@@ -1,7 +1,10 @@
 //! Source-level size classification and resting layout properties.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use super::{AstNode, Expr, Source, actual, actual_value, ast, dot, key, measure, name, ungroup};
+use super::{
+    AstNode, Expr, Source, SyntaxNode, actual, actual_value, ast, dot, key, measure, name, skins,
+    ungroup,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Axis {
@@ -38,6 +41,9 @@ pub(super) struct Size {
     pub(super) max: Option<(f64, &'static str)>,
     zero_min: bool,
     empty_stretch: bool,
+    pub(super) may_be_fit: bool,
+    pub(super) always_positive_basis: bool,
+    pub(super) always_bounded: bool,
 }
 
 impl Size {
@@ -48,6 +54,26 @@ impl Size {
             max: None,
             zero_min: true,
             empty_stretch: kind == Sizing::Stretch,
+            may_be_fit: kind == Sizing::Fit,
+            always_positive_basis: false,
+            always_bounded: false,
+        }
+    }
+
+    fn either(self, other: Self) -> Self {
+        Self {
+            kind: if self.kind == other.kind {
+                self.kind
+            } else {
+                Sizing::Unknown
+            },
+            min: self.min.filter(|min| Some(*min) == other.min),
+            max: self.max.filter(|max| Some(*max) == other.max),
+            zero_min: self.zero_min || other.zero_min,
+            empty_stretch: self.empty_stretch || other.empty_stretch,
+            may_be_fit: self.may_be_fit || other.may_be_fit,
+            always_positive_basis: self.always_positive_basis && other.always_positive_basis,
+            always_bounded: self.always_bounded && other.always_bounded,
         }
     }
 
@@ -91,13 +117,11 @@ pub(super) fn classify(source: Source<'_>, expression: Expr) -> Size {
         });
     }
     if let Expr::Ternary(conditional) = expression {
-        return Size {
-            empty_stretch: conditional
-                .operands()
-                .skip(1)
-                .any(|branch| classify(source, branch).empty_stretch()),
-            ..Size::plain(Sizing::Unknown)
-        };
+        return skins::Bindings::default()
+            .ternary_branches(&conditional)
+            .map(|branch| classify(source, branch))
+            .reduce(Size::either)
+            .unwrap_or_else(|| Size::plain(Sizing::Unknown));
     }
     if let Expr::Call(call) = &expression {
         match call.name().map(name).as_deref() {
@@ -108,14 +132,20 @@ pub(super) fn classify(source: Source<'_>, expression: Expr) -> Size {
                     (args.next(), args.next(), args.next())
                 {
                     let min = measure(source, &minimum);
+                    let max = measure(source, &maximum);
                     let preferred = classify(source, preferred);
+                    let positive_min = min.is_some_and(positive_basis);
                     return Size {
-                        kind: preferred.kind,
                         min,
-                        max: measure(source, &maximum),
+                        max,
                         zero_min: preferred.zero_min && nonpositive(source, &minimum),
-                        empty_stretch: preferred.empty_stretch()
-                            && min.is_none_or(|(min, _)| min <= 0.0),
+                        empty_stretch: preferred.empty_stretch() && !positive_min,
+                        always_positive_basis: positive_min
+                            || preferred.always_positive_basis
+                                && (max.is_some_and(positive_basis)
+                                    || dot(&maximum).as_deref() == Some("unbounded")),
+                        always_bounded: max.is_some(),
+                        ..preferred
                     };
                 }
             }
@@ -129,17 +159,24 @@ pub(super) fn classify(source: Source<'_>, expression: Expr) -> Size {
             "dp" | "px" | "rem" | "vw" | "vh" | "vmin" | "vmax" => Size {
                 kind: Sizing::Fixed,
                 max: Some((value, unit)),
+                always_positive_basis: value > 0.0,
+                always_bounded: true,
                 ..Size::plain(Sizing::Fixed)
             },
             "" if value == 0.0 => Size {
                 kind: Sizing::Fixed,
                 max: Some((0.0, "dp")),
+                always_bounded: true,
                 ..Size::plain(Sizing::Fixed)
             },
             _ => Size::plain(Sizing::Unknown),
         };
     }
     Size::plain(Sizing::Unknown)
+}
+
+fn positive_basis((value, unit): (f64, &str)) -> bool {
+    value > 0.0 && matches!(unit, "dp" | "px" | "rem" | "vw" | "vh" | "vmin" | "vmax")
 }
 
 fn nonpositive(source: Source<'_>, value: &Expr) -> bool {
@@ -163,49 +200,74 @@ pub(super) fn skin_expr_value<'a>(
     value: Expr,
     properties: &[&str],
 ) -> Option<SkinValue<'a>> {
-    let mut result = None;
-    super::skins::visit(source, value, |source, item| {
-        if let Some(item) = item {
-            if let Some(property) = ast::Property::cast(item)
-                && key(property.key()).is_some_and(|key| properties.contains(&key.as_str()))
-                && let Some(value) = property.value()
-            {
-                result = Some(SkinValue::Value((source, value)));
-            }
-        } else {
-            result = Some(SkinValue::Unknown);
+    let variants = skins::variants(source, value);
+    let mut values = variants.iter().map(|skin| skin_property(skin, properties));
+    let first = values.next()?;
+    if values.all(|value| match (&first, value) {
+        (None, None) => true,
+        (Some(SkinValue::Value((a, left))), Some(SkinValue::Value((b, right)))) => {
+            a.module == b.module && left.syntax().text() == right.syntax().text()
         }
-    });
-    result
+        _ => false,
+    }) {
+        first
+    } else {
+        Some(SkinValue::Unknown)
+    }
 }
 
-// Inline direction, alignment, and paint each win over their resting skin slot.
+pub(super) fn skin_property<'a>(
+    items: &[skins::Item<'a>],
+    properties: &[&str],
+) -> Option<SkinValue<'a>> {
+    fn entry(syntax: SyntaxNode, bindings: &skins::Bindings, keys: &[&str]) -> Option<Expr> {
+        if let Some(property) = ast::Property::cast(syntax.clone()) {
+            return keys
+                .contains(&key(property.key())?.as_str())
+                .then(|| property.value())?;
+        }
+        let when = ast::WhenBlock::cast(syntax)?;
+        if bindings.guard(when.condition()?, &|_| None) != Some(true) {
+            return None;
+        }
+        when.items()
+            .filter_map(|item| entry(item.syntax().clone(), bindings, keys))
+            .last()
+    }
+
+    items.iter().rev().find_map(|item| match &item.syntax {
+        Some(syntax) => entry(syntax.clone(), &item.bindings, properties)
+            .map(|value| SkinValue::Value((item.source, value))),
+        None => Some(SkinValue::Unknown),
+    })
+}
+
+pub(super) fn inline_property(node: &ast::Node, properties: &[&str]) -> Option<Expr> {
+    let body = node.items().filter_map(|item| {
+        let property = ast::Property::cast(item.syntax().clone())?;
+        properties
+            .contains(&key(property.key())?.as_str())
+            .then(|| property.value())?
+    });
+    let actuals = node.actuals();
+    let args = actuals
+        .iter()
+        .flat_map(ast::Actuals::arguments)
+        .filter_map(|arg| {
+            properties
+                .contains(&key(arg.key())?.as_str())
+                .then(|| actual_value(&arg))?
+        });
+    args.chain(body).last()
+}
+
+// Inline layout and paint win over the corresponding resting skin slot.
 pub(super) fn resting_property<'a>(
     source: Source<'a>,
     node: &ast::Node,
     properties: &[&str],
 ) -> Option<SkinValue<'a>> {
-    let body = node
-        .items()
-        .filter_map(|item| {
-            let property = ast::Property::cast(item.syntax().clone())?;
-            properties
-                .contains(&key(property.key())?.as_str())
-                .then(|| property.value())?
-        })
-        .last();
-    let inline = || {
-        node.actuals()
-            .iter()
-            .flat_map(ast::Actuals::arguments)
-            .filter_map(|arg| {
-                properties
-                    .contains(&key(arg.key())?.as_str())
-                    .then(|| actual_value(&arg))?
-            })
-            .last()
-    };
-    body.or_else(inline)
+    inline_property(node, properties)
         .map(|value| SkinValue::Value((source, value)))
         .or_else(|| skin_expr_value(source, actual(node, "skin")?, properties))
 }
@@ -288,11 +350,19 @@ impl<'a> LayoutProps<'a> {
         {
             Size::plain(Sizing::Stretch)
         } else {
-            match self.skin_value(&[axis.key(), "size"]) {
-                Some(SkinValue::Value((source, value))) => classify(source, value),
-                Some(SkinValue::Unknown) => Size::plain(Sizing::Unknown),
-                None => Size::plain(Sizing::Auto),
-            }
+            self.skin
+                .as_ref()
+                .and_then(|(source, value)| {
+                    skins::variants(*source, value.clone())
+                        .iter()
+                        .map(|items| match skin_property(items, &[axis.key(), "size"]) {
+                            Some(SkinValue::Value((source, value))) => classify(source, value),
+                            Some(SkinValue::Unknown) => Size::plain(Sizing::Unknown),
+                            None => Size::plain(Sizing::Auto),
+                        })
+                        .reduce(Size::either)
+                })
+                .unwrap_or_else(|| Size::plain(Sizing::Auto))
         }
     }
 

@@ -3,6 +3,7 @@
 
 mod control_projection;
 pub(in crate::typecheck) mod events;
+mod length_tokens;
 mod presentation_cost;
 mod rtl;
 mod sizing;
@@ -10,12 +11,13 @@ mod skins;
 mod text_layout;
 mod visual;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use length_tokens::LengthTokens;
 use presentation_cost::dynamic_gradient;
 use rtl::rtl_package;
 use sizing::{Axis, LayoutProps, Size, Sizing, main_axis, node_size, positive_aspect_ratio};
-use visual::VisualContext;
+use visual::{Handles, VisualContext};
 
 use fret_syntax::ast::{self, AstNode, Expr};
 use fret_syntax::{BuiltinDirective, SyntaxKind as K, SyntaxNode};
@@ -25,8 +27,7 @@ use crate::{CompilerDiagnostic, PackageManifest, catalog::PackageCatalogs, linke
 use super::super::nodes::{Controller, RootController, controller_stale_config_alias};
 use super::{
     CAP_LAYOUT, CAP_TYPOGRAPHY, Source, actual, actual_value, branches, directives, dot,
-    evaluate_when, has_directive, key, literal, measure, milliseconds, name, named_argument,
-    property_caps,
+    has_directive, key, literal, measure, milliseconds, name, named_argument, property_caps,
     slots::{Fill, fills, flow_roots},
     ungroup,
 };
@@ -35,6 +36,7 @@ struct Lints<'a, 'd> {
     source: Source<'a>,
     manifest: &'a PackageManifest,
     catalogs: &'a PackageCatalogs,
+    length_tokens: &'a LengthTokens<'a>,
     path: &'a str,
     repeated: Vec<(u32, u32)>,
     diagnostics: &'d mut Vec<CompilerDiagnostic>,
@@ -349,7 +351,7 @@ fn sibling_supports(source: Source<'_>, child: &ast::Node, parent: &ast::Node, a
             }
             let props = LayoutProps::resolve(source, &sibling, &LayoutProps::default());
             let size = node_size(source, &sibling, &props, axis, main_axis(parent));
-            if size.kind == Sizing::Fixed || size.min.is_some_and(|(value, _)| value > 0.0) {
+            if size.always_positive_basis {
                 return true;
             }
             match sibling.name().map(name).as_deref() {
@@ -1091,7 +1093,7 @@ impl Lints<'_, '_> {
                 && parent_main.is_some_and(|axis| {
                     sizes[axis as usize].empty_stretch()
                         && !parent.has_spread
-                        && (parent.sizing[axis as usize].kind == Sizing::Fit
+                        && (parent.sizing[axis as usize].may_be_fit
                             || (parent.sizing[axis as usize].kind == Sizing::Auto
                                 && !parent.definite(axis)
                                 && parent.has_grandparent))
@@ -1099,7 +1101,7 @@ impl Lints<'_, '_> {
             if spacer_collapse
                 || Axis::BOTH.into_iter().any(|axis| {
                     sizes[axis as usize].empty_stretch()
-                        && parent.sizing[axis as usize].kind == Sizing::Fit
+                        && parent.sizing[axis as usize].may_be_fit
                         && !sibling_supports(source, node, parent.node, axis)
                 })
             {
@@ -1128,11 +1130,11 @@ impl Lints<'_, '_> {
                 .any(|axis| {
                     let size = sizes[axis as usize];
                     !definite[axis as usize]
-                        && size.max.is_none()
-                        && (size.kind == Sizing::Fit
+                        && !size.always_bounded
+                        && (size.may_be_fit
                             || parent.is_some_and(|parent| {
-                                parent.sizing[axis as usize].kind == Sizing::Fit
-                                    && parent.sizing[axis as usize].max.is_none()
+                                parent.sizing[axis as usize].may_be_fit
+                                    && !parent.sizing[axis as usize].always_bounded
                             }))
                 });
             if unbounded {
@@ -1277,8 +1279,10 @@ pub(super) fn check_source_lints(
     program: &LinkedProgram,
     catalogs: &PackageCatalogs,
     repeated: &BTreeMap<usize, Vec<(u32, u32)>>,
+    row_templates: &BTreeSet<(usize, u32)>,
     diagnostics: &mut Vec<CompilerDiagnostic>,
 ) {
+    let length_tokens = LengthTokens::new(program);
     for &module in program.emission_modules() {
         let Some(linked) = program.modules.get(module) else {
             continue;
@@ -1291,6 +1295,7 @@ pub(super) fn check_source_lints(
             source: Source { program, module },
             manifest: &package.manifest,
             catalogs,
+            length_tokens: &length_tokens,
             path: &linked.path,
             repeated: merged_ranges(repeated.get(&module).cloned().unwrap_or_default()),
             diagnostics,
@@ -1363,6 +1368,10 @@ pub(super) fn check_source_lints(
                     if has_overlay_dismiss_event(body.syntax()) {
                         component_has_open_dismiss = true;
                     }
+                    let handles = Handles::new(
+                        &component,
+                        row_templates.contains(&lints.source.at(component.syntax())),
+                    );
                     lints.walk_layout(
                         body.syntax(),
                         Layout {
@@ -1372,16 +1381,26 @@ pub(super) fn check_source_lints(
                                 wrapped_root: native_controller(&component),
                                 ..Default::default()
                             },
-                            visual: VisualContext::default()
-                                .with_root(lints.declared_visual_control(lints.source, &component)),
+                            visual: VisualContext::root(
+                                &handles,
+                                lints.declared_visual_control(lints.source, &component),
+                            ),
                             rtl,
                             split: false,
                             component_has_open_dismiss,
                         },
                     );
                 }
-            } else if rtl && matches!(item.syntax().kind(), K::Skin | K::ModOverride) {
-                lints.physical_properties(item.syntax(), rtl);
+            } else if rtl {
+                if let Some(skin) = ast::Skin::cast(item.syntax().clone())
+                    && skin
+                        .visibility()
+                        .is_some_and(|visibility| !visibility.is_package())
+                {
+                    lints.physical_skin(&skin);
+                } else if item.syntax().kind() == K::ModOverride {
+                    lints.physical_mod(item.syntax());
+                }
             }
             for node in item.syntax().descendants() {
                 match node.kind() {

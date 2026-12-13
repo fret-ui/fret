@@ -5,7 +5,7 @@ import { AppDensityTokens } from "../themes/comfortable.fret"
 
 import { Icons } from "@fret_ui/icons"
 
-import { AppTextSkin, FocusSkin } from "./button.fret"
+import { AppTextSkin, FocusSkin, NeutralFocusSkin } from "./button.fret"
 
 export struct TabItem {
     id: RowKey,
@@ -117,7 +117,7 @@ export component Tabs(
                                     key: "tab_close",
                                     w: 24px,
                                     h: 24px,
-                                    skin: FocusSkin,
+                                    skin: NeutralFocusSkin,
                                     item_key: tab.id,
                                     a11y_label: f"Close {tab.label}",
                                 ) as export part close: Skin<Paint> {

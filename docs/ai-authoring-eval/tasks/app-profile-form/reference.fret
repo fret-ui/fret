@@ -8,8 +8,14 @@ extern readonly trimmed_name: String = "profile.trimmed_name"
 action save_profile(display_name: String, weekly_digest: Bool) = "profile.save"
 
 component NameInput(inout! value: String) wraps headless::TextInput {
-    frame &editor(w: 1fr, h: 36dp, pad_x: 8dp, bg: #263244, a11y_label: "Display name")
-        as part input {
+    frame &editor(
+        w: 1fr,
+        h: 36dp,
+        align_y: .center,
+        pad_x: 8dp,
+        bg: #263244,
+        a11y_label: "Display name",
+    ) as part input {
         text(value, w: 1fr, truncate: true)
     }
 }
@@ -38,6 +44,7 @@ export component ProfileForm() {
             role: .button,
             a11y_label: "Save changes",
             h: clamp(36dp, .fit, 56dp),
+            align_y: .center,
             pad_x: 8dp,
             disabled: trimmed_name == "",
         ) {

@@ -252,10 +252,9 @@ export component CommandPalette(
             ) as export part trigger: Skin<Paint, Typography> {
                 on click => emit self::open()
                 slot trigger {
-                    icon(
-                        $Icons.search,
+                    Icon(
+                        glyph: $Icons.search,
                         size: 16px,
-                        stroke_width: 2.25px,
                         color: $AppTokens.text.secondary,
                         a11y: .decorative,
                     ) @visual_from(&palette_trigger, .disabled) {

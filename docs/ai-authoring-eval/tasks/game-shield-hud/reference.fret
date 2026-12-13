@@ -32,6 +32,7 @@ export component ShieldHud() {
             role: .button,
             a11y_label: "Shield details",
             h: clamp(28dp, .fit, 56dp),
+            align_y: .center,
             pad_x: 8dp,
             bg: #2c4163,
         ) {

@@ -40,6 +40,7 @@ export component Form(
                     w: .fit,
                     skin: [ButtonSurfaceSkin, ButtonSizeSkin],
                     align_x: .center,
+                    align_y: .center,
                     a11y_label: submit_label,
                     disabled: disabled,
                 ) as export part trigger: Skin<Paint, Typography> {

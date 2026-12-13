@@ -131,14 +131,9 @@ export component Demo(is_light: Bool = false) {
             text("Project name", color: $app.muted, selectable: false)
             ProjectInput &title_field(value <=> title)
             text("Pairing code", color: $app.muted, selectable: false)
-            text(
-                pairing_code,
-                w: 104dp,
-                h: 1.4rem,
-                truncate: true,
-                overflow: .clip,
-                selectable: false,
-            )
+            row(w: 104dp, h: 1.4rem, align_y: .center, overflow: .clip) {
+                text(pairing_code, w: 100%, truncate: true, selectable: false)
+            }
         }
         GuideSwitch &guides_switch(value <=> guides)
         col(w: .fill, gap: 4dp) {

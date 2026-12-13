@@ -1,5 +1,5 @@
 @fret(1)
-import { Icons } from "@fret_ui/icons"
+import { Icon, Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
@@ -560,10 +560,9 @@ export component ColorPickerPopover(
                                 emit write_intent(open, false)
                                 emit self::dismiss()
                             }
-                            icon(
-                                $Icons.close,
+                            Icon(
+                                glyph: $Icons.close,
                                 size: 16px,
-                                stroke_width: 2.25px,
                                 color: $StudioTokens.text.secondary,
                                 a11y: .decorative,
                             ) @visual_from(&close_picker, .disabled) {
