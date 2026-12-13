@@ -1,11 +1,19 @@
+use std::collections::HashSet;
+
+use fret_render::{Icon, IconMaskIdentity, IconPath, IconStyle};
+
 use super::{
-    Point, Rect, Stroke,
+    Point, Stroke,
     geometry::{Segment, point_bounds, turn},
+    write_contour,
 };
 
 const MAX_UNION_WORK: usize = 1_048_576;
 const MAX_UNION_EVENTS: usize = 65_536;
 const MAX_UNION_TRIANGLES: usize = 65_536;
+// Each contour has at most four edges. Zeno accumulates signed 24.8 coverage and
+// area in i32, so bound the total contribution before combining the masks.
+const MASK_CONTOURS_PER_PATH: usize = 1024;
 
 #[derive(Debug, Default)]
 pub(super) struct StrokeUnion {
@@ -56,17 +64,36 @@ impl StrokeUnion {
         Some(triangles)
     }
 
-    /// Emits the original clockwise segment rectangles and bevel wedges when the union
-    /// exceeds its tessellation budget. A nonzero mask applies the tint once at crossings.
-    pub(super) fn visit_fallback_contours(
+    /// Builds a mask from bounded nonzero fills when the stroke union exceeds its budget.
+    pub(super) fn fallback_mask(
         &self,
         points: &[Point],
         closed: bool,
-        visit: impl FnMut(&[Point]),
-    ) -> Option<Rect> {
+        previous: Option<IconMaskIdentity>,
+    ) -> Option<Icon> {
         let bounds = point_bounds(self.segments.iter().flatten().flat_map(|s| s.corners))?;
-        visit_contours(&self.segments, points, closed, visit);
-        Some(bounds)
+        let mut seen = HashSet::new();
+        let mut paths = Vec::new();
+        let mut data = String::new();
+        visit_contours(&self.segments, points, closed, |contour| {
+            // The contours are convex. Their vertex sets also identify reversed segments.
+            let mut key = [[u32::MAX; 2]; 4];
+            for (vertex, point) in key.iter_mut().zip(contour) {
+                *vertex = point.map(|value| if value == 0.0 { 0 } else { value.to_bits() });
+            }
+            key.sort_unstable();
+            if seen.insert(key) {
+                write_contour(&mut data, contour);
+                if seen.len() == MASK_CONTOURS_PER_PATH {
+                    paths.push(IconPath::new(std::mem::take(&mut data), IconStyle::Fill));
+                    seen.clear();
+                }
+            }
+        });
+        if !data.is_empty() {
+            paths.push(IconPath::new(data, IconStyle::Fill));
+        }
+        Some(Icon::new_with_mask_identity(paths, bounds, previous))
     }
 }
 

@@ -295,15 +295,18 @@ fn fret_premultiply(color: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(color.rgb * color.a, color.a);
 }
 
+fn fret_linear_to_srgb(rgb: vec3<f32>) -> vec3<f32> {
+    let linear = saturate(rgb);
+    let cutoff = vec3<f32>(0.0031308);
+    return select(1.055 * pow(max(linear, cutoff), vec3<f32>(1.0 / 2.4)) - 0.055,
+                  12.92 * linear, linear <= cutoff);
+}
+
 fn fret_target_color(color: vec4<f32>) -> vec4<f32> {
     let rgb = color.rgb * fret_globals.hdr_white_scale;
     if (fret_globals.flags & FRET_SOFTWARE_SRGB) != 0u {
         if color.a <= 0.0 { return vec4<f32>(0.0); }
-        let straight = clamp(rgb / color.a, vec3<f32>(0.0), vec3<f32>(1.0));
-        let cutoff = vec3<f32>(0.0031308);
-        let srgb = select(1.055 * pow(max(straight, cutoff), vec3<f32>(1.0 / 2.4)) - 0.055,
-                          12.92 * straight, straight <= cutoff);
-        return vec4<f32>(srgb * color.a, color.a);
+        return vec4<f32>(fret_linear_to_srgb(rgb / color.a) * color.a, color.a);
     }
     return vec4<f32>(rgb, color.a);
 }

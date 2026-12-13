@@ -28,6 +28,10 @@ impl PageKind {
     pub fn bytes_per_texel(self) -> u32 {
         if self == Self::Color { 4 } else { 1 }
     }
+
+    pub fn page_bytes(self, extent: u32, layers: u32) -> u64 {
+        u64::from(extent).pow(2) * u64::from(self.bytes_per_texel() * layers)
+    }
 }
 
 pub(super) struct Page {
@@ -157,9 +161,8 @@ impl Page {
     }
 
     pub fn byte_len(&self) -> u64 {
-        u64::from(self.extent).pow(2)
-            * u64::from(self.kind.bytes_per_texel())
-            * self.allocators.len() as u64
+        self.kind
+            .page_bytes(self.extent, self.allocators.len() as u32)
     }
 
     pub fn allocate(&mut self, size: Size) -> Option<(u32, Allocation)> {

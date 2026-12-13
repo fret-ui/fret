@@ -188,6 +188,19 @@ fn nearest_repeat_and_mirror_repeat_match_cpu_for_both_image_draws() {
                 nearest,
             );
         }
+        // With a three-texel image, the midpoint falls on opposite sides of a repeat seam
+        // for `a + t * (b - a)` and the weighted interpolation used by WGSL.
+        draw(
+            &mut list,
+            Rect::new(8.0, 62.0 + 4.0 * row as f32, 1.0, 1.0),
+            id,
+            UvRect {
+                u0: -5.0 / 3.0,
+                ..UvRect::FULL
+            },
+            Color::WHITE,
+            nearest,
+        );
     }
     let colors = [
         RED,
@@ -243,6 +256,17 @@ fn nearest_repeat_and_mirror_repeat_match_cpu_for_both_image_draws() {
                 (target, None),
             );
             let software = render_cpu(&mut cpu, &list, 1.0);
+            if width == 3 {
+                let expected = if address == wgpu::AddressMode::Repeat {
+                    BLUE
+                } else {
+                    RED
+                };
+                for y in [62, 66] {
+                    assert_eq!(at(&pixels, 8, y), expected, "{address:?} GPU y={y}");
+                    assert_eq!(at(&software, 8, y), expected, "{address:?} CPU y={y}");
+                }
+            }
             for y in [12, 36] {
                 if width == 3 {
                     assert_eq!(at(&pixels, 85, y), GREEN);
@@ -264,6 +288,123 @@ fn nearest_repeat_and_mirror_repeat_match_cpu_for_both_image_draws() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn partial_atlas_axes_clamp_each_mip_before_filtering() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let atlas = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Sub-atlas mip seam fixture"),
+        size: wgpu::Extent3d {
+            width: 8,
+            height: 2,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 4,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    for (level, red) in [255, 160, 64, 0].into_iter().enumerate() {
+        let width = 8 >> level;
+        let height = (2_u32 >> level).max(1);
+        let pixels = (0..width * height)
+            .map(|i| {
+                if i % width < width / 2 {
+                    [red, 0, 0, 255]
+                } else {
+                    GREEN
+                }
+            })
+            .collect::<Vec<_>>();
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                mip_level: level as u32,
+                ..atlas.as_image_copy()
+            },
+            pixels.as_flattened(),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    let id = TextureId(1);
+    renderer
+        .register_external_texture(
+            id,
+            texture_desc(&atlas).with(|desc| {
+                desc.alpha = fret_render::AlphaMode::Premultiplied;
+                desc.sampler.mipmap_filter = wgpu::MipmapFilterMode::Linear;
+            }),
+        )
+        .unwrap();
+    let mut list = DrawList::new();
+    let mut reference = DrawList::new();
+    let blend = 3.0_f32.log2().fract();
+    // An 8x1 draw minifies vertically by 2x. Tiling V also exercises trilinear
+    // sampling and a coarse mip whose only texel spans both tiles.
+    for (row, draw) in [DrawList::push_sprite, DrawList::push_external_texture_paint]
+        .into_iter()
+        .enumerate()
+    {
+        for (column, (v1, red)) in [
+            (1.0, 160.0),
+            (1.5, 160.0 * (1.0 - blend) + 64.0 * blend),
+            (4.0, 64.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bounds = Rect::new(8.0 + column as f32 * 16.0, 8.0 + row as f32 * 8.0, 8.0, 1.0);
+            draw(
+                &mut list,
+                bounds,
+                id,
+                UvRect {
+                    u1: 0.5,
+                    v1,
+                    ..UvRect::FULL
+                },
+                Color::WHITE,
+                TexturePaint::default(),
+            );
+            reference.push(super::quad(
+                bounds,
+                Color::from_linear(red / 255.0, 0.0, 0.0, 1.0),
+            ));
+        }
+    }
+    let mut state = renderer.create_pass_state();
+    let target = TARGET.with_color_format(FORMAT.add_srgb_suffix());
+    renderer
+        .prepare(&mut state, &queue, &list, target, SURFACE)
+        .unwrap();
+    let pixels = render_pixels(
+        &device,
+        &queue,
+        &renderer,
+        &state,
+        [projection()],
+        (target, None),
+    );
+    let expected = render_cpu(&mut fret_cpu::CpuUiRenderer::new(), &reference, 1.0);
+    write_diff("mip-atlas-clamp", &pixels, &expected);
+    for (i, (&[r, g, b, a], &[red, _, _, alpha])) in pixels.iter().zip(&expected).enumerate() {
+        assert!(
+            r.abs_diff(red) <= 1 && [g, b, a] == [0, 0, alpha],
+            "pixel {i}: {r}, {g}, {b}, {a}"
+        );
     }
 }
 

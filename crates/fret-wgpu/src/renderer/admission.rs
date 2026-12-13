@@ -223,6 +223,14 @@ impl AttachmentBudget {
     }
 }
 
+pub(super) fn attachment_budget(pass: &PreparedPass) -> Result<AttachmentBudget, RenderError> {
+    let mut budget = AttachmentBudget::new(pass.signature.admission, pass.max_texture_dimension);
+    if pass.presentation_blit {
+        budget.reserve(pass.pixel_extent, 1)?;
+    }
+    Ok(budget)
+}
+
 /// Proves admission without extracting geometry when command and attachment upper bounds fit.
 pub(super) fn needs_compositing_preflight(
     list: &DrawList,
@@ -320,8 +328,8 @@ pub(super) fn needs_compositing_preflight(
         1 + 3 * layers + blurs * u64::from(u32::BITS + 2)
     };
     u32::try_from(copies).ok().is_none_or(|copies| {
-        AttachmentBudget::new(limits, limit)
-            .reserve(upper_extent, copies)
+        attachment_budget(pass)
+            .and_then(|mut budget| budget.reserve(upper_extent, copies))
             .is_err()
     })
 }
@@ -336,7 +344,7 @@ pub(super) fn admit_attachments(
         geometry.layers.active_count as u64,
         limits.max_isolated_layers,
     )?;
-    let mut budget = AttachmentBudget::new(limits, pass.max_texture_dimension);
+    let mut budget = attachment_budget(pass)?;
     let mut reads_root = false;
     for layer in &geometry.layers.draws {
         if let Some(extent) = layer.backing {

@@ -21,6 +21,8 @@ pub mod vello_layer;
 pub use batch::BatchBreak;
 pub use fret_render::{AlphaMode, BatchBreakCounts, BatchBreakReason, ColorTransfer};
 pub use readback::{AsyncReadbackQueue, ReadbackError, ReadbackTicket, Rgba8Readback};
+#[cfg(feature = "vello")]
+pub use renderer::VelloRingRecording;
 pub use renderer::{
     BackdropCapabilities, BackdropSource, ExternalTextureDesc, FrameStats, GammaParams,
     GpuAdmissionLimits, GpuAdmissionResource, LayerPrepass, MaterialDesc, PassTargetKey,

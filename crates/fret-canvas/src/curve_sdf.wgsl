@@ -112,7 +112,8 @@ fn curve_cap(endpoint: vec2<f32>, tangent: vec2<f32>, radius: f32, extension: f3
     return length(max(vec2<f32>(far, across), vec2<f32>(0.0))) + min(max(far, across), 0.0);
 }
 
-fn curve_interior_distance(points: CurvePoints, pieces: u32, radius: f32, limit: f32, cap_face: u32) -> f32 {
+fn curve_interior_distance(points: CurvePoints, pieces: u32, radius: f32, limit: f32,
+                           constraints: array<vec2<f32>, 2>, cap_face: u32) -> f32 {
     let spacing = 1.0 / f32(pieces);
     var best = limit;
     var start = points.start;
@@ -120,7 +121,15 @@ fn curve_interior_distance(points: CurvePoints, pieces: u32, radius: f32, limit:
     for (var piece = 0u; piece < pieces; piece += 1u) {
         let end = select(curve_eval(points, f32(piece + 1u) * spacing), points.end, piece + 1u == pieces);
         let mid = curve_eval(points, (f32(piece) + 0.5) * spacing);
-        let control = 2.0 * mid - mix(start, end, 0.5);
+        var control = 2.0 * mid - mix(start, end, 0.5);
+        if piece == 0u && any(constraints[0u] != vec2<f32>(0.0)) {
+            let tangent = constraints[0u];
+            control = start + tangent * max(dot(control - start, tangent), 0.0);
+        }
+        if piece + 1u == pieces && any(constraints[1u] != vec2<f32>(0.0)) {
+            let tangent = constraints[1u];
+            control = end + tangent * max(dot(control - end, tangent), 0.0);
+        }
         let lower = min(min(start, control), end);
         let upper = max(max(start, control), end);
         if length(max(max(lower, -upper), vec2<f32>(0.0))) - radius <= best {
@@ -164,18 +173,23 @@ fn curve_distance(original: CurvePoints, query: vec2<f32>, radius: f32, cap: u32
         }
     }
     let points = curve_at_query(original, query);
-    let third_difference = chord + 3.0 * (original.first - original.second);
-    let estimate = pow(CURVE_ERROR * length(third_difference) * scale / CURVE_TOLERANCE, 1.0 / 3.0);
-    let pieces = u32(clamp(ceil(estimate), 1.0, CURVE_MAX_PIECES));
     let endpoints = array(points.start, points.end);
     var tangents = array(vec2<f32>(0.0), vec2<f32>(0.0));
     if cap != 0u {
-        tangents[0u] = curve_tangent(points.start, points.first, points.second, points.end);
-        tangents[1u] = curve_tangent(points.end, points.second, points.first, points.start);
+        tangents[0u] = curve_tangent(original.start, original.first, original.second, original.end);
+        tangents[1u] = curve_tangent(original.end, original.second, original.first, original.start);
     }
+    let constraints = array(
+        select(vec2<f32>(0.0), tangents[0u], all(original.start == original.first)),
+        select(vec2<f32>(0.0), tangents[1u], all(original.end == original.second)));
+    let constrained = any(constraints[0u] != vec2<f32>(0.0)) || any(constraints[1u] != vec2<f32>(0.0));
+    let error = CURVE_ERROR + select(0.0, 0.125, constrained);
+    let third_difference = chord + 3.0 * (original.first - original.second);
+    let estimate = pow(error * length(third_difference) * scale / CURVE_TOLERANCE, 1.0 / 3.0);
+    let pieces = u32(clamp(ceil(estimate), 1.0, CURVE_MAX_PIECES));
     let endpoint_distance = min(curve_cap(points.start, tangents[0u], radius, extension),
         curve_cap(points.end, tangents[1u], radius, extension));
-    var best = curve_interior_distance(points, pieces, radius, endpoint_distance, CURVE_NO_CAP_FACE);
+    var best = curve_interior_distance(points, pieces, radius, endpoint_distance, constraints, CURVE_NO_CAP_FACE);
 
     // The finite cap face limits inward AA only where another part of the stroke leaves it exposed.
     for (var index = 0u; index < 2u; index += 1u) {
@@ -190,7 +204,7 @@ fn curve_distance(original: CurvePoints, query: vec2<f32>, radius: f32, cap: u32
         let other = 1u - index;
         let other_distance = curve_cap(endpoints[other] - shift, tangents[other], radius, extension);
         if other_distance >= 0.0
-            && curve_interior_distance(curve_at_query(points, shift), pieces, radius, 0.0, index) >= 0.0 {
+            && curve_interior_distance(curve_at_query(points, shift), pieces, radius, 0.0, constraints, index) >= 0.0 {
             best = plane;
         }
     }

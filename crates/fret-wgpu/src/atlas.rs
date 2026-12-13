@@ -778,8 +778,13 @@ impl GlyphAtlas {
         self.release_retired_pages();
         let (mut pages, mut bytes) = self.usage();
         let min_extent = size.width.max(size.height) as u32;
+        let new_page_bytes = kind.page_bytes(min_extent, kind.layers(device));
+        let page_share = self.budget.max_bytes / self.budget.max_pages.max(1) as u64;
         let initial_extent = loop {
             let remaining = self.budget.max_bytes.saturating_sub(bytes);
+            let can_add_page = pages < self.budget.max_pages
+                && min_extent <= extent
+                && new_page_bytes <= remaining;
             for (index, page) in self
                 .pages
                 .iter_mut()
@@ -787,15 +792,22 @@ impl GlyphAtlas {
                 .filter_map(|(i, slot)| Some((i, slot.as_mut()?)))
             {
                 if append_page.is_none_or(|active| active == Some(index)) && page.kind == kind {
+                    let page_bytes = page.byte_len();
+                    // Pack into the page's share of the budget. Beyond that share, prefer a
+                    // new page if growing the unpublished layout would cost more bytes.
+                    let growth_budget = if can_add_page {
+                        remaining.min(new_page_bytes.max(page_share.saturating_sub(page_bytes)))
+                    } else {
+                        remaining
+                    };
                     let limit =
-                        extent.min(extent_for_bytes(remaining + page.byte_len(), kind, device));
+                        extent.min(extent_for_bytes(growth_budget + page_bytes, kind, device));
                     if let Some((layer, allocation)) = page.grow_for(size, limit) {
                         return Ok(Some((index, layer, allocation)));
                     }
                 }
             }
-            let available = extent.min(extent_for_bytes(remaining, kind, device));
-            if pages < self.budget.max_pages && available >= min_extent {
+            if can_add_page {
                 break min_extent;
             }
             if self.evictions >= self.max_evictions {
@@ -1004,6 +1016,32 @@ mod tests {
     use super::*;
     use fret_render::{DrawList, GlyphKey};
     use skrifa::{FontRef, MetadataProvider};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn increasing_the_byte_budget_keeps_three_demand_sized_pages_admissible() {
+        let (adapter, device, _) = crate::renderer::noop_device();
+        let renderer = crate::WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let kind = PageKind::Coverage;
+        for max_bytes in 2081..=2704 {
+            let mut atlas = renderer.empty_glyph_atlas();
+            atlas.set_budget(GlyphAtlasBudget {
+                max_pages: 3,
+                max_bytes,
+            });
+            atlas.begin_frame();
+            for side in [26, 26, 27] {
+                let extent = atlas.page_extent(&device, kind);
+                let (index, _, _) = atlas
+                    .allocate(&device, extent, size2(side, side), kind)
+                    .unwrap_or_else(|error| panic!("{max_bytes} B, glyph {side}: {error}"))
+                    .unwrap();
+                atlas.pages[index].as_mut().unwrap().used = atlas.serial;
+            }
+            assert_eq!(atlas.usage(), (3, 2081));
+            assert_eq!(atlas.evictions, 0);
+        }
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
