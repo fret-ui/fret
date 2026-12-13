@@ -16,7 +16,9 @@ use fret_table::{ColumnDef, Row, TableRowKey, Tables, WindowRequest};
 use fret_test::{Finder, FretTester};
 
 use super::{
-    ExpectedWrite, accept_write, contrast_over, mount_registry_fixture,
+    ExpectedWrite, accept_write, contrast_over,
+    craft_harness::{keyed, only},
+    mount_registry_fixture,
     package_fixtures::{part, parts},
     record, registry_palette,
     visual_qa::quad,
@@ -57,28 +59,8 @@ fn mount(
 }
 
 #[track_caller]
-fn keyed(tester: &FretTester, key: &str) -> NodeId {
-    let Some(node) = tester.tree.find_by_key(tester.root(), key) else {
-        panic!("missing fixture node `{key}`");
-    };
-    node
-}
-
-#[track_caller]
-fn only(tester: &FretTester, finder: &Finder<'_>) -> NodeId {
-    let found = finder.find(&tester.snapshot());
-    let [node] = found.as_slice() else {
-        panic!("{finder:?} matched {found:?}");
-    };
-    *node
-}
-
-#[track_caller]
 fn key(tester: &mut FretTester, key: KeyCode) {
-    let response = tester.dispatch(InputEvent::KeyDown {
-        stroke: KeyStroke::logical(key.clone(), Default::default()),
-        repeat: false,
-    });
+    let response = super::craft_harness::modified_key_down(tester, key.clone(), Default::default());
     assert!(response.consumed, "{key:?}");
 }
 
@@ -121,7 +103,7 @@ fn number_field_stepper_uses_the_uncommitted_display_value() {
         store,
     );
     ui.pump(Duration::ZERO).unwrap();
-    let input = only(&ui, &Finder::Role(SemanticsRole::SpinButton));
+    let input = only(&ui, Finder::Role(SemanticsRole::SpinButton));
     let increase = part(&ui, "increase");
     assert!(
         ui.tree
@@ -343,8 +325,8 @@ PropertyRow(label: "Exposure", overridden: true, can_reset: true, can_keyframe: 
     ui.pump(Duration::ZERO).unwrap();
     let editor = keyed(&ui, "editor");
     let property = part(&ui, "property");
-    let reset = only(&ui, &Finder::Label("Revert Exposure"));
-    let keyframe = only(&ui, &Finder::Label("Keyframe Exposure"));
+    let reset = only(&ui, Finder::Label("Revert Exposure"));
+    let keyframe = only(&ui, Finder::Label("Keyframe Exposure"));
     let opacity =
         |ui: &FretTester| [reset, keyframe].map(|node| ui.tree.style(node).unwrap().opacity);
     assert_eq!(opacity(&ui), [0.0; 2]);
@@ -896,12 +878,12 @@ NumberField(label: "Samples", value <=> count)
     tester.pump(Duration::ZERO).unwrap();
     let input = only(
         &tester,
-        &Finder::Label("Project").and(Finder::Role(SemanticsRole::TextInput)),
+        Finder::Label("Project").and(Finder::Role(SemanticsRole::TextInput)),
     );
     let frame = tester.tree.parent(input).unwrap();
     let number = only(
         &tester,
-        &Finder::Label("Samples").and(Finder::Role(SemanticsRole::SpinButton)),
+        Finder::Label("Samples").and(Finder::Role(SemanticsRole::SpinButton)),
     );
     for id in [input, number] {
         assert_eq!(
@@ -968,7 +950,7 @@ extern position: Vec3 = "host.position"
         tester.pump(Duration::ZERO).unwrap();
         let input = only(
             &tester,
-            &Finder::Label(input_label).and(Finder::Role(SemanticsRole::SpinButton)),
+            Finder::Label(input_label).and(Finder::Role(SemanticsRole::SpinButton)),
         );
         let frame = ring_part.map_or(input, |name| part(&tester, name));
         key(&mut tester, KeyCode::Tab);
@@ -1037,13 +1019,13 @@ frame(key: "primary_ink", w: 0dp, h: 0dp, bg: $AppTokens.text.primary, hit: .non
         let segment = |ui: &FretTester, label| {
             only(
                 ui,
-                &Finder::Label(label).and(Finder::Role(SemanticsRole::RadioButton)),
+                Finder::Label(label).and(Finder::Role(SemanticsRole::RadioButton)),
             )
         };
         let item = segment(&tester, "Export");
         let tab = only(
             &tester,
-            &Finder::Label("History").and(Finder::Role(SemanticsRole::Tab)),
+            Finder::Label("History").and(Finder::Role(SemanticsRole::Tab)),
         );
         let submit = part(&tester, "submit");
         for (target, control) in [("item", item), ("tab", tab), ("submit", submit)] {
@@ -1214,14 +1196,14 @@ WorkbenchInspector(model: {
         ui.pump(Duration::ZERO).unwrap();
         let section = only(
             &ui,
-            &Finder::Label("Display").and(Finder::Role(SemanticsRole::Button)),
+            Finder::Label("Display").and(Finder::Role(SemanticsRole::Button)),
         );
         assert!(ui.tree.set_focus_in(ui.root(), section));
         key(&mut ui, KeyCode::Tab);
         ui.pump(Duration::ZERO).unwrap();
         let checkbox = only(
             &ui,
-            &Finder::Label("Visible").and(Finder::Role(SemanticsRole::CheckBox)),
+            Finder::Label("Visible").and(Finder::Role(SemanticsRole::CheckBox)),
         );
         assert_eq!(ui.tree.focused(), Some(checkbox));
         let style = ui.tree.style(checkbox).unwrap();
@@ -1265,7 +1247,7 @@ ContextMenu(label: "Actions", items: [{ id: 1, label: "Delete selection", destru
         ui.pump_until_settled().unwrap();
         let option = only(
             &ui,
-            &Finder::Label("Delete selection").and(Finder::Role(SemanticsRole::MenuItem)),
+            Finder::Label("Delete selection").and(Finder::Role(SemanticsRole::MenuItem)),
         );
         let label = ui
             .tree
@@ -1328,7 +1310,7 @@ fn studio_palette_launcher_focus_and_result_highlight_paint_independently() {
     assert_eq!(ui.tree.focused(), Some(search));
     let option = only(
         &ui,
-        &Finder::Label("Snap to grid").and(Finder::Role(SemanticsRole::Option)),
+        Finder::Label("Snap to grid").and(Finder::Role(SemanticsRole::Option)),
     );
     assert_eq!(
         ui.tree.style(option).unwrap().background,
@@ -1712,12 +1694,12 @@ import "@fret_ui/app/components/button.fret"
         tester.pump(Duration::ZERO).unwrap();
         let ghost = only(
             &tester,
-            &Finder::Label("Ghost").and(Finder::Role(SemanticsRole::Button)),
+            Finder::Label("Ghost").and(Finder::Role(SemanticsRole::Button)),
         );
         assert_eq!(tester.tree.bounds(ghost).unwrap().height, 36.0);
         let outline = only(
             &tester,
-            &Finder::Label("Outline").and(Finder::Role(SemanticsRole::Button)),
+            Finder::Label("Outline").and(Finder::Role(SemanticsRole::Button)),
         );
         let outline_style = tester.tree.style(outline).unwrap();
         let resting_minimum = if theme == "high-contrast" { 3.0 } else { 1.15 };
@@ -1726,7 +1708,7 @@ import "@fret_ui/app/components/button.fret"
         );
         let secondary = only(
             &tester,
-            &Finder::Label("Secondary").and(Finder::Role(SemanticsRole::Button)),
+            Finder::Label("Secondary").and(Finder::Role(SemanticsRole::Button)),
         );
         let secondary_style = tester.tree.style(secondary).unwrap();
         let palette = registry_palette("app", theme);
@@ -1904,7 +1886,7 @@ Button(label: "Fallback", size: .Icon, variant: .Outline, test_id: "icon_fallbac
         DataStore::new(),
     );
     ui.pump(Duration::ZERO).unwrap();
-    let with_prefix = only(&ui, &Finder::TestId("icon_with_prefix"));
+    let with_prefix = only(&ui, Finder::TestId("icon_with_prefix"));
     let prefix_bounds = ui.tree.bounds(with_prefix).unwrap();
     assert_eq!(
         prefix_bounds.width, prefix_bounds.height,
@@ -1927,11 +1909,11 @@ Button(label: "Fallback", size: .Icon, variant: .Outline, test_id: "icon_fallbac
     assert_eq!(
         only(
             &ui,
-            &Finder::Label("Close panel").and(Finder::Role(SemanticsRole::Button))
+            Finder::Label("Close panel").and(Finder::Role(SemanticsRole::Button))
         ),
         with_prefix
     );
-    let fallback = only(&ui, &Finder::TestId("icon_fallback"));
+    let fallback = only(&ui, Finder::TestId("icon_fallback"));
     assert!(
         has_text_descendant(fallback),
         "Button(size: Icon) without prefix/suffix slots should retain fallback caption text"

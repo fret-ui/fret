@@ -1,4 +1,4 @@
-use std::{borrow::Cow, path::PathBuf, sync::Arc, time::Duration};
+use std::{borrow::Cow, path::PathBuf, time::Duration};
 
 use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
 use fret_a11y::{Accessibility, GraftTarget, accesskit};
@@ -28,7 +28,10 @@ use super::{
     common::{control_for_part, inspector_model_types, inspector_store, node, unique},
     cpu_preview,
 };
-use crate::package_fixtures::part;
+use crate::{
+    craft_harness::{mount_tracked, record},
+    package_fixtures::part,
+};
 
 const HUD: &[(&str, &[u8], &[u8])] = &[
     (
@@ -216,15 +219,6 @@ fn key(ui: &mut FretTester, code: KeyCode) {
     pump(ui);
 }
 
-fn record(fields: &[(&str, UiValue)]) -> UiValue {
-    UiValue::Object(Arc::new(
-        fields
-            .iter()
-            .map(|(key, value)| ((*key).into(), value.clone()))
-            .collect(),
-    ))
-}
-
 fn rows(values: impl IntoIterator<Item = UiValue>) -> UiValue {
     UiValue::List(values.into_iter().collect())
 }
@@ -242,7 +236,7 @@ fn store(values: impl IntoIterator<Item = (&'static str, UiValue)>) -> DataStore
 
 fn hud_item(component: &str, id: u64, text_key: &str, label: &str) -> UiValue {
     match component {
-        "activate" => record(&[
+        "activate" => record([
             ("id", id.into()),
             ("label", label.into()),
             ("disabled", false.into()),
@@ -252,12 +246,12 @@ fn hud_item(component: &str, id: u64, text_key: &str, label: &str) -> UiValue {
             ("count", UiValue::Null),
             ("insufficient_resource", false.into()),
         ]),
-        "choose" => record(&[
+        "choose" => record([
             ("id", id.into()),
             ("label", label.into()),
             ("disabled", false.into()),
         ]),
-        "track" => record(&[
+        "track" => record([
             ("id", id.into()),
             ("label", label.into()),
             ("collapsed", false.into()),
@@ -270,7 +264,7 @@ fn hud_item(component: &str, id: u64, text_key: &str, label: &str) -> UiValue {
 }
 
 fn radial_item(id: &str, label: &str) -> UiValue {
-    record(&[
+    record([
         ("id", id.into()),
         ("label", label.into()),
         ("disabled", false.into()),
@@ -278,11 +272,11 @@ fn radial_item(id: &str, label: &str) -> UiValue {
 }
 
 fn slide(id: u64, label: &str) -> UiValue {
-    record(&[("id", id.into()), ("label", label.into())])
+    record([("id", id.into()), ("label", label.into())])
 }
 
 fn submenu_item(id: u64, label: &str, kind: &str, disabled: bool, items: UiValue) -> UiValue {
-    record(&[
+    record([
         ("id", id.into()),
         ("label", label.into()),
         ("shortcut", UiValue::Null),
@@ -456,14 +450,14 @@ fn dialog_reveal_uses_supplied_progress_and_respects_reduced_motion() {
 #[test]
 fn collapsed_quest_completion_announces_once_and_progress_is_silent() {
     let quest = |collapsed, completed, progress: f64| {
-        rows([record(&[
+        rows([record([
             ("id", 1_u64.into()),
             ("tracked", false.into()),
             ("label", "Explore".into()),
             ("collapsed", UiValue::Bool(collapsed)),
             (
                 "objectives",
-                rows([record(&[
+                rows([record([
                     ("id", 2_u64.into()),
                     ("label", "Find the map".into()),
                     ("completed", UiValue::Bool(completed)),
@@ -1901,7 +1895,7 @@ import { CarouselSlide } from "@fret_ui/app/components/carousel.fret"
             (3u64, "Blocked", true, false),
         ];
         let items = rows(steps.map(|(id, label, disabled, completed)| {
-            record(&[
+            record([
                 ("id", id.into()),
                 ("label", label.into()),
                 ("disabled", disabled.into()),
@@ -1923,7 +1917,7 @@ import { CarouselSlide } from "@fret_ui/app/components/carousel.fret"
                 (
                     "slides",
                     rows(steps.map(|(id, label, _, _)| {
-                        record(&[("id", id.into()), ("label", label.into())])
+                        record([("id", id.into()), ("label", label.into())])
                     })),
                 ),
                 ("current", 1u64.into()),
@@ -2697,18 +2691,13 @@ export component MinimalInspector() {
     let mut store = DataStore::new();
     let rows = store.path("inspector_rows");
     assert!(store.set(rows, UiValue::List([].into())));
-    let mut ui = FretTester::mount_with_options(
+    let mut ui = mount_tracked(
         parse_blueprint(&source).unwrap(),
         "MinimalInspector",
         (390.0, 480.0),
         &tags(InspectorParts::TAG_SPEC),
         store,
-        fret_data::patch::MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    );
     let mut controller = InspectorController::default();
     let mut targets = EnumTargets::blend_modes(vec!["Opaque".into(), "Additive".into()]);
     controller.set_selection(DocumentId(1), [TargetId(0), TargetId(1)]);

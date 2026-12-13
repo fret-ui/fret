@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use fret_base::{WriteOutcome, WriteRejection};
 use fret_core::{
-    ChangeReason, ChangeSource, EditMode, InputEvent, KeyCode, KeyStroke, Modifiers, NavDirection,
-    NodeId, PseudoState, UiAction,
+    ChangeReason, ChangeSource, EditMode, InputEvent, KeyCode, Modifiers, NavDirection, NodeId,
+    PseudoState, UiAction,
     input::EditPhase,
     layout::Direction,
     semantics::{SemanticsFlags, SemanticsRole},
@@ -91,13 +91,7 @@ fn option(ui: &FretTester, label: &str) -> NodeId {
 }
 
 fn key(ui: &mut FretTester, key: KeyCode, modifiers: Modifiers) {
-    assert!(
-        ui.dispatch(InputEvent::KeyDown {
-            stroke: KeyStroke::logical(key, modifiers),
-            repeat: false,
-        })
-        .consumed
-    );
+    assert!(super::craft_harness::modified_key_down(ui, key, modifiers).consumed);
 }
 
 fn open_select(ui: &mut FretTester) {

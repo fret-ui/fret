@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use fret_core::{
-    InputEvent, KeyCode, KeyStroke, NodeId, PointerButton, PointerId, PseudoState,
+    InputEvent, KeyCode, KeyStroke, PointerButton, PointerId, PseudoState,
     input::{NavDirection, PointerPhase},
     semantics::{SemanticsFlags, SemanticsRole},
 };
@@ -10,7 +10,10 @@ use fret_render::Color;
 use fret_test::{Finder, FretTester};
 
 use super::common::unique;
-use crate::package_fixtures::part;
+use crate::{
+    craft_harness::{color_contrast, keyed},
+    package_fixtures::part,
+};
 
 fn mount(imports: &str, body: &str) -> FretTester {
     let source = format!(
@@ -23,7 +26,6 @@ export component Fixture() {{
 }}
 "#
     );
-    let blueprint = crate::package_fixtures::fixture(&source);
     let tags = [
         fret_base::CONTROL_TAGS,
         &[fret_grid::DATA_GRID_TAG],
@@ -31,14 +33,8 @@ export component Fixture() {{
         fret_devtools::DevToolsParts::TAGS,
     ]
     .concat();
-    let mut ui = FretTester::mount_with_store(
-        blueprint,
-        "Fixture",
-        (440.0, 420.0),
-        &tags,
-        DataStore::new(),
-    )
-    .unwrap();
+    let mut ui =
+        crate::package_fixtures::mount(&source, "Fixture", (440.0, 420.0), &tags, DataStore::new());
     settle(&mut ui);
     ui
 }
@@ -49,12 +45,6 @@ fn settle(ui: &mut FretTester) {
     }
 }
 
-fn keyed(ui: &FretTester, key: &str) -> NodeId {
-    ui.tree
-        .find_by_key(ui.root(), key)
-        .unwrap_or_else(|| panic!("missing {key}"))
-}
-
 fn press_key(ui: &mut FretTester, code: KeyCode) {
     let stroke = KeyStroke::logical(code, Default::default());
     ui.dispatch(InputEvent::KeyDown {
@@ -63,12 +53,6 @@ fn press_key(ui: &mut FretTester, code: KeyCode) {
     });
     ui.dispatch(InputEvent::KeyUp { stroke });
     settle(ui);
-}
-
-fn contrast(first: Color, second: Color) -> f32 {
-    let luminance = |color: Color| 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
-    let (first, second) = (luminance(first), luminance(second));
-    (first.max(second) + 0.05) / (first.min(second) + 0.05)
 }
 
 const HC_APP: &str = r#"
@@ -102,7 +86,7 @@ DataGrid() @theme(apply: high_contrast) {
         settle(&mut ui);
         let drop = ui.tree.style(tile).unwrap();
         assert_ne!(drop.border_color, hover);
-        assert!(contrast(drop.border_color, drop.background) >= 3.0);
+        assert!(color_contrast(drop.border_color, drop.background) >= 3.0);
     }
 }
 
@@ -140,8 +124,8 @@ ScrollArea(orientation: "both", visibility: "always", w: 180px, h: 96px) @theme(
         assert!(ui.tree.pseudo_state(track).contains(PseudoState::HOVERED));
         assert!(!ui.tree.pseudo_state(thumb).contains(PseudoState::HOVERED));
         let track_fill = ui.tree.style(track).unwrap().background;
-        assert!(contrast(track_fill, Color::BLACK) >= 3.0);
-        assert!(contrast(ui.tree.style(thumb).unwrap().background, track_fill) >= 3.0);
+        assert!(color_contrast(track_fill, Color::BLACK) >= 3.0);
+        assert!(color_contrast(ui.tree.style(thumb).unwrap().background, track_fill) >= 3.0);
     }
 }
 
@@ -211,15 +195,15 @@ DataTable(viewport_height: 120, rows: [{{ id: 1u64, cells: [{{ id: 1u64, label: 
                     decoration.shadows.iter().any(|shadow| {
                         shadow.inset
                             && shadow.spread > 0.0
-                            && contrast(shadow.color, hovered) >= 3.0
-                            && contrast(shadow.color, selection.background) >= 3.0
+                            && color_contrast(shadow.color, hovered) >= 3.0
+                            && color_contrast(shadow.color, selection.background) >= 3.0
                     })
                 }),
                 "{theme}/{key}: selection needs a distinguishable edge"
             );
             if key == "cell" {
                 assert!(
-                    contrast(selection.text_color, selection.background) >= 4.5,
+                    color_contrast(selection.text_color, selection.background) >= 4.5,
                     "{theme}: selected cell text must remain readable"
                 );
             }

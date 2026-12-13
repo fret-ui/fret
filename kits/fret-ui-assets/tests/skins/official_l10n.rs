@@ -80,15 +80,13 @@ impl Localizer for Catalog {
 }
 
 fn mount_controls(store: DataStore) -> FretTester {
-    let blueprint = crate::package_fixtures::fixture(std::str::from_utf8(SOURCE).unwrap());
-    FretTester::mount_with_store(
-        blueprint,
+    crate::package_fixtures::mount(
+        std::str::from_utf8(SOURCE).unwrap(),
         "Main",
         (400.0, 240.0),
         fret_base::CONTROL_TAGS,
         store,
     )
-    .unwrap()
 }
 
 #[test]

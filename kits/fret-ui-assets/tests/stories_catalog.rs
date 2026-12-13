@@ -22,7 +22,7 @@ use fret_tooling::{
 use fret_ui_assets::BuiltinAssetProvider;
 
 #[path = "fixtures/packages.rs"]
-mod package_fixtures;
+pub mod package_fixtures;
 
 fn load(story: &Story<'_>) -> UiBlueprint {
     let project = package_fixtures::project(story.uri.as_str(), |_| None);

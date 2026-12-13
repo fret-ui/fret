@@ -1,6 +1,11 @@
-use std::{path::Path, sync::Arc, time::Duration};
+#[path = "fixtures/craft_harness.rs"]
+pub mod craft_harness;
 
-use fret_core::{NodeId, layout::Direction, text::Blob};
+use craft_harness::{INTER, MONO, pin_fonts};
+
+use std::{path::Path, time::Duration};
+
+use fret_core::{NodeId, layout::Direction};
 use fret_data::{DataStore, UiBlueprint};
 use fret_render::Rect;
 use fret_test::{FretTester, golden::CpuGoldenRenderer};
@@ -9,8 +14,6 @@ use fret_test::{FretTester, golden::CpuGoldenRenderer};
 #[path = "pixel_goldens/gpu.rs"]
 mod gpu;
 
-const INTER: &[u8] = include_bytes!("../assets/fret-ui-app/fonts/InterVariable.ttf");
-const MONO: &[u8] = include_bytes!("../assets/fret-ui-app/fonts/JetBrainsMonoVariable.ttf");
 const CJK: &[u8] = include_bytes!("../../../crates/fret-wgpu/tests/fixtures/atlas_cjk.otf");
 
 const MANIFEST: &str = r#"
@@ -57,14 +60,7 @@ fn fixture(
         store,
     )
     .unwrap();
-    ui.text_cache().font_collection_mut().clear();
-    for bytes in [INTER, MONO, CJK] {
-        assert_eq!(
-            ui.text_cache()
-                .register_font_blob(Blob::new(Arc::new(bytes))),
-            1
-        );
-    }
+    pin_fonts(&mut ui, &[INTER, MONO, CJK]);
     ui.set_scale_factor(dpi).unwrap();
     ui.set_screen_overlay(true);
     ui
@@ -278,3 +274,6 @@ export component Scene() {
     ui.set_screen_overlay(false);
     golden("theme-dark-offscreen", &mut ui);
 }
+
+#[path = "fixtures/packages.rs"]
+pub mod package_fixtures;

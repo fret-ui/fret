@@ -1,9 +1,15 @@
 #![cfg(feature = "registry-goldens")]
 
+#[path = "fixtures/craft_harness.rs"]
+pub mod craft_harness;
+
+use craft_harness::{
+    INTER, MONO, key_down, only as find, pin_fonts, save_capture, set_fixture_locale,
+};
+
 use std::{
     env,
     path::{Path, PathBuf},
-    sync::Arc,
     time::Duration,
 };
 
@@ -16,7 +22,6 @@ use fret_core::{
     layout::{Direction, ViewportMetrics},
     paint::{PaintCache, PaintOverlay, PaintOverlayContext, extract_draw_list_with_overlay},
     semantics::SemanticsRole,
-    text::Blob,
 };
 use fret_data::{
     DataStore, SurfaceEnvironment,
@@ -35,8 +40,6 @@ use fret_tooling::{
 #[path = "fixtures/inspector_color.rs"]
 mod inspector_color;
 
-const INTER: &[u8] = include_bytes!("../assets/fret-ui-app/fonts/InterVariable.ttf");
-const MONO: &[u8] = include_bytes!("../assets/fret-ui-app/fonts/JetBrainsMonoVariable.ttf");
 const CJK: &[u8] = include_bytes!("../../../crates/fret-wgpu/tests/fixtures/atlas_cjk.otf");
 
 fn maybe_save_artifact(name: &str, image: &RgbaImage) {
@@ -56,7 +59,7 @@ fn maybe_save_artifact(name: &str, image: &RgbaImage) {
     };
     std::fs::create_dir_all(&dir).expect("create dynamic golden artifact directory");
     let path: PathBuf = dir.join(format!("{name}.png"));
-    image.save_png(&path).expect("save dynamic state PNG");
+    save_capture(image, &path);
 }
 
 fn mount_dynamic_scene(
@@ -85,12 +88,7 @@ fn mount_dynamic_scene_with_store(
     configure_env: impl FnOnce(&mut SurfaceEnvironment),
 ) -> FretTester {
     let blueprint = crate::package_fixtures::fixture(source);
-    let locale = if direction == Direction::Rtl {
-        "ar"
-    } else {
-        "en-US"
-    };
-    store.set_system_locale(Some(locale), direction);
+    set_fixture_locale(&mut store, direction);
     let size = (viewport[0] as f32, viewport[1] as f32);
     let mut environment = SurfaceEnvironment::new(ViewportMetrics::new(size.into()), dpi, 1.0);
     environment.reduced_motion = Some(true);
@@ -111,34 +109,11 @@ fn mount_dynamic_scene_with_store(
     ui.set_viewport(environment.viewport);
     ui.tree
         .set_reduced_motion(environment.reduced_motion == Some(true));
-    ui.text_cache().font_collection_mut().clear();
-    for bytes in [INTER, MONO, CJK] {
-        assert_eq!(
-            ui.text_cache()
-                .register_font_blob(Blob::new(Arc::new(bytes))),
-            1
-        );
-    }
+    pin_fonts(&mut ui, &[INTER, MONO, CJK]);
     ui.set_scale_factor(dpi).unwrap();
     ui.set_screen_overlay(true);
     ui.pump(Duration::ZERO).unwrap();
     ui
-}
-
-#[track_caller]
-fn find(ui: &FretTester, finder: Finder<'_>) -> NodeId {
-    let nodes = finder.find(&ui.snapshot());
-    let [node] = nodes.as_slice() else {
-        panic!("expected exactly one {finder:?}, got {nodes:?}");
-    };
-    *node
-}
-
-fn key_down(ui: &mut FretTester, key: KeyCode) {
-    ui.dispatch(InputEvent::KeyDown {
-        stroke: KeyStroke::logical(key, Modifiers::default()),
-        repeat: false,
-    });
 }
 
 fn mouse(ui: &mut FretTester, phase: PointerPhase, node: NodeId) {
@@ -2306,4 +2281,4 @@ export component Scene() {
 }
 
 #[path = "fixtures/packages.rs"]
-mod package_fixtures;
+pub mod package_fixtures;

@@ -69,8 +69,9 @@ impl OutlinePen for ScaleContext {
 }
 
 use super::{
-    RegistryFixture, cpu_preview, keyed, mount_registry_fixture, record, registry_palette,
-    set_list, tags, text,
+    RegistryFixture, cpu_preview,
+    craft_harness::{color_contrast, composite_over, luminance, only},
+    keyed, mount_registry_fixture, record, registry_palette, set_list, tags, text,
 };
 
 const SIZE: [u32; 2] = [512, 384];
@@ -177,13 +178,6 @@ fn logical_size() -> (f32, f32) {
 
 fn settle(ui: &mut FretTester) {
     ui.settle(TICK, 120).unwrap();
-}
-
-#[track_caller]
-fn only(ui: &FretTester, finder: Finder<'_>) -> NodeId {
-    let found = finder.find(&ui.snapshot());
-    assert_eq!(found.len(), 1, "{finder:?} matched {found:?}");
-    found[0]
 }
 
 #[track_caller]
@@ -648,13 +642,13 @@ fn visual_qa_straight_edge_border_contrast_across_themes() {
             1.15
         };
         assert!(
-            linear_contrast(composite_over(border, input), input) >= resting_minimum,
+            color_contrast(composite_over(border, input), input) >= resting_minimum,
             "{registry}/{theme}: resting border over input"
         );
         for (name, ground) in [("input", input), ("raised", raised)] {
             for (state, ink) in [("strong", strong), ("focus", focus)] {
                 assert!(
-                    linear_contrast(composite_over(ink, ground), ground) >= 3.0,
+                    color_contrast(composite_over(ink, ground), ground) >= 3.0,
                     "{registry}/{theme}: {state} border over {name}"
                 );
             }
@@ -663,7 +657,7 @@ fn visual_qa_straight_edge_border_contrast_across_themes() {
             assert_ne!(base, raised, "{registry}: canvas and raised surface");
         } else if theme == "dark" {
             assert!(
-                linear_luminance(input) < linear_luminance(raised),
+                luminance(input) < luminance(raised),
                 "{registry}: dark inputs must be recessed"
             );
         }
@@ -720,7 +714,7 @@ fn visual_qa_straight_edge_border_contrast_across_themes() {
                     let ground = if theme == "light" { ground } else { input };
                     let edge = composite_over(border, ground);
                     assert!(
-                        (1.15..=1.75).contains(&linear_contrast(edge, ground)),
+                        (1.15..=1.75).contains(&color_contrast(edge, ground)),
                         "{theme}/{surface}"
                     );
                     if theme == "dark" {
@@ -730,7 +724,7 @@ fn visual_qa_straight_edge_border_contrast_across_themes() {
             }
             if check_surrounding_contrast {
                 assert!(
-                    linear_contrast(composite_over(border, ground), ground) >= surrounding_minimum,
+                    color_contrast(composite_over(border, ground), ground) >= surrounding_minimum,
                     "{registry}/{theme}/{surface}"
                 );
             }
@@ -826,24 +820,6 @@ fn visual_qa_straight_edge_border_contrast_across_themes() {
     }
 }
 
-fn composite_over(fg: Color, bg: Color) -> Color {
-    Color::from_linear(
-        fg.r * fg.a + bg.r * (1.0 - fg.a),
-        fg.g * fg.a + bg.g * (1.0 - fg.a),
-        fg.b * fg.a + bg.b * (1.0 - fg.a),
-        1.0,
-    )
-}
-
-fn linear_luminance(color: Color) -> f32 {
-    0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
-}
-
-fn linear_contrast(a: Color, b: Color) -> f32 {
-    let (a, b) = (linear_luminance(a), linear_luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
-
 #[test]
 fn visual_qa_disabled_button_contrast() {
     const VARIANTS: [&str; 5] = ["Solid", "Secondary", "Outline", "Ghost", "Destructive"];
@@ -905,9 +881,9 @@ fn visual_qa_disabled_button_contrast() {
             );
             let minimum = if theme == "high-contrast" { 7.0 } else { 3.0 };
             assert!(
-                linear_contrast(ink, fill) >= minimum,
+                color_contrast(ink, fill) >= minimum,
                 "{theme}/{variant} ink {ink:?}, fill {fill:?}, ratio {:.2}",
-                linear_contrast(ink, fill)
+                color_contrast(ink, fill)
             );
 
             #[cfg(feature = "registry-goldens")]

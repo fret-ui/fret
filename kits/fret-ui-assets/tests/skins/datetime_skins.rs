@@ -12,7 +12,7 @@ use fret_core::{
     layout::{Direction, ViewportMetrics},
     semantics::{SemanticActionRequest, SemanticsRole},
 };
-use fret_data::{DataStore, patch::MountOptions};
+use fret_data::DataStore;
 use fret_datetime::{
     CalendarLocaleLabels, CalendarOptions, CalendarSelection, CalendarSelectionMode, CalendarState,
     Date, DateConstraint, DateFieldOptions, DateFieldState, DateFilter, DateFormatSpec,
@@ -27,6 +27,7 @@ use fret_datetime::{
 use fret_test::{Finder, FretTester};
 
 use super::{common::IgnoreChanges, cpu_preview};
+use crate::craft_harness::{INTER, color_contrast, mount_tracked, register_fonts};
 
 const FRAME: Duration = Duration::from_millis(16);
 const MONTH: &str = "test.month";
@@ -76,24 +77,8 @@ fn mount_asset(
         &[fret_table::DATA_TABLE_TAG, fret_grid::DATA_GRID_TAG],
     ]
     .concat();
-    let mut ui = FretTester::mount_with_options(
-        blueprint,
-        entry,
-        size,
-        &tags,
-        store,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        ui.text_cache().register_font_bytes(include_bytes!(
-            "../../assets/fret-ui-app/fonts/InterVariable.ttf"
-        )),
-        1
-    );
+    let mut ui = mount_tracked(blueprint, entry, size, &tags, store);
+    register_fonts(&mut ui, &[INTER]);
     ui
 }
 
@@ -291,14 +276,7 @@ fn official_calendar_projects_keyed_days_and_mirrors_navigation() {
             let day = super::common::unique(&ui, Finder::Label("Wednesday, February 14, 2024"));
             let style = ui.tree.style(day).unwrap();
             let ring = style.decoration.unwrap();
-            let contrast = |ink: fret_render::Color| {
-                let luminance = |color: fret_render::Color| {
-                    0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
-                };
-                let a = luminance(ink);
-                let b = luminance(style.background);
-                (a.max(b) + 0.05) / (a.min(b) + 0.05)
-            };
+            let contrast = |ink| color_contrast(ink, style.background);
             assert!(ring.ring_width >= 2.0 && ring.ring_color.a == 1.0);
             assert!(contrast(ring.ring_color) >= 3.0);
             assert!(contrast(style.text_color) >= 4.5);

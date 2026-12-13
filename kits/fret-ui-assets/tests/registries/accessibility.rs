@@ -55,10 +55,7 @@ fn one(ui: &FretTester, finder: Finder<'_>) -> NodeId {
 }
 
 fn key(ui: &mut FretTester, key: KeyCode, modifiers: Modifiers) {
-    let _ = ui.dispatch(InputEvent::KeyDown {
-        stroke: KeyStroke::logical(key, modifiers),
-        repeat: false,
-    });
+    super::craft_harness::modified_key_down(ui, key, modifiers);
 }
 
 pub(super) fn bridge() -> Accessibility {
