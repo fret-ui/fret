@@ -709,6 +709,12 @@ impl Accessibility {
         self.scheduler.next_scroll_update_after()
     }
 
+    /// Time until the earliest pending scroll, value, or live announcement update.
+    /// The duration is relative to the latest timed update.
+    pub fn next_update_after(&self) -> Option<std::time::Duration> {
+        self.scheduler.next_update_after()
+    }
+
     fn update_native(
         &mut self,
         tree: &UiTree,
@@ -1820,14 +1826,6 @@ impl Accessibility {
         let handled = match (request.action, request.data) {
             (Action::Click, None) => return widget(capability, None),
             (Action::Focus, None) => {
-                if let Some(previous) = tree.focused()
-                    && tree
-                        .state_attr(previous, "data-a11y-tab-focus-request")
-                        .is_some()
-                {
-                    let channel = tree.intern_state_attr_channel("accesskit-tab-focus");
-                    tree.set_state_attr(previous, channel, "data-a11y-tab-focus-request", None);
-                }
                 let applied = tree.set_accessibility_focus(root, id);
                 if applied
                     && tree.focused() == Some(id)
@@ -1835,10 +1833,7 @@ impl Accessibility {
                     && !semantic.flags.contains(F::SELECTED)
                     && tree.state_attr(id, "data-activation") == Some("automatic")
                 {
-                    let channel = tree.intern_state_attr_channel("accesskit-tab-focus");
-                    tree.set_state_attr(id, channel, "data-a11y-tab-focus-request", Some("true"));
-                    tree.mark_dirty(id, fret_core::DirtyFlags::LAYOUT);
-                    tree.request_anim_frame(id);
+                    return widget(A::FOCUS, None);
                 }
                 applied
             }

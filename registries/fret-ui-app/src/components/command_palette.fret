@@ -24,7 +24,7 @@ const command_row_extent: Length = 4.25rem
 
 component CommandRow(item: CommandItem, ...root: Props<Layout, Paint, Typography, Motion, A11y>) {
     event select(RowKey)
-    row(
+    row &option(
         w: 100%,
         skin: OptionSkin,
         gap: $AppTokens.space.sm,
@@ -34,7 +34,11 @@ component CommandRow(item: CommandItem, ...root: Props<Layout, Paint, Typography
         disabled: item.disabled,
         a11y_label: item.label,
     ) as export part option: Skin<Paint, Typography> {
-        on click => emit self::select(item.id)
+        on click => {
+            if !item.disabled {
+                emit self::select(item.id)
+            }
+        }
         col(w: 1fr, gap: 2px) {
             text(
                 item.label,
@@ -53,7 +57,9 @@ component CommandRow(item: CommandItem, ...root: Props<Layout, Paint, Typography
                     max_lines: 2,
                     truncate: true,
                     selectable: false,
-                )
+                ) @visual_from(&option, .disabled) {
+                    when .disabled { color: $AppTokens.text.disabled }
+                }
             }
         }
         if let hint = item.shortcut {
@@ -63,7 +69,9 @@ component CommandRow(item: CommandItem, ...root: Props<Layout, Paint, Typography
                 direction: .ltr,
                 font_size: $AppTokens.font.size_xs,
                 selectable: false,
-            ) as export part shortcut: Skin<Paint, Typography>
+            ) as export part shortcut: Skin<Paint, Typography> @visual_from(&option, .disabled) {
+                when .disabled { color: $AppTokens.text.disabled }
+            }
         }
     }
 }
@@ -142,8 +150,11 @@ component CommandPalettePanel(
     row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {
         text(title, w: 1fr, skin: OverlayTitleSkin, selectable: false)
         if show_close {
-            frame(key: "command_palette_close", skin: AppControl, a11y_label: close_label)
-                as export part close: Skin<Paint> {
+            frame(
+                key: "command_palette_close",
+                skin: AppControl(high_contrast: $env.prefers_high_contrast),
+                a11y_label: close_label,
+            ) as export part close: Skin<Paint> {
                 Icon(glyph: $Icons.close, color: $AppTokens.text.secondary, a11y: .decorative)
             }
         }
@@ -151,7 +162,7 @@ component CommandPalettePanel(
     text_input(
         key: "command_palette_search",
         w: 100%,
-        skin: FieldSkin,
+        skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
         value <=>? query using .change,
         placeholder: search_label,
         a11y_label: search_label,
@@ -233,7 +244,7 @@ export component CommandPalette(
         fill trigger {
             row(
                 key: "command_palette_trigger",
-                skin: AppControl,
+                skin: AppControl(high_contrast: $env.prefers_high_contrast),
                 w: .fit,
                 align_y: .center,
                 a11y_label: trigger_label,

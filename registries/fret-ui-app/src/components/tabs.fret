@@ -61,6 +61,7 @@ export component Tabs(
     flow(
         key: "tabs",
         dir: vertical ? .row : .col,
+        wrap: false,
         w: 100%,
         gap: $AppTokens.space.sm,
         skin: AppTextSkin,
@@ -93,6 +94,7 @@ export component Tabs(
                 w: vertical ? 100% : .fit,
                 h: vertical ? .fit : 100%,
                 dir: vertical ? .col : .row,
+                wrap: false,
                 gap: $AppTokens.space.xs,
             ) {
                 slot tabs {

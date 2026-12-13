@@ -1107,7 +1107,7 @@ fn controlled_null_accordion_and_disabled_button_retain_their_nodes() {
 #[test]
 fn studio_parts_keep_activation_projection_styling_and_tab_order() {
     let mut ui = mount(OFFICIAL, "StudioTest");
-    let native = Replay::new(&ui);
+    let mut native = Replay::new(&ui);
     let button = node(&ui, "icon_button");
     let wrapper = node(&ui, "icon_button_control");
     assert_eq!(ui.base.part_owner(button).unwrap().part.0, "trigger");
@@ -1119,14 +1119,13 @@ fn studio_parts_keep_activation_projection_styling_and_tab_order() {
     let before = node(&ui, "before");
     let after = node(&ui, "after");
     let selected = part(&ui, "tabs", "tab", 2);
+    assert!(Finder::Label("Close b").find(&ui.snapshot()).is_empty());
+    focus(&mut ui, selected);
+    ui.pump(Duration::ZERO).unwrap();
+    native.update(&ui);
     let close = part(&ui, "tabs", "close", 2);
-    let selected_dot = part(&ui, "tabs", "dirty_indicator", 2);
     for name in ["data-dirty", "data-closable"] {
-        assert_eq!(ui.tree.state_attr(selected_dot, name), Some("true"));
-        assert_eq!(
-            ui.tree.state_attr(selected_dot, name),
-            ui.tree.state_attr(close, name)
-        );
+        assert_eq!(ui.tree.state_attr(close, name), Some("true"));
     }
     assert!(native.node(close).data().supports_action(Action::Focus));
     for backward in [false, true] {

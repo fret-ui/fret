@@ -42,7 +42,7 @@ export component CombatFeed(
                 item_key: index,
                 skin: HudTypography,
                 w: .fill,
-                h: 24dp * $GameViewportTokens.scale,
+                h: clamp(24dp * $GameViewportTokens.scale, .fit, .unbounded),
                 pad_x: $GameTokens.space_sm,
                 align_y: .center,
                 bg: $GameTokens.panel,
@@ -56,7 +56,6 @@ export component CombatFeed(
                 text(
                     entry?.text ?? "",
                     w: .fill,
-                    h: .fill,
                     font_numeric: .tabular,
                     color: ink,
                     truncate: true,

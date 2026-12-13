@@ -9,9 +9,10 @@ use fret_a11y::{
 };
 use fret_base::{BaseRuntime, RowKey, Toast, TreeRow};
 use fret_core::{
-    ChangeSource, InputEvent, KeyCode, KeyStroke, NodeId, PointerButton, PointerId, UiTree,
+    ChangeSource, InputEvent, KeyCode, KeyStroke, NodeId, PointerButton, PointerId, SeatId, UiTree,
     input::PointerPhase,
     layout::{LayoutPass, ViewportMetrics},
+    semantics::SemanticsActions,
     text::TextLayoutCache,
 };
 use fret_data::{
@@ -167,6 +168,61 @@ fn lookup(consumer: &Tree, id: AccessId) -> Option<NodeRef<'_>> {
 
 fn focus(consumer: &Tree) -> AccessId {
     consumer.state().focus_in_tree().locate().0
+}
+
+#[test]
+fn accessibility_focus_activates_only_automatic_tabs_through_the_widget_route() {
+    for activation in ["automatic", "manual"] {
+        let source = format!(
+            r#"@fret(1)
+export component Main() {{
+    tabs(default_value: "first", activation: "{activation}") {{
+        row as part strip {{
+            text("First", key: "first", item_key: "first") as part tab
+            text("Second", key: "second", item_key: "second") as part tab
+        }}
+        text("First panel", item_key: "first") as part panel
+        text("Second panel", item_key: "second") as part panel
+    }}
+}}
+"#
+        );
+        let mut ui = Ui::new(&source);
+        let mut consumer = ui.consumer();
+        let id = ui.id("second");
+        let request = ActionRequest {
+            action: Action::Focus,
+            target_node: id,
+            target_tree: TreeId::ROOT,
+            data: None,
+        };
+        match ui.bridge.action(&mut ui.tree, request.clone()) {
+            ActionResult::Widget(focus) if activation == "automatic" => {
+                assert_eq!(focus.target, ui.node("second"));
+                assert_eq!(focus.action, SemanticsActions::FOCUS);
+                let result = ui.base.dispatch_semantic_detailed(
+                    &mut ui.tree,
+                    &mut ui.store,
+                    ui.mount.root(),
+                    SeatId::PRIMARY,
+                    focus,
+                );
+                assert!(result.handled);
+            }
+            ActionResult::Handled if activation == "manual" => {}
+            result => panic!("{activation}: {result:?}"),
+        }
+        ui.refresh(&mut consumer);
+        assert_eq!(focus(&consumer), id);
+        assert_eq!(
+            lookup(&consumer, id).unwrap().is_selected(),
+            Some(activation == "automatic")
+        );
+        assert_eq!(
+            ui.bridge.action(&mut ui.tree, request),
+            ActionResult::Handled
+        );
+    }
 }
 
 #[test]

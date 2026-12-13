@@ -756,16 +756,32 @@ impl BaseRuntime {
                 return None;
             }
             if collection.authored_palette {
-                if tree.trigger_for_seat(
-                    collection.bound_node(tree, index)?,
-                    &fret_core::input::EventKind::Click,
-                    source,
-                    seat,
-                ) {
-                    collection.execution_frame = Some(frame);
-                    return self.collection_event_key(id, seat);
-                }
-                return None;
+                let target = collection.bound_node(tree, index)?;
+                let selection = if matches!(source, ChangeSource::Keyboard | ChangeSource::Gamepad)
+                {
+                    let value = collection.items.get(index)?.key.to_value();
+                    self.emit_control_action(
+                        tree,
+                        id,
+                        EditOrigin {
+                            target,
+                            surface,
+                            seat,
+                            source,
+                        },
+                        "select",
+                        Some(value),
+                    )
+                } else {
+                    None
+                };
+                let key = selection.or_else(|| {
+                    tree.trigger_for_seat(target, &fret_core::input::EventKind::Click, source, seat)
+                        .then(|| self.collection_event_key(id, seat))
+                        .flatten()
+                })?;
+                self.collection_mut(id)?.execution_frame = Some(frame);
+                return Some(key);
             }
             let content = collection.content?;
             let action = collection.results.get(index)?.action;
@@ -783,7 +799,7 @@ impl BaseRuntime {
             };
             if executed {
                 collection.execution_frame = Some(frame);
-                self.close_collection(tree, id, source);
+                self.close_collection(tree, store, id, source);
                 return self.collection_event_key(id, seat);
             }
             self.refresh_command_palette(tree, id);
@@ -797,7 +813,7 @@ impl BaseRuntime {
             && value == control.value_state.accepted
         {
             if collection.close_on_select {
-                self.close_collection(tree, id, source);
+                self.close_collection(tree, store, id, source);
             } else {
                 self.highlight(tree, surface, id, index, seat, false);
             }

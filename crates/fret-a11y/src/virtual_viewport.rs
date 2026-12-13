@@ -195,28 +195,28 @@ impl Window {
             let Entry::Vacant(key) = self.keys.entry(item.key) else {
                 continue;
             };
-            let binding = if let Some(node) = item.node {
+            let binding = item.node.and_then(|node| {
                 if node == container || !within(tree, node, container) || !is_public(tree, node) {
-                    continue;
+                    return None;
                 }
                 let Entry::Vacant(slot) = self.slots.entry(node) else {
-                    continue;
+                    return None;
                 };
-                let Some(binding) = Binding::new(tree, node) else {
-                    continue;
-                };
+                let binding = Binding::new(tree, node)?;
                 slot.insert(self.items.len());
                 Some(binding)
-            } else {
-                None
-            };
+            });
+            if item.node.is_some() && binding.is_none() && !pinned {
+                continue;
+            }
+            let withheld = item.node.is_some() && binding.is_none();
             let id = previous
                 .and_then(|old| {
                     old.keys
                         .get(key.key().as_ref())
                         .map(|&index| &old.items[index])
                 })
-                .filter(|previous| !previous.revoked)
+                .filter(|previous| !previous.revoked && !(withheld && previous.binding.is_some()))
                 .filter(|previous| match (previous.binding, binding) {
                     (Some(old), Some(new)) if old.occupant.node == new.occupant.node => old == new,
                     _ => true,
@@ -454,6 +454,21 @@ impl VirtualWindows {
                 && scope.presented_root(tree, container).is_some();
             let mut changed = false;
             for item in &mut window.items {
+                if live
+                    && item.pinned
+                    && !item.revoked
+                    && let Some(binding) = item.binding
+                {
+                    let node = binding.occupant.node;
+                    if !within(tree, node, container) || !is_public(tree, node) {
+                        // Keep the logical focus without reusing the retained row's address.
+                        item.binding = None;
+                        item.id = next_exposure();
+                        window.slots.remove(&node);
+                        self.dirty.insert(node);
+                        changed = true;
+                    }
+                }
                 if !item.revoked
                     && (!live
                         || item.binding.is_some_and(|binding| {

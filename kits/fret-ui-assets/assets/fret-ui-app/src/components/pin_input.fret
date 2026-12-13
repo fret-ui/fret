@@ -110,20 +110,19 @@ component PinInputControl(
                         if index > 0 && index == separator_at && separator != "" {
                             text(separator, selectable: false, a11y: .decorative)
                         }
-                        text(
-                            "",
+                        frame(
                             w: clamp(0px, 1fr, max(36px, 1.5rem)),
                             h: clamp(digit_height, .fit, .unbounded),
                             pad_x: 0px,
                             pad_y: $AppTokens.space.xs,
                             text_align: .center,
                             font_numeric: .tabular,
-                            skin: AppControl,
-                            selectable: false,
+                            skin: AppControl(high_contrast: $env.prefers_high_contrast),
                             a11y: .decorative,
                         ) as export part slot: Skin<Paint, Typography> {
                             when .active { border_color: $AppTokens.border.focus }
                             when invalid { border_color: $AppTokens.status.danger }
+                            text("", selectable: false, a11y: .decorative)
                         }
                     }
                 }

@@ -12,7 +12,7 @@ skin CapturePromptSkin {
     color: $GameTokens.accent
 }
 
-/// The host projects capture status and accepts or rejects binding changes.
+/// The controller projects capture status. The host accepts or rejects binding changes.
 export component KeybindCapture(
     action_label: String = "Interact",
     binding: String = "Key(E)",
@@ -22,13 +22,14 @@ export component KeybindCapture(
     cancelled: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::InputCapture {
+    event arm()
     event change(String)
     event cancel()
     state capture_cancelled: Bool = false
 
-    let prompt = capturing ? "Press a key or button" : binding
-    let show_cancelled = !capturing && conflict == "" && (capture_cancelled || cancelled)
-    let feedback = capturing ? "" : show_cancelled ? "Capture cancelled" : conflict
+    let instruction = "Press a key or button"
+    let show_cancelled = conflict == "" && (capture_cancelled || cancelled)
+    let feedback = show_cancelled ? "Capture cancelled" : conflict
 
     col &capture(
         value: binding,
@@ -38,6 +39,10 @@ export component KeybindCapture(
         gap: $GameTokens.space_xs,
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
+        on arm => {
+            set capture_cancelled = false
+            emit self::arm()
+        }
         on change(next) => {
             set capture_cancelled = false
             emit self::change(next)
@@ -49,22 +54,34 @@ export component KeybindCapture(
         row(w: .fill, gap: $GameTokens.space_sm, align_y: .center, wrap: true) {
             HudLabel(label: action_label, w: 1fr) as export part label: Skin<Paint, Typography>
             row &trigger(
-                skin: HudActionSkin,
+                skin: HudActionSkin(high_contrast: $env.prefers_high_contrast),
                 w: clamp(96dp, .fit, 240dp),
-                selected: capturing,
                 role: .button,
-                a11y_label: f"{action_label}: {prompt}",
+                a11y_label: f"{action_label}: {binding}",
                 described_by: feedback == "" ? null : &status,
             ) as export part trigger: Skin<Paint, Typography, Motion> {
-                on click => set capture_cancelled = false
-                when capturing {
+                when .active || capturing {
+                    a11y_label: f"{action_label}: {instruction}"
+                    described_by: null
                     outline: {
                         width: $GameTokens.focus_width,
                         color: $GameTokens.accent,
                         offset: 2dp,
                     }
                 }
-                text(prompt, skin: CapturePromptSkin, selectable: false, a11y: .decorative)
+                text(binding, skin: CapturePromptSkin, selectable: false, a11y: .decorative)
+                    @visual_from(&trigger, .active) {
+                    when .active || capturing { display: .none }
+                }
+                text(
+                    instruction,
+                    skin: CapturePromptSkin,
+                    selectable: false,
+                    a11y: .decorative,
+                    display: .none,
+                ) @visual_from(&trigger, .active) {
+                    when .active || capturing { display: .auto }
+                }
             }
         }
         if feedback != "" {
@@ -75,7 +92,9 @@ export component KeybindCapture(
                 role: .status,
                 aria_live: .polite,
                 selectable: false,
-            ) as export part feedback: Skin<Paint, Typography>
+            ) as export part feedback: Skin<Paint, Typography> @visual_from(&trigger, .active) {
+                when .active || capturing { display: .none }
+            }
         }
     }
 }

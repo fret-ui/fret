@@ -11,6 +11,7 @@ export component Switch(
     aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Switch {
+    let high_contrast = $env.prefers_high_contrast || $AppTokens.border.strong == $AppTokens.text.primary
     row &trigger(
         key: "switch",
         w: .fit,
@@ -32,7 +33,15 @@ export component Switch(
         when .focus_visible && !.disabled && !aria_invalid && !.invalid {
             border_color: $AppTokens.border.focus
         }
-        when .disabled { opacity: 0.55; cursor: .auto }
+        when .disabled {
+            opacity: high_contrast ? 1.0 : 0.55
+            color: $AppTokens.text.disabled
+            cursor: .auto
+            when high_contrast {
+                border_style: .dashed
+                border_color: $AppTokens.border.default
+            }
+        }
         text(label, selectable: false) as export part label: Skin<Paint, Typography>
         row &track(
             key: "switch_track",

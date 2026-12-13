@@ -300,3 +300,119 @@ export component Scene() {
         right = bounds.x + bounds.width;
     }
 }
+#[track_caller]
+fn assert_caption_centered(ui: &mut FretTester, caption: &str, horizontal: bool) {
+    let node = required_text(ui, caption);
+    let (tree, text) = ui.tree_and_text_cache();
+    let parent = tree.parent(node).unwrap();
+    let actual = tree.content_bounds(node).unwrap();
+    let available = tree.content_bounds(parent).unwrap();
+    let metrics = text.full_text_metrics(tree, node).unwrap();
+    assert!(
+        metrics.size[0] <= actual.width.min(available.width) + 0.75
+            && metrics.size[1] <= actual.height.min(available.height) + 0.75,
+        "{caption}: {metrics:?} in {actual:?} within {available:?}"
+    );
+    let x_offset = actual.x + actual.width / 2.0 - available.x - available.width / 2.0;
+    let y_offset = actual.y + actual.height / 2.0 - available.y - available.height / 2.0;
+    assert!(
+        y_offset.abs() <= 1.0,
+        "{caption}: vertical center off by {y_offset}px"
+    );
+    if horizontal {
+        assert!(
+            x_offset.abs() <= 1.0,
+            "{caption}: horizontal center off by {x_offset}px"
+        );
+    }
+}
+
+#[test]
+fn fixed_controls_center_their_captions_in_both_directions() {
+    let source = r#"@fret(1)
+import { AppTokens, SegmentedControl, Toggle, ToggleGroup, light } from "@fret_ui/app"
+import { HudButton } from "@fret_ui/game"
+import { InventoryTransfer } from "@fret_ui/hud_recipes"
+export component Scene() {
+    state option: RowKey? = 1u64
+    col(w: 100%, h: 100%, pad: 12dp, gap: 8dp, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body)
+        @theme(apply: light) {
+        Toggle(label: "Toggle item", size: .Lg, w: 264dp)
+        ToggleGroup(selected <=> option, items: [{ id: 1u64, label: "Grid" }])
+        SegmentedControl(items: [{ id: 1u64, label: "Tiles" }])
+        HudButton(label: "Equip", w: 200dp)
+        InventoryTransfer(slots: [{ id: 1u64, label: "Ring" }])
+    }
+}
+"#;
+    let viewport = [420, 420];
+    for (direction, name) in [(Direction::Ltr, "ltr"), (Direction::Rtl, "rtl")] {
+        let mut ui = SceneBuilder::new(source, viewport)
+            .direction(direction)
+            .font_scale(2.0)
+            .mount();
+        for caption in ["Toggle item", "Grid", "Tiles", "Equip", "Ring"] {
+            assert_caption_centered(&mut ui, caption, true);
+        }
+        capture_fixture(&mut ui, &format!("d2-centered-controls-{name}.png"));
+    }
+}
+
+#[test]
+fn tag_chips_wrap_past_the_form_control_height_at_double_text_scale() {
+    let source = r#"@fret(1)
+import { AppTokens, TagInput } from "@fret_ui/app"
+export component Scene() {
+    col(w: 100%, h: 100%, pad: 16dp, text_style: $AppTokens.font.body, bg: $AppTokens.surface.base) {
+        TagInput(w: 215dp, value: [1u64, 2u64, 3u64, 4u64, 5u64, 6u64, 7u64], items: [
+            { id: 1u64, label: "Amber" }, { id: 2u64, label: "Birch" },
+            { id: 3u64, label: "Cedar" }, { id: 4u64, label: "Fir" },
+            { id: 5u64, label: "Hazel" }, { id: 6u64, label: "Maple" },
+            { id: 7u64, label: "Spruce" },
+        ])
+    }
+}
+"#;
+    let mut ui = SceneBuilder::new(source, [420, 540])
+        .font_scale(2.0)
+        .mount();
+    let chips: Vec<_> = package_fixtures::parts(&ui, "chip").collect();
+    let frame = ui.tree.parent(chips[0]).unwrap();
+    let frame_bounds = ui.tree.content_bounds(frame).unwrap();
+    assert_eq!(chips.len(), 7);
+    assert!(frame_bounds.height > 88.0);
+    for chip in chips {
+        let [_, close] = *ui.tree.children(chip) else {
+            panic!("expected a caption and chip close button");
+        };
+        let bounds = ui.tree.bounds(chip).unwrap();
+        assert!(bounds.y >= frame_bounds.y - 0.5);
+        assert!(bounds.y + bounds.height <= frame_bounds.y + frame_bounds.height + 0.5);
+        let close = ui.tree.bounds(close).unwrap();
+        assert_eq!([close.width, close.height], [20.0, 20.0]);
+    }
+    capture_fixture(&mut ui, "d2-tag-input-2x.png");
+}
+
+#[test]
+fn hud_readouts_grow_to_contain_double_scale_text() {
+    let source = r#"@fret(1)
+import { GameTokens } from "@fret_ui/game"
+import { CombatFeed, CompassBar, DamageNumberPool, HoldAction } from "@fret_ui/hud_recipes"
+export component Scene() {
+    col(w: 100%, h: 100%, pad: 16dp, gap: 8dp, bg: $GameTokens.curtain) {
+        CombatFeed(events: [{ id: 1u64, text: "Guard up", kind: .Block }])
+        CompassBar(heading: "045° NE", marks: [{ id: 1u64, glyph: "SE", angle: 0deg }])
+        DamageNumberPool(h: 80dp, values: [{ id: 1u64, value: "128!", x: 20.0, y: 8.0, kind: .Critical }])
+        HoldAction(label: "Deploy beacon")
+    }
+}
+"#;
+    let mut ui = SceneBuilder::new(source, [480, 520])
+        .font_scale(2.0)
+        .mount();
+    for caption in ["Guard up", "SE", "128!", "Deploy beacon"] {
+        assert_caption_centered(&mut ui, caption, false);
+    }
+    capture_fixture(&mut ui, "d2-hud-2x.png");
+}

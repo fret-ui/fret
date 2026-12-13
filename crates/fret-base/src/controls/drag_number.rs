@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
 use fret_core::{
-    ChangeReason, EditMode, EditPhase, FocusMode, FocusOnPointer, NodeId, PointerId, PseudoState,
-    SeatId, UiTree,
+    ChangeReason, EditMode, EditPhase, FocusMode, FocusOnPointer, NodeId, OccupantId, PointerId,
+    PseudoState, SeatId, UiTree,
     behaviors::Interaction,
-    input::{ArenaCandidateId, ControlKeys, GestureId, Modifiers, PointerButton, PointerCapture},
+    input::{ArenaCandidateId, ControlKeys, Modifiers, PointerCapture},
     layout::Length,
     semantics::{
         SemanticActionRequest, SemanticsActions, SemanticsNumeric, SemanticsProperties,
@@ -18,6 +18,7 @@ use fret_data::{
 };
 use smol_str::{SmolStr, format_smolstr};
 
+use super::pointer_lease::PointerLease;
 use crate::{
     ControlKind, ControlPartSpec, ControlPortSpec, ControlProjector, ControlReadView, ControlSpec,
     ControlState, DraftPhase, EditProposal, EffectOp, PartCardinality as Count, PartId, PortKind,
@@ -127,24 +128,24 @@ pub(crate) struct DragNumber {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Pressed {
-    pub device: fret_core::input::InputDeviceId,
-    pub pointer: PointerId,
-    pub target: NodeId,
-    pub gesture: GestureId,
+    pub lease: PointerLease,
+    pub hit: OccupantId,
     pub candidate: ArenaCandidateId,
-    pub capture_token: Option<fret_core::TransactionId>,
 }
 
 impl Pressed {
     pub fn cancel(self, tree: &mut UiTree) {
-        if self.capture_token.is_some()
-            && tree.controller_capture_token_for_device(self.device, self.pointer)
-                == self.capture_token
-            && tree.release_pointer_capture_for_device(self.device, self.pointer, self.target)
-        {
-            return;
+        if !self.lease.release(tree) {
+            self.lease.cancel_candidate(tree, self.candidate);
         }
-        tree.cancel_gesture_candidate(self.gesture, self.candidate);
+    }
+
+    pub fn capture_owner(self) -> OccupantId {
+        if self.lease.capture_token.is_some() {
+            self.lease.owner
+        } else {
+            self.hit
+        }
     }
 }
 
@@ -227,10 +228,10 @@ pub(crate) fn step(
                     scale_speed,
                 });
                 output.effects.push(EffectOp::Capture(PointerCapture {
-                    id: press.pointer,
-                    button: PointerButton::Primary,
-                    target: press.target,
-                    pointer_lock: press.pointer == PointerId::Mouse,
+                    id: press.lease.pointer(),
+                    button: press.lease.button,
+                    target: press.lease.owner.node,
+                    pointer_lock: press.lease.pointer() == PointerId::Mouse,
                     cancel_on_escape: true,
                 }));
                 let value = view.accepted.clone();

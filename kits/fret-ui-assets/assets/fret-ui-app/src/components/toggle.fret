@@ -11,8 +11,8 @@ fn button_size(size: ToggleSize) -> ButtonSize {
     match size { .Xs => .Xs, .Sm => .Sm, .Md => .Md, .Lg => .Lg, .Xl => .Xl, .Icon => .Icon }
 }
 
-skin ToggleSkin(invalid: Bool = false) {
-    ...AppControl
+skin ToggleSkin(invalid: Bool = false, high_contrast: Bool = false) {
+    ...AppControl(high_contrast: high_contrast)
     when .checked {
         box_shadow: { color: $AppTokens.border.strong, spread: 2px, inset: true }
         when .hover && !.disabled {
@@ -41,7 +41,10 @@ export component Toggle(
     event change(Bool)
     row(
         w: .fit,
-        skin: [ToggleSkin(invalid: aria_invalid), ButtonSizeSkin(size: button_size(size))],
+        skin: [
+            ToggleSkin(invalid: aria_invalid, high_contrast: $env.prefers_high_contrast),
+            ButtonSizeSkin(size: button_size(size)),
+        ],
         ...root,
         value <=>? checked,
         disabled: disabled,
@@ -58,7 +61,7 @@ export component Toggle(
 
 export component ToggleGroup<T>(
     items: List<ChoiceItem>,
-    inout! selected: T,
+    inout selected: T,
     label: String = "Options",
     multiple: Bool = false,
     allow_empty: Bool = true,
@@ -71,10 +74,11 @@ export component ToggleGroup<T>(
     event change(T)
     flow(
         dir: orientation == "vertical" ? .col : .row,
+        wrap: false,
         w: .fit,
         gap: $AppTokens.space.xs,
         ...root,
-        value <=> selected,
+        value <=>? selected,
         multiple: multiple,
         allow_empty: allow_empty,
         orientation: orientation,
@@ -82,10 +86,12 @@ export component ToggleGroup<T>(
         aria_invalid: aria_invalid,
         a11y_label: label,
     ) as export part root: Skin<Layout, Paint> {
-        on change => emit self::change(selected)
         for item in items key item.id {
             frame(
-                skin: [ToggleSkin(invalid: aria_invalid), ButtonSizeSkin(size: button_size(size))],
+                skin: [
+                    ToggleSkin(invalid: aria_invalid, high_contrast: $env.prefers_high_contrast),
+                    ButtonSizeSkin(size: button_size(size)),
+                ],
                 item_key: item.id,
                 disabled: item.disabled,
                 a11y_label: item.label,

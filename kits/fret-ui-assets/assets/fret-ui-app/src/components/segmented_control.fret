@@ -9,6 +9,8 @@ import { FocusSkin } from "./button.fret"
 
 skin SegmentSkin(invalid: Bool = false) {
     h: clamp($AppDensityTokens.control.height_sm, .fit, 80dp)
+    align_x: .center
+    align_y: .center
     pad_x: $AppTokens.space.sm
     pad_y: $AppTokens.space.xs
     radius: $AppTokens.radius.md - 4px

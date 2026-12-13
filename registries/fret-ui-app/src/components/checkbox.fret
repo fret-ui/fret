@@ -13,7 +13,7 @@ export(package) skin ChoiceControlSkin(invalid: Bool = false) {
     radius: $AppTokens.radius.sm
     border: { width: 1px, color: #00000000 }
     text_style: $AppTokens.font.body
-    line_height: 1.0x
+    line_height: 1.4x
     color: $AppTokens.text.primary
     cursor: .pointer
     @transition(prop: .bg, duration: 80ms, curve: .ease_out)
@@ -26,9 +26,9 @@ export(package) skin ChoiceControlSkin(invalid: Bool = false) {
     ...FocusSkin(invalid: invalid)
 }
 
-export(package) skin ChoiceMarkSkin(invalid: Bool = false) {
+skin ChoiceMarkSkin(invalid: Bool = false) {
     size: 16px
-    anchor: .center
+    margin_top: max(0px, ($AppTokens.font.size_md * 1.4 - 16px) / 2)
     radius: $AppTokens.radius.xs
     border: { width: 1px, color: $AppTokens.border.strong }
     bg: $AppTokens.surface.input
@@ -41,6 +41,27 @@ export(package) skin ChoiceMarkSkin(invalid: Bool = false) {
         border_color: $AppTokens.accent.selection
     }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
+}
+
+export(package) component CheckboxMark(invalid: Bool = false) {
+    stack(key: "checkbox_mark", skin: ChoiceMarkSkin(invalid: invalid))
+        as export part indicator: Skin<Paint> {
+        slot
+    }
+}
+
+export(package) component CheckboxGlyph(mixed: Bool = false, ...root: Props<Paint>) {
+    icon(
+        mixed ? $Icons.minus : $Icons.check,
+        size: 12px,
+        anchor: .center,
+        color: $AppTokens.text.on_selection,
+        opacity: 0.0,
+        a11y: .decorative,
+        ...root,
+    ) as export part glyph: Skin<Paint> {
+        when (!mixed && .checked) || (mixed && .indeterminate) { opacity: 1.0 }
+    }
 }
 
 export component Checkbox(
@@ -58,40 +79,23 @@ export component Checkbox(
         a11y_label: label,
         aria_invalid: aria_invalid,
     ) as export part trigger: Skin<Paint, Typography> {
-        frame(w: 16px, h: max(16px, $AppTokens.font.size_md * 1.4), a11y: .decorative) {
-            stack(key: "checkbox_mark", skin: ChoiceMarkSkin(invalid: aria_invalid))
-                as export part indicator: Skin<Paint>
-                @visual_from(
-                    &trigger,
-                    .checked,
-                    .indeterminate,
-                    .invalid,
-                    .hover,
-                    .pressed,
-                    .disabled,
-                ) {
-                icon(
-                    $Icons.check,
-                    key: "checkbox_glyph",
-                    size: 12px,
-                    anchor: .center,
-                    color: $AppTokens.text.on_selection,
-                    opacity: 0.0,
-                    a11y: .decorative,
-                ) as export part glyph: Skin<Paint> @visual_from(&trigger, .checked) {
-                    when .checked { opacity: 1.0 }
-                }
-                icon(
-                    $Icons.minus,
-                    size: 12px,
-                    anchor: .center,
-                    color: $AppTokens.text.on_selection,
-                    opacity: 0.0,
-                    a11y: .decorative,
-                ) as export part glyph: Skin<Paint> @visual_from(&trigger, .indeterminate) {
-                    when .indeterminate { opacity: 1.0 }
-                }
-            }
+        CheckboxMark(invalid: aria_invalid)
+            as export part indicator = indicator: Skin<Paint>
+            @visual_from(
+                &trigger,
+                .checked,
+                .indeterminate,
+                .invalid,
+                .hover,
+                .pressed,
+                .disabled,
+            ) {
+            CheckboxGlyph(key: "checkbox_glyph")
+                as export part glyph = glyph: Skin<Paint>
+                @visual_from(&trigger, .checked)
+            CheckboxGlyph(mixed: true)
+                as export part glyph = glyph: Skin<Paint>
+                @visual_from(&trigger, .indeterminate)
         }
         text(label, key: "checkbox_label", w: 1fr, overflow_wrap: .anywhere, selectable: false)
             as export part label: Skin<Paint, Typography>

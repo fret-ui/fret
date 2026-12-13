@@ -100,6 +100,14 @@ impl PointerLease {
         self.contact.1
     }
 
+    pub(crate) fn for_owner(self, tree: &UiTree, owner: NodeId) -> Option<Self> {
+        Some(Self {
+            owner: tree.occupant_id(owner)?,
+            capture_token: None,
+            ..self
+        })
+    }
+
     pub(crate) fn matches_input(self, input: PointerRoute<'_>) -> bool {
         self.surface == input.surface
             && self.seat() == input.seat
@@ -302,15 +310,27 @@ impl PointerLease {
         }
     }
 
+    /// Takes ownership of an implicit press while keeping its gesture candidates alive.
+    pub(crate) fn claim_press(&mut self, tree: &mut UiTree) -> bool {
+        let Some(capture) = tree
+            .pointer_capture_for_device(self.device(), self.pointer())
+            .filter(|capture| capture.target == self.owner.node && capture.button == self.button)
+        else {
+            return false;
+        };
+        self.capture_token = tree.lease_pointer_press(self.device(), capture);
+        self.capture_token.is_some()
+    }
+
     /// A pending gesture borrows the press capture. Only a capture claimed by this lease can release it.
-    pub(crate) fn release(self, tree: &mut UiTree) {
-        if self.capture_token.is_some() && self.has_capture(tree) {
-            let _ = tree.release_pointer_capture_for_device(
+    pub(crate) fn release(self, tree: &mut UiTree) -> bool {
+        self.capture_token.is_some()
+            && self.has_capture(tree)
+            && tree.release_pointer_capture_for_device(
                 self.device(),
                 self.pointer(),
                 self.owner.node,
-            );
-        }
+            )
     }
 }
 

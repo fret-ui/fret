@@ -414,3 +414,139 @@ export component Scene() {
         16.0,
     );
 }
+#[test]
+fn carousel_autoplay_toggle_exposes_the_current_action_and_caption() {
+    let source = r#"@fret(1)
+import { Carousel, AppTokens } from "@fret_ui/app"
+export component Scene() {
+    state page: Int = 1
+    col(w: 100%, h: 100%, pad: 12dp, text_style: $AppTokens.font.body) {
+        Carousel(page <=> page, autoplay: 1000, slides: [
+            { id: 1u64, label: "Atlas" }, { id: 2u64, label: "Harbor" },
+        ])
+    }
+}
+"#;
+    let mut ui = SceneBuilder::new(source, [420, 260])
+        .reduced_motion(false)
+        .mount();
+    for (label, checked) in [
+        ("Pause slide rotation", false),
+        ("Start slide rotation", true),
+        ("Pause slide rotation", false),
+    ] {
+        let toggle = only(
+            &ui,
+            Finder::Role(SemanticsRole::Button).and(Finder::Label(label)),
+        );
+        assert_eq!(
+            ui.tree.pseudo_state(toggle).contains(PseudoState::CHECKED),
+            checked
+        );
+        let caption = required_text(&ui, label);
+        assert_eq!(ui.tree.parent(caption), Some(toggle));
+        assert_eq!(
+            ui.tree
+                .children(toggle)
+                .iter()
+                .filter(|&&node| {
+                    matches!(ui.tree.kind(node), Some(NodeKind::Icon(_)))
+                        && ui.tree.is_painted(node)
+                })
+                .count(),
+            1
+        );
+        ui.click(&Finder::Id(toggle), true).unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+    }
+}
+
+#[test]
+fn toggle_group_forwards_native_proposals_for_both_selection_modes() {
+    for (ty, initial, multiple, proposed) in [
+        ("RowKey?", 1u64.into(), false, 2u64.into()),
+        (
+            "List<RowKey>",
+            UiValue::from(vec![UiValue::from(1u64)]),
+            true,
+            UiValue::from(vec![UiValue::from(1u64), UiValue::from(2u64)]),
+        ),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+import {{ ToggleGroup }} from "@fret_ui/app"
+extern readonly selection: {ty}
+action proposed({ty})
+export component Scene() {{
+    ToggleGroup(selected: selection, multiple: {multiple}, items: [
+        {{ id: 1u64, label: "Grid" }}, {{ id: 2u64, label: "List" }},
+    ]) {{
+        on change(value) => emit proposed(value)
+    }}
+}}
+"#
+        );
+        let mut store = DataStore::new();
+        let selection = store.path("selection");
+        assert!(store.set(selection, initial.clone()));
+        let mut ui = SceneBuilder::new(&source, [320, 160]).store(store).mount();
+        ui.click(
+            &Finder::Role(SemanticsRole::Button).and(Finder::Label("List")),
+            true,
+        )
+        .unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        assert_action(&mut ui, "proposed", Some(proposed));
+        assert_eq!(ui.store.get(selection), Some(&initial));
+    }
+}
+
+#[test]
+fn high_contrast_disabled_controls_keep_full_opacity_and_discrete_outlines() {
+    use fret_render::BorderStyle;
+
+    let source = r#"@fret(1)
+import { AppTokens, Collapsible, Input, Switch, high_contrast, light } from "@fret_ui/app"
+import { GameTokens, HudButton, hud_high_contrast } from "@fret_ui/game"
+export component Scene() {
+    col(w: 100%, h: 100%, pad: 12dp, gap: 12dp, bg: $AppTokens.surface.base)
+        @theme(apply: [light, GameTokens]) {
+        Collapsible(label: "Disabled disclosure", disabled: true)
+        Switch(label: "Disabled switch", disabled: true)
+        Input(label: "Disabled input", disabled: true, value: "Readout")
+        HudButton(label: "Disabled HUD action", disabled: true)
+        frame(key: "app-disabled-ink", color: $AppTokens.text.disabled)
+        frame(key: "hud-disabled-ink", color: $GameTokens.muted)
+    }
+}
+"#;
+    let themed = source.replace("[light, GameTokens]", "[high_contrast, hud_high_contrast]");
+    for (source, environment, capture) in [
+        (source, true, "d2-disabled-high-contrast.png"),
+        (themed.as_str(), false, "d2-disabled-high-contrast-theme.png"),
+    ] {
+        let mut ui = SceneBuilder::new(source, [480, 360])
+            .high_contrast(environment)
+            .mount();
+        let input = only(&ui, Finder::Key("input_frame"));
+        let app_color = ui.tree.node_foreground(keyed(&ui, "app-disabled-ink"));
+        let game_color = ui.tree.node_foreground(keyed(&ui, "hud-disabled-ink"));
+        for (node, ink) in [
+            (keyed(&ui, "collapsible_toggle"), app_color),
+            (keyed(&ui, "switch"), app_color),
+            (input, app_color),
+            (
+                ui.tree
+                    .parent(required_text(&ui, "Disabled HUD action"))
+                    .unwrap(),
+                game_color,
+            ),
+        ] {
+            let style = ui.tree.style(node).unwrap();
+            assert_eq!(style.opacity, 1.0);
+            assert_eq!(ui.tree.node_foreground(node), ink);
+            assert_eq!(style.decoration.unwrap().border_style, BorderStyle::Dashed);
+        }
+        capture_fixture(&mut ui, capture);
+    }
+}

@@ -839,3 +839,131 @@ export component Scene() {{
         }
     }
 }
+#[test]
+fn studio_search_controls_forward_proposals_from_read_only_inputs() {
+    for (component, view, arguments, label, event) in [
+        (
+            "WorkbenchOutliner",
+            "",
+            "query: query",
+            "Search objects",
+            "search",
+        ),
+        (
+            "WorkbenchInspector",
+            "",
+            "query: query",
+            "Filter properties",
+            "filter",
+        ),
+        (
+            "AssetPickerPopover",
+            "",
+            "open: true, query: query",
+            "Search assets",
+            "search",
+        ),
+        (
+            "DevTools",
+            "state view: RowKey? = 1u64",
+            "view <=> view, element_query: query",
+            "Find nodes",
+            "filter_elements",
+        ),
+        (
+            "DevTools",
+            "state view: RowKey? = 3u64",
+            "view <=> view, store_query: query",
+            "Find store paths",
+            "filter_store",
+        ),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+import {{ {component} }} from "@fret_ui/studio"
+extern readonly query: String
+action proposed(String)
+export component Scene() {{
+    {view}
+    col(w: 100%, h: 100%, pad: 24dp) {{
+        {component}({arguments}) {{
+            on {event}(value) => emit proposed(value)
+        }}
+    }}
+}}
+"#
+        );
+        let mut store = DataStore::new();
+        let query = store.path("query");
+        assert!(store.set(query, "old".into()));
+        let mut ui = SceneBuilder::new(&source, [640, 440]).store(store).mount();
+        let editor = only(
+            &ui,
+            Finder::Label(label).and(Finder::Role(SemanticsRole::TextInput)),
+        );
+        ui.click(&Finder::Id(editor), true).unwrap();
+        key_down(&mut ui, KeyCode::End);
+        ui.take_output();
+        assert_eq!(ui.tree.focused(), Some(editor), "{component} {label}");
+        let response = ui.dispatch(InputEvent::TextCommit(" draft".into()));
+        assert!(response.consumed, "{component} {label}: {response:?}");
+        ui.pump(Duration::ZERO).unwrap();
+        assert_action(&mut ui, "proposed", Some("old draft".into()));
+        assert_eq!(
+            ui.store.get(query).and_then(|value| value.as_str()),
+            Some("old")
+        );
+    }
+}
+
+#[test]
+fn studio_command_palette_emits_each_enabled_selection_once() {
+    let source = r#"@fret(1)
+import { CommandPalette } from "@fret_ui/studio"
+action run(RowKey)
+export component Scene() {
+    state open: Bool = false
+    CommandPalette(open <=> open, commands: [
+        { id: 1u64, label: "Unavailable", disabled: true },
+        { id: 2u64, label: "Publish", shortcut: "Ctrl+2" },
+    ]) {
+        on select(key) => emit run(key)
+    }
+}
+"#;
+    for keyboard in [true, false] {
+        let mut ui = SceneBuilder::new(source, [480, 360])
+            .direction(Direction::Rtl)
+            .mount();
+        ui.click(
+            &Finder::Role(SemanticsRole::Button).and(Finder::Label("Command palette")),
+            true,
+        )
+        .unwrap();
+        ui.pump(Duration::from_millis(200)).unwrap();
+        ui.take_output();
+        let selected = Finder::Role(SemanticsRole::Option).and(Finder::Label("Publish"));
+        if keyboard {
+            let editor = only(&ui, Finder::Label("Search commands"));
+            ui.click(&Finder::Id(editor), true).unwrap();
+            assert_eq!(ui.tree.focused(), Some(editor));
+            key_down(&mut ui, KeyCode::Arrow(NavDirection::Down));
+            assert_eq!(
+                ui.tree.semantic_node(editor).unwrap().active_descendant,
+                Some(only(&ui, selected)),
+            );
+            key_down(&mut ui, KeyCode::Enter);
+        } else {
+            ui.click(
+                &Finder::Role(SemanticsRole::Option).and(Finder::Label("Unavailable")),
+                false,
+            )
+            .unwrap();
+            ui.pump(Duration::ZERO).unwrap();
+            assert!(ui.take_output().actions.is_empty());
+            ui.click(&selected, true).unwrap();
+            ui.pump(Duration::ZERO).unwrap();
+        }
+        assert_action(&mut ui, "run", Some(2u64.into()));
+    }
+}

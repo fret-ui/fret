@@ -490,7 +490,7 @@ export component Menu(
         row &trigger(
             key: "menu_trigger",
             w: .fit,
-            skin: AppControl,
+            skin: AppControl(high_contrast: $env.prefers_high_contrast),
             align_y: .center,
             a11y_label: trigger_label,
         ) as export part trigger: Skin<Paint, Typography> {
@@ -544,16 +544,19 @@ export component ContextMenu(
     selected: RowKey? = null,
     close_on_select: Bool? = null,
     label: String = "Context menu",
+    inout open: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ContextMenu {
     event select(RowKey)
     event check_request(MenuCheckRequest)
     event dismiss()
-    state open: Bool = false
-    col &host(w: .fit, skin: AppTextSkin, ...root, open <=> open, a11y_label: label)
+    col &host(w: .fit, skin: AppTextSkin, ...root, open <=>? open, a11y_label: label)
         as export part root: Skin<Paint> {
-        row(key: "menu_trigger", skin: AppControl, a11y_label: label)
-            as export part trigger: Skin<Paint, Typography> {
+        row(
+            key: "menu_trigger",
+            skin: AppControl(high_contrast: $env.prefers_high_contrast),
+            a11y_label: label,
+        ) as export part trigger: Skin<Paint, Typography> {
             slot {
                 text(label, selectable: false)
             }

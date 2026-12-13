@@ -18,8 +18,12 @@ fn rarity_ink(rarity: InventoryRarity) -> Color {
     }
 }
 
-skin InventorySlotSkin(rarity: InventoryRarity = .Common, selected: Bool = false) {
-    ...HudActionSkin
+skin InventorySlotSkin(
+    rarity: InventoryRarity = .Common,
+    selected: Bool = false,
+    high_contrast: Bool = false,
+) {
+    ...HudActionSkin(high_contrast: high_contrast)
     h: clamp(56dp * $GameViewportTokens.scale, .fit, .unbounded)
     pad: $GameTokens.space_sm * $GameViewportTokens.scale
     gap: $GameTokens.space_xs * $GameViewportTokens.scale
@@ -82,7 +86,11 @@ export component InventorySlotCard(
     }
     let name = show_rarity ? f"{label}, {rarity_name}" : label
     col &trigger(
-        skin: InventorySlotSkin(rarity: rarity, selected: selected),
+        skin: InventorySlotSkin(
+            rarity: rarity,
+            selected: selected,
+            high_contrast: $env.prefers_high_contrast,
+        ),
         w: clamp(56dp * $GameViewportTokens.scale, .fit, 240dp * $GameViewportTokens.scale),
         align_y: .space_between,
         selected: selected,

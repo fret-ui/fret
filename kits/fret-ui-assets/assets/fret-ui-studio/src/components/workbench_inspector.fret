@@ -352,7 +352,7 @@ export component WorkbenchInspector(
                 a11y_label: "Filter properties",
                 placeholder: "Filter properties…",
             ) as export part filter: Skin<Paint, Typography> {
-                on change => emit self::filter(query)
+                on change(value) => emit self::filter(value)
             }
             IconButton(
                 label: pinned ? "Follow selection" : "Pin inspector",

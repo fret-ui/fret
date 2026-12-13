@@ -233,7 +233,7 @@ export component DevTools(
                                     a11y_label: "Find store paths",
                                     placeholder: "Find store paths…",
                                 ) {
-                                    on change => emit self::filter_store(store_query)
+                                    on change(value) => emit self::filter_store(value)
                                 }
                                 IconButton(
                                     label: "Previous page",
@@ -357,7 +357,7 @@ export component DevTools(
                                 a11y_label: "Find nodes",
                                 placeholder: "Find nodes…",
                             ) {
-                                on change => emit self::filter_elements(element_query)
+                                on change(value) => emit self::filter_elements(value)
                             }
                             flow(
                                 w: 1fr,

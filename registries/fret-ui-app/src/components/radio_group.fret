@@ -57,7 +57,10 @@ export component RadioGroup(
                     disabled: item.disabled,
                     aria_invalid: aria_invalid,
                 ) as export part item: Skin<Paint, Typography> {
-                    when .pressed && !.disabled { bg: $AppTokens.accent.subtle }
+                    when .pressed && !.disabled {
+                        bg: $AppTokens.accent.subtle
+                        @transition(prop: .bg, duration: 0ms, curve: .linear)
+                    }
                     frame(w: 16px, h: max(16px, $AppTokens.font.size_md * 1.4), a11y: .decorative) {
                         frame(
                             key: "radio_indicator",
@@ -71,11 +74,18 @@ export component RadioGroup(
                             hit: .none,
                         )
                             as export part indicator: Skin<Paint>
-                            @visual_from(&option, .checked, .invalid) {
+                            @visual_from(&option, .checked, .invalid, .hover, .pressed, .disabled) {
+                            @transition(prop: .border_color, duration: 80ms, curve: .ease_out)
+                            when .hover && !.disabled { border_color: $AppTokens.border.focus }
+                            when .pressed && !.disabled {
+                                border_color: $AppTokens.accent.selection
+                                @transition(prop: .border_color, duration: 0ms, curve: .linear)
+                            }
                             when .checked {
                                 bg: $AppTokens.accent.selection
                                 border_color: $AppTokens.accent.selection
                             }
+                            when .disabled { border_color: $AppTokens.text.disabled }
                             when .invalid { border_color: $AppTokens.status.danger }
                             frame(
                                 key: "radio_dot",
@@ -94,7 +104,7 @@ export component RadioGroup(
                     text(
                         item.label,
                         key: "radio_caption",
-                        w: 1fr,
+                        w: orientation == "vertical" ? 1fr : .fit,
                         overflow_wrap: .anywhere,
                         selectable: false,
                     )

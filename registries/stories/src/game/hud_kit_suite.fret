@@ -115,7 +115,7 @@ export component Story() {
                         fill map {
                             stack(size: .fill, bg: $GameTokens.local_row) {
                                 frame(
-                                    anchor: .top_left,
+                                    anchor: .top_start,
                                     offset_x: 18%,
                                     offset_y: 20%,
                                     w: 64%,
@@ -124,7 +124,7 @@ export component Story() {
                                     radius: 4dp,
                                 )
                                 frame(
-                                    anchor: .top_left,
+                                    anchor: .top_start,
                                     offset_x: 44%,
                                     offset_y: 40%,
                                     size: 12dp * zoom,

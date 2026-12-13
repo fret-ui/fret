@@ -96,8 +96,12 @@ export component DataGrid(
         a11y_label: label,
     ) as export part root: Skin<Paint> {
         if show_header {
-            row(w: 100%, bg: $AppTokens.surface.elevated, gap: $AppTokens.space.sm)
-                as export part header: Skin<Paint> {
+            row(
+                w: 100%,
+                bg: $AppTokens.surface.elevated,
+                gap: $AppTokens.space.sm,
+                align_y: .center,
+            ) as export part header: Skin<Paint> {
                 slot header
             }
         }

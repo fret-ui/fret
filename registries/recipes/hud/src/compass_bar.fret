@@ -14,10 +14,10 @@ export struct CompassMark {
 }
 
 component CompassTape(labels: List<String>, marks: List<CompassMark>, bearing: Angle) wraps headless::GameCompassTape {
-    stack &tape(
+    col &tape(
         key: "hud-compass",
         w: .fill,
-        h: 42dp * $GameViewportTokens.scale,
+        h: clamp(42dp * $GameViewportTokens.scale, .fit, .unbounded),
         bg: $GameTokens.panel,
         border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
         radius: $GameTokens.radius,
@@ -28,7 +28,6 @@ component CompassTape(labels: List<String>, marks: List<CompassMark>, bearing: A
         row(
             w: 100%,
             h: 14dp * $GameViewportTokens.scale,
-            anchor: .top,
             pad_x: $GameTokens.space_sm,
             align_x: .space_between,
         ) {
@@ -41,25 +40,34 @@ component CompassTape(labels: List<String>, marks: List<CompassMark>, bearing: A
                 )
             }
         }
-        for index in compass_slots key index {
-            let mark: CompassMark? = index < len(marks) ? marks[index] : null
-            let turns = ((mark?.angle ?? bearing) - bearing) / 1turn
-            let distance = turns - floor(turns + 0.5)
-            text(
-                index < len(labels) ? labels[index] : mark?.glyph ?? "◆",
-                key: f"hud-compass-{index}",
-                item_key: index,
-                w: 56dp * $GameViewportTokens.scale,
-                h: 24dp * $GameViewportTokens.scale,
-                anchor: .bottom,
-                transform: { x: distance * 600dp * $GameViewportTokens.scale },
-                opacity: mark != null && abs(distance) <= 0.25 ? 1.0 : 0.0,
-                color: $GameTokens.faction.friendly,
-                text_align: .center,
-                font_numeric: .tabular,
-                truncate: true,
-                selectable: false,
-            ) as export part slot: Skin<Paint, Typography, Motion>
+        stack(w: .fill, h: .fit) {
+            for index in compass_slots key index {
+                let mark: CompassMark? = index < len(marks) ? marks[index] : null
+                let turns = ((mark?.angle ?? bearing) - bearing) / 1turn
+                let distance = turns - floor(turns + 0.5)
+                frame(
+                    key: f"hud-compass-{index}",
+                    item_key: index,
+                    w: 56dp * $GameViewportTokens.scale,
+                    h: clamp(24dp * $GameViewportTokens.scale, .fit, .unbounded),
+                    align_y: .center,
+                    anchor: .center,
+                    transform: { x: distance * 600dp * $GameViewportTokens.scale },
+                    opacity: mark != null && abs(distance) <= 0.25 ? 1.0 : 0.0,
+                    color: $GameTokens.faction.friendly,
+                    font_size: $GameTokens.label_size * $GameViewportTokens.scale,
+                    line_height: $GameTokens.line_height,
+                    font_numeric: .tabular,
+                ) as export part slot: Skin<Paint, Typography, Motion> {
+                    text(
+                        index < len(labels) ? labels[index] : mark?.glyph ?? "◆",
+                        w: .fill,
+                        text_align: .center,
+                        truncate: true,
+                        selectable: false,
+                    )
+                }
+            }
         }
     }
 }

@@ -53,6 +53,7 @@ const timeline_modes: List<TimelineModeChoice> = [
 
 skin TimelineReadoutSkin(primary: Bool = false) {
     h: clamp($StudioDensityTokens.density.input, .fit, 56dp)
+    align_y: .center
     pad_x: $StudioTokens.space.sm
     font_family: $StudioTokens.font.mono
     font_size: $StudioTokens.font.size_sm
@@ -306,19 +307,17 @@ export component TimelineEditor(
             border_bottom_width: 1px,
             border_bottom_color: $StudioTokens.border.separator,
         ) as export part transport: Skin<Paint> {
-            text(
-                timecode ?? f"Frame {round(playhead * fps):.0}",
-                key: "timeline-playhead",
-                skin: TimelineReadoutSkin(primary: true),
-                direction: .ltr,
-                selectable: false,
-            ) as export part playhead: Skin<Paint, Typography>
-            text(
-                fps == round(fps) ? f"{fps:.0} fps" : f"{fps:.2} fps",
-                skin: TimelineReadoutSkin,
-                direction: .ltr,
-                selectable: false,
-            )
+            row(skin: TimelineReadoutSkin(primary: true), direction: .ltr)
+                as export part playhead: Skin<Paint, Typography> {
+                text(
+                    timecode ?? f"Frame {round(playhead * fps):.0}",
+                    key: "timeline-playhead",
+                    selectable: false,
+                )
+            }
+            row(skin: TimelineReadoutSkin, direction: .ltr) {
+                text(fps == round(fps) ? f"{fps:.0} fps" : f"{fps:.2} fps", selectable: false)
+            }
             TimelineModeControl(mode <=>? mode) {
                 on change(next) => emit self::mode_change(next)
             }
@@ -332,12 +331,9 @@ export component TimelineEditor(
                 color: snap_enabled ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
                 selectable: false,
             )
-            text(
-                f"{selection_count:.0} selected",
-                skin: TimelineReadoutSkin,
-                direction: .ltr,
-                selectable: false,
-            )
+            row(skin: TimelineReadoutSkin, direction: .ltr) {
+                text(f"{selection_count:.0} selected", selectable: false)
+            }
             slot actions
         }
         DopeSheet(

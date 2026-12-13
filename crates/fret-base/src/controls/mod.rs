@@ -33,7 +33,7 @@ impl ControlState {
 pub(crate) enum Behavior {
     Toggle,
     Tabs(Box<tabs::Tabs>),
-    DragNumber(drag_number::DragNumber),
+    DragNumber(Box<drag_number::DragNumber>),
     Choices(Box<Choices>),
     Form(Box<FormBehavior>),
     Range(Box<Range>),
@@ -54,7 +54,7 @@ impl Behavior {
         match kind {
             ControlKind::Toggle => Self::Toggle,
             ControlKind::Tabs => Self::Tabs(Box::default()),
-            ControlKind::DragNumber => Self::DragNumber(drag_number::DragNumber::default()),
+            ControlKind::DragNumber => Self::DragNumber(Box::default()),
             ControlKind::Button
             | ControlKind::HoldButton
             | ControlKind::Switch

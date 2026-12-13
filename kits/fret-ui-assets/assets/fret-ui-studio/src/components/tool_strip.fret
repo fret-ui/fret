@@ -136,9 +136,7 @@ export component ToolStrip(
                         }
                     }
                 }
-                row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs) {
-                    slot trailing
-                }
+                slot trailing
             }
         }
     }

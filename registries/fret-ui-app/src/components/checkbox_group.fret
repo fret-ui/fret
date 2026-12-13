@@ -1,11 +1,9 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { Icons } from "@fret_ui/icons"
-
 import { ChoiceItem } from "./select.fret"
 
-import { ChoiceControlSkin, ChoiceMarkSkin } from "./checkbox.fret"
+import { ChoiceControlSkin, CheckboxMark, CheckboxGlyph } from "./checkbox.fret"
 
 skin GroupCheckboxSkin(invalid: Bool = false) {
     ...ChoiceControlSkin(invalid: invalid)
@@ -45,38 +43,18 @@ export component CheckboxGroup(
                 a11y_label: select_all_label,
                 aria_invalid: aria_invalid,
             ) as export part trigger: Skin<Paint, Typography> {
-                frame(w: 16px, h: max(16px, $AppTokens.font.size_md * 1.4), a11y: .decorative) {
-                    stack(skin: ChoiceMarkSkin(invalid: aria_invalid))
-                        @visual_from(
-                            &all,
-                            .checked,
-                            .indeterminate,
-                            .invalid,
-                            .hover,
-                            .pressed,
-                            .disabled,
-                        ) {
-                        icon(
-                            $Icons.check,
-                            size: 12px,
-                            anchor: .center,
-                            opacity: 0.0,
-                            color: $AppTokens.text.on_selection,
-                            a11y: .decorative,
-                        ) @visual_from(&all, .checked) {
-                            when .checked { opacity: 1.0 }
-                        }
-                        icon(
-                            $Icons.minus,
-                            size: 12px,
-                            anchor: .center,
-                            opacity: 0.0,
-                            color: $AppTokens.text.on_selection,
-                            a11y: .decorative,
-                        ) @visual_from(&all, .indeterminate) {
-                            when .indeterminate { opacity: 1.0 }
-                        }
-                    }
+                CheckboxMark(invalid: aria_invalid)
+                    @visual_from(
+                        &all,
+                        .checked,
+                        .indeterminate,
+                        .invalid,
+                        .hover,
+                        .pressed,
+                        .disabled,
+                    ) {
+                    CheckboxGlyph() @visual_from(&all, .checked)
+                    CheckboxGlyph(mixed: true) @visual_from(&all, .indeterminate)
                 }
                 text(select_all_label, w: 1fr, overflow_wrap: .anywhere, selectable: false)
             }
@@ -90,20 +68,9 @@ export component CheckboxGroup(
                 a11y_label: item.label,
                 aria_invalid: aria_invalid,
             ) as export part item: Skin<Paint, Typography> {
-                frame(w: 16px, h: max(16px, $AppTokens.font.size_md * 1.4), a11y: .decorative) {
-                    frame(skin: ChoiceMarkSkin(invalid: aria_invalid))
-                        @visual_from(&option, .checked, .invalid, .hover, .pressed, .disabled) {
-                        icon(
-                            $Icons.check,
-                            size: 12px,
-                            anchor: .center,
-                            color: $AppTokens.text.on_selection,
-                            opacity: 0.0,
-                            a11y: .decorative,
-                        ) @visual_from(&option, .checked) {
-                            when .checked { opacity: 1.0 }
-                        }
-                    }
+                CheckboxMark(invalid: aria_invalid)
+                    @visual_from(&option, .checked, .invalid, .hover, .pressed, .disabled) {
+                    CheckboxGlyph() @visual_from(&option, .checked)
                 }
                 text(item.label, w: 1fr, overflow_wrap: .anywhere, selectable: false)
             }

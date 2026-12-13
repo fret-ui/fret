@@ -9,6 +9,7 @@ export component Toolbar(
 ) wraps headless::Toolbar {
     flow(
         dir: orientation == "vertical" ? .col : .row,
+        wrap: false,
         gap: $AppTokens.space.xs,
         ...root,
         orientation: orientation,

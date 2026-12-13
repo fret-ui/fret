@@ -434,7 +434,11 @@ pub(in crate::runtime) fn can_delegate_dismiss(
         && has_deliverable_dismiss(tree, store, content)
 }
 
-fn has_deliverable_dismiss(tree: &UiTree, store: &DataStore, content: NodeId) -> bool {
+pub(in crate::runtime) fn has_deliverable_dismiss(
+    tree: &UiTree,
+    store: &DataStore,
+    content: NodeId,
+) -> bool {
     if tree
         .authored_handler(content, &EventKind::Dismiss)
         .is_some()

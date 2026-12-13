@@ -1,12 +1,18 @@
 #![forbid(unsafe_code)]
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
 use fret_base::{BaseRuntime, ControlId};
 use fret_core::{
     ActiveInputDevice, ChangeSource, EditMode, EditPhase, InputDeviceId, InputEvent, InputResponse,
-    InputRoutePolicy, KeyCode, NodeId, PointerButton, PointerId, PseudoState, SeatId, UiAction,
-    UiTree,
+    InputRoutePolicy, InputRoutingVerdict, KeyCode, KeyStroke, NodeId, PointerButton, PointerId,
+    PseudoState, SeatId, UiAction, UiTree,
     input::{GamepadAxis, PhysicalSequenceId, PointerSequenceKey},
     layout::{LayoutPass, ViewportMetrics},
+    observe::{CoreFrameStats, UiObserver},
 };
 use fret_data::{DataStore, UiValue, patch::MountedBlueprint};
 
@@ -284,6 +290,100 @@ fn raw_south_arms_capture_and_its_release_preserves_the_session() {
     );
     assert!(!scene.base.input_capture_is_armed(control));
     scene.assert_binding("Gamepad(North)", ChangeSource::Gamepad);
+    assert_release_routes(
+        &mut scene,
+        gamepad_button(KeyCode::GamepadWest, false, false),
+        gamepad_button(KeyCode::GamepadNorth, false, false),
+    );
+}
+
+#[derive(Default)]
+struct CoreDispatches(AtomicUsize);
+
+impl UiObserver for CoreDispatches {
+    fn on_frame(&self, stats: CoreFrameStats) {
+        self.0.store(stats.input_events, Ordering::Relaxed);
+    }
+}
+
+fn assert_release_routes(scene: &mut Scene, unrelated: InputEvent, captured: InputEvent) {
+    let dispatches = Arc::new(CoreDispatches::default());
+    scene.tree.set_observer(Some(dispatches.clone()));
+    let draw = fret_render::DrawList::new();
+    for (event, swallow) in [
+        (unrelated, false),
+        (captured.clone(), true),
+        (captured, false),
+    ] {
+        let response = scene.send(event);
+        scene.tree.observe_frame(&draw);
+        assert_eq!(dispatches.0.load(Ordering::Relaxed), usize::from(!swallow));
+        if swallow {
+            assert_swallowed(response);
+        }
+    }
+}
+
+fn assert_swallowed(response: InputResponse) {
+    assert!(response.consumed);
+    assert_eq!(response.verdict, InputRoutingVerdict::ControlDefault);
+    assert_eq!(response.target, None);
+}
+
+#[test]
+fn captured_pointer_release_matches_the_device_and_physical_sequence() {
+    let mut scene = Scene::new(BINDING);
+    scene.focus("trigger");
+    assert!(scene.send(confirm()).consumed);
+    assert!(scene.pointer(FIRST_MOUSE, Some(10), true, "other").consumed);
+    scene.assert_binding("Mouse(Primary)", ChangeSource::Mouse);
+    for (device, sequence) in [(SECOND_MOUSE, 10), (FIRST_MOUSE, 9)] {
+        let response = scene.pointer(device, Some(sequence), false, "other");
+        assert_ne!(response.verdict, InputRoutingVerdict::ControlDefault);
+    }
+    assert_swallowed(scene.pointer(FIRST_MOUSE, Some(10), false, "other"));
+    assert_ne!(
+        scene.pointer(FIRST_MOUSE, Some(10), false, "other").verdict,
+        InputRoutingVerdict::ControlDefault
+    );
+}
+
+#[test]
+fn captured_key_release_survives_a_focus_change_and_matches_once() {
+    let mut scene = Scene::new(BINDING);
+    let trigger = scene.node("trigger");
+    assert!(scene.tree.set_focus_in(scene.mount.root(), trigger));
+    let stroke = |code| KeyStroke::logical(code, Default::default());
+    let enter = stroke(KeyCode::Enter);
+    assert!(
+        scene
+            .send(InputEvent::KeyDown {
+                stroke: enter.clone(),
+                repeat: false
+            })
+            .consumed
+    );
+    scene.send(InputEvent::KeyUp { stroke: enter });
+    assert_eq!(scene.tree.state_attr(trigger, "data-active"), Some("true"));
+    let binding = stroke(KeyCode::Space);
+    assert!(
+        scene
+            .send(InputEvent::KeyDown {
+                stroke: binding.clone(),
+                repeat: false
+            })
+            .consumed
+    );
+    assert_eq!(scene.tree.state_attr(trigger, "data-active"), None);
+    let other = scene.node("other");
+    assert!(scene.tree.set_focus_in(scene.mount.root(), other));
+    assert_release_routes(
+        &mut scene,
+        InputEvent::KeyUp {
+            stroke: stroke(KeyCode::Backspace),
+        },
+        InputEvent::KeyUp { stroke: binding },
+    );
 }
 
 #[test]

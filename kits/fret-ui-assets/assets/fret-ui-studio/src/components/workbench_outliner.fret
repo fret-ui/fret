@@ -130,7 +130,7 @@ export component WorkbenchOutliner(
                 a11y_label: "Search objects",
                 placeholder: "Search objects…",
             ) as export part search: Skin<Paint, Typography> {
-                on change => emit self::search(query)
+                on change(value) => emit self::search(value)
             }
         }
         fill rows {

@@ -108,43 +108,50 @@ export component DockTabBar(
                                     truncate: true,
                                     selectable: false,
                                 )
-                                if tab.dirty {
-                                    frame(
-                                        w: 6dp,
-                                        h: 6dp,
-                                        key: "dirty",
-                                        radius: $StudioTokens.radius.pill,
-                                        bg: $StudioTokens.dirty.indicator,
-                                        item_key: tab.id,
-                                        hit: .none,
-                                        a11y: .decorative,
-                                    )
-                                        as part dirty_indicator
-                                        @visual_from(&dock_tab, .hover, .focused) {
-                                        when tab.closable && (.hover || .focused) { opacity: 0.0 }
-                                    }
-                                }
-                                if tab.closable {
-                                    row(
-                                        w: $StudioDensityTokens.density.input,
-                                        h: $StudioDensityTokens.density.input,
-                                        key: "close",
-                                        align_x: .center,
-                                        align_y: .center,
-                                        skin: DockCloseSkin,
-                                        opacity: tab.dirty ? 0.0 : 1.0,
-                                        item_key: tab.id,
-                                        disabled: tab.disabled,
-                                        a11y_label: tab.close_label ?? f"Close {tab.label}",
-                                    )
-                                        as export part close: Skin<Paint>
-                                        @visual_from(&dock_tab, .hover, .focused) {
-                                        when .hover || .focused { opacity: 1.0 }
-                                        Icon(
-                                            glyph: $Icons.dock_close,
-                                            size: 14dp,
-                                            a11y: .decorative,
-                                        )
+                                if tab.dirty || tab.closable {
+                                    stack(
+                                        size: tab.closable ? $StudioDensityTokens.density.input : 6dp,
+                                    ) {
+                                        if tab.dirty {
+                                            frame(
+                                                size: 6dp,
+                                                anchor: .center,
+                                                key: "dirty",
+                                                radius: $StudioTokens.radius.pill,
+                                                bg: $StudioTokens.dirty.indicator,
+                                                item_key: tab.id,
+                                                hit: .none,
+                                                a11y: .decorative,
+                                            )
+                                                as part dirty_indicator
+                                                @visual_from(&dock_tab, .hover, .focused) {
+                                                when .hover || .focused {
+                                                    display: tab.closable ? .none : .auto
+                                                }
+                                            }
+                                        }
+                                        if tab.closable {
+                                            frame(
+                                                size: .fill,
+                                                key: "close",
+                                                align_x: .center,
+                                                align_y: .center,
+                                                skin: DockCloseSkin,
+                                                display: tab.dirty ? .none : .auto,
+                                                item_key: tab.id,
+                                                disabled: tab.disabled,
+                                                a11y_label: tab.close_label ?? f"Close {tab.label}",
+                                            )
+                                                as export part close: Skin<Paint>
+                                                @visual_from(&dock_tab, .hover, .focused) {
+                                                when .hover || .focused { display: .auto }
+                                                Icon(
+                                                    glyph: $Icons.dock_close,
+                                                    size: 14dp,
+                                                    a11y: .decorative,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

@@ -132,7 +132,7 @@ impl BaseRuntime {
             if semantic || tree.input_activation() != Some(target) {
                 *consumed_activate = click(tree);
             }
-            self.close_collection(tree, id, source);
+            self.close_collection(tree, store, id, source);
             return self.collection_event_key(id, seat);
         }
         let trigger = collection.parts.trigger == Some(target);
@@ -147,7 +147,7 @@ impl BaseRuntime {
                 if semantic && trigger {
                     *consumed_activate = click(tree);
                 }
-                self.close_collection(tree, id, source);
+                self.close_collection(tree, store, id, source);
             } else {
                 let opened = self.request_collection_open(tree, surface, id, seat, source);
                 if trigger {
@@ -641,7 +641,7 @@ impl BaseRuntime {
             && !input.composing
             && !collection.composing(input.tree)
         {
-            self.close_collection(input.tree, id, input.source());
+            self.close_collection(input.tree, input.store, id, input.source());
             return true;
         }
         if editable && input.tree.semantic_flags(target).contains(F::SECRET) {

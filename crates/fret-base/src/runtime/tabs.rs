@@ -477,7 +477,7 @@ impl BaseRuntime {
         })
     }
 
-    fn select_focused_tab(
+    pub(super) fn select_focused_tab(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
@@ -917,47 +917,6 @@ impl BaseRuntime {
         self.mark_submitted(tree, id)
     }
 
-    fn sync_accessibility_tab_focus(&mut self, tree: &mut UiTree) {
-        let Some(header) = tree.focused().filter(|&node| {
-            tree.focus_cause() == fret_core::behaviors::FocusCause::Accessibility
-                && tree
-                    .state_attr(node, "data-a11y-tab-focus-request")
-                    .is_some()
-        }) else {
-            return;
-        };
-        let channel = tree.intern_state_attr_channel("accesskit-tab-focus");
-        tree.set_state_attr(header, channel, "data-a11y-tab-focus-request", None);
-        let Some(owner) = self.part_owner(header).filter(|owner| owner.part == TAB) else {
-            return;
-        };
-        let id = owner.control;
-        let surface = tree
-            .focus_surface(SeatId::PRIMARY)
-            .unwrap_or_else(|| tree.interaction_root(header));
-        let origin = EditOrigin {
-            target: header,
-            surface,
-            seat: SeatId::PRIMARY,
-            source: ChangeSource::Programmatic,
-        };
-        if let Some(value) = self.focused_tab_value(tree, id, origin) {
-            if matches!(self.controls[id].port, crate::ValuePort::Local(_)) {
-                let revision = self.controls[id].revision().wrapping_add(1);
-                self.publish_value_with_reason(
-                    id,
-                    value,
-                    revision,
-                    ChangeSource::Programmatic,
-                    ChangeReason::TriggerToggle,
-                );
-            } else {
-                self.propose_tabs_value(tree, id, origin, &value, ChangeReason::TriggerToggle);
-            }
-        }
-        self.project(tree, id);
-    }
-
     pub(super) fn stage_tabs_candidate<'candidate>(
         &self,
         store: &mut DataStore,
@@ -1167,7 +1126,6 @@ impl BaseRuntime {
         self.sync_choice_credentials(tree);
         self.reconcile_number_step_holds(tree);
         self.sync_tree_view_focus(tree);
-        self.sync_accessibility_tab_focus(tree);
         self.sync_tooltip_truncation(tree, text);
         self.floating.refresh(tree);
         self.sync_overlay_anchors(tree, None);

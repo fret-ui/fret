@@ -133,6 +133,69 @@ fn typewriter_requires_a_confirmed_click_on_the_advance_button_or_body() {
 }
 
 #[test]
+fn typewriter_continue_retries_after_veto_and_parks_without_projecting() {
+    let source = r#"@fret(1)
+    extern readonly line: String
+    action continued()
+    export component Main() wraps headless::Typewriter {
+        col(text: line, reduced_motion: true) {
+            on advance => emit continued()
+            text &line_text(line) as part text
+            row &next(w: 120px, h: 36px) as part advance { text("Continue") }
+        }
+    }"#;
+    let mut store = DataStore::new();
+    let line = store.path("line");
+    assert!(store.set(line, "Same dialogue".into()));
+    let (mut tree, mut store, mut mount, mut runtime) = mount_base_with_store(source, store);
+    let root = mount.root();
+    let node = mount.named_node("next").unwrap();
+    assert!(tree.set_focus_in(root, node));
+
+    for key in [KeyCode::Space, KeyCode::NumpadEnter, KeyCode::Space] {
+        let press_on_release = key == KeyCode::Space;
+        let stroke = KeyStroke::logical(key, Modifiers::default());
+        for (event, advance) in [
+            (
+                InputEvent::KeyDown {
+                    stroke: stroke.clone(),
+                    repeat: false,
+                },
+                !press_on_release,
+            ),
+            (InputEvent::KeyUp { stroke }, press_on_release),
+        ] {
+            send(&mut runtime, &mut tree, &mut store, root, event);
+            let actions = store
+                .publish_frame(&mut tree, [&mut mount])
+                .unwrap()
+                .actions;
+            assert_eq!(actions.len(), usize::from(advance));
+            for action in actions {
+                assert!(matches!(action.action, UiAction::Trigger { action, .. }
+                    if store.action_interner().resolve(action) == Some("continued")));
+            }
+        }
+        // The host leaves the same line in place after each request.
+        assert!(!store.set(line, "Same dialogue".into()));
+        runtime.flush(&mut tree, &mut store, &mut mount).unwrap();
+    }
+
+    let channel = fret_base::ControlProjector::new(&mut tree).channel();
+    let text = mount.named_node("line_text").unwrap();
+    // A redundant projection would rewrite this value even if it allocated nothing.
+    tree.set_state_attr(text, channel, "data-progress", Some("probe"));
+    runtime.flush(&mut tree, &mut store, &mut mount).unwrap();
+    let allocations = allocation_counter::measure(|| {
+        for _ in 0..32 {
+            runtime.flush(&mut tree, &mut store, &mut mount).unwrap();
+        }
+    });
+    assert_eq!(allocations.count_total, 0, "{allocations:?}");
+    assert_eq!(tree.state_attr(text, "data-progress"), Some("probe"));
+}
+
+#[test]
 fn slot_transfer_uses_raw_numpad_enter_for_pickup_and_placement() {
     let source = r#"@fret(1)
     struct Transfer { from: String; to: String }

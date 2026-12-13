@@ -1432,6 +1432,7 @@ fn default_hold_action_shows_progress_and_only_confirms_on_press() {
                 .text_content(node)
                 .is_some_and(|text| text.as_str() == "Confirmed")
         })
+        .and_then(|text| ui.tree.parent(text))
         .unwrap();
     let fraction = |ui: &FretTester| {
         ui.tree.visual_bounds(fill).map_or(0.0, |box_| box_.width)
@@ -1502,6 +1503,7 @@ fn reduced_motion_hold_waits_for_a_second_discrete_confirmation() {
                 .text_content(node)
                 .is_some_and(|text| text.as_str() == "Confirmed")
         })
+        .and_then(|text| ui.tree.parent(text))
         .unwrap();
     let opacity = |ui: &FretTester| ui.tree.style(caption).unwrap().opacity;
     assert!(ui.tree.set_focus_in(root, trigger));

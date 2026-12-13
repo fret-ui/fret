@@ -142,6 +142,121 @@ fn assert_option(scene: &Scene, key: &str, selected: bool, disabled: bool) {
     );
 }
 
+#[test]
+fn popup_collection_close_uses_one_route_for_escape_toggle_and_selection() {
+    for kind in ["select", "combobox", "autocomplete", "command_palette"] {
+        for writable in [false, true] {
+            let open = if writable {
+                "open <=> shown"
+            } else {
+                "open: shown"
+            };
+            let close_on_select = if matches!(kind, "select" | "combobox") {
+                ", close_on_select: true"
+            } else {
+                ""
+            };
+            let editor = if kind == "select" {
+                ""
+            } else {
+                r#"text_input(w: 140px, h: 28px) as part input"#
+            };
+            let close = if kind == "command_palette" {
+                r#"button(key: "close", w: 100px, h: 26px) as part close {
+                    on click => emit closed()
+                }"#
+            } else {
+                ""
+            };
+            let source = format!(
+                r#"@fret(1)
+extern shown: Bool
+action dismissed()
+action closed()
+export component Main() {{
+    {kind}(key: "collection", {open}{close_on_select}) {{
+        button(key: "opener", w: 200px, h: 28px) as part trigger
+        col(key: "popup", w: 200px, h: 72px) as part content {{
+            on dismiss => emit dismissed()
+            {editor}
+            {close}
+            text("Aster", key: "aster", w: 180px, h: 26px) as part option
+        }}
+    }}
+}}
+"#
+            );
+            let targets: &[Option<&str>] = match kind {
+                "select" | "combobox" => &[None, Some("opener"), Some("aster")],
+                "command_palette" => &[None, Some("close")],
+                _ => &[None, Some("opener")],
+            };
+            for target in targets {
+                let mut scene = Scene::new(&source, &[("shown", true.into())]);
+                assert!(
+                    collection(&scene).open_state(&scene.tree).presented,
+                    "{kind}"
+                );
+                if let Some(key) = target {
+                    let request = SemanticActionRequest::new(
+                        &scene.tree,
+                        scene.node(key),
+                        SemanticsActions::ACTIVATE,
+                        None,
+                    );
+                    let result = scene.base.dispatch_semantic_detailed(
+                        &mut scene.tree,
+                        &mut scene.store,
+                        scene.mount.root(),
+                        SeatId::PRIMARY,
+                        request,
+                    );
+                    assert!(result.handled, "{kind} {writable} {key}");
+                } else {
+                    assert!(scene.key(KeyCode::Escape).consumed, "{kind}");
+                }
+                let actions: Vec<_> = scene
+                    .store
+                    .publish_frame(&mut scene.tree, [&mut scene.mount])
+                    .unwrap()
+                    .into_actions()
+                    .collect();
+                let shown = scene.store.path("shown");
+                let close_requests: Vec<_> = actions
+                    .iter()
+                    .filter(|action| match action {
+                        UiAction::SetPath { path, .. } => *path == shown,
+                        UiAction::Trigger { action, .. } => {
+                            scene.store.action_interner().resolve(*action) == Some("dismissed")
+                        }
+                        _ => false,
+                    })
+                    .collect();
+                assert_eq!(
+                    close_requests.len(),
+                    1,
+                    "{kind} {writable} {target:?}: {actions:?}"
+                );
+                if writable {
+                    assert!(matches!(
+                        close_requests[0],
+                        UiAction::SetPath {
+                            phase: EditPhase::Commit,
+                            mode: EditMode::Absolute(UiValue::Bool(false)),
+                            ..
+                        }
+                    ));
+                } else {
+                    assert!(matches!(close_requests[0], UiAction::Trigger { .. }));
+                }
+                assert!(scene.store.set(shown, false.into()));
+                scene.flush();
+                assert!(!collection(&scene).open_state(&scene.tree).presented);
+            }
+        }
+    }
+}
+
 fn selection_edit(scene: &mut Scene, expected: &str) -> EditKey {
     selection_edit_from(scene, expected, ChangeSource::Keyboard)
 }

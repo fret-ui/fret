@@ -142,7 +142,7 @@ export(package) component OutlinerPoolRow(
 ) {
     row(
         w: 1fr,
-        h: $StudioDensityTokens.density.row,
+        h: clamp($StudioDensityTokens.density.row, .fit, 64dp),
         overflow: .clip,
         align_y: .center,
         skin: OutlinerRowSkin(compact: compact),
@@ -181,14 +181,8 @@ export(package) component OutlinerPoolRow(
             }
         }
         stack(w: 1fr, h: .fit) {
-            text(
-                label,
-                key: "label",
-                w: 1fr,
-                color: $StudioTokens.text.primary,
-                truncate: true,
-                selectable: false,
-            ) as export part label: Skin<Paint, Typography>
+            text(label, key: "label", w: 1fr, truncate: true, selectable: false)
+                as export part label: Skin<Paint, Typography>
             text_input(
                 w: 1fr,
                 h: 1fr,

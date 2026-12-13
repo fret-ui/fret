@@ -48,8 +48,11 @@ export component TypewriterDialog(
         }
         text(line, w: .fill, max_lines: 4, overflow_wrap: .anywhere, selectable: false)
             as export part text: Skin<Paint, Typography>
-        row &advance(skin: HudActionSkin, role: .button, a11y_label: prompt)
-            as export part advance: Skin<Paint, Typography, Motion> {
+        row &advance(
+            skin: HudActionSkin(high_contrast: $env.prefers_high_contrast),
+            role: .button,
+            a11y_label: prompt,
+        ) as export part advance: Skin<Paint, Typography, Motion> {
             text(prompt, selectable: false, a11y: .decorative)
         }
     }

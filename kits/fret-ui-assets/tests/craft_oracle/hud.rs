@@ -617,3 +617,43 @@ export component Scene() {{
         save_fixture_capture(&image, &format!("bright-hud-{name}.png"));
     }
 }
+#[test]
+fn hud_keybind_capture_uses_controller_activity_in_a_pure_fret_scene() {
+    let source = r#"@fret(1)
+import { KeybindCapture } from "@fret_ui/hud_recipes"
+action armed()
+action proposed(String)
+export component Scene() {
+    KeybindCapture(action_label: "Activate", binding: "Key(E)") {
+        on arm => emit armed()
+        on change(value) => emit proposed(value)
+    }
+}
+"#;
+    let mut ui = SceneBuilder::new(source, [420, 180]).mount();
+    let trigger = only(
+        &ui,
+        Finder::Role(SemanticsRole::Button).and(Finder::Label("Activate: Key(E)")),
+    );
+    ui.click(&Finder::Id(trigger), true).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    assert_action(&mut ui, "armed", None);
+    assert_eq!(ui.tree.state_attr(trigger, "data-active"), Some("true"));
+    assert_eq!(
+        ui.tree.semantic_node(trigger).unwrap().label.as_deref(),
+        Some("Activate: Press a key or button")
+    );
+    required_text(&ui, "Press a key or button");
+    capture_fixture(&mut ui, "d2-keybind-armed.png");
+    key_down(&mut ui, KeyCode::Space);
+    assert_action(&mut ui, "proposed", Some("Space".into()));
+    assert_eq!(ui.tree.state_attr(trigger, "data-active"), None);
+    required_text(&ui, "Key(E)");
+    let release = ui.dispatch(InputEvent::KeyUp {
+        stroke: KeyStroke::logical(KeyCode::Space, Modifiers::default()),
+    });
+    assert!(release.consumed);
+    assert_eq!(release.target, None);
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(ui.take_output().actions.is_empty());
+}

@@ -176,7 +176,7 @@ component ModalDialog(
         row(
             key: "dialog_trigger",
             w: .fit,
-            skin: AppControl,
+            skin: AppControl(high_contrast: $env.prefers_high_contrast),
             display: attached ? .contents : .auto,
             a11y_label: trigger_label,
         ) as export part trigger: Skin<Paint, Typography> {

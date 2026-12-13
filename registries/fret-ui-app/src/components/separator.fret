@@ -8,6 +8,7 @@ export component Separator(
 ) {
     flow(
         dir: orientation == "vertical" ? .col : .row,
+        wrap: false,
         w: orientation == "vertical" ? .fit : 100%,
         h: orientation == "vertical" ? 100% : .fit,
         distribute: .center,

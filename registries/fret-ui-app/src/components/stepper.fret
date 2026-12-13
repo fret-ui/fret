@@ -55,11 +55,15 @@ export component Stepper(
                         Icon(
                             glyph: $Icons.check,
                             size: 14px,
-                            color: $AppTokens.status.success_ink,
+                            color: step.disabled ? $AppTokens.text.disabled : $AppTokens.status.success_ink,
                             a11y: .decorative,
                         )
                     } else {
-                        text(f"{index + 1}", color: $AppTokens.text.secondary, selectable: false)
+                        text(
+                            f"{index + 1}",
+                            color: step.disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
+                            selectable: false,
+                        )
                     }
                 }
                 fill suffix {

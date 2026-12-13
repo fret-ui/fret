@@ -149,7 +149,7 @@ component EdgePanel(
             as export part body: Skin<Paint> {
             slot
         }
-        row(skin: AppControl, a11y_label: close_label)
+        row(skin: AppControl(high_contrast: $env.prefers_high_contrast), a11y_label: close_label)
             as export part close: Skin<Paint, Typography> {
             text(close_label, selectable: false)
         }
@@ -185,7 +185,7 @@ export component Sheet(
         when .rtl { side: side == "start" ? "right" : side == "end" ? "left" : side }
         row(
             w: .fit,
-            skin: AppControl,
+            skin: AppControl(high_contrast: $env.prefers_high_contrast),
             display: attached ? .contents : .auto,
             a11y_label: trigger_label,
         ) as export part trigger: Skin<Paint, Typography> {
@@ -239,7 +239,7 @@ export component Drawer(
         when .rtl { side: side == "start" ? "right" : side == "end" ? "left" : side }
         row(
             w: .fit,
-            skin: AppControl,
+            skin: AppControl(high_contrast: $env.prefers_high_contrast),
             display: attached ? .contents : .auto,
             a11y_label: trigger_label,
         ) as export part trigger: Skin<Paint, Typography> {

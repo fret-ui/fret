@@ -60,8 +60,8 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
         PropSpec::new("drop-rejected", PropType::Bool),
     ],
     projections: &[
-        project(None, R::Group, P::empty(), ROOT_OUTPUTS),
-        project(Some(SLOT), R::Button, P::empty(), SLOT_OUTPUTS),
+        project(None, R::Group, P::INVALID, ROOT_OUTPUTS),
+        project(Some(SLOT), R::Button, P::INVALID, SLOT_OUTPUTS),
     ],
     visual_outputs: ROOT_OUTPUTS,
     metadata: crate::spec::TagMetadata::RESETTABLE,
@@ -126,6 +126,17 @@ impl ActivePick {
 
     fn drag_is_live(&self, tree: &UiTree) -> bool {
         self.drag_is_eligible(tree) && self.drag.is_none_or(|drag| drag.has_capture(tree))
+    }
+
+    fn retire(&mut self, tree: &mut UiTree) {
+        if let Some(drag) = self.drag.take() {
+            drag.release(tree);
+        }
+        for slot in std::iter::once(&self.source).chain(self.hovered.as_ref()) {
+            if slot.identity.is_live_in(tree) {
+                SlotTransfer::clear_slot_state(tree, slot.node());
+            }
+        }
     }
 
     fn emit_cancel(self, tree: &mut UiTree, control: &ControlState, source: ChangeSource) {
@@ -194,20 +205,32 @@ impl SlotTransfer {
         self.drop_rejected = prop("drop-rejected").as_bool().unwrap_or(false);
     }
 
-    pub(super) fn reset(&mut self) {
-        self.active = None;
+    pub(super) fn reset(&mut self, tree: &mut UiTree) {
+        if let Some(mut pick) = self.active.take() {
+            pick.retire(tree);
+        }
     }
 
-    pub(super) fn reconcile(control: &mut ControlState, tree: &mut UiTree) {
+    pub(super) fn clear_slot_state(tree: &mut UiTree, node: NodeId) {
+        tree.set_pseudo_state(node, P::DRAGGING | P::DRAG_OVER, false);
+    }
+
+    pub(super) fn reconcile(runtime: &mut BaseRuntime, tree: &mut UiTree, id: ControlId) {
+        let control = &mut runtime.controls[id];
         let Behavior::SlotTransfer(st) = &mut control.behavior else {
             return;
         };
         let enabled = st.enabled;
         let keys = &st.keys;
         let root = control.root;
-        if let Some(pick) = st.active.take_if(|pick| {
-            !enabled || !pick.source.is_current(tree, keys, root) || !pick.drag_is_live(tree)
+        if let Some(mut pick) = st.active.take_if(|pick| {
+            !enabled
+                || !tree.is_seat_stamp_live(pick.seat_stamp)
+                || !pick.source.is_current(tree, keys, root)
+                || !pick.drag_is_live(tree)
         }) {
+            runtime.picked_transfers.remove(&id);
+            pick.retire(tree);
             pick.emit_cancel(tree, control, ChangeSource::Programmatic);
         }
     }
@@ -225,6 +248,7 @@ impl SlotTransfer {
     }
 
     fn project_rejection(&self, projection: &mut Projection) {
+        projection.pseudo.set(P::INVALID, !self.drop_allowed());
         if self.preview_rejected {
             projection.attr("data-preview-rejected", "true");
         }
@@ -261,11 +285,16 @@ impl SlotTransfer {
                 continue;
             }
             let node = binding.node;
+            let picked = active.is_some_and(|pick| pick.source.node() == node);
+            let targeted = drop_target == Some(node);
+            // The runtime maps DRAG_OVER to the authored `.drop_target` pseudo-state.
+            tree.set_pseudo_state(node, P::DRAGGING, picked);
+            tree.set_pseudo_state(node, P::DRAG_OVER, targeted);
             let mut slot_proj = Projection::default();
-            if active.is_some_and(|pick| pick.source.node() == node) {
+            if picked {
                 slot_proj.attr("data-picked", "true");
             }
-            if drop_target == Some(node) {
+            if targeted {
                 self.project_rejection(&mut slot_proj);
                 if self.drop_allowed() {
                     slot_proj.attr("data-drop-target", "true");
@@ -316,10 +345,11 @@ impl SlotTransfer {
             };
             st.active.take()
         };
-        let Some(pick) = cancelled else {
+        let Some(mut pick) = cancelled else {
             return false;
         };
         runtime.picked_transfers.remove(&id);
+        pick.retire(tree);
         pick.emit_cancel(tree, &runtime.controls[id], source);
         runtime.project(tree, id);
         true
@@ -438,11 +468,12 @@ impl SlotTransfer {
         runtime: &mut BaseRuntime,
         tree: &mut UiTree,
         id: ControlId,
-        pick: ActivePick,
+        mut pick: ActivePick,
         destination: Option<SlotOccupant>,
         source: ChangeSource,
     ) {
         runtime.picked_transfers.remove(&id);
+        pick.retire(tree);
         let control = &runtime.controls[id];
         let destination = destination.filter(|slot| {
             slot.node() != pick.source.node()
@@ -556,7 +587,7 @@ impl SlotTransfer {
                 } else {
                     false
                 };
-                let Some(drag) = PointerLease::new_pointer_with_button(
+                let Some(mut drag) = PointerLease::new_pointer_with_button(
                     input.tree,
                     input.pointer_route(),
                     hit,
@@ -574,6 +605,9 @@ impl SlotTransfer {
                 };
                 if replacing {
                     Self::cancel_active(runtime, input.tree, id, pointer.source());
+                }
+                if !drag.claim_press(input.tree) {
+                    return false;
                 }
                 let _ = input.tree.set_focus_for_seat(surface, seat, slot_node);
                 Self::begin_pick(

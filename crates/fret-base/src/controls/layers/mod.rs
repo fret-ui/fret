@@ -31,7 +31,8 @@ use crate::{
 };
 
 pub(super) use dismissal::{
-    DismissIntent, can_delegate_dismiss, delegate_dismiss, interactive_modal_close,
+    DismissIntent, can_delegate_dismiss, delegate_dismiss, has_deliverable_dismiss,
+    interactive_modal_close,
 };
 use dismissal::{LayerDismiss, LayerWrite, PendingClosePayload, top_modal};
 use hover::{Hover, PATIENT_CLICK, Truncation, WARM_GRACE, hover_focus, opposite};
