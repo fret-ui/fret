@@ -1252,7 +1252,11 @@ pub(super) fn resources(
     for asset in &resources.assets {
         bytes.extend_from_slice(&asset.digest);
         bytes.extend_from_slice(&strings.id(&asset.path)?.to_le_bytes());
-        bytes.extend_from_slice(&count(asset.bytes.len())?.to_le_bytes());
+        let byte_len = match &asset.data {
+            crate::typecheck::resources::AssetData::Encoded(bytes) => count(bytes.len())?,
+            crate::typecheck::resources::AssetData::AtlasReference { byte_len } => *byte_len,
+        };
+        bytes.extend_from_slice(&byte_len.to_le_bytes());
         bytes.extend_from_slice(&asset.decoded_bytes.to_le_bytes());
         bytes.extend_from_slice(&[asset.kind, 0, 0, 0]);
     }

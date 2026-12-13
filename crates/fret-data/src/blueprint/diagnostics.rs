@@ -72,12 +72,19 @@ impl fmt::Display for DiagnosticLocation<'_> {
 
 impl fmt::Display for Diagnostic {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(output, "{}: {}", self.location(), self.message)?;
-        if let Some(suggestion) = &self.suggestion {
-            write!(output, "; did you mean `{suggestion}`?")?;
-        }
         let column = self.column.min(self.snippet.chars().count() + 1);
-        write!(output, "\n{}\n{caret:>column$}", self.snippet, caret = '^')
+        write!(
+            output,
+            "{}: {}\n{}\n{caret:>column$}",
+            self.location(),
+            self.message,
+            self.snippet,
+            caret = '^'
+        )?;
+        if let Some(suggestion) = &self.suggestion {
+            write!(output, "\n  {suggestion}")?;
+        }
+        Ok(())
     }
 }
 

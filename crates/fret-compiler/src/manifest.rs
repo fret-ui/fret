@@ -27,6 +27,16 @@ pub trait PackageFs {
     /// Reads raw bytes of a file at `path`.
     fn read_bytes(&self, path: &str) -> Option<Vec<u8>>;
 
+    /// Reports the verified, untrimmed pixel extent of a host-resolved atlas sprite.
+    /// The compiler passes the normalized, package-rooted sub-URI and checks the extent
+    /// against its texture admission limits. `None` selects compiler-side probing of a
+    /// standalone image at the sub-URI or the atlas JSON at `*.atlas.json`.
+    /// For `.fretpak` output, return `None` and supply a standalone encoded image
+    /// at the sub-URI so the archive verifier can probe its payload.
+    fn asset_image_extent(&self, _path: &str) -> Option<(u32, u32)> {
+        None
+    }
+
     /// Reads a UTF-8 file at `path`.
     fn read_utf8(&self, path: &str) -> Option<String> {
         String::from_utf8(self.read_bytes(path)?).ok()
@@ -42,6 +52,7 @@ pub trait PackageFs {
 #[derive(Debug, Default, Clone)]
 pub struct MemoryPackageFs {
     files: BTreeMap<String, Vec<u8>>,
+    image_extents: BTreeMap<String, (u32, u32)>,
     symlink_escapes: BTreeSet<String>,
 }
 
@@ -60,6 +71,12 @@ impl MemoryPackageFs {
     pub fn insert_bytes(&mut self, path: impl Into<String>, bytes: Vec<u8>) {
         let norm = trim_slashes(&path.into());
         self.files.insert(norm, bytes);
+    }
+
+    /// Captures a host-resolved atlas sprite extent at a normalized, package-rooted path.
+    pub fn insert_asset_image_extent(&mut self, path: impl Into<String>, extent: (u32, u32)) {
+        self.image_extents
+            .insert(trim_slashes(&path.into()), extent);
     }
 
     /// Marks `path` as a symlink escaping `PACKAGE_ROOT` (triggers `E604`).
@@ -94,6 +111,10 @@ impl PackageFs for MemoryPackageFs {
 
     fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
         self.files.get(&trim_slashes(path)).cloned()
+    }
+
+    fn asset_image_extent(&self, path: &str) -> Option<(u32, u32)> {
+        self.image_extents.get(&trim_slashes(path)).copied()
     }
 
     fn is_symlink_escape(&self, path: &str) -> bool {

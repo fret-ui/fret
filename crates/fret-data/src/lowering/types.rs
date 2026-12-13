@@ -102,7 +102,7 @@ pub struct TypeGraph {
     controller_outputs: FxHashMap<(SourceSpan, SmolStr), TypeId>,
     authored_spans: BTreeMap<(u32, usize), SourceSpan>,
     context_defaults: Vec<Option<UiValue>>,
-    warnings: Vec<Diagnostic>,
+    warnings: Arc<[Diagnostic]>,
 }
 
 #[derive(Clone, Debug)]
@@ -907,14 +907,16 @@ pub(crate) fn registered_types(tags: &[CustomTagSpec]) -> Parsed<Arc<TypeGraph>>
 pub(crate) fn bundle_types(
     tags: &[CustomTagSpec],
     source: &crate::UiBlueprint,
-    host: &fret_compiler::HostTypes,
+    compilation: &crate::blueprint::source_compile::SourceCompilation,
 ) -> Parsed<Arc<TypeGraph>> {
     use fret_loader::*;
 
     let mut linker = Linker::default();
     link_registered_types(&mut linker, tags)?;
     verify_acyclic(&linker.graph, SourceSpan::default())?;
+    linker.graph.warnings = Arc::clone(&compilation.warnings);
 
+    let host = &compilation.host_types;
     let scalars = [
         (TY_BOOL_ID, "Bool", ValueKind::Bool),
         (TY_INT_ID, "Int", ValueKind::I64),

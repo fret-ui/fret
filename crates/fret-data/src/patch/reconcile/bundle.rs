@@ -19,7 +19,17 @@ impl UiBlueprint {
         package_root: &str,
         files: impl IntoIterator<Item = (String, Vec<u8>)>,
     ) -> Result<Self> {
-        let source = PackageSources::new(files);
+        Self::from_package_files_with_image_extents(package_root, files, std::iter::empty())
+    }
+
+    /// Compiles a captured package with host-resolved atlas sprite extents alongside its files.
+    /// Extents use the same package-rooted paths as the file snapshot.
+    pub fn from_package_files_with_image_extents(
+        package_root: &str,
+        files: impl IntoIterator<Item = (String, Vec<u8>)>,
+        image_extents: impl IntoIterator<Item = (String, (u32, u32))>,
+    ) -> Result<Self> {
+        let source = PackageSources::with_image_extents(files, image_extents);
         let output = compile_package(&source.fs, package_root, None, &CompileOptions::default());
         let mut compilation = source.compilation(&output, output.fretb.as_deref())?;
         compilation.global_sources = source_compile::globals::collect(
@@ -72,6 +82,13 @@ struct PackageSources {
 #[cfg(feature = "source")]
 impl PackageSources {
     fn new(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> Self {
+        Self::with_image_extents(files, std::iter::empty())
+    }
+
+    fn with_image_extents(
+        files: impl IntoIterator<Item = (String, Vec<u8>)>,
+        image_extents: impl IntoIterator<Item = (String, (u32, u32))>,
+    ) -> Self {
         let mut fs = MemoryPackageFs::new();
         let mut blueprint = UiBlueprint::default();
         let mut sources = BTreeMap::new();
@@ -85,6 +102,9 @@ impl PackageSources {
                 blueprint.source_snapshots.push(snapshot);
             }
             fs.insert_bytes(path, bytes);
+        }
+        for (path, extent) in image_extents {
+            fs.insert_asset_image_extent(path, extent);
         }
         Self {
             fs,

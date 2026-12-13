@@ -1,4 +1,5 @@
 mod admission;
+mod assets;
 mod compiler_ratchets;
 mod exemplars;
 mod fill_subset;

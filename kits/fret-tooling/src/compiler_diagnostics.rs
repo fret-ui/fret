@@ -5,6 +5,10 @@ use fret_data::{
     asset::AssetProvider,
     patch::{CompiledModule, CustomTagSpec},
 };
+use fret_syntax::{
+    SyntaxKind as K,
+    ast::{self, AstNode, Expr},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{ByteSpan, EditError, Source, TextEdit};
@@ -159,6 +163,18 @@ impl Diagnostic {
         self.help_only = true;
     }
 
+    fn set_compiler_suggestion(&mut self, suggestion: String, source: Option<&str>) {
+        if self.code == "E205"
+            && let Some(edit) = source.and_then(|text| size_bound_edit(text, self.span))
+        {
+            self.fix = Some(suggestion);
+            self.applicability = Some(Applicability::MachineApplicable);
+            self.edits.push(edit);
+        } else {
+            self.set_help(suggestion);
+        }
+    }
+
     /// Content revision for resolving a related span against the corresponding source.
     pub fn related_span_version(&self, related: &RelatedSpan) -> Option<&str> {
         if related.uri == self.uri {
@@ -230,6 +246,9 @@ impl Diagnostic {
             severity,
         );
         result.set_compiler_code(&diagnostic.code);
+        if let Some(suggestion) = diagnostic.suggestion {
+            result.set_compiler_suggestion(suggestion, source.map(Source::text));
+        }
         if let Some(source) = source {
             result.locate(source);
         }
@@ -257,6 +276,101 @@ impl Diagnostic {
             ));
         }
     }
+}
+
+pub(crate) fn size_bound_axis(property: &str) -> Option<&'static str> {
+    match property {
+        "min_w" | "max_w" => Some("w"),
+        "min_h" | "max_h" => Some("h"),
+        _ => None,
+    }
+}
+
+fn size_bound_edit(source: &str, span: ByteSpan) -> Option<TextEdit> {
+    use crate::semantic::bytes;
+
+    let parsed = fret_syntax::parse(source);
+    if !parsed.is_ok() {
+        return None;
+    }
+    let site = parsed.root().descendants().find(|node| {
+        matches!(node.kind(), K::Actual | K::Property) && bytes(node.range()) == span
+    })?;
+    let (key, value) = if let Some(actual) = ast::Actual::cast(site.clone()) {
+        let binding = actual.binding()?;
+        if binding.mode() != Some(ast::BindingMode::Read) {
+            return None;
+        }
+        (actual.key()?, binding.expression()?)
+    } else {
+        let property = ast::Property::cast(site.clone())?;
+        (property.key()?, property.value()?)
+    };
+    let mut parent = site.parent()?;
+    while parent.kind() == K::WhenBlock {
+        parent = parent.parent()?;
+    }
+    let node = ast::Node::cast(parent.parent()?.clone())?;
+    let property = key.identifier()?;
+    let axis = size_bound_axis(property.text())?;
+    let conflicts = |other: ast::SurfaceKey| {
+        other.syntax().range() != key.syntax().range()
+            && other.identifier().is_some_and(|identifier| {
+                let other = identifier.text();
+                other == axis
+                    || matches!(other, "size" | "skin")
+                    || size_bound_axis(other) == Some(axis)
+            })
+    };
+    if node.actuals().is_some_and(|actuals| {
+        actuals.spreads().next().is_some()
+            || actuals
+                .arguments()
+                .filter_map(|arg| arg.key())
+                .any(&conflicts)
+    }) || node.items().any(|item| {
+        if item.syntax().kind() == K::WhenBlock {
+            item.syntax()
+                .descendants()
+                .filter_map(ast::Property::cast)
+                .filter_map(|p| p.key())
+                .any(&conflicts)
+        } else {
+            ast::Property::cast(item.syntax().clone())
+                .and_then(|p| p.key())
+                .is_some_and(&conflicts)
+        }
+    }) {
+        return None;
+    }
+
+    let Expr::Literal(value) = value else {
+        return None;
+    };
+    let length = value
+        .value()
+        .filter(|token| token.kind() == K::NumCandidate)?;
+    let text = length.text();
+    let unit = text.find(|c: char| !(c.is_ascii_digit() || matches!(c, '_' | '.')))?;
+    let (number, unit) = text.split_at(unit);
+    if !matches!(unit, "dp" | "px" | "rem" | "vw" | "vh" | "vmin" | "vmax")
+        || !number.replace('_', "").parse::<f32>().ok()?.is_finite()
+    {
+        return None;
+    }
+    let clamp = if property.text().starts_with("min_") {
+        format!("clamp({text}, .fit, .unbounded)")
+    } else {
+        format!("clamp(0dp, .fit, {text})")
+    };
+    let key = bytes(property.range());
+    let value = bytes(length.range());
+    let separator = source.get(key.end..value.start)?;
+    Some(TextEdit {
+        start: key.start,
+        end: value.end,
+        replacement: format!("{axis}{separator}{clamp}"),
+    })
 }
 
 pub(crate) fn compiler_code(code: &str) -> &'static str {
@@ -323,9 +437,10 @@ pub fn check_error_with_file_uris(
 }
 
 fn adapt_source(diagnostic: &fret_data::Diagnostic, uri: &str, severity: Severity) -> Diagnostic {
+    let bytes = diagnostic.source().bytes();
     let mut result = Diagnostic::new(
         diagnostic.uri.as_deref().unwrap_or(uri),
-        Some(crate::sha256(diagnostic.source().bytes())),
+        Some(crate::sha256(bytes)),
         diagnostic.span.into(),
         diagnostic.message.clone(),
         severity,
@@ -334,6 +449,9 @@ fn adapt_source(diagnostic: &fret_data::Diagnostic, uri: &str, severity: Severit
     result.column = diagnostic.column;
     result.snippet = Some(diagnostic.snippet.to_string());
     apply_code_prefix(&mut result);
+    if let Some(suggestion) = &diagnostic.suggestion {
+        result.set_compiler_suggestion(suggestion.to_string(), std::str::from_utf8(bytes).ok());
+    }
     result
 }
 

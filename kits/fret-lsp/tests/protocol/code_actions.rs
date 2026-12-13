@@ -73,6 +73,41 @@ export component Main() {
 }
 
 #[tokio::test]
+async fn size_bound_code_action_applies_to_the_current_source_revision() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = uri(&directory.path().join("panel.fret"));
+    let source = "@fret(1)\r\nexport component Main() { row(/* 🦊 */ min_w: 24dp) }\r\n";
+    let mut lsp = Session::new(directory.path()).await;
+    lsp.open(&file, 1, source).await;
+    let issues = lsp.diagnostics(&file, Some(1)).await;
+    let [issue] = issues.as_slice() else { panic!("{issues:#?}"); };
+    assert_eq!(issue["code"], "E205");
+    let actions = |issue: &Value| json!({
+        "textDocument": {"uri": file}, "range": issue["range"],
+        "context": {"diagnostics": [issue], "only": ["quickfix"]}
+    });
+    let edits = lsp.request("textDocument/codeAction", actions(issue)).await;
+    assert_eq!(edits.as_array().unwrap().len(), 1, "{edits}");
+    let change = &edits[0]["edit"]["documentChanges"][0];
+    let from = "min_w: 24dp";
+    let start = source.find(from).unwrap();
+    let replacement = "w: clamp(24dp, .fit, .unbounded)";
+    let range = json!({"start": position(source, start), "end": position(source, start + from.len())});
+    assert_eq!(change["textDocument"], json!({"uri": file, "version": 1}));
+    assert_eq!(change["edits"], json!([{"range": range, "newText": replacement}]));
+    lsp.change(&file, 2, json!([{"range": range, "text": replacement}])).await;
+    lsp.expect_clean_diagnostics(&file, 2).await;
+
+    let conflicting = source.replace(from, "min_w: 24dp, size: 32dp");
+    lsp.replace_text(&file, 3, &conflicting).await;
+    let issues = lsp.diagnostics(&file, Some(3)).await;
+    let [issue] = issues.as_slice() else { panic!("{issues:#?}"); };
+    assert_eq!(issue["code"], "E205");
+    assert!(issue["message"].as_str().unwrap().contains("use `w: clamp(min, preferred, max)` instead"));
+    assert_eq!(lsp.request("textDocument/codeAction", actions(issue)).await, json!([]));
+}
+
+#[tokio::test]
 async fn beginner_diagnostics_distinguish_help_from_versioned_edits() {
     let directory = tempfile::tempdir().unwrap();
     let file = uri(&directory.path().join("panel.fret"));

@@ -1,9 +1,147 @@
+use std::path::Path;
+
+use fret_data::{asset::MemoryAssetProvider, parse_blueprint};
 use fret_tooling::{
-    Applicability, ByteSpan, Diagnostic, DocumentIndex, RelatedSpan, Source, TextEdit, apply_fixes,
+    Applicability, ByteSpan, Diagnostic, DocumentIndex, RelatedSpan, Severity, Source, TextEdit,
+    apply_fixes,
     catalog::{ProjectCatalog, TagScope},
+    check_blueprint, check_error,
+    project::{MemoryPackageFs, compile_project},
     source_diagnostics,
 };
 use serde_json::{Value, json};
+
+#[test]
+fn compiler_suggestions_reach_tooling_through_packages_and_blueprints() {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "app/fret.toml",
+        "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
+    );
+    for (body, code, severity, message, suggestion) in [
+        (
+            "row(min_w: 24dp, w: .fill)",
+            "E205",
+            Severity::Error,
+            "unknown built-in property `min_w`",
+            "use `w: clamp(min, preferred, max)` instead",
+        ),
+        (
+            r#"listbox { text("A"); text("B") }"#,
+            "stacked_frame_control_children",
+            Severity::Warning,
+            "unpositioned children of `listbox` share one frame cell",
+            "wrap the children in `row` or `col`, or position them explicitly",
+        ),
+    ] {
+        let source = format!("@fret(1)\nexport component Main() {{ {body} }}\n");
+        fs.insert_text("app/src/main.fret", &source);
+        let package =
+            compile_project(&fs, Path::new("app"), |path| path.display().to_string()).unwrap();
+        let standalone = match parse_blueprint(&source) {
+            Ok(blueprint) => {
+                check_blueprint(&blueprint, &mut MemoryAssetProvider::default(), &[]).1
+            }
+            Err(error) => check_error(&error, "main.fret", &[]),
+        };
+
+        for diagnostics in [package.diagnostics, standalone] {
+            let issue = diagnostics.iter().find(|item| item.code == code).unwrap();
+            assert_eq!(issue.severity, severity);
+            assert_eq!(issue.message, message);
+            assert_eq!(issue.help(), Some(suggestion));
+            let encoded = serde_json::to_value(issue).unwrap();
+            assert_eq!(encoded["fix"], suggestion);
+            assert_eq!(encoded["edits"], json!([]));
+        }
+    }
+}
+
+#[test]
+fn unambiguous_size_bounds_produce_versioned_edits_for_packages_and_blueprints() {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "app/fret.toml",
+        "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
+    );
+    for (body, from, to) in [
+        (
+            "row(min_w: 24dp, h: 30dp)",
+            "min_w: 24dp",
+            "w: clamp(24dp, .fit, .unbounded)",
+        ),
+        (
+            "row(max_w: 240dp)",
+            "max_w: 240dp",
+            "w: clamp(0dp, .fit, 240dp)",
+        ),
+        (
+            "row { when .hover { min_h /* keep */: 32dp } }",
+            "min_h /* keep */: 32dp",
+            "h /* keep */: clamp(32dp, .fit, .unbounded)",
+        ),
+        (
+            "row(max_h: 28px)",
+            "max_h: 28px",
+            "h: clamp(0dp, .fit, 28px)",
+        ),
+        (
+            "row { when .hover { max_h: 28dp } }",
+            "max_h: 28dp",
+            "h: clamp(0dp, .fit, 28dp)",
+        ),
+    ] {
+        let text = format!("@fret(1)\n// 🦊\nexport component Main() {{ {body} }}\n");
+        fs.insert_text("app/src/main.fret", &text);
+        let package =
+            compile_project(&fs, Path::new("app"), |path| path.display().to_string()).unwrap();
+        let error = parse_blueprint(&text).unwrap_err();
+        for diagnostics in [package.diagnostics, check_error(&error, "main.fret", &[])] {
+            let [issue] = diagnostics.as_slice() else {
+                panic!("{body}: {diagnostics:#?}");
+            };
+            assert_eq!(issue.code, "E205", "{body}: {issue:#?}");
+            assert_eq!(issue.applicability, Some(Applicability::MachineApplicable));
+            assert!(issue.help().is_none());
+            let start = text.find(from).unwrap();
+            assert_eq!(
+                issue.edits,
+                [TextEdit {
+                    start,
+                    end: start + from.len(),
+                    replacement: to.into()
+                }]
+            );
+            let source = Source::new(&issue.uri, &text);
+            let fixed = apply_fixes(&source, &diagnostics).unwrap();
+            assert_eq!(fixed.text(), text.replace(from, to));
+            assert!(parse_blueprint(fixed.text()).is_ok(), "{fixed:?}");
+        }
+    }
+}
+
+#[test]
+fn size_bounds_with_competing_slots_or_complex_values_keep_help() {
+    for (body, count) in [
+        ("row(min_w: 24dp, w: .fill)", 1),
+        ("row(max_w: 240dp) { when .hover { w: 30dp } }", 1),
+        ("row(min_h: 24dp, size: 30dp)", 1),
+        ("row(min_h: 24dp) { when .hover { h: 30dp } }", 1),
+        ("row(min_w: 24dp, max_w: 240dp)", 2),
+        ("row(max_h: max(24dp, 28dp))", 1),
+        ("row(min_w: -24dp)", 1),
+    ] {
+        let text = format!("@fret(1)\nexport component Main() {{ {body} }}\n");
+        let error = parse_blueprint(&text).unwrap_err();
+        let diagnostics = check_error(&error, "main.fret", &[]);
+        let bounds: Vec<_> = diagnostics
+            .iter()
+            .filter(|issue| issue.code == "E205" && issue.help().is_some())
+            .collect();
+        assert_eq!(bounds.len(), count, "{body}: {diagnostics:#?}");
+        assert!(bounds.iter().all(|issue| issue.edits.is_empty()));
+    }
+}
 
 #[test]
 fn diagnostics_keep_the_previous_json_shape_without_optional_fields() {

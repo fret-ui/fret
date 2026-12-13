@@ -3,6 +3,7 @@
 
 mod control_projection;
 pub(in crate::typecheck) mod events;
+mod frame_control;
 mod length_tokens;
 mod presentation_cost;
 mod rtl;
@@ -43,15 +44,25 @@ struct Lints<'a, 'd> {
 }
 
 impl Lints<'_, '_> {
-    fn emit(&mut self, rule: &str, node: &SyntaxNode, message: impl Into<String>) {
+    fn diagnostic(
+        &self,
+        rule: &str,
+        node: &SyntaxNode,
+        message: impl Into<String>,
+    ) -> Option<CompilerDiagnostic> {
         let range = node.range();
-        self.diagnostics.extend(CompilerDiagnostic::from_lint(
+        CompilerDiagnostic::from_lint(
             &self.manifest.lints,
             rule,
             self.path,
             Some((range.start, range.end)),
             message,
-        ));
+        )
+    }
+
+    fn emit(&mut self, rule: &str, node: &SyntaxNode, message: impl Into<String>) {
+        let diagnostic = self.diagnostic(rule, node, message);
+        self.diagnostics.extend(diagnostic);
     }
 
     fn in_repeated_scope(&self, node: &SyntaxNode) -> bool {
@@ -1152,6 +1163,9 @@ impl Lints<'_, '_> {
             layout.split = true;
         }
         let callee = component_call(source, node);
+        if callee.is_none() {
+            self.frame_control_children(node, &tag);
+        }
         layout.rtl = self.physical_node(
             node,
             callee.as_ref().map(|(_, component)| component),

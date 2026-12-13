@@ -566,7 +566,9 @@ fn unknown_member<'a>(
     }
     let (code, members) = match site.kind {
         D::Property => {
-            if canonical_descriptor_property(tag, &site.name).is_some() {
+            if canonical_descriptor_property(tag, &site.name).is_some()
+                || crate::compiler_diagnostics::size_bound_axis(&site.name).is_some()
+            {
                 return None;
             }
             (

@@ -279,7 +279,7 @@ impl CompiledModule {
         use crate::lowering::types;
         #[cfg(feature = "source")]
         let type_tables = if let Some(compiled) = &source.compilation {
-            types::bundle_types(custom_tags, &source, &compiled.host_types)?
+            types::bundle_types(custom_tags, &source, compiled)?
         } else {
             types::registered_types(custom_tags)?
         };
