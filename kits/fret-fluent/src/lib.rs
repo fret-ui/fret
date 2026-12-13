@@ -26,6 +26,7 @@ use unic_langid::{CharacterDirection, LanguageIdentifier, LanguageIdentifierErro
 
 pub use number::{FluentInteger, FluentUnsignedInteger};
 
+use number::resolver::{add_number_selector, rewrite_number_selectors};
 use number::{MAX_FRACTION_DIGITS, Number, NumberRules, number_function};
 use pattern::{Argument, Pattern, RenderOptions, invalid_fraction_option};
 
@@ -207,6 +208,9 @@ impl FluentCatalog {
         };
         let mut bundle = FluentBundle::new_concurrent(vec![language]);
         bundle.add_function("NUMBER", number_function)?;
+        if full_resolver {
+            add_number_selector(&mut bundle, rules.clone())?;
+        }
         bundle.set_formatter(Some(format_placeable));
         let mut catalog = Self {
             locale,
@@ -252,12 +256,14 @@ impl FluentCatalog {
         source: String,
     ) -> Result<(FluentResource, PatternUpdates), CatalogError> {
         let index = self.resource_count;
-        let resource =
+        let parse = |source| {
             FluentResource::try_new(source).map_err(|(_, errors)| CatalogError::Parse {
                 locale: self.locale.clone(),
                 index,
                 errors,
-            })?;
+            })
+        };
+        let resource = parse(source)?;
         let mut updates = Vec::new();
         for entry in resource.entries() {
             let (key, value, attrs) = match entry {
@@ -292,6 +298,13 @@ impl FluentCatalog {
             };
             updates.push((key.into(), compiled));
         }
+        let resource = if self.full_resolver
+            && let Some(source) = rewrite_number_selectors(&resource)
+        {
+            parse(source)?
+        } else {
+            resource
+        };
         Ok((resource, updates))
     }
 

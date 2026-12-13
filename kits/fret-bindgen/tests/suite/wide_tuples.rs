@@ -1,4 +1,4 @@
-use fret_bindgen::{BindingPayload, Options, generate};
+use fret_bindgen::{BindingPayload, Options, abi_signatures, generate};
 use fret_core::layout::Length;
 use fret_data::{ActionWireEnvelope, ActionWireError, DataStore, parse_blueprint};
 
@@ -91,4 +91,35 @@ fn wide_tuple_bindings_compile_and_keep_ordinal_wire_shapes() {
         BindingPayload::Tuple { source_type, rust_type }
             if source_type.ends_with("Size, )") && rust_type == "SamplesTuple"
     ));
+}
+
+#[test]
+fn a_wide_tuple_rust_rename_changes_existing_host_api_signatures() {
+    let options = Options::default();
+    let signatures = |source| {
+        let module = parse_blueprint(source).unwrap().compile(&[]).unwrap();
+        abi_signatures(&module, &options).unwrap()
+    };
+    let before = signatures(SOURCE);
+    let added = SOURCE.replace("extern samples:", "extern alpha: Thirteen\nextern samples:");
+    let after = signatures(&added);
+
+    let tuple = &before["type:SamplesTuple"];
+    assert!(tuple.starts_with("tuple (Int, "));
+    assert!(tuple.ends_with("field_12=::fret_core::layout::Length [Size]\n"));
+    assert_eq!(&after["type:AlphaTuple"], tuple);
+    assert!(!after.contains_key("type:SamplesTuple"));
+    for key in ["path:samples", "action:thirteen", "action:nested"] {
+        assert!(before[key].contains("SamplesTuple"), "{key}");
+        assert_eq!(
+            after[key],
+            before[key].replace("SamplesTuple", "AlphaTuple"),
+            "{key}"
+        );
+    }
+    for (key, signature) in &before {
+        if key.starts_with("host-action:") || key.starts_with("extern:") {
+            assert_eq!(&after[key], signature, "{key}");
+        }
+    }
 }

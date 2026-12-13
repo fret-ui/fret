@@ -88,17 +88,18 @@ guarantee during lookup.
 Compiled messages and attributes can contain text, variables, string and number
 literals, nested placeables, and selects using those values. They also accept
 `NUMBER($arg)` or `NUMBER(literal)` with literal options, including ordinal
-selects. Selects preserve Fluent's source-order matching for strings, exact
+selects. `NUMBER` uses the displayed precision for CLDR plural categories in both
+resolvers. Selects preserve Fluent's source-order matching for strings, exact
 numbers, and CLDR plural categories. Compilation accepts up to 100 placeables
 across a pattern and its branches. Dynamic arguments are borrowed at formatting
 time. Fractional plural operands use a fixed stack buffer.
 `FluentCatalog::with_full_resolver` also accepts patterns that require
 `FluentBundle::write_pattern`. This includes message and term references,
 host functions, more complex `NUMBER` calls, and patterns beyond the compilation
-limit. When the upstream resolver handles a select, it treats `FluentInteger`
-as a custom value and uses the select's default arm. Floats at or above `2^64`
-also retain the upstream resolver's plural-operand limit. Keep selectors over
-these values in compiled messages for exact matching.
+limit. The upstream resolver treats a bare `FluentInteger` selector as a custom
+value and uses the default arm. Bare float selectors also retain the upstream
+resolver's plural-operand limit. Wrap these selectors in `NUMBER` to use the
+same matching rules as compiled messages.
 With named arguments, Fluent 0.16 allocates its `FluentArgs` vector once per
 attempt. Number rendering, owned selector strings, function calls, resolver
 tracking, and errors can add allocations. A fallback through multiple catalogs

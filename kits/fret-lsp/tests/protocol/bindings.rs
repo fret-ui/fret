@@ -15,19 +15,33 @@ async fn binding_definitions_round_trip_and_keep_native_fret_locations() {
     fs::write(root.join("target/.fret-index.json"), BINDING_INDEX).unwrap();
     let mut lsp = Session::new(&root).await;
 
-    let reverse = lsp
-        .request_at(
-            "textDocument/definition",
-            &rust,
-            &hud_rust,
-            hud_rust.find("PLAYER_HP").unwrap(),
-        )
-        .await;
-    let hp = hud_fret.find("hp:").unwrap();
-    assert_eq!(reverse.as_array().unwrap().len(), 1);
-    assert_eq!(reverse[0]["uri"], fret.as_str());
-    assert_eq!(reverse[0]["range"]["start"], position(&hud_fret, hp));
-    assert_eq!(reverse[0]["range"]["end"], position(&hud_fret, hp + 2));
+    let symbols = [
+        ("hp", "PLAYER_HP", hud_fret.find("{hp:").unwrap() + 1),
+        ("cast", "Cast", hud_fret.find("cast()").unwrap()),
+        ("Hud", "HUD", hud_fret.find("Hud()").unwrap()),
+    ];
+    let location = |uri: &str, text: &str, name: &str| {
+        let start = text.find(name).unwrap();
+        json!({"uri": uri, "range": {
+            "start": position(text, start),
+            "end": position(text, start + name.len()),
+        }})
+    };
+    for (fret_name, rust_name, _) in symbols {
+        let reverse = lsp
+            .request_at(
+                "textDocument/definition",
+                &rust,
+                &hud_rust,
+                hud_rust.find(rust_name).unwrap(),
+            )
+            .await;
+        assert_eq!(
+            reverse,
+            json!([location(fret.as_str(), &hud_fret, fret_name)]),
+            "{rust_name}"
+        );
+    }
     let generated = hud_rust.find("PLAYER_HP").unwrap();
     for byte in [generated - 1, generated + "PLAYER_HP".len()] {
         assert!(
@@ -38,49 +52,19 @@ async fn binding_definitions_round_trip_and_keep_native_fret_locations() {
     }
 
     lsp.open(&fret, 1, &hud_fret).await;
-    let use_site = hud_fret.find("{hp:").unwrap() + 1;
-    let forward = lsp
-        .request_at("textDocument/definition", &fret, &hud_fret, use_site)
-        .await;
-    assert_eq!(forward.as_array().unwrap().len(), 2);
-    assert_eq!(forward[0], reverse[0]);
-    assert_eq!(forward[1]["uri"], rust.as_str());
-    assert_eq!(forward[1]["range"]["start"]["line"], 2);
-
-    let action = lsp
-        .request_at(
-            "textDocument/definition",
-            &fret,
-            &hud_fret,
-            hud_fret.find("cast()").unwrap(),
-        )
-        .await;
-    assert_eq!(action.as_array().unwrap().len(), 2);
-    assert_eq!(action[1]["uri"], rust.as_str());
-    let cast = hud_rust.find("Cast").unwrap();
-    assert_eq!(action[1]["range"]["start"], position(&hud_rust, cast));
-    assert_eq!(action[1]["range"]["end"], position(&hud_rust, cast + 4));
-
-    let entry = lsp
-        .request(
-            "textDocument/definition",
-            at(
-                &rust,
-                &hud_rust,
-                hud_rust.find("const HUD").unwrap() + "const ".len(),
-            ),
-        )
-        .await;
-    assert_eq!(entry.as_array().unwrap().len(), 1);
-    assert_eq!(entry[0]["uri"], fret.as_str());
-    assert_eq!(
-        entry[0]["range"]["start"],
-        position(&hud_fret, hud_fret.find("Hud()").unwrap())
-    );
-    assert_eq!(
-        entry[0]["range"]["end"],
-        position(&hud_fret, hud_fret.find("Hud()").unwrap() + 3)
-    );
+    for (fret_name, rust_name, use_site) in symbols {
+        let forward = lsp
+            .request_at("textDocument/definition", &fret, &hud_fret, use_site)
+            .await;
+        assert_eq!(
+            forward,
+            json!([
+                location(fret.as_str(), &hud_fret, fret_name),
+                location(rust.as_str(), &hud_rust, rust_name)
+            ]),
+            "{fret_name}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -324,7 +308,11 @@ async fn binding_definitions_use_live_overlays_and_discard_stale_anchors() {
     }
     let entry_site = at(&rust, &hud_rust, hud_rust.find("HUD").unwrap());
     let entry = lsp.request("textDocument/definition", entry_site).await;
-    assert_eq!(entry[0]["uri"], fret.as_str());
+    let hud = hud_fret.find("Hud()").unwrap();
+    assert_eq!(entry, json!([{"uri": fret, "range": {
+        "start": position(&hud_fret, hud),
+        "end": position(&hud_fret, hud + "Hud".len()),
+    }}]));
 
     fs::write(&index, BINDING_INDEX).unwrap();
     let renamed = hud_fret
@@ -336,7 +324,7 @@ async fn binding_definitions_use_live_overlays_and_discard_stale_anchors() {
             .await
             .is_null()
     );
-    lsp.replace_text(&fret, 3, hud_fret).await;
+    lsp.replace_text(&fret, 3, &hud_fret).await;
 
     let draft = format!("// unsaved\n{hud_rust}");
     lsp.notify(
@@ -359,7 +347,12 @@ async fn binding_definitions_use_live_overlays_and_discard_stale_anchors() {
     let forward = lsp
         .request("textDocument/definition", fret_site.clone())
         .await;
-    assert_eq!(forward[1]["range"]["start"]["line"], 3);
+    let generated = draft.find("PLAYER_HP").unwrap();
+    assert_eq!(forward.as_array().unwrap().len(), 2);
+    assert_eq!(forward[1], json!({"uri": rust, "range": {
+        "start": position(&draft, generated),
+        "end": position(&draft, generated + "PLAYER_HP".len()),
+    }}));
     let reverse = lsp
         .request_at(
             "textDocument/definition",
@@ -368,6 +361,9 @@ async fn binding_definitions_use_live_overlays_and_discard_stale_anchors() {
             draft.find("PLAYER_HP").unwrap(),
         )
         .await;
-    assert_eq!(reverse[0]["uri"], fret.as_str());
-    assert_eq!(reverse[0]["range"]["start"], fret_site["position"]);
+    assert_eq!(reverse, json!([{"uri": fret, "range": {
+        "start": fret_site["position"],
+        "end": position(&hud_fret, hud_fret.find("hp:").unwrap() + "hp".len()),
+    }}]));
+    assert_eq!(forward[0], reverse[0]);
 }

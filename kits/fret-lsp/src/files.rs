@@ -223,7 +223,8 @@ impl Files {
         let workspace = enclosing_workspace(root, Some(&self.boundary), |path| {
             read_text(&self.boundary, path)
         })
-        .and_then(|(_, manifest)| manifest);
+        .map(|(_, manifest)| manifest)
+        .transpose()?;
         read_manifest_with_workspace(source, workspace.as_ref())
     }
 

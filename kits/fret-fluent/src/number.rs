@@ -8,6 +8,8 @@ use fluent_bundle::{
 use intl_memoizer::{IntlLangMemoizer, concurrent};
 use intl_pluralrules::{PluralCategory, PluralRules, operands::PluralOperands};
 
+pub(crate) mod resolver;
+
 pub(crate) const MAX_FRACTION_DIGITS: usize = 20;
 
 fn bounded_fraction_digits(digits: Option<usize>) -> Option<usize> {
@@ -17,6 +19,14 @@ fn bounded_fraction_digits(digits: Option<usize>) -> Option<usize> {
 pub(crate) fn bound_fraction_options(options: &mut FluentNumberOptions) {
     options.minimum_fraction_digits = bounded_fraction_digits(options.minimum_fraction_digits);
     options.maximum_fraction_digits = bounded_fraction_digits(options.maximum_fraction_digits);
+}
+
+fn fraction_digits(options: &FluentNumberOptions) -> (usize, Option<usize>) {
+    let maximum = bounded_fraction_digits(options.maximum_fraction_digits);
+    let minimum = bounded_fraction_digits(options.minimum_fraction_digits)
+        .unwrap_or(0)
+        .min(maximum.unwrap_or(MAX_FRACTION_DIGITS));
+    (minimum, maximum)
 }
 
 /// An integer argument too wide for Fluent's `f64` number representation.
@@ -143,10 +153,7 @@ impl Number {
         out: &mut impl fmt::Write,
         options: &FluentNumberOptions,
     ) -> fmt::Result {
-        let maximum = bounded_fraction_digits(options.maximum_fraction_digits);
-        let minimum = bounded_fraction_digits(options.minimum_fraction_digits)
-            .unwrap_or(0)
-            .min(maximum.unwrap_or(MAX_FRACTION_DIGITS));
+        let (minimum, maximum) = fraction_digits(options);
         let fraction = match self {
             Self::Integer(number) => {
                 write!(out, "{number}")?;
@@ -201,9 +208,11 @@ impl Number {
         rules: &PluralRules,
         options: &FluentNumberOptions,
     ) -> Option<PluralCategory> {
+        let (minimum, maximum) = fraction_digits(options);
         let mut operands = match self {
             Self::Integer(number) => PluralOperands::from(number.unsigned_abs()),
             Self::Unsigned(number) => PluralOperands::from(number),
+            Self::Float(number) if !number.is_finite() => return None,
             Self::Float(number) if number.fract() == 0.0 => {
                 let absolute = number.abs();
                 let integer = if absolute < U64_LIMIT {
@@ -218,18 +227,14 @@ impl Number {
             }
             Self::Float(number) => {
                 let mut buffer = DecimalBuffer::default();
-                PluralOperands::try_from(buffer.format(number).ok()?).ok()?
+                PluralOperands::try_from(buffer.rounded(number, maximum).ok()?).ok()?
             }
         };
-        if let Some(digits) = bounded_fraction_digits(options.minimum_fraction_digits)
-            && digits > operands.v
-        {
-            if operands.f != 0 {
-                operands.f = operands
-                    .f
-                    .checked_mul(10_u64.checked_pow((digits - operands.v).try_into().ok()?)?)?;
-            }
-            operands.v = digits;
+        if minimum > operands.v {
+            let padded = u128::from(operands.f) * 10_u128.pow((minimum - operands.v) as u32);
+            operands.f = u64::try_from(padded)
+                .unwrap_or_else(|_| CLDR_PERIOD + (padded % u128::from(CLDR_PERIOD)) as u64);
+            operands.v = minimum;
         }
         rules.select(operands).ok()
     }
@@ -241,6 +246,10 @@ pub(crate) struct NumericLiteral {
 }
 
 impl NumericLiteral {
+    pub(crate) fn matches(&self, number: Number, options: &FluentNumberOptions) -> bool {
+        self.options == *options && self.number.matches(number)
+    }
+
     pub(crate) fn parse(value: &str) -> Option<Self> {
         if let Ok(integer) = value.parse::<i64>()
             && (integer != 0 || !value.starts_with('-'))
@@ -268,9 +277,9 @@ impl NumericLiteral {
 
 const U64_LIMIT: f64 = u64::MAX as f64;
 
-/// CLDR 37's generated rules compare `i` with small constants or take its
-/// residue modulo a divisor of one million. For larger integers, keep `i`
-/// beyond every literal range and preserve all of those residues.
+/// CLDR 37's generated rules compare `i` and `f` with small constants or take
+/// their residues modulo divisors of one million. When an operand cannot fit,
+/// keep it beyond every literal range and preserve all of those residues.
 const CLDR_PERIOD: u64 = 1_000_000;
 
 const DISPLAY_CAPACITY: usize = 384;
@@ -341,9 +350,23 @@ fn round_decimal_up(digits: &mut [u8]) -> bool {
     false
 }
 
+#[derive(Clone)]
 pub(crate) struct NumberRules {
     pub(crate) cardinal: PluralRules,
     pub(crate) ordinal: PluralRules,
+}
+
+pub(crate) fn plural_keyword(name: &str) -> Option<PluralCategory> {
+    use PluralCategory::*;
+    match name {
+        "zero" => Some(ZERO),
+        "one" => Some(ONE),
+        "two" => Some(TWO),
+        "few" => Some(FEW),
+        "many" => Some(MANY),
+        "other" => Some(OTHER),
+        _ => None,
+    }
 }
 
 impl NumberRules {

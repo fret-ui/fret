@@ -396,6 +396,29 @@ mod tests {
         "symbol":"hp","kind":"extern","rust_path":"hud.rs","rust_line":1}]}"#;
 
     #[test]
+    fn invalid_index_versions_and_records_are_ignored() {
+        assert!(parse_index("{").is_empty());
+        let mut index: Value = serde_json::from_str(r#"{
+            "version": 1,
+            "entries": [
+                {"fret_uri":"hud.fret","fret_offset":27,"symbol":"hp","kind":"extern","rust_path":"hud.rs","rust_line":3},
+                {"fret_uri":"hud.fret","fret_offset":52,"symbol":"cast","kind":"action","rust_path":"hud.rs","rust_line":7},
+                {"fret_uri":"hud.fret","fret_offset":97,"symbol":"HUD","kind":"component","rust_path":"hud.rs","rust_line":12}
+            ]
+        }"#).unwrap();
+        assert_eq!(parse_index(&index.to_string()).len(), 3);
+        index["version"] = Value::from(2);
+        assert_eq!(parse_index(&index.to_string()).len(), 0);
+        index["version"] = Value::from(1);
+
+        index["entries"][0]["rust_line"] = Value::from(0);
+        assert_eq!(parse_index(&index.to_string()).len(), 2);
+        index["entries"][1]["fret_offset"] = Value::from(-1);
+        index["entries"][2]["fret_offset"] = Value::from(-1);
+        assert_eq!(parse_index(&index.to_string()).len(), 0);
+    }
+
+    #[test]
     fn index_prefers_explicit_target_then_ancestor_cargo_target() {
         use std::fs;
 

@@ -707,7 +707,7 @@ fn read_package_manifest(
         });
         package.verify().map_err(|error| error.to_string())?;
         root.verify().map_err(|error| error.to_string())?;
-        workspace.and_then(|(_, workspace)| workspace)
+        workspace.map(|(_, workspace)| workspace).transpose()?
     } else {
         None
     };

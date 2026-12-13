@@ -550,6 +550,54 @@ literal_unpadded = { NUMBER(9.995, minimumFractionDigits: 0, maximumFractionDigi
 }
 
 #[test]
+fn number_selectors_use_rounded_and_padded_precision_in_both_resolvers() {
+    let source = r#"
+whole = { NUMBER($number, maximumFractionDigits: 0) ->
+    [one] { NUMBER($number, maximumFractionDigits: 0) } item
+   *[other] { NUMBER($number, maximumFractionDigits: 0) } items
+}
+padded = { NUMBER($number, minimumFractionDigits: 2, maximumFractionDigits: 1) ->
+    [one] { NUMBER($number, minimumFractionDigits: 2, maximumFractionDigits: 1) } item
+   *[other] { NUMBER($number, minimumFractionDigits: 2, maximumFractionDigits: 1) } items
+}
+exact = { NUMBER($number) ->
+    [9007199254740992] Even
+    [9007199254740993] Odd
+   *[other] Other
+}
+full-whole = { whole }
+full-padded = { padded }
+full-exact = { exact }
+"#;
+    let mut catalog = FluentCatalog::with_full_resolver("en", [source]).unwrap();
+    catalog.set_use_isolating(false);
+    let localizer = FluentLocalizer::new(catalog);
+    let mut out = String::with_capacity(32);
+    for (key, number, expected) in [
+        ("whole", UiValue::F64(1.2), "1 item"),
+        ("whole", UiValue::F64(0.9), "1 item"),
+        ("padded", UiValue::F64(0.96), "1.0 items"),
+        ("exact", UiValue::I64(9_007_199_254_740_992), "Even"),
+        ("exact", UiValue::U64(9_007_199_254_740_993), "Odd"),
+    ] {
+        let args = [("number", number)];
+        out.clear();
+        let measured = allocation_counter::measure(|| {
+            write(&localizer, message(key), &args, &mut out).unwrap();
+        });
+        assert_eq!(measured.bytes_total, 0, "{key}");
+        assert_eq!(measured.count_total, 0, "{key}");
+        assert_eq!(out, expected, "{key}");
+        let reference = format!("full-{key}");
+        assert_eq!(
+            render(&localizer, message(&reference), &args),
+            expected,
+            "{reference}"
+        );
+    }
+}
+
+#[test]
 fn number_passes_the_original_value_and_options_to_custom_formatters() {
     fn formatter<M: MemoizerKind>(value: &FluentValue<'_>, _: &M) -> Option<String> {
         let FluentValue::Number(number) = value else {

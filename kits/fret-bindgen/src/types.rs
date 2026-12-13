@@ -23,6 +23,10 @@ pub(super) struct Codec {
 }
 
 impl Codec {
+    pub fn abi_signature(&self) -> String {
+        format!("{} [{}]", self.rust, self.signature)
+    }
+
     pub fn encode(&self) -> String {
         self.encoder("false")
     }
@@ -317,6 +321,7 @@ impl<'a> Codecs<'a> {
             String::from("(")
         };
         let mut signature = String::from("(");
+        let mut members = String::new();
         let mut encode = format!("{OPTION}::Some({VALUE}::List([");
         let mut decode = format!(
             "let {VALUE}::List(fields) = value else {{ return {OPTION}::None }};\nif fields.len() != {count} {{ return {OPTION}::None; }}\n{OPTION}::Some("
@@ -335,6 +340,7 @@ impl<'a> Codecs<'a> {
             let member = if named {
                 let field = format!("field_{index}");
                 let _ = writeln!(self.code, "    pub {field}: {},", child.rust);
+                let _ = writeln!(members, "{field}={}", child.abi_signature());
                 let _ = write!(decode, "{field}: ");
                 field
             } else {
@@ -344,9 +350,12 @@ impl<'a> Codecs<'a> {
             let _ = write!(encode, "{}(value.{member})?, ", child.encoder("WIRE"));
             let _ = write!(decode, "{}(&fields[{index}])?, ", child.decoder("WIRE"));
         }
+        signature.push(')');
         if named {
             self.code.push_str("}\n");
             decode.push_str("})");
+            self.signatures
+                .insert(rust.clone(), format!("tuple {signature}\n{members}"));
         } else {
             rust.push(')');
             decode.push_str("))");
@@ -357,7 +366,6 @@ impl<'a> Codecs<'a> {
                 rust = alias;
             }
         }
-        signature.push(')');
         encode.push_str("].into()))");
         self.emit(
             id,
@@ -510,7 +518,9 @@ impl<'a> Codecs<'a> {
             let _ = writeln!(
                 signature,
                 "{}:{}={}",
-                field.source, field.ident, field.ty.signature
+                field.source,
+                field.ident,
+                field.ty.abi_signature()
             );
             let _ = write!(encode, "{}(field_{index})?, ", field.ty.encode());
         }

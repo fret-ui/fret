@@ -109,6 +109,52 @@ export theme light for Palette {
 }
 
 #[test]
+fn package_facades_report_invalid_lints_in_the_nearest_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("team/palette/src")).unwrap();
+    fs::write(root.join("fret.toml"), "[workspace]\nmembers = ['team']\n").unwrap();
+    let workspace = root.join("team/fret.toml");
+    fs::write(
+        &workspace,
+        "[workspace]\nmembers = ['palette']\n[workspace.lints]\nunknown_lint = 'deny'\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("team/palette/fret.toml"),
+        "[package]\nname = '@vendor/palette'\nversion = '1.0.0'\nrole = 'library'\n[exports]\n'.' = 'src/theme.fret'\n'./colors' = 'src/theme.fret'\n[lints]\nworkspace = true\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("team/palette/src/theme.fret"),
+        "@fret(1)\nexport tokens Palette { surface { base: Color = #ffffff } }\n",
+    )
+    .unwrap();
+
+    let workspace = workspace.canonicalize().unwrap();
+    let error = format!(
+        "{}: E608: unknown lint or lint group `unknown_lint` in [lints]",
+        workspace.display()
+    );
+    for uri in ["@vendor/palette", "@vendor/palette/colors"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_fret"))
+            .current_dir(root)
+            .args([
+                "tokens",
+                "fret-to-dtcg",
+                uri,
+                "--package",
+                "@vendor/palette=team/palette",
+            ])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{uri}");
+        assert!(stderr.contains(&error), "{uri}: {stderr}");
+    }
+}
+
+#[test]
 fn wcag_option_applies_to_text_in_every_theme() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();

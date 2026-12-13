@@ -20,7 +20,7 @@ use fret_data::{
     asset::{AssetBytes, AssetProvider, LoadOutcome, MemoryAssetProvider, load_blueprint},
     frame::{SurfaceFrame, SurfaceFrameInput},
     parse_blueprint,
-    patch::MountOptions,
+    patch::{MountDelta, MountOptions},
 };
 use fret_game::{
     combat::{CombatFeed, DamageNumberEvent, DamageNumberMotion, DamageNumberPool, FeedLane},
@@ -818,6 +818,37 @@ fn mount_binding_rejects_foreign_trees_and_releases_removed_parts() {
     })
     .unwrap();
     assert!(!health.project_resource(&mut ui.tree, bar.project()));
+}
+
+#[test]
+fn resource_fill_rebinding_does_not_allocate_when_occupants_are_unchanged() {
+    let bar = ResourceBar::new(
+        0.5,
+        0.0,
+        TrailDecay::Linear {
+            units_per_second: 1.0,
+        },
+    );
+    let (mut ui, _) = hud(&bar);
+    let mut health = attach(&mut ui, "health");
+    let fill = node(&ui, "current");
+    let delta = MountDelta {
+        props_changed: vec![fill],
+        ..MountDelta::default()
+    };
+    assert!(health.project_resource(&mut ui.tree, bar.project()));
+    let painted = ui.tree.paint_bounds(fill).unwrap();
+    ui.with_mount(|tree, store, _, mounted| {
+        health.sync(tree, store, mounted, &delta).unwrap();
+        let (_, allocations) = measure_allocations(|| {
+            for _ in 0..120 {
+                health.sync(tree, store, mounted, &delta).unwrap();
+            }
+        });
+        assert_eq!(allocations, 0);
+        assert_eq!(tree.paint_bounds(fill), Some(painted));
+    })
+    .unwrap();
 }
 
 #[test]

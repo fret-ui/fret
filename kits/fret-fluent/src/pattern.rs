@@ -8,7 +8,10 @@ use intl_pluralrules::PluralCategory;
 
 use crate::{
     FormatError,
-    number::{MAX_FRACTION_DIGITS, Number, NumberRules, NumericLiteral, bound_fraction_options},
+    number::{
+        MAX_FRACTION_DIGITS, Number, NumberRules, NumericLiteral, bound_fraction_options,
+        plural_keyword,
+    },
 };
 
 pub(crate) fn invalid_fraction_option(pattern: &ast::Pattern<&str>) -> Option<&'static str> {
@@ -291,7 +294,7 @@ impl Expression {
                         let mut category = None;
                         variants.iter().find(|variant| match &variant.key {
                             VariantKey::Number(key) => {
-                                &key.options == number_options && number.matches(key.number)
+                                key.matches(number, number_options)
                             }
                             VariantKey::Identifier(_, Some(key)) => category
                                 .get_or_insert_with(|| number.select(options.rules.for_type(number_options.r#type), number_options))
@@ -404,18 +407,5 @@ impl Resolved<'_> {
                 .write(out, &Scope::new(bundle, None, None))?,
         }
         Ok(())
-    }
-}
-
-fn plural_keyword(name: &str) -> Option<PluralCategory> {
-    use PluralCategory::*;
-    match name {
-        "zero" => Some(ZERO),
-        "one" => Some(ONE),
-        "two" => Some(TWO),
-        "few" => Some(FEW),
-        "many" => Some(MANY),
-        "other" => Some(OTHER),
-        _ => None,
     }
 }

@@ -180,7 +180,7 @@ impl DockChromeState {
         });
         let previous = state.scroll_offset;
         state.scroll_offset = (previous + delta).clamp(0.0, strip.max_scroll_offset);
-        (state.scroll_offset - previous).abs() > 1e-3
+        state.scroll_offset != previous
     }
 
     pub fn ensure_tab_visible(
@@ -206,9 +206,7 @@ impl DockChromeState {
             return false;
         }
         let next = (popup.scroll_offset + delta).clamp(0.0, menu.max_scroll_offset);
-        let changed = (next - popup.scroll_offset).abs() > 1e-3;
-        popup.scroll_offset = next;
-        changed
+        std::mem::replace(&mut popup.scroll_offset, next) != next
     }
 
     /// Solves a read-only snapshot of the surface and its chrome.

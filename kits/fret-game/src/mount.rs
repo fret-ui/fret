@@ -89,11 +89,11 @@ enum PaintParts {
     Slots(Vec<SlotPart>),
 }
 
-#[derive(Default)]
-struct PaintOccupant<'a> {
+#[derive(Debug, Default)]
+struct SlotOccupant {
     carrier: bool,
     retained_carrier: bool,
-    text: Option<&'a SlotText>,
+    text_slot: Option<usize>,
 }
 
 impl PaintParts {
@@ -164,48 +164,27 @@ impl PaintParts {
         Ok(Self::Slots(slots))
     }
 
-    fn occupants(&self) -> HashMap<OccupantId, PaintOccupant<'_>> {
-        match self {
-            Self::Fills(fills) => fills
-                .iter()
-                .map(|&fill| {
-                    (
-                        fill,
-                        PaintOccupant {
-                            carrier: true,
-                            ..Default::default()
-                        },
-                    )
-                })
-                .collect(),
-            Self::Slots(slots) => {
-                let mut occupants = HashMap::<_, PaintOccupant<'_>>::with_capacity(slots.len());
-                for slot in slots {
-                    occupants.entry(slot.carrier).or_default().carrier = true;
-                    if let Some(text) = &slot.text {
-                        occupants
-                            .entry(text.occupant)
-                            .or_default()
-                            .text
-                            .get_or_insert(text);
-                    }
-                }
-                occupants
-            }
-        }
-    }
-
     fn release(
         &self,
         tree: &mut UiTree,
         channel: fret_core::AttrChannel,
-        next: &mut HashMap<OccupantId, PaintOccupant<'_>>,
+        next: Option<&Self>,
+        occupants: &mut HashMap<OccupantId, SlotOccupant>,
         combat_feed: bool,
     ) {
         let mut release_carrier = |part: OccupantId, opacity| {
-            if let Some(retained) = next.get_mut(&part).filter(|binding| binding.carrier) {
-                retained.retained_carrier = true;
-            } else if part.is_live_in(tree) {
+            let retained = match next {
+                Some(Self::Fills(fills)) => fills.contains(&part),
+                Some(Self::Slots(_)) => occupants
+                    .get_mut(&part)
+                    .filter(|binding| binding.carrier)
+                    .is_some_and(|binding| {
+                        binding.retained_carrier = true;
+                        true
+                    }),
+                None => false,
+            };
+            if !retained && part.is_live_in(tree) {
                 paint(tree, part, Affine2d::IDENTITY, opacity);
                 tree.clear_state_attr_channel(part.node, channel);
                 if combat_feed {
@@ -227,7 +206,12 @@ impl PaintParts {
                     if !text.written.load(Ordering::Relaxed) || !text.occupant.is_live_in(tree) {
                         continue;
                     }
-                    if let Some(retained) = next.get(&text.occupant).and_then(|part| part.text) {
+                    if let Some(Self::Slots(slots)) = next
+                        && let Some(index) = occupants
+                            .get(&text.occupant)
+                            .and_then(|part| part.text_slot)
+                        && let Some(retained) = &slots[index].text
+                    {
                         retained.written.store(true, Ordering::Relaxed);
                     } else {
                         let _ = tree.set_text_decorative_fixed(text.occupant.node, "");
@@ -305,6 +289,7 @@ pub struct GameHudMount {
     parts: MountedParts,
     projector: ControlProjector,
     paint_parts: Option<PaintParts>,
+    slot_occupants: HashMap<OccupantId, SlotOccupant>,
 }
 
 impl GameHudMount {
@@ -353,6 +338,7 @@ impl GameHudMount {
             parts,
             projector,
             paint_parts: Some(paint_parts),
+            slot_occupants: HashMap::new(),
         })
     }
 
@@ -394,13 +380,31 @@ impl GameHudMount {
             let next = PaintParts::read(tree, store, mounted, &self.parts, self.spec);
             let channel = self.projector.channel();
             let combat_feed = self.spec.tag == COMBAT_FEED.tag;
-            let mut occupants = next.as_ref().map(PaintParts::occupants).unwrap_or_default();
+            self.slot_occupants.clear();
+            if let Ok(PaintParts::Slots(slots)) = &next {
+                for (index, slot) in slots.iter().enumerate() {
+                    self.slot_occupants.entry(slot.carrier).or_default().carrier = true;
+                    if let Some(text) = &slot.text {
+                        self.slot_occupants
+                            .entry(text.occupant)
+                            .or_default()
+                            .text_slot
+                            .get_or_insert(index);
+                    }
+                }
+            }
             if let Some(old) = self.paint_parts.take() {
-                old.release(tree, channel, &mut occupants, combat_feed);
+                old.release(
+                    tree,
+                    channel,
+                    next.as_ref().ok(),
+                    &mut self.slot_occupants,
+                    combat_feed,
+                );
             }
             if combat_feed && let Ok(PaintParts::Slots(slots)) = &next {
                 for slot in slots {
-                    if !occupants[&slot.carrier].retained_carrier {
+                    if !self.slot_occupants[&slot.carrier].retained_carrier {
                         project_feed_slot(tree, channel, slot.carrier, false);
                     }
                 }
@@ -418,7 +422,8 @@ impl GameHudMount {
                 parts.release(
                     tree,
                     channel,
-                    &mut HashMap::new(),
+                    None,
+                    &mut self.slot_occupants,
                     self.spec.tag == COMBAT_FEED.tag,
                 );
             }

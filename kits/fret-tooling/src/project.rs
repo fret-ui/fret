@@ -104,19 +104,25 @@ pub fn enclosing_workspace(
     package: &Path,
     boundary: Option<&Path>,
     mut read: impl FnMut(&Path) -> Option<String>,
-) -> Option<(PathBuf, Option<WorkspaceManifest>)> {
+) -> Option<(PathBuf, Result<WorkspaceManifest, String>)> {
     let boundary = boundary.or_else(|| package.ancestors().last())?;
     for ancestor in package
         .ancestors()
         .take_while(|path| path.starts_with(boundary))
     {
-        let Some(source) = read(&ancestor.join(MANIFEST_FILENAME)) else {
+        let manifest = ancestor.join(MANIFEST_FILENAME);
+        let Some(source) = read(&manifest) else {
             continue;
         };
         match read_workspace_manifest(&source) {
-            Ok(Some(workspace)) => return Some((ancestor.to_owned(), Some(workspace))),
+            Ok(Some(workspace)) => return Some((ancestor.to_owned(), Ok(workspace))),
             Ok(None) => {}
-            Err(_) => return Some((ancestor.to_owned(), None)),
+            Err(error) => {
+                return Some((
+                    ancestor.to_owned(),
+                    Err(format!("{}: {error}", manifest.display())),
+                ));
+            }
         }
     }
     None
@@ -684,6 +690,51 @@ mod tests {
         assert_eq!(package.lints, workspace.lints);
         assert!(read_workspace_manifest(PACKAGE).unwrap().is_none());
         assert_eq!(read_manifest(PACKAGE).unwrap().name, "widgets");
+    }
+
+    #[test]
+    fn nearest_workspace_retains_its_directory_and_manifest_error() {
+        let outer = Path::new("outer");
+        let inner = outer.join("inner");
+        let package = inner.join("widgets");
+        let inner_manifest = inner.join(MANIFEST_FILENAME);
+        let outer_manifest = outer.join(MANIFEST_FILENAME);
+        let package_manifest = package.join(MANIFEST_FILENAME);
+        let lookup = |source: &str| {
+            enclosing_workspace(&package, Some(outer), |path| {
+                if path == inner_manifest {
+                    Some(source.to_owned())
+                } else if path == outer_manifest {
+                    Some("[workspace]\nmembers = ['inner']\n".into())
+                } else if path == package_manifest {
+                    Some(format!("{PACKAGE}[lints]\nworkspace = true\n"))
+                } else {
+                    None
+                }
+            })
+            .unwrap()
+        };
+
+        let (directory, valid) = lookup("[workspace]\nmembers = ['widgets']\n");
+        assert_eq!(directory, inner);
+        assert_eq!(valid.unwrap().members, ["widgets"]);
+
+        let invalid =
+            "[workspace]\nmembers = ['widgets']\n[workspace.lints]\nunknown_lint = 'deny'\n";
+        let (directory, result) = lookup(invalid);
+        assert_eq!(directory, inner);
+        assert_eq!(
+            result.unwrap_err(),
+            format!(
+                "{}: {}",
+                inner_manifest.display(),
+                read_workspace_manifest(invalid).unwrap_err()
+            )
+        );
+
+        let (directory, valid) = lookup(PACKAGE);
+        assert_eq!(directory, outer);
+        assert_eq!(valid.unwrap().members, ["inner"]);
     }
 
     #[test]

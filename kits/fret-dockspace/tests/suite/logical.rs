@@ -182,6 +182,22 @@ fn wheel_deltas_accumulate_and_clamp_against_one_solved_snapshot() {
                 expected,
             );
         }
+        for _ in 0..2048 {
+            assert_eq!(
+                input.pointer_scroll(
+                    &mut chrome,
+                    &geometry,
+                    center(bounds),
+                    [0.0, 1.0 / 1024.0],
+                    CLEAR
+                ),
+                (PointerRoute::Dock, true),
+            );
+        }
+        assert_eq!(
+            offset(&solve(&dock, &mut chrome, &mut titles, &mut text, 320.0)),
+            2.0
+        );
     }
 }
 
