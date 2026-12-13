@@ -17,6 +17,97 @@ const BLUE: [u8; 4] = [0, 0, 255, 255];
 const WHITE: [u8; 4] = [255; 4];
 
 #[test]
+fn registered_nearest_clamps_fractional_and_reversed_uvs_at_base_level() {
+    use fret_cpu::{CpuSampler, CpuTexture, CpuTextureFilter, CpuUiRenderer};
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut gpu = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut cpu = CpuUiRenderer::new();
+    let id = TextureId(1);
+    let base = [
+        WHITE,
+        RED,
+        GREEN,
+        BLUE,
+        [255, 0, 255, 255],
+        [0, 255, 255, 255],
+        [255, 255, 0, 255],
+        WHITE,
+    ];
+    let coarse = [WHITE; 4];
+    let base_bytes = base.as_flattened();
+    cpu.register_texture(
+        id,
+        CpuTexture::from_rgba8(8, 1, base_bytes)
+            .unwrap()
+            .with_sampler(CpuSampler {
+                filter: CpuTextureFilter::Nearest,
+                ..Default::default()
+            }),
+    );
+    let mut list = DrawList::new();
+    for (row, draw) in [DrawList::push_sprite, DrawList::push_external_texture_paint]
+        .into_iter()
+        .enumerate()
+    {
+        for (col, (u0, u1)) in [(0.2, 0.8), (0.8, 0.2)].into_iter().enumerate() {
+            draw(
+                &mut list,
+                Rect::new(8.0 + 16.0 * col as f32, 8.0 + 16.0 * row as f32, 8.0, 4.0),
+                id,
+                UvRect {
+                    u0,
+                    u1,
+                    ..UvRect::FULL
+                },
+                Color::WHITE,
+                TexturePaint::default(),
+            );
+        }
+    }
+    let expected = render_cpu(&mut cpu, &list, 1.0);
+    for y in [9, 25] {
+        for (x, texel) in [1, 2, 3, 3, 4, 4, 5, 6].into_iter().enumerate() {
+            assert_eq!(at(&expected, 8 + x as u32, y), base[texel]);
+            assert_eq!(at(&expected, 31 - x as u32, y), base[texel]);
+        }
+    }
+    let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
+    let mut state = gpu.create_pass_state();
+    for levels in [&[base_bytes][..], &[base_bytes, coarse.as_flattened()]] {
+        gpu.register_external_texture(
+            id,
+            fret_wgpu::upload_srgb_sprite(
+                &device,
+                &queue,
+                None,
+                [8, 1],
+                levels,
+                TextureSamplerDesc::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        gpu.prepare(&mut state, &queue, &list, target, SURFACE)
+            .unwrap();
+        let actual = render_pixels(
+            &device,
+            &queue,
+            &gpu,
+            &state,
+            [projection()],
+            (target, None),
+        );
+        write_diff(
+            &format!("registered-nearest-{}-mip", levels.len()),
+            &actual,
+            &expected,
+        );
+        assert!(actual == expected, "{} mip level(s)", levels.len());
+    }
+}
+
+#[test]
 fn fitted_sprite_and_background_match_cpu_at_half_open_pixel_centers() {
     use fret_cpu::{CpuTexture, CpuUiRenderer};
     use fret_render::{BgImageRomTemplate, PaintInkRef, PaintTemplateId, PaintThemeContextId};

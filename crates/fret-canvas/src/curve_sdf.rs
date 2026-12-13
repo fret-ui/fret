@@ -170,14 +170,25 @@ impl SdfCurveInstance {
             tangents[1].filter(|_| end == second),
         ];
         let cubic = offset(sub(end, start), sub(first, second), 3.0);
-        // At a stationary end the fitted control is a quarter third difference from
-        // the endpoint. Projecting it onto the inward ray adds at most half that error.
-        let error = QUADRATIC_ERROR + if constraints == [None; 2] { 0.0 } else { 0.125 };
-        let pieces = ((error * cubic[0].hypot(cubic[1]) * physical_scale(scale_factor) / ERROR_PX)
+        let third_difference = cubic[0].hypot(cubic[1]);
+        let constrained = constraints != [None; 2];
+        // The ray projection can move the fitted control by a quarter of the piece's
+        // third difference. Reserve another 1/32 of it for a positive handle.
+        let error = QUADRATIC_ERROR + if constrained { 0.140625 } else { 0.0 };
+        let pieces = ((error * third_difference * physical_scale(scale_factor) / ERROR_PX)
             .cbrt()
             .ceil() as u32)
             .clamp(1, MAX_PIECES);
-        stroke_distance(points, pieces, radius, tangents, constraints, self.cap == 2) as f32
+        let min_handle = third_difference / (32.0 * f64::from(pieces).powi(3));
+        stroke_distance(
+            points,
+            pieces,
+            radius,
+            tangents,
+            constraints,
+            min_handle,
+            self.cap == 2,
+        ) as f32
     }
 
     /// Tests a surface-local point against the stroke with optional extra logical-pixel slop.
@@ -219,6 +230,7 @@ fn stroke_distance(
     radius: f64,
     tangents: [Option<Wide>; 2],
     constraints: [Option<Wide>; 2],
+    min_handle: f64,
     square: bool,
 ) -> f64 {
     let endpoints = [points[0], points[3]];
@@ -231,7 +243,7 @@ fn stroke_distance(
     for (endpoint, tangent) in endpoints.into_iter().zip(tangents) {
         best = best.min(cap_distance(endpoint, tangent, radius, extension));
     }
-    best = interior_distance(points, pieces, radius, best, constraints, None);
+    best = interior_distance(points, pieces, radius, best, constraints, min_handle, None);
 
     // A visible cap face can be the nearest boundary from inside the stroke.
     // Test the projection on the finite face so a fold covering it has no AA seam.
@@ -245,7 +257,15 @@ fn stroke_distance(
         let other = 1 - index;
         let other_distance = cap_distance(projected[3 * other], tangents[other], radius, extension);
         if other_distance >= 0.0
-            && interior_distance(projected, pieces, radius, 0.0, constraints, Some(index)) >= 0.0
+            && interior_distance(
+                projected,
+                pieces,
+                radius,
+                0.0,
+                constraints,
+                min_handle,
+                Some(index),
+            ) >= 0.0
         {
             best = plane;
         }
@@ -291,6 +311,7 @@ fn interior_distance(
     radius: f64,
     mut best: f64,
     constraints: [Option<Wide>; 2],
+    min_handle: f64,
     cap_face: Option<usize>,
 ) -> f64 {
     let mut start = points[0];
@@ -302,12 +323,20 @@ fn interior_distance(
         if piece == 0
             && let Some(tangent) = constraints[0]
         {
-            control = offset(start, tangent, dot(sub(control, start), tangent).max(0.0));
+            control = offset(
+                start,
+                tangent,
+                dot(sub(control, start), tangent).max(min_handle),
+            );
         }
         if piece + 1 == pieces
             && let Some(tangent) = constraints[1]
         {
-            control = offset(end, tangent, dot(sub(control, end), tangent).max(0.0));
+            control = offset(
+                end,
+                tangent,
+                dot(sub(control, end), tangent).max(min_handle),
+            );
         }
         // A subdivision point is an interior candidate only if both sides can minimize distance.
         if piece != 0 && incoming <= 0.0 && dot(start, sub(control, start)) >= 0.0 {

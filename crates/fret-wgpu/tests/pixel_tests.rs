@@ -326,7 +326,7 @@ fn folded_curve_cap_distances_match_the_wgsl_oracle() {
         compilation_options: Default::default(),
         cache: None,
     });
-    const CASES: u32 = 24;
+    const CASES: u32 = 32;
     let size = u64::from(CASES) * size_of::<u32>() as u64;
     let output = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
@@ -519,6 +519,141 @@ fn unorm_surface_composites_in_linear_light_with_or_without_an_srgb_view() {
             ));
         } else {
             admitted.unwrap();
+        }
+    }
+}
+
+#[test]
+fn transparent_unorm_presentation_matches_cpu_and_targets_only_the_base_mip() {
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+    use fret_render::DamageRegion;
+    use fret_wgpu::{SdrPresentationAlpha, submit_checked};
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut cpu = CpuUiRenderer::new();
+    let mut list = DrawList::new();
+    list.push(quad(
+        Rect::new(16.0, 16.0, 64.0, 96.0),
+        Color::from_linear(1.0, 1.0, 1.0, 0.5),
+    ));
+    list.push(quad(
+        Rect::new(64.0, 40.0, 48.0, 48.0),
+        Color::from_linear(1.0, 0.0, 0.0, 0.5),
+    ));
+    let fonts = font_resolver(|_| None);
+    for (name, authored_clear) in [
+        ("transparent", Color::TRANSPARENT),
+        (
+            "translucent-clear",
+            Color::from_linear(0.25, 0.5, 0.75, 0.5),
+        ),
+    ] {
+        cpu.set_clear_color(authored_clear);
+        let mut expected = vec![[0; 4]; (SIDE * SIDE) as usize];
+        cpu.render(
+            &list,
+            CpuTarget {
+                pixels: expected.as_flattened_mut(),
+                width: SIDE,
+                height: SIDE,
+                stride: SIDE as usize * 4,
+                scale_factor: 1.0,
+                format: CpuPixelFormat::Rgba8Srgb,
+            },
+            DamageRegion::FULL,
+            &fonts,
+        )
+        .unwrap();
+        for [r, g, b, a] in &mut expected {
+            for channel in [r, g, b] {
+                *channel = ((u16::from(*channel) * u16::from(*a) + 127) / 255) as u8;
+            }
+        }
+        let alpha = f64::from(authored_clear.a);
+        let clear = wgpu::Color {
+            r: f64::from(authored_clear.r) * alpha,
+            g: f64::from(authored_clear.g) * alpha,
+            b: f64::from(authored_clear.b) * alpha,
+            a: alpha,
+        };
+        for format in [FORMAT, wgpu::TextureFormat::Bgra8Unorm] {
+            let output = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Transparent multi-mip UNORM presentation fixture"),
+                size: wgpu::Extent3d {
+                    width: SIDE,
+                    height: SIDE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 2,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[format.add_srgb_suffix()],
+            });
+            let mut state = renderer
+                .create_sdr_surface_pass_state_with_alpha(
+                    format,
+                    [SIDE; 2],
+                    true,
+                    SdrPresentationAlpha::Premultiplied,
+                )
+                .unwrap();
+            assert_eq!(
+                state.sdr_surface_format(),
+                Some(wgpu::TextureFormat::Rgba16Float)
+            );
+            renderer
+                .prepare(
+                    &mut state,
+                    &queue,
+                    &list,
+                    PassTargetKey::new(format),
+                    SURFACE,
+                )
+                .unwrap();
+            let mut encoder = device.create_command_encoder(&Default::default());
+            renderer
+                .render_screen_to_texture_with_slots(
+                    &state,
+                    &mut encoder,
+                    &output,
+                    clear,
+                    |_, _| {},
+                )
+                .unwrap();
+            let readback = copy_pixels(&device, &mut encoder, &output);
+            let submission = pollster::block_on(submit_checked(&device, &queue, encoder)).unwrap();
+            let mut actual: Vec<[u8; 4]> = read_pixels(&device, submission, &readback);
+            if format == wgpu::TextureFormat::Bgra8Unorm {
+                for pixel in &mut actual {
+                    pixel.swap(0, 2);
+                }
+            }
+            if authored_clear == Color::TRANSPARENT {
+                assert_eq!(at(&actual, 0, 0), [0; 4]);
+                assert!(
+                    at(&actual, 32, 32)
+                        .into_iter()
+                        .all(|v| v.abs_diff(128) <= 1)
+                );
+            }
+            let diff = actual
+                .iter()
+                .zip(&expected)
+                .map(|(gpu, cpu)| std::array::from_fn(|i| gpu[i].abs_diff(cpu[i])))
+                .collect::<Vec<_>>();
+            paint_slots::write_parity_artifacts(
+                &format!("sdr-{name}-{format:?}"),
+                &actual,
+                &expected,
+                &diff,
+            );
+            assert!(
+                diff.iter().flatten().all(|&delta| delta <= 1),
+                "{name}, {format:?}"
+            );
         }
     }
 }
@@ -3057,6 +3192,10 @@ fn huge_glyphs_share_a_bounded_raster_without_shrinking_the_draw() {
 fn one_atlas_page_packs_four_maximum_size_square_glyphs() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    renderer.set_glyph_atlas_budget(fret_wgpu::atlas::GlyphAtlasBudget {
+        max_pages: 1,
+        ..Default::default()
+    });
     let mut state = renderer.create_pass_state();
     let font = font_test_data::AHEM;
     let glyphs = ['A', 'B', 'C', 'D'].map(|ch| positioned_glyph(font, ch, 512, 8.0, 100.0));

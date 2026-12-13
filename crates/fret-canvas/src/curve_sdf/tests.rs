@@ -108,6 +108,29 @@ fn stationary_non_collinear_cubic_keeps_ink_inside_its_end_caps() {
 }
 
 #[test]
+fn steep_cubic_with_a_stationary_endpoint_keeps_its_cap_tangent() {
+    let mut points = [[0.0, 0.0], [0.0, 0.0], [1.0, 0.0], [27.0, 24.0]];
+    for _ in 0..2 {
+        for (cap, outside_x) in [(StrokeLineCap::Butt, -0.5), (StrokeLineCap::Square, -2.5)] {
+            let stroke = SdfCurveInstance::new(points, 4.0, cap, Color::WHITE).unwrap();
+            for scale in [0.5, 1.0, 2.0, 4.0] {
+                let inside = stroke.signed_distance([0.5, -1.5], scale);
+                let outside = stroke.signed_distance([outside_x, -1.5], scale);
+                assert!(
+                    (inside - (-0.419_395)).abs() < 0.001,
+                    "{points:?}, {cap:?}, {scale}: {inside}"
+                );
+                assert!(
+                    (outside - 0.5).abs() < 0.001,
+                    "{points:?}, {cap:?}, {scale}: {outside}"
+                );
+            }
+        }
+        points.reverse();
+    }
+}
+
+#[test]
 fn diagonal_collinear_cubic_matches_the_segment_caps() {
     let points = [[0.0, 0.0], [0.0, 0.0], [0.2, 0.2], [24.0, 24.0]];
     let query = [-1.5, -0.5];

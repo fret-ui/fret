@@ -366,9 +366,14 @@ fn glyph_scale_animation_reuses_one_distance_field_per_glyph() {
     let sdf_layout =
         super::resources::sampled_texture_layout(&device, wgpu::TextureViewDimension::D2Array);
     let mut atlas = GlyphAtlas::new(&layout, &sdf_layout, &sampler);
-    atlas.set_budget(GlyphAtlasBudget {
+    let budget = GlyphAtlasBudget {
         max_pages: 2,
         max_bytes: 2 * 1024 * 1024,
+    };
+    // Seed one coverage page and leave the second slot for the distance-field phase.
+    atlas.set_budget(GlyphAtlasBudget {
+        max_pages: 1,
+        ..budget
     });
     let revision = atlas.revision();
     let scope = FontScope::new(1, 0);
@@ -404,6 +409,7 @@ fn glyph_scale_animation_reuses_one_distance_field_per_glyph() {
     };
     assert_ne!(prepare_frame(&mut atlas, 0, Some(source)), 0);
     assert_eq!(atlas.page_count(), 1);
+    atlas.set_budget(budget);
     let mut rasterizations = atlas.rasterizations;
     let mut upload_frames = 1;
     for frame in 1..FRAMES {

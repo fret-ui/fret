@@ -1,5 +1,5 @@
 use fret_render::{Color, ColorTransfer, Rect, SurfaceMapping};
-use fret_wgpu::{PassTargetKey, UiPassState, WgpuUiRenderer};
+use fret_wgpu::{PassTargetKey, SdrPresentationAlpha, UiPassState, WgpuUiRenderer};
 
 use super::{GpuError, SharedGpuContext, gpu::checked_surface_configuration, gpu_error};
 
@@ -257,8 +257,18 @@ fn select_srgb_view(
     config: &mut wgpu::SurfaceConfiguration,
     supported: impl FnOnce(wgpu::TextureFormat) -> bool,
 ) {
-    if let Some(format) = unorm_srgb_view(config.format).filter(|format| supported(*format)) {
+    if presentation_alpha(config) == SdrPresentationAlpha::Opaque
+        && let Some(format) = unorm_srgb_view(config.format).filter(|format| supported(*format))
+    {
         config.view_formats.push(format);
+    }
+}
+
+fn presentation_alpha(config: &wgpu::SurfaceConfiguration) -> SdrPresentationAlpha {
+    use wgpu::CompositeAlphaMode as Alpha;
+    match config.alpha_mode {
+        Alpha::PreMultiplied | Alpha::Inherit => SdrPresentationAlpha::Premultiplied,
+        _ => SdrPresentationAlpha::Opaque,
     }
 }
 
@@ -318,6 +328,57 @@ mod tests {
                     Some(format.add_srgb_suffix())
                 }
                 .as_slice()
+            );
+        }
+    }
+
+    #[test]
+    fn unorm_clear_matches_the_composition_attachment_and_alpha_mode() {
+        let mut caps = capabilities();
+        caps.formats = vec![Format::Bgra8Unorm];
+        let (mut config, _) = config_from_capabilities(
+            &caps,
+            [800, 600],
+            4096,
+            GpuOptions::default(),
+            &wgpu::DisplayHdrInfo::default(),
+        )
+        .unwrap();
+        let color = Color::from_linear(0.25, 0.5, 1.0, 0.5);
+        let expected = wgpu::Color {
+            r: 0.125,
+            g: 0.25,
+            b: 0.5,
+            a: 0.5,
+        };
+        for (mode, alpha, format) in [
+            (
+                Alpha::Opaque,
+                SdrPresentationAlpha::Opaque,
+                Format::Bgra8UnormSrgb,
+            ),
+            (
+                Alpha::PreMultiplied,
+                SdrPresentationAlpha::Premultiplied,
+                Format::Rgba16Float,
+            ),
+            (
+                Alpha::Inherit,
+                SdrPresentationAlpha::Premultiplied,
+                Format::Rgba16Float,
+            ),
+        ] {
+            config.alpha_mode = mode;
+            config.view_formats.clear();
+            select_srgb_view(&mut config, |_| true);
+            assert_eq!(presentation_alpha(&config), alpha);
+            assert_eq!(
+                config.view_formats.as_slice(),
+                format.is_srgb().then_some(format).as_slice()
+            );
+            assert_eq!(
+                presentation_clear(color, &config, Some(format), 1.0),
+                expected
             );
         }
     }
@@ -516,7 +577,12 @@ fn presentation_pass(
         .contains(&config.format.add_srgb_suffix());
     let extended_linear = config.color_space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear;
     let mut pass = renderer
-        .create_sdr_surface_pass_state(config.format, [config.width, config.height], srgb_view)
+        .create_sdr_surface_pass_state_with_alpha(
+            config.format,
+            [config.width, config.height],
+            srgb_view,
+            presentation_alpha(config),
+        )
         .unwrap_or_else(|| {
             native_pass(renderer, config.format, extended_linear, calibration.white)
         });
@@ -527,11 +593,13 @@ fn presentation_pass(
 fn presentation_clear(
     color: Color,
     config: &wgpu::SurfaceConfiguration,
+    sdr_format: Option<wgpu::TextureFormat>,
     white: f32,
 ) -> wgpu::Color {
-    let linear = config.color_space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear
-        || unorm_srgb_view(config.format).is_some();
-    window_clear(color, config.format, linear, white)
+    let format = sdr_format.unwrap_or(config.format);
+    let extended_linear = config.color_space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear
+        || sdr_format == Some(wgpu::TextureFormat::Rgba16Float);
+    window_clear(color, format, extended_linear, white)
 }
 
 #[derive(Debug)]
@@ -566,6 +634,7 @@ impl WindowGpu {
         if self.config.format != config.format
             || self.config.color_space != config.color_space
             || self.config.view_formats != config.view_formats
+            || presentation_alpha(&self.config) != presentation_alpha(&config)
         {
             self.pass = presentation_pass(&gpu.renderer, &config, calibration);
         } else {
@@ -573,8 +642,12 @@ impl WindowGpu {
             self.pass
                 .set_sdr_surface_extent([config.width, config.height]);
         }
-        self.clear_color =
-            presentation_clear(policy.options.clear_color, &config, calibration.white);
+        self.clear_color = presentation_clear(
+            policy.options.clear_color,
+            &config,
+            self.pass.sdr_surface_format(),
+            calibration.white,
+        );
         self.paper_white = calibration.white;
         self.config = config;
         Ok(true)
@@ -730,8 +803,12 @@ impl WindowGpu {
         policy: SwapchainPolicy,
     ) -> Self {
         let pass = presentation_pass(&gpu.renderer, &config, calibration);
-        let clear_color =
-            presentation_clear(policy.options.clear_color, &config, calibration.white);
+        let clear_color = presentation_clear(
+            policy.options.clear_color,
+            &config,
+            pass.sdr_surface_format(),
+            calibration.white,
+        );
         Self {
             pass,
             surface,

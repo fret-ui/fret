@@ -159,6 +159,13 @@ pub(crate) struct Sprite<'a> {
 impl Sprite<'_> {
     pub(crate) fn sample(&self, point: [f32; 2]) -> Pixel {
         let size = self.texture.size().map(|value| value as f32);
+        let mut sampler = self.texture.sampler;
+        let mut paint = self.paint;
+        if paint.sampling == TextureSampling::Nearest || sampler.filter == CpuTextureFilter::Nearest
+        {
+            paint.sampling = TextureSampling::Nearest;
+            sampler.filter = CpuTextureFilter::Nearest;
+        }
         let uv = if self.external {
             let [x, y] = point;
             let unit = [
@@ -167,15 +174,9 @@ impl Sprite<'_> {
             ];
             self.uv.interpolate(unit)
         } else {
-            let Some(uv) = map_sprite_local_to_uv(
-                point,
-                self.bounds,
-                self.uv,
-                self.fit,
-                size,
-                self.paint,
-                false,
-            ) else {
+            let Some(uv) =
+                map_sprite_local_to_uv(point, self.bounds, self.uv, self.fit, size, paint, false)
+            else {
                 return [0.0; 4];
             };
             uv
@@ -184,17 +185,13 @@ impl Sprite<'_> {
             return [0.0; 4];
         }
         let uv = if self.external {
-            match self.paint.sampling {
+            match paint.sampling {
                 TextureSampling::Linear => linear_region_uv(uv, self.uv, size),
                 TextureSampling::Nearest => nearest_region_uv(uv, self.uv, size),
             }
         } else {
             uv
         };
-        let mut sampler = self.texture.sampler;
-        if self.paint.sampling == TextureSampling::Nearest {
-            sampler.filter = CpuTextureFilter::Nearest;
-        }
         let texel = self.texture.sample(uv, sampler);
         let tint = premultiply(self.tint);
         std::array::from_fn(|i| texel[i] * tint[i])
