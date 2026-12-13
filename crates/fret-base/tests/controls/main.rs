@@ -13,7 +13,7 @@ mod external_timeline_scrubber;
 mod family1_forms_ranges;
 mod family2_collections;
 mod family3_overlays_feedback;
-mod family4_menus_toolbars;
+mod family4;
 mod family5_disclosure_choices;
 mod family6_virtual_collections;
 mod feedback;

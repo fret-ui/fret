@@ -20,8 +20,7 @@ use super::{
     environment, focus, mount, navigate, node, present, set, silent, store, take_trigger,
 };
 
-#[path = "paint_probe.rs"]
-mod paint_probe;
+use crate::paint_probe;
 
 #[test]
 fn stat_diff_card_keeps_complete_headers_and_deltas_when_text_scale_doubles() {

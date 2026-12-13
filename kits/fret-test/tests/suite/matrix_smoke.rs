@@ -1415,7 +1415,7 @@ fn run_expanded_case(
             file.to_owned()
         };
         uri = format!("{package}/src/{module}");
-        let source = crate::package_fixtures::source(&uri);
+        let source = crate::package_fixtures::source(&uri).replace("\r\n", "\n");
         assert_eq!(source.matches(editor_head).count(), 1);
         parked_source = source.replace(editor_head, &format!("{editor_head} caret_blink_ms: 0,"));
         official_files.push((uri.as_str(), parked_source.as_str()));

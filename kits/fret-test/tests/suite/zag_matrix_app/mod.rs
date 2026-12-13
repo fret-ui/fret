@@ -20,17 +20,11 @@ use fret_data::{
 };
 use fret_test::{Finder, FretTester};
 
-#[path = "zag_matrix_app/collections.rs"]
 mod collections;
-#[path = "zag_matrix_app/forms.rs"]
 mod forms;
-#[path = "zag_matrix_app/live_access.rs"]
 mod live_access;
-#[path = "zag_matrix_app/navigation.rs"]
 mod navigation;
-#[path = "zag_matrix_app/overlays.rs"]
 mod overlays;
-#[path = "zag_matrix_app/ranges.rs"]
 mod ranges;
 
 const SIZE: (f32, f32) = (480.0, 360.0);
@@ -280,6 +274,3 @@ impl Projection {
         frame(ui);
     }
 }
-
-#[path = "../../fret-ui-assets/tests/fixtures/packages.rs"]
-mod package_fixtures;
