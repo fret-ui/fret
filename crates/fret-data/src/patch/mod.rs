@@ -220,9 +220,7 @@ data_records! {
         manifest: manifest::ManifestGraph,
         choreography: choreography::Compiled,
         has_compositing: bool,
-        #[cfg(feature = "source")]
         bundle: Option<crate::runtime::FretBundle>,
-        #[cfg(feature = "source")]
         bundle_entries: std::collections::BTreeMap<SmolStr, Span>,
     }
     [] enum Template { Source(usize), Checking, Compiled(usize) }
@@ -516,7 +514,6 @@ pub struct MountAdmissionOptions {
     /// Optional compatibility policy for schema reads.
     pub schema_compat: Option<Arc<SchemaCompatPolicy>>,
     /// Host material bindings for the compiled App.
-    #[cfg(feature = "source")]
     pub materials: Vec<crate::runtime::BundleMaterialBinding>,
 }
 
@@ -546,7 +543,6 @@ impl MountOptions {
     }
 
     /// Supplies the host's reflected `@material` bindings for this mount.
-    #[cfg(feature = "source")]
     pub fn with_materials(
         self,
         materials: Vec<crate::runtime::BundleMaterialBinding>,

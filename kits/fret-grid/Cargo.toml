@@ -16,6 +16,7 @@ fret-data.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+fret-data = { workspace = true, features = ["source"] }
 fret-render.workspace = true
 fret-inspector.workspace = true
 fret-table = { path = "../fret-table" }

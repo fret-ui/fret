@@ -91,7 +91,6 @@ impl MountedBlueprint {
         mode: ApplyMode<'_, '_>,
         presence: Option<&mut PresenceSettlement<'_>>,
     ) -> Checked<FlushStats> {
-        #[cfg(feature = "source")]
         if self.mounted_bundle.is_some() {
             return self.apply_bundle(
                 tree,
@@ -149,8 +148,7 @@ impl MountedBlueprint {
         prepared: PreparedApply,
     ) -> (FlushStats, SmallVec<[NodeId; 4]>) {
         let PreparedApply {
-            #[cfg(feature = "source")]
-                bundle: _,
+            bundle: _,
             replacement,
             container_sites,
             themes,

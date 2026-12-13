@@ -197,11 +197,12 @@ pub(crate) fn compile_document<'a>(
     snapshot: impl Fn(&str) -> Option<(u32, &'a Arc<SourceSnapshot>)>,
 ) -> Parsed<SourceCompilation> {
     let output = fret_compiler::compile_package(fs, "", None, &CompileOptions::default());
-    finish_compilation(output, snapshot)
+    finish_compilation(&output, output.fretb.as_deref(), snapshot)
 }
 
 pub(crate) fn finish_compilation<'a>(
-    output: fret_compiler::CompileOutput,
+    output: &fret_compiler::CompileOutput,
+    bytes: Option<&[u8]>,
     snapshot: impl Fn(&str) -> Option<(u32, &'a Arc<SourceSnapshot>)>,
 ) -> Parsed<SourceCompilation> {
     let mut errors = Vec::new();
@@ -213,22 +214,22 @@ pub(crate) fn finish_compilation<'a>(
         path,
         span,
         message,
-    } in output.diagnostics
+    } in &output.diagnostics
     {
         let range = span.unwrap_or_default();
         let message = format!("{code}: {message}");
-        let source = snapshot(&path);
+        let source = snapshot(path);
         let location = source_span(
             source.map_or(0, |(id, _)| id),
             range.0 as usize,
             range.1.saturating_sub(range.0) as usize,
         );
-        if severity == Severity::Error && primary.is_none() {
+        if *severity == Severity::Error && primary.is_none() {
             primary = Some(invalid(location, message.clone()));
         }
         if let Some((_, source)) = source {
             let diagnostic = Diagnostic::new(Arc::clone(source), location, message, None);
-            if severity == Severity::Error {
+            if *severity == Severity::Error {
                 errors.push(diagnostic);
             } else {
                 warnings.push(diagnostic);
@@ -239,7 +240,7 @@ pub(crate) fn finish_compilation<'a>(
         error.diagnostics = errors;
         return Err(error);
     }
-    let bytes = output.fretb.ok_or_else(|| {
+    let bytes = bytes.ok_or_else(|| {
         invalid(
             SourceSpan::default(),
             "compiler did not emit an ABI v1 App bundle",
@@ -247,31 +248,31 @@ pub(crate) fn finish_compilation<'a>(
     })?;
     let row_templates = output
         .row_templates
-        .into_iter()
+        .iter()
         .filter_map(|entry| {
             let (file_id, _) = snapshot(&entry.path)?;
             Some((
-                (file_id, SmolStr::new(entry.reference)),
-                SmolStr::new(entry.rom_entry),
+                (file_id, SmolStr::new(&entry.reference)),
+                SmolStr::new(&entry.rom_entry),
             ))
         })
         .collect();
     let internal_row_entries = output
         .internal_row_entries
-        .into_iter()
+        .iter()
         .map(SmolStr::new)
         .collect();
     let icons: Arc<[([u8; 16], fret_render::Icon)]> = output
         .icon_assets
-        .into_iter()
-        .filter_map(|(digest, bytes)| Some((digest, fret_render::Icon::from_svg_bytes(&bytes)?)))
+        .iter()
+        .filter_map(|(digest, bytes)| Some((*digest, fret_render::Icon::from_svg_bytes(bytes)?)))
         .collect();
     Ok(SourceCompilation {
         bytes: bytes.into(),
         warnings,
         standalone_file: None,
         declarations: Arc::default(),
-        host_types: output.host_types,
+        host_types: output.host_types.clone(),
         node_sources: NodeSources::new(&output.node_sources, &snapshot),
         emit_spans: output
             .emit_sources

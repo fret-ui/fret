@@ -84,7 +84,7 @@ fret-canvas = { version = "0.1.0", path = "../../crates/fret-canvas", optional =
 fret-compiler = { version = "0.1.0", path = "../../crates/fret-compiler", optional = true }
 fret-core = { version = "0.1.0", path = "../../crates/fret-core", optional = true }
 fret-cpu = { version = "0.1.0", path = "../../crates/fret-cpu", optional = true }
-fret-data = { version = "0.1.0", path = "../../crates/fret-data", optional = true }
+fret-data = { version = "0.1.0", path = "../../crates/fret-data", default-features = false, features = ["hot-reload"], optional = true }
 fret-game = { version = "0.1.0", path = "../../kits/fret-game", optional = true }
 fret-loader = { version = "0.1.0", path = "../../crates/fret-loader", optional = true }
 fret-render = { version = "0.1.0", path = "../../crates/fret-render", optional = true }

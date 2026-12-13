@@ -131,7 +131,6 @@ impl MountedBundle {
         .unwrap_or(false)
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn collect_closing_layers(
         &self,
         tree: &UiTree,

@@ -1,0 +1,18 @@
+@fret(1)
+extern readonly shown: Bool
+extern readonly message: String
+
+export component Main() {
+    col &gate { text &detail("Ready") }
+}
+
+export component Presence() {
+    dialog &dialog(open: shown) {
+        row &panel as export part content { text &caption(message) }
+    }
+}
+
+export component Row() {
+    state label: String = ""
+    text &label(label)
+}

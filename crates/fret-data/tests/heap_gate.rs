@@ -5,11 +5,14 @@ use fret_core::layout::{
     AxisSizing, ContainerTopology, EdgeInsets, LayoutPass, Length, ViewportMetrics,
 };
 use fret_core::{NodeId, NodeKind, NodeStyle, UiAction, UiTree};
+#[cfg(feature = "hot-reload")]
 use fret_data::asset::{
     AssetBytes, AssetUri, LoadOutcome, MemoryAssetProvider, load_blueprint_with_sources,
 };
-use fret_data::patch::{MountOptions, patch_blueprint};
-use fret_data::{BlueprintNode, DataStore, SourceSpan, SourceStore, parse_blueprint};
+use fret_data::patch::MountOptions;
+use fret_data::{BlueprintNode, DataStore, SourceSpan, parse_blueprint};
+#[cfg(feature = "hot-reload")]
+use fret_data::{SourceStore, patch::patch_blueprint};
 use fret_render::{Color, DrawList};
 use fret_syntax::{TextEdit, TextRange, parse, reparse_incremental};
 use slotmap::Key;
@@ -466,6 +469,7 @@ fn large_animation_steps_publish_terminal_emits_once() {
     }
 }
 
+#[cfg(feature = "hot-reload")]
 #[test]
 fn mount_releases_previous_asset_revision() {
     let mut provider = MemoryAssetProvider::default();

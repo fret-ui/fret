@@ -90,7 +90,6 @@ impl PublishedValue {
 }
 
 impl MountedBundle {
-    #[cfg(feature = "source")]
     pub(crate) fn set_transition_value(
         &mut self,
         tree: &mut UiTree,
@@ -198,7 +197,6 @@ impl MountedBundle {
         }
         self.refresh_transition_node(tree, store, index).is_ok()
     }
-    #[cfg(feature = "source")]
     #[doc(hidden)]
     pub fn visit_pending_control_bindings(
         &self,
@@ -211,7 +209,6 @@ impl MountedBundle {
         }
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn control_binding_readers(
         &self,
     ) -> rustc_hash::FxHashMap<PathId, Vec<(NodeId, SmolStr)>> {
@@ -260,7 +257,6 @@ impl MountedBundle {
         readers
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn property_is_bound(&self, id: NodeId, name: &str) -> bool {
         self.node_index(id).is_some_and(|index| {
             let node = &self.nodes[index];
@@ -277,7 +273,6 @@ impl MountedBundle {
         })
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn control_property_names(&self, id: NodeId) -> impl Iterator<Item = &str> + '_ {
         let captured = self.properties.get(&id);
         let control = self
@@ -296,7 +291,6 @@ impl MountedBundle {
                     .map(|sample| sample.key.as_str()),
             )
     }
-    #[cfg(feature = "source")]
     pub(crate) fn virtual_row(
         &self,
         tree: &UiTree,
@@ -306,7 +300,6 @@ impl MountedBundle {
         Some((&row.adapter, row.generation, &row.occupant.key))
     }
 
-    #[cfg(feature = "source")]
     fn virtual_row_root(
         &self,
         tree: &UiTree,
@@ -320,7 +313,6 @@ impl MountedBundle {
         self.virtual_row_roots.get(&index)
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn virtual_cell_region(
         &self,
         tree: &UiTree,
@@ -329,7 +321,6 @@ impl MountedBundle {
         self.virtual_row_root(tree, node)?.region
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn node_write_bindings(
         &self,
         node: NodeId,
@@ -340,7 +331,6 @@ impl MountedBundle {
             .filter_map(|(_, channel)| self.resolve_channel(channel))
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn virtual_write_scope(
         &self,
         tree: &UiTree,
@@ -366,7 +356,6 @@ impl MountedBundle {
         )
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn virtual_viewport_snapshot(
         &self,
         node: NodeId,
@@ -380,7 +369,6 @@ impl MountedBundle {
         self.virtual_adapters.get(adapter)
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn authored_row_key(&self, store: &DataStore, node: NodeId) -> Option<u64> {
         let mut instance = self
             .nodes

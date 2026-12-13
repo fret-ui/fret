@@ -453,7 +453,6 @@ impl MountedBundle {
             staging,
             plan,
             events: None,
-            #[cfg(feature = "source")]
             anchors: Default::default(),
         }))
     }
@@ -465,7 +464,6 @@ impl MountedBundle {
             staging,
             mut plan,
             events,
-            #[cfg(feature = "source")]
             anchors,
         }: PreparedReload,
         tree: &mut UiTree,
@@ -593,7 +591,6 @@ impl MountedBundle {
             }
             ids.insert(staged_node, node.node);
         }
-        #[cfg(feature = "source")]
         for (staged, anchor) in anchors.into_inner().unwrap_or_else(PoisonError::into_inner) {
             if let Some(&live) = ids.get(&staged) {
                 let _ = anchor.set(live);

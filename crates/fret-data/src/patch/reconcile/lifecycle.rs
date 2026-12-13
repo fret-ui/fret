@@ -27,7 +27,6 @@ impl MountedBlueprint {
                 Ok(FlushStats::default())
             };
         }
-        #[cfg(feature = "source")]
         if self.mounted_bundle.is_some() {
             return self
                 .apply_bundle(tree, store, None, Default::default(), Some(settle))
@@ -85,7 +84,6 @@ impl MountedBlueprint {
     }
 
     pub(super) fn retire_handle(&mut self, tree: &mut UiTree) {
-        #[cfg(feature = "source")]
         {
             self.mounted_bundle = None;
             self.bundle_nodes.clear();
@@ -214,7 +212,6 @@ impl MountedBlueprint {
         container: NodeId,
         module: &CompiledModule,
     ) -> ThemeStack {
-        #[cfg(feature = "source")]
         if let Some(mount) = &self.mounted_bundle {
             let themes = mount.row_theme_names(container);
             if module.bundle().is_some() {
@@ -244,7 +241,6 @@ impl MountedBlueprint {
             .cloned()
             .chain(scoped)
             .filter(|name| {
-                #[cfg(feature = "source")]
                 if module.bundle().is_some() {
                     return true;
                 }
@@ -259,7 +255,6 @@ impl MountedBlueprint {
         store: &DataStore,
         overrides: impl IntoIterator<Item = &'a SmolStr, IntoIter: Clone>,
     ) -> Option<ThemeStack> {
-        #[cfg(feature = "source")]
         if self.mounted_bundle.is_some() {
             return None;
         }

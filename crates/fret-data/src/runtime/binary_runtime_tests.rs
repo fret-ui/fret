@@ -1,0 +1,223 @@
+use fret_core::{
+    NodeId, NodeKind, UiTree,
+    behaviors::{Layer, LayerKind},
+};
+
+use crate::{
+    DataStore, UiValue, VirtualRowPool,
+    frame::EditSettlement,
+    patch::{
+        CompiledModule, ControllerCandidate, ControllerProjections, CustomTagSpec, MountPublication,
+    },
+    schema::{ControlPortSpec, PartSpec, PortKind, PortPhase, PropSpec, PropType},
+};
+
+use super::{BundleMountOptions, FretBundle, MountedBundle};
+
+const IMAGE: &[u8] = include_bytes!("binary_runtime.fretb");
+
+fn bundle() -> FretBundle {
+    FretBundle::from_fretb(IMAGE, &Default::default()).unwrap()
+}
+
+#[cfg(feature = "source")]
+#[test]
+fn fixture_matches_its_source() {
+    let source = include_str!("binary_runtime.fret");
+    let module = crate::parse_blueprint(source)
+        .unwrap()
+        .compile(&[DIALOG])
+        .unwrap();
+    assert_eq!(module.fretb_bytes(), Some(IMAGE));
+}
+
+#[test]
+fn bundle_frame_settles_dormant_children_before_publication() {
+    struct Controller {
+        gate: NodeId,
+        mounted: bool,
+        preparations: usize,
+    }
+
+    impl MountPublication for Controller {
+        fn pending_bundle(&self, _: &UiTree, _: &DataStore, _: &MountedBundle) -> bool {
+            true
+        }
+
+        fn prepare_bundle_controller(
+            &mut self,
+            _: &mut DataStore,
+            _: &MountedBundle,
+            candidate: ControllerCandidate<'_>,
+            edits: &mut ControllerProjections<'_>,
+        ) {
+            if candidate.previous() == Some(self.gate) {
+                self.preparations += 1;
+                edits.children_mounted(self.mounted);
+            }
+        }
+    }
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = bundle()
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let gate = mount.named_node("gate").unwrap();
+    let detail = mount.named_node("detail").unwrap();
+    assert_eq!(tree.parent(detail), Some(gate));
+    let mut controller = Controller {
+        gate,
+        mounted: false,
+        preparations: 0,
+    };
+
+    store
+        .publish_mounts_and_bundles_with(&mut tree, [], [&mut mount], None, true, &mut controller)
+        .unwrap();
+    assert!(controller.preparations >= 2);
+    assert!(tree.children(gate).is_empty());
+    assert!(mount.named_node("detail").is_none());
+
+    controller.mounted = true;
+    store
+        .publish_mounts_and_bundles_with(&mut tree, [], [&mut mount], None, true, &mut controller)
+        .unwrap();
+    let detail = mount.named_node("detail").unwrap();
+    assert_eq!(mount.named_node("gate"), Some(gate));
+    assert_eq!(tree.children(gate), [detail]);
+    assert_eq!(tree.text_content(detail).unwrap().as_str(), "Ready");
+}
+
+const DIALOG: CustomTagSpec = CustomTagSpec::new("dialog", &[])
+    .with_properties(&[PropSpec::new("open", PropType::Bool)])
+    .with_parts(&[PartSpec::required("content")])
+    .with_control_metadata(
+        &[ControlPortSpec {
+            name: "open",
+            kind: PortKind::Bool,
+            phase: PortPhase::Presence,
+            default_prop: None,
+            request_action: None,
+        }],
+        &[],
+    );
+
+#[test]
+fn bundle_frame_freezes_closing_controller_layer_bindings() {
+    #[derive(Default)]
+    struct Controller(Vec<NodeId>);
+
+    impl MountPublication for Controller {
+        fn commit_bundle(
+            &mut self,
+            tree: &mut UiTree,
+            store: &mut DataStore,
+            mount: &mut MountedBundle,
+            changed: &[NodeId],
+            _: &[EditSettlement],
+        ) {
+            let owner = mount.named_node("dialog").unwrap();
+            let panel = mount.named_node("panel").unwrap();
+            assert_eq!(changed, [owner]);
+            assert_eq!(
+                mount.presence_value(store, owner),
+                Some(&UiValue::Bool(false))
+            );
+            assert!(tree.retire_layer(panel));
+            self.0.extend_from_slice(changed);
+        }
+    }
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let shown = store.path("shown");
+    let message = store.path("message");
+    assert!(store.set(shown, true.into()));
+    assert!(store.set(message, "Opening".into()));
+    let mut mount = bundle()
+        .mount(
+            "Presence",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[shown, message],
+                tags: &[DIALOG],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let owner = mount.named_node("dialog").unwrap();
+    let panel = mount.named_node("panel").unwrap();
+    let caption = mount.named_node("caption").unwrap();
+    let generation = mount.structure_generation();
+    assert_eq!(tree.text_content(caption).unwrap().as_str(), "Opening");
+    tree.open_layer(mount.root(), Layer::new(panel, LayerKind::Modal))
+        .unwrap();
+    let opening = tree.opening_id(panel).unwrap();
+    tree.set_exit_transition(panel, true);
+
+    assert!(store.set(shown, false.into()));
+    assert!(store.set(message, "Updated".into()));
+    let mut controller = Controller::default();
+    store
+        .publish_mounts_and_bundles_with(&mut tree, [], [&mut mount], None, true, &mut controller)
+        .unwrap();
+    assert_eq!(controller.0, [owner]);
+    assert_eq!(mount.structure_generation(), generation);
+    assert!(tree.opening_id(panel).is_none());
+    assert_eq!(tree.retained_opening_id(panel), Some(opening));
+    assert_eq!(tree.text_content(caption).unwrap().as_str(), "Opening");
+    assert_eq!(store.get(message), Some(&UiValue::from("Updated")));
+}
+
+#[test]
+fn verified_bundle_row_pool_reuses_slots_and_revokes_old_occupants() {
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let container = tree.spawn(NodeKind::Box, Default::default());
+    let module = CompiledModule::from_verified_bundle(bundle(), &[DIALOG]).unwrap();
+    assert_eq!(module.fretb_bytes(), Some(IMAGE));
+    let mut pool = VirtualRowPool::new(module, "Row", 2, ["label"]);
+    let [first, second, third] = ["First", "Second", "Third"].map(|label| [UiValue::from(label)]);
+    pool.reconcile(
+        &mut tree,
+        &mut store,
+        container,
+        [(1, &first[..]), (2, &second[..])],
+    )
+    .unwrap();
+    let retired = pool.slot_token(&1).unwrap();
+    let survivor = pool.slot_token(&2).unwrap();
+    let label = |pool: &VirtualRowPool<u32>, key| {
+        pool.row_mount(&key).unwrap().named_node("label").unwrap()
+    };
+    let member = label(&pool, 2);
+    assert_eq!(
+        tree.text_content(label(&pool, 1)).unwrap().as_str(),
+        "First"
+    );
+
+    pool.reconcile(
+        &mut tree,
+        &mut store,
+        container,
+        [(2, &second[..]), (3, &third[..])],
+    )
+    .unwrap();
+    let reused = pool.slot_token(&3).unwrap();
+    assert_eq!(reused.occupant().node, retired.occupant().node);
+    assert_ne!(reused.generation, retired.generation);
+    assert!(!pool.accepts_slot_token_in(&tree, retired));
+    let path = pool.row_path(&3, "label").unwrap();
+    assert!(!pool.set_guarded(&tree, &mut store, retired, path, "Stale".into()));
+    assert!(pool.accepts_slot_token_in(&tree, reused));
+    assert_eq!(pool.slot_token(&2), Some(survivor));
+    assert_eq!(label(&pool, 2), member);
+    assert_eq!(tree.text_content(member).unwrap().as_str(), "Second");
+    assert_eq!(
+        tree.text_content(label(&pool, 3)).unwrap().as_str(),
+        "Third"
+    );
+    assert_eq!(
+        tree.children(container),
+        [survivor.occupant().node, reused.occupant().node]
+    );
+}

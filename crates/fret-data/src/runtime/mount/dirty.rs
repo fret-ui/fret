@@ -1411,9 +1411,7 @@ pub(super) struct Invalidation {
     part_nodes: FxHashMap<(u64, u64), SmallVec<[u32; 1]>>,
     mods_changed: bool,
     spacers: SpacerInputs,
-    #[cfg(feature = "source")]
     control_readers: FxHashMap<PathId, Vec<(NodeId, smol_str::SmolStr)>>,
-    #[cfg(feature = "source")]
     control_work: Mutex<ControlWork>,
 }
 
@@ -1426,7 +1424,6 @@ enum AdmissionProjection {
 struct AdmissionInputs {
     paths: FxHashSet<PathId>,
     pseudo: FxHashSet<NodeId>,
-    #[cfg(feature = "source")]
     tokens: FxHashSet<Address>,
     environment: bool,
     locale: bool,
@@ -1538,7 +1535,6 @@ impl AdmissionInputs {
         Self {
             paths: link.readers.paths.into_keys().collect(),
             pseudo: link.readers.pseudo.into_keys().collect(),
-            #[cfg(feature = "source")]
             tokens: link.readers.token_readers.into_keys().collect(),
             environment: !link.readers.env.is_empty() || !link.readers.direction.is_empty(),
             locale: !link.readers.locale.is_empty(),
@@ -1590,14 +1586,12 @@ fn portal_property(key: PropKey, portal: bool, endpoint: bool) -> bool {
             )
 }
 
-#[cfg(feature = "source")]
 struct ControlWork {
     seen: FxHashSet<NodeId>,
     nodes: Vec<NodeId>,
 }
 
 impl Invalidation {
-    #[cfg(feature = "source")]
     pub(super) fn theme_needs_projection_admission(&self, changed: &[Address]) -> bool {
         [&self.sandbox_projection, &self.portal_projection]
             .into_iter()
@@ -1823,9 +1817,7 @@ impl Invalidation {
         });
         // Some targets allocate their OS lock on first use.
         drop(removals.lock().unwrap_or_else(PoisonError::into_inner));
-        #[cfg(feature = "source")]
         let control_readers = mount.control_binding_readers();
-        #[cfg(feature = "source")]
         let control_capacity = control_readers.len();
         let invalidation = Self {
             work: Work {
@@ -1858,15 +1850,12 @@ impl Invalidation {
             part_nodes,
             mods_changed: false,
             spacers: SpacerInputs::new(mount, tree),
-            #[cfg(feature = "source")]
             control_readers,
-            #[cfg(feature = "source")]
             control_work: Mutex::new(ControlWork {
                 seen: FxHashSet::with_capacity_and_hasher(control_capacity, Default::default()),
                 nodes: Vec::with_capacity(control_capacity),
             }),
         };
-        #[cfg(feature = "source")]
         drop(
             invalidation
                 .control_work
@@ -2180,7 +2169,6 @@ impl Invalidation {
                 && mount.has_pending_container_feedback(tree, tree.interaction_root(mount.root))
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn pending_controls(
         &self,
         store: &DataStore,
@@ -2215,14 +2203,12 @@ impl Invalidation {
         }
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn reads_path(&self, path: PathId) -> bool {
         self.subscription
             .as_ref()
             .is_some_and(|subscription| subscription.reads(path))
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn has_pending_values(&self, mount: &MountedBundle, store: &DataStore) -> bool {
         self.paths_changed(mount)
             || self
@@ -2390,7 +2376,6 @@ impl Invalidation {
         self.effects.mark(node, index);
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn input_seats_changed(&mut self, mount: &MountedBundle, tree: &UiTree) {
         self.effects = Effects::new(mount, tree);
         for &index in &mount.portal_sites {
@@ -2445,7 +2430,6 @@ impl Invalidation {
         }
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn inherited_theme_changed(&mut self, mount: &MountedBundle, changed: &[Address]) {
         for &address in changed {
             for &TokenReader { scope, target } in self

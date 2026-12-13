@@ -12,28 +12,33 @@ use fret_core::{
     text::TextLayoutCache,
 };
 use fret_data::{
-    BlueprintError, ContainerAxisProof, DataStore, SurfaceEnvironment, UiValue, parse_blueprint,
+    BlueprintError, ContainerAxisProof, DataStore, SurfaceEnvironment, UiValue,
     runtime::{BundleError, BundleMountOptions, FretBundle, MountedBundle},
 };
 use fret_render::{Color, DrawList, Rect};
 
 pub use telemetry::{FrameOverlay, FrameOverlayKind, InspectorSnapshot};
 
-const SOURCE: &str = include_str!("inspector.fret");
+const INSPECTOR_FRETB: &[u8] = include_bytes!("inspector.fretb");
 const ENTRY: &str = "Inspector";
 const OPEN: &str = "inspector_open";
 const STATUS: &str = "inspector_status";
 const ERROR: &str = "inspector_error";
 
-/// Compiles the bundled v1 inspector App into portable `.fretb` bytes.
+/// Returns the bundled v1 inspector App as portable `.fretb` bytes.
 pub fn compile_inspector_package() -> Result<Vec<u8>, BlueprintError> {
-    let module = parse_blueprint(SOURCE)?.compile(&[])?;
-    module.fretb_bytes().map(<[u8]>::to_vec).ok_or_else(|| {
-        BlueprintError::new(
-            Default::default(),
-            "Inspector compilation emitted no `.fretb`",
-        )
-    })
+    Ok(INSPECTOR_FRETB.to_vec())
+}
+
+#[cfg(test)]
+#[test]
+fn inspector_bundle_matches_its_source() {
+    let source = include_str!("inspector.fret");
+    let module = fret_data::parse_blueprint(source)
+        .unwrap()
+        .compile(&[])
+        .unwrap();
+    assert_eq!(module.fretb_bytes(), Some(INSPECTOR_FRETB));
 }
 
 /// The inspector stores owned preview state and consumes only copied subject telemetry.

@@ -36,17 +36,6 @@ impl Default for ParseLimits {
     }
 }
 
-#[cfg(not(feature = "source"))]
-pub(crate) fn value_name(name: &str) -> bool {
-    name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        && name.split('_').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-        })
-}
-
 use crate::{
     asset::{
         AssetDependency, AssetRef, AssetUri, ModuleScope, PackageRoots, TokenLinks, Visibility,
@@ -304,6 +293,16 @@ impl BlueprintNode {
     }
 }
 impl UiBlueprint {
+    pub(crate) fn compiled_node_span(&self, key: (u16, u32)) -> Option<SourceSpan> {
+        #[cfg(feature = "source")]
+        return self.compilation.as_ref()?.node_sources.get(key);
+        #[cfg(not(feature = "source"))]
+        {
+            let _ = key;
+            None
+        }
+    }
+
     /// Supplies localization options for a source file or one of its projections.
     pub fn with_localization(mut self, file_id: u32, profile: LocalizationProfile) -> Self {
         self.localization.insert(file_id, Arc::new(profile));

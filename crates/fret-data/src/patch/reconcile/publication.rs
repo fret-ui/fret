@@ -49,12 +49,9 @@ impl MountWorkspace {
 
     fn structure(&self, index: MountIndex) -> Option<&PreparedReload> {
         match index {
-            #[cfg(feature = "source")]
             MountIndex::Blueprint(index) => {
                 self.plans[index].as_ref()?.bundle.as_ref()?.structure()
             }
-            #[cfg(not(feature = "source"))]
-            MountIndex::Blueprint(_) => None,
             MountIndex::Bundle(index) => self.bundle_plans[index].as_ref()?.structure(),
         }
     }
@@ -65,11 +62,8 @@ impl MountWorkspace {
         mounts: &mut [&mut MountedBlueprint],
         bundles: &mut [&mut MountedBundle],
     ) {
-        #[cfg(not(feature = "source"))]
-        let _ = mounts;
         for mount in &self.order {
             match mount.index {
-                #[cfg(feature = "source")]
                 MountIndex::Blueprint(index) => {
                     use crate::runtime::mount::PreparedBundleUpdate;
                     if let Some(current) = &mut mounts[index].mounted_bundle
@@ -80,8 +74,6 @@ impl MountWorkspace {
                         plan.reverse_exits(current, tree);
                     }
                 }
-                #[cfg(not(feature = "source"))]
-                MountIndex::Blueprint(_) => {}
                 MountIndex::Bundle(index) => {
                     if let Some(plan) = self.bundle_plans[index]
                         .as_mut()
@@ -128,7 +120,6 @@ impl<'tree, 'mount> TreeMounts<'tree, 'mount> {
         if !self.bundles.is_empty() {
             return true;
         }
-        #[cfg(feature = "source")]
         if self
             .mounts
             .iter()
@@ -179,13 +170,10 @@ impl<'tree, 'mount> TreeMounts<'tree, 'mount> {
         let mut topology = ThemeTopology::default();
         for (order, (index, plan)) in structures().enumerate() {
             let current = match index {
-                #[cfg(feature = "source")]
                 MountIndex::Blueprint(index) => self.mounts[index]
                     .mounted_bundle
                     .as_ref()
                     .expect("source bundle"),
-                #[cfg(not(feature = "source"))]
-                MountIndex::Blueprint(_) => unreachable!("source bundle"),
                 MountIndex::Bundle(index) => &*self.bundles[index],
             };
             plan.record_theme_topology(current, self.tree, &mut topology, order);
@@ -225,7 +213,6 @@ fn mount_depth(tree: &UiTree, root: NodeId) -> usize {
 impl PreparedApply {
     pub(super) fn layout_only() -> Self {
         Self {
-            #[cfg(feature = "source")]
             bundle: None,
             replacement: None,
             container_sites: None,
@@ -359,7 +346,6 @@ impl DataStore {
     }
 
     #[doc(hidden)]
-    #[cfg(feature = "hot-reload")]
     pub fn reload_mount_with(
         &mut self,
         tree: &mut UiTree,
@@ -370,8 +356,7 @@ impl DataStore {
         self.reload_mount_group_with(tree, mount, blueprint, [], controllers)
     }
 
-    /// Reloads one source and admits any supplied peer mounts in the same publication.
-    #[cfg(feature = "hot-reload")]
+    /// Applies a replacement blueprint and admits any supplied peer mounts in the same publication.
     pub fn reload_mount_group_with<'mount>(
         &mut self,
         tree: &mut UiTree,
@@ -677,7 +662,6 @@ impl DataStore {
                         && self.mount_changes(mount.token).is_some()
                         && !mount.retire_if_lost(tree, self)
                     {
-                        #[cfg(feature = "source")]
                         if mount.mounted_bundle.is_some() {
                             presence = mount.publish_bundle_update(
                                 tree,
@@ -872,7 +856,6 @@ impl DataStore {
                 }
                 for (mount, plan) in mounts.iter().zip(plans.iter_mut()) {
                     if let Some(plan) = plan {
-                        #[cfg(feature = "source")]
                         if mount.mounted_bundle.is_some() {
                             self.prepare_bundle_frame(tree, mount, plan, controllers)?;
                         }
@@ -982,7 +965,6 @@ impl DataStore {
                 let roots = desired.nodes.0.as_slice();
                 (roots, retained_candidate_paths(tree, mount, program, roots))
             }),
-            #[cfg(feature = "source")]
             bundle: mount.mounted_bundle.as_ref().and_then(|current| {
                 plan.bundle
                     .as_ref()
@@ -1008,7 +990,6 @@ impl DataStore {
         Ok(())
     }
 
-    #[cfg(feature = "source")]
     fn prepare_bundle_frame(
         &mut self,
         tree: &mut UiTree,
@@ -1104,10 +1085,7 @@ impl DataStore {
         let writes = FxHashSet::default();
         let force_reconcile = controllers.pending(tree, self, mount);
         let revision = self.staged_revision();
-        #[cfg(feature = "source")]
         let is_bundle_mount = mount.mounted_bundle.is_some();
-        #[cfg(not(feature = "source"))]
-        let is_bundle_mount = false;
         let applied = if is_bundle_mount {
             let mut plan = PreparedApply::layout_only();
             plan.replacement = program.cloned();
@@ -1147,9 +1125,7 @@ impl DataStore {
         {
             let mut outputs = SmallVec::new();
             let mut overrides = FxHashMap::default();
-            #[cfg(feature = "source")]
             let mut bundle_overrides = FxHashMap::default();
-            #[cfg(feature = "source")]
             let mut bundle_outputs = SmallVec::new();
             let mut pending: SmallVec<[_; 16]> = ControllerCandidate::siblings(
                 tree,
@@ -1196,9 +1172,7 @@ impl DataStore {
                             path: &path,
                             outputs: &mut outputs,
                             overrides: &mut overrides,
-                            #[cfg(feature = "source")]
                             bundle_overrides: &mut bundle_overrides,
-                            #[cfg(feature = "source")]
                             bundle_outputs: &mut bundle_outputs,
                         },
                     );

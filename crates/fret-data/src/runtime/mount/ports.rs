@@ -77,7 +77,6 @@ pub(crate) struct NativeSample {
     observed: Option<UiValue>,
 }
 
-#[cfg(feature = "source")]
 pub(crate) type ControllerOutputs = FxHashMap<(u64, SmolStr), NativeSample>;
 
 impl Native {
@@ -541,7 +540,6 @@ impl ValueStep {
                 let input = style::Inputs::app(mount, store, None, None, Some(tree));
                 let next = style::owned(&mount.bundle, binding, &input, tree).unwrap_or_default();
                 mount.globals.insert(slot, next);
-                #[cfg(feature = "source")]
                 mount.computed_readbacks_dirty.push(slot);
             }
             _ => return,
@@ -743,7 +741,6 @@ pub(super) fn link_native(
                     Some(NativeSample { value, observed })
                 })
         });
-        #[cfg(feature = "source")]
         let prior_sample = prior
             .and_then(|prior| {
                 prior
@@ -1096,7 +1093,6 @@ impl MountedBundle {
         self.native_output(node, name).is_some()
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn stage_controller_output(
         &self,
         outputs: &mut ControllerOutputs,

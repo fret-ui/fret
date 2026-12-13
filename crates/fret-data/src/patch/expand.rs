@@ -152,9 +152,77 @@ impl Node {
 }
 
 impl CompiledModule {
-    #[cfg(feature = "source")]
+    /// Prepares a verified App image for retained mounts and virtual row pools.
+    /// Source-backed names and diagnostics can be supplied through the optional source adapter.
+    pub fn from_verified_bundle(
+        bundle: crate::runtime::FretBundle,
+        custom_tags: &[CustomTagSpec],
+    ) -> Result<Arc<Self>> {
+        super::validation::validate_control_descriptors(custom_tags)?;
+        Self::lower_bundle(Arc::default(), custom_tags, None, bundle)
+            .map(Arc::new)
+            .map_err(Into::into)
+    }
+
     pub(crate) fn bundle(&self) -> Option<&crate::runtime::FretBundle> {
         self.bundle.as_ref()
+    }
+
+    fn lower_bundle(
+        source: Arc<UiBlueprint>,
+        custom_tags: &[CustomTagSpec],
+        sandbox: Option<Sandbox>,
+        bundle: crate::runtime::FretBundle,
+    ) -> Checked<Self> {
+        if bundle.header().role != fret_loader::BundleRole::App {
+            return Err(invalid(Span::default(), "expected an ABI v1 App bundle").into());
+        }
+        let entries = bundle
+            .entries()
+            .map_err(|error| invalid(Span::default(), error.to_string()))?
+            .into_iter();
+        #[cfg(feature = "source")]
+        let entries = entries.filter(|(name, _)| {
+            source
+                .compilation
+                .as_ref()
+                .is_none_or(|compiled| !compiled.internal_row_entries.contains(name))
+        });
+        let bundle_entries = entries
+            .map(|(name, owner)| {
+                (
+                    name,
+                    source.compiled_node_span((owner, 0)).unwrap_or_default(),
+                )
+            })
+            .collect();
+        use crate::runtime::BundleError;
+        bundle
+            .validate_control_anatomy(custom_tags, |site| source.compiled_node_span(site))
+            .map_err(|error| -> crate::sandbox::ValidationIssue {
+                match error {
+                    BundleError::ControlPart(part) => crate::BlueprintError::from(part).into(),
+                    error => invalid(Span::default(), error.to_string()).into(),
+                }
+            })?;
+        use crate::lowering::types;
+        #[cfg(feature = "source")]
+        let type_tables = if let Some(compiled) = &source.compilation {
+            types::bundle_types(custom_tags, &source, &compiled.host_types)?
+        } else {
+            types::registered_types(custom_tags)?
+        };
+        #[cfg(not(feature = "source"))]
+        let type_tables = types::registered_types(custom_tags)?;
+        Ok(Self {
+            source,
+            sandbox,
+            custom_tags: custom_tags.to_vec(),
+            bundle: Some(bundle),
+            bundle_entries,
+            type_tables,
+            ..Self::default()
+        })
     }
 
     fn index_declarations(&mut self, source: &UiBlueprint, validate: bool) -> Result<()> {
@@ -268,7 +336,6 @@ impl CompiledModule {
 
     /// Names of all entry templates callable from the root document, including re-exports.
     pub fn entry_template_names(&self) -> Vec<&str> {
-        #[cfg(feature = "source")]
         if self.bundle.is_some() {
             return self.bundle_entries.keys().map(SmolStr::as_str).collect();
         }
@@ -291,7 +358,6 @@ impl CompiledModule {
     }
 
     pub(super) fn entry_template_name(&self, name: &str) -> Option<&str> {
-        #[cfg(feature = "source")]
         if self.bundle.is_some() {
             return self
                 .bundle_entries
@@ -353,40 +419,7 @@ impl CompiledModule {
                 compilation.standalone_file.is_some(),
                 Arc::clone(&compilation.emit_spans),
             );
-            let bundle_entries = bundle
-                .source_entries()
-                .map_err(|error| invalid(Span::default(), error.to_string()))?
-                .into_iter()
-                .filter(|(name, _)| !compilation.internal_row_entries.contains(name))
-                .map(|(name, owner)| {
-                    let span = compilation.node_sources.get((owner, 0));
-                    (name, span.unwrap_or_default())
-                })
-                .collect();
-            bundle
-                .validate_control_anatomy(custom_tags, |site| compilation.node_sources.get(site))
-                .map_err(|error| -> crate::sandbox::ValidationIssue {
-                    match error {
-                        crate::runtime::BundleError::ControlPart(part) => {
-                            crate::BlueprintError::from(part).into()
-                        }
-                        error => invalid(Span::default(), error.to_string()).into(),
-                    }
-                })?;
-            let type_tables = crate::lowering::types::bundle_types(
-                custom_tags,
-                &source,
-                &compilation.host_types,
-            )?;
-            return Ok(Self {
-                source,
-                sandbox,
-                custom_tags: custom_tags.to_vec(),
-                bundle: Some(bundle),
-                bundle_entries,
-                type_tables,
-                ..Self::default()
-            });
+            return Self::lower_bundle(source, custom_tags, sandbox, bundle);
         }
         let authored_source = Some(source.clone());
         let seed = Self {

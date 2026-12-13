@@ -54,7 +54,6 @@ pub(super) type Address = (u16, u16);
 
 #[derive(Debug, Clone)]
 pub(super) struct Theme {
-    #[cfg(feature = "source")]
     pub(super) name: u32,
     pub(super) schema: u16,
     pub(super) values: BTreeMap<u16, Token>,
@@ -80,7 +79,6 @@ impl Theme {
 pub(super) struct Pools {
     pub(super) texture_paths: super::resources::TexturePaths,
     pub(super) tokens: BTreeMap<Address, Token>,
-    #[cfg(feature = "source")]
     pub(super) token_names: BTreeMap<String, Address>,
     pub(super) themes: BTreeMap<u64, Theme>,
     pub(super) exported: BTreeMap<u64, (Address, u8, u64)>,
@@ -100,7 +98,6 @@ impl Pools {
         })
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn theme_delta(
         &self,
         before: &[u64],
@@ -255,7 +252,6 @@ impl Pools {
                 .insert(
                     blake3_64(name.as_bytes()),
                     Theme {
-                        #[cfg(feature = "source")]
                         name: name_id,
                         schema,
                         values,
@@ -304,7 +300,6 @@ impl Pools {
                 if tag > 12 || field.byte(7)? != 0 {
                     return Err(TOKEN_ABI);
                 }
-                #[cfg(feature = "source")]
                 if let Some(name) = name {
                     self.token_names.insert(format!("{name}{path}"), (id, slot));
                 }

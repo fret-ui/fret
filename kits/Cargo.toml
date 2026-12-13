@@ -40,7 +40,7 @@ fret-cpu = { version = "0.1.0", path = "../crates/fret-cpu" }
 fret-base = { version = "0.1.0", path = "../crates/fret-base" }
 fret-compiler = { version = "0.1.0", path = "../crates/fret-compiler" }
 fret-core = { version = "0.1.0", path = "../crates/fret-core" }
-fret-data = { version = "0.1.0", path = "../crates/fret-data" }
+fret-data = { version = "0.1.0", path = "../crates/fret-data", default-features = false }
 fret-syntax = { version = "0.1.0", path = "../crates/fret-syntax" }
 fret-devtools = { version = "0.1.0", path = "../crates/fret-devtools" }
 fret-inspector = { version = "0.1.0", path = "../crates/fret-inspector" }

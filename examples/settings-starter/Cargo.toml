@@ -15,7 +15,7 @@ backend-wgpu = ["fret-host/backend-wgpu"]
 [dependencies]
 fret-base = { version = "=0.1.0", path = "../../crates/fret-base" }
 fret-core = { version = "=0.1.0", path = "../../crates/fret-core" }
-fret-data = { version = "=0.1.0", path = "../../crates/fret-data" }
+fret-data = { version = "=0.1.0", path = "../../crates/fret-data", default-features = false }
 fret-host = { version = "=0.1.0", path = "../../crates/fret-host", default-features = false, features = ["system-fonts", "bundled-fonts", "hot-reload"] }
 winit = "0.31.0-beta.4"
 

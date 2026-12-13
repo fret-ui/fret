@@ -2,13 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fret_compiler::{CompileOptions, MemoryPackageFs, PackageFs};
+use fret_compiler::{CompileOptions, MemoryPackageFs, PackageFs, SourceModuleLink};
 use fret_loader::MountProfile;
 use smol_str::SmolStr;
 
 use fret_syntax::{
-    SyntaxKind,
+    SyntaxKind, SyntaxNode, SyntaxToken,
     ast::{self, AstNode},
+    decode_string_literal,
 };
 
 use crate::{BlueprintError, runtime::FretBundle};
@@ -21,22 +22,12 @@ pub(crate) fn collect<'a>(
 ) -> Result<BTreeMap<u16, SmolStr>, BlueprintError> {
     let mut origins = BTreeMap::<_, Vec<_>>::new();
     for path in files {
-        let source = fs
-            .read_utf8(path)
-            .ok_or_else(|| source_error("missing module source"))?;
-        let module = ast::Module::cast(fret_syntax::parse(&source).root())
-            .ok_or_else(|| source_error("missing module declaration"))?;
-        for item in module.items() {
-            let node = item.syntax();
-            if matches!(node.kind(), SyntaxKind::State | SyntaxKind::Computed)
-                && let Some(name) =
-                    ast::child::<ast::Name>(node).and_then(|name| name.segments().next())
-            {
-                origins
-                    .entry(SmolStr::new(name.text()))
-                    .or_default()
-                    .push(path);
-            }
+        let module = read_module(fs, path)?;
+        for name in module.items().filter_map(|item| global_name(item.syntax())) {
+            origins
+                .entry(SmolStr::new(name.text()))
+                .or_default()
+                .push(path);
         }
     }
     if origins.is_empty() {
@@ -63,6 +54,96 @@ pub(crate) fn collect<'a>(
             Some((owner, SmolStr::new(file)))
         })
         .collect())
+}
+
+pub(crate) fn collect_linked<'a>(
+    fs: &MemoryPackageFs,
+    roots: impl IntoIterator<Item = &'a str>,
+    bundle: &FretBundle,
+    links: &'a BTreeMap<String, SourceModuleLink>,
+) -> Result<BTreeMap<u16, SmolStr>, BlueprintError> {
+    let globals = bundle.source_global_names().map_err(source_error)?;
+    if globals.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+
+    // App owners are assigned with imported modules before their importers. A
+    // forward reference can move a declaration within its module. Each module
+    // declares a given name once, so only compare the owner order per name.
+    let mut origins = BTreeMap::<SmolStr, Vec<&str>>::new();
+    let mut seen = BTreeSet::new();
+    let mut pending: Vec<(&str, Option<ast::Module>)> =
+        roots.into_iter().map(|path| (path, None)).collect();
+    pending.reverse();
+    while let Some((path, module)) = pending.pop() {
+        if let Some(module) = module {
+            for name in module.items().filter_map(|item| global_name(item.syntax())) {
+                origins
+                    .entry(SmolStr::new(name.text()))
+                    .or_default()
+                    .push(path);
+            }
+        } else if seen.insert(path) {
+            let module = read_module(fs, path)?;
+            let link = links
+                .get(path)
+                .ok_or_else(|| source_error("missing compiled module link"))?;
+            let imports: Vec<_> = module
+                .items()
+                .filter_map(|item| {
+                    let node = item.syntax();
+                    let token = match node.kind() {
+                        SyntaxKind::Import => ast::Import::cast(node.clone())?.source()?,
+                        SyntaxKind::Reexport => ast::Reexport::cast(node.clone())?.source()?,
+                        _ => return None,
+                    };
+                    decode_string_literal(token.text())
+                })
+                .map(|import| {
+                    link.imports
+                        .get(&import)
+                        .map(String::as_str)
+                        .ok_or_else(|| source_error("missing compiled import link"))
+                })
+                .collect::<Result<_, _>>()?;
+            pending.push((path, Some(module)));
+            pending.extend(imports.into_iter().rev().map(|path| (path, None)));
+        }
+    }
+
+    let mut owners = BTreeMap::<_, Vec<_>>::new();
+    for (owner, name) in globals {
+        owners.entry(name).or_default().push(owner);
+    }
+    let mut sources = BTreeMap::new();
+    for (name, owners) in owners {
+        let files = origins
+            .get(name)
+            .filter(|files| files.len() == owners.len())
+            .ok_or_else(|| {
+                source_error(format!(
+                    "compiled global `{name}` does not match its source declarations"
+                ))
+            })?;
+        sources.extend(owners.into_iter().zip(files.iter().map(SmolStr::new)));
+    }
+    Ok(sources)
+}
+
+fn read_module(fs: &MemoryPackageFs, path: &str) -> Result<ast::Module, BlueprintError> {
+    let source = fs
+        .read_utf8(path)
+        .ok_or_else(|| source_error("missing module source"))?;
+    ast::Module::cast(fret_syntax::parse(&source).root())
+        .ok_or_else(|| source_error("missing module declaration"))
+}
+
+fn global_name(node: &SyntaxNode) -> Option<SyntaxToken> {
+    if matches!(node.kind(), SyntaxKind::State | SyntaxKind::Computed) {
+        ast::child::<ast::Name>(node)?.segments().next()
+    } else {
+        None
+    }
 }
 
 fn scope_markers<'a>(

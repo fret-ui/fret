@@ -1,13 +1,19 @@
 use super::*;
+#[cfg(feature = "source")]
 use crate::blueprint::{SourceSnapshot, source_compile};
 use crate::runtime::{
     BundleError, BundleMountOptions, FretBundle,
     mount::{BundleReconcile, PreparedBundleUpdate, ReconcileAdmission},
 };
-use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package};
-use fret_loader::{EntryPortDesc, EntryPortKind, NominalTypeKind, blake3_64};
+#[cfg(feature = "source")]
+use fret_compiler::{CompileOptions, CompileOutput, MemoryPackageFs, compile_package};
+#[cfg(feature = "source")]
+use fret_loader::NominalTypeKind;
+use fret_loader::{EntryPortDesc, EntryPortKind, blake3_64};
+#[cfg(feature = "source")]
 use std::collections::BTreeMap;
 
+#[cfg(feature = "source")]
 impl UiBlueprint {
     /// Compiles a v1 App and its package dependencies from host-supplied files.
     /// Retains module source spans for the mounted inspector.
@@ -15,8 +21,51 @@ impl UiBlueprint {
         package_root: &str,
         files: impl IntoIterator<Item = (String, Vec<u8>)>,
     ) -> Result<Self> {
+        let source = PackageSources::new(files);
+        let output = compile_package(&source.fs, package_root, None, &CompileOptions::default());
+        let mut compilation = source.compilation(&output, output.fretb.as_deref())?;
+        compilation.global_sources = source_compile::globals::collect(
+            &source.fs,
+            package_root,
+            &compilation.bytes,
+            source.sources.keys().map(String::as_str),
+        )?;
+        source.into_blueprint(compilation)
+    }
+
+    /// Attaches compiler metadata to a verified App image for source inspection.
+    /// Supply the output of `compile_package_with_contracts`, the input files in source
+    /// snapshot order, and the entry followed by the package's facades in export key order.
+    pub fn from_package_compilation<'a>(
+        files: impl IntoIterator<Item = (String, Vec<u8>)>,
+        root_modules: impl IntoIterator<Item = &'a str>,
+        bundle: &FretBundle,
+        output: &'a CompileOutput,
+    ) -> Result<Self> {
+        let source = PackageSources::new(files);
+        let mut compilation = source.compilation(output, bundle.as_fretb())?;
+        compilation.global_sources = source_compile::globals::collect_linked(
+            &source.fs,
+            root_modules,
+            bundle,
+            &output.source_links,
+        )?;
+        source.into_blueprint(compilation)
+    }
+}
+
+#[cfg(feature = "source")]
+struct PackageSources {
+    fs: MemoryPackageFs,
+    blueprint: UiBlueprint,
+    sources: BTreeMap<String, u32>,
+}
+
+#[cfg(feature = "source")]
+impl PackageSources {
+    fn new(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> Self {
         let mut fs = MemoryPackageFs::new();
-        let mut blueprint = Self::default();
+        let mut blueprint = UiBlueprint::default();
         let mut sources = BTreeMap::new();
         for (path, bytes) in files {
             if path.ends_with(".fret")
@@ -29,11 +78,29 @@ impl UiBlueprint {
             }
             fs.insert_bytes(path, bytes);
         }
-        let output = compile_package(&fs, package_root, None, &CompileOptions::default());
-        let mut compilation = source_compile::finish_compilation(output, |path| {
-            let file = *sources.get(path)?;
-            Some((file, blueprint.source_snapshots.get(file as usize)?))
-        })?;
+        Self {
+            fs,
+            blueprint,
+            sources,
+        }
+    }
+
+    fn compilation(
+        &self,
+        output: &CompileOutput,
+        bytes: Option<&[u8]>,
+    ) -> Result<source_compile::SourceCompilation> {
+        source_compile::finish_compilation(output, bytes, |path| {
+            let file = *self.sources.get(path)?;
+            Some((file, self.blueprint.source_snapshots.get(file as usize)?))
+        })
+    }
+
+    fn into_blueprint(
+        self,
+        mut compilation: source_compile::SourceCompilation,
+    ) -> Result<UiBlueprint> {
+        let mut blueprint = self.blueprint;
         for (index, snapshot) in blueprint.source_snapshots.iter().enumerate() {
             blueprint
                 .declarations
@@ -44,23 +111,20 @@ impl UiBlueprint {
                 )?);
         }
         compilation.declarations = blueprint.declarations.as_slice().into();
-        compilation.global_sources = source_compile::globals::collect(
-            &fs,
-            package_root,
-            &compilation.bytes,
-            sources.keys().map(String::as_str),
-        )?;
         blueprint.compilation = Some(Arc::new(compilation));
         Ok(blueprint)
     }
 }
 
 impl CompiledModule {
-    /// Returns the verified v1 image associated with a source-backed module.
+    /// Returns the verified v1 image associated with this compiled module.
     pub fn fretb_bytes(&self) -> Option<&[u8]> {
-        Some(&self.source.compilation.as_ref()?.bytes)
+        self.bundle()?.as_fretb()
     }
+}
 
+#[cfg(feature = "source")]
+impl CompiledModule {
     /// Resolves public host keys, read-only flags, and exact types from the verified App bus.
     pub fn public_bundle_externs(&self) -> Result<Vec<(&str, bool, u16)>> {
         let Some(bundle) = self.bundle() else {
@@ -131,9 +195,11 @@ impl CompiledModule {
     }
 }
 
+#[cfg(feature = "source")]
 type HostMembers = [(String, Option<u16>)];
 
 /// Source names and public ABI shape of a type used by a preview host.
+#[cfg(feature = "source")]
 #[derive(Debug)]
 pub struct HostTypeView<'a> {
     /// The underlying type ID when the input admits null.
@@ -143,6 +209,7 @@ pub struct HostTypeView<'a> {
     nominal: Option<&'a fret_compiler::HostType>,
 }
 
+#[cfg(feature = "source")]
 impl HostTypeView<'_> {
     /// Returns the authored nominal type name, if non-empty.
     pub fn name(&self) -> Option<&str> {
@@ -230,17 +297,25 @@ impl MountedBlueprint {
     }
 
     pub(super) fn bundle_source_module(&self, node: Option<NodeId>) -> Option<&str> {
-        let mount = self.mounted_bundle.as_ref()?;
-        let key = match node {
-            Some(node) => mount.node_source_key(node)?,
-            None => mount.entry_source_key()?,
-        };
-        self.program
-            .source
-            .compilation
-            .as_ref()?
-            .node_sources
-            .module(key)
+        #[cfg(feature = "source")]
+        {
+            let mount = self.mounted_bundle.as_ref()?;
+            let key = match node {
+                Some(node) => mount.node_source_key(node)?,
+                None => mount.entry_source_key()?,
+            };
+            self.program
+                .source
+                .compilation
+                .as_ref()?
+                .node_sources
+                .module(key)
+        }
+        #[cfg(not(feature = "source"))]
+        {
+            let _ = node;
+            None
+        }
     }
 
     /// Resolves the verified cue asset and optional haptic configured on a headless control.
@@ -454,13 +529,7 @@ impl MountedBlueprint {
         let environment = mount.presentation_environment(tree, store, surface);
         let replacement = replacement.filter(|replacement| {
             self.program.sandbox != replacement.sandbox
-                || self
-                    .program
-                    .source
-                    .compilation
-                    .as_ref()
-                    .zip(replacement.source.compilation.as_ref())
-                    .is_none_or(|(prior, next)| prior.bytes != next.bytes)
+                || self.program.fretb_bytes() != replacement.fretb_bytes()
         });
         if let Some(replacement) = replacement {
             if let Some(sandbox) = &replacement.sandbox {
@@ -806,10 +875,7 @@ impl MountedBlueprint {
             return source.attach_error_source((*error).into());
         }
         if let BundleError::ControlProperty { site, .. } = error
-            && let Some(span) = source
-                .compilation
-                .as_ref()
-                .and_then(|compilation| compilation.node_sources.get(*site))
+            && let Some(span) = source.compiled_node_span(*site)
         {
             return source.attach_error_source(invalid(span, error.to_string()));
         }
@@ -891,6 +957,7 @@ pub(super) fn with_options<T>(
         }
         extern_paths.push(store.path(name));
     }
+    #[cfg(feature = "source")]
     let fields: Vec<_> = program
         .source
         .compilation
@@ -908,10 +975,12 @@ pub(super) fn with_options<T>(
             )
         })
         .collect();
+    #[cfg(feature = "source")]
     let record_fields: Vec<_> = fields
         .iter()
         .map(|(id, fields)| (*id, fields.as_slice()))
         .collect();
+    #[cfg(feature = "source")]
     let icons = if options.icons.is_empty() {
         program
             .source
@@ -928,7 +997,9 @@ pub(super) fn with_options<T>(
             actions: &names("action"),
             schema_names: &names("tokens"),
             tags: program.custom_tags(),
+            #[cfg(feature = "source")]
             record_fields: &record_fields,
+            #[cfg(feature = "source")]
             icons,
             sandbox: program
                 .sandbox
@@ -940,7 +1011,7 @@ pub(super) fn with_options<T>(
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "source"))]
 mod tests {
     use super::*;
     use fret_render::Color;

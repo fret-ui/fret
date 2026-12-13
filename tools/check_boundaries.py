@@ -196,6 +196,15 @@ MINIMAL_ROOTS = {
 CI_TARGETS = (
     "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin", "wasm32-unknown-unknown",
 )
+COMPILER_FREE_ROOTS = {
+    "Cargo.toml": {"fret-data", "fret-base", "fret-driver", "fret-devtools", "fret-inspector"},
+    "kits/Cargo.toml": {
+        "fret-fluent", "fret-dockspace", "fret-grid", "fret-table", "fret-datetime", "fret-game",
+        "fret-graph", "fret-timeline",
+    },
+    "ffi/fret-ffi/Cargo.toml": {"fret-ffi"},
+}
+COMPILER_DEPS = {"fret-compiler", "fret-syntax", "toml"}
 ENGINE_FAMILIES = {"bevy", "godot", "gdnative"}
 LSP_FORBIDDEN = {"winit", "fret-host", "fret-driver", "fret-wgpu", "fret-cpu", "fret-a11y"}
 LSP_FORBIDDEN_FAMILIES = {"wgpu", "accesskit"}
@@ -600,10 +609,11 @@ def check_workspace(cargo: CargoQueries, manifest: str, allowed: dict[str, set[s
 
 def first_dependency_chain(
     cargo: CargoQueries, manifest: str, root: str, target: str, forbidden: set[str], families: set[str],
+    *, edges: str = "normal,build",
 ) -> str | None:
     output = cargo.output(
         "tree", "--locked", "--manifest-path", manifest, "--package", root,
-        "--edges", "normal,build", "--target", target, "--prefix", "depth", "--format", " {p}",
+        "--edges", edges, "--target", target, "--prefix", "depth", "--format", " {p}",
     )
     chain: list[str] = []
     for line in output.splitlines():
@@ -635,6 +645,20 @@ def check_dependency_closures(cargo: CargoQueries, manifest: str, packages: set[
                 if chain:
                     errors.append(f"{manifest}: forbidden {label} dependency chain for {target}: {chain}")
                     break
+
+
+def check_compiler_leakage(cargo: CargoQueries, errors: list[str]) -> None:
+    for manifest, roots in COMPILER_FREE_ROOTS.items():
+        for root in sorted(roots):
+            try:
+                chain = first_dependency_chain(
+                    cargo, manifest, root, "all", COMPILER_DEPS, set(), edges="normal",
+                )
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                errors.append(f"{manifest}: could not check {root} for compiler leakage: {error}")
+                continue
+            if chain:
+                errors.append(f"{manifest}: compiler leakage in default normal dependencies: {chain}")
 
 
 def resolved_dependency_chain(
@@ -1261,6 +1285,7 @@ def main() -> int:
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             errors.append(f"{manifest}: could not check workspace dependencies: {error}")
 
+    check_compiler_leakage(cargo, errors)
     check_cpu_host(cargo, errors)
     host = ROOT / "crates" / "fret-host" / "src"
     check_host_sources({path: path.read_text(encoding="utf-8") for path in host.rglob("*.rs")}, errors)

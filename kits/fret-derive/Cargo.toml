@@ -22,6 +22,6 @@ quote = { workspace = true }
 syn = { workspace = true }
 
 [dev-dependencies]
-fret-data = { workspace = true }
+fret-data = { workspace = true, features = ["source"] }
 fret-render = { workspace = true }
 smol_str = { workspace = true }

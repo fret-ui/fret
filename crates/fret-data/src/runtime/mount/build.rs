@@ -67,7 +67,6 @@ pub(super) struct VirtualRow {
     pub(super) public_geometry: bool,
 }
 
-#[cfg(feature = "source")]
 pub(super) struct VirtualRowRoot {
     pub(super) adapter: SmolStr,
     pub(super) generation: u64,
@@ -129,7 +128,6 @@ struct Build<'a> {
     edit_pins: Option<&'a EditPins>,
     prior_state: Option<&'a super::reload::PriorState<'a>>,
     prior_layout: Option<(&'a super::reload::PriorState<'a>, &'a UiTree)>,
-    #[cfg(feature = "source")]
     seeded_entry: bool,
 }
 
@@ -324,7 +322,6 @@ impl Branch {
 #[derive(Clone, Copy)]
 pub(super) struct LoopInputs {
     pub(super) frame: usize,
-    #[cfg(feature = "source")]
     pub(super) row_key: Option<(u32, u64)>,
     pub(super) parent: usize,
     pub(super) source: Option<u32>,
@@ -471,7 +468,7 @@ impl MountedBundle {
         parameters: &[(&str, UiValue)],
         input_roles: &[(SmolStr, fret_core::SeatId)],
         previous: Option<(&MountedBundle, super::BundleReconcile<'_>)>,
-        #[cfg(feature = "source")] mut row_seed: Option<&mut super::row_pool::RowSeed<'_>>,
+        mut row_seed: Option<&mut super::row_pool::RowSeed<'_>>,
     ) -> Result<(), BundleError> {
         if let Some((current, reconcile)) = previous
             && let Some(scopes) = reconcile.scopes
@@ -482,7 +479,6 @@ impl MountedBundle {
             let mut prior = super::reload::PriorState::new(mount);
             prior.forget_revoked_rows(&self.virtual_adapters);
             prior.retained_output = reconcile.retained_output;
-            #[cfg(feature = "source")]
             {
                 prior.controller_outputs = reconcile.controller_outputs;
             }
@@ -514,7 +510,6 @@ impl MountedBundle {
             prior_layout: prior_state
                 .as_ref()
                 .zip(previous.and_then(|(_, reconcile)| reconcile.prior_tree)),
-            #[cfg(feature = "source")]
             seeded_entry: false,
         };
         if reset
@@ -547,7 +542,6 @@ impl MountedBundle {
                 wrapped_symbol: build.wrapped_symbol(entry),
                 root_directives: SmallVec::new(),
             };
-            #[cfg(feature = "source")]
             if let Some(seed) = row_seed.as_deref_mut() {
                 build.seed_entry(&site, seed)?;
             }
@@ -563,7 +557,6 @@ impl MountedBundle {
                     "structural output dependencies did not settle",
                 ));
             }
-            #[cfg(feature = "source")]
             if row_seed.is_some() {
                 return Err(super::mount_error(
                     "E410",
@@ -627,7 +620,6 @@ impl MountedBundle {
         self.refresh_values(tree, store)?;
         let mut prior = super::reload::PriorState::for_scopes(current, scopes.indices);
         prior.retained_output = reconcile.retained_output;
-        #[cfg(feature = "source")]
         {
             prior.controller_outputs = reconcile.controller_outputs;
         }
@@ -654,7 +646,6 @@ impl MountedBundle {
             edit_pins: None,
             prior_state: Some(&prior),
             prior_layout: reconcile.prior_tree.map(|tree| (&prior, tree)),
-            #[cfg(feature = "source")]
             seeded_entry: true,
         };
         let staging_direction = build.tree.root_direction();
@@ -817,7 +808,6 @@ impl Build<'_> {
         self.mount.virtual_windows.clear();
         self.mount.caller_styles.clear();
         self.mount.port_schedule = Default::default();
-        #[cfg(feature = "source")]
         {
             self.mount.virtual_budgets.clear();
             self.mount.virtual_row_roots.clear();
@@ -831,7 +821,6 @@ impl Build<'_> {
         Ok(())
     }
 
-    #[cfg(feature = "source")]
     fn seed_entry(
         &mut self,
         site: &Site,
@@ -1294,7 +1283,6 @@ impl Build<'_> {
         tag: fret_loader::RomRecordTag,
         site: &Site,
     ) -> Result<(), BundleError> {
-        #[cfg(feature = "source")]
         if tag == rom::STATE && site.instance == 0 && self.seeded_entry {
             return Ok(());
         }
@@ -2808,7 +2796,6 @@ impl Build<'_> {
             && let Some((adapter, snapshot, window, occupants)) = &mut frame.window
         {
             let occupant = occupants.get(row_ordinal).ok_or(rom::INVALID)?.clone();
-            #[cfg(feature = "source")]
             {
                 let generation = snapshot.generation();
                 for index in first_node..self.mount.nodes.len() {
@@ -2826,8 +2813,6 @@ impl Build<'_> {
                     }
                 }
             }
-            #[cfg(not(feature = "source"))]
-            let _ = snapshot;
             let lease = self
                 .mount
                 .virtual_adapters
@@ -2900,7 +2885,6 @@ impl Build<'_> {
             parameters,
             loop_inputs: Some(LoopInputs {
                 frame: id,
-                #[cfg(feature = "source")]
                 row_key: None,
                 parent: frame.site.instance,
                 source: (!frame.virtualized).then_some(frame.source),
@@ -2931,7 +2915,6 @@ impl Build<'_> {
                 Some(UiValue::Str(value)) => blake3_64(value.as_bytes()),
                 Some(UiValue::I64(value)) => blake3_64(&value.to_le_bytes()),
                 Some(UiValue::U64(value)) => {
-                    #[cfg(feature = "source")]
                     if let Some(inputs) = &mut self.mount.instances[id].loop_inputs {
                         inputs.row_key = Some((frame.key, value));
                     }
@@ -3090,7 +3073,6 @@ impl Build<'_> {
             };
         };
         let adapter = adapter.name.clone();
-        #[cfg(feature = "source")]
         if let Some(parent) = site.parent {
             self.mount
                 .virtual_budgets

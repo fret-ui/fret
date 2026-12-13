@@ -318,7 +318,6 @@ impl DataStore {
         self.allocate_bundle_path(token, value, Local)
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn allocate_bundle_readback(&mut self, token: MountToken, value: UiValue) -> PathId {
         self.allocate_bundle_path(token, Some(value), Token)
     }
@@ -402,7 +401,6 @@ impl DataStore {
         true
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn link_bundle_mount(&mut self, token: MountToken, parent: MountToken) {
         if let Some(mount) = self.mounts.get_mut(&token) {
             mount.bundle_parent = Some(parent);

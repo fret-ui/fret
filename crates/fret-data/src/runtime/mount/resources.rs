@@ -77,7 +77,6 @@ struct TextureWork {
     readers: FxHashMap<PathId, SmallVec<[NodeId; 2]>>,
     bindings: FxHashMap<NodeId, TextureBinding>,
     pending: FxHashSet<NodeId>,
-    #[cfg(feature = "source")]
     owner: Option<crate::store::MountToken>,
 }
 
@@ -97,7 +96,6 @@ impl TextureInputs {
         let mut paths = mount.pools.texture_paths.bind(store);
         paths.sort_unstable();
         let mut work = TextureWork {
-            #[cfg(feature = "source")]
             owner: mount.binding_owner(),
             ..Default::default()
         };
@@ -141,7 +139,6 @@ impl TextureInputs {
         self.work.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn set_binding_owner(&self, owner: crate::store::MountToken) {
         self.work().owner = Some(owner);
     }
@@ -164,7 +161,6 @@ impl TextureInputs {
         });
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn reads(&self, path: PathId) -> bool {
         self.work().readers.contains_key(&path)
     }
@@ -214,7 +210,6 @@ impl TextureInputs {
 
     fn flush(&self, tree: &mut UiTree, store: &DataStore, stats: &mut FlushStats) {
         let mut work = self.work();
-        #[cfg(feature = "source")]
         let suspended = work
             .owner
             .and_then(|owner| store.mount_changes(owner))
@@ -235,7 +230,6 @@ impl TextureInputs {
             else {
                 return false;
             };
-            #[cfg(feature = "source")]
             if suspended.is_some_and(|changes| {
                 std::iter::successors(Some(*node), |&ancestor| tree.parent(ancestor))
                     .any(|ancestor| changes.suspends_bindings(ancestor))
@@ -528,7 +522,6 @@ impl MountedBundle {
         }
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn asset_uri<'a>(
         &self,
         store: &'a DataStore,
@@ -551,7 +544,6 @@ impl MountedBundle {
         )
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn resource_status(&self, node: NodeId) -> Option<fret_core::ResourceStatus> {
         self.node_index(node)?;
         if let Some(inputs) = &self.texture_inputs

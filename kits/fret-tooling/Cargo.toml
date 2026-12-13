@@ -14,7 +14,7 @@ exclude = ["/tests/"]
 fret-base.workspace = true
 fret-compiler.workspace = true
 fret-core.workspace = true
-fret-data.workspace = true
+fret-data = { workspace = true, features = ["hot-reload"] }
 fret-datetime = { version = "0.1.0", path = "../fret-datetime" }
 fret-devtools.workspace = true
 fret-grid.workspace = true

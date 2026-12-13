@@ -1056,7 +1056,6 @@ impl DataStore {
         true
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn bind_bundle_event_input(
         &self,
         tree: &mut UiTree,

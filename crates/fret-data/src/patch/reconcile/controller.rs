@@ -1,5 +1,4 @@
 use super::*;
-#[cfg(feature = "source")]
 use crate::runtime::mount::BundleCandidate;
 
 /// Controller integration at the two sides of mount admission.
@@ -29,7 +28,6 @@ pub trait MountPublication {
     ) {
     }
 
-    #[cfg(feature = "source")]
     fn retained_output(
         &self,
         _mount: &MountedBlueprint,
@@ -84,7 +82,6 @@ pub trait MountPublication {
     ) {
     }
 
-    #[cfg(feature = "source")]
     fn pending_bundle(
         &self,
         _tree: &UiTree,
@@ -94,7 +91,6 @@ pub trait MountPublication {
         false
     }
 
-    #[cfg(feature = "source")]
     fn retained_bundle_output(
         &self,
         _mount: &crate::runtime::MountedBundle,
@@ -104,7 +100,6 @@ pub trait MountPublication {
         None
     }
 
-    #[cfg(feature = "source")]
     fn prepare_bundle_controller(
         &mut self,
         _store: &mut DataStore,
@@ -156,7 +151,6 @@ pub struct ResidentMountCandidate<'a> {
     pub(super) mount: &'a MountedBlueprint,
     pub(super) program: &'a Arc<CompiledModule>,
     pub(super) candidate: Option<(&'a [Desired], RetainedCandidatePaths)>,
-    #[cfg(feature = "source")]
     pub(super) bundle: Option<BundleCandidate<'a>>,
     pub(super) reloading: bool,
 }
@@ -176,7 +170,6 @@ impl ResidentMountCandidate<'_> {
     }
 
     pub fn has_tree(&self) -> bool {
-        #[cfg(feature = "source")]
         if self.bundle.is_some_and(BundleCandidate::is_rebuilt) {
             return true;
         }
@@ -188,7 +181,6 @@ impl ResidentMountCandidate<'_> {
     }
 
     pub fn retains(&self, node: NodeId) -> bool {
-        #[cfg(feature = "source")]
         if let Some(bundle) = self.bundle {
             return bundle.staged(node).is_some();
         }
@@ -218,19 +210,15 @@ impl ResidentMountCandidate<'_> {
         id: NodeId,
         name: &str,
     ) -> Option<UiValue> {
-        #[cfg(feature = "source")]
         if let Some(bundle) = self.bundle_view(tree) {
             return bundle.property(store, bundle.staged(id)?, name);
         }
-        #[cfg(not(feature = "source"))]
-        let _ = tree;
         let node = self.node(id)?;
         let (_, Property(_, value, _)) = node.properties().rfind(|(_, prop)| prop.0 == name)?;
         Some(value.evaluate(store, node.max_string_bytes))
     }
 
     pub fn resolve_entry_template(&self, id: NodeId, name: &str) -> Option<&str> {
-        #[cfg(feature = "source")]
         if let Some(bundle) = self.bundle {
             return resolve_bundle_row_template(
                 self.program,
@@ -239,7 +227,6 @@ impl ResidentMountCandidate<'_> {
                 name,
             );
         }
-        #[cfg(feature = "source")]
         if self.mount.mounted_bundle.is_some() {
             return self.mount.resolve_entry_template(id, name);
         }
@@ -247,13 +234,11 @@ impl ResidentMountCandidate<'_> {
     }
 
     pub fn row_themes(&self, id: NodeId, module: &CompiledModule) -> ThemeStack {
-        #[cfg(feature = "source")]
         if let Some(bundle) = self.bundle {
             return bundle
                 .staged(id)
                 .map_or_else(ThemeStack::new, |id| bundle.mount().row_theme_names(id));
         }
-        #[cfg(feature = "source")]
         if self.mount.mounted_bundle.is_some() {
             return self.mount.row_theme_overrides(id, module);
         }
@@ -282,7 +267,6 @@ impl ResidentMountCandidate<'_> {
                 .rev()
             })
             .collect();
-        #[cfg(feature = "source")]
         if let Some(bundle) = self.bundle_view(tree) {
             pending.extend(ControllerCandidate::bundle_roots(bundle, Some(self.program)).rev());
         }
@@ -305,7 +289,6 @@ impl ResidentMountCandidate<'_> {
         })
     }
 
-    #[cfg(feature = "source")]
     fn bundle_view<'a>(&'a self, tree: &'a UiTree) -> Option<BundleCandidate<'a>> {
         self.bundle.or_else(|| {
             self.mount
@@ -323,7 +306,6 @@ impl ResidentMountCandidate<'_> {
         store: &mut DataStore,
         node: &ControllerCandidate<'_>,
     ) -> bool {
-        #[cfg(feature = "source")]
         if let CandidateSite::Bundle(bundle, id) = node.site {
             return bundle.tree().resolved_layout_direction(id).is_rtl();
         }
@@ -380,17 +362,19 @@ fn resolve_scoped_row_template<'a>(
     })
 }
 
-#[cfg(feature = "source")]
 pub(super) fn resolve_bundle_row_template<'a>(
     program: &'a CompiledModule,
     bundle: &crate::runtime::MountedBundle,
     id: NodeId,
     name: &str,
 ) -> Option<&'a str> {
-    let file = bundle_source_span(program, bundle, id)
-        .unwrap_or_default()
-        .file_id;
+    #[cfg(not(feature = "source"))]
+    let _ = (bundle, id);
+    #[cfg(feature = "source")]
     if let Some(compilation) = program.source.compilation.as_deref() {
+        let file = bundle_source_span(program, bundle, id)
+            .unwrap_or_default()
+            .file_id;
         let root_file = compilation.standalone_file.unwrap_or(0);
         let key = SmolStr::new(name);
         if let Some(entry) = compilation.row_templates.get(&(file, key.clone())) {
@@ -407,10 +391,9 @@ pub(super) fn resolve_bundle_row_template<'a>(
         }
         return None;
     }
-    resolve_scoped_row_template(program, file, name)
+    program.entry_template_name(name)
 }
 
-#[cfg(feature = "source")]
 fn bundle_source_span(
     program: &CompiledModule,
     bundle: &crate::runtime::MountedBundle,
@@ -418,10 +401,7 @@ fn bundle_source_span(
 ) -> Option<Span> {
     program
         .source
-        .compilation
-        .as_ref()?
-        .node_sources
-        .get(bundle.node_source_key(id)?)
+        .compiled_node_span(bundle.node_source_key(id)?)
 }
 
 #[doc(hidden)]
@@ -445,7 +425,6 @@ impl std::fmt::Debug for ControllerCandidate<'_> {
 #[derive(Clone, Copy)]
 pub(super) enum CandidateSite<'a> {
     Desired(&'a Desired),
-    #[cfg(feature = "source")]
     Bundle(BundleCandidate<'a>, NodeId),
 }
 
@@ -527,12 +506,10 @@ impl<'a> ControllerCandidate<'a> {
     pub(super) fn desired(&self) -> Option<&'a Desired> {
         match self.site {
             CandidateSite::Desired(node) => Some(node),
-            #[cfg(feature = "source")]
             CandidateSite::Bundle(..) => None,
         }
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn bundle_roots(
         bundle: BundleCandidate<'a>,
         program: Option<&'a CompiledModule>,
@@ -545,7 +522,6 @@ impl<'a> ControllerCandidate<'a> {
         )
     }
 
-    #[cfg(feature = "source")]
     fn bundle_children(
         bundle: BundleCandidate<'a>,
         program: Option<&'a CompiledModule>,
@@ -572,7 +548,6 @@ impl<'a> ControllerCandidate<'a> {
     pub fn tag(&self) -> &str {
         match self.site {
             CandidateSite::Desired(node) => &node.node.tag,
-            #[cfg(feature = "source")]
             CandidateSite::Bundle(bundle, id) => bundle.mount().tag(id).expect("staged node"),
         }
     }
@@ -580,7 +555,6 @@ impl<'a> ControllerCandidate<'a> {
     pub fn key(&self) -> Option<&str> {
         match self.site {
             CandidateSite::Desired(node) => node.public_key.as_deref(),
-            #[cfg(feature = "source")]
             CandidateSite::Bundle(bundle, id) => bundle.tree().key(id),
         }
     }
@@ -592,7 +566,6 @@ impl<'a> ControllerCandidate<'a> {
     fn part(&self) -> Option<&str> {
         match self.site {
             CandidateSite::Desired(node) => node.node.style.part.as_deref(),
-            #[cfg(feature = "source")]
             CandidateSite::Bundle(bundle, id) => bundle.mount().part(id),
         }
     }
@@ -606,7 +579,6 @@ impl<'a> ControllerCandidate<'a> {
         self.parts(Some((tree, mount)))
     }
 
-    #[cfg(feature = "source")]
     #[doc(hidden)]
     pub fn bundle_parts(&self) -> impl Iterator<Item = Self> + '_ {
         self.parts(None)
@@ -631,7 +603,6 @@ impl<'a> ControllerCandidate<'a> {
     }
 
     fn is_part_boundary(&self) -> bool {
-        #[cfg(feature = "source")]
         if let CandidateSite::Bundle(bundle, _) = self.site {
             return bundle
                 .mount()
@@ -675,8 +646,7 @@ impl<'a> ControllerCandidate<'a> {
             })
             .into_iter()
             .flatten();
-        #[cfg(feature = "source")]
-        let desired = desired.chain(
+        desired.chain(
             match self.site {
                 CandidateSite::Bundle(bundle, id) => Some(Self::bundle_children(
                     bundle,
@@ -688,14 +658,12 @@ impl<'a> ControllerCandidate<'a> {
             }
             .into_iter()
             .flatten(),
-        );
-        desired
+        )
     }
 
     pub fn span(&self) -> Span {
         match self.site {
             CandidateSite::Desired(node) => node.node.span,
-            #[cfg(feature = "source")]
             CandidateSite::Bundle(bundle, id) => self
                 .program
                 .and_then(|program| bundle_source_span(program, bundle.mount(), id))
@@ -718,7 +686,6 @@ impl<'a> ControllerCandidate<'a> {
                 .publication_anchor
                 .get_or_init(Default::default)
                 .clone(),
-            #[cfg(feature = "source")]
             CandidateSite::Bundle(bundle, id) => ControllerAnchor(bundle.anchor(id)),
         }
     }
@@ -726,7 +693,6 @@ impl<'a> ControllerCandidate<'a> {
     pub fn is_host_container(&self) -> bool {
         match self.site {
             CandidateSite::Desired(node) => node.node.host_container,
-            #[cfg(feature = "source")]
             CandidateSite::Bundle(bundle, id) => bundle.mount().is_host_container(id),
         }
     }
@@ -736,7 +702,6 @@ impl<'a> ControllerCandidate<'a> {
             CandidateSite::Desired(node) => {
                 resolve_row_template(self.source_program(), &node.node, name)
             }
-            #[cfg(feature = "source")]
             CandidateSite::Bundle(bundle, id) => {
                 resolve_bundle_row_template(self.program?, bundle.mount(), id, name)
             }
@@ -748,7 +713,6 @@ impl<'a> ControllerCandidate<'a> {
             CandidateSite::Desired(node) => {
                 mount.row_themes_for_scope(&node.node.style.theme, module)
             }
-            #[cfg(feature = "source")]
             CandidateSite::Bundle(bundle, id) => bundle.mount().row_theme_names(id),
         }
     }
@@ -792,7 +756,6 @@ impl<'a> ControllerCandidate<'a> {
                 let inner = (parent_height - border - padding).max(0.0);
                 Some(AxisSizing::Fixed(Length::Px(inner * (percent / 100.0))))
             };
-        #[cfg(feature = "source")]
         if let CandidateSite::Bundle(bundle, root) = self.site {
             let CandidateSite::Bundle(_, part) = part.site else {
                 return None;
@@ -876,7 +839,6 @@ impl<'a> ControllerCandidate<'a> {
     }
 
     pub fn has_output(&self, name: &str) -> bool {
-        #[cfg(feature = "source")]
         if let CandidateSite::Bundle(bundle, id) = self.site {
             return bundle.mount().has_controller_output(id, name);
         }
@@ -889,7 +851,6 @@ impl<'a> ControllerCandidate<'a> {
     }
 
     pub fn write_binding(&self, name: &str) -> Option<fret_core::WriteBinding> {
-        #[cfg(feature = "source")]
         if let CandidateSite::Bundle(bundle, id) = self.site {
             return bundle.mount().node_write_binding(id, name);
         }
@@ -902,7 +863,6 @@ impl<'a> ControllerCandidate<'a> {
     }
 
     pub fn read_binding(&self, name: &str) -> Option<&BindingExpr> {
-        #[cfg(feature = "source")]
         if let CandidateSite::Bundle(bundle, id) = self.site {
             return bundle.mount().read_binding(id, name);
         }
@@ -919,7 +879,6 @@ impl<'a> ControllerCandidate<'a> {
     }
 
     pub fn property_is_bound(&self, name: &str) -> bool {
-        #[cfg(feature = "source")]
         if let CandidateSite::Bundle(bundle, id) = self.site {
             return bundle.mount().property_is_bound(id, name);
         }
@@ -927,7 +886,6 @@ impl<'a> ControllerCandidate<'a> {
     }
 
     pub fn evaluated_properties(&self, store: &mut DataStore) -> SmallVec<[(&str, UiValue); 16]> {
-        #[cfg(feature = "source")]
         if let CandidateSite::Bundle(bundle, id) = self.site {
             return bundle.evaluated_properties(store, id);
         }
@@ -946,7 +904,6 @@ impl<'a> ControllerCandidate<'a> {
     }
 
     pub fn property(&self, store: &mut DataStore, name: &str) -> Option<UiValue> {
-        #[cfg(feature = "source")]
         if let CandidateSite::Bundle(bundle, id) = self.site {
             return bundle.property(store, id, name);
         }
@@ -964,9 +921,7 @@ pub struct ControllerProjections<'a> {
     pub(super) outputs: &'a mut SmallVec<[(PathId, UiValue); 4]>,
     pub(super) overrides: &'a mut FxHashMap<SmallVec<[usize; 8]>, bool>,
     pub(super) path: &'a [usize],
-    #[cfg(feature = "source")]
     pub(super) bundle_overrides: &'a mut FxHashMap<u64, bool>,
-    #[cfg(feature = "source")]
     pub(super) bundle_outputs: &'a mut SmallVec<[(NodeId, SmolStr, UiValue); 4]>,
 }
 
@@ -980,7 +935,6 @@ impl std::fmt::Debug for ControllerProjections<'_> {
 
 impl ControllerProjections<'_> {
     pub fn value(&mut self, name: &str, value: UiValue) {
-        #[cfg(feature = "source")]
         if let CandidateSite::Bundle(bundle, id) = self.site {
             if bundle.mount().has_controller_output(id, name) {
                 self.bundle_outputs.push((id, name.into(), value));
@@ -1018,7 +972,6 @@ impl ControllerProjections<'_> {
         mounted: bool,
         if_unset: bool,
     ) {
-        #[cfg(feature = "source")]
         if let CandidateSite::Bundle(bundle, id) = site {
             let Some(identity) = bundle.identity(id) else {
                 return;
@@ -1031,8 +984,6 @@ impl ControllerProjections<'_> {
             }
             return;
         }
-        #[cfg(not(feature = "source"))]
-        let _ = site;
         let entry = self.overrides.entry(SmallVec::from_slice(path));
         if if_unset {
             entry.or_insert(!mounted);
@@ -1042,7 +993,6 @@ impl ControllerProjections<'_> {
     }
 }
 
-#[cfg(feature = "source")]
 impl crate::runtime::mount::PreparedReload {
     pub(crate) fn prepare_controllers(
         &self,

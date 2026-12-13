@@ -724,6 +724,43 @@ fn unique<'a>(
     Ok(())
 }
 
+// Event keys use the v1 property-key grammar in both source and binary hosts.
+fn valid_event_key(key: &str) -> bool {
+    if matches!(key, "true" | "false" | "null") {
+        return false;
+    }
+    let private = key.strip_prefix('_');
+    (private.is_some() || key.as_bytes().first().is_some_and(u8::is_ascii_lowercase))
+        && private.unwrap_or(key).split('_').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn event_key_validation_matches_v1_property_keys() {
+    for (key, accepted) in [
+        ("toggle", true),
+        ("item_2", true),
+        ("_0", true),
+        ("true", false),
+        ("false", false),
+        ("null", false),
+        ("0", false),
+        ("Upper", false),
+        ("two__words", false),
+        ("trailing_", false),
+        ("", false),
+    ] {
+        assert_eq!(valid_event_key(key), accepted, "{key}");
+        #[cfg(feature = "source")]
+        assert_eq!(fret_syntax::is_value_name(key), accepted, "{key}");
+    }
+}
+
 fn valid_kind(kind: &str, descriptor: &TagDescriptor) -> bool {
     valid_kind_at_depth(kind, descriptor, 0)
 }
@@ -1342,7 +1379,7 @@ pub fn validate_descriptor(descriptor: &TagDescriptor) -> Result<(), DescriptorE
     }
     for event in &d.events {
         require(
-            fret_syntax::is_value_name(&event.key),
+            valid_event_key(&event.key),
             format!("invalid event key `{}`: expected snake_case", event.key),
         )?;
         require(part(&event.owner), "dangling event owner")?;

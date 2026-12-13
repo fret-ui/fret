@@ -243,7 +243,6 @@ pub struct ProjectCompilation {
     pub abi: Option<AbiSnapshot>,
     pub sources: BTreeMap<PathBuf, Source>,
     pub(crate) component_contracts: ComponentContracts,
-    source_links: BTreeMap<String, SourceModuleLink>,
     asset_paths: BTreeMap<String, BTreeSet<String>>,
     lints: ResolvedLintConfig,
     manifest_uri: String,
@@ -253,6 +252,7 @@ pub struct ProjectCompilation {
     origins: BTreeMap<PathBuf, String>,
     manifests: BTreeMap<PathBuf, PackageManifest>,
     entry: Option<String>,
+    compiler_output: CompileOutput,
     checked: OnceLock<CheckedModule>,
 }
 
@@ -291,15 +291,21 @@ impl ProjectCompilation {
 
     /// Builds a source-backed adapter for consumers needing `MountedBlueprint` and bindgen metadata.
     pub fn blueprint(&self) -> Result<Option<UiBlueprint>, BlueprintError> {
-        if self.bundle.is_none() || self.abi.is_none() {
+        let Some(bundle) = self.bundle.as_ref().filter(|_| self.abi.is_some()) else {
             return Ok(None);
-        }
-        #[cfg(test)]
-        BLUEPRINT_COMPILATIONS.set(BLUEPRINT_COMPILATIONS.get() + 1);
+        };
         let files = self
             .package_files()
             .map(|(name, bytes)| (name.clone(), bytes.clone()));
-        UiBlueprint::from_package_files(&self.package, files).map(Some)
+        let facades: Vec<_> = self
+            .facade_paths()
+            .filter_map(|path| {
+                let relative = path.strip_prefix(&self.anchor).ok()?.to_str()?;
+                Some(relative.replace(std::path::MAIN_SEPARATOR, "/"))
+            })
+            .collect();
+        let roots = self.entry.iter().chain(&facades).map(String::as_str);
+        UiBlueprint::from_package_compilation(files, roots, bundle, &self.compiler_output).map(Some)
     }
 
     /// Checks the frozen source snapshot against the standard runtime registrations.
@@ -338,7 +344,7 @@ impl ProjectCompilation {
     }
 
     pub(crate) fn module_link(&self, path: &str) -> Option<&SourceModuleLink> {
-        self.source_links.get(path)
+        self.compiler_output.source_links.get(path)
     }
 
     pub(crate) fn facade_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
@@ -572,19 +578,16 @@ pub fn compile_project(
         },
     );
     let options = CompileOptions::default();
-    let CompileOutput {
-        diagnostics,
-        fretb,
-        abi_snapshot,
-        component_contracts,
-        source_links,
-        asset_paths,
-        lints,
-        ..
-    } = fret_compiler::compile_package_with_contracts(&fs, &package, None, &options);
+    #[cfg(test)]
+    PROJECT_COMPILATIONS.set(PROJECT_COMPILATIONS.get() + 1);
+    let mut compiler_output =
+        fret_compiler::compile_package_with_contracts(&fs, &package, None, &options);
+    compiler_output.fretpak = None;
     let manifest_uri = source_uri(&package_root.join(MANIFEST_FILENAME));
-    let mut diagnostics = diagnostics
-        .into_iter()
+    let mut diagnostics = compiler_output
+        .diagnostics
+        .iter()
+        .cloned()
         .map(|diagnostic| {
             let uri = source_uri(&path(&diagnostic.path));
             let source = fs
@@ -593,7 +596,7 @@ pub fn compile_project(
             Diagnostic::from_compiler(diagnostic, &uri, source.as_ref())
         })
         .collect::<Vec<_>>();
-    let bundle = fretb.as_deref().and_then(|bytes| {
+    let bundle = compiler_output.fretb.as_deref().and_then(|bytes| {
         match FretBundle::from_fretb(bytes, &options.mount_profile) {
             Ok(bundle) => Some(bundle),
             Err(error) => {
@@ -620,8 +623,11 @@ pub fn compile_project(
             Some((physical.parent()?.to_owned(), manifest?))
         })
         .collect();
+    // Captured files and source links use the compiler's normalized module paths.
+    let package =
+        normalize_contained_path(&MemoryPackageFs::new(), "", "", &package).unwrap_or(package);
     let entry = manifests
-        .get(package_root)
+        .get(&path(&package))
         .and_then(|manifest| manifest.entry.as_ref())
         .map(|entry| {
             Path::new(&package)
@@ -631,14 +637,13 @@ pub fn compile_project(
         });
     Some(ProjectCompilation {
         diagnostics,
-        fretb: bundle.as_ref().and(fretb),
+        fretb: bundle.as_ref().and(compiler_output.fretb.take()),
         bundle,
-        abi: abi_snapshot,
+        abi: compiler_output.abi_snapshot.take(),
         sources: sources.into_inner(),
-        component_contracts,
-        source_links,
-        asset_paths,
-        lints,
+        component_contracts: std::mem::take(&mut compiler_output.component_contracts),
+        asset_paths: std::mem::take(&mut compiler_output.asset_paths),
+        lints: std::mem::take(&mut compiler_output.lints),
         manifest_uri,
         anchor: anchor.to_owned(),
         package,
@@ -646,13 +651,14 @@ pub fn compile_project(
         origins: BTreeMap::new(),
         manifests,
         entry,
+        compiler_output,
         checked: OnceLock::new(),
     })
 }
 
 #[cfg(test)]
 thread_local! {
-    static BLUEPRINT_COMPILATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PROJECT_COMPILATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn bundle_diagnostic(uri: &str, error: BundleError) -> Diagnostic {
@@ -738,30 +744,90 @@ mod tests {
     }
 
     #[test]
-    fn repeated_inspections_compile_the_source_adapter_once_per_snapshot() {
+    fn repeated_inspections_use_the_compiled_project_image() {
         let mut files = MemoryPackageFs::new();
         let entry = "app/src/main.fret";
         files.insert_text(
             "app/fret.toml",
             "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
         );
-        files.insert_text(entry, "@fret(1)\nexport component Main() { row() }\n");
+        let original = "@fret(1)\nexport component Main() { text &label(\"Original\") }\n";
+        files.insert_text(entry, original);
         let compile = |files: &MemoryPackageFs| {
             compile_project(files, Path::new("app"), |path| path.display().to_string()).unwrap()
         };
-        let before = BLUEPRINT_COMPILATIONS.get();
-        let project = compile(&files);
+        let before = PROJECT_COMPILATIONS.get();
+        let mut project = compile(&files);
+        // The adapter can use the captured source locations after the manifest is gone.
+        assert!(project.files.remove("app/fret.toml").is_some());
         files.insert_text(entry, "@fret(1)\nexport component Edited() { col() }\n");
         let first = project.checked_module().unwrap().unwrap();
         assert!(first.is_entry_template("Main"));
         assert_eq!(first.fretb_bytes(), project.fretb.as_deref());
+        assert!(first.manifest("Main").unwrap().templates[0].span.start > 0);
+        let mut tree = fret_core::UiTree::new();
+        let mut store = fret_data::DataStore::new();
+        let mount = first
+            .mount(&mut tree, &mut store, "Main", Default::default())
+            .unwrap();
+        let label = mount.named_node("label").unwrap();
+        assert_eq!(tree.text_content(label).unwrap().as_str(), "Original");
         for _ in 0..3 {
             let repeated = project.checked_module().unwrap().unwrap();
             assert!(Arc::ptr_eq(&first, &repeated));
         }
-        assert_eq!(BLUEPRINT_COMPILATIONS.get() - before, 1);
+        assert_eq!(PROJECT_COMPILATIONS.get() - before, 1);
         let edited = compile(&files).checked_module().unwrap().unwrap();
         assert!(edited.is_entry_template("Edited"));
-        assert_eq!(BLUEPRINT_COMPILATIONS.get() - before, 2);
+        assert_eq!(PROJECT_COMPILATIONS.get() - before, 2);
+    }
+
+    #[test]
+    fn compiled_project_keeps_same_named_globals_in_their_declaring_modules() {
+        let mut files = MemoryPackageFs::new();
+        files.insert_text(
+            "app/fret.toml",
+            "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
+        );
+        files.insert_text(
+            "app/src/main.fret",
+            r#"@fret(1)
+import { Last } from "./z.fret"
+import { First } from "./a.fret"
+export component Main() { col { Last &last(); First &first() } }
+"#,
+        );
+        for (file, component, count) in [("z", "Last", 17), ("a", "First", 3)] {
+            files.insert_text(
+                format!("app/src/{file}.fret"),
+                format!(
+                    "@fret(1)\nexport component {component}() {{ text(caption) }}\ncomputed caption: String = f\"{{count}}\"\nstate count: Int = {count}\n"
+                ),
+            );
+        }
+        let mut project = compile_project(&files, Path::new("./app"), |path| {
+            path.display().to_string()
+        })
+        .unwrap();
+        assert!(project.files.remove("app/fret.toml").is_some());
+        let checked = project.checked_module().unwrap().unwrap();
+        assert_eq!(checked.fretb_bytes(), project.fretb.as_deref());
+        let (mut tree, mut store) = (fret_core::UiTree::new(), fret_data::DataStore::new());
+        let mut mount = checked
+            .mount(&mut tree, &mut store, "Main", Default::default())
+            .unwrap();
+        let [last, first] = ["last", "first"].map(|name| mount.named_node(name).unwrap());
+        let [last_count, first_count] =
+            [last, first].map(|node| mount.module_local_path(&store, node, "count").unwrap());
+        assert_ne!(last_count, first_count);
+        assert_eq!(store.get(last_count), Some(&17_i64.into()));
+        assert_eq!(store.get(first_count), Some(&3_i64.into()));
+        assert!(store.set(last_count, 42_i64.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        for (node, expected) in [(last, "42"), (first, "3")] {
+            let caption = mount.module_local_path(&store, node, "caption").unwrap();
+            assert_eq!(store.get(caption), Some(&expected.into()));
+            assert_eq!(tree.text_content(node).unwrap().as_str(), expected);
+        }
     }
 }

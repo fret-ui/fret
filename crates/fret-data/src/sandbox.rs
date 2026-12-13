@@ -1,5 +1,6 @@
 //! Bounded, transactional edits to declarative UI sources.
 
+use crate::ParseLimits;
 use crate::{
     BlueprintEntry, BlueprintError, BlueprintNode as Node, DataStore, MountId, PathOrigin,
     PathPrivacy, PropExpr, SourceSpan as Span, SymbolKind, UiBlueprint, UiValue,
@@ -14,7 +15,6 @@ use crate::{
     value::{is_asset_path, is_system_token, token_path},
 };
 use fret_core::UiTree;
-use fret_syntax::ParseLimits;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
@@ -874,7 +874,6 @@ impl Sandbox {
         };
         pub(crate) fn validate_module(&self, module: &CompiledModule, store: &DataStore, template: &str) -> Checked<()> = {
             let source = module.documents();
-            #[cfg(feature = "source")]
             if let Some(bundle) = module.bundle() {
                 let Some(bus) = bundle.host_bus() else {
                     return Err(issue(

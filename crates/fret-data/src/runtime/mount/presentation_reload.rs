@@ -776,7 +776,6 @@ impl MountedBundle {
         self.bundle = bundle;
         if let Some(pools) = pools {
             self.pools = pools;
-            #[cfg(feature = "source")]
             if let Some(owner) = self.publication_owner() {
                 self.refresh_token_readbacks(store, owner);
             }

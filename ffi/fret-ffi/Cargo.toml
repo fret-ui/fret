@@ -30,7 +30,7 @@ naga = { version = "30.0.2", features = ["wgsl-in", "hlsl-out", "spv-out", "msl-
 allocation-counter = "0.8"
 font-test-data = "0.10"
 fret-compiler = { path = "../../crates/fret-compiler" }
-fret-data = { path = "../../crates/fret-data", features = ["source"] }
+fret-data = { path = "../../crates/fret-data", default-features = false, features = ["source"] }
 skrifa = { version = "0.50", default-features = false, features = ["std"] }
 
 # Keep dependency optimization aligned with the root workspace.
