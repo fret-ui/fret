@@ -85,6 +85,7 @@ col &stepper(key: "stepper", role: .navigation, a11y_label: "Steps") {
             button &step(
             a11y_label: step.label,
             h: 28px,
+            align_y: .center,
             disabled: step.disabled == true,
             selected: step.id == current,
             aria_current: step.id == current ? .step : null,
