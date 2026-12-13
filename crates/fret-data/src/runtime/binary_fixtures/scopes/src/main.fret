@@ -1,0 +1,12 @@
+@fret(1)
+import { Left } from "./left.fret"
+import { Right } from "./right.fret"
+
+export component Main() {
+    col {
+        Left &left()
+        Right &right()
+    }
+}
+
+export component Row() { text &label("Public row") }

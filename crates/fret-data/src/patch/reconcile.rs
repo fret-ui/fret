@@ -1,5 +1,6 @@
 mod admit;
 mod bundle;
+pub use bundle::HostTypeView;
 mod children;
 mod controller;
 #[cfg(test)]

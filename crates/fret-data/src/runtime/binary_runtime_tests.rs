@@ -14,6 +14,8 @@ use crate::{
 
 use super::{BundleMountOptions, FretBundle, MountedBundle};
 
+mod reload;
+
 const IMAGE: &[u8] = include_bytes!("binary_runtime.fretb");
 
 fn bundle() -> FretBundle {

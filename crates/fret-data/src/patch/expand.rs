@@ -17,8 +17,8 @@ use super::style::{
 use super::text_config;
 use super::theme_scope::{ThemeLinks, ThemeScope, ThemeTokens, inline_token};
 use super::{
-    CompiledModule, CustomTagSpec, Desired, ExprMode, Identity, MountedNode, NodeStyleState,
-    Property, PropertyValue, Template, WriteBindings, canonical_property, is_flow,
+    CompiledBundleOptions, CompiledModule, CustomTagSpec, Desired, ExprMode, Identity, MountedNode,
+    NodeStyleState, Property, PropertyValue, Template, WriteBindings, canonical_property, is_flow,
 };
 use crate::asset::{ModuleNames, SymbolKind, binding_path};
 use crate::blueprint::{
@@ -153,13 +153,30 @@ impl Node {
 
 impl CompiledModule {
     /// Prepares a verified App image for retained mounts and virtual row pools.
-    /// Source-backed names and diagnostics can be supplied through the optional source adapter.
     pub fn from_verified_bundle(
         bundle: crate::runtime::FretBundle,
         custom_tags: &[CustomTagSpec],
     ) -> Result<Arc<Self>> {
+        Self::from_verified_bundle_with_options(
+            bundle,
+            custom_tags,
+            CompiledBundleOptions::default(),
+        )
+    }
+
+    /// Adapts a verified App with explicit host bindings and row-template identities.
+    /// Without a site mapping, controllers can refer to a canonical public entry by name.
+    pub fn from_verified_bundle_with_options(
+        bundle: crate::runtime::FretBundle,
+        custom_tags: &[CustomTagSpec],
+        options: CompiledBundleOptions,
+    ) -> Result<Arc<Self>> {
         super::validation::validate_control_descriptors(custom_tags)?;
-        Self::lower_bundle(Arc::default(), custom_tags, None, bundle)
+        let sandbox = Sandbox::new(
+            &options.profile.to_sandbox_policy(),
+            options.namespace.as_ref(),
+        )?;
+        Self::lower_bundle(Arc::default(), custom_tags, sandbox, bundle, Some(options))
             .map(Arc::new)
             .map_err(Into::into)
     }
@@ -173,22 +190,76 @@ impl CompiledModule {
         custom_tags: &[CustomTagSpec],
         sandbox: Option<Sandbox>,
         bundle: crate::runtime::FretBundle,
+        options: Option<CompiledBundleOptions>,
     ) -> Checked<Self> {
         if bundle.header().role != fret_loader::BundleRole::App {
             return Err(invalid(Span::default(), "expected an ABI v1 App bundle").into());
         }
         let entries = bundle
             .entries()
-            .map_err(|error| invalid(Span::default(), error.to_string()))?
-            .into_iter();
+            .map_err(|error| invalid(Span::default(), error.to_string()))?;
+        let mut internal_row_entries = FxHashSet::default();
+        let mut bundle_row_templates = FxHashMap::<_, std::collections::BTreeMap<_, _>>::default();
+        let mut bundle_bindings = None;
         #[cfg(feature = "source")]
-        let entries = entries.filter(|(name, _)| {
-            source
-                .compilation
-                .as_ref()
-                .is_none_or(|compiled| !compiled.internal_row_entries.contains(name))
-        });
+        if let Some(compiled) = &source.compilation {
+            internal_row_entries.extend(compiled.internal_row_entries.iter().cloned());
+        }
+        if let Some(options) = options {
+            for entry in options.internal_row_entries {
+                if !entries.contains_key(&entry) {
+                    return Err(
+                        invalid(Span::default(), format!("unknown row entry `{entry}`")).into(),
+                    );
+                }
+                internal_row_entries.insert(entry);
+            }
+            if !options.row_templates.is_empty() {
+                bundle
+                    .validate_row_template_sites(
+                        options.row_templates.iter().map(|mapping| mapping.site),
+                    )
+                    .map_err(|error| invalid(Span::default(), error.to_string()))?;
+            }
+            for mapping in options.row_templates {
+                if mapping.reference.is_empty() || !entries.contains_key(&mapping.entry) {
+                    return Err(invalid(
+                        Span::default(),
+                        format!("invalid row-template mapping to `{}`", mapping.entry),
+                    )
+                    .into());
+                }
+                if bundle_row_templates
+                    .entry(mapping.site)
+                    .or_default()
+                    .insert(mapping.reference, mapping.entry)
+                    .is_some()
+                {
+                    return Err(invalid(
+                        Span::default(),
+                        "duplicate row-template mapping at a ROM site",
+                    )
+                    .into());
+                }
+            }
+            for (&ty, fields) in &options.bindings.record_fields {
+                if bundle.nominal_kind(ty) != Some(fret_loader::NominalTypeKind::Struct)
+                    || bundle.child_count(ty).map(usize::from) != Some(fields.len())
+                    || fields.iter().collect::<FxHashSet<_>>().len() != fields.len()
+                    || fields.iter().any(String::is_empty)
+                {
+                    return Err(invalid(
+                        Span::default(),
+                        format!("invalid host record fields for type {ty}"),
+                    )
+                    .into());
+                }
+            }
+            bundle_bindings = Some(options.bindings);
+        }
         let bundle_entries = entries
+            .into_iter()
+            .filter(|(name, _)| !internal_row_entries.contains(name))
             .map(|(name, owner)| {
                 (
                     name,
@@ -220,6 +291,9 @@ impl CompiledModule {
             custom_tags: custom_tags.to_vec(),
             bundle: Some(bundle),
             bundle_entries,
+            bundle_bindings,
+            bundle_row_templates,
+            internal_row_entries,
             type_tables,
             ..Self::default()
         })
@@ -324,14 +398,7 @@ impl CompiledModule {
     }
 
     pub(super) fn is_row_pool_template(&self, name: &str) -> bool {
-        if self.is_entry_template(name) {
-            return true;
-        }
-        #[cfg(feature = "source")]
-        if let Some(compilation) = self.source.compilation.as_deref() {
-            return compilation.internal_row_entries.contains(name);
-        }
-        false
+        self.is_entry_template(name) || self.internal_row_entries.contains(name)
     }
 
     /// Names of all entry templates callable from the root document, including re-exports.
@@ -419,7 +486,7 @@ impl CompiledModule {
                 compilation.standalone_file.is_some(),
                 Arc::clone(&compilation.emit_spans),
             );
-            return Self::lower_bundle(source, custom_tags, sandbox, bundle);
+            return Self::lower_bundle(source, custom_tags, sandbox, bundle, None);
         }
         let authored_source = Some(source.clone());
         let seed = Self {

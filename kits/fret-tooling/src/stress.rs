@@ -190,7 +190,7 @@ pub fn project_parameter_fixture(
     project: &ProjectCompilation,
     entry: &str,
 ) -> Option<(String, ProjectCompilation)> {
-    project.bundle.as_ref()?;
+    project.bundle()?;
     let modules = SourceModules::for_project(project);
     let binding = modules.resolve(modules.root(), entry)?;
     let component = ast::Component::cast(binding.node.clone())?;

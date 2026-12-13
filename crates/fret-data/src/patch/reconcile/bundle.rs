@@ -1,16 +1,14 @@
 use super::*;
 #[cfg(feature = "source")]
 use crate::blueprint::{SourceSnapshot, source_compile};
+use crate::patch::BundleHostBindings;
 use crate::runtime::{
     BundleError, BundleMountOptions, FretBundle,
     mount::{BundleReconcile, PreparedBundleUpdate, ReconcileAdmission},
 };
 #[cfg(feature = "source")]
 use fret_compiler::{CompileOptions, CompileOutput, MemoryPackageFs, compile_package};
-#[cfg(feature = "source")]
-use fret_loader::NominalTypeKind;
-use fret_loader::{EntryPortDesc, EntryPortKind, blake3_64};
-#[cfg(feature = "source")]
+use fret_loader::{EntryPortDesc, EntryPortKind, NominalTypeKind, blake3_64};
 use std::collections::BTreeMap;
 
 #[cfg(feature = "source")]
@@ -36,14 +34,24 @@ impl UiBlueprint {
     /// Attaches compiler metadata to a verified App image for source inspection.
     /// Supply the output of `compile_package_with_contracts`, the input files in source
     /// snapshot order, and the entry followed by the package's facades in export key order.
+    /// The verified image must contain the exact bytes emitted by that compilation.
     pub fn from_package_compilation<'a>(
         files: impl IntoIterator<Item = (String, Vec<u8>)>,
         root_modules: impl IntoIterator<Item = &'a str>,
         bundle: &FretBundle,
         output: &'a CompileOutput,
     ) -> Result<Self> {
+        let bytes = bundle
+            .as_fretb()
+            .filter(|bytes| Some(*bytes) == output.fretb.as_deref())
+            .ok_or_else(|| {
+                invalid(
+                    Span::default(),
+                    "verified bundle does not match the compiler output",
+                )
+            })?;
         let source = PackageSources::new(files);
-        let mut compilation = source.compilation(output, bundle.as_fretb())?;
+        let mut compilation = source.compilation(output, Some(bytes))?;
         compilation.global_sources = source_compile::globals::collect_linked(
             &source.fs,
             root_modules,
@@ -121,21 +129,35 @@ impl CompiledModule {
     pub fn fretb_bytes(&self) -> Option<&[u8]> {
         self.bundle()?.as_fretb()
     }
-}
 
-#[cfg(feature = "source")]
-impl CompiledModule {
+    pub(super) fn check_replacement_host_schema(
+        &self,
+        next: &CompiledModule,
+    ) -> std::result::Result<(), BundleError> {
+        if let Some(expected) = self
+            .bundle_bindings
+            .as_ref()
+            .and_then(|bindings| bindings.host_schema_hash)
+            && next.bundle().map(|bundle| bundle.header().binding_hash) != Some(expected)
+        {
+            return Err(fret_loader::LoadError::BindingOrVersionMismatch.into());
+        }
+        Ok(())
+    }
+
     /// Resolves public host keys, read-only flags, and exact types from the verified App bus.
     pub fn public_bundle_externs(&self) -> Result<Vec<(&str, bool, u16)>> {
         let Some(bundle) = self.bundle() else {
             return Ok(Vec::new());
         };
         let names: BTreeMap<_, _> = self
-            .source
-            .declarations("extern")
-            .filter_map(|node| node.name().ok())
+            .bundle_binding_names("extern", |bindings| &bindings.externs)
+            .into_iter()
             .map(|name| (blake3_64(name.as_bytes()), name))
             .collect();
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
         let externs = bundle
             .public_extern_types()
             .map_err(|error| invalid(Span::default(), error.to_string()))?;
@@ -154,20 +176,20 @@ impl CompiledModule {
 
     /// Returns the bundle-local type of a named action payload.
     pub fn bundle_action_type(&self, name: &str) -> Option<u16> {
-        self.source
-            .compilation
-            .as_ref()?
-            .host_types
-            .actions
-            .get(name)
-            .copied()
+        #[cfg(feature = "source")]
+        if let Some(compilation) = &self.source.compilation {
+            return compilation.host_types.actions.get(name).copied();
+        }
+        let _ = name;
+        None
     }
 
-    /// Looks up the public, source-linked shape of a host bus type.
+    /// Looks up the public shape of a host bus type, with authored names when available.
     pub fn bundle_host_type(&self, ty: u16) -> Option<HostTypeView<'_>> {
         use fret_loader::*;
 
-        if self.bundle()?.taint(ty)? != TAINT_PUBLIC {
+        let bundle = self.bundle()?;
+        if bundle.taint(ty)? != TAINT_PUBLIC {
             return None;
         }
         let base = ty & !NULLABLE_TYPE_BIT;
@@ -181,74 +203,101 @@ impl CompiledModule {
             TY_STRING_ID => Some(crate::ValueKind::Str),
             _ => None,
         };
-        Some(HostTypeView {
+        let kind = bundle.nominal_kind(base);
+        let view = HostTypeView {
             nonnull: (ty != base).then_some(base),
             scalar,
-            nominal: self
+            kind,
+            element: if kind == Some(NominalTypeKind::List) {
+                bundle.child_type(base, 0)
+            } else {
+                None
+            },
+            nominal: None,
+        };
+        #[cfg(feature = "source")]
+        if let Some(ty) = self
+            .source
+            .compilation
+            .as_ref()
+            .and_then(|compilation| compilation.host_types.nominal.get(&base))
+        {
+            return Some(HostTypeView {
+                nominal: Some((&ty.name, &ty.members)),
+                ..view
+            });
+        }
+        Some(view)
+    }
+
+    fn bundle_binding_names(
+        &self,
+        tag: &'static str,
+        select: impl FnOnce(&BundleHostBindings) -> &[SmolStr],
+    ) -> Vec<&str> {
+        match &self.bundle_bindings {
+            Some(bindings) => select(bindings).iter().map(SmolStr::as_str).collect(),
+            None => self
                 .source
-                .compilation
-                .as_ref()?
-                .host_types
-                .nominal
-                .get(&base),
-        })
+                .declarations(tag)
+                .filter_map(|node| node.name().ok())
+                .collect(),
+        }
     }
 }
 
-#[cfg(feature = "source")]
 type HostMembers = [(String, Option<u16>)];
 
-/// Source names and public ABI shape of a type used by a preview host.
-#[cfg(feature = "source")]
+/// Public ABI shape and optional authored names of a type used by a preview host.
 #[derive(Debug)]
 pub struct HostTypeView<'a> {
     /// The underlying type ID when the input admits null.
     pub nonnull: Option<u16>,
     /// Storage kind for the scalar types supported by the host editor.
     pub scalar: Option<crate::ValueKind>,
-    nominal: Option<&'a fret_compiler::HostType>,
+    kind: Option<NominalTypeKind>,
+    element: Option<u16>,
+    nominal: Option<(&'a str, &'a HostMembers)>,
 }
 
-#[cfg(feature = "source")]
 impl HostTypeView<'_> {
     /// Returns the authored nominal type name, if non-empty.
     pub fn name(&self) -> Option<&str> {
-        let name = self.nominal?.name.as_str();
+        let (name, _) = self.nominal?;
         (!name.is_empty()).then_some(name)
     }
 
     /// Returns the enum name and cases in ABI tag order.
     pub fn cases(&self) -> Option<(&str, &HostMembers)> {
-        let ty = self.nominal.filter(|ty| ty.kind == NominalTypeKind::Enum)?;
-        Some((&ty.name, &ty.members))
+        (self.kind == Some(NominalTypeKind::Enum)).then_some(self.nominal?)
     }
 
     /// Returns the backing `List<T>` type ID when this nominal type is a `VirtualAdapter<T>`.
     pub fn virtual_adapter_list(&self) -> Option<u16> {
-        let ty = self.nominal.filter(|ty| {
-            ty.kind == NominalTypeKind::Struct
-                && ty.name == "VirtualAdapter"
-                && ty.members.len() == 2
-                && ty.members.iter().all(|(name, _)| name.is_empty())
-        })?;
-        ty.members.first()?.1
+        let (name, members) = self.nominal?;
+        if self.kind == Some(NominalTypeKind::Struct)
+            && name == "VirtualAdapter"
+            && members.len() == 2
+            && members.iter().all(|(name, _)| name.is_empty())
+        {
+            members[0].1
+        } else {
+            None
+        }
     }
 
     /// Returns the fields and whether they form an anonymous named payload.
     pub fn fields(&self) -> Option<(&HostMembers, bool)> {
-        if self.virtual_adapter_list().is_some() {
+        if self.kind != Some(NominalTypeKind::Struct) || self.virtual_adapter_list().is_some() {
             return None;
         }
-        let ty = self
-            .nominal
-            .filter(|ty| ty.kind == NominalTypeKind::Struct)?;
-        Some((&ty.members, ty.name.is_empty()))
+        let (name, members) = self.nominal?;
+        Some((members, name.is_empty()))
     }
 
     /// Returns the homogeneous element type of a list.
     pub fn element(&self) -> Option<u16> {
-        let ty = self.nominal.filter(|ty| ty.kind == NominalTypeKind::List)?;
-        ty.members.first()?.1
+        self.element
     }
 }
 
@@ -530,8 +579,14 @@ impl MountedBlueprint {
         let replacement = replacement.filter(|replacement| {
             self.program.sandbox != replacement.sandbox
                 || self.program.fretb_bytes() != replacement.fretb_bytes()
+                || self.program.bundle_bindings != replacement.bundle_bindings
+                || self.program.bundle_row_templates != replacement.bundle_row_templates
+                || self.program.internal_row_entries != replacement.internal_row_entries
         });
         if let Some(replacement) = replacement {
+            self.program
+                .check_replacement_host_schema(replacement)
+                .map_err(|error| self.bundle_runtime_issue(&replacement.source, &error))?;
             if let Some(sandbox) = &replacement.sandbox {
                 sandbox.validate_module(replacement, store, &self.template)?;
             }
@@ -912,16 +967,9 @@ pub(super) fn with_options<T>(
     options: BundleMountOptions<'_>,
     run: impl FnOnce(&mut DataStore, BundleMountOptions<'_>) -> T,
 ) -> T {
-    let names = |tag| {
-        program
-            .source
-            .declarations(tag)
-            .filter_map(|node| node.name().ok())
-            .collect::<Vec<_>>()
-    };
     let bus = program.bundle().and_then(|bundle| bundle.host_bus());
     let mut extern_paths = Vec::new();
-    for name in names("extern") {
+    for name in program.bundle_binding_names("extern", |bindings| &bindings.externs) {
         if let Some(path) = store.find_path(name) {
             extern_paths.push(path);
             continue;
@@ -957,25 +1005,31 @@ pub(super) fn with_options<T>(
         }
         extern_paths.push(store.path(name));
     }
-    #[cfg(feature = "source")]
-    let fields: Vec<_> = program
-        .source
-        .compilation
-        .as_ref()
+    let bindings = program.bundle_bindings.as_ref();
+    let fields: Vec<_> = bindings
         .into_iter()
-        .flat_map(|compiled| &compiled.host_types.nominal)
-        .filter(|(_, ty)| ty.kind == fret_loader::NominalTypeKind::Struct)
-        .map(|(&id, ty)| {
-            (
-                id,
-                ty.members
-                    .iter()
-                    .map(|(name, _)| name.as_str())
-                    .collect::<Vec<_>>(),
-            )
-        })
+        .flat_map(|bindings| &bindings.record_fields)
+        .map(|(&ty, names)| (ty, names.iter().map(String::as_str).collect::<Vec<_>>()))
         .collect();
     #[cfg(feature = "source")]
+    let fields: Vec<_> = fields
+        .into_iter()
+        .chain(
+            program
+                .source
+                .compilation
+                .as_ref()
+                .into_iter()
+                .flat_map(|compiled| &compiled.host_types.nominal)
+                .filter(|(_, ty)| ty.kind == NominalTypeKind::Struct)
+                .map(|(&id, ty)| {
+                    (
+                        id,
+                        ty.members.iter().map(|(name, _)| name.as_str()).collect(),
+                    )
+                }),
+        )
+        .collect();
     let record_fields: Vec<_> = fields
         .iter()
         .map(|(id, fields)| (*id, fields.as_slice()))
@@ -994,11 +1048,14 @@ pub(super) fn with_options<T>(
         store,
         BundleMountOptions {
             extern_paths: &extern_paths,
-            actions: &names("action"),
-            schema_names: &names("tokens"),
+            actions: &program.bundle_binding_names("action", |bindings| &bindings.actions),
+            schema_names: &program
+                .bundle_binding_names("tokens", |bindings| &bindings.token_schemas),
             tags: program.custom_tags(),
-            #[cfg(feature = "source")]
             record_fields: &record_fields,
+            host_schema_hash: bindings
+                .and_then(|bindings| bindings.host_schema_hash)
+                .or(options.host_schema_hash),
             #[cfg(feature = "source")]
             icons,
             sandbox: program

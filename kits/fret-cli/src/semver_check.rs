@@ -137,7 +137,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> CliResult<bool> {
     let mut payload = None;
     if !has_errors(&diagnostics)
         && (emit || output.is_some())
-        && let Some(snapshot) = candidate.and_then(|project| project.abi)
+        && let Some(snapshot) = candidate.and_then(ProjectCompilation::into_abi)
     {
         match write_snapshot(&snapshot, output.as_deref()) {
             Ok(json) if emit => payload = Some(json),
@@ -188,7 +188,7 @@ fn read_baseline(
             }
         }
     } else {
-        compile_app(sources, path, diagnostics).and_then(|project| project.abi)
+        compile_app(sources, path, diagnostics).and_then(ProjectCompilation::into_abi)
     }
 }
 
@@ -249,7 +249,7 @@ fn load_app(sources: &Sources, input: &Path) -> CliResult<ProjectCompilation> {
         .compile_target(&[], &Default::default())?
         .ok_or("could not compile the specified App package")?;
     if !has_errors(&project.diagnostics)
-        && (project.abi.is_none()
+        && (project.abi().is_none()
             || metadata.is_file()
                 && path.extension().is_some_and(|ext| ext == "fret")
                 && !project.matches_entry(&files.project_uri(&path)?))

@@ -17,6 +17,10 @@ pub(super) struct Readbacks {
 }
 
 impl MountedBundle {
+    pub(super) fn has_token_readbacks(&self) -> bool {
+        !self.pools.token_names.is_empty()
+    }
+
     pub(crate) fn token_path(&self, store: &DataStore, node: NodeId, name: &str) -> Option<PathId> {
         let index = if node == self.root {
             None
@@ -41,7 +45,7 @@ impl MountedBundle {
 
     pub(super) fn refresh_token_readbacks(&mut self, store: &mut DataStore, owner: MountToken) {
         self.token_readbacks.dirty = false;
-        if !self.bundle.has_source_scopes() || self.pools.token_names.is_empty() {
+        if !self.has_token_readbacks() {
             return;
         }
         let values = self

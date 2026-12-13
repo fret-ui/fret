@@ -240,7 +240,12 @@ impl FretBundle {
     }
 
     pub(super) fn global_module(&self, owner: u16) -> Option<&str> {
-        Some(self.1.as_ref()?.globals.as_ref()?.get(&owner)?.as_str())
+        let source = self.1.as_ref()?;
+        if source.standalone {
+            // A standalone document has one known scope without a module table.
+            return Some("");
+        }
+        Some(source.globals.as_ref()?.get(&owner)?.as_str())
     }
 
     pub(super) fn has_source_scopes(&self) -> bool {

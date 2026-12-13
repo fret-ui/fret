@@ -535,10 +535,15 @@ class BoundaryReportTests(unittest.TestCase):
         self.assertTrue(all("--offline" in command for command in commands))
 
     def test_compiler_leakage_in_default_normal_dependencies_is_rejected(self):
+        target = "x86_64-pc-windows-msvc"
         leaks = {
-            ("fret-data", "all", "normal"): "0 fret-data v0.1.0\n1 fret-syntax v0.1.0\n",
-            ("fret-fluent", "all", "normal"): "0 fret-fluent v0.1.0\n1 fret-data v0.1.0\n2 toml v1.0.0\n",
-            ("fret-ffi", "all", "normal"): "0 fret-ffi v0.1.0\n1 fret-base v0.1.0\n2 fret-compiler v0.1.0\n",
+            (root, platform, "normal"): tree
+            for root, tree in (
+                ("fret-data", "0 fret-data v0.1.0\n1 fret-syntax v0.1.0\n"),
+                ("fret-fluent", "0 fret-fluent v0.1.0\n1 fret-data v0.1.0\n2 toml v1.0.0\n"),
+                ("fret-ffi", "0 fret-ffi v0.1.0\n1 fret-base v0.1.0\n2 fret-compiler v0.1.0\n"),
+            )
+            for platform in ("all", target)
         }
         status, _, stderr, commands = self.report(trees=leaks)
         self.assertEqual(status, 1)
@@ -547,7 +552,7 @@ class BoundaryReportTests(unittest.TestCase):
             ("kits/Cargo.toml", "fret-fluent -> fret-data -> toml"),
             ("ffi/fret-ffi/Cargo.toml", "fret-ffi -> fret-base -> fret-compiler"),
         ):
-            self.assertIn(f"{manifest}: compiler leakage in default normal dependencies: {chain}", stderr)
+            self.assertIn(f"{manifest}: compiler leakage in default normal dependencies for {target}: {chain}", stderr)
         normal = [command for command in commands if "--edges" in command
                   and command[command.index("--edges") + 1] == "normal"]
         self.assertTrue(all("--all-features" not in command and "--no-default-features" not in command
@@ -561,6 +566,21 @@ class BoundaryReportTests(unittest.TestCase):
                                                   'fret-datetime', 'fret-game', 'fret-graph', 'fret-timeline')),
             ("ffi/fret-ffi/Cargo.toml", "fret-ffi"),
         })
+
+    def test_compiler_leakage_ignores_edges_on_mutually_exclusive_platforms(self):
+        status, _, stderr, commands = self.report(trees={
+            ("fret-data", "all", "normal"): "0 fret-data v0.1.0\n1 shared v1.0.0\n2 toml v1.0.0\n",
+            ("fret-data", "x86_64-pc-windows-msvc", "normal"): "0 fret-data v0.1.0\n1 shared v1.0.0\n",
+            ("fret-data", "x86_64-unknown-linux-gnu", "normal"): "0 fret-data v0.1.0\n",
+        })
+        self.assertEqual(status, 0, stderr)
+        confirmed = {
+            command[command.index("--target") + 1]
+            for command in commands if "--package" in command and "--edges" in command
+            and command[command.index("--package") + 1] == "fret-data"
+            and command[command.index("--edges") + 1] == "normal"
+        }
+        self.assertTrue({"all", *check_boundaries.CI_TARGETS} <= confirmed)
 
     def test_compiler_leakage_check_excludes_dev_and_build_dependencies(self):
         status, _, stderr, _ = self.report(

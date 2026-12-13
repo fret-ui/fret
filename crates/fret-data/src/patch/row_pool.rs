@@ -17,12 +17,13 @@ use thiserror::Error;
 
 use super::instances::{InstanceId, Instances};
 use super::reconcile::pool::{
-    PreparedNewPoolSlot, PreparedPoolSlot, RowTemplateCandidate, pool_reload_spans,
+    PreparedNewPoolSlot, PreparedPoolSlot, RowTemplateCandidate, pool_reload,
 };
 use super::virtual_adapter::{
     VirtualAdapterError, VirtualItemKey, VirtualOccupancy, VirtualRowLease, VirtualWindowItem,
 };
 use super::{CompiledModule, MountedBlueprint, PublicationStage, PublishBatchId, ThemeStack};
+use crate::runtime::mount::row_pool::RetainedRowLayout;
 use crate::{
     BlueprintError, DataStore, MountId, PathId, UiValue,
     blueprint::{SourceSpan, invalid},
@@ -1689,14 +1690,32 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                     .collect::<Result<_, _>>()?
             }
         } else {
-            let Some(spans) = pool_reload_spans(&self.module, &module) else {
+            let Some(reload) = pool_reload(&self.module, &module) else {
                 return Ok(None);
             };
+            if self
+                .templates
+                .iter()
+                .any(|template| !module.is_row_pool_template(&template.name))
+            {
+                return Ok(None);
+            }
             self.slots
                 .iter()
                 .map(|slot| {
                     slot.mount
-                        .prepare_pool_reload(tree, store, &module, &spans, &themes)
+                        .prepare_pool_reload(
+                            tree,
+                            store,
+                            &module,
+                            &reload,
+                            &themes,
+                            RetainedRowLayout {
+                                names: &self.templates[slot.template].fields,
+                                fields: &slot.fields,
+                                defaults: &slot.defaults,
+                            },
+                        )
                         .map(Some)
                 })
                 .collect::<Result<_, _>>()?

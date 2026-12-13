@@ -1030,7 +1030,28 @@ impl FretBundle {
     pub(crate) fn entries(&self) -> Result<BTreeMap<SmolStr, u16>, BundleError> {
         Ok(Templates::read(self)?.entries)
     }
-    #[cfg(feature = "source")]
+
+    pub(crate) fn validate_row_template_sites(
+        &self,
+        sites: impl IntoIterator<Item = (u16, u32)>,
+    ) -> Result<(), BundleError> {
+        let rom = Templates::read(self)?;
+        for (owner, record) in sites {
+            if !rom
+                .owners
+                .get(&owner)
+                .and_then(|owner| owner.records.get(record as usize))
+                .is_some_and(|record| record.tag == rom::NODE)
+            {
+                return Err(mount_error(
+                    "E410",
+                    "row-template mapping does not identify a ROM node",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn public_extern_types(&self) -> Result<Vec<(ExternSlotDesc, u16)>, BundleError> {
         let rom = Templates::read(self)?;
         let types = extern_types(self, &rom)?;

@@ -739,6 +739,21 @@ impl MountedBundle {
         }
     }
 
+    pub(super) fn row_lens_path(
+        &self,
+        base: PathId,
+        fields: &[crate::store::ValueField],
+    ) -> Option<PathId> {
+        let image = &self.event_scope.as_ref()?.image;
+        // Activation retains lenses by base path and field projection.
+        image
+            .lenses
+            .iter()
+            .rev()
+            .find(|(target, _)| image.path(**target) == Some(base))
+            .and_then(|(_, lenses)| lenses.get(fields).copied())
+    }
+
     pub(super) fn diagnostic_input_path(
         &self,
         instance: Option<usize>,
@@ -897,7 +912,7 @@ impl MountedBundle {
             || has_state
             || has_backing
             || self.port_schedule.has_native_outputs()
-            || self.has_scoped_token_readbacks()
+            || self.has_token_readbacks()
     }
 
     fn link_handlers(
@@ -1263,10 +1278,6 @@ impl MountedBundle {
         self.bind_native_outputs(store, token);
         self.install_write_bindings(tree);
         store.retain_published_mount(token);
-    }
-
-    fn has_scoped_token_readbacks(&self) -> bool {
-        self.bundle.has_source_scopes() && !self.pools.token_names.is_empty()
     }
 
     pub(super) fn deactivate_events(&mut self, tree: &mut UiTree, store: &mut DataStore) {

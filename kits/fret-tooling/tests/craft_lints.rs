@@ -118,7 +118,7 @@ fn catalog_part_contract_matches_admission_with_the_hosts_tag() {
             let mut tree = fret_core::UiTree::default();
             let mut store = DataStore::default();
             let mounted = project
-                .bundle
+                .bundle()
                 .unwrap()
                 .mount(
                     "Main",
@@ -136,7 +136,7 @@ fn catalog_part_contract_matches_admission_with_the_hosts_tag() {
             );
         } else {
             assert!(result.is_err(), "missing dial must reject the mount");
-            assert!(project.bundle.is_none());
+            assert!(project.bundle().is_none());
             assert!(
                 project.diagnostics.iter().any(|item| {
                     item.severity == Severity::Error
@@ -164,7 +164,7 @@ fn catalog_part_contract_matches_admission_with_the_hosts_tag() {
             path.display().to_string()
         })
         .unwrap();
-    let bundle = project.bundle.expect("deferred component compiles");
+    let bundle = project.bundle().expect("deferred component compiles");
     let mut tree = fret_core::UiTree::default();
     let mut store = DataStore::default();
     let mounted = bundle

@@ -368,8 +368,11 @@ pub(super) fn resolve_bundle_row_template<'a>(
     id: NodeId,
     name: &str,
 ) -> Option<&'a str> {
-    #[cfg(not(feature = "source"))]
-    let _ = (bundle, id);
+    if let Some(site) = bundle.node_source_key(id)
+        && let Some(entries) = program.bundle_row_templates.get(&site)
+    {
+        return entries.get(name).map(SmolStr::as_str);
+    }
     #[cfg(feature = "source")]
     if let Some(compilation) = program.source.compilation.as_deref() {
         let file = bundle_source_span(program, bundle, id)

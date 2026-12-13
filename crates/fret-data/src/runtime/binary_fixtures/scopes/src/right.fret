@@ -1,0 +1,11 @@
+@fret(1)
+export component Right() wraps headless::TreeView {
+    col(row_template: "Row", row_height: 20) {
+        scroll_view(axis: .y) { host_slot(key: "content") as part content }
+    }
+}
+
+component Row() {
+    state label: String = ""
+    row as export part item { text &label(f"Right: {label}") }
+}

@@ -235,12 +235,17 @@ where
 
 type CheckedModule = Result<Option<Arc<CompiledModule>>, Arc<BlueprintError>>;
 
+/// Read-only access to the verified project image through `ProjectCompilation`.
+#[derive(Debug)]
+pub struct VerifiedProjectBundle {
+    pub bundle: Option<FretBundle>,
+}
+
 #[derive(Debug)]
 pub struct ProjectCompilation {
     pub diagnostics: Vec<Diagnostic>,
-    pub bundle: Option<FretBundle>,
-    pub fretb: Option<Vec<u8>>,
-    pub abi: Option<AbiSnapshot>,
+    image: VerifiedProjectBundle,
+    abi: Option<AbiSnapshot>,
     pub sources: BTreeMap<PathBuf, Source>,
     pub(crate) component_contracts: ComponentContracts,
     asset_paths: BTreeMap<String, BTreeSet<String>>,
@@ -256,7 +261,42 @@ pub struct ProjectCompilation {
     checked: OnceLock<CheckedModule>,
 }
 
+// Borrowing the bundle field remains supported for project readers.
+impl std::ops::Deref for ProjectCompilation {
+    type Target = VerifiedProjectBundle;
+
+    fn deref(&self) -> &Self::Target {
+        &self.image
+    }
+}
+
 impl ProjectCompilation {
+    /// The loader-verified App image from this compilation.
+    pub fn bundle(&self) -> Option<&FretBundle> {
+        self.image.bundle.as_ref()
+    }
+
+    /// The exact bytes of the loader-verified App image.
+    pub fn fretb(&self) -> Option<&[u8]> {
+        self.bundle()?;
+        self.compiler_output.fretb.as_deref()
+    }
+
+    /// Consumes the compilation and returns the verified App bytes.
+    pub fn into_fretb(self) -> Option<Vec<u8>> {
+        self.image.bundle.and(self.compiler_output.fretb)
+    }
+
+    /// The ABI snapshot associated with this compilation.
+    pub fn abi(&self) -> Option<&AbiSnapshot> {
+        self.abi.as_ref()
+    }
+
+    /// Consumes the compilation and returns its ABI snapshot.
+    pub fn into_abi(self) -> Option<AbiSnapshot> {
+        self.abi
+    }
+
     /// Compares a baseline against this App with the candidate package's resolved lint levels.
     pub fn diff_abi(&self, baseline: &AbiSnapshot) -> Option<Vec<Diagnostic>> {
         let candidate = self.abi.as_ref()?;
@@ -291,7 +331,7 @@ impl ProjectCompilation {
 
     /// Builds a source-backed adapter for consumers needing `MountedBlueprint` and bindgen metadata.
     pub fn blueprint(&self) -> Result<Option<UiBlueprint>, BlueprintError> {
-        let Some(bundle) = self.bundle.as_ref().filter(|_| self.abi.is_some()) else {
+        let Some(bundle) = self.bundle().filter(|_| self.abi.is_some()) else {
             return Ok(None);
         };
         let files = self
@@ -300,8 +340,8 @@ impl ProjectCompilation {
         let facades: Vec<_> = self
             .facade_paths()
             .filter_map(|path| {
-                let relative = path.strip_prefix(&self.anchor).ok()?.to_str()?;
-                Some(relative.replace(std::path::MAIN_SEPARATOR, "/"))
+                let relative = path.to_str()?.replace(std::path::MAIN_SEPARATOR, "/");
+                normalize_contained_path(&MemoryPackageFs::new(), "", "", &relative).ok()
             })
             .collect();
         let roots = self.entry.iter().chain(&facades).map(String::as_str);
@@ -637,8 +677,7 @@ pub fn compile_project(
         });
     Some(ProjectCompilation {
         diagnostics,
-        fretb: bundle.as_ref().and(compiler_output.fretb.take()),
-        bundle,
+        image: VerifiedProjectBundle { bundle },
         abi: compiler_output.abi_snapshot.take(),
         sources: sources.into_inner(),
         component_contracts: std::mem::take(&mut compiler_output.component_contracts),
@@ -763,7 +802,7 @@ mod tests {
         files.insert_text(entry, "@fret(1)\nexport component Edited() { col() }\n");
         let first = project.checked_module().unwrap().unwrap();
         assert!(first.is_entry_template("Main"));
-        assert_eq!(first.fretb_bytes(), project.fretb.as_deref());
+        assert_eq!(first.fretb_bytes(), project.fretb());
         assert!(first.manifest("Main").unwrap().templates[0].span.start > 0);
         let mut tree = fret_core::UiTree::new();
         let mut store = fret_data::DataStore::new();
@@ -811,7 +850,7 @@ export component Main() { col { Last &last(); First &first() } }
         .unwrap();
         assert!(project.files.remove("app/fret.toml").is_some());
         let checked = project.checked_module().unwrap().unwrap();
-        assert_eq!(checked.fretb_bytes(), project.fretb.as_deref());
+        assert_eq!(checked.fretb_bytes(), project.fretb());
         let (mut tree, mut store) = (fret_core::UiTree::new(), fret_data::DataStore::new());
         let mut mount = checked
             .mount(&mut tree, &mut store, "Main", Default::default())
@@ -829,5 +868,85 @@ export component Main() { col { Last &last(); First &first() } }
             assert_eq!(store.get(caption), Some(&expected.into()));
             assert_eq!(tree.text_content(node).unwrap().as_str(), expected);
         }
+    }
+
+    #[test]
+    fn absolute_project_includes_globals_from_an_exports_only_facade() {
+        let root = std::env::current_dir().unwrap().join("virtual-project");
+        assert!(root.is_absolute());
+        let mut files = MemoryPackageFs::new();
+        let slash = |path: &Path| {
+            path.to_str()
+                .map(|path| path.replace(std::path::MAIN_SEPARATOR, "/"))
+        };
+        let mut insert = |path: &str, text: &str| {
+            files.insert_text(slash(&root.join(path)).unwrap(), text);
+        };
+        insert(
+            MANIFEST_FILENAME,
+            "[package]\nname = 'sample'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n\
+             [exports]\n'./facade.fret' = 'facade.fret'\n",
+        );
+        insert(
+            "main.fret",
+            "@fret(1)\nstate count: Int = 3\ncomputed caption: String = f\"{count}\"\nexport component Main() { text &label(caption) }\n",
+        );
+        insert(
+            "facade.fret",
+            "@fret(1)\nstate count: Int = 17\ncomputed caption: String = f\"{count}\"\nexport component Facade() { text(caption) }\n",
+        );
+
+        let fs = ProjectFiles::new(
+            |path: &Path| files.read_bytes(&slash(path)?),
+            |path: &Path| files.list_dir(&slash(path)?),
+            |_: &Path| false,
+        );
+        let project = compile_project(&fs, &root, |path| path.display().to_string()).unwrap();
+        let module = project.checked_module().unwrap().unwrap();
+        assert_eq!(module.fretb_bytes(), project.fretb());
+        assert_eq!(project.source_file_ids().count(), 2);
+        let (mut tree, mut store) = (fret_core::UiTree::new(), fret_data::DataStore::new());
+        let mut mount = module
+            .mount(&mut tree, &mut store, "Main", Default::default())
+            .unwrap();
+        let label = mount.named_node("label").unwrap();
+        let count = mount.module_local_path(&store, label, "count").unwrap();
+        let caption = mount.module_local_path(&store, label, "caption").unwrap();
+        assert_eq!(store.get(count), Some(&3_i64.into()));
+        assert!(store.set(count, 8_i64.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(store.get(caption), Some(&"8".into()));
+        assert_eq!(tree.text_content(label).unwrap().as_str(), "8");
+    }
+
+    #[test]
+    fn verified_image_rejects_metadata_from_another_compilation() {
+        let mut files = MemoryPackageFs::new();
+        files.insert_text(
+            "app/fret.toml",
+            "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n",
+        );
+        let mut compile = |source| {
+            files.insert_text("app/main.fret", source);
+            compile_project(&files, Path::new("app"), |path| path.display().to_string()).unwrap()
+        };
+        let first = compile("@fret(1)\nexport component Main() { text(\"First\") }\n");
+        let second = compile("@fret(1)\nexport component Main() { text(\"Second\") }\n");
+        assert_ne!(first.fretb(), second.fretb());
+        assert!(first.checked_module().unwrap().is_some());
+        assert!(second.checked_module().unwrap().is_some());
+        let error = UiBlueprint::from_package_compilation(
+            second
+                .package_files()
+                .map(|(name, bytes)| (name.clone(), bytes.clone())),
+            ["app/main.fret"],
+            first.bundle().unwrap(),
+            &second.compiler_output,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.message,
+            "verified bundle does not match the compiler output"
+        );
     }
 }

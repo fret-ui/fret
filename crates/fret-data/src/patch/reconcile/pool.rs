@@ -12,7 +12,7 @@ use crate::runtime::{
     BundleMountOptions,
     mount::{
         BundleReconcile, PreparedReload, ReconcileAdmission,
-        row_pool::{PreparedRowMount, RowSeed, theme_hashes},
+        row_pool::{PreparedRowMount, RetainedRowLayout, RowSeed, theme_hashes},
     },
 };
 use fret_core::{NodeId, UiTree};
@@ -250,16 +250,34 @@ impl RowTemplatePart<'_> {
     }
 }
 
-pub(in crate::patch) fn pool_reload_spans(
+pub(in crate::patch) enum PoolReload {
+    Source(FxHashMap<Span, Span>),
+    Bundle { same_initializers: bool },
+}
+
+pub(in crate::patch) fn pool_reload(
     previous: &CompiledModule,
     next: &CompiledModule,
-) -> Option<FxHashMap<Span, Span>> {
+) -> Option<PoolReload> {
     if previous.sandbox.as_ref().map(|sandbox| &sandbox.namespace)
         != next.sandbox.as_ref().map(|sandbox| &sandbox.namespace)
     {
         return None;
     }
-    if previous.source == next.source {
+    match (previous.bundle(), next.bundle()) {
+        (Some(old), Some(new)) => {
+            let same_initializers = previous.bundle_bindings == next.bundle_bindings
+                && previous.sandbox == next.sandbox
+                && old
+                    .as_fretb()
+                    .zip(new.as_fretb())
+                    .is_some_and(|(old, new)| old == new);
+            return Some(PoolReload::Bundle { same_initializers });
+        }
+        (None, None) => {}
+        _ => return None,
+    }
+    let spans = if previous.source == next.source {
         Some(FxHashMap::default())
     } else {
         presentation_spans(&previous.source, &next.source, |node, entry| {
@@ -274,7 +292,8 @@ pub(in crate::patch) fn pool_reload_spans(
                     || next.custom_tag(&node.tag).is_some())
             })
         })
-    }
+    };
+    spans.map(PoolReload::Source)
 }
 
 impl MountedBlueprint {
@@ -443,6 +462,7 @@ impl MountedBlueprint {
                 &self.program,
                 self.theme_overrides.names(&self.program),
                 admit_projection.then_some(ReconcileAdmission::RowWindow),
+                None,
             );
         }
         let themes = self.next_theme_stack(
@@ -485,6 +505,7 @@ impl MountedBlueprint {
                     &self.program,
                     overrides,
                     Some(ReconcileAdmission::Standalone),
+                    None,
                 )
                 .map(Some);
         }
@@ -531,17 +552,22 @@ impl MountedBlueprint {
         tree: &mut UiTree,
         store: &mut DataStore,
         program: &Arc<CompiledModule>,
-        spans: &FxHashMap<Span, Span>,
+        reload: &PoolReload,
         overrides: &[SmolStr],
+        layout: RetainedRowLayout<'_>,
     ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
-        if self.mounted_bundle.is_some() {
-            return self.prepare_bundle_pool_update(
-                (tree, store),
-                program,
-                overrides,
-                Some(ReconcileAdmission::Standalone),
-            );
-        }
+        let spans = match reload {
+            PoolReload::Source(spans) => spans,
+            PoolReload::Bundle { same_initializers } => {
+                return self.prepare_bundle_pool_update(
+                    (tree, store),
+                    program,
+                    overrides,
+                    Some(ReconcileAdmission::Standalone),
+                    Some((layout, *same_initializers)),
+                );
+            }
+        };
         let themes = self.next_theme_stack(program, store, overrides);
         let mut plan = self
             .prepare_apply(
@@ -566,6 +592,7 @@ impl MountedBlueprint {
         program: &CompiledModule,
         overrides: impl IntoIterator<Item = impl AsRef<str>>,
         admission: Option<ReconcileAdmission>,
+        retained: Option<(RetainedRowLayout<'_>, bool)>,
     ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
         let mount = self
             .mounted_bundle
@@ -589,6 +616,11 @@ impl MountedBlueprint {
                 ..Default::default()
             };
             let replacement = !std::ptr::eq(program, &*self.program);
+            if replacement {
+                self.program
+                    .check_replacement_host_schema(program)
+                    .map_err(|error| self.bundle_source_error(&program.source, error))?;
+            }
             let (prepared, _) = store
                 .prepare_mount(self.token, |store| {
                     super::bundle::with_options(program, store, options, |store, options| {
@@ -607,7 +639,11 @@ impl MountedBlueprint {
                     .map_err(|error| self.bundle_source_error(&program.source, error).into())
                 })
                 .map_err(BlueprintError::from)?;
-            if !mount.row_reload_compatible(&prepared) {
+            if !mount.row_reload_compatible(&prepared)
+                || retained.is_some_and(|(layout, same_initializers)| {
+                    !mount.row_layout_compatible(&prepared, store, layout, same_initializers)
+                })
+            {
                 return Err(VirtualRowPoolError::IncompatibleTemplate);
             }
             Some(prepared)

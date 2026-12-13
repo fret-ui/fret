@@ -634,31 +634,39 @@ def check_dependency_closures(cargo: CargoQueries, manifest: str, packages: set[
         ("headless tooling", {"fret-tooling"}, LSP_FORBIDDEN | {"png"}, LSP_FORBIDDEN_FAMILIES),
     ):
         for root in sorted(roots & packages):
-            # The all-target tree is a fast precheck, since it can combine edges
-            # from incompatible platforms. Concrete trees keep Cargo's host/target
-            # distinction for build dependencies and proc macros.
-            if first_dependency_chain(cargo, manifest, root, "all", forbidden, families) is None:
-                continue
-            targets = subprocess.check_output(["rustc", "--print", "target-list"], cwd=ROOT, text=True)
-            for target in dict.fromkeys((*CI_TARGETS, *targets.split())):
-                chain = first_dependency_chain(cargo, manifest, root, target, forbidden, families)
-                if chain:
-                    errors.append(f"{manifest}: forbidden {label} dependency chain for {target}: {chain}")
-                    break
+            if violation := confirmed_dependency_chain(cargo, manifest, root, forbidden, families):
+                target, chain = violation
+                errors.append(f"{manifest}: forbidden {label} dependency chain for {target}: {chain}")
+
+
+def confirmed_dependency_chain(
+    cargo: CargoQueries, manifest: str, root: str, forbidden: set[str], families: set[str],
+    *, edges: str = "normal,build",
+) -> tuple[str, str] | None:
+    # The all-target tree may combine edges from incompatible platforms. Confirm
+    # on a concrete target, keeping Cargo's distinction between host and target.
+    if first_dependency_chain(cargo, manifest, root, "all", forbidden, families, edges=edges) is None:
+        return None
+    targets = subprocess.check_output(["rustc", "--print", "target-list"], cwd=ROOT, text=True)
+    for target in dict.fromkeys((*CI_TARGETS, *targets.split())):
+        if chain := first_dependency_chain(cargo, manifest, root, target, forbidden, families, edges=edges):
+            return target, chain
+    return None
 
 
 def check_compiler_leakage(cargo: CargoQueries, errors: list[str]) -> None:
     for manifest, roots in COMPILER_FREE_ROOTS.items():
         for root in sorted(roots):
             try:
-                chain = first_dependency_chain(
-                    cargo, manifest, root, "all", COMPILER_DEPS, set(), edges="normal",
+                violation = confirmed_dependency_chain(
+                    cargo, manifest, root, COMPILER_DEPS, set(), edges="normal",
                 )
             except (OSError, ValueError, subprocess.CalledProcessError) as error:
                 errors.append(f"{manifest}: could not check {root} for compiler leakage: {error}")
                 continue
-            if chain:
-                errors.append(f"{manifest}: compiler leakage in default normal dependencies: {chain}")
+            if violation:
+                target, chain = violation
+                errors.append(f"{manifest}: compiler leakage in default normal dependencies for {target}: {chain}")
 
 
 def resolved_dependency_chain(
