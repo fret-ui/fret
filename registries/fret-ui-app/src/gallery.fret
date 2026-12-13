@@ -628,12 +628,20 @@ component GalleryCollections(hosted_collections: Bool) {
                     ) {
                         fill tile {
                             if !hosted_collections {
-                                for preview in ["Hero", "Detail"] key preview {
-                                    frame(
+                                for preview in [
+                                    "Hero",
+                                    "Detail",
+                                    "Wireframe",
+                                    "Lighting",
+                                    "Albedo",
+                                    "Depth",
+                                ] key preview {
+                                    row(
                                         w: 120px,
                                         h: 72px,
                                         skin: GridTileSkin,
-                                        align: .center,
+                                        align_x: .center,
+                                        align_y: .center,
                                         item_key: preview,
                                     ) as part tile {
                                         text(

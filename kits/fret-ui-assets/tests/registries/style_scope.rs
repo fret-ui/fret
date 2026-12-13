@@ -292,7 +292,7 @@ fn studio_log_details_align_with_the_message_column() {
         panic!("expected one RTL log row");
     };
     for (key, row) in [("ltr", ltr), ("rtl", *rtl)] {
-        let bounds = |name| {
+        let part_node = |name| {
             let [node] = package_fixtures::parts(&tester, name)
                 .filter(|&node| {
                     std::iter::successors(tree.parent(node), |&node| tree.parent(node))
@@ -301,20 +301,38 @@ fn studio_log_details_align_with_the_message_column() {
                 .collect::<Vec<_>>()
                 .try_into()
                 .unwrap_or_else(|found| panic!("{key}: expected one {name}: {found:?}"));
-            tree.bounds(node).unwrap()
+            node
         };
-        let message = bounds("message");
+        let bounds = |name| tree.bounds(part_node(name)).unwrap();
+        let message_node = part_node("message");
+        let message = tree.bounds(message_node).unwrap();
+        let summary = tree.bounds(tree.parent(message_node).unwrap()).unwrap();
+        let time = bounds("time");
+        let severity = bounds("severity");
         let detail = bounds("detail");
         let repeat = bounds("repeats");
-        assert_eq!(message.height, 24.0, "{key}");
-        assert_eq!(detail.y, message.y + message.height, "{key}");
+        let mid_y = |rect: fret_render::Rect| rect.y + rect.height * 0.5;
+        assert_eq!(summary.height, 24.0, "{key}");
+        assert!(
+            (mid_y(message) - mid_y(summary)).abs() <= 1.0,
+            "{key}: message ({message:?}) should center vertically inside summary row ({summary:?})"
+        );
+        assert!(
+            (mid_y(time) - mid_y(summary)).abs() <= 1.0,
+            "{key}: time ({time:?}) should stay centered on the first line ({summary:?})"
+        );
+        assert!(
+            (mid_y(severity) - mid_y(summary)).abs() <= 1.0,
+            "{key}: severity ({severity:?}) should stay centered on the first line ({summary:?})"
+        );
+        assert_eq!(detail.y, summary.y + summary.height, "{key}");
         assert_eq!(tree.bounds(row).unwrap().height, 40.0, "{key}");
         if key == "rtl" {
-            assert!(bounds("time").x > message.x);
+            assert!(time.x > message.x);
             assert_eq!(detail.x + detail.width, message.x + message.width);
             assert_eq!(detail.x, repeat.x);
         } else {
-            assert!(bounds("time").x < message.x);
+            assert!(time.x < message.x);
             assert_eq!(detail.x, message.x);
             assert_eq!(detail.x + detail.width, repeat.x + repeat.width);
         }

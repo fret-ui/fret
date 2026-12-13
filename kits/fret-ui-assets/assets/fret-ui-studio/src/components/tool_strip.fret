@@ -101,21 +101,45 @@ export component ToolStrip(
         ...root,
         orientation: vertical ? .vertical : .horizontal,
     ) as export part toolbar: Skin<Layout, Paint, A11y> {
-        flow(w: 1fr, h: .fit, dir: vertical ? .col : .row, wrap: true, gap: $StudioTokens.space.xs)
-            as export part tools: Skin<Layout> {
-            for item in tools key item.id {
-                let selected = item.id == active_key
-                if let checked = item.checked {
-                    ToolToggle(item: item, selected: selected, checked: checked) as part item {
-                        on activate => emit self::activate(item.id)
-                    }
-                } else {
-                    ToolButton(item: item, selected: selected) as part item {
-                        on activate => emit self::activate(item.id)
+        if vertical {
+            flow(w: 1fr, h: .fit, dir: .col, wrap: true, gap: $StudioTokens.space.xs)
+                as export part tools: Skin<Layout> {
+                for item in tools key item.id {
+                    let selected = item.id == active_key
+                    if let checked = item.checked {
+                        ToolToggle(item: item, selected: selected, checked: checked) as part item {
+                            on activate => emit self::activate(item.id)
+                        }
+                    } else {
+                        ToolButton(item: item, selected: selected) as part item {
+                            on activate => emit self::activate(item.id)
+                        }
                     }
                 }
             }
+            slot trailing
+        } else {
+            row(w: 1fr, h: .fit, align_y: .center, gap: $StudioTokens.space.sm) {
+                flow(w: 1fr, h: .fit, dir: .row, wrap: true, gap: $StudioTokens.space.xs)
+                    as export part tools: Skin<Layout> {
+                    for item in tools key item.id {
+                        let selected = item.id == active_key
+                        if let checked = item.checked {
+                            ToolToggle(item: item, selected: selected, checked: checked)
+                                as part item {
+                                on activate => emit self::activate(item.id)
+                            }
+                        } else {
+                            ToolButton(item: item, selected: selected) as part item {
+                                on activate => emit self::activate(item.id)
+                            }
+                        }
+                    }
+                }
+                row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs) {
+                    slot trailing
+                }
+            }
         }
-        slot trailing
     }
 }

@@ -56,14 +56,15 @@ export component Breadcrumb(
                 }
             }
             if index + 1 == len(items) {
-                text(
-                    item.label,
-                    w: .fit,
-                    h: clamp(24dp, .fit, 56dp),
-                    truncate: true,
-                    color: $StudioTokens.text.primary,
-                    selectable: false,
-                ) as export part current: Skin<Paint, Typography>
+                row(w: .fit, h: clamp(24dp, .fit, 56dp), align_y: .center) {
+                    text(
+                        item.label,
+                        w: .fit,
+                        truncate: true,
+                        color: $StudioTokens.text.primary,
+                        selectable: false,
+                    ) as export part current: Skin<Paint, Typography>
+                }
             } else {
                 button(w: .fit, skin: BreadcrumbButtonSkin, a11y_label: item.label)
                     as part segment: Skin<Paint> {

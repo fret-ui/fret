@@ -57,7 +57,7 @@ export(package) component ScrubEditor(
 skin ScrubHandleSkin(axis: ScrubAxis = .None, compact: Bool = false) {
     w: compact ? 1rem : 1.5rem
     h: clamp($StudioDensityTokens.density.input, .fit, 60dp)
-    text_align: .center
+    radius: $StudioTokens.radius.xs
     font_size: $StudioTokens.font.size_sm
     font_weight: 600
     color: $StudioTokens.text.secondary
@@ -140,11 +140,13 @@ export(package) component ScrubField<Value>(
         stack(w: 1fr, key: "scrub-frame") {
             row(w: 1fr, align_y: .center, gap: $StudioTokens.space.xs) {
                 if label != "" {
-                    text(
-                        label,
-                        selectable: false,
+                    row(
+                        align_x: .center,
+                        align_y: .center,
                         skin: ScrubHandleSkin(axis: axis, compact: settings.compact),
-                    ) as part handle
+                    ) as part handle {
+                        text(label, w: 1fr, text_align: .center, selectable: false, hit: .none)
+                    }
                 }
                 stack(w: 1fr, align_y: .stretch) {
                     if settings.soft_min != null && settings.soft_max != null {

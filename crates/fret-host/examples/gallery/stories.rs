@@ -185,6 +185,7 @@ pub(super) fn seed_disclosure(
 pub(super) struct StoryHeader {
     pub id: String,
     pub title: String,
+    pub symbols: Vec<String>,
     pub viewport: [u32; 2],
     pub fixture: Option<StoryFixture>,
 }
@@ -259,6 +260,15 @@ impl StoryCatalog {
                 .filter(|title| !title.trim().is_empty())
                 .ok_or("story title is empty or missing")?
                 .to_owned();
+            let symbols = value["symbols"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
             let viewport: [u32; 2] = serde_json::from_value(value["viewport"].clone())?;
             if value["schema"].as_u64() != Some(1) || viewport.contains(&0) {
                 return Err(format!("invalid display metadata for story {id:?}").into());
@@ -279,6 +289,7 @@ impl StoryCatalog {
                 header: StoryHeader {
                     id: id.clone(),
                     title,
+                    symbols,
                     viewport,
                     fixture,
                 },

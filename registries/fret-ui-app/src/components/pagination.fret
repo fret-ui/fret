@@ -1,6 +1,8 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
+import { AppDensityTokens } from "../themes/comfortable.fret"
+
 import { Icons } from "@fret_ui/icons"
 
 import { AppTextSkin, Button, PressButton } from "./button.fret"
@@ -33,6 +35,7 @@ export component Pagination(
     flow(
         dir: .row,
         wrap: true,
+        align_y: .center,
         gap: $AppTokens.space.sm,
         skin: AppTextSkin,
         text_style: $AppTokens.font.body,
@@ -89,6 +92,8 @@ export component Pagination(
                             aria_current: destination == current_page ? .page : null,
                             variant: destination == current_page ? .Secondary : .Ghost,
                             size: .Sm,
+                            w: clamp($AppDensityTokens.control.height_sm, .fit, 80dp),
+                            font_numeric: .tabular,
                             selected: destination == current_page,
                             disabled: disabled,
                         ) {

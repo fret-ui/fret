@@ -60,12 +60,9 @@ export component CanvasEditors(...root: Props<Layout, Paint, A11y>) {
         ...root,
     ) as export part editors: Skin<Paint> {
         col(w: clamp(132dp, 1fr, 720dp), gap: $StudioTokens.space.xs) {
-            text(
-                "Curve",
-                h: clamp($StudioDensityTokens.density.section, .fit, 48dp),
-                color: $StudioTokens.text.secondary,
-                selectable: false,
-            )
+            row(h: clamp($StudioDensityTokens.density.section, .fit, 48dp), align_y: .center) {
+                text("Curve", color: $StudioTokens.text.secondary, selectable: false)
+            }
             slot curve {
                 StudioCanvas(
                     label: "Curve",
@@ -76,12 +73,9 @@ export component CanvasEditors(...root: Props<Layout, Paint, A11y>) {
             }
         }
         col(w: clamp(132dp, 1fr, 720dp), gap: $StudioTokens.space.xs) {
-            text(
-                "Gradient",
-                h: clamp($StudioDensityTokens.density.section, .fit, 48dp),
-                color: $StudioTokens.text.secondary,
-                selectable: false,
-            )
+            row(h: clamp($StudioDensityTokens.density.section, .fit, 48dp), align_y: .center) {
+                text("Gradient", color: $StudioTokens.text.secondary, selectable: false)
+            }
             slot gradient {
                 StudioCanvas(
                     label: "Gradient",

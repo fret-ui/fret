@@ -384,3 +384,184 @@ export component Scene() {
         16.0,
     );
 }
+
+fn mid_y(rect: fret_render::Rect) -> f32 {
+    rect.y + rect.height * 0.5
+}
+
+#[test]
+fn top_pinned_single_line_text_is_centered_in_app_and_studio_components() {
+    // 1. App Collections: DataTable column headers & Pagination status/pills.
+    let mut app_ui = SceneBuilder::new(&app_gallery_source("dark"), [1220, 860]).mount();
+    let [group] = Finder::Label("Gallery section")
+        .and(Finder::Role(SemanticsRole::RadioGroup))
+        .find(&app_ui.snapshot())
+        .try_into()
+        .expect("Gallery section RadioGroup");
+    let section_path = app_ui
+        .mounted()
+        .unwrap()
+        .write_binding(group, "value")
+        .expect("Gallery section binding")
+        .path;
+    assert!(
+        app_ui
+            .store
+            .commit_local_value(section_path, 3u64.into())
+            .is_some()
+    );
+    app_ui.pump(Duration::ZERO).unwrap();
+
+    let headers = Finder::Role(SemanticsRole::ColumnHeader).find(&app_ui.snapshot());
+    assert!(headers.len() >= 2, "expected DataTable column headers");
+    for header in headers {
+        let text_rect = app_ui.tree.bounds(header).unwrap();
+        let parent = app_ui.tree.parent(header).unwrap();
+        let clip_rect = app_ui.tree.bounds(parent).unwrap();
+        assert!(
+            text_rect.height < clip_rect.height - 1.0,
+            "DataTable header text ({text_rect:?}) must not stretch to clip height ({clip_rect:?})"
+        );
+        assert!(
+            (mid_y(text_rect) - mid_y(clip_rect)).abs() <= 1.5,
+            "DataTable header text ({text_rect:?}) must be vertically centered in clip ({clip_rect:?})"
+        );
+    }
+
+    let page_status = app_ui
+        .tree
+        .find_by_key(app_ui.root(), "pagination_page")
+        .expect("pagination_page");
+    let [next_btn] = Finder::Label("Next")
+        .and(Finder::Role(SemanticsRole::Button))
+        .find(&app_ui.snapshot())
+        .try_into()
+        .expect("Pagination Next button");
+    let [page_one] = Finder::Label("Page 1")
+        .and(Finder::Role(SemanticsRole::Button))
+        .find(&app_ui.snapshot())
+        .try_into()
+        .expect("Pagination Page 1 button");
+    let status_rect = app_ui.tree.bounds(page_status).unwrap();
+    let next_rect = app_ui.tree.bounds(next_btn).unwrap();
+    let page_one_rect = app_ui.tree.bounds(page_one).unwrap();
+    assert!(
+        (mid_y(status_rect) - mid_y(next_rect)).abs() <= 1.5,
+        "Pagination status ({status_rect:?}) must center vertically with Next ({next_rect:?})"
+    );
+    assert!(
+        (mid_y(page_one_rect) - mid_y(next_rect)).abs() <= 1.5,
+        "Pagination page pill ({page_one_rect:?}) must center vertically with Next ({next_rect:?})"
+    );
+    assert!(
+        page_one_rect.width + 1.0 >= page_one_rect.height,
+        "Pagination single-digit pill ({page_one_rect:?}) should keep square minimum width"
+    );
+
+    // 2. Studio Gallery + horizontal ToolStrip trailing: ScrubNumber handles, AssetTile captions,
+    //    Breadcrumb current item, and horizontal ToolStrip trailing inline layout.
+    let studio_source = r#"@fret(1)
+import { Icons } from "@fret_ui/icons"
+import { Gallery } from "@fret_ui/studio/gallery.fret"
+import { ToolStrip, ToolItem } from "@fret_ui/studio/components/tool_strip.fret"
+import { studio_dark } from "@fret_ui/studio/themes/dark.fret"
+
+const strip_tools: List<ToolItem> = [
+    { id: 1u64, label: "Select", icon: $Icons.check, shortcut: "Q", checked: true },
+    { id: 2u64, label: "Move", icon: $Icons.arrow_right, shortcut: "W", checked: false },
+]
+
+export component Scene() {
+    col(w: 1220dp, h: 900dp) @theme(apply: studio_dark) {
+        ToolStrip(tools: strip_tools, active_key: 1u64) {
+            fill trailing {
+                text("LOCAL", key: "coordinates")
+            }
+        }
+        Gallery(w: 1fr, h: 1fr, palette: .Dark)
+    }
+}
+"#;
+    let studio_ui = SceneBuilder::new(studio_source, [1220, 900]).mount();
+    let mount = studio_ui.mounted().unwrap();
+
+    let mut checked_handles = 0usize;
+    let mut checked_captions = 0usize;
+    let mut checked_breadcrumbs = 0usize;
+    for node in studio_ui.tree.node_ids() {
+        match mount.part(node) {
+            Some("handle") => {
+                let Some(&child) = studio_ui.tree.children(node).first() else {
+                    continue;
+                };
+                if studio_ui.tree.text_content(child).is_some() {
+                    let handle_rect = studio_ui.tree.bounds(node).unwrap();
+                    let label_rect = studio_ui.tree.bounds(child).unwrap();
+                    assert!(
+                        (mid_y(label_rect) - mid_y(handle_rect)).abs() <= 1.5,
+                        "ScrubNumber handle label ({label_rect:?}) must center inside handle ({handle_rect:?})"
+                    );
+                    checked_handles += 1;
+                }
+            }
+            Some("caption") => {
+                let caption_rect = studio_ui.tree.bounds(node).unwrap();
+                let parent = studio_ui.tree.parent(node).unwrap();
+                let bar_rect = studio_ui.tree.bounds(parent).unwrap();
+                if bar_rect.height >= 20.0 && bar_rect.height <= 40.0 && caption_rect.height > 0.0 {
+                    assert!(
+                        (mid_y(caption_rect) - mid_y(bar_rect)).abs() <= 1.5,
+                        "AssetTile caption ({caption_rect:?}) must center inside footer bar ({bar_rect:?})"
+                    );
+                    checked_captions += 1;
+                }
+            }
+            Some("current") => {
+                let current_rect = studio_ui.tree.bounds(node).unwrap();
+                let parent = studio_ui.tree.parent(node).unwrap();
+                let wrap_rect = studio_ui.tree.bounds(parent).unwrap();
+                assert!(
+                    (mid_y(current_rect) - mid_y(wrap_rect)).abs() <= 1.5,
+                    "Breadcrumb current ({current_rect:?}) must center inside wrapper ({wrap_rect:?})"
+                );
+                checked_breadcrumbs += 1;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        checked_handles >= 4,
+        "expected X/Y/Z/mm scrub handles to be checked, got {checked_handles}"
+    );
+    assert!(
+        checked_captions >= 3,
+        "expected AssetTile captions to be checked, got {checked_captions}"
+    );
+    assert!(
+        checked_breadcrumbs >= 1,
+        "expected Breadcrumb current item to be checked, got {checked_breadcrumbs}"
+    );
+
+    // Horizontal ToolStrip trailing ("LOCAL") stays inline with tool buttons, not stacked below.
+    let local_node = studio_ui
+        .tree
+        .find_by_key(studio_ui.root(), "coordinates")
+        .expect("LOCAL label");
+    let select_btns = Finder::Label("Select")
+        .and(Finder::Role(SemanticsRole::Button))
+        .find(&studio_ui.snapshot());
+    assert!(
+        !select_btns.is_empty(),
+        "expected at least one Select tool button"
+    );
+    let local_rect = studio_ui.tree.bounds(local_node).unwrap();
+    let strip_select = select_btns
+        .into_iter()
+        .map(|node| studio_ui.tree.bounds(node).unwrap())
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .unwrap();
+    assert!(
+        (mid_y(local_rect) - mid_y(strip_select)).abs() <= 4.0,
+        "Horizontal ToolStrip trailing ({local_rect:?}) must stay inline with tools ({strip_select:?})"
+    );
+}

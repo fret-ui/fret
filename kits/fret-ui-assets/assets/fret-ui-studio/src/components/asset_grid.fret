@@ -64,14 +64,15 @@ component AssetTileBody(label: String, kind_label: String, glyph: AssetRef<Icon>
             AssetThumbnail(kind_label: kind_label, glyph: glyph)
         }
     }
-    text(
-        label,
+    row(
         w: 1fr,
         h: clamp($StudioDensityTokens.density.row, .fit, 56dp),
         pad_x: $StudioTokens.space.sm,
-        truncate: true,
-        selectable: false,
-    ) as export part caption: Skin<Paint, Typography>
+        align_y: .center,
+    ) {
+        text(label, w: 1fr, truncate: true, max_lines: 1, selectable: false)
+            as export part caption: Skin<Paint, Typography>
+    }
 }
 
 component AssetThumbnail(kind_label: String, glyph: AssetRef<Icon>) {

@@ -97,6 +97,14 @@ export component ShowcaseBar(view: String) {
             ) {
                 on activate => emit change_view("dual")
             }
+            ShowcaseButton(
+                test_id: "nav-catalog",
+                label: "All Stories",
+                selected: view == "catalog" || view == "story",
+                highlighted: view == "catalog" || view == "story",
+            ) {
+                on activate => emit change_view("catalog")
+            }
         }
         text &showcase_status(
             status ?? "",

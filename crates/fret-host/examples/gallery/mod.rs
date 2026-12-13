@@ -54,6 +54,7 @@ type GallerySurfaces = [GallerySurface; 3];
 const APP_SURFACE: SurfaceId = SurfaceId::ROOT;
 const STUDIO_SURFACE: SurfaceId = SurfaceId(2);
 const DUAL_SURFACE: SurfaceId = SurfaceId(3);
+const CATALOG_SURFACE: SurfaceId = SurfaceId(100);
 const WINDOW_SIZE: [u32; 2] = [1220, 860];
 const HEADLESS_TARGET: fret_wgpu::PassTargetKey =
     fret_wgpu::PassTargetKey::new(wgpu::TextureFormat::Rgba8UnormSrgb);
@@ -405,6 +406,7 @@ struct GalleryApp {
     story_viewports: BTreeMap<SurfaceId, fret_base::ControlId>,
     motion: BTreeMap<SurfaceId, StoryMotion>,
     story_surfaces: BTreeMap<String, SurfaceId>,
+    catalog_surface: Option<SurfaceId>,
     #[cfg(test)]
     errors: Vec<String>,
 }
@@ -767,6 +769,15 @@ impl HostApp for GalleryApp {
             match name.as_str() {
                 story if story.starts_with(OPEN_STORY) => {
                     if let Some(&target) = self.story_surfaces.get(story) {
+                        self.status = format!("Story -> {}", story.trim_start_matches(OPEN_STORY));
+                        commands.push(HostCommand::Show(target));
+                        commands.push(HostCommand::Redraw(target));
+                    }
+                }
+                "showcase.open_story" => {
+                    let key = format!("{OPEN_STORY}{arg}");
+                    if let Some(&target) = self.story_surfaces.get(&key) {
+                        self.status = format!("Story -> {arg}");
                         commands.push(HostCommand::Show(target));
                         commands.push(HostCommand::Redraw(target));
                     }
@@ -775,6 +786,7 @@ impl HostApp for GalleryApp {
                     let target = match arg {
                         "studio" => STUDIO_SURFACE,
                         "dual" => DUAL_SURFACE,
+                        "catalog" => self.catalog_surface.unwrap_or(APP_SURFACE),
                         _ => APP_SURFACE,
                     };
                     self.status = format!("Switched view -> {arg}");
@@ -1082,6 +1094,7 @@ fn gallery_app(
         story_viewports: BTreeMap::new(),
         motion: BTreeMap::from([(APP_SURFACE, StoryMotion::default())]),
         story_surfaces: BTreeMap::new(),
+        catalog_surface: None,
         #[cfg(test)]
         errors: Vec::new(),
     }))
@@ -1239,6 +1252,181 @@ fn mount_story_catalog(
         }
     }
     Ok(views)
+}
+
+fn compile_catalog_index(catalog: &StoryCatalog) -> Result<UiBlueprint> {
+    use std::fmt::Write;
+
+    let mut groups: [(&str, Vec<&stories::Story>); 4] = [
+        ("App Components", Vec::new()),
+        ("Studio Workbench", Vec::new()),
+        ("Game & HUD", Vec::new()),
+        ("Integration & Coexistence", Vec::new()),
+    ];
+    for story in catalog.iter() {
+        let idx = if story.header.id.starts_with("app.") {
+            0
+        } else if story.header.id.starts_with("studio.") {
+            1
+        } else if story.header.id.starts_with("game.") || story.header.id.starts_with("hud.") {
+            2
+        } else {
+            3
+        };
+        groups[idx].1.push(story);
+    }
+
+    let mut sections = String::new();
+    let total = catalog.iter().count();
+    for (heading, items) in &groups {
+        if items.is_empty() {
+            continue;
+        }
+        writeln!(
+            sections,
+            "                col(w: 100%, gap: $AppTokens.space.sm) {{"
+        )?;
+        writeln!(
+            sections,
+            "                    text({:?}, font_size: $AppTokens.font.size_lg, font_weight: 600, color: $AppTokens.text.primary, selectable: false)",
+            format!("{heading} ({})", items.len())
+        )?;
+        writeln!(
+            sections,
+            "                    flow(w: 100%, dir: .row, wrap: true, align_y: .stretch, gap: $AppTokens.space.md) {{"
+        )?;
+        for story in items {
+            let summary = if story.header.symbols.is_empty() {
+                story.header.id.clone()
+            } else {
+                let shown: Vec<&str> = story
+                    .header
+                    .symbols
+                    .iter()
+                    .take(6)
+                    .map(String::as_str)
+                    .collect();
+                if story.header.symbols.len() > 6 {
+                    format!(
+                        "{} · +{} more",
+                        shown.join(" · "),
+                        story.header.symbols.len() - 6
+                    )
+                } else {
+                    shown.join(" · ")
+                }
+            };
+            writeln!(
+                sections,
+                "                        StoryCard(story_id: {:?}, title: {:?}, summary: {:?})",
+                story.header.id, story.header.title, summary
+            )?;
+        }
+        writeln!(sections, "                    }}")?;
+        writeln!(sections, "                }}")?;
+    }
+
+    let source = format!(
+        r#"@fret(1)
+import {{ AppTokens, dark as app_dark, light as app_light, high_contrast as app_high_contrast }} from "@fret_ui/app"
+import {{ GalleryCommandPalette }} from "@fret_ui/stories/app/_command_palette.fret"
+import {{ ShowcaseBar, current_theme }} from "./chrome.fret"
+
+action open_story(String) = "showcase.open_story"
+
+skin StoryCardSkin {{
+    w: clamp(240dp, 1fr, 340dp)
+    h: clamp(104dp, .fit, 180dp)
+    pad: $AppTokens.space.md
+    gap: $AppTokens.space.xs
+    radius: $AppTokens.radius.md
+    bg: $AppTokens.surface.raised
+    border: {{ width: 1px, color: $AppTokens.border.subtle }}
+    color: $AppTokens.text.primary
+    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    when .hover {{
+        bg: $AppTokens.surface.hover
+        border_color: $AppTokens.border.strong
+    }}
+    when .pressed {{
+        bg: $AppTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }}
+    when .focus_visible {{ outline: {{ width: 2px, offset: 2px, color: $AppTokens.border.focus }} }}
+}}
+
+component StoryCard(story_id: String, title: String, summary: String) wraps headless::Button {{
+    col(skin: StoryCardSkin, a11y_label: f"Open story {{title}}") as export part trigger: Skin<Paint> {{
+        on press => emit open_story(story_id)
+        text(title, w: 100%, font_weight: 600, color: $AppTokens.text.primary, truncate: true, selectable: false)
+        text(story_id, w: 100%, font_size: $AppTokens.font.size_xs, text_style: $AppTokens.font.code, color: $AppTokens.text.muted, truncate: true, selectable: false)
+        text(summary, w: 100%, font_size: $AppTokens.font.size_sm, color: $AppTokens.text.secondary, overflow_wrap: .anywhere, selectable: false)
+    }}
+}}
+
+export component CatalogShowcase() {{
+    col(key: "showcase_root", w: 100vw, h: 100vh, bg: $AppTokens.surface.base)
+        @theme(
+            apply: current_theme == "light" ? app_light : current_theme == "high-contrast" ? app_high_contrast : app_dark,
+        ) {{
+        ShowcaseBar(view: "catalog")
+        scroll_view(key: "catalog_scroll", w: .fill, h: 1fr, axis: .y, bg: $AppTokens.surface.base) {{
+            col(w: 100%, pad: $AppTokens.space.xl, gap: $AppTokens.space.xl) {{
+                col(w: 100%, gap: $AppTokens.space.xs) {{
+                    text(
+                        "All component stories ({total})",
+                        font_size: $AppTokens.font.size_xl,
+                        font_weight: 600,
+                        color: $AppTokens.text.primary,
+                        role: .heading,
+                        selectable: false,
+                    )
+                    text(
+                        "Browse every App, Studio, and Game HUD story directly, or press Ctrl+K anywhere for the command palette.",
+                        color: $AppTokens.text.secondary,
+                        selectable: false,
+                    )
+                }}
+{sections}
+            }}
+        }}
+        GalleryCommandPalette()
+    }}
+}}
+"#
+    );
+    package::compile(
+        "catalog.fret",
+        &[("catalog.fret", &source), ("chrome.fret", GALLERY_CHROME)],
+        REGISTRIES,
+    )
+}
+
+fn mount_catalog_index(app: &mut GalleryApp, catalog: &StoryCatalog) -> Result<GallerySurface> {
+    let blueprint = compile_catalog_index(catalog)?;
+    let mut store = DataStore::new();
+    seed_showcase_chrome(&mut store);
+    let mut ui = new_gallery_surface(store);
+    let mount = mount_gallery_blueprint(
+        CATALOG_SURFACE,
+        blueprint,
+        &custom_tags(),
+        "CatalogShowcase",
+        &mut ui,
+        MountOptions::default(),
+    )?;
+    ui.controls.attach(&mut ui.tree, &mut ui.store, &mount)?;
+    for story in catalog.iter() {
+        let name = format!("{OPEN_STORY}{}", story.header.id);
+        let label = format!("Open story: {}", story.header.title);
+        let action = ui.store.action_interner_mut().intern(&name);
+        ui.tree
+            .commands_mut()
+            .register(CommandDescriptor::new(action, label.as_str()));
+    }
+    app.mounts.insert(CATALOG_SURFACE, mount);
+    app.catalog_surface = Some(CATALOG_SURFACE);
+    Ok((CATALOG_SURFACE, ui))
 }
 
 struct HeadlessGallery {
@@ -1652,6 +1840,19 @@ fn verify_headless(
     gallery.app.rtl = false;
     let catalog = StoryCatalog::discover()?;
     let stories = mount_story_catalog(&mut gallery.app, surfaces, &catalog)?;
+    let (catalog_id, mut catalog_ui) = mount_catalog_index(&mut gallery.app, &catalog)?;
+    step_headless(gallery, catalog_id, &mut catalog_ui, screen)?;
+    if let Some(directory) = &dump_dir {
+        render_png(
+            &device,
+            &queue,
+            &mut renderer,
+            &catalog_ui,
+            &gallery.text_cache,
+            screen,
+            &directory.join("catalog-dark.png"),
+        )?;
+    }
     for ((id, mut ui), story) in stories.into_iter().zip(catalog.iter()) {
         let [width, height] = story.header.viewport;
         let screen = UiSurface::Offscreen {
@@ -1951,6 +2152,7 @@ fn run_native() -> Result<()> {
     let (mut app, mut surfaces) = build_all()?;
     let catalog = StoryCatalog::discover()?;
     let stories = mount_story_catalog(&mut app, &mut surfaces, &catalog)?;
+    let (catalog_id, catalog_ui) = mount_catalog_index(&mut app, &catalog)?;
     let [(_, app_ui), (studio_id, studio_ui), (dual_id, dual_ui)] = surfaces;
     let mut host = HostSession::new(
         HostConfig::new(
@@ -1963,6 +2165,7 @@ fn run_native() -> Result<()> {
     *host.text_cache_mut() = showcase_fonts(false);
     if !host.add_tab(studio_id, studio_ui, KeepLifecycle::Keep)
         || !host.add_tab(dual_id, dual_ui, KeepLifecycle::Keep)
+        || !host.add_tab(catalog_id, catalog_ui, KeepLifecycle::Keep)
     {
         return Err("could not register gallery views".into());
     }

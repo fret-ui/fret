@@ -24,8 +24,14 @@ const OLDER_EXPORTS: [(&str, &str, &str); 2] = [
     ("cover", "Cover.png", "Archived"),
     ("contact-sheet", "Contact sheet.jpeg", "Saved"),
 ];
-pub(super) const PREVIEWS: [(&str, &str); 2] =
-    [("hero-preview", "HERO"), ("detail-preview", "DETAIL")];
+pub(super) const PREVIEWS: [(&str, &str); 6] = [
+    ("hero-preview", "Hero"),
+    ("detail-preview", "Detail"),
+    ("wireframe-preview", "Wireframe"),
+    ("lighting-preview", "Lighting"),
+    ("albedo-preview", "Albedo"),
+    ("depth-preview", "Depth"),
+];
 pub(super) const EXPORT_COLUMNS: [(u64, &str); 2] = [(1, "Export"), (2, "State")];
 
 #[derive(Default)]
@@ -236,13 +242,22 @@ impl GalleryCollections {
             || self.rtl != rtl
         {
             let column_width = table_extent[0] * 0.5;
+            let min_width = 96.0f32.min(column_width).max(1.0);
+            let max_width = (table_extent[0] - min_width).max(min_width);
             let mut columns = [name_key.as_str(), state_key.as_str()];
             if rtl {
                 columns.reverse();
             }
-            table
-                .table
-                .set_columns(columns.map(|key| ColumnDef::new(key, column_width)).into())?;
+            table.table.set_columns(
+                columns
+                    .map(|key| {
+                        let mut def = ColumnDef::new(key, column_width);
+                        def.min_size = min_width;
+                        def.max_size = max_width;
+                        def
+                    })
+                    .into(),
+            )?;
         }
         let mut scroll = self
             .table_window
@@ -353,6 +368,21 @@ impl GalleryCollections {
                         palette.line
                     },
                 )?;
+                node.edit_style(|style| {
+                    const GUTTER: f32 = 4.0;
+                    if let Some(Length::Px(left)) = style.inset.left {
+                        style.inset.left = Some(Length::Px(left + GUTTER));
+                    }
+                    if let Length::Px(top) = style.inset.top {
+                        style.inset.top = Length::Px(top + GUTTER);
+                    }
+                    if let Length::Px(width) = style.width {
+                        style.width = Length::Px((width - GUTTER * 2.0).max(1.0));
+                    }
+                    if let Length::Px(height) = style.height {
+                        style.height = Length::Px((height - GUTTER * 2.0).max(1.0));
+                    }
+                })?;
                 let _ = node.apply_property("radius", &8.into());
             }
         }

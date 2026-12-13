@@ -156,7 +156,7 @@ export component DataTable(
                         row(
                             w: 1fr,
                             h: column_height,
-                            align_y: .stretch,
+                            align_y: .center,
                             overflow: .clip,
                             item_key: column.id,
                         ) as export part column_clip: Skin<Paint> {
