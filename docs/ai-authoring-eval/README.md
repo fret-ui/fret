@@ -27,7 +27,7 @@ Each task directory contains a standalone `prompt.md` and a `reference.fret`. Th
 Run from the repository root.
 
 ```sh
-cargo nextest run -p fret-compiler --test ai_eval_references
+cargo nextest run -p fret-compiler --test registries ai_eval_references::
 ```
 
 The test matches the 15 IDs in `cases.json` to the task directories and checks that each has a prompt and a canonically formatted reference. It supplies a minimal `fret.toml` through `MemoryPackageFs` for each module and includes both catalogs and locale configuration for the localization task. It compiles each reference with `compile_package` and reports failures by task ID.

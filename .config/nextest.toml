@@ -18,6 +18,8 @@ filter = """
     | binary(=wave6_plan15a) | binary(=wave6_multisurface)
     | (package(=fret-wgpu) & binary(=headless) & test(=offscreen_ui_matches_golden))
     | (package(=fret-host) & binary(=phantom_hud) & test(=metal_offscreen_capture))
+    | (package(=fret-host) & kind(=lib)
+        & test(/^session::(gpu::tests|window::presenter::native_gpu_window|driver::redraw::(native_gpu_submission|native_frame::(redraw|accessibility)))::/))
 """
 test-group = "gpu"
 slow-timeout = { period = "60s", terminate-after = 4 }
@@ -29,6 +31,8 @@ default-filter = """
     | binary(=wave6_plan15a) | binary(=wave6_multisurface)
     | (package(=fret-wgpu) & binary(=headless) & test(=offscreen_ui_matches_golden))
     | (package(=fret-host) & binary(=phantom_hud) & test(=metal_offscreen_capture))
+    | (package(=fret-host) & kind(=lib)
+        & test(/^session::(gpu::tests|window::presenter::native_gpu_window|driver::redraw::(native_gpu_submission|native_frame::(redraw|accessibility)))::/))
     | (package(=fret-host) & kind(=example) & (binary(=editor) | binary(=gallery)))
     | (package(=fret-data) & binary(=wave_r2_perf_and_reload))
     | (package(=fret-a11y) & binary(=suite)
@@ -56,5 +60,7 @@ filter = """
     | binary(=wave6_plan15a) | binary(=wave6_multisurface)
     | (package(=fret-wgpu) & binary(=headless) & test(=offscreen_ui_matches_golden))
     | (package(=fret-host) & binary(=phantom_hud) & test(=metal_offscreen_capture))
+    | (package(=fret-host) & kind(=lib)
+        & test(/^session::(gpu::tests|window::presenter::native_gpu_window|driver::redraw::(native_gpu_submission|native_frame::(redraw|accessibility)))::/))
 """
 test-group = "gpu-sw"
