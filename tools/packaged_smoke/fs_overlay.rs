@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use fret_core::{NodeKind, UiTree};
+use fret_core::{UiTree, text::TextContent};
 use fret_data::{
     DataStore,
     asset::{
@@ -91,7 +91,10 @@ export component Button() {{
         .unwrap();
     let surface = mount.root();
     let node = tree.children(surface)[0];
-    assert!(matches!(tree.kind(node), Some(NodeKind::Text(text)) if text.as_str() == "Initial"));
+    assert_eq!(
+        tree.text_content(node).map(TextContent::as_str),
+        Some("Initial")
+    );
 
     let replacement = file.with_extension("tmp");
     fs::write(&replacement, definition("Reloaded")).unwrap();
@@ -119,7 +122,10 @@ export component Button() {{
         thread::sleep(Duration::from_millis(25));
     }
     assert_eq!(tree.children(surface), &[node]);
-    assert!(matches!(tree.kind(node), Some(NodeKind::Text(text)) if text.as_str() == "Reloaded"));
+    assert_eq!(
+        tree.text_content(node).map(TextContent::as_str),
+        Some("Reloaded")
+    );
     assert!(matches!(
         provider.fetch(index),
         AssetStatus::Ready {

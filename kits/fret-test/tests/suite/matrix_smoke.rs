@@ -1616,7 +1616,7 @@ fn combobox_contract_on_official_and_minimal_skins() {
     run_expanded_case("Combobox", OfficialSkin::app("@fret_ui/app/components/combobox.fret", r#"
 state fruit: RowKey? = null
 official::Combobox(value <=> fruit, w: 240px, items: [{ id: 1u64, label: "Apple" }, { id: 2u64, label: "Pear" }])
-"#).park_editor("text_input(\n                w: 100%,\n                skin: FieldSkin,"), r#"
+"#).park_editor("text_input(\n                w: 100%,\n                skin: FieldSkin(high_contrast: $env.prefers_high_contrast),"), r#"
 combobox() {
     col() {
         frame(w: 180px, h: 34px, a11y_label: "Choose fruit") as part trigger

@@ -561,8 +561,18 @@ fn masked_pin_rtl_slot_clicks_and_delayed_receipt_keep_the_code_private() {
     expect_event(&mut ui, "pin.complete", Some(CODE));
     assert!(!ui.acknowledge_base_write(&complete, receipt));
     for slot in &slots {
+        let text_node = if ui.tree.text_content(*slot).is_some() {
+            *slot
+        } else {
+            ui.tree
+                .children(*slot)
+                .iter()
+                .copied()
+                .find(|&child| ui.tree.text_content(child).is_some())
+                .expect("pin slot text leaf")
+        };
         assert!(
-            matches!(ui.tree.text_content(*slot), Some(fret_core::text::TextContent::Plain(text)) if text == "•")
+            matches!(ui.tree.text_content(text_node), Some(fret_core::text::TextContent::Plain(text)) if text == "•")
         );
     }
     let first = ui.tree.visual_bounds(slots[0]).unwrap();
