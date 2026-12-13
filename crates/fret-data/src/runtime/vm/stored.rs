@@ -1,8 +1,11 @@
-//! The mount's owned representation for state, computed values, and parameters.
+//! Owned values for mount storage and host action payloads.
 
-use fret_core::value::UiValue;
+use std::collections::BTreeMap;
+
+use fret_core::{layout::Length, value::UiValue};
 use fret_loader::*;
 use fret_render::GradientStop;
+use smol_str::SmolStr;
 
 use super::scalar::{
     Gradient, GradientKind, GradientValue, LengthValue, SizeAtom, Track, TrackBreadth, TrackValue,
@@ -14,6 +17,7 @@ use super::value::{
 use super::{ValSlot, VmFault, VmResult};
 
 const MAX_STORED_VALUES: usize = 1 << 16;
+const MAX_ACTION_DEPTH: usize = 96;
 const FLEX_FIT_TAG: u64 = 1 << 63;
 
 pub(super) fn decode<'a>(scope: Scope<'a>, ty: Type, value: &'a UiValue) -> VmResult<Payload<'a>> {
@@ -82,11 +86,13 @@ pub(super) fn encode(
     slot: ValSlot<'_>,
     tree: &impl ResolveText,
     allow_secret: bool,
+    action_fields: Option<&BTreeMap<u16, Vec<SmolStr>>>,
 ) -> VmResult<UiValue> {
     let mut encoder = Encoder {
         read,
         tree,
         allow_secret,
+        action_fields,
         remaining: MAX_STORED_VALUES,
     };
     encoder.value(slot, 0)
@@ -96,6 +102,7 @@ struct Encoder<'r, 'a, T> {
     read: Read<'r, 'a>,
     tree: &'r T,
     allow_secret: bool,
+    action_fields: Option<&'r BTreeMap<u16, Vec<SmolStr>>>,
     remaining: usize,
 }
 
@@ -145,7 +152,14 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
         if !self.allow_secret && slot.ty.taint != TAINT_PUBLIC {
             return Err(VmFault::Type);
         }
-        if depth >= MAX_DAG_LEN {
+        let action = self.action_fields.is_some();
+        if depth
+            >= if action {
+                MAX_ACTION_DEPTH
+            } else {
+                MAX_DAG_LEN
+            }
+        {
             return Err(VmFault::Bounds);
         }
         self.remaining = self.remaining.checked_sub(1).ok_or(VmFault::Bounds)?;
@@ -158,10 +172,18 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
             Payload::Int(n) => UiValue::I64(n),
             Payload::Uint(n) => UiValue::U64(n),
             Payload::Float(n) => UiValue::F64(n),
+            Payload::Color(color) if action => UiValue::Color(color.straight()),
             Payload::Color(ColorValue::Straight(color)) => UiValue::Color(color),
             Payload::Color(ColorValue::Premultiplied(lanes)) => UiValue::Vec4(lanes),
             Payload::Text(text) => self.text(text)?,
             Payload::Asset(id) => UiValue::U64(u64::from(id)),
+            Payload::Length(value) | Payload::Size(SizeAtom::Length(value)) if action => {
+                UiValue::Length(value.to_core(1.0).ok_or(VmFault::Type)?)
+            }
+            Payload::Size(SizeAtom::Auto) if action => UiValue::Length(Length::Auto),
+            Payload::Size(_) | Payload::SizeClamp(_) | Payload::StoredSizeClamp(_) if action => {
+                return Err(VmFault::Type);
+            }
             Payload::Length(value) => encode_length(value),
             Payload::Size(atom) => encode_size_atom(atom),
             Payload::SizeClamp(_) | Payload::StoredSizeClamp(_) => {
@@ -179,12 +201,32 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
                 this.remaining = this.remaining.checked_sub(1).ok_or(VmFault::Bounds)?;
                 this.span(read.span(slot, index)?, next)
             })?,
-            Payload::Collection(Collection::Ui(value)) if value.as_vector().is_some() => {
+            Payload::Collection(Collection::Ui(value))
+                if !action && value.as_vector().is_some() =>
+            {
                 value.clone()
             }
-            Payload::Collection(_) => self.items(read.collection_len(slot)?, |this, index| {
-                this.value(read.field(slot, index)?, next)
-            })?,
+            Payload::Collection(_) => {
+                let len = read.collection_len(slot)?;
+                if let Some(names) = self
+                    .action_fields
+                    .and_then(|fields| fields.get(&base(slot.ty.inner)))
+                    .filter(|names| names.len() == len)
+                {
+                    let fields = names
+                        .iter()
+                        .enumerate()
+                        .map(|(index, name)| {
+                            Ok((name.clone(), self.value(read.field(slot, index)?, next)?))
+                        })
+                        .collect::<VmResult<BTreeMap<_, _>>>()?;
+                    UiValue::from(fields)
+                } else {
+                    self.items(len, |this, index| {
+                        this.value(read.field(slot, index)?, next)
+                    })?
+                }
+            }
             Payload::Enum { .. } => {
                 let (variant, payload) = read.variant(slot)?;
                 let variant = UiValue::U64(u64::from(variant));
@@ -250,6 +292,7 @@ fn encode_size_atom(value: SizeAtom) -> UiValue {
 
 fn decode_size<'a>(scope: Scope<'a>, value: &'a UiValue) -> VmResult<Payload<'a>> {
     match value {
+        UiValue::Length(Length::Auto) => Ok(Payload::Size(SizeAtom::Auto)),
         UiValue::U64(bits) if bits >> 32 == FLEX_FIT_TAG >> 32 => Ok(Payload::Size(
             SizeAtom::FlexFit(f32::from_bits(*bits as u32)).checked(scope)?,
         )),

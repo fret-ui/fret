@@ -1152,6 +1152,117 @@ export component App(val: Size?, flag: Bool) {
 }
 
 #[test]
+fn only_portable_size_constructors_cross_host_action_boundaries() {
+    for (signature, args) in [
+        ("Size", "VALUE"),
+        ("width: Size?", "width: VALUE"),
+        ("Bounds", "{ width: VALUE }"),
+        ("Resize", ".Track(VALUE)"),
+        ("Resize", ".Named(bounds: { width: VALUE })"),
+        ("List<Bounds?>", "[{ width: VALUE }, null]"),
+        ("(Size, Length)", "(VALUE, 24px)"),
+    ] {
+        for (value, portable) in [
+            ("24px", true),
+            (".auto", true),
+            ("50%", true),
+            ("100%", true),
+            ("min(24px, 32px)", true),
+            ("max(12dp, 24dp)", true),
+            ("min(uncapped, 24px)", true),
+            ("24px + 2dp", true),
+            ("(24px + 2rem) - 2rem", true),
+            ("24px + 2rem", false),
+            ("min(24px + 2rem, 48px + 1rem)", false),
+            (".fit", false),
+            (".fill", false),
+            ("1fr", false),
+            ("fr(1)", false),
+            ("min(fr(1), fr(2))", false),
+            ("max(fr(1), min(fr(2), fr(3)))", false),
+            ("flex_fit(1)", false),
+            ("clamp(12px, 24px, 60px)", false),
+            (".split_lead", false),
+            (".unbounded", false),
+        ] {
+            let args = args.replace("VALUE", value);
+            for boundary in [
+                format!(
+                    "export component App() {{ button {{ on click => emit dispatch({args}) }} }}"
+                ),
+                format!(
+                    "keymap {{ @shortcut(\"F2\", dispatch({args})) }}\nexport component App() {{ row }}"
+                ),
+            ] {
+                let source = format!(
+                    "struct Bounds {{ width: Size }}\nenum Resize {{ Track(Size), Named(bounds: Bounds) }}\n\
+                     const uncapped: Size = .unbounded\n\
+                     action dispatch({signature})\n{boundary}"
+                );
+                let output = package("app", &source);
+                if portable {
+                    assert!(
+                        output.fretb.is_some(),
+                        "{source}\n{:#?}",
+                        output.diagnostics
+                    );
+                    clean(&output);
+                } else {
+                    rejects(&output, "E205", "Size in a host action payload");
+                }
+            }
+        }
+    }
+
+    for sizing in [
+        ".fit",
+        ".fill",
+        "fr(1)",
+        "min(fr(1), fr(2))",
+        "flex_fit(1)",
+        "clamp(12px, .fit, 60px)",
+        "24px + 2rem",
+    ] {
+        let source = format!(
+            r#"
+component Gauge() {{
+    event resize(Size)
+    row(w: 120px) {{
+        frame(w: {sizing}) {{ on click => emit self::resize({sizing}) }}
+    }}
+}}
+export component App() {{ Gauge }}
+"#
+        );
+        let output = package("app", &source);
+        clean(&output);
+        assert!(output.fretb.is_some(), "{source}");
+    }
+}
+
+#[test]
+fn action_size_check_follows_static_provenance_to_the_emitted_value() {
+    let source = r#"
+struct Bounds { width: Size = .fit, height: Size = 24px }
+action send(Size)
+export component App() {
+    let bounds: Bounds = {}
+    button { on click => emit send(VALUE) }
+}
+"#;
+    for value in ["bounds.height", "true ? bounds.height : bounds.width"] {
+        clean(&package("app", &source.replace("VALUE", value)));
+    }
+    for value in ["bounds.width", "false ? bounds.height : bounds.width"] {
+        rejects(
+            &package("app", &source.replace("VALUE", value)),
+            "E205",
+            "Size in a host action payload",
+        );
+    }
+}
+
+#[test]
 fn skin_variant_diagnostic_counts_past_u16() {
     let parameters = (0..16)
         .map(|index| format!("p{index}: Bool = false"))

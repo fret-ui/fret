@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fret_loader::*;
 use fret_syntax::{
-    SyntaxKind as K, SyntaxNode, SyntaxToken,
+    SyntaxKind as K, SyntaxNode, SyntaxToken, TextRange,
     ast::{self, AstNode},
 };
 
@@ -260,6 +260,7 @@ pub(crate) struct Checked {
     pub(crate) skin_spreads: BTreeMap<(u16, u32), u32>,
     pub(crate) survivors: Vec<Survivor>,
     pub(crate) dags: Vec<Dag>,
+    pub(crate) emit_sources: Vec<(u32, usize, TextRange)>,
     pub(crate) secret_hosts: BTreeSet<(u16, u32)>,
     pub(crate) host_slot_nodes: BTreeMap<(u16, u32), String>,
     pub(crate) bus: HostBus,
@@ -780,20 +781,18 @@ impl<'a> Checker<'a> {
         name: &str,
         expr: Expr,
         slot: Option<u16>,
-    ) {
-        let Some(owner) = self.checked.owners.get(usize::from(site.owner)) else {
-            return;
-        };
+    ) -> Option<u32> {
+        let owner = self.checked.owners.get(usize::from(site.owner))?;
         if self
             .diagnostics
             .iter()
             .any(|d| d.severity == Severity::Error)
         {
-            return;
+            return None;
         }
         let Ok(dag) = u32::try_from(self.checked.dags.len()) else {
             self.error(site, node, "W603", "too many expression DAGs");
-            return;
+            return None;
         };
         self.checked.dags.push(Dag {
             owner: owner.kind,
@@ -813,6 +812,7 @@ impl<'a> Checker<'a> {
             dag,
             slot,
         });
+        Some(dag)
     }
 
     fn alloc_slot(&mut self, site: Site, node: &SyntaxNode, opcode: u8) -> Option<u16> {

@@ -115,7 +115,8 @@ export component Main() {
             scale_factor: 1.0,
         },
         &mut TextLayoutCache::new(),
-    );
+    )
+    .unwrap();
     let [a, b, edit, edit_handle, source_a, source_b] =
         ["a", "b", "edit", "edit-handle", "source-a", "source-b"]
             .map(|key| ui.tree.find_by_key(root, key).unwrap());

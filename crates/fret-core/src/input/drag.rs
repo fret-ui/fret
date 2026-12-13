@@ -1996,7 +1996,7 @@ impl UiTree {
         self.drop_target_from_hit(root, seat, hit, point, kind, allowed)
     }
 
-    fn drop_target_from_hit(
+    pub(super) fn drop_target_from_hit(
         &self,
         root: NodeId,
         seat: SeatId,

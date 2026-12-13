@@ -92,6 +92,83 @@ impl VmInputs for Inputs<'_> {
 }
 
 #[test]
+fn wire_length_and_size_values_round_trip_through_vm_inputs() {
+    use fret_core::layout::{Length, SafeEdge};
+
+    let bundle =
+        FretBundle::compile_single_module("@fret(1)\nexport component Main() { row }").unwrap();
+    let inputs = Inputs::default();
+    let scope = scope(&bundle, &inputs);
+    let read = Read {
+        scope,
+        slots: &[],
+        pieces: &[],
+    };
+    let tree = UiTree::new();
+    let fields = Default::default();
+    for (ty_id, allow_auto) in [(TY_LENGTH_ID, false), (TY_SIZE_SPEC_ID, true)] {
+        let ty = scope.ty(ty_id).unwrap();
+        for (text, length) in [
+            ("24px", Length::Px(24.0)),
+            ("24dp", Length::Px(24.0)),
+            ("1.5rem", Length::Rem(1.5)),
+            ("50%", Length::Percent(50.0)),
+            ("10vw", Length::Vw(10.0)),
+            ("10vh", Length::Vh(10.0)),
+            ("10vmin", Length::Vmin(10.0)),
+            ("10vmax", Length::Vmax(10.0)),
+            ("auto", Length::Auto),
+        ] {
+            let decoded =
+                crate::ActionWireEnvelope::decode_length_payload(&UiValue::from(text), allow_auto);
+            if length == Length::Auto && !allow_auto {
+                assert_eq!(decoded, None);
+                assert!(matches!(
+                    scope.ui(ty, &UiValue::Length(length)),
+                    Err(VmFault::Type)
+                ));
+                continue;
+            }
+            assert_eq!(decoded, Some(length), "{text}");
+            let expected = UiValue::Length(decoded.unwrap());
+            for input in [Input::Ui(&expected), Input::Stored(&expected)] {
+                let payload = scope.input(ty, input, &tree).unwrap();
+                let value = ValueRef::new(read, ValSlot::new(ty, payload));
+                assert_eq!(
+                    value.to_host_action_value(&tree, &fields, false),
+                    Ok(expected.clone()),
+                    "{text}"
+                );
+            }
+        }
+        for (text, length) in [
+            ("min-content", Length::MinContent),
+            ("max-content", Length::MaxContent),
+            ("safe-top+2", Length::SafeInset(SafeEdge::Top, 2.0)),
+        ] {
+            assert!(matches!(LengthValue::from_core(length), Err(VmFault::Type)));
+            assert_eq!(
+                crate::ActionWireEnvelope::decode_length_payload(&UiValue::from(text), allow_auto),
+                None
+            );
+            let input = UiValue::Length(length);
+            if ty_id == TY_SIZE_SPEC_ID && length == Length::MaxContent {
+                // A local host input can still select the VM's layout-only Fit atom.
+                let payload = scope.ui(ty, &input).unwrap();
+                assert!(matches!(payload, Payload::Size(SizeAtom::Fit)));
+                let value = ValueRef::new(read, ValSlot::new(ty, payload));
+                assert_eq!(
+                    value.to_host_action_value(&tree, &fields, false),
+                    Err(VmFault::Type)
+                );
+            } else {
+                assert!(matches!(scope.ui(ty, &input), Err(VmFault::Type)));
+            }
+        }
+    }
+}
+
+#[test]
 fn public_record_projection_preserves_the_secret_field_boundary() {
     let bundle = FretBundle::compile_single_module(PRIVATE).expect("verified app");
     let label = dag_id(&bundle, OP_FIELD_OR_TUPLE_GET, |dag| {

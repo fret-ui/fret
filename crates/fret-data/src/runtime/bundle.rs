@@ -186,7 +186,7 @@ impl std::error::Error for BundleError {
 #[derive(Clone)]
 pub struct FretBundle(
     Arc<OwnedBundle>,
-    #[cfg(feature = "source")] Option<Arc<GlobalSources>>,
+    #[cfg(feature = "source")] Option<Arc<SourceMetadata>>,
 );
 
 pub(super) struct BundleImage(Weak<OwnedBundle>);
@@ -204,27 +204,37 @@ struct OwnedBundle {
 }
 
 #[cfg(feature = "source")]
-struct GlobalSources {
-    modules: std::collections::BTreeMap<u16, smol_str::SmolStr>,
+struct SourceMetadata {
+    globals: Option<std::collections::BTreeMap<u16, smol_str::SmolStr>>,
     standalone: bool,
+    emit_spans: Arc<[(u32, fret_core::semantics::SourceSpan)]>,
 }
 
 #[cfg(feature = "source")]
 impl FretBundle {
-    pub(crate) fn with_global_sources(
+    pub(crate) fn with_source_metadata(
         mut self,
         modules: std::collections::BTreeMap<u16, smol_str::SmolStr>,
         standalone: bool,
+        emit_spans: Arc<[(u32, fret_core::semantics::SourceSpan)]>,
     ) -> Self {
-        self.1 = Some(Arc::new(GlobalSources {
-            modules,
+        self.1 = Some(Arc::new(SourceMetadata {
+            globals: Some(modules),
             standalone,
+            emit_spans,
         }));
         self
     }
 
-    pub(super) fn refresh_global_sources(&mut self, source: &Self) {
+    pub(super) fn refresh_source_metadata(&mut self, source: &Self) {
         self.1.clone_from(&source.1);
+    }
+
+    pub(super) fn emit_spans(&self) -> Arc<[(u32, fret_core::semantics::SourceSpan)]> {
+        self.1
+            .as_ref()
+            .map(|source| Arc::clone(&source.emit_spans))
+            .unwrap_or_default()
     }
 
     pub(super) fn declares_global(&self, owner: u16, module: &str) -> bool {
@@ -234,11 +244,13 @@ impl FretBundle {
     }
 
     pub(super) fn global_module(&self, owner: u16) -> Option<&str> {
-        Some(self.1.as_ref()?.modules.get(&owner)?.as_str())
+        Some(self.1.as_ref()?.globals.as_ref()?.get(&owner)?.as_str())
     }
 
     pub(super) fn has_source_scopes(&self) -> bool {
-        self.1.is_some()
+        self.1
+            .as_ref()
+            .is_some_and(|source| source.globals.is_some())
     }
 }
 
@@ -794,13 +806,49 @@ impl FretBundle {
             .fretb
             .ok_or(BundleError::Compile(output.diagnostics))?;
         let verified = VerifiedBundle::decode(&bytes, &options.mount_profile, None, |_, _| false)?;
+        let sources = if output.emit_sources.is_empty() {
+            None
+        } else {
+            use std::collections::{BTreeMap, BTreeSet};
+
+            // A standalone compile has no source owner assigning document IDs.
+            let files: BTreeMap<_, _> = output
+                .emit_sources
+                .iter()
+                .map(|source| source.path.as_str())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .zip(0_u32..)
+                .collect();
+            let emit_spans = output
+                .emit_sources
+                .iter()
+                .filter_map(|source| {
+                    let (start, end) = source.span;
+                    let file_id = *files.get(source.path.as_str())?;
+                    Some((
+                        source.dag,
+                        crate::blueprint::source_span(
+                            file_id,
+                            start as usize,
+                            (end - start) as usize,
+                        ),
+                    ))
+                })
+                .collect();
+            Some(Arc::new(SourceMetadata {
+                globals: None,
+                standalone: false,
+                emit_spans,
+            }))
+        };
         Ok(Self(
             Arc::new(OwnedBundle {
                 bundle: 0..bytes.len(),
                 bytes,
                 verified,
             }),
-            None,
+            sources,
         ))
     }
 

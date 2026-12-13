@@ -37,7 +37,7 @@ fn fret_encode_1<const WIRE: ::core::primitive::bool>(value: LocalMode) -> ::cor
 }
 
 #[allow(dead_code)]
-fn fret_decode_1(value: &::fret_data::UiValue) -> ::core::option::Option<LocalMode> {
+fn fret_decode_1<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<LocalMode> {
     let tag_for = |name: &::core::primitive::str| match name {
         "Normal" => ::core::option::Option::Some(0),
         "Compact" => ::core::option::Option::Some(1),
@@ -77,7 +77,7 @@ fn fret_decode_1(value: &::fret_data::UiValue) -> ::core::option::Option<LocalMo
 
 #[allow(dead_code)]
 impl LocalMode {
-    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_1(value) }
+    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_1::<false>(value) }
     pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_1::<false>(self) }
 }
 
@@ -116,21 +116,21 @@ fn fret_encode_0<const WIRE: ::core::primitive::bool>(value: Model) -> ::core::o
 }
 
 #[allow(dead_code)]
-fn fret_decode_0(value: &::fret_data::UiValue) -> ::core::option::Option<Model> {
+fn fret_decode_0<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<Model> {
     let field = |index: ::core::primitive::usize, name: &::core::primitive::str| match value {
         ::fret_data::UiValue::List(fields) if fields.len() == 2 => fields.get(index),
         ::fret_data::UiValue::Object(fields) if fields.len() == 2 => fields.get(name),
         _ => ::core::option::Option::None,
     };
     ::core::option::Option::Some(Model {
-        mode: fret_decode_1(field(0, "mode")?)?,
+        mode: fret_decode_1::<WIRE>(field(0, "mode")?)?,
         value: fret_decode_3(field(1, "value")?)?,
     })
 }
 
 #[allow(dead_code)]
 impl Model {
-    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_0(value) }
+    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_0::<false>(value) }
     pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_0::<false>(self) }
 }
 
@@ -155,21 +155,21 @@ fn fret_encode_4<const WIRE: ::core::primitive::bool>(value: Model2) -> ::core::
 }
 
 #[allow(dead_code)]
-fn fret_decode_4(value: &::fret_data::UiValue) -> ::core::option::Option<Model2> {
+fn fret_decode_4<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<Model2> {
     let field = |index: ::core::primitive::usize, name: &::core::primitive::str| match value {
         ::fret_data::UiValue::List(fields) if fields.len() == 2 => fields.get(index),
         ::fret_data::UiValue::Object(fields) if fields.len() == 2 => fields.get(name),
         _ => ::core::option::Option::None,
     };
     ::core::option::Option::Some(Model2 {
-        mode: fret_decode_1(field(0, "mode")?)?,
+        mode: fret_decode_1::<WIRE>(field(0, "mode")?)?,
         value: fret_decode_2(field(1, "value")?)?,
     })
 }
 
 #[allow(dead_code)]
 impl Model2 {
-    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_4(value) }
+    pub fn from_ui_value(value: &::fret_data::UiValue) -> ::core::option::Option<Self> { fret_decode_4::<false>(value) }
     pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_4::<false>(self) }
 }
 
@@ -182,10 +182,10 @@ fn fret_encode_5<const WIRE: ::core::primitive::bool>(value: ::core::option::Opt
 }
 
 #[allow(dead_code)]
-fn fret_decode_5(value: &::fret_data::UiValue) -> ::core::option::Option<::core::option::Option<Model2>> {
+fn fret_decode_5<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::core::option::Option<Model2>> {
     match value {
         ::fret_data::UiValue::Null => ::core::option::Option::Some(::core::option::Option::None),
-        value => fret_decode_4(value).map(::core::option::Option::Some),
+        value => fret_decode_4::<WIRE>(value).map(::core::option::Option::Some),
     }
 }
 
@@ -196,9 +196,9 @@ fn fret_encode_6<const WIRE: ::core::primitive::bool>(value: ::std::vec::Vec<::c
 }
 
 #[allow(dead_code)]
-fn fret_decode_6(value: &::fret_data::UiValue) -> ::core::option::Option<::std::vec::Vec<::core::option::Option<Model2>>> {
+fn fret_decode_6<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::std::vec::Vec<::core::option::Option<Model2>>> {
     let ::fret_data::UiValue::List(values) = value else { return ::core::option::Option::None };
-    values.iter().map(fret_decode_5).collect()
+    values.iter().map(fret_decode_5::<WIRE>).collect()
 }
 
 #[allow(dead_code)]
@@ -323,7 +323,7 @@ impl Paths {
         Self {
             hud_energy: ReadKey(store.key(Self::HUD_ENERGY)),
             hud_gain: store.key(Self::HUD_GAIN),
-            model: SchemaPath { id: store.path(Self::MODEL), decode: fret_decode_0, encode: fret_encode_0::<false> },
+            model: SchemaPath { id: store.path(Self::MODEL), decode: fret_decode_0::<false>, encode: fret_encode_0::<false> },
         }
     }
 
@@ -430,7 +430,7 @@ impl ViewModel {
         }
         self.state.hud_energy = store.public_value(self.key_0.id()).and_then(<::core::primitive::f64 as ::fret_data::UiValueCodec>::decode);
         self.state.hud_gain = store.public_value(self.key_1.id()).and_then(<::core::primitive::f64 as ::fret_data::UiValueCodec>::decode);
-        self.state.model = store.public_value(self.key_2).and_then(fret_decode_0);
+        self.state.model = store.public_value(self.key_2).and_then(fret_decode_0::<false>);
         ::core::result::Result::Ok(())
     }
 
@@ -577,7 +577,7 @@ impl Action {
 
     fn decode(name: &::core::primitive::str, payload: ::core::option::Option<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
         match name {
-            Actions::EDIT => payload.and_then(fret_decode_6).map(Self::Edit).ok_or(::fret_data::ActionWireError::InvalidValue),
+            Actions::EDIT => payload.and_then(fret_decode_6::<true>).map(Self::Edit).ok_or(::fret_data::ActionWireError::InvalidValue),
             Actions::HUD_ACKNOWLEDGE => payload.is_none().then_some(Self::HudAcknowledge).ok_or(::fret_data::ActionWireError::InvalidValue),
             Actions::RESIZE => payload.and_then(|value| {
                 let field = |index: ::core::primitive::usize, name: &::core::primitive::str| match value {

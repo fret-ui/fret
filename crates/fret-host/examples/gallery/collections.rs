@@ -85,10 +85,6 @@ impl GalleryCollections {
         self.input = Some(input);
     }
 
-    pub(super) fn frame_input(&self) -> Option<SurfaceFrameInput> {
-        self.input
-    }
-
     pub(super) fn apply_delta(
         &mut self,
         tree: &mut UiTree,
@@ -189,6 +185,9 @@ impl GalleryCollections {
             && self.rtl == rtl
         {
             if let Some(table) = self.tables.get_mut(table_id) {
+                if let Some(window) = &self.table_window {
+                    table.sync_header_layout(tree, window)?;
+                }
                 table.settle_focus(tree);
             }
             if let Some(grid) = self.grids.get_mut(grid_id) {

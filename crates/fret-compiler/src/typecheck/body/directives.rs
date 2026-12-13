@@ -371,6 +371,7 @@ impl Checker<'_> {
             );
             let value = self.expr(site, env, arg.value()?, Some(ty))?;
             if self.public(site, arg.syntax(), &value, "shortcut payload", false) {
+                self.portable_action_payload(site, arg.syntax(), &value);
                 self.emit_value(site, syntax, &name, value, None);
             }
         }

@@ -1606,7 +1606,7 @@ records! {
         open_binding_generation: u64,
         event_argument: Option<Box<UiValue>>,
         capture: SmallVec<[CaptureRule; 1]>,
-        owns_activation: bool, touch_drag: bool, control_keys: ControlKeys, action_string_limit: Option<usize>,
+        owns_activation: bool, control_hit_target: bool, touch_drag: bool, control_keys: ControlKeys, action_string_limit: Option<usize>,
     }
     #[derive(Clone, Copy)]
     struct Press { point: [f32; 2], owner: NodeId, count: u8, shifted: bool }
@@ -1626,6 +1626,7 @@ records! {
     pub(crate) struct InputState {
         captures: SmallVec<[Capture; 4]>, hovers: SmallVec<[(HoverKey, InputPath); 4]>, hover_path: InputPath,
         pointer_positions: SmallVec<[PointerPosition; 4]>, hover_dirty: bool, hover_reconcile_defer_depth: u32,
+        deferred_hover_hits: SmallVec<[hover::DeferredHoverHit; 4]>, deferred_file_hover: Option<files::DeferredFileHover>,
         gesture_slop: GestureSlop,
         gestures: gestures::GestureClock,
         arena: GestureArena,
@@ -1825,6 +1826,7 @@ impl UiTree {
                 && node.bindings.is_empty()
                 && node.capture.is_empty()
                 && !node.owns_activation
+                && !node.control_hit_target
                 && !node.touch_drag
                 && node.control_keys.is_empty()
                 && node.action_string_limit.is_none()
@@ -2310,6 +2312,17 @@ impl UiTree {
             if let Some(node) = self.input_node(id, enabled) { node.owns_activation = enabled; }
             if !enabled { self.prune_input_node(id); }
         };
+        /// Includes a controller part in pointer picking when its style ignores only itself.
+        /// The override follows the control and preserves a filter on the entire branch.
+        pub fn set_control_hit_target(&mut self, id: NodeId, enabled: bool) -> () = {
+            if let Some(node) = self.input_node(id, enabled) && node.control_hit_target != enabled {
+                node.control_hit_target = enabled;
+                self.invalidate_pointer_geometry();
+            }
+            if !enabled { self.prune_input_node(id); }
+        };
+        pub(crate) fn control_hit_target(&self, id: NodeId) -> bool =
+            self.input.nodes.get(id).is_some_and(|node| node.control_hit_target);
         /// Reserves touch motion for a control's drag before ancestor scrolling.
         pub fn set_touch_drag(&mut self, id: NodeId, enabled: bool) -> () = {
             if let Some(node) = self.input_node(id, enabled) { node.touch_drag = enabled; }

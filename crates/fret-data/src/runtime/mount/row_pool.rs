@@ -548,6 +548,7 @@ impl MountedBundle {
 
     pub(crate) fn suspend_row(&mut self, tree: &mut UiTree, store: &mut DataStore) {
         self.row_projection = None;
+        self.preserve_event_edit_paths(tree, store);
         self.clear_event_routes(tree, store);
         tree.uninstall_keymap(self.root);
         for node in &self.nodes {

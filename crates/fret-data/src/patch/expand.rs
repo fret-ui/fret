@@ -348,9 +348,10 @@ impl CompiledModule {
                 &fret_loader::MountProfile::default(),
             )
             .map_err(|error| invalid(Span::default(), error.to_string()))?
-            .with_global_sources(
+            .with_source_metadata(
                 compilation.global_sources.clone(),
                 compilation.standalone_file.is_some(),
+                Arc::clone(&compilation.emit_spans),
             );
             let bundle_entries = bundle
                 .source_entries()

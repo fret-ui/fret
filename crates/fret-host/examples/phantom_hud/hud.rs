@@ -397,7 +397,7 @@ impl Hud {
         runtime.finish(input, |input, tree, text| {
             input.layout(tree, text);
             None
-        });
+        })?;
         Ok(())
     }
 

@@ -17,7 +17,7 @@ impl MountedBundle {
             if owner.records[0].tag != rom::KEYMAP {
                 continue;
             }
-            for record in owner.records.iter().filter(|record| {
+            'shortcut: for record in owner.records.iter().filter(|record| {
                 record.tag == rom::DIRECTIVE_ATTACHMENT
                     && self.bundle.string(record.symbol) == Some("shortcut")
             }) {
@@ -28,19 +28,33 @@ impl MountedBundle {
                         return Err(rom::INVALID.into());
                     }
                     let name = self.bundle.string(binding.name).ok_or(rom::INVALID)?;
+                    let field = name.strip_prefix("argument:");
+                    let payload = field.is_some() || name == "positional";
                     let input = style::Inputs::app(self, store, None, None, None);
                     let value = vm::evaluate_with(
                         &self.bundle,
                         binding.dag,
                         &input,
                         tree,
-                        |result, tree| {
-                            events::host_value(result.value(), &self.record_fields, tree, 0)
+                        |result, tree| match payload {
+                            true => events::host_action_value(
+                                result.value(),
+                                &self.record_fields,
+                                tree,
+                                false,
+                            ),
+                            false => {
+                                events::host_value(result.value(), &self.record_fields, tree, 0)
+                                    .ok_or(vm::VmFault::Type)
+                            }
                         },
-                    )
-                    .map_err(|_| rom::INVALID)?
-                    .ok_or(rom::INVALID)?;
-                    if let Some(field) = name.strip_prefix("argument:") {
+                    );
+                    let value = match value {
+                        Ok(Ok(value)) => value,
+                        _ if payload => continue 'shortcut,
+                        _ => return Err(rom::INVALID.into()),
+                    };
+                    if let Some(field) = field {
                         fields.insert(SmolStr::new(field), value);
                     } else {
                         values.insert(name, value);

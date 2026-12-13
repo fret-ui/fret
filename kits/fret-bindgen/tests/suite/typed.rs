@@ -1,8 +1,9 @@
 use fret_bindgen::{BindingPayload, Error, Options, generate};
-use fret_core::{ChangeSource, EventKind, UiTree, layout::Length};
+use fret_core::{ChangeSource, EventKind, UiAction, UiTree, layout::Length};
 use fret_data::{
     ActionWireEnvelope, ActionWireError, ActionWirePayload, DataStore, UiValue, parse_blueprint,
     patch::MountOptions,
+    runtime::BundleMountOptions,
     schema::{EngineRegistryPins, EngineSchemaManifest},
 };
 use fret_render::Color;
@@ -221,6 +222,365 @@ fn actions_use_the_named_wire_shapes_and_accept_runtime_payloads() {
         );
     }
     assert!(Action::from_json(r#"{"action":"hud.measurement","payload":{"value":{"Area":{"width":"auto","id":{"$u64":"0"}}}}}"#).is_err());
+}
+
+#[test]
+fn live_bundle_emits_portable_size_payloads_through_both_wire_paths() {
+    let module = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
+    let bundle = support::bundle(&module);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let bindings = Bindings::bind(&bundle, &mut store).unwrap();
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                actions: generated::HOST_ACTION_NAMES,
+                extern_paths: &bindings.paths.extern_paths(),
+                host_schema_hash: Some(generated::HOST_SCHEMA_HASH),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    for (handle, expected) in [
+        ("resize_auto", Some(Length::Auto)),
+        ("resize_pixels", Some(Length::Px(24.0))),
+        ("resize_fit", None),
+    ] {
+        let node = mount.named_node(handle).unwrap();
+        assert!(tree.trigger(node, &EventKind::Click, ChangeSource::Programmatic));
+        let batch = store
+            .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+            .unwrap();
+        let mut actions = batch.into_actions();
+        let Some(length) = expected else {
+            assert!(actions.next().is_none(), "{handle}");
+            continue;
+        };
+        let event = actions.next().unwrap();
+        assert!(actions.next().is_none(), "{handle}");
+        let UiAction::Trigger {
+            action, payload, ..
+        } = &event
+        else {
+            panic!("expected an authored resize action");
+        };
+        assert_eq!(*payload, Some(UiValue::Length(length)));
+        let expected = Action::Resize(length);
+        assert_eq!(bindings.decode_action(&event), Some(expected.clone()));
+
+        let schema_envelope = ActionWireEnvelope::from_action_with_schema(
+            store.action_interner(),
+            *action,
+            payload.clone(),
+            &module,
+        )
+        .unwrap();
+        let schema_json = schema_envelope.to_json_with_schema(&module).unwrap();
+        let binding_json = bindings
+            .action_envelope(&store, &event)
+            .unwrap()
+            .unwrap()
+            .to_json()
+            .unwrap();
+        assert_eq!(schema_json, binding_json);
+        assert_eq!(Action::from_json(&schema_json).unwrap(), expected);
+        assert_eq!(
+            ActionWireEnvelope::from_json_with_schema(&binding_json, &module).unwrap(),
+            schema_envelope
+        );
+    }
+}
+
+#[test]
+fn nested_schema_and_bindgen_emit_identical_json() {
+    let module = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
+    let bundle = support::bundle(&module);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let bindings = Bindings::bind(&bundle, &mut store).unwrap();
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                actions: generated::HOST_ACTION_NAMES,
+                extern_paths: &bindings.paths.extern_paths(),
+                host_schema_hash: Some(generated::HOST_SCHEMA_HASH),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(tree.trigger(
+        mount.named_node("layout").unwrap(),
+        &EventKind::Click,
+        ChangeSource::Programmatic
+    ));
+    let events = store
+        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+        .unwrap()
+        .into_actions()
+        .collect::<Vec<_>>();
+    let expected = [
+        (
+            Action::HudLayout {
+                stats: PlayerStats {
+                    measure: Measurement::Track(Length::Px(24.0)),
+                    sizes: vec![
+                        Some(Length::Px(24.0)),
+                        Some(Length::Auto),
+                        None,
+                        Some(Length::Percent(50.0)),
+                    ],
+                },
+                size: Length::Auto,
+                offset: Length::Rem(2.0),
+            },
+            r#"{"action":"hud.layout","payload":{"fields":{"offset":"2rem","size":"auto","stats":{"measure":{"Track":"24px"},"sizes":["24px","auto",null,"50%"]}}}}"#,
+        ),
+        (
+            Action::HudMeasurement(Measurement::Area {
+                width: Length::Percent(50.0),
+                id: 1,
+            }),
+            r#"{"action":"hud.measurement","payload":{"value":{"Area":{"fields":{"id":{"$u64":"1"},"width":"50%"}}}}}"#,
+        ),
+        (
+            Action::HudMeasurement(Measurement::Offset(None)),
+            r#"{"action":"hud.measurement","payload":{"value":{"Offset":null}}}"#,
+        ),
+        (
+            Action::HudMeasurement(Measurement::Idle),
+            r#"{"action":"hud.measurement","payload":{"value":"Idle"}}"#,
+        ),
+        (
+            Action::Pair((Length::Auto, Length::Px(24.0))),
+            r#"{"action":"pair","payload":{"value":["auto","24px"]}}"#,
+        ),
+    ];
+    assert_eq!(events.len(), expected.len());
+    for (event, (typed, json)) in events.iter().zip(expected) {
+        let UiAction::Trigger {
+            action, payload, ..
+        } = event
+        else {
+            panic!("expected a host action, got {event:?}");
+        };
+        let schema = ActionWireEnvelope::from_action_with_schema(
+            store.action_interner(),
+            *action,
+            payload.clone(),
+            &module,
+        )
+        .unwrap();
+        let schema_json = schema.to_json_with_schema(&module).unwrap();
+        let binding_json = bindings
+            .action_envelope(&store, event)
+            .unwrap()
+            .unwrap()
+            .to_json()
+            .unwrap();
+        assert_eq!(schema_json, binding_json);
+        assert_eq!(schema_json, json);
+        assert_eq!(bindings.decode_action(event), Some(typed.clone()));
+        let decoded = ActionWireEnvelope::from_json_with_schema(&schema_json, &module).unwrap();
+        assert_eq!(Action::from_envelope(&decoded).unwrap(), typed);
+        assert_eq!(decoded.to_json_with_schema(&module).unwrap(), binding_json);
+    }
+
+    let ordinal =
+        r#"{"action":"hud.measurement","payload":{"value":[{"$u64":"2"},["50%",{"$u64":"1"}]]}}"#;
+    let schema = ActionWireEnvelope::from_json_with_schema(ordinal, &module).unwrap();
+    let binding = Action::from_json(ordinal).unwrap();
+    assert_eq!(Action::from_envelope(&schema).unwrap(), binding);
+    assert_eq!(
+        schema.to_json_with_schema(&module).unwrap(),
+        binding.into_envelope().unwrap().to_json().unwrap()
+    );
+}
+
+#[test]
+fn direct_runtime_lengths_and_sizes_canonicalize_like_bindgen() {
+    fn record<const N: usize>(fields: [(&str, UiValue); N]) -> UiValue {
+        UiValue::from(std::collections::BTreeMap::from(
+            fields.map(|(name, value)| (name.into(), value)),
+        ))
+    }
+
+    let module = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
+    let bundle = support::bundle(&module);
+    let mut store = DataStore::new();
+    Bindings::bind(&bundle, &mut store).unwrap();
+    let actions = store.action_interner();
+    let pixels = Length::Px(24.0);
+    for raw in [UiValue::I64(24), UiValue::from("24dp")] {
+        for (name, value, expected) in [
+            ("resize", raw.clone(), Action::Resize(pixels)),
+            (
+                "optional_length",
+                raw.clone(),
+                Action::OptionalLength(Some(pixels)),
+            ),
+            (
+                "hud.layout",
+                record([
+                    ("size", raw.clone()),
+                    ("offset", raw.clone()),
+                    (
+                        "stats",
+                        record([
+                            ("measure", record([("Track", raw.clone())])),
+                            ("sizes", UiValue::from(vec![raw.clone(), UiValue::Null])),
+                        ]),
+                    ),
+                ]),
+                Action::HudLayout {
+                    size: pixels,
+                    offset: pixels,
+                    stats: PlayerStats {
+                        measure: Measurement::Track(pixels),
+                        sizes: vec![Some(pixels), None],
+                    },
+                },
+            ),
+            (
+                "pair",
+                UiValue::from(vec![raw.clone(), raw.clone()]),
+                Action::Pair((pixels, pixels)),
+            ),
+        ] {
+            let envelope = ActionWireEnvelope::from_action_with_schema(
+                actions,
+                actions.lookup(name).unwrap(),
+                Some(value),
+                &module,
+            )
+            .unwrap();
+            assert_eq!(Action::from_envelope(&envelope).unwrap(), expected);
+            assert_eq!(
+                envelope.to_json_with_schema(&module).unwrap(),
+                expected.into_envelope().unwrap().to_json().unwrap(),
+                "{name}: {raw:?}",
+            );
+        }
+    }
+}
+
+#[test]
+fn length_and_size_json_have_the_same_domain_in_schema_and_generated_bindings() {
+    let module = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
+    let check = |json: &str, expected: Option<Action>| {
+        let schema = ActionWireEnvelope::from_json_with_schema(json, &module);
+        let value = ActionWireEnvelope::from_json(json).unwrap();
+        assert_eq!(Action::from_json(json).ok(), expected, "{json}");
+        assert_eq!(Action::from_envelope(&value).ok(), expected, "{json}");
+        assert_eq!(schema.is_ok(), expected.is_some(), "{json}: {schema:?}");
+        if let Some(expected) = expected {
+            let schema = schema.unwrap();
+            assert_eq!(Action::from_envelope(&schema).unwrap(), expected);
+            let schema_json = schema.to_json_with_schema(&module).unwrap();
+            let binding_json = expected.clone().into_envelope().unwrap().to_json().unwrap();
+            assert_eq!(schema_json, binding_json);
+            assert_eq!(Action::from_json(&schema_json).unwrap(), expected);
+            let decoded =
+                ActionWireEnvelope::from_json_with_schema(&binding_json, &module).unwrap();
+            assert_eq!(Action::from_envelope(&decoded).unwrap(), expected);
+        }
+    };
+    for (literal, length, size) in [
+        (r#""24px""#, Some(Length::Px(24.0)), Some(Length::Px(24.0))),
+        (r#""24dp""#, Some(Length::Px(24.0)), Some(Length::Px(24.0))),
+        (r#""2rem""#, Some(Length::Rem(2.0)), Some(Length::Rem(2.0))),
+        (r#""3vw""#, Some(Length::Vw(3.0)), Some(Length::Vw(3.0))),
+        (r#""4vh""#, Some(Length::Vh(4.0)), Some(Length::Vh(4.0))),
+        (
+            r#""5vmin""#,
+            Some(Length::Vmin(5.0)),
+            Some(Length::Vmin(5.0)),
+        ),
+        (
+            r#""6vmax""#,
+            Some(Length::Vmax(6.0)),
+            Some(Length::Vmax(6.0)),
+        ),
+        (
+            r#""25%""#,
+            Some(Length::Percent(25.0)),
+            Some(Length::Percent(25.0)),
+        ),
+        ("12.5", Some(Length::Px(12.5)), Some(Length::Px(12.5))),
+        (r#""auto""#, None, Some(Length::Auto)),
+        ("null", None, None),
+        (r#""min-content""#, None, None),
+        (r#""max-content""#, None, None),
+        (r#""safe-top+2""#, None, None),
+        (r#""calc(25% + 12px)""#, None, None),
+        (r#"".fit""#, None, None),
+        (r#""1fr""#, None, None),
+        (r#""flex_fit(1)""#, None, None),
+        (r#""clamp(12px, 25%, 60px)""#, None, None),
+        ("16777217", None, None),
+    ] {
+        let nullable_length = if literal == "null" {
+            Some(None)
+        } else {
+            length.map(Some)
+        };
+        let nullable_size = if literal == "null" {
+            Some(None)
+        } else {
+            size.map(Some)
+        };
+        check(
+            &format!(r#"{{"action":"resize","payload":{{"value":{literal}}}}}"#),
+            size.map(Action::Resize),
+        );
+        check(
+            &format!(r#"{{"action":"optional_length","payload":{{"value":{literal}}}}}"#),
+            nullable_length.map(Action::OptionalLength),
+        );
+        for (stats, expected) in [
+            (
+                format!(r#"{{"measure":{{"Offset":{literal}}},"sizes":["auto",null]}}"#),
+                nullable_length.map(|offset| PlayerStats {
+                    measure: Measurement::Offset(offset),
+                    sizes: vec![Some(Length::Auto), None],
+                }),
+            ),
+            (
+                format!(r#"[[{{"$u64":"3"}},"24px"],[{literal},"25%"]]"#),
+                nullable_size.map(|size| PlayerStats {
+                    measure: Measurement::Offset(Some(Length::Px(24.0))),
+                    sizes: vec![size, Some(Length::Percent(25.0))],
+                }),
+            ),
+        ] {
+            check(
+                &format!(
+                    r#"{{"action":"hud.layout","payload":{{"fields":{{"stats":{stats},"size":"auto","offset":0}}}}}}"#
+                ),
+                expected.map(|stats| Action::HudLayout {
+                    stats,
+                    size: Length::Auto,
+                    offset: Length::Px(0.0),
+                }),
+            );
+        }
+    }
+    for length in [
+        Length::MinContent,
+        Length::MaxContent,
+        Length::SafeInset(fret_core::layout::SafeEdge::Top, 2.0),
+    ] {
+        assert!(Action::Resize(length).into_envelope().is_err());
+        assert!(
+            Action::OptionalLength(Some(length))
+                .into_envelope()
+                .is_err()
+        );
+    }
 }
 
 #[test]
@@ -484,6 +844,42 @@ fn schema_mismatch_is_rejected_before_interning_and_source_matches_binary() {
     assert_eq!(error.expected, generated::HOST_SCHEMA_HASH);
     assert_eq!(error.actual, changed.header().binding_hash);
     assert!(store.find_path("report").is_none());
+}
+
+#[test]
+fn extern_size_accepts_max_content_through_accessors_and_the_view_model() {
+    let module = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
+    let bundle = support::bundle(&module);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let bindings = Bindings::bind(&bundle, &mut store).unwrap();
+    let mut model = ViewModel::bind(&bundle, &mut store).unwrap();
+    let mut writer = bindings.paths.writer(&mut store);
+    assert!(writer.set_hud_width(Length::MaxContent));
+    assert_eq!(writer.get_hud_width(), Some(Length::MaxContent));
+    assert!(writer.set_hud_width(Length::Px(12.0)));
+    model.set_hud_width(Length::MaxContent);
+    assert_eq!(model.sync_to_store(&mut store), Ok(1));
+    assert_eq!(
+        store.get_typed(bindings.paths.hud_width),
+        Some(Length::MaxContent)
+    );
+    let mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                actions: generated::HOST_ACTION_NAMES,
+                extern_paths: &bindings.paths.extern_paths(),
+                host_schema_hash: Some(generated::HOST_SCHEMA_HASH),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let sizing = |name| tree.style(mount.named_node(name).unwrap()).unwrap().w;
+    assert_eq!(sizing("model_width"), sizing("fit_width"));
+    assert!(sizing("model_width").is_some());
+    assert!(Action::Resize(Length::MaxContent).into_envelope().is_err());
 }
 
 #[test]

@@ -143,10 +143,15 @@ impl UiTree {
         let state = self.pseudo_state(id);
         presentation.set(Flags::DISABLED, state.contains(PseudoState::DISABLED));
         presentation.set(Flags::READ_ONLY, state.contains(PseudoState::READ_ONLY));
+        let pointer_filter =
+            match style.map_or(PointerFilter::IgnoreTree, |style| style.pointer_filter) {
+                PointerFilter::IgnoreSelf if self.control_hit_target(id) => PointerFilter::Pass,
+                filter => filter,
+            };
         NodeEligibility {
             presentation,
             aria_hidden: style.is_some_and(|style| style.aria_hidden()),
-            pointer_filter: style.map_or(PointerFilter::IgnoreTree, |style| style.pointer_filter),
+            pointer_filter,
             exiting: state.contains(PseudoState::EXITING)
                 || self.is_exiting_snapshot(id)
                 || self.control_inert(id),

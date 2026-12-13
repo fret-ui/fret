@@ -603,11 +603,22 @@ impl<T: Copy + PartialEq> LayoutOverride<T> {
                 .node_mut(occupant.node)
                 .and_then(|mut node| node.edit_style(|style| *field(style) = next));
         }
-        *active = (authored != next).then_some(Self {
+        *active = Some(Self {
             occupant,
             authored,
             applied: next,
         });
+    }
+
+    fn is_current(
+        &self,
+        tree: &UiTree,
+        field: impl Fn(&mut fret_core::NodeStyle) -> &mut T,
+    ) -> bool {
+        self.occupant.is_live_in(tree)
+            && tree
+                .style(self.occupant.node)
+                .is_some_and(|mut style| *field(&mut style) == self.applied)
     }
 
     fn clear(
@@ -636,6 +647,17 @@ fn axis_field(axis: Orientation, style: &mut fret_core::NodeStyle) -> &mut Optio
 }
 
 impl SplitLayout {
+    fn is_current(&self, tree: &UiTree) -> bool {
+        self.topology
+            .as_ref()
+            .is_some_and(|topology| topology.is_current(tree, |style| &mut style.topology))
+            && self
+                .panes
+                .iter()
+                .flatten()
+                .all(|pane| pane.is_current(tree, |style| axis_field(self.axis, style)))
+    }
+
     fn clear_panes(&mut self, tree: &mut UiTree) {
         for pane in &mut self.panes {
             LayoutOverride::clear(pane, tree, |style| axis_field(self.axis, style));
@@ -2214,6 +2236,9 @@ impl BaseRuntime {
             for id in ranges {
                 let control = &mut self.controls[id];
                 let root = control.root;
+                if tree.kind(root).is_none() {
+                    continue;
+                }
                 let handle = control.part(HANDLE);
                 if let Behavior::Range(range) = &mut control.behavior
                     && let Model::Split(split) = &mut range.model
@@ -2232,7 +2257,13 @@ impl BaseRuntime {
                             )
                         });
                     let backwards = horizontal_reversed(range.axis, is_rtl(tree, root));
-                    if split.extent == extent && split.backwards == backwards {
+                    if split.extent == extent
+                        && split.backwards == backwards
+                        && split
+                            .layout
+                            .as_ref()
+                            .is_some_and(|layout| layout.is_current(tree))
+                    {
                         continue;
                     }
                     split.extent = extent;

@@ -666,6 +666,7 @@ impl BaseRuntime {
             store.register_transactional_row_source(mount, source);
         }
         self.attach_controls(tree, store, ControlMount::Source(mount), mount.live_nodes());
+        mount.observe_pending_spawns(store);
         Ok(())
     }
 
@@ -686,6 +687,7 @@ impl BaseRuntime {
             });
         }
         self.attach_controls(tree, store, ControlMount::Bundle(mount), mount.live_nodes());
+        mount.observe_pending_spawns();
         self.sync_tabs_mount(ControlMount::Bundle(mount), store, false);
         Ok(())
     }
@@ -718,6 +720,10 @@ impl BaseRuntime {
         store: &mut DataStore,
         mount: &mut MountedBundle,
     ) -> Result<(), BundleError> {
+        self.retire_bundle_if_root_lost(tree, store, mount)?;
+        if mount.root() == NodeId::default() {
+            return Ok(());
+        }
         self.check_bundle_owner(tree, store, mount)?;
         if let Some(pending) = self.pending_value_outputs.get(&mount.root_instance()) {
             for &id in pending {
@@ -735,10 +741,11 @@ impl BaseRuntime {
             }
         }
         let instance = mount.root_instance();
+        let force_branch_scan = self.bundle_tabs_pending(store, mount);
         let presence = mount.flush_with_controllers(
             tree,
             store,
-            self.bundle_tabs_pending(store, mount),
+            force_branch_scan,
             &|node, name| self.retained_controller_output(instance, node, name),
             |store, candidate, edits| {
                 self.stage_tabs_candidate(
@@ -843,12 +850,14 @@ impl BaseRuntime {
             if !mount.is_live_node(occupant.node) {
                 continue;
             }
-            let _ = store.take_edit_settlement_for(occupant, tx);
             if self.settle_collection_open_request(tree, occupant, tx, outcome) {
+                let _ = store.take_edit_settlement_for(occupant, tx);
                 continue;
             }
             let Some(id) = self.mount_control(mount.root_instance(), occupant.node) else {
-                self.settle_native_text_commit(tree, occupant, tx, outcome);
+                if self.settle_native_text_commit(tree, occupant, tx, outcome) {
+                    let _ = store.take_edit_settlement_for(occupant, tx);
+                }
                 continue;
             };
             let control = &self.controls[id];
@@ -859,6 +868,7 @@ impl BaseRuntime {
             }) else {
                 continue;
             };
+            let _ = store.take_edit_settlement_for(occupant, tx);
             let key = draft.key;
             if matches!(outcome, SettlementOutcome::Retired)
                 || !draft.matches_nodes(tree, occupant.node)
@@ -2151,6 +2161,17 @@ impl BaseRuntime {
         frame: u64,
         elapsed: Duration,
     ) {
+        self.advance_with_motion_preference(tree, store, frame, elapsed, tree.reduced_motion());
+    }
+
+    pub(crate) fn advance_with_motion_preference(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        frame: u64,
+        elapsed: Duration,
+        reduced_motion: bool,
+    ) {
         if self.owner.is_none() {
             self.frame = self.frame.max(frame);
             return;
@@ -2185,8 +2206,15 @@ impl BaseRuntime {
                 Behavior::Layers(_) => self.advance_layers(tree, store, id, elapsed),
                 Behavior::Feedback(_) => self.advance_feedback(tree, store, id, elapsed),
                 Behavior::TreeView(_) => self.advance_tree_view(tree, store, id, elapsed),
-                Behavior::Carousel(_) | Behavior::Typewriter(_) => {
-                    self.advance_leaf(tree, store, id, elapsed);
+                // Candidate preferences can suppress autoplay while admission is pending.
+                // The live timer and its wake demand are updated when the preference commits.
+                Behavior::Carousel(_) if !reduced_motion => {
+                    carousel::Carousel::advance(self, tree, store, id);
+                }
+                // A preference change may complete the reveal. Wait for admission before
+                // changing the typewriter's progress or queueing its completion.
+                Behavior::Typewriter(_) if reduced_motion == tree.reduced_motion() => {
+                    typewriter::Typewriter::advance(self, tree, id);
                 }
                 _ => {}
             }
@@ -2480,6 +2508,57 @@ mod audit_tests {
         assert_eq!(tree.presentation_layer(new).unwrap().parent_layer, None);
         assert!(floating.close(&mut tree, parent));
         assert_eq!(floating.opening(&tree, child), Some(new));
+    }
+
+    #[test]
+    fn binary_attachment_observes_controls_removed_before_the_first_flush() {
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+extern readonly visible: Bool
+export component Main() {
+    col {
+        if visible {
+            toggle &toggle(value: false) {
+                frame &trigger(w: 20px, h: 20px) as export part trigger
+            }
+        }
+    }
+}
+"#,
+        )
+        .unwrap();
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let visible = store.path("visible");
+        assert!(store.set(visible, true.into()));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions {
+                    extern_paths: &[visible],
+                    tags: CONTROL_TAGS,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut runtime = BaseRuntime::default();
+        runtime
+            .attach_bundle(&mut tree, &mut store, &mount)
+            .unwrap();
+        let toggle = mount.named_node("toggle").unwrap();
+        let trigger = mount.named_node("trigger").unwrap();
+        let control = runtime.control(toggle).unwrap();
+        assert_eq!(runtime.part_owner(trigger).unwrap().control, control);
+
+        assert!(store.set(visible, false.into()));
+        runtime
+            .flush_bundle(&mut tree, &mut store, &mut mount)
+            .unwrap();
+        assert!(tree.kind(trigger).is_none());
+        assert!(runtime.state(control).is_none());
+        assert!(runtime.part_owner(trigger).is_none());
     }
 
     #[test]

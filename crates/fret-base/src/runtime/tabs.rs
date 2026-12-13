@@ -1171,14 +1171,6 @@ impl BaseRuntime {
         self.sync_tooltip_truncation(tree, text);
         self.floating.refresh(tree);
         self.sync_overlay_anchors(tree, None);
-    }
-
-    pub(crate) fn sync_control_hover_after_layout(&mut self, tree: &mut UiTree) {
-        if self.owner.is_none_or(|owner| owner.0 != tree.id()) {
-            return;
-        }
-        self.reconcile_menu_pointer_focus(tree);
-        self.sync_paused_toasts(tree);
         let locked: SmallVec<[_; 4]> = self.tab_close_width_locks.keys().copied().collect();
         for id in locked {
             if matches!(&self.controls[id].behavior, Behavior::Tabs(tabs)
@@ -1189,6 +1181,14 @@ impl BaseRuntime {
                 self.release_tab_close_widths(tree, id);
             }
         }
+    }
+
+    pub(crate) fn sync_control_hover_after_layout(&mut self, tree: &mut UiTree) {
+        if tree.pointer_hover_is_deferred() || self.owner.is_none_or(|owner| owner.0 != tree.id()) {
+            return;
+        }
+        self.reconcile_menu_pointer_focus(tree);
+        self.sync_paused_toasts(tree);
         let indicators: smallvec::SmallVec<[_; 4]> = self.indicators.iter().copied().collect();
         for id in indicators {
             self.sync_indicator(tree, id);

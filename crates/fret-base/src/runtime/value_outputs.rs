@@ -149,6 +149,24 @@ impl<'a> BasePublication<'a> {
         Some(self.deltas.remove(index).1)
     }
 
+    pub(crate) fn reconcile_retired_bundle(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBundle,
+    ) {
+        self.controls.reconcile_retired_bundle(tree, store, mount);
+    }
+
+    pub(crate) fn refresh_motion_preferences(&mut self, tree: &mut UiTree) {
+        super::carousel::Carousel::refresh_timers(self.controls, tree);
+        super::typewriter::Typewriter::refresh_timers(self.controls, tree);
+        if let Some((_, controls)) = &mut self.additional {
+            super::carousel::Carousel::refresh_timers(controls, tree);
+            super::typewriter::Typewriter::refresh_timers(controls, tree);
+        }
+    }
+
     pub(crate) fn finish_flush<'mount>(
         &mut self,
         tree: &mut UiTree,
@@ -162,8 +180,6 @@ impl<'a> BasePublication<'a> {
         }
         for mount in mounts {
             if let Some(delta) = self.take_delta(mount) {
-                // A bound row skin can become available while the parent is publishing.
-                // Its pool needs its own admission once the parent transaction has finished.
                 self.controls_for_mut(mount)
                     .settle_published_tree_skins(tree, store, mount);
                 receive(tree, store, mount, &delta);
@@ -255,7 +271,6 @@ impl MountPublication for BasePublication<'_> {
     ) {
         let controls = &mut self.controls;
         if mount.root() == NodeId::default() {
-            controls.reconcile_retired_bundle(tree, store, mount);
             return;
         }
         controls.finish_bundle_flush(tree, store, mount, presence, settlements);

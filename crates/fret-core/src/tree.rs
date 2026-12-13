@@ -757,6 +757,7 @@ tree_columns! {
         pub(crate) links: SlotMap<NodeId, NodeLinks>,
         frame_scratch: crate::runtime::FrameScratchBytes,
         prepared_frame_epoch: Option<u64>,
+        active_frame_epoch: Option<u64>,
         pub(crate) theme_scopes: theme_scope::ThemeScopes,
         exit_snapshots: exit::ExitSnapshots,
         dirty: DenseColumn<(Dirty, u32)>,

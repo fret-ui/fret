@@ -2,7 +2,10 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
-#[cfg(any(feature = "backend-wgpu", feature = "devtools"))]
+#[cfg(any(
+    feature = "backend-wgpu",
+    all(feature = "backend-cpu", feature = "devtools")
+))]
 use std::time::Duration;
 use std::time::Instant;
 
@@ -75,7 +78,7 @@ records! {
         pub(super) surface_schedule: presenter::SurfaceSchedule,
         #[cfg(feature = "backend-wgpu")]
         pub(super) pacing: WindowPacing,
-        #[cfg(any(feature = "backend-wgpu", feature = "devtools"))]
+        #[cfg(any(feature = "backend-wgpu", all(feature = "backend-cpu", feature = "devtools")))]
         display_refresh: DisplayRefresh,
         #[cfg(feature = "backend-wgpu")]
         pub(super) batch_candidate: Vec<fret_wgpu::BatchBreak>,
@@ -91,7 +94,9 @@ records! {
         pub(super) texture_revision: u64,
         #[cfg(feature = "backend-cpu")]
         pub(super) sim_frame_at: Option<Instant>,
-        pub(super) cursor: Option<PhysicalPosition<f64>>, pub(super) lock: LockOwner, pub(super) frame: Option<Instant>,
+        pub(super) cursor: Option<PhysicalPosition<f64>>, pub(super) lock: LockOwner,
+        #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+        pub(super) frame: Option<Instant>,
         pub(super) cursor_outside: bool,
         pub(super) trackpad: TrackpadHandoff,
         #[cfg(target_os = "windows")]
@@ -144,7 +149,7 @@ impl NativeWindow {
                 surface_schedule: Default::default(),
                 #[cfg(feature = "backend-wgpu")]
                 pacing,
-                #[cfg(any(feature = "backend-wgpu", feature = "devtools"))]
+                #[cfg(any(feature = "backend-wgpu", all(feature = "backend-cpu", feature = "devtools")))]
                 display_refresh: DisplayRefresh::default(),
                 #[cfg(feature = "backend-wgpu")]
                 batch_candidate: Vec::new(),
@@ -171,7 +176,9 @@ impl NativeWindow {
                 files: FileDrag::default(),
                 popup: None,
                 in_tree_popups: InTreePopups::default(),
-                frame: None, extracted: None, retiring: false, active: None, pending: None,
+                #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+                frame: None,
+                extracted: None, retiring: false, active: None, pending: None,
             }
         };
     }
@@ -259,7 +266,7 @@ impl NativeWindow {
 
     pub(super) fn frame_input(&self, ui: &HostedSurface, dt: f32) -> SurfaceFrameInput {
         if let Some(pane) = self.pane_placement {
-            return self.pane_input(pane, ui, dt, 0, self.input_mapping());
+            return self.pane_input(pane, ui, dt, self.input_mapping());
         }
         let mapping = self.coordinates.mapping_with_safe_area(self.safe_area);
         let mut input = frame_input(ui.root, mapping.render_surface(), dt).with_mapping(mapping);
@@ -275,7 +282,6 @@ impl NativeWindow {
         pane: fret_dockspace::PanePlacement,
         ui: &HostedSurface,
         dt: f32,
-        epoch: u64,
         mapping: SurfaceMapping,
     ) -> SurfaceFrameInput {
         let scale = mapping.scale();
@@ -291,7 +297,12 @@ impl NativeWindow {
             [0.0; 4],
         );
         let mut input = pane
-            .frame_input(ui.root, local.render_surface(), dt, epoch)
+            .frame_input(
+                ui.root,
+                local.render_surface(),
+                dt,
+                ui.next_native_frame_epoch(),
+            )
             .with_mapping(local);
         input.viewport.root_font_size = self.root_font_size;
         input
@@ -336,11 +347,17 @@ impl NativeWindow {
     }
 
     pub(super) fn invalidate_display_refresh(&mut self) {
-        #[cfg(any(feature = "backend-wgpu", feature = "devtools"))]
+        #[cfg(any(
+            feature = "backend-wgpu",
+            all(feature = "backend-cpu", feature = "devtools")
+        ))]
         self.display_refresh.invalidate();
     }
 
-    #[cfg(any(feature = "backend-wgpu", feature = "devtools"))]
+    #[cfg(any(
+        feature = "backend-wgpu",
+        all(feature = "backend-cpu", feature = "devtools")
+    ))]
     pub(super) fn update_refresh(&mut self, now: Instant) -> Duration {
         self.display_refresh.update(now, || {
             self.window
@@ -461,6 +478,7 @@ impl NativeWindow {
             .cursor_visible(self.lock_cursor_visible && icon != CursorIcon::None);
     }
 
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
     pub(super) fn reveal(&mut self) {
         if !self.revealed {
             self.revealed = true;
@@ -595,13 +613,19 @@ impl NativeWindow {
     }
 }
 
-#[cfg(any(feature = "backend-wgpu", feature = "devtools"))]
+#[cfg(any(
+    feature = "backend-wgpu",
+    all(feature = "backend-cpu", feature = "devtools")
+))]
 #[derive(Default)]
 struct DisplayRefresh {
     sample: Option<(Instant, Duration)>,
 }
 
-#[cfg(any(feature = "backend-wgpu", feature = "devtools"))]
+#[cfg(any(
+    feature = "backend-wgpu",
+    all(feature = "backend-cpu", feature = "devtools")
+))]
 impl DisplayRefresh {
     fn invalidate(&mut self) {
         self.sample = None;

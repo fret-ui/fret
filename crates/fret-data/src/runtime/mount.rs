@@ -1976,8 +1976,11 @@ impl MountedBundle {
     }
 
     #[cfg(feature = "source")]
-    pub(crate) fn refresh_global_sources(&mut self, bundle: &FretBundle) {
-        self.bundle.refresh_global_sources(bundle);
+    pub(crate) fn refresh_source_metadata(&mut self, bundle: &FretBundle) {
+        self.bundle.refresh_source_metadata(bundle);
+        if let Some(scope) = &self.event_scope {
+            scope.refresh_emit_spans(bundle);
+        }
     }
 
     #[cfg(feature = "source")]
@@ -2151,7 +2154,7 @@ impl MountedBundle {
             self.admit_sandbox_surface(tree, store, surface, environment)?;
         }
         self.environment = environment;
-        tree.begin_frame();
+        tree.begin_mount_frame(None);
         self.flush_admitted(tree, store, prepared.map(|prepared| *prepared))?;
         self.publish_sandbox_surface(store, tree, surface);
         self.presence_changes.clear();
@@ -2212,7 +2215,7 @@ impl MountedBundle {
                 None
             };
             self.environment = environment;
-            tree.begin_frame();
+            tree.begin_mount_frame(None);
             self.flush_admitted(tree, store, prepared)?;
             self.publish_sandbox_surface(store, tree, surface);
             return Ok(self.take_presence_changes());
@@ -2568,6 +2571,14 @@ impl MountedBundle {
         self.deactivate_events(tree, store);
         self.invalidation = None;
         self.release_preview_paint(tree);
+        self.queries = queries::Queries::default();
+        self.properties = FxHashMap::default();
+        self.property_scratch = Vec::new();
+        self.computed_styles = style::ComputedStyles::default();
+        self.control_properties = FxHashMap::default();
+        self.preview_properties.clear();
+        self.inspected_node = None;
+        self.pseudo_previews.clear();
         for (node, config) in std::mem::take(&mut self.drag) {
             crate::patch::configuration::DragConfig::default().apply(
                 tree,

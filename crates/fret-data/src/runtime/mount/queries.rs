@@ -31,6 +31,45 @@ pub(super) struct Queries {
     staged_extents: FxHashMap<NodeId, [Option<f32>; 2]>,
 }
 
+#[cfg(all(test, feature = "source"))]
+#[test]
+fn retired_bundle_releases_query_subscriptions() {
+    use fret_core::layout::LayoutPass;
+
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mount = FretBundle::compile_single_module(
+        r#"@fret(1)
+export component Main() {
+    col(w: 100vw, h: 80px) @container(axis: .inline) {
+        frame &sample(w: 20px, h: 12px, opacity: container.w / 400px)
+        if container.w > 100px { frame &wide(w: 20px, h: 12px) }
+    }
+}
+"#,
+    )
+    .unwrap()
+    .mount("Main", &mut tree, &mut store, Default::default())
+    .unwrap();
+    let root = mount.root();
+    let node = mount.named_node("sample").unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([160.0, 180.0])));
+    assert!(mount.has_pending_container_feedback(&tree, root));
+    assert!(!mount.queries.scopes.is_empty());
+    assert!(!mount.queries.subscribers.is_empty());
+    mount.inspect_style(&mut tree, &store, Some(node)).unwrap();
+    assert!(mount.style_trace(&tree, &store, node).is_some());
+
+    assert!(tree.remove_subtree(root));
+    assert!(mount.retire_if_root_lost(&mut tree, &mut store).unwrap());
+    assert!(mount.queries.scopes.is_empty());
+    assert!(mount.queries.subscribers.is_empty());
+    assert!(mount.queries.staged_extents.is_empty());
+    assert!(!mount.has_pending_container_feedback(&tree, root));
+    assert!(mount.properties.is_empty());
+    assert!(mount.inspected_node.is_none());
+}
+
 struct Subscriber {
     hosts: [Option<NodeId>; 2],
     declarations: Vec<Declaration>,
@@ -605,8 +644,10 @@ impl MountedBundle {
         extents
     }
 
-    pub(crate) fn has_pending_container_feedback(&self, tree: &UiTree, surface: NodeId) -> bool {
-        self.tree == tree.id()
+    #[doc(hidden)]
+    pub fn has_pending_container_feedback(&self, tree: &UiTree, surface: NodeId) -> bool {
+        self.root != NodeId::default()
+            && self.tree == tree.id()
             && self.queries.layout_revision != tree.settled_layout_revision()
             && self.queries.scopes.iter().any(|(&host, scope)| {
                 tree.kind(host).is_some()

@@ -97,7 +97,8 @@ fn hosted_frames_measure_new_and_resized_custom_leaves_before_extracting_paint()
     const SCALE: f32 = 2.0;
     let input = SurfaceFrameInput::new(root, ViewportMetrics::new([180.0, 180.0]), SCALE, 0.0);
 
-    ui.layout_with_app(CHART_SURFACE, input, &mut text, &mut app);
+    ui.layout_with_app(CHART_SURFACE, input, &mut text, &mut app)
+        .unwrap();
     assert!(ui.tree.children(root).is_empty());
 
     assert!(ui.store.set_typed(visible, true));

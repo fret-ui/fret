@@ -1,8 +1,8 @@
 use std::sync::{Arc, Weak};
 
 use fret_core::{
-    ActionId, AuthoredEvent, EditMode, EditPhase, EventKind, NodeId, TransactionId, TreeId,
-    UiAction, UiTree, UiValue,
+    ActionId, AuthoredEvent, EditMode, EditPhase, EventKind, FrameDiagnosticRecord, NodeId,
+    TransactionId, TreeId, UiAction, UiTree, UiValue,
     input::{AuthoredActionStamp, AuthoredEventInput, AuthoredInputRoute, EditReceiptDependency},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -765,6 +765,7 @@ pub(crate) struct StagedActions {
     pub(crate) actions: Vec<PublishedAction>,
     pub(crate) confirmations: Vec<ConfirmationRequest>,
     pub(crate) settlements: Vec<EditSettlement>,
+    pub(crate) faults: SmallVec<[FrameDiagnosticRecord; 1]>,
     settlement_stamps: SmallVec<[(usize, AuthoredActionStamp); 4]>,
     submits: Vec<(
         Arc<SubmitPermit>,
@@ -792,7 +793,7 @@ impl StagedActions {
     }
 
     pub(crate) fn has_output(&self) -> bool {
-        !self.actions.is_empty() || !self.confirmations.is_empty()
+        !self.actions.is_empty() || !self.confirmations.is_empty() || !self.settlements.is_empty()
     }
 
     fn push_settlement(&mut self, settlement: EditSettlement, stamp: Option<&AuthoredActionStamp>) {
@@ -1624,14 +1625,17 @@ impl DataStore {
             .find(|(id, _)| *id == event.handler)
             .map(|(_, route)| Arc::clone(route));
         let prepared = if let Some(route) = &bundle_route {
-            route.prepare(tree, self, event).map(|(locals, actions)| {
-                let confirmations = self.bundle_action_confirmations(mount, &actions);
-                Prepared {
-                    locals,
-                    actions,
-                    confirmations,
-                }
-            })
+            route
+                .prepare(tree, self, event)
+                .map(|(locals, actions, faults)| {
+                    let confirmations = self.bundle_action_confirmations(mount, &actions);
+                    Prepared {
+                        locals,
+                        actions,
+                        confirmations,
+                        faults,
+                    }
+                })
         } else {
             let Some((_, handler)) = routes.handlers.iter().find(|(id, _)| *id == event.handler)
             else {
@@ -1666,6 +1670,7 @@ impl DataStore {
                 });
                 return;
             }
+            staged.faults.extend(prepared.faults);
             // Continuous request events can expose their typed intent, but only Commit settles
             // the handler's UI-local state.
             if edit.is_none_or(|edit| edit.phase == EditPhase::Commit) {
@@ -1755,6 +1760,7 @@ struct Prepared {
     locals: StagedWrites,
     actions: SmallVec<[UiAction; 4]>,
     confirmations: SmallVec<[(ActionId, smol_str::SmolStr); 2]>,
+    faults: SmallVec<[FrameDiagnosticRecord; 1]>,
 }
 
 impl Prepared {
@@ -2060,6 +2066,7 @@ impl Prepared {
             locals,
             actions,
             confirmations,
+            faults: SmallVec::new(),
         })
     }
 }

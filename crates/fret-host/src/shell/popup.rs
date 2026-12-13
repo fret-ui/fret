@@ -95,7 +95,7 @@ impl NativePopup {
         input: SurfaceFrameInput,
         text: &mut fret_core::text::TextLayoutCache,
     ) -> Result<Frame, HostError> {
-        ui.layout_with_app(self.surface, input, text, app);
+        ui.layout_with_app(self.surface, input, text, app)?;
         let size = ui.tree.bounds(ui.root).ok_or(HostError::PopupUnavailable)?;
         target
             .frame([size.width, size.height], self.placement)
@@ -178,6 +178,7 @@ pub(super) struct PopupWindow {
     pub(super) dpi_resize_pending: bool,
 }
 
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 impl PopupWindow {
     pub(super) fn mark_presented(&mut self, id: HostWindowId, ui: &HostedSurface) {
         self.hop.presentation.presented = matches_popup_surface(self.hop.presentation, id, ui);
@@ -747,6 +748,7 @@ impl<A: HostApp> Driver<A> {
         }
     }
 
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
     pub(super) fn activate_presented_popup(&mut self, id: HostWindowId) {
         let modal = self.session.modal_input_lock();
         if self.session.popup_route_is_live(id)

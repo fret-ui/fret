@@ -388,12 +388,6 @@ impl Resize {
     }
 }
 
-#[derive(Debug)]
-struct HeaderTarget {
-    column: ColumnKey,
-    restore_hit: bool,
-}
-
 /// The table model, retained node slots, and active resize gesture for one custom tag.
 #[derive(Debug)]
 pub struct MountedTable {
@@ -406,7 +400,7 @@ pub struct MountedTable {
     hidden_headers: Vec<NodeId>,
     /// Authored RowKeys encoded as column addresses, the same way as logical focus keys.
     header_keys: HashMap<NodeId, ColumnKey>,
-    header_targets: HashMap<NodeId, HeaderTarget>,
+    header_targets: HashMap<NodeId, ColumnKey>,
     resize_targets: HashMap<NodeId, ColumnKey>,
     rows: NodePool<TableRowKey>,
     cells: NodePool<CellKey>,
@@ -1835,11 +1829,7 @@ impl MountedTable {
             return false;
         }
         if request.action == SemanticsActions::ACTIVATE {
-            if let Some(column) = self
-                .header_targets
-                .get(&request.target)
-                .map(|target| target.column.clone())
-            {
+            if let Some(column) = self.header_targets.get(&request.target).cloned() {
                 return self.sort_header(&column, false);
             }
             if let Some(key) = slot_target(&self.cell_targets, tree, request.target).cloned() {
@@ -1993,6 +1983,38 @@ impl MountedTable {
             .unwrap_or_default();
     }
 
+    /// Reapplies positioned header parts after authored styles have been projected.
+    /// Use the window that configured the current headers through `reconcile_nodes`.
+    pub fn sync_header_layout(
+        &self,
+        tree: &mut UiTree,
+        window: &TableWindow,
+    ) -> Result<(), TreeError> {
+        for (&column, key) in &self.header_targets {
+            let Some(header) = tree.parent(column).and_then(|clip| tree.parent(clip)) else {
+                continue;
+            };
+            let Some((clip, divider)) = header_divider(tree, header, column) else {
+                continue;
+            };
+            let Some(geometry) = window.columns.iter().find(|geometry| &geometry.key == key) else {
+                continue;
+            };
+            let mut geometry = geometry.clone();
+            geometry.x = column_x(window, &geometry, self.table.direction);
+            position_header(
+                tree,
+                window.column_clip(geometry.pin),
+                &geometry,
+                clip,
+                column,
+                divider,
+                resize_from_left(geometry.pin, self.table.direction),
+            )?;
+        }
+        Ok(())
+    }
+
     fn publish_header_semantics(
         &mut self,
         tree: &mut UiTree,
@@ -2037,8 +2059,8 @@ impl MountedTable {
         self.resize_targets.clear();
         let Some(header) = header else {
             self.restore_header_height(tree)?;
-            for (node, target) in previous_targets {
-                clear_header_activation(tree, node, target.restore_hit);
+            for node in previous_targets.into_keys() {
+                clear_header_activation(tree, node);
             }
             for node in previous_hidden {
                 tree.set_control_hidden(node, false);
@@ -2091,26 +2113,7 @@ impl MountedTable {
                         divider,
                         resize_from_left(geometry.pin, self.table.direction),
                     )?;
-                    let style = tree.style(column).ok_or(TreeError::MissingNode)?;
-                    let restore_hit = match style.pointer_filter {
-                        PointerFilter::IgnoreSelf => {
-                            tree.node_mut(column)?.set_style(style.with(|style| {
-                                style.pointer_filter = PointerFilter::Pass;
-                            }))?;
-                            true
-                        }
-                        PointerFilter::Pass => previous_targets
-                            .get(&column)
-                            .is_some_and(|target| target.restore_hit),
-                        _ => false,
-                    };
-                    self.header_targets.insert(
-                        column,
-                        HeaderTarget {
-                            column: geometry.key.clone(),
-                            restore_hit,
-                        },
-                    );
+                    self.header_targets.insert(column, geometry.key.clone());
                     if self
                         .table
                         .column(&geometry.key)
@@ -2125,6 +2128,7 @@ impl MountedTable {
                 let interactive = geometry.is_some();
                 sem.actions.set(SemanticsActions::ACTIVATE, interactive);
                 tree.set_control_activation(column, interactive);
+                tree.set_control_hit_target(column, interactive);
                 tree.set_control_focus_mode(
                     column,
                     interactive.then_some(fret_core::FocusMode::All),
@@ -2154,9 +2158,9 @@ impl MountedTable {
             ranks.insert(column, rank.unwrap_or(usize::MAX));
         }
         self.fit_header_to_positioned_clips(tree, header, clip_height)?;
-        for (node, target) in previous_targets {
+        for node in previous_targets.into_keys() {
             if !self.header_targets.contains_key(&node) {
-                clear_header_activation(tree, node, target.restore_hit);
+                clear_header_activation(tree, node);
             }
         }
         for node in previous_hidden {
@@ -2289,8 +2293,8 @@ impl MountedTable {
         for node in self.hidden_headers.drain(..) {
             tree.set_control_hidden(node, false);
         }
-        for (node, target) in self.header_targets.drain() {
-            clear_header_activation(tree, node, target.restore_hit);
+        for (node, _) in self.header_targets.drain() {
+            clear_header_activation(tree, node);
         }
         self.resize_targets.clear();
         let defaulted_role = std::mem::take(&mut self.defaulted_role);
@@ -2332,7 +2336,7 @@ impl MountedTable {
         let Some(column) = tree
             .input_activation()
             .and_then(|node| self.header_targets.get(&node))
-            .map(|target| target.column.clone())
+            .cloned()
         else {
             return false;
         };
@@ -2825,21 +2829,10 @@ fn position_header(
     position_inline(tree, divider, edge - start, 8.0_f64.min(geometry.width))
 }
 
-fn clear_header_activation(tree: &mut UiTree, node: NodeId, restore_hit: bool) {
+fn clear_header_activation(tree: &mut UiTree, node: NodeId) {
     tree.set_control_activation(node, false);
+    tree.set_control_hit_target(node, false);
     tree.set_control_focus_mode(node, None);
-    if restore_hit
-        && let Some(style) = tree.style(node)
-        && style.pointer_filter == PointerFilter::Pass
-    {
-        tree.node_mut(node)
-            .and_then(|mut node| {
-                node.set_style(style.with(|style| {
-                    style.pointer_filter = PointerFilter::IgnoreSelf;
-                }))
-            })
-            .unwrap_or_default();
-    }
     if let Some(mut sem) = tree.authored_semantics(node).cloned() {
         sem.actions.remove(SemanticsActions::ACTIVATE);
         tree.node_mut(node)

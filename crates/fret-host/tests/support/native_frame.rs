@@ -417,21 +417,22 @@ fn redraw_admits_one_batch_and_flushes_diagnostics_in_stage_order() {
         .dispatch(ui.root, InputEvent::WindowFocus(true), Default::default());
     let epoch = ui.next_native_frame_epoch();
     let mut text = TextLayoutCache::new();
-    let clock = super::RedrawActions {
-        services: (&mut ClipboardService::default()).into(),
-        commands: &mut Vec::new(),
-    }
-    .admit(
-        SURFACE,
-        &mut ui,
-        &mut app,
-        &mut text,
-        input,
-        std::time::Instant::now(),
-    )
+    ui.with_redraw_epoch(|ui| {
+        let clock = super::RedrawActions {
+            services: (&mut ClipboardService::default()).into(),
+            commands: &mut Vec::new(),
+        }
+        .admit(
+            SURFACE,
+            ui,
+            &mut app,
+            &mut text,
+            input,
+            std::time::Instant::now(),
+        )?;
+        ui.finish_app_frame(SURFACE, input, clock, &mut text, &mut app)
+    })
     .unwrap();
-    ui.finish_app_frame(SURFACE, input, clock, &mut text, &mut app)
-        .unwrap();
     let batches = sink.0.lock().unwrap();
     assert_eq!(
         batches
@@ -478,23 +479,23 @@ export component Main() {
         commands: &mut Vec::new(),
     };
     for update in [true, false] {
-        let clock = actions
-            .admit(
-                SURFACE,
-                &mut ui,
-                &mut app,
-                &mut text,
-                input,
-                std::time::Instant::now(),
-            )
-            .unwrap();
-        let revision = ui.store.value_revision();
-        if update {
-            assert!(ui.store.set(path, true.into()));
-        }
-        ui.request_publication_after(revision);
         let result = ui
-            .finish_app_frame(SURFACE, input, clock, &mut text, &mut app)
+            .with_redraw_epoch(|ui| {
+                let clock = actions.admit(
+                    SURFACE,
+                    ui,
+                    &mut app,
+                    &mut text,
+                    input,
+                    std::time::Instant::now(),
+                )?;
+                let revision = ui.store.value_revision();
+                if update {
+                    assert!(ui.store.set(path, true.into()));
+                }
+                ui.request_publication_after(revision);
+                ui.finish_app_frame(SURFACE, input, clock, &mut text, &mut app)
+            })
             .unwrap();
         assert_eq!(ui.tree.find_by_key(ui.root, "ready").is_some(), !update);
         assert_eq!(
@@ -529,14 +530,15 @@ fn on_demand_redraw_keeps_toast_timers_running_until_expiration() {
     let step = |ui: &mut HostedSurface, app: &mut MountedApp, text: &mut TextLayoutCache, now| {
         let mut input = input;
         input.delta_seconds = 0.001;
-        let clock = super::RedrawActions {
-            services: (&mut crate::session::ClipboardService::default()).into(),
-            commands: &mut Vec::new(),
-        }
-        .admit(SURFACE, ui, app, text, input, now)
-        .unwrap();
-        ui.finish_app_frame(SURFACE, input, clock, text, app)
-            .unwrap()
+        ui.with_redraw_epoch(|ui| {
+            let clock = super::RedrawActions {
+                services: (&mut crate::session::ClipboardService::default()).into(),
+                commands: &mut Vec::new(),
+            }
+            .admit(SURFACE, ui, app, text, input, now)?;
+            ui.finish_app_frame(SURFACE, input, clock, text, app)
+        })
+        .unwrap()
     };
     let epoch = ui.clock.instant_at(Duration::ZERO).unwrap();
     step(
@@ -1254,19 +1256,21 @@ export component Entry() {
         let result = ui
             .step_with_app(SURFACE, input(height), &mut text, &mut app)
             .unwrap();
-        redraw_after_frame(ui, RedrawPolicy::OnDemand, result)
+        (
+            result.repainted,
+            redraw_after_frame(ui, RedrawPolicy::OnDemand, result),
+        )
     };
 
     step(&mut ui, 40.0);
-    assert!(!step(&mut ui, 40.0));
+    assert_eq!(step(&mut ui, 40.0), (false, false));
     let first = row(&ui, 0).unwrap();
     assert!(row(&ui, 4).is_none());
-    assert!(step(&mut ui, 120.0));
-    assert!(row(&ui, 4).is_none());
-    assert!(!step(&mut ui, 120.0));
+    assert_eq!(step(&mut ui, 120.0), (true, false));
     assert_eq!(row(&ui, 0), Some(first));
-    assert!(row(&ui, 4).is_some());
-    assert!(!step(&mut ui, 120.0));
+    let newly_visible = row(&ui, 4).unwrap();
+    assert_eq!(step(&mut ui, 120.0), (false, false));
+    assert_eq!(row(&ui, 4), Some(newly_visible));
 }
 
 #[test]
@@ -3286,7 +3290,7 @@ fn native_accesskit_coalesces_scroll_geometry_and_flushes_the_settle() {
     let (mut ui, scroll_view) = accessibility_scroll_surface();
     let mut text = TextLayoutCache::new();
     let coordinates = SurfaceCoordinates::new([100, 30], 1.0, 1.0);
-    ui.layout(coordinates.surface(), &mut text);
+    ui.layout(coordinates.surface(), &mut text).unwrap();
     let mut bridge = Accessibility::default();
     let mut consumer = Consumer::default();
     let start = Instant::now();
@@ -3380,7 +3384,7 @@ fn native_accesskit_waits_for_a_winning_touch_pan_before_coalescing() {
     let mut text = TextLayoutCache::new();
     let coordinates = SurfaceCoordinates::new([100, 30], 1.0, 1.0);
     ui.tree.set_reduced_motion(true);
-    ui.layout(coordinates.surface(), &mut text);
+    ui.layout(coordinates.surface(), &mut text).unwrap();
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
     let mut consumer = Consumer::default();
@@ -3472,7 +3476,7 @@ fn dock_accesskit_scroll_deadlines_belong_to_the_moving_pane() {
     let mut text = TextLayoutCache::new();
     let coordinates = SurfaceCoordinates::new([100, 30], 1.0, 1.0);
     for ui in [&mut first, &mut second] {
-        ui.layout(coordinates.surface(), &mut text);
+        ui.layout(coordinates.surface(), &mut text).unwrap();
     }
     let other = SurfaceId(SURFACE.0 + 1);
     let mut surfaces = Surfaces::from([
@@ -3618,7 +3622,7 @@ fn accesskit_blur_resumes_a_toast_from_the_action_time() {
         .unwrap();
     let coordinates = SurfaceCoordinates::new([160, 90], 1.0, 1.0);
     let mut text = TextLayoutCache::new();
-    ui.layout(coordinates.surface(), &mut text);
+    ui.layout(coordinates.surface(), &mut text).unwrap();
     assert_eq!(ui.control_timer_deadline(start), Some(at(1000)));
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
@@ -3719,7 +3723,7 @@ fn native_window_and_dock_publish_virtual_items_and_route_their_reveal() {
     let coords = SurfaceCoordinates::new([100, 30], 1.0, 1.0);
     let mut text = TextLayoutCache::new();
     let (mut ui, container) = accessibility_scroll_surface();
-    ui.layout(coords.surface(), &mut text);
+    ui.layout(coords.surface(), &mut text).unwrap();
     let mut app = Collection {
         container,
         visible: 0..2,
@@ -3949,7 +3953,7 @@ fn idle_semantic_flush_keeps_pending_work_and_withholds_partial_updates() {
     let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
     let mut text = TextLayoutCache::new();
     let coordinates = SurfaceCoordinates::new([100, 30], 1.0, 1.0);
-    ui.layout(coordinates.surface(), &mut text);
+    ui.layout(coordinates.surface(), &mut text).unwrap();
     let tree_id = ui.tree_id;
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
@@ -4021,7 +4025,7 @@ fn idle_status_is_coalesced_per_window_without_a_gpu_submission() {
 
     let mut host = HostSession::new(HostConfig::default(), ui);
     let ui = &mut host.surfaces.get_mut(&SURFACE).unwrap().0;
-    ui.layout(coordinates.surface(), &mut host.text);
+    ui.layout(coordinates.surface(), &mut host.text).unwrap();
     ui.tree.clear_dirty();
     if let Err(error) = host.ensure_gpu(None) {
         eprintln!("Native GPU submission counter test requires a GPU adapter: {error}");

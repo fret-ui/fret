@@ -278,14 +278,18 @@ impl Ui {
         }
         let mut runtime = self.surface_runtime();
         if paint {
-            let _ = runtime.finish_with_context(
-                metrics,
-                (),
-                |(), input, tree, text| input.layout(tree, text),
-                |()| None,
-            );
+            runtime
+                .finish_with_context(
+                    metrics,
+                    (),
+                    |(), input, tree, text| input.layout(tree, text),
+                    |()| None,
+                )
+                .map_err(|_| FRET_ERR_REJECTED)?;
         } else {
-            runtime.layout_for_input(metrics, SurfaceFrameInput::layout);
+            runtime
+                .layout_for_input(metrics, SurfaceFrameInput::layout)
+                .map_err(|_| FRET_ERR_REJECTED)?;
         }
         Ok(())
     }

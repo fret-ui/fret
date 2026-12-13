@@ -38,6 +38,7 @@ pub(crate) struct Artifacts {
     pub(crate) mod_near_quota: Vec<&'static str>,
     pub(crate) host_types: HostTypes,
     pub(crate) node_sources: Vec<crate::NodeSource>,
+    pub(crate) emit_sources: Vec<crate::EmitSource>,
     pub(crate) row_templates: Vec<crate::RowTemplateEntry>,
     pub(crate) internal_row_entries: Vec<String>,
     pub(crate) icon_assets: Vec<([u8; 16], Vec<u8>)>,
@@ -183,6 +184,17 @@ pub(crate) fn encode(
     } else {
         Vec::new()
     };
+    let emit_sources = checked
+        .emit_sources
+        .iter()
+        .map(|&(dag, module, span)| {
+            Ok(crate::EmitSource {
+                dag,
+                path: program.modules.get(module).ok_or(INVALID)?.path.clone(),
+                span: (span.start, span.end),
+            })
+        })
+        .collect::<Result<_, LoadError>>()?;
     let row_templates = if role == BundleRole::App {
         checked
             .structure
@@ -253,6 +265,7 @@ pub(crate) fn encode(
         mod_near_quota,
         host_types,
         node_sources,
+        emit_sources,
         row_templates,
         internal_row_entries,
         icon_assets,

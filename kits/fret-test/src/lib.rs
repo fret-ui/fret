@@ -842,6 +842,7 @@ impl FretTester {
             None
         });
         self.collect_batch(batch);
+        let result = result?;
         let _ = self.base.take_delta();
         self.force_extract = false;
         self.framed_store_revision = self.store.value_revision();

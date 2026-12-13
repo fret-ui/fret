@@ -56,6 +56,336 @@ impl Scene {
 }
 
 #[test]
+fn feedback_does_not_emit_transient_pointer_transitions() {
+    use fret_core::{ActionId, InputEvent, PointerId, PseudoState};
+    use fret_data::BlueprintError;
+
+    for reject in [false, true] {
+        let mut scene = Scene::default();
+        let mut mount = scene.mount(
+            r#"@fret(1)
+export component Main() {
+    row(w: 100vw, h: 40px) @container(axis: .inline) {
+        frame(w: $view.w > 100px ? 0px : 40px, h: 20px)
+        if container.w > 100px { frame(w: 40px, h: 20px) }
+        frame &button(w: 20px, h: 20px)
+    }
+}
+"#,
+            &[],
+        );
+        let root = mount.root();
+        let button = mount.named_node("button").unwrap();
+        let frame =
+            |width| SurfaceFrameInput::new(root, ViewportMetrics::new([width, 40.0]), 1.0, 0.0);
+        scene
+            .surface()
+            .step_with_bundles(frame(80.0), [], [&mut mount], SurfaceFrameInput::layout)
+            .unwrap();
+        scene.tree.set_event_actions(
+            button,
+            &[
+                (EventKind::PointerEnter, ActionId(1)),
+                (EventKind::PointerLeave, ActionId(2)),
+            ],
+        );
+        let point = [50.0, 10.0];
+        assert_eq!(scene.tree.hit_test(root, point), Some(button));
+        scene.controls.dispatch(
+            &mut scene.tree,
+            &mut scene.store,
+            root,
+            InputEvent::PointerMove {
+                id: PointerId::Mouse,
+                point,
+                delta: [0.0; 2],
+            },
+            Default::default(),
+        );
+        assert!(
+            scene
+                .tree
+                .pseudo_state(button)
+                .contains(PseudoState::HOVERED)
+        );
+        assert_eq!(scene.tree.drain_actions().count(), 1);
+
+        let mut runtime = scene.surface();
+        let wide = frame(160.0);
+        runtime.set_frame_metrics(wide);
+        runtime
+            .flush_with_bundles([], [&mut mount], |_, _, _, _| {})
+            .unwrap();
+        let mut saw_transient = false;
+        let result = runtime.layout_for_input_with_feedback(
+            wide,
+            &mut mount,
+            |_, input, tree, text| {
+                input.layout(tree, text);
+                saw_transient |= tree.hit_test(root, point) != Some(button);
+            },
+            |mount, runtime| {
+                if reject {
+                    Err(BlueprintError::new(Default::default(), "feedback rejected"))
+                } else {
+                    runtime.flush_with_bundles([], [mount], |_, _, _, _| {})
+                }
+            },
+        );
+        assert_eq!(result.is_err(), reject);
+        assert!(saw_transient);
+        if !reject {
+            assert_eq!(scene.tree.hit_test(root, point), Some(button));
+        }
+        assert!(
+            scene
+                .tree
+                .pseudo_state(button)
+                .contains(PseudoState::HOVERED)
+        );
+        assert_eq!(scene.tree.drain_actions().count(), 0);
+    }
+}
+
+#[test]
+fn layout_feedback_applies_the_latest_custom_hit_filter() {
+    use fret_core::{
+        ActionId, InputEvent, PointerId, PseudoState,
+        input::{DragKindId, DropTarget},
+    };
+
+    let mut scene = Scene::default();
+    let mut mount = scene.mount(
+        r#"@fret(1)
+export component Main() {
+    row &bounds(w: 100vw, h: 40px) @container(axis: .inline) {
+        frame &target(w: 40px, h: 40px)
+        if container.w > 100px { frame(w: 20px, h: 20px) }
+    }
+}
+"#,
+        &[],
+    );
+    let root = mount.root();
+    let bounds = mount.named_node("bounds").unwrap();
+    let target = mount.named_node("target").unwrap();
+    let frame = |width| SurfaceFrameInput::new(root, ViewportMetrics::new([width, 40.0]), 1.0, 0.0);
+    scene
+        .surface()
+        .step_with_bundles(frame(80.0), [], [&mut mount], SurfaceFrameInput::layout)
+        .unwrap();
+    let leave = ActionId(7);
+    scene
+        .tree
+        .set_event_actions(target, &[(EventKind::PointerLeave, leave)]);
+    scene
+        .tree
+        .set_drop_target(target, Some(DropTarget::new(DragKindId::EXTERNAL_FILES)));
+    let pointer = PointerId::Mouse;
+    let point = [3.0, 3.0];
+    for event in [
+        InputEvent::PointerMove {
+            id: pointer,
+            point,
+            delta: [0.0; 2],
+        },
+        InputEvent::ExternalFileHover {
+            point,
+            paths: vec!["sample.txt".into()],
+        },
+    ] {
+        assert_eq!(
+            scene.tree.dispatch(root, event, Default::default()).target,
+            Some(target)
+        );
+    }
+    assert!(
+        scene
+            .tree
+            .pseudo_state(target)
+            .contains(PseudoState::HOVERED | PseudoState::DRAG_OVER)
+    );
+
+    let wide = frame(160.0);
+    let mut runtime = scene.surface();
+    runtime.set_frame_metrics(wide);
+    runtime
+        .flush_with_bundles([], [&mut mount], |_, _, _, _| {})
+        .unwrap();
+    let mut passes = 0;
+    runtime
+        .layout_for_input_with_feedback(
+            wide,
+            &mut mount,
+            |_, input, tree, text| input.layout(tree, text),
+            |mount, runtime| {
+                passes += 1;
+                let radius = if passes == 1 { 30.0_f32 } else { 12.0 };
+                let round_hit =
+                    |node, [x, y]: [f32; 2]| node != target || (x - 20.0).hypot(y - 20.0) <= radius;
+                let tree = &mut runtime.frame.tree;
+                tree.reconcile_pointer_hover_with_hit_filter(root, Some(&round_hit));
+                assert!(
+                    tree.pseudo_state(target)
+                        .contains(PseudoState::HOVERED | PseudoState::DRAG_OVER)
+                );
+                runtime.flush_with_bundles([], [mount], |_, _, _, _| {})
+            },
+        )
+        .unwrap();
+    assert_eq!(passes, 2);
+    assert_eq!(scene.tree.hit_test(root, point), Some(target));
+    assert_eq!(scene.tree.pointer_hit_in(root, pointer), Some(bounds));
+    assert!(
+        !scene
+            .tree
+            .pseudo_state(target)
+            .intersects(PseudoState::HOVERED | PseudoState::DRAG_OVER)
+    );
+    assert!(
+        matches!(scene.tree.drain_actions().collect::<Vec<_>>().as_slice(), [UiAction::Trigger { source, action, .. }] if *source == target && *action == leave)
+    );
+}
+
+#[test]
+fn candidate_reduced_motion_completes_the_typewriter_only_after_admission() {
+    use fret_base::WakeDemand;
+    use fret_core::FrameClockSample;
+    use fret_data::{SurfaceEnvironment, frame::FrameEnvironment, patch::MountedBlueprint};
+
+    let mut scene = Scene::default();
+    let rows = scene.store.path("rows");
+    assert!(scene.store.set(rows, UiValue::from(vec![1.into()])));
+    let app = parse_blueprint(
+        r#"@fret(1)
+extern readonly rows: List<Int>
+action done()
+export component Main() {
+    col {
+        typewriter &writer(text: "OK", speed: 2) {
+            on complete => emit done()
+            text &body("") as export part text
+        }
+        for group in [0] key group {
+            for row in rows key row @bounded(max: 1) { frame() }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let mut mount = scene
+        .controls
+        .mount(
+            &mut scene.tree,
+            &mut scene.store,
+            app,
+            "Main",
+            Default::default(),
+        )
+        .unwrap();
+    let root = mount.root();
+    let writer = mount.named_node("writer").unwrap();
+    let body = mount.named_node("body").unwrap();
+    let id = scene.controls.control(writer).unwrap();
+    let frame = SurfaceFrameInput::new(root, ViewportMetrics::new([100.0, 40.0]), 1.0, 0.0);
+    scene
+        .surface()
+        .step(
+            frame.with_clock(FrameClockSample {
+                frame_epoch: 1,
+                monotonic_ns: 0,
+                dt_seconds: 0.0,
+            }),
+            [&mut mount],
+        )
+        .unwrap();
+    let wake = |scene: &Scene, now| {
+        scene
+            .controls
+            .surface_timer_wake_demand(&scene.tree, root, now)
+            .demand
+    };
+    assert_eq!(
+        wake(&scene, 0),
+        WakeDemand::OneShotDeadline {
+            deadline_ns: 500_000_000
+        }
+    );
+
+    let now = 2_000_000_000;
+    let publish_preferences = |scene: &mut Scene, mount: &mut MountedBlueprint, epoch| {
+        let mut runtime = scene.surface();
+        runtime.set_frame_metrics(frame.with_clock(FrameClockSample {
+            frame_epoch: epoch,
+            monotonic_ns: now,
+            dt_seconds: 0.0,
+        }));
+        runtime.set_frame_environment(FrameEnvironment {
+            root,
+            surface: SurfaceEnvironment {
+                reduced_motion: Some(true),
+                ..SurfaceEnvironment::new(frame.viewport, 1.0, 1.0)
+            },
+            system_locale: None,
+        });
+        runtime.publish([mount], |_, _, _, _| {})
+    };
+    assert!(
+        scene
+            .store
+            .set(rows, UiValue::from(vec![1.into(), 2.into()]))
+    );
+    let error = publish_preferences(&mut scene, &mut mount, 2).unwrap_err();
+    assert!(error.message.contains("@bounded maximum"), "{error}");
+    assert!(!scene.tree.reduced_motion());
+    assert_eq!(scene.controls.typewriter_visible_chars(id), Some(0));
+    assert_eq!(
+        scene
+            .tree
+            .text_style(body)
+            .and_then(|style| style.visible_chars),
+        Some(0)
+    );
+    assert!(!scene.tree.has_input_output());
+
+    assert!(scene.store.set(rows, UiValue::from(vec![1.into()])));
+    assert!(
+        publish_preferences(&mut scene, &mut mount, 3)
+            .unwrap()
+            .actions
+            .is_empty()
+    );
+    assert!(scene.tree.reduced_motion());
+    assert_eq!(scene.controls.typewriter_visible_chars(id), Some(2));
+    assert_eq!(
+        scene
+            .tree
+            .text_style(body)
+            .and_then(|style| style.visible_chars),
+        None
+    );
+    assert_eq!(wake(&scene, now), WakeDemand::Parked);
+    assert!(scene.tree.has_anim_frame_request());
+    let done = mount.host_action("done").unwrap();
+    let batch = scene
+        .surface()
+        .publish([&mut mount], |_, _, _, _| {})
+        .unwrap();
+    assert!(
+        matches!(batch.into_actions().collect::<Vec<_>>().as_slice(), [UiAction::Trigger { source, action, .. }] if *source == writer && *action == done)
+    );
+    assert!(
+        scene
+            .surface()
+            .publish([&mut mount], |_, _, _, _| {})
+            .unwrap()
+            .actions
+            .is_empty()
+    );
+}
+
+#[test]
 fn mixed_mount_queries_settle_paint_geometry_and_branches_in_each_surface_step() {
     let mut scene = Scene::default();
     const APP: &str = r##"@fret(1)

@@ -2926,7 +2926,7 @@ impl MountedBundle {
         self.install_layout_scopes(tree, store, Some(&previous))?;
         // The staged definitions use the candidate's base style and portal layout roots.
         self.queries.publish_rebound(tree, query_hosts)?;
-        previous.retire_events(store);
+        previous.retire_events(tree, store);
         self.bind_invalidation(tree, store);
         let remaining_positional: BTreeSet<_> = self
             .nodes

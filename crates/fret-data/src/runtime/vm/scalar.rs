@@ -110,6 +110,13 @@ pub(in crate::runtime) enum LengthValue {
     Linear([f32; 8]),
 }
 
+pub(crate) fn is_portable_length(length: Length, allow_auto: bool) -> bool {
+    if length == Length::Auto {
+        return allow_auto;
+    }
+    LengthValue::from_core(length).is_ok()
+}
+
 impl LengthValue {
     pub(in crate::runtime) fn from_bits(bits: u64) -> Option<Self> {
         let unit = LengthUnit::from_tag((bits >> 32) as u32)?;
@@ -168,6 +175,9 @@ impl LengthValue {
             Length::Vmax(v) => (LengthUnit::Vmax, v),
             _ => return Err(VmFault::Type),
         };
+        if !value.is_finite() {
+            return Err(VmFault::Arithmetic);
+        }
         Ok(Self::Unit(unit, value))
     }
 

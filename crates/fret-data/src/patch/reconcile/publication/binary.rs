@@ -37,7 +37,10 @@ impl DataStore {
             tree,
             mounts,
             bundles,
-            (metrics, None),
+            FrameMountInputs {
+                metrics,
+                ..Default::default()
+            },
             drain_actions,
             controllers,
         )
@@ -50,7 +53,7 @@ impl DataStore {
         tree: &mut UiTree,
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
         bundles: impl IntoIterator<Item = &'mount mut MountedBundle>,
-        (metrics, frame_epoch): (Option<crate::frame::SurfaceFrameInput>, Option<u64>),
+        frame: FrameMountInputs<'_>,
         drain_actions: bool,
         controllers: &mut impl MountPublication,
     ) -> Result<PublishedBatch> {
@@ -59,8 +62,7 @@ impl DataStore {
         self.publish_mount_batches(
             &mut [group],
             &MountBatch {
-                metrics,
-                frame_epoch,
+                frame,
                 drain_actions,
                 ..Default::default()
             },
@@ -78,6 +80,7 @@ impl DataStore {
         controllers: &mut impl MountPublication,
     ) -> Result<()> {
         self.publish_mount_layout_feedback(tree, [], bundles, controllers)
+            .map(|_| ())
     }
 
     /// Reconciles source and direct mounts against layout in the current frame.
@@ -88,7 +91,7 @@ impl DataStore {
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
         bundles: impl IntoIterator<Item = &'mount mut MountedBundle>,
         controllers: &mut impl MountPublication,
-    ) -> Result<()> {
+    ) -> Result<crate::patch::PublishBatchId> {
         let mut group = TreeMounts::new(tree, mounts);
         group.bundles.extend(bundles);
         self.publish_mount_batches(
@@ -99,7 +102,7 @@ impl DataStore {
             },
             controllers,
         )
-        .map(|_| ())
+        .map(|mut batches| batches.pop().expect("one tree published").id)
     }
 }
 

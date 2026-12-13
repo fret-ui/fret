@@ -7,7 +7,7 @@ export struct Report {
     note: String?
     aliases: List<String?>
 }
-export enum Measurement { Idle, Track(Length), Area(width: Size, id: u64) }
+export enum Measurement { Idle, Track(Length), Area(width: Size, id: u64), Offset(Length?) }
 export struct PlayerStats {
     measure: Measurement
     sizes: List<Size?>
@@ -21,6 +21,7 @@ export struct Clone { copy: Copy }
 extern report: Report
 extern readonly pending: Status? = "hud.pending"
 extern stats: PlayerStats = "hud.player"
+extern width: Size = "hud.width"
 extern base_alpha: Ratio = "hud.alpha"
 extern base_scale: RatioScale = "hud.scale"
 extern alpha: Ratio? = "hud.optional_alpha"
@@ -32,12 +33,35 @@ action update(Report) = "hud.update"
 action rename(gen: Int, name: String) = "hud.rename"
 action measurement(Measurement) = "hud.measurement"
 action layout(stats: PlayerStats, size: Size, offset: Length) = "hud.layout"
+action resize(Size)
+action pair((Size, Length))
+action optional_length(Length?)
 action choose(Color)
 action paint(Option)
 action tint(style: Clone, color: Color)
 
 export component Main() {
+    state fit: Size = .fit
+
     row &update(w: 80dp, h: 24dp) {
         on click => emit update(report)
+    }
+    frame &resize_auto { on click => emit resize(.auto) }
+    frame &resize_pixels { on click => emit resize(24px) }
+    frame &resize_fit { on click => emit resize(fit) }
+    frame &model_width(w: width)
+    frame &fit_width(w: .fit)
+    frame &layout {
+        on click => {
+            emit layout(
+                stats: { measure: .Track(24px), sizes: [24px, .auto, null, 50%] },
+                size: .auto,
+                offset: 2rem,
+            )
+            emit measurement(.Area(width: 50%, id: 1u64))
+            emit measurement(.Offset(null))
+            emit measurement(.Idle)
+            emit pair((.auto, 24dp))
+        }
     }
 }

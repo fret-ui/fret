@@ -550,8 +550,20 @@ impl InlineEdgePrecedence {
 impl UiTree {
     /// Resolves the current lexical direction using the presenting surface's default.
     pub fn resolved_layout_direction(&self, node: NodeId) -> Direction {
+        self.layout_direction_for(node, self.root_direction)
+    }
+
+    /// Resolves authored overrides against a candidate presenting direction before layout.
+    #[doc(hidden)]
+    pub fn layout_direction_for(&self, node: NodeId, default: Direction) -> Direction {
         self.lexical_layout_direction(Some(node))
-            .unwrap_or_else(|| self.layout.direction(node))
+            .unwrap_or_else(|| {
+                let surface = layout_surface_of(&self.layout.nodes, &self.layers, node);
+                self.layout
+                    .surface(Some(surface))
+                    .direction_override
+                    .unwrap_or(default)
+            })
     }
 
     pub(crate) fn lexical_layout_direction(&self, node: Option<NodeId>) -> Option<Direction> {
@@ -1674,7 +1686,8 @@ impl LayoutState {
     accessors! {
         pub(crate) fn parent(&self, id: NodeId) -> Option<NodeId> = self.nodes.get(id)?.parent;
         pub(crate) fn root_ids(&self) -> impl Iterator<Item = NodeId> + '_ = self.roots.iter().copied();
-        pub(crate) fn direction(&self, node: NodeId) -> Direction = self.nodes[node].direction.unwrap_or(self.root_direction);
+        pub(crate) fn direction(&self, node: NodeId) -> Direction =
+            self.nodes.get(node).and_then(|node| node.direction).unwrap_or(self.root_direction);
         pub(crate) fn invalidate(&mut self, id: NodeId, flags: DirtyFlags) -> () = {
             if flags.contains(DirtyFlags::LAYOUT) && !self.is_exiting(id) {
                 let pending = self.pending.entry(id).or_default();

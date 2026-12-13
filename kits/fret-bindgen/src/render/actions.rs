@@ -169,7 +169,7 @@ fn render_wire(out: &mut String, actions: &[ActionHandle]) {
             let variant = &action.variant;
             match &action.payload {
                 Payload::Tuple { ty: codec, .. } => {
-                    let decode = codec.decode();
+                    let decode = codec.decoder("true");
                     let _ = writeln!(
                         out,
                         "            Actions::{constant} => payload.and_then({decode}).map(Self::{variant}).ok_or(::fret_data::ActionWireError::InvalidValue),",
@@ -186,7 +186,13 @@ fn render_wire(out: &mut String, actions: &[ActionHandle]) {
                         out,
                         "            Actions::{constant} => payload.and_then(|value| {{"
                     );
-                    decode_fields(out, fields, &format!("Self::{variant}"), "                ");
+                    decode_fields(
+                        out,
+                        fields,
+                        &format!("Self::{variant}"),
+                        "                ",
+                        "true",
+                    );
                     let _ = writeln!(out, "            }}).ok_or({INVALID}),");
                 }
             }

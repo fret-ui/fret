@@ -3,10 +3,46 @@ use super::{
     PointerPosition, take_by,
 };
 use crate::EventKind;
-use crate::{NodeId, PseudoState, SeatId, UiTree, behaviors::Interaction};
+use crate::{NodeId, OccupantId, PseudoState, SeatId, UiTree, behaviors::Interaction};
 
 /// Resolves a cursor in the same untransformed, top-left-relative coordinates as [`HitFilter`].
 pub type CursorResolver<'a> = dyn Fn(NodeId, [f32; 2]) -> Option<CursorIcon> + 'a;
+
+#[derive(Debug)]
+pub(super) struct DeferredHoverHit {
+    key: HoverKey,
+    point: [f32; 2],
+    hit: Option<FilteredHoverTarget>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FilteredHoverTarget {
+    occupant: OccupantId,
+    local: [f32; 2],
+}
+
+impl FilteredHoverTarget {
+    pub(super) fn sample(tree: &UiTree, node: NodeId, point: [f32; 2]) -> Option<Self> {
+        Some(Self {
+            occupant: tree.occupant_id(node)?,
+            local: local_hit_point(tree, node, point)?,
+        })
+    }
+
+    pub(super) fn resolve(self, tree: &UiTree, point: [f32; 2]) -> Option<NodeId> {
+        let node = self.occupant.node;
+        (self.occupant.is_live_in(tree)
+            && local_hit_point(tree, node, point) == Some(self.local)
+            && tree.filtered_hit_still_visible(node, point))
+        .then_some(node)
+    }
+}
+
+fn local_hit_point(tree: &UiTree, node: NodeId, point: [f32; 2]) -> Option<[f32; 2]> {
+    let bounds = tree.bounds(node)?;
+    let [x, y] = tree.layout_point(node, point)?;
+    Some([x - bounds.x, y - bounds.y])
+}
 
 macro_rules! cursor_names {
     ($($name:literal => $icon:ident),+ $(,)?) => {
@@ -126,20 +162,39 @@ impl UiTree {
     /// Defers active pointer hover reconciliation across coupled layout and controller geometry
     /// passes so transient pre-sync bounds never emit phantom hover transitions.
     pub fn with_deferred_pointer_hover<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.try_with_deferred_pointer_hover(|tree| Ok::<_, std::convert::Infallible>(f(tree)))
+            .unwrap_or_else(|never| match never {})
+    }
+
+    /// Publishes hover after the outermost successful geometry update.
+    pub fn try_with_deferred_pointer_hover<R, E>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<R, E>,
+    ) -> Result<R, E> {
         self.input.hover_reconcile_defer_depth =
             self.input.hover_reconcile_defer_depth.saturating_add(1);
         let result = f(self);
         self.input.hover_reconcile_defer_depth =
             self.input.hover_reconcile_defer_depth.saturating_sub(1);
-        if self.input.hover_reconcile_defer_depth == 0 {
-            self.reconcile_active_pointer_hover();
+        if !self.pointer_hover_is_deferred() {
+            if result.is_ok() {
+                self.reconcile_active_pointer_hover();
+            }
+            self.input.deferred_hover_hits.clear();
+            self.input.deferred_file_hover = None;
         }
         result
     }
 
+    /// Whether a coupled geometry update is still in progress.
+    #[doc(hidden)]
+    pub fn pointer_hover_is_deferred(&self) -> bool {
+        self.input.hover_reconcile_defer_depth != 0
+    }
+
     /// Publishes pending hover, cursor, and capture changes at a frame boundary.
     pub fn reconcile_active_pointer_hover(&mut self) {
-        if self.input.hover_reconcile_defer_depth > 0 || !self.has_pending_pointer_hover() {
+        if self.pointer_hover_is_deferred() || !self.has_pending_pointer_hover() {
             return;
         }
         let mut roots = smallvec::SmallVec::<[NodeId; 4]>::new();
@@ -148,6 +203,7 @@ impl UiTree {
             .pointer_positions
             .iter()
             .map(|p| p.root)
+            .chain(self.input.file_hover.map(|hover| hover.root))
             .chain(self.input.root)
         {
             if !roots.contains(&root) {
@@ -175,6 +231,36 @@ impl UiTree {
         root: NodeId,
         filter: Option<&HitFilter<'_>>,
     ) {
+        if self.pointer_hover_is_deferred() {
+            self.invalidate_pointer_geometry();
+            if let Some(filter) = filter {
+                // The predicate is borrowed for this call. Sample its hits now and
+                // apply only the latest result for each contact after layout settles.
+                self.refresh_layer_placements();
+                self.refresh_affines();
+                self.input
+                    .deferred_hover_hits
+                    .retain(|sample| sample.key.root != root);
+                for index in 0..self.input.pointer_positions.len() {
+                    let position = self.input.pointer_positions[index];
+                    if position.root != root {
+                        continue;
+                    }
+                    let seat = self.pointer_device_seat(position.device);
+                    let hit = self
+                        .layer_hit::<false>(root, seat, position.point, Some(filter))
+                        .0
+                        .and_then(|node| FilteredHoverTarget::sample(self, node, position.point));
+                    self.input.deferred_hover_hits.push(DeferredHoverHit {
+                        key: position.key(),
+                        point: position.point,
+                        hit,
+                    });
+                }
+                self.sample_deferred_file_hover(root, filter);
+            }
+            return;
+        }
         self.refresh_layer_placements();
         self.reconcile_pointer_state();
         self.refresh_affines();
@@ -211,7 +297,12 @@ impl UiTree {
             {
                 continue;
             }
-            if position.filtered && filter.is_none() {
+            let sampled = self
+                .input
+                .deferred_hover_hits
+                .iter()
+                .find(|sample| filter.is_none() && sample.key == key && sample.point == point);
+            if sampled.is_none() && position.filtered && filter.is_none() {
                 if capture.is_some() {
                     continue;
                 }
@@ -223,7 +314,13 @@ impl UiTree {
                 self.hover_at_for(key, point, hit);
                 continue;
             }
-            let hit = self.layer_hit::<false>(root, seat, point, filter).0;
+            let hit = sampled.map_or_else(
+                || self.layer_hit::<false>(root, seat, point, filter).0,
+                |sample| sample.hit.and_then(|hit| hit.resolve(self, point)),
+            );
+            if sampled.is_some() || filter.is_some() {
+                self.input.pointer_positions[index].filtered = true;
+            }
             if let Some(capture) = capture.map(|capture| capture.spec)
                 && self
                     .input

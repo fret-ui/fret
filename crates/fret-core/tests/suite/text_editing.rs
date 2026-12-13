@@ -983,7 +983,7 @@ fn escaped_text_input_does_not_reopen_or_claim_clipboard_before_keymap() {
     let mut tree = UiTree::new();
     let input = editor(&mut tree, "hi", false, 180.0, 30.0);
     tree.set_shortcut_platform(ShortcutPlatform::Control);
-    let _ = key(&mut tree, input, KeyCode::Escape, Modifiers::default());
+    key(&mut tree, input, KeyCode::Escape, Modifiers::default());
     assert_eq!(tree.focused(), Some(input));
     assert!(!tree.is_text_editing(input));
 

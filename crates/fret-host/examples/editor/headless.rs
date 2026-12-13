@@ -863,10 +863,10 @@ mod tests {
     fn editor_scene_redraws_reuse_prepared_ui() -> Result<()> {
         with_workbench_stack(|| {
             let backends = wgpu::Instance::enabled_backend_features();
-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-                backends: backends - wgpu::Backends::NOOP,
-                ..wgpu::InstanceDescriptor::new_without_display_handle()
-            });
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            descriptor.backends = (backends - wgpu::Backends::NOOP).with_env();
+            descriptor.backend_options.noop = wgpu::NoopBackendOptions::enabled();
+            let instance = wgpu::Instance::new(descriptor);
             let adapter = match pollster::block_on(instance.request_adapter(&Default::default())) {
                 Ok(adapter) => Some(adapter),
                 Err(_) if backends.contains(wgpu::Backends::NOOP) => {

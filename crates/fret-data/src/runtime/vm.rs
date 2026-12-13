@@ -13,6 +13,7 @@ use scalar::{arithmetic, clamp, color, gradient, size};
 use text::{Piece, format_part, localize, rich_span, rich_text};
 use value::{Collection, Payload, Read, Scope, Type, base, is_nullable};
 
+pub(crate) use scalar::is_portable_length;
 pub(super) use scalar::{
     GradientKind, GradientValue, LengthUnit, LengthValue, SizeAtom, SizeValue, TrackBreadth,
     TrackValue,
@@ -26,28 +27,36 @@ const OP_BYTES: usize = 8;
 // Every localized text run and inline placement retains one piece for this evaluation.
 const MAX_LOCALIZED_PIECES: usize = MAX_DAG_LEN;
 type Register = u8;
-type VmResult<T> = Result<T, VmFault>;
+pub(super) type VmResult<T> = Result<T, VmFault>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{}", self.message())]
 pub(super) enum VmFault {
-    #[error("invalid verified expression")]
     InvalidDag,
-    #[error("expression input is unavailable")]
     MissingInput,
-    #[error("expression value has an incompatible type")]
     Type,
-    #[error("expression projection is out of bounds or uninitialized")]
     Bounds,
-    #[error("expression arithmetic exceeds its domain")]
     Arithmetic,
-    #[error("division or remainder by zero")]
     ZeroDivisor,
-    #[error("expression scratch capacity is exhausted")]
     Scratch,
-    #[error("expression exceeds the active sandbox budget")]
     Budget,
-    #[error("expression localization failed")]
     Localization,
+}
+
+impl VmFault {
+    pub(super) fn message(self) -> &'static str {
+        match self {
+            Self::InvalidDag => "invalid verified expression",
+            Self::MissingInput => "expression input is unavailable",
+            Self::Type => "expression value has an incompatible type",
+            Self::Bounds => "expression projection is out of bounds or uninitialized",
+            Self::Arithmetic => "expression arithmetic exceeds its domain",
+            Self::ZeroDivisor => "division or remainder by zero",
+            Self::Scratch => "expression scratch capacity is exhausted",
+            Self::Budget => "expression exceeds the active sandbox budget",
+            Self::Localization => "expression localization failed",
+        }
+    }
 }
 
 /// A load coordinate and its exact verified type. Coordinates are bundle-local.

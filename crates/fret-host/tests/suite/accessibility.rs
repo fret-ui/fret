@@ -306,7 +306,8 @@ impl HostedAccessibility {
 
     fn publish(&mut self) -> TreeUpdate {
         self.ui
-            .layout(self.frame_input(0.0).render_surface(), &mut self.text);
+            .layout(self.frame_input(0.0).render_surface(), &mut self.text)
+            .unwrap();
         update(
             &mut self.bridge,
             &self.ui.tree,
@@ -951,13 +952,13 @@ fn the_host_remeasures_intrinsic_text_after_a_font_change() {
         );
     };
     register(&mut text, ttf_noto_sans::REGULAR);
-    ui.layout(surface, &mut text);
+    ui.layout(surface, &mut text).unwrap();
     let original = ui.tree.bounds(root).unwrap().width;
     assert!(original > 0.0);
     ui.tree.clear_dirty();
     let mut cursor = ui.tree.subscribe_a11y();
     text.font_collection_mut().clear();
-    ui.layout(surface, &mut text);
+    ui.layout(surface, &mut text).unwrap();
     assert!((ui.tree.bounds(root).unwrap().width - original).abs() > 0.5);
     assert!(cursor.pull(&ui.tree).unwrap().any(|(id, _)| id == root));
 
@@ -966,7 +967,7 @@ fn the_host_remeasures_intrinsic_text_after_a_font_change() {
     text.font_collection_mut().clear();
     register(&mut text, ttf_noto_sans::REGULAR);
     assert_eq!(text.font_db_rev(), revision);
-    ui.layout(surface, &mut text);
+    ui.layout(surface, &mut text).unwrap();
     assert_eq!(ui.tree.bounds(root).unwrap().width, original);
 }
 
@@ -1131,7 +1132,8 @@ fn accessibility_can_close_an_open_select_via_only_its_trigger() {
             scale_factor: 1.0,
         },
         &mut text,
-    );
+    )
+    .unwrap();
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
     update(&mut bridge, &ui.tree, root, &mut text);
@@ -1203,7 +1205,8 @@ fn host_and_default_scrollbar_handler_use_live_signed_offsets_between_frames() {
             scale_factor: 1.0,
         },
         &mut text,
-    );
+    )
+    .unwrap();
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
     assert_eq!(ui.tree.scroll_limit(viewport), [-100.0, 0.0]);

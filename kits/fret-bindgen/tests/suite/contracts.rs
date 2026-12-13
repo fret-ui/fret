@@ -168,7 +168,7 @@ export component Panel() {
     assert!(
         output
             .code
-            .contains("<::fret_core::layout::Length as ::fret_data::UiValueCodec>::decode"),
+            .contains("::fret_data::ActionWireEnvelope::decode_length_payload(value, true)"),
         "Size codec must validate Length instead of accepting arbitrary UiValue:\n{}",
         output.code
     );

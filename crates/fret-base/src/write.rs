@@ -147,6 +147,15 @@ pub(crate) struct Draft {
 }
 
 impl Draft {
+    pub(crate) fn projected_address_is_current(&self, store: &fret_data::DataStore) -> bool {
+        match self.writer {
+            Some(fret_core::WriterAuthority::ProjectedHostPath { local, .. }) => {
+                self.address_revision == store.revision(local)
+            }
+            _ => true,
+        }
+    }
+
     pub(crate) fn matches_nodes(&self, tree: &UiTree, root: NodeId) -> bool {
         self.control_occupant.node == root
             && self.control_occupant.is_live_in(tree)

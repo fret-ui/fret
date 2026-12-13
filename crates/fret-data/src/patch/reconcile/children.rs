@@ -417,7 +417,7 @@ impl MountedBlueprint {
             let id = tree.spawn(kind(&node.tag, node.button_container), NodeStyle::default());
             store
                 .mount_changes_mut(self.token)
-                .record(id, Change::Spawned);
+                .record(id, Change::Spawned { observed: false });
             tree.append_child(parent, id)
                 .expect("fresh child and live parent");
             if let Some(key) = item.public_key.as_ref() {

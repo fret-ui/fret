@@ -5,14 +5,22 @@ use crate::{
     behaviors::Interaction,
 };
 
+use super::hover::FilteredHoverTarget;
 use super::{DragKindId, HitFilter, InputResponse, UiAction};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct FileHover {
-    root: NodeId,
+    pub(super) root: NodeId,
     point: [f32; 2],
     target: Option<NodeId>,
     filtered: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DeferredFileHover {
+    root: NodeId,
+    point: [f32; 2],
+    hit: Option<FilteredHoverTarget>,
 }
 
 impl UiTree {
@@ -77,7 +85,25 @@ impl UiTree {
         let Some(mut over) = self.input.file_hover.filter(|over| over.root == root) else {
             return;
         };
-        if over.filtered && filter.is_none() {
+        if let Some(sample) = self
+            .input
+            .deferred_file_hover
+            .filter(|sample| filter.is_none() && sample.root == root && sample.point == over.point)
+        {
+            over.target = sample.hit.and_then(|hit| {
+                let node = hit.resolve(self, over.point)?;
+                self.drop_target_from_hit(
+                    root,
+                    self.event_seat(),
+                    node,
+                    over.point,
+                    DragKindId::EXTERNAL_FILES,
+                    |_, _, _| true,
+                )
+                .map(|(target, _)| target)
+            });
+            over.filtered = true;
+        } else if over.filtered && filter.is_none() {
             over.target = over.target.filter(|&id| {
                 self.can_interact_in(root, id, Interaction::Pointer)
                     && self
@@ -86,8 +112,23 @@ impl UiTree {
             });
         } else {
             over.target = self.file_target(root, over.point, filter);
+            over.filtered = filter.is_some();
         }
         self.set_file_hover(Some(over));
+    }
+
+    pub(super) fn sample_deferred_file_hover(&mut self, root: NodeId, filter: &HitFilter<'_>) {
+        if let Some(over) = self.input.file_hover.filter(|over| over.root == root) {
+            let hit = self
+                .layer_hit::<false>(root, self.event_seat(), over.point, Some(filter))
+                .0
+                .and_then(|node| FilteredHoverTarget::sample(self, node, over.point));
+            self.input.deferred_file_hover = Some(DeferredFileHover {
+                root,
+                point: over.point,
+                hit,
+            });
+        }
     }
 
     pub(super) fn clear_file_hover_in(&mut self, contains: impl Fn(&Self, NodeId) -> bool) {

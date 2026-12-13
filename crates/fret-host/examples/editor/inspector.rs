@@ -983,7 +983,8 @@ mod tests {
             .find_by_key(inspector.mount.root(), "tint-swatch")
             .unwrap();
         let _ = ui.tree.scroll_into_view(ui.root, trigger);
-        ui.layout(super::super::screen(super::super::SIZE), &mut text);
+        ui.layout(super::super::screen(super::super::SIZE), &mut text)
+            .unwrap();
         let point = center(&ui.tree, trigger);
         assert_eq!(ui.tree.hit_test(ui.root, point), Some(trigger));
         let id = PointerId::Mouse;
@@ -999,7 +1000,8 @@ mod tests {
             InputEvent::PointerUp { id, button, point },
         );
         inspector.drain_actions(&mut ui, &mut document, []).unwrap();
-        ui.layout(super::super::screen(super::super::SIZE), &mut text);
+        ui.layout(super::super::screen(super::super::SIZE), &mut text)
+            .unwrap();
         assert!(
             inspector.color_is_current(&ui.tree, &ui.store),
             "swatch bounds: {:?}",
@@ -1062,9 +1064,9 @@ mod tests {
                     .write_binding(control.node(), "value")
                     .unwrap()
                     .path;
-                ui.layout(super::super::screen(super::super::SIZE), &mut text);
+                ui.layout(super::super::screen(super::super::SIZE), &mut text)?;
                 let _ = ui.tree.scroll_into_view(ui.root, handle);
-                ui.layout(super::super::screen(super::super::SIZE), &mut text);
+                ui.layout(super::super::screen(super::super::SIZE), &mut text)?;
                 let start = center(&ui.tree, handle);
                 assert_eq!(ui.tree.hit_test(ui.root, start), Some(handle));
                 ui.tree.set_input_modifiers(Modifiers {
@@ -1219,7 +1221,7 @@ export component Bounded() {
             let mut document = editor.workspace.document;
             assert!(document.targets.objects[0].set_field(NOTE, "Original".into()));
             inspector.set_selection(&mut ui, &document, &[TargetId(0)])?;
-            ui.layout(super::super::screen(super::super::SIZE), &mut text);
+            ui.layout(super::super::screen(super::super::SIZE), &mut text)?;
 
             let (input, path) = inspector
                 .mount

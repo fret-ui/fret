@@ -364,9 +364,14 @@ impl PortTransaction<'_> {
         let route = self.control.port.route_for(writer)?;
         if draft.writer.is_none() {
             draft.writer = Some(writer);
-            if let WriterAuthority::MountedLocalPath(path) = writer {
+            if let WriterAuthority::MountedLocalPath(path)
+            | WriterAuthority::ProjectedHostPath { local: path, .. } = writer
+            {
                 draft.address_revision = store.revision(path);
             }
+        }
+        if !draft.projected_address_is_current(store) {
+            return None;
         }
         Some(route)
     }
@@ -1195,10 +1200,13 @@ impl BaseRuntime {
                 if control.mount_instance != Some(mount.root_instance())
                     || !control.waiting_for_receipt()
                     || !control.value_state.awaits_receipt(tx)
+                    || settlements.iter().any(|receipt| {
+                        receipt.tx == tx && receipt.occupant == draft.control_occupant
+                    })
                 {
                     return None;
                 }
-                store.take_edit_settlement_for(draft.control_occupant, tx)
+                store.edit_settlement_for(draft.control_occupant, tx)
             })
             .collect();
         for EditSettlement {
@@ -1208,11 +1216,14 @@ impl BaseRuntime {
         } in settlements.iter().copied().chain(cached)
         {
             if self.settle_collection_open_request(tree, occupant, tx, outcome) {
+                let _ = store.take_edit_settlement_for(occupant, tx);
                 continue;
             }
             let Some(id) = self.mount_control(mount.root_instance(), occupant.node) else {
-                if mount.is_live_node(occupant.node) {
-                    self.settle_native_text_commit(tree, occupant, tx, outcome);
+                if mount.is_live_node(occupant.node)
+                    && self.settle_native_text_commit(tree, occupant, tx, outcome)
+                {
+                    let _ = store.take_edit_settlement_for(occupant, tx);
                 }
                 continue;
             };
@@ -1225,6 +1236,7 @@ impl BaseRuntime {
             }) else {
                 continue;
             };
+            let _ = store.take_edit_settlement_for(occupant, tx);
             let key = draft.key;
             if !draft.matches_nodes(tree, occupant.node) {
                 self.settle_range_focus(tree, key, SettlementOutcome::Retired);
@@ -1855,6 +1867,7 @@ impl BaseRuntime {
                                     Deferred(WriteRoute::LocalPath(path)) => {
                                         draft.address_revision == store.revision(path)
                                     }
+                                    Deferred(_) => draft.projected_address_is_current(store),
                                     _ => true,
                                 }
                         })

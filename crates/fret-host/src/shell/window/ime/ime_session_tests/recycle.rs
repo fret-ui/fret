@@ -121,7 +121,7 @@ export component Row() {
     };
     let mut text = TextLayoutCache::new();
     text.register_font_bytes(ttf_noto_sans::REGULAR);
-    ui.layout(surface, &mut text);
+    ui.layout(surface, &mut text).unwrap();
     let bounds = ui.tree.bounds(handle).unwrap();
     let point = [bounds.x + 10.0, bounds.y + 10.0];
     let moved = [point[0] + 16.0, point[1]];
@@ -189,7 +189,7 @@ export component Row() {
         .unwrap();
     ui.flush_with_mount_deltas(&mut text, [&mut shell], |_, _, _, _| {})
         .unwrap();
-    ui.layout(surface, &mut text);
+    ui.layout(surface, &mut text).unwrap();
     assert_eq!(ui.tree.bounds(row).unwrap().x - before.x, 16.0);
     assert_eq!(ui.tree.bounds(row).unwrap().width - before.width, 20.0);
     assert_eq!(ui.tree.occupant_id(row), Some(old_occupants[0]));
@@ -331,7 +331,7 @@ export component Row() {
             [row, number, handle, editor, button]
         );
         epochs.push(ui.tree.occupant_epoch(row).unwrap());
-        ui.layout(surface, &mut text);
+        ui.layout(surface, &mut text).unwrap();
         for update in bridge.update(&ui.tree, root, &mut text, graft) {
             consumer.update_and_process_changes(update, &mut Changes);
         }
@@ -442,7 +442,7 @@ export component Row() {
         .unwrap()
         .edit_style(|style| style.margin.start = fret_core::layout::Length::Px(12.0))
         .unwrap();
-    ui.layout(surface, &mut text);
+    ui.layout(surface, &mut text).unwrap();
     assert_eq!(wake_sources(&ui), 1);
     assert!(!pool.set_guarded(
         &ui.tree,

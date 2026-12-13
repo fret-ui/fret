@@ -798,7 +798,7 @@ impl Preview {
             revision: 0,
         };
         preview.refresh_reference(&mut ui, catalog, document)?;
-        ui.layout(super::screen([432, 400]), text);
+        ui.layout(super::screen([432, 400]), text)?;
         Ok((preview, ui))
     }
 

@@ -2,12 +2,17 @@
 
 use std::time::{Duration, Instant};
 
+use fret_core::WakeDemand;
 use fret_core::text::TextLayoutCache;
-use fret_core::{FrameClockSample, InputResponse, WakeDemand};
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+use fret_core::{FrameClockSample, InputResponse};
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_data::frame::{SurfaceFrameInput, SurfaceFrameResult};
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_dockspace::SolvedSurface;
 #[cfg(feature = "backend-cpu")]
 use fret_render::DamageRegion;
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_render::DrawList;
 #[cfg(feature = "backend-wgpu")]
 use fret_wgpu::{
@@ -16,26 +21,35 @@ use fret_wgpu::{
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 use super::super::docking::DockContainer;
 #[cfg(feature = "vello")]
 use super::super::gpu::VectorFrame;
 use super::super::window::{NativeWindow, live_window};
 #[cfg(feature = "backend-wgpu")]
 use super::super::{DeviceErrorState, gpu::gpu_error, window::WindowGpu};
-use super::super::{
-    FrameRequests, HostApp, HostCommand, HostError, HostSession, HostedSurface, RedrawPolicy,
-    SurfacePaintIdentity, Surfaces,
-};
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+use super::super::{FrameRequests, SurfacePaintIdentity};
+use super::super::{HostApp, HostError, HostSession, HostedSurface, Surfaces};
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+use super::super::{HostCommand, RedrawPolicy};
+use super::Driver;
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 use super::dock_paint::{DockPalette, Painter, compose_pane, compose_surface};
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 use super::drag::MOUSE_CANCEL;
-use super::input::{RawReleaseWait, apply_input_lock, redraw_after_input};
-use super::{ActionDelivery, ActionServices, Driver, deliver_host_effects, publish_host_effects};
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+use super::input::apply_input_lock;
+use super::input::{RawReleaseWait, redraw_after_input};
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+use super::{ActionDelivery, ActionServices, deliver_host_effects, publish_host_effects};
 #[cfg(feature = "backend-cpu")]
 use crate::cpu::PresentFrame;
 #[cfg(feature = "backend-wgpu")]
 use crate::surface::{BackoffAction, GpuErrorScopes, SurfaceAcquireOutcome, WindowSubmissions};
 use crate::{HostWindowId, SurfaceId};
 
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 enum PresentedFrame {
     #[cfg(feature = "backend-wgpu")]
     Wgpu(FrameStats),
@@ -43,18 +57,23 @@ enum PresentedFrame {
     Cpu(Option<fret_cpu::CpuFrameStats>),
 }
 
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 struct RedrawActions<'a> {
     services: ActionServices<'a>,
     commands: &'a mut Vec<HostCommand>,
 }
 
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 struct AdmittedWindowFrame {
     surface: SurfaceId,
     input: SurfaceFrameInput,
     clock: FrameClockSample,
 }
 
-#[cfg(feature = "devtools")]
+#[cfg(all(
+    feature = "devtools",
+    any(feature = "backend-cpu", feature = "backend-wgpu")
+))]
 #[derive(Clone, Copy)]
 struct FrameLatency {
     started: Instant,
@@ -92,6 +111,7 @@ impl HostSession {
     }
 }
 
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 impl RedrawActions<'_> {
     fn admit(
         &mut self,
@@ -142,6 +162,7 @@ impl RedrawActions<'_> {
     }
 }
 
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 fn compose_dock<A: HostApp>(
     dock: &mut DockContainer,
     surface: &SolvedSurface,
@@ -158,8 +179,6 @@ fn compose_dock<A: HostApp>(
     ) -> Result<FrameRequests, HostError>,
 ) -> Result<Vec<SurfaceId>, HostError> {
     let (now, dt) = sample_frame_clock(&mut window.frame, Instant::now());
-    dock.epoch = dock.epoch.wrapping_add(1);
-    let epoch = dock.epoch;
     let mut list = std::mem::take(&mut dock.list);
     let mut titles = std::mem::take(&mut dock.titles);
     #[cfg(feature = "backend-wgpu")]
@@ -195,14 +214,17 @@ fn compose_dock<A: HostApp>(
                     if window.active == Some(surface) {
                         window.caret_clock.tick(ui, now);
                     }
-                    let mut input = window.pane_input(pane, ui, dt, epoch, mapping);
+                    let mut input = window.pane_input(pane, ui, dt, mapping);
                     window.sync_surface_environment(surface, ui, app, &mut input);
-                    let clock = actions.admit(surface, ui, app, text, input, now)?;
-                    layout_for_redraw(ui, surface, input, text, app);
-                    let revision = ui.store.value_revision();
-                    let requests = before(app, surface, ui, input, text)?;
-                    ui.request_publication_after(revision);
-                    let frame = finish_surface_frame(ui, surface, input, clock, text, app)?;
+                    let (frame, requests) = ui.with_redraw_epoch(|ui| {
+                        let clock = actions.admit(surface, ui, app, text, input, now)?;
+                        layout_for_redraw(ui, surface, input, text, app)?;
+                        let revision = ui.store.value_revision();
+                        let requests = before(app, surface, ui, input, text)?;
+                        ui.request_publication_after(revision);
+                        let frame = finish_surface_frame(ui, surface, input, clock, text, app)?;
+                        Ok::<_, HostError>((frame, requests))
+                    })?;
                     compose_pane(list, &ui.list, pane, |id| {
                         #[cfg(feature = "backend-wgpu")]
                         {
@@ -231,25 +253,29 @@ fn compose_dock<A: HostApp>(
     result.map(|()| siblings)
 }
 
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 fn sample_frame_clock(previous: &mut Option<Instant>, now: Instant) -> (Instant, f32) {
     let clock = crate::driver_core::sequential_frame_clock(previous, now);
     (clock.real, clock.sim_delta.as_secs_f32())
 }
 
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 fn layout_for_redraw(
     ui: &mut HostedSurface,
     surface: SurfaceId,
     input: SurfaceFrameInput,
     text: &mut TextLayoutCache,
     app: &mut impl HostApp,
-) {
+) -> Result<(), HostError> {
     #[cfg(feature = "devtools")]
     let started = ui.inspector.measure();
-    ui.layout_with_app(surface, input, text, app);
+    let result = ui.layout_with_app(surface, input, text, app);
     #[cfg(feature = "devtools")]
     ui.inspector.layout_finished(started);
+    result
 }
 
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 fn finish_surface_frame(
     ui: &mut HostedSurface,
     surface: SurfaceId,
@@ -262,6 +288,7 @@ fn finish_surface_frame(
     ui.finish_app_frame(surface, input, clock, text, app)
 }
 
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 fn begin_window_frame(
     window: &mut NativeWindow,
     surface: SurfaceId,
@@ -281,11 +308,12 @@ fn begin_window_frame(
     let clock = actions.admit(surface, ui, app, text, input, now)?;
     input.force_extract = window.extracted != Some(ui.paint_identity(surface));
     if input.force_extract && window.popup.is_none() {
-        layout_for_redraw(ui, surface, input, text, app);
+        layout_for_redraw(ui, surface, input, text, app)?;
     }
     Ok((input, clock))
 }
 
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 fn step_window_frame(
     window: &mut NativeWindow,
     surface: SurfaceId,
@@ -299,6 +327,7 @@ fn step_window_frame(
     Ok(result)
 }
 
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 fn step_surface_frame(
     extracted: &mut Option<SurfacePaintIdentity>,
     surface: SurfaceId,
@@ -611,6 +640,7 @@ fn acquire_window_texture(
     Ok(frame.zip(scopes))
 }
 
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 fn redraw_after_frame(
     ui: &mut HostedSurface,
     policy: RedrawPolicy,
@@ -700,6 +730,7 @@ fn flush_window_semantics(
     window.publish_accessibility(ui, app, text, now)
 }
 
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 pub(super) fn finish_presentation<H>(
     host: &mut H,
     settle: impl FnOnce(&mut H) -> bool,
@@ -722,6 +753,7 @@ pub(super) fn finish_presentation<H>(
 }
 
 impl<A: HostApp> Driver<A> {
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
     fn settle_frame(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
@@ -798,6 +830,16 @@ impl<A: HostApp> Driver<A> {
         }
     }
 
+    #[cfg(not(any(feature = "backend-cpu", feature = "backend-wgpu")))]
+    pub(super) fn redraw(
+        &mut self,
+        _event_loop: &dyn ActiveEventLoop,
+        _id: HostWindowId,
+    ) -> Result<(), HostError> {
+        Err(HostError::BackendUnavailable)
+    }
+
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
     pub(super) fn redraw(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
@@ -839,16 +881,17 @@ impl<A: HostApp> Driver<A> {
         if !self.sync_popup(event_loop, id, true) {
             return Ok(());
         }
-        #[cfg(feature = "devtools")]
-        let measured_surface = self.session.windows.get(&id).and_then(|window| {
+        let admitted_surface = self.session.windows.get(&id).and_then(|window| {
             (id != HostWindowId::PRIMARY || self.session.dock.is_none())
                 .then(|| window.pending.or(window.active))
                 .flatten()
         });
         let mut commands = Vec::new();
-        let result = self.redraw_admitted(event_loop, id, software, &mut commands);
-        #[cfg(feature = "devtools")]
-        if let Some((ui, _)) = measured_surface.and_then(|id| self.session.surfaces.get_mut(&id)) {
+        let result =
+            self.redraw_admitted(event_loop, id, (software, admitted_surface), &mut commands);
+        if let Some((ui, _)) = admitted_surface.and_then(|id| self.session.surfaces.get_mut(&id)) {
+            ui.close_frame_epoch();
+            #[cfg(feature = "devtools")]
             ui.inspector.abandon_frame();
         }
         self.commands(event_loop, commands);
@@ -878,17 +921,17 @@ impl<A: HostApp> Driver<A> {
         result
     }
 
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
     fn redraw_admitted(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         id: HostWindowId,
-        software: bool,
+        (software, surface): (bool, Option<SurfaceId>),
         commands: &mut Vec<HostCommand>,
     ) -> Result<(), HostError> {
         #[cfg(feature = "devtools")]
         let started = Instant::now();
         let host = &mut self.session;
-        let is_dock = id == HostWindowId::PRIMARY && host.dock.is_some();
         let Some(window) = live_window(&mut host.windows, id) else {
             return Ok(());
         };
@@ -897,7 +940,7 @@ impl<A: HostApp> Driver<A> {
             started,
             budget: window.update_refresh(started),
         };
-        let frame = if let Some(surface) = window.pending.or(window.active).filter(|_| !is_dock) {
+        let frame = if let Some(surface) = surface {
             let (ui, _) = host
                 .surfaces
                 .get_mut(&surface)
@@ -964,10 +1007,7 @@ impl<A: HostApp> Driver<A> {
             latency,
         );
         #[cfg(not(feature = "backend-wgpu"))]
-        {
-            let _ = frame;
-            Err(HostError::BackendUnavailable)
-        }
+        Err(HostError::BackendUnavailable)
     }
 
     #[cfg(feature = "backend-wgpu")]
@@ -1574,6 +1614,7 @@ impl<A: HostApp> Driver<A> {
         })
     }
 
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
     fn redraw_dock(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
@@ -1659,6 +1700,7 @@ impl<A: HostApp> Driver<A> {
         Ok(())
     }
 
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
     fn commit_dock_focus(&mut self, event_loop: &dyn ActiveEventLoop) -> Result<(), HostError> {
         let id = HostWindowId::PRIMARY;
         let modal_pane = self.session.dock_modal_pane();
@@ -1760,6 +1802,7 @@ impl<A: HostApp> Driver<A> {
         );
     }
 
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
     fn finish_window_frame(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
@@ -1824,7 +1867,6 @@ impl<A: HostApp> Driver<A> {
             window.publish_accessibility(ui, &mut self.app, &mut self.session.text, Instant::now());
         }
         self.sync_popups(event_loop, id);
-        #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
         let mut commands = match presentation {
             #[cfg(feature = "backend-wgpu")]
             PresentedFrame::Wgpu(stats) => self.app.presented(surface, id, stats),
@@ -1833,16 +1875,12 @@ impl<A: HostApp> Driver<A> {
             #[cfg(feature = "backend-cpu")]
             PresentedFrame::Cpu(None) => Vec::new(),
         };
-        #[cfg(not(any(feature = "backend-cpu", feature = "backend-wgpu")))]
-        let _ = (siblings, presentation);
-        #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
         commands.extend(
             siblings
                 .into_iter()
                 .filter(|sibling| *sibling != surface)
                 .map(super::super::HostCommand::Redraw),
         );
-        #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
         self.commands(event_loop, commands);
     }
 
@@ -2339,17 +2377,74 @@ mod tests {
             let (real, sim_step) = sample_frame_clock(&mut previous, now);
             let input =
                 SurfaceFrameInput::new(root, ViewportMetrics::new([64.0; 2]), 1.0, sim_step);
-            let frame = actions
-                .admit(SurfaceId::ROOT, &mut ui, &mut (), &mut text, input, real)
-                .unwrap();
-            finish_surface_frame(&mut ui, SurfaceId::ROOT, input, frame, &mut text, &mut ())
-                .unwrap();
+            ui.with_redraw_epoch(|ui| {
+                let frame = actions.admit(SurfaceId::ROOT, ui, &mut (), &mut text, input, real)?;
+                finish_surface_frame(ui, SurfaceId::ROOT, input, frame, &mut text, &mut ())
+            })
+            .unwrap();
         }
         assert_eq!(
             ui.tree.motion_time_in(ClockDomain::Real),
             Duration::from_secs(3)
         );
         assert_eq!(ui.tree.motion_time_in(ClockDomain::Sim).as_secs_f32(), 0.1);
+    }
+
+    #[test]
+    fn abandoned_redraw_advances_next_native_epoch() {
+        use fret_core::{ClockDomain, layout::ViewportMetrics};
+
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+        let start = ui.clock.instant_at(Duration::ZERO).unwrap();
+        let input = SurfaceFrameInput::new(root, ViewportMetrics::new([64.0; 2]), 1.0, 0.0);
+        let mut clipboard = super::super::super::ClipboardService::default();
+        let mut commands = Vec::new();
+        let mut actions = RedrawActions {
+            services: (&mut clipboard).into(),
+            commands: &mut commands,
+        };
+        let mut text = TextLayoutCache::new();
+
+        for abandon_with_error in [false, true] {
+            let pending = ui.join_frame_epoch(None);
+            let result = ui.with_redraw_epoch(|ui| {
+                let admitted =
+                    actions.admit(SurfaceId::ROOT, ui, &mut (), &mut text, input, start)?;
+                assert_eq!(admitted.frame_epoch, pending);
+                assert_eq!(ui.tree.active_frame_epoch(), Some(pending));
+                if abandon_with_error {
+                    Err(HostError::BackendUnavailable)
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(result.is_err(), abandon_with_error);
+            assert_eq!(ui.tree.active_frame_epoch(), None);
+            assert_eq!(ui.next_native_frame_epoch(), pending + 1);
+        }
+
+        let scratch = ui.tree.push_scratch_str("discarded redraw").unwrap();
+        let last = ui.controls.frame_counter();
+        ui.with_redraw_epoch(|ui| {
+            let frame = actions.admit(
+                SurfaceId::ROOT,
+                ui,
+                &mut (),
+                &mut text,
+                input,
+                start + Duration::from_secs(2),
+            )?;
+            assert_eq!(ui.controls.frame_counter(), last + 1);
+            assert_eq!(ui.tree.resolve_str(&[], scratch), None);
+            finish_surface_frame(ui, SurfaceId::ROOT, input, frame, &mut text, &mut ())
+        })
+        .unwrap();
+        assert_eq!(
+            ui.tree.motion_time_in(ClockDomain::Real),
+            Duration::from_secs(2)
+        );
     }
 
     #[cfg(feature = "backend-wgpu")]

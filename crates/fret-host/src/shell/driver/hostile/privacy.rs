@@ -164,7 +164,7 @@ export component Main() {
             Layer::new(panel, LayerKind::Modal).with(|layer| layer.dismiss_on_escape = true),
         )
         .unwrap();
-    ui.layout(SURFACE, &mut text);
+    ui.layout(SURFACE, &mut text).unwrap();
     assert!(ui.tree.set_focus_in(ui.root, password));
     (
         ui,
@@ -183,7 +183,7 @@ export component Main() {
 fn settle(ui: &mut HostedSurface, text: &mut TextLayoutCache) {
     ui.flush_with_mount_deltas(text, [], |_, _, _, _| {})
         .unwrap();
-    ui.layout(SURFACE, text);
+    ui.layout(SURFACE, text).unwrap();
 }
 
 fn rasterize(
@@ -352,7 +352,7 @@ fn password_projections_are_invariant_under_native_accessibility_edits() {
             }
         }
         assert!(ui.tree.set_focus_in(ui.root, public));
-        ui.layout(SURFACE, &mut text);
+        ui.layout(SURFACE, &mut text).unwrap();
         let _ = bridge.update(&ui.tree, ui.root, &mut text, TARGET);
         let public_access = bridge.published_id(public).unwrap();
         assert!(ui.accessibility_action(
@@ -366,7 +366,7 @@ fn password_projections_are_invariant_under_native_accessibility_edits() {
             )
         ));
         assert_eq!(ui.tree.text_edit(public).unwrap().draft(), "new public");
-        ui.layout(SURFACE, &mut text);
+        ui.layout(SURFACE, &mut text).unwrap();
         bridge.reset();
         let [update]: [_; 1] = bridge
             .update(&ui.tree, ui.root, &mut text, TARGET)
@@ -414,7 +414,7 @@ fn password_projections_are_invariant_under_native_accessibility_edits() {
             &bridge,
             replace(refreshed_access)
         ));
-        ui.layout(SURFACE, &mut text);
+        ui.layout(SURFACE, &mut text).unwrap();
         let _ = bridge.update(&ui.tree, ui.root, &mut text, TARGET);
         let selection_access = bridge.published_id(public).unwrap();
         assert_ne!(selection_access, refreshed_access);

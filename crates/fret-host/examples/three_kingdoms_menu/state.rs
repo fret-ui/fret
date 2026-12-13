@@ -1166,7 +1166,7 @@ impl Showcase {
         self.surface_runtime().finish(input, |input, tree, text| {
             input.layout(tree, text);
             None
-        });
+        })?;
         Ok(())
     }
 

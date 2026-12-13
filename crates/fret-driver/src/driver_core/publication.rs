@@ -30,7 +30,12 @@ pub fn admit_publication<A>(
         return Ok((batch, result.err()));
     }
     result?;
-    let batch = fallback(app, &mut runtime)?;
+    let result = fallback(app, &mut runtime);
+    if let Some(batch) = runtime.take_publication() {
+        runtime.refresh_input_state();
+        return Ok((batch, result.err()));
+    }
+    let batch = result?;
     runtime.refresh_input_state();
     Ok((batch, None))
 }
@@ -195,4 +200,55 @@ fn cancel_delivered_edit(mut item: PublishedAction) -> PublishedAction {
         *mode = cancel_mode(mode);
     }
     item
+}
+
+#[test]
+fn fallback_error_after_publication_keeps_the_committed_batch() {
+    use fret_core::{
+        ActionId, NodeKind, NodeStyle, SeatId, paint::PaintCache, text::TextLayoutCache,
+    };
+    use fret_data::frame::SurfaceFrame;
+    use fret_render::DrawList;
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    tree.emit_trigger(
+        root,
+        ActionId(7),
+        None,
+        ChangeSource::Programmatic,
+        SeatId::PRIMARY,
+    );
+    let mut store = DataStore::new();
+    let mut text = TextLayoutCache::new();
+    let mut paint_cache = PaintCache::default();
+    let mut draw_list = DrawList::new();
+    let mut controls = BaseRuntime::default();
+    let runtime = UiSurfaceRuntime::new(
+        SurfaceFrame {
+            tree: &mut tree,
+            store: &mut store,
+            text: &mut text,
+            paint_cache: &mut paint_cache,
+            draw_list: &mut draw_list,
+        },
+        &mut controls,
+    );
+    let (batch, error) = admit_publication(
+        runtime,
+        None,
+        &mut (),
+        |(), _| Ok(()),
+        |(), runtime| {
+            runtime.publish([], |_, _, _, _| {})?;
+            Err(BlueprintError::new(Default::default(), "after commit"))
+        },
+    )
+    .unwrap();
+    assert_eq!(error.unwrap().message, "after commit");
+    assert!(
+        matches!(batch.actions.as_slice(), [item] if matches!(item.action,
+        UiAction::Trigger { action: ActionId(7), .. }) && item.is_deliverable_in(&tree))
+    );
+    assert!(tree.pending_actions().is_empty());
 }

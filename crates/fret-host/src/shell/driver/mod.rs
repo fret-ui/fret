@@ -1,5 +1,6 @@
 //! Native event-loop orchestration and docking commands.
 
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 mod dock_paint;
 mod drag;
 #[cfg(test)]
@@ -344,6 +345,7 @@ impl HostSession {
 struct PostPublishHostEffects {
     actions: Vec<PublishedAction>,
     cues: Vec<UiCue>,
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     has_settlements: bool,
     error: Option<HostError>,
 }
@@ -356,21 +358,21 @@ fn publish_host_effects(
     text: &mut fret_core::text::TextLayoutCache,
     frame: Option<(SurfaceFrameInput, FrameClockSample)>,
 ) -> Result<PostPublishHostEffects, HostError> {
-    let frame = frame.map(|(mut input, clock)| {
+    let epoch = ui.join_frame_epoch(frame.map(|(_, clock)| clock.frame_epoch));
+    let input = frame.map(|(mut input, clock)| {
         input.root = ui.root;
-        (input, clock)
+        input.with_wall_clock(clock)
     });
-    let epoch = frame.map_or_else(
-        || ui.next_native_frame_epoch(),
-        |(_, clock)| clock.frame_epoch,
-    );
     ui.tree
         .flush_diagnostics(epoch, FrameStage::InputArbitration);
-    let result = ui.publish_mounts_with_app(surface, text, app, frame);
-    if frame.is_none() {
-        ui.tree.flush_diagnostics(epoch, FrameStage::Publication);
-    }
-    let (batch, error) = result?;
+    let (batch, error) = ui.publish_mounts_with_app(surface, text, app, (input, epoch))?;
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    let has_settlements = batch
+        .as_ref()
+        .is_some_and(|batch| !batch.settlements.is_empty());
+    let (actions, confirmations) = batch
+        .map(|batch| (batch.actions, batch.confirmations))
+        .unwrap_or_default();
     let revision = ui.store.value_revision();
     if error.is_none() {
         let attempts: Vec<_> = ui.tree.drain_dismiss_attempts().collect();
@@ -389,7 +391,7 @@ fn publish_host_effects(
             }
         }
     }
-    for request in batch.confirmations {
+    for request in confirmations {
         if !request.event().input_is_current(&ui.tree) {
             continue;
         }
@@ -400,9 +402,10 @@ fn publish_host_effects(
     }
     ui.request_publication_after(revision);
     Ok(PostPublishHostEffects {
-        actions: batch.actions,
+        actions,
         cues: ui.tree.drain_cues().collect(),
-        has_settlements: !batch.settlements.is_empty(),
+        #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+        has_settlements,
         error,
     })
 }
@@ -594,6 +597,7 @@ fn preempt_edit_leases(
         let effects = PostPublishHostEffects {
             actions: ui.delivered_edits.cancel_all(),
             cues: Vec::new(),
+            #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
             has_settlements: false,
             error: None,
         };
@@ -654,6 +658,7 @@ pub(super) fn suspend_surface<'a>(
         let effects = PostPublishHostEffects {
             actions,
             cues: Vec::new(),
+            #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
             has_settlements: false,
             error: None,
         };
@@ -1103,6 +1108,7 @@ impl<A: HostApp> Driver<A> {
         self.publish_document_change(previous);
     }
 
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
     fn record_surface_presented(&mut self, window: HostWindowId, surface: SurfaceId) {
         let host = &mut self.session;
         if host.dock.is_none()
@@ -1642,7 +1648,7 @@ mod native_shutdown;
 
 #[cfg(test)]
 mod publication_tests {
-    use fret_base::{BaseRuntime, WriteRejection};
+    use fret_base::{BaseRuntime, UiSurfaceRuntime, WriteRejection};
     use fret_core::{
         ChangeSource, EditMode, EditPhase, NodeId, PathId, UiAction, UiTree, text::TextLayoutCache,
     };
@@ -1887,6 +1893,16 @@ export component Main() {
                 _: SurfaceId,
             ) -> impl Iterator<Item = &mut MountedBlueprint> {
                 self.mounts.iter_mut()
+            }
+
+            fn flush_surface_mounts(
+                &mut self,
+                _: SurfaceId,
+                runtime: &mut UiSurfaceRuntime<'_>,
+            ) -> Result<(), fret_data::BlueprintError> {
+                runtime
+                    .publish(self.mounts.iter_mut(), |_, _, _, _| {})
+                    .map(|_| ())
             }
 
             fn confirm_authored_action(

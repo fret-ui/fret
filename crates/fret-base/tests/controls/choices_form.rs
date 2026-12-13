@@ -741,7 +741,7 @@ fn settings_switch_writes_back_and_survives_reload() {
     );
     assert_eq!(
         tree.text_content(status).unwrap().as_str(),
-        "Connection details are hidden"
+        "Details are hidden"
     );
     assert!(tree.set_focus_in(surface, toggle));
     let stroke = KeyStroke::logical(KeyCode::Space, Default::default());

@@ -42,7 +42,7 @@ pub fn mobile_frame(
         .store
         .set_surface_environment(runtime.frame.tree, input.root, environment);
     flush(&mut runtime)?;
-    Ok(runtime.finish_with_context(
+    runtime.finish_with_context(
         input,
         (),
         |(), input, tree, text| {
@@ -50,7 +50,7 @@ pub fn mobile_frame(
             tree.reveal_focused_text_input(input.root, text);
         },
         |()| None,
-    ))
+    )
 }
 
 fn unobscured_mapping(mapping: SurfaceMapping, keyboard_inset: f32) -> SurfaceMapping {

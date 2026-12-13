@@ -187,7 +187,14 @@ pub(super) struct FailedWindow {
     row_revision: u64,
     pinned: SmallVec<[usize; 2]>,
     focus_sequence: Option<u64>,
-    admission: Option<(u64, fret_core::RemovalCursor)>,
+    admission: Option<FailedAdmission>,
+}
+
+#[derive(Debug)]
+struct FailedAdmission {
+    revision: u64,
+    removals: fret_core::RemovalCursor,
+    message: SmolStr,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,10 +276,6 @@ impl PendingSkin {
             self.host.measure(tree, None, view.row_height),
             view.row_revision,
         )
-    }
-
-    fn is_untried(&self) -> bool {
-        self.last_attempt.is_none()
     }
 }
 
@@ -1045,7 +1048,7 @@ impl BaseRuntime {
         let Ok(candidate) = PendingSkin::new(tree, store, mount, host, skin) else {
             return;
         };
-        self.try_pending_tree_skin(tree, store, id, Box::new(candidate), Some(mount));
+        let _ = self.try_pending_tree_skin(tree, store, id, Box::new(candidate), Some(mount));
     }
 
     fn try_pending_tree_skin(
@@ -1055,13 +1058,11 @@ impl BaseRuntime {
         id: ControlId,
         mut candidate: Box<PendingSkin>,
         mount: Option<&MountedBlueprint>,
-    ) {
-        if self
-            .install_tree_view_skin(tree, store, id, &mut candidate, mount)
-            .is_ok()
-        {
-            return;
-        }
+    ) -> Result<(), TreeViewError> {
+        let error = match self.install_tree_view_skin(tree, store, id, &mut candidate, mount) {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
         if self
             .tree_view(id)
             .and_then(|view| view.rows.as_ref())
@@ -1077,35 +1078,9 @@ impl BaseRuntime {
             candidate.last_attempt = Some(candidate.attempt_key(tree, view));
             view.pending_skin = candidate.pool.is_some().then_some(candidate);
         }
-    }
-
-    pub(in crate::runtime) fn settle_published_tree_skins(
-        &mut self,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-        mount: &MountedBlueprint,
-    ) {
-        let instance = mount.root_instance();
-        let mut pending: SmallVec<[_; 4]> = self
-            .tree_views
-            .iter()
-            .copied()
-            .filter(|&id| self.control_owned_by(id, instance))
-            .filter(|&id| {
-                self.tree_view(id)
-                    .and_then(|view| view.pending_skin.as_deref())
-                    .is_some_and(PendingSkin::is_untried)
-            })
-            .collect();
-        pending.sort_unstable();
-        for id in pending {
-            if let Some(skin) = self
-                .tree_view_mut(id)
-                .and_then(|view| view.pending_skin.take())
-            {
-                self.try_pending_tree_skin(tree, store, id, skin, Some(mount));
-                let _ = self.refresh_tree_view(tree, store, id);
-            }
+        match error {
+            TreeViewError::Pool(VirtualRowPoolError::Capacity(_)) => Ok(()),
+            error => Err(error),
         }
     }
 
@@ -1126,7 +1101,7 @@ impl BaseRuntime {
             .is_some_and(|pending| pending.should_retry(tree, view))
             && let Some(pending) = view.pending_skin.take()
         {
-            self.try_pending_tree_skin(tree, store, id, pending, None);
+            self.try_pending_tree_skin(tree, store, id, pending, None)?;
         }
         let view = self.tree_view(id).ok_or(TreeViewError::Unavailable)?;
         let root = self.controls[id].root;
@@ -1181,9 +1156,21 @@ impl BaseRuntime {
             ) {
                 rows.pending_scroll = previous_scroll;
                 rows.register_drop_targets(tree, &view.model);
-                if let TreeViewError::Pool(
-                    VirtualRowPoolError::Capacity(_) | VirtualRowPoolError::Blueprint(_),
-                ) = &error
+                let admission = match &error {
+                    TreeViewError::Pool(VirtualRowPoolError::Blueprint(error)) => {
+                        Some(FailedAdmission {
+                            revision: store.value_revision(),
+                            removals: tree.removal_cursor(),
+                            message: error.message.as_str().into(),
+                        })
+                    }
+                    _ => None,
+                };
+                if admission.is_some()
+                    || matches!(
+                        &error,
+                        TreeViewError::Pool(VirtualRowPoolError::Capacity(_))
+                    )
                 {
                     rows.failed_window = Some(FailedWindow {
                         viewport: rows.viewport(tree, view.row_height),
@@ -1192,11 +1179,7 @@ impl BaseRuntime {
                         focus_sequence: focus.map(|request| request.sequence),
                         // A rejected publication may become viable after data changes or another
                         // mount releases its reserved resources.
-                        admission: matches!(
-                            &error,
-                            TreeViewError::Pool(VirtualRowPoolError::Blueprint(_))
-                        )
-                        .then(|| (store.value_revision(), tree.removal_cursor())),
+                        admission,
                     });
                     if self.update_tree_hover(tree, id, None) {
                         self.project(tree, id);
@@ -1292,6 +1275,37 @@ impl BaseRuntime {
         Ok(())
     }
 
+    pub(in crate::runtime) fn settle_published_tree_skins(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &MountedBlueprint,
+    ) {
+        let mut pending: SmallVec<[_; 4]> = self
+            .tree_views
+            .iter()
+            .copied()
+            .filter(|&id| self.control_owned_by(id, mount.root_instance()))
+            .filter(|&id| {
+                self.tree_view(id)
+                    .and_then(|view| view.pending_skin.as_deref())
+                    .is_some_and(|skin| skin.last_attempt.is_none())
+            })
+            .collect();
+        pending.sort_unstable();
+        for id in pending {
+            if let Some(skin) = self
+                .tree_view_mut(id)
+                .and_then(|view| view.pending_skin.take())
+            {
+                // The parent is already committed. A separate row admission keeps its retry
+                // state and cannot reject the parent's publication.
+                let _ = self.try_pending_tree_skin(tree, store, id, skin, Some(mount));
+                let _ = self.refresh_tree_view(tree, store, id);
+            }
+        }
+    }
+
     pub(crate) fn tree_view_layout_changed(&self, tree: &UiTree) -> bool {
         self.tree_views
             .iter()
@@ -1336,30 +1350,46 @@ impl BaseRuntime {
         })
     }
 
-    pub(crate) fn sync_tree_view_layout(&mut self, tree: &mut UiTree, store: &mut DataStore) {
+    pub(crate) fn sync_tree_view_layout(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) -> Result<bool, fret_data::BlueprintError> {
         if !self.owns(tree, store) {
-            return;
+            return Ok(false);
         }
+        let mut refreshed = false;
         let mut trees: SmallVec<[_; 4]> = self.tree_views.iter().copied().collect();
         trees.sort_unstable();
         for id in trees {
-            let admission_changed = self
+            let layout_changed = self.tree_view_needs_layout(tree, id);
+            let retry = self
                 .tree_view_mut(id)
                 .and_then(|view| view.rows.as_mut())
                 .and_then(|rows| rows.failed_window.as_mut())
                 .and_then(|failed| failed.admission.as_mut())
-                .is_some_and(|(revision, removals)| {
-                    *revision != store.value_revision()
+                .and_then(|admission| {
+                    let changed = admission.revision != store.value_revision()
                         || tree
-                            .drain_removals(removals)
-                            .map_or(true, |mut removed| removed.next().is_some())
+                            .drain_removals(&mut admission.removals)
+                            .map_or(true, |mut removed| removed.next().is_some());
+                    changed.then(|| admission.message.clone())
                 });
-            if admission_changed || self.tree_view_needs_layout(tree, id) {
-                let _ = self.refresh_tree_view(tree, store, id);
+            if layout_changed || retry.is_some() {
+                match self.refresh_tree_view(tree, store, id) {
+                    Ok(()) => refreshed = true,
+                    // The resident window remains usable while the viewport exceeds the pool.
+                    Err(TreeViewError::Pool(VirtualRowPoolError::Capacity(_))) => {}
+                    // An unrelated store update can retry a failure the caller already saw.
+                    Err(TreeViewError::Pool(VirtualRowPoolError::Blueprint(error)))
+                        if !layout_changed && retry.as_deref() == Some(error.message.as_str()) => {}
+                    Err(error) => return Err(super::pool_reload::tree_admission_error(error)),
+                }
             } else if let Some(view) = self.tree_view_mut(id) {
                 view.sync_row_drop_zones(tree, store);
             }
         }
+        Ok(refreshed)
     }
 
     pub(in crate::runtime) fn retire_tree_view(
