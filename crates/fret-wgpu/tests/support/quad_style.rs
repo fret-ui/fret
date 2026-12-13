@@ -1,3 +1,4 @@
+use super::gpu_harness::{capture_parity_artifacts, channel_deltas};
 use fret_render::{
     Affine2d, BackgroundClip, BorderStyle, BorderWidths, BoxShadow, ClipShape, Color, Corners,
     DrawCmd, DrawList, Gradient, GradientColorSpace, GradientStop, QuadDecoration, QuadPaint, Rect,
@@ -6,8 +7,8 @@ use fret_render::{
 use fret_wgpu::{WgpuUiRenderer, ortho_projection};
 
 use super::{
-    BLUE, FORMAT, GREEN, RED, SIDE, SURFACE, TARGET, assert_no_upload, at, headless_gpu,
-    projection, put, render_pixels, sprite, texture, texture_desc,
+    BLUE, FORMAT, GREEN, RED, SIDE, SURFACE, TARGET, add_shadow, assert_no_upload, at,
+    headless_gpu, projection, put, quad, render_pixels, sprite, texture, texture_desc,
 };
 
 #[test]
@@ -96,9 +97,10 @@ fn preserved_styled_quad_edges_match_cpu_at_quarter_pixel_offsets() {
         let diff: Vec<_> = gpu
             .iter()
             .zip(&software)
-            .map(|(a, b)| std::array::from_fn::<_, 4, _>(|i| a[i].abs_diff(b[i])))
+            .map(|(a, b)| channel_deltas(*a, *b))
             .collect();
-        super::paint_slots::write_parity_artifacts(
+        capture_parity_artifacts(
+            [SIDE; 2],
             &format!("preserved-quad-{dpi}"),
             &gpu,
             &software,
@@ -244,9 +246,10 @@ fn subpixel_gradient_and_inner_shadow_outsets_match_cpu() {
         let diff: Vec<_> = gpu
             .iter()
             .zip(&software)
-            .map(|(a, b)| std::array::from_fn(|i| a[i].abs_diff(b[i])))
+            .map(|(a, b)| channel_deltas(*a, *b))
             .collect();
-        super::paint_slots::write_parity_artifacts(
+        capture_parity_artifacts(
+            [SIDE; 2],
             &format!("subpixel-paint-{dpi}"),
             &gpu,
             &software,
@@ -921,4 +924,64 @@ fn assert_pixel_near(pixels: &[[u8; 4]], x: u32, y: u32, expected: [u8; 4]) {
             .all(|(actual, target)| actual.abs_diff(target) <= 1),
         "pixel ({x}, {y}) was {actual:?}, expected {expected:?}"
     );
+}
+
+#[test]
+fn invalid_quad_bounds_and_shadow_parameters_do_not_corrupt_the_frame() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut list = DrawList::new();
+    for bounds in [
+        Rect::new(f32::NAN, 0.0, 127.0, 127.0),
+        Rect::new(0.0, f32::NAN, 127.0, 127.0),
+        Rect::new(0.0, 0.0, f32::NAN, 127.0),
+        Rect::new(0.0, 0.0, 127.0, f32::NAN),
+    ] {
+        list.push(quad(bounds, RED));
+    }
+    let shadow = |list: &mut DrawList, x, y, blur, opacity, fill| {
+        let decoration = add_shadow(list, blur, false);
+        list.push_quad(
+            Rect::new(x, y, 20.0, 20.0),
+            fill,
+            fret_render::BorderWidths::default(),
+            opacity,
+            fret_render::QuadPaint {
+                border_color: Color::TRANSPARENT,
+                corners: Corners::all(2.0),
+                decoration: Some(decoration),
+            },
+        )
+    };
+    for (x, blur) in [
+        (12.0, f32::NAN),
+        (44.0, f32::INFINITY),
+        (76.0, f32::NEG_INFINITY),
+    ] {
+        shadow(&mut list, x, 12.0, blur, 1.0, BLUE);
+    }
+    for (x, opacity) in [(12.0, 1.0), (44.0, 4.0), (76.0, -1.0), (104.0, f32::NAN)] {
+        shadow(&mut list, x, 68.0, 3.0, opacity, Color::TRANSPARENT);
+    }
+    let stats = renderer
+        .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+        .unwrap();
+    assert_eq!(stats.quad_instances, 7);
+    let pixels = render_pixels(
+        &device,
+        &queue,
+        &renderer,
+        &state,
+        [projection()],
+        (TARGET, None),
+    );
+    for x in [12, 44, 76] {
+        assert_eq!(at(&pixels, x + 10, 22), [0, 0, 255, 255]);
+        assert_eq!(at(&pixels, x - 2, 22), [0; 4]);
+    }
+    assert!((110..=128).contains(&at(&pixels, 22, 78)[3]));
+    assert_eq!(at(&pixels, 54, 78), at(&pixels, 22, 78));
+    assert_eq!(at(&pixels, 86, 78), [0; 4]);
+    assert_eq!(at(&pixels, 114, 78), [0; 4]);
 }

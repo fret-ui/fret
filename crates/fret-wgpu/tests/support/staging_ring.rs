@@ -9,6 +9,7 @@ use fret_wgpu::{
     RenderError, StagingRing, UiRenderPass, WgpuUiRenderer, submit_checked,
 };
 
+use super::gpu_harness::{isolated_gpu, read_buffer, wait_for_submission};
 use super::{
     SIDE, SURFACE, TARGET, at, headless_gpu, positioned_glyph, projection, read_pixels,
     record_pixels, regular_font, render_pixels, texture,
@@ -63,7 +64,7 @@ fn ring_uploads_odd_r8_and_rgba8_rows_from_nonzero_offsets() {
     ring.finish(&mut encoder).unwrap();
     let submission = queue.submit([encoder.finish()]);
     for (buffer, expected, row_bytes) in checks {
-        let actual: Vec<u8> = read_pixels(&device, submission.clone(), &buffer);
+        let actual: Vec<u8> = read_buffer(&device, submission.clone(), &buffer);
         for (row, expected) in actual
             .as_chunks::<512>()
             .0
@@ -82,7 +83,7 @@ fn fractional_dpi_ring_prepare_admits_exact_extent_and_keys_reuse_on_it() {
     use fret_render::{DrawCmd, UiSurface};
     use fret_wgpu::{GpuAdmissionLimits, GpuAdmissionResource};
 
-    let (adapter, device, queue) = headless_gpu();
+    let (adapter, device, queue) = isolated_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut state = renderer.create_pass_state();
     let mut ring = StagingRing::new(&device);
@@ -165,7 +166,7 @@ fn fractional_dpi_ring_prepare_admits_exact_extent_and_keys_reuse_on_it() {
 
 #[test]
 fn rejected_combined_recording_keeps_staged_state_dirty_after_a_swap() {
-    let (adapter, device, queue) = headless_gpu();
+    let (adapter, device, queue) = isolated_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut state = renderer.create_pass_state();
     let spare = renderer.create_pass_state();
@@ -255,7 +256,7 @@ fn rejected_combined_recording_keeps_staged_state_dirty_after_a_swap() {
 
 #[test]
 fn abandoned_and_rejected_ring_prepares_reupload_indexed_paint_and_both_atlas_formats() {
-    let (adapter, device, queue) = headless_gpu();
+    let (adapter, device, queue) = isolated_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut ring = StagingRing::new(&device);
     let mut state = renderer.create_pass_state();
@@ -410,7 +411,7 @@ fn abandoned_and_rejected_ring_prepares_reupload_indexed_paint_and_both_atlas_fo
 
 #[test]
 fn async_readback_preserves_odd_rows_and_reuses_slots() {
-    let (_, device, queue) = headless_gpu();
+    let (_, device, queue) = isolated_gpu();
     let mut copies = AsyncReadbackQueue::new(2);
     let mut ring = StagingRing::new(&device);
     for width in [7, 3, 5] {
@@ -457,7 +458,7 @@ fn async_readback_preserves_odd_rows_and_reuses_slots() {
 
 #[test]
 fn a_rejected_copy_cannot_publish_the_previous_pixels_of_a_reused_slot() {
-    let (_, device, queue) = headless_gpu();
+    let (_, device, queue) = isolated_gpu();
     let mut copies = AsyncReadbackQueue::new(1);
     for (channel, reject) in [(89, false), (4, true), (53, false)] {
         let target = texture(
@@ -488,7 +489,7 @@ fn a_rejected_copy_cannot_publish_the_previous_pixels_of_a_reused_slot() {
             );
         } else {
             assert!(copies.confirm_submitted(ticket));
-            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            wait_for_submission(&device, accepted.unwrap());
             assert_eq!(copies.ready_count(), 1);
             let (found, pixels) = copies.try_take().unwrap();
             assert_eq!(found, ticket);

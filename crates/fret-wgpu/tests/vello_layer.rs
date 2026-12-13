@@ -1,5 +1,8 @@
 #![cfg(all(feature = "vello", not(target_arch = "wasm32")))]
 
+#[path = "support/gpu_harness.rs"]
+pub mod gpu_harness;
+
 use fret_render::{Color, DrawCmd, DrawList, Rect, TextureId, UiSurface, UvRect};
 use fret_wgpu::{
     AlphaMode, ColorTransfer, PassTargetKey, UiPassState, VelloLayerError, VelloLayerId,
@@ -13,8 +16,12 @@ use vello_gpu::{
     peniko::Gradient,
 };
 
+use gpu_harness::{
+    OffscreenColor, OffscreenTarget, TextureReadback, channel_deltas, headless_gpu, isolated_gpu,
+    read_pixels, record_offscreen,
+};
+
 const SIDE: u32 = 64;
-const ROW_BYTES: u32 = SIDE * 4;
 const SIZE: f32 = SIDE as f32;
 const ID: VelloLayerId = VelloLayerId(1);
 const TEXTURE: TextureId = TextureId(1);
@@ -27,7 +34,7 @@ const BLENDED_RED: [u8; 4] = [27, 0, 127, 255];
 
 #[test]
 fn vello_layer_composites_and_tracks_submitted_revisions() {
-    let (adapter, device, queue) = device_and_queue();
+    let (adapter, device, queue) = headless_gpu();
     let mut layers = VelloLayerRenderer::new(&device, &queue);
     let mut ui = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let bindings = TextureBindings::new();
@@ -240,7 +247,7 @@ fn vello_layer_composites_and_tracks_submitted_revisions() {
 
 #[test]
 fn vello_prepass_rejects_invalid_sizes() {
-    let (_, device, queue) = device_and_queue();
+    let (_, device, queue) = headless_gpu();
     let limit = device.limits().max_texture_dimension_2d;
     let above_limit = u16::try_from(limit + 1).expect("default device limit fits in u16");
     let mut layers = VelloLayerRenderer::new(&device, &queue);
@@ -263,7 +270,7 @@ fn vello_prepass_rejects_invalid_sizes() {
 
 #[test]
 fn vello_prepass_preserves_pending_layers_on_invalid_size() {
-    let (_, device, queue) = device_and_queue();
+    let (_, device, queue) = headless_gpu();
     let mut layers = VelloLayerRenderer::new(&device, &queue);
     let bindings = TextureBindings::new();
     let scene = Scene::new(16, 16);
@@ -313,7 +320,7 @@ fn vello_prepass_preserves_pending_layers_on_invalid_size() {
 
 #[test]
 fn vello_prepass_composites_distinct_layers_with_opacity_in_one_submit() {
-    let (adapter, device, queue) = device_and_queue();
+    let (adapter, device, queue) = headless_gpu();
     let mut layers = VelloLayerRenderer::new(&device, &queue);
     let mut ui = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let bindings = TextureBindings::new();
@@ -414,7 +421,7 @@ fn vello_prepass_composites_distinct_layers_with_opacity_in_one_submit() {
 
 #[test]
 fn vello_prepass_discards_pending_layers_on_render_error() {
-    let (adapter, device, queue) = device_and_queue();
+    let (adapter, device, queue) = headless_gpu();
     let mut layers = VelloLayerRenderer::new(&device, &queue);
     let mut ui = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let bindings = TextureBindings::new();
@@ -570,7 +577,7 @@ fn vello_prepass_discards_pending_layers_on_render_error() {
 
 #[test]
 fn vello_prepass_evictions_commit_with_the_batch() {
-    let (adapter, device, queue) = device_and_queue();
+    let (adapter, device, queue) = headless_gpu();
     let mut layers = VelloLayerRenderer::new(&device, &queue);
     let bindings = TextureBindings::new();
     let scene = solid_scene(16, 16, [0, 255, 0, 255]);
@@ -681,7 +688,7 @@ fn vello_prepass_evictions_commit_with_the_batch() {
 
 #[test]
 fn vello_registry_keeps_prepared_slots_isolated_until_submission() {
-    let (adapter, device, queue) = device_and_queue();
+    let (adapter, device, queue) = headless_gpu();
     let mut layers = VelloLayerRenderer::new(&device, &queue);
     let mut ui = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let bindings = TextureBindings::new();
@@ -814,7 +821,7 @@ fn vello_registry_keeps_prepared_slots_isolated_until_submission() {
 
 #[test]
 fn vello_layer_clear_and_reset_return_retired_ids_and_allow_reuse() {
-    let (_, device, queue) = device_and_queue();
+    let (_, device, queue) = headless_gpu();
     let mut layers = VelloLayerRenderer::new(&device, &queue);
     let bindings = TextureBindings::new();
     let scene = solid_scene(16, 16, [0, 255, 0, 255]);
@@ -851,7 +858,7 @@ fn vello_layer_clear_and_reset_return_retired_ids_and_allow_reuse() {
 fn ring_vello_rejects_same_id_mutations_and_publishes_only_accepted_changes() {
     use fret_wgpu::{FrameRingUpload, RenderError, StagingRing, submit_checked};
 
-    let (adapter, device, queue) = device_and_queue();
+    let (adapter, device, queue) = isolated_gpu();
     let mut layers = VelloLayerRenderer::new(&device, &queue);
     let mut ui = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let bindings = TextureBindings::new();
@@ -997,7 +1004,7 @@ fn ring_vello_rejects_same_id_mutations_and_publishes_only_accepted_changes() {
 fn ring_vello_protects_same_view_redraws_in_sync_and_async_callbacks() {
     use fret_wgpu::RenderError;
 
-    let (adapter, device, queue) = device_and_queue();
+    let (adapter, device, queue) = headless_gpu();
     let mut layers = VelloLayerRenderer::new(&device, &queue);
     let mut ui = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let scene = solid_scene(16, 16, [0, 255, 0, 255]);
@@ -1078,7 +1085,7 @@ fn ring_vello_protects_same_view_redraws_in_sync_and_async_callbacks() {
 
 #[test]
 fn rejected_legacy_ring_callback_restores_the_original_registry_after_swap() {
-    let (adapter, device, queue) = device_and_queue();
+    let (adapter, device, queue) = headless_gpu();
     let mut layers = VelloLayerRenderer::new(&device, &queue);
     let mut ui = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut spare = WgpuUiRenderer::new(&device, &adapter).unwrap();
@@ -1123,7 +1130,7 @@ fn unconfirmed_vello_submission_rerenders_the_overwritten_revision() {
         task::{Context, Poll, Waker},
     };
 
-    let (adapter, device, queue) = device_and_queue();
+    let (adapter, device, queue) = headless_gpu();
     let mut layers = VelloLayerRenderer::new(&device, &queue);
     let mut ui = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let green = [0, 255, 0, 255];
@@ -1230,7 +1237,7 @@ fn unconfirmed_vello_submission_rerenders_the_overwritten_revision() {
 
 #[test]
 fn vello_conversion_eviction_preserves_recorded_content_and_output_identity() {
-    let (adapter, device, queue) = device_and_queue();
+    let (adapter, device, queue) = headless_gpu();
     let mut layers = VelloLayerRenderer::new(&device, &queue);
     let mut ui = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let bindings = TextureBindings::new();
@@ -1320,7 +1327,7 @@ fn vello_conversion_eviction_preserves_recorded_content_and_output_identity() {
 
 #[test]
 fn vello_layer_srgb_and_hdr_outputs_keep_premultiplied_color_with_depth() {
-    let (adapter, device, queue) = device_and_queue();
+    let (adapter, device, queue) = headless_gpu();
     let mut layers = VelloLayerRenderer::new(&device, &queue);
     let mut ui = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let bindings = TextureBindings::new();
@@ -1401,7 +1408,7 @@ fn vello_layer_srgb_and_hdr_outputs_keep_premultiplied_color_with_depth() {
 
 #[test]
 fn vello_layer_mips_average_linear_color_and_extend_the_padding() {
-    let (adapter, device, queue) = device_and_queue();
+    let (adapter, device, queue) = headless_gpu();
     let mut layers = VelloLayerRenderer::new(&device, &queue);
     let mut ui = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let bindings = TextureBindings::new();
@@ -1509,15 +1516,6 @@ fn offscreen_surface() -> UiSurface {
     }
 }
 
-fn device_and_queue() -> (wgpu::Adapter, wgpu::Device, wgpu::Queue) {
-    let instance = wgpu::Instance::default();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
-        .expect("headless GPU adapter");
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
-        .expect("headless GPU device");
-    (adapter, device, queue)
-}
-
 fn record_composite(
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
@@ -1525,113 +1523,38 @@ fn record_composite(
     state: &UiPassState,
     projection: [[f32; 4]; 4],
     depth: Option<f32>,
-) -> wgpu::Buffer {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Vello composite"),
-        size: wgpu::Extent3d {
-            width: SIDE,
-            height: SIDE,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: TARGET.color_format(),
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&Default::default());
-    let depth_view = depth.map(|_| {
-        device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("Vello composite scene depth"),
-                size: texture.size(),
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Depth32Float,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            })
-            .create_view(&Default::default())
-    });
-    {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLUE),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: depth_view.as_ref().zip(depth).map(|(view, value)| {
-                wgpu::RenderPassDepthStencilAttachment {
-                    view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(value),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }
-            }),
-            ..Default::default()
-        });
+) -> TextureReadback {
+    let key = if depth.is_some() {
+        WORLD_TARGET
+    } else {
+        TARGET
+    };
+    let mut target = OffscreenTarget::new([SIDE; 2], key);
+    target.color = OffscreenColor::Clear(wgpu::Color::BLUE);
+    target.depth = depth.unwrap_or(1.0);
+    record_offscreen(device, encoder, target, |pass| {
         ui.render_with_projection(
             state,
-            &mut fret_wgpu::UiRenderPass::new(&mut pass, [SIDE, SIDE]),
+            &mut fret_wgpu::UiRenderPass::new(pass, [SIDE; 2]),
             projection,
         )
-        .unwrap();
-    }
-    let readback = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Vello composite readback"),
-        size: u64::from(SIDE * ROW_BYTES),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    encoder.copy_texture_to_buffer(
-        texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &readback,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(ROW_BYTES),
-                rows_per_image: None,
-            },
-        },
-        texture.size(),
-    );
-    readback
+    })
+    .unwrap()
 }
 
 fn assert_pixels(
     device: &wgpu::Device,
     submission: &wgpu::SubmissionIndex,
-    readback: &wgpu::Buffer,
+    readback: &TextureReadback,
     samples: &[(u32, u32, [u8; 4])],
 ) {
-    let (send, receive) = std::sync::mpsc::sync_channel(1);
-    readback.map_async(wgpu::MapMode::Read, .., move |result| {
-        send.send(result).unwrap();
-    });
-    device
-        .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission.clone()),
-            timeout: None,
-        })
-        .unwrap();
-    receive.recv().unwrap().unwrap();
-    let mapped = readback.get_mapped_range(..).unwrap();
+    let pixels = read_pixels(device, submission.clone(), readback);
     for &(x, y, expected) in samples {
-        let offset = (y * ROW_BYTES + x * 4) as usize;
-        let pixel = &mapped[offset..offset + 4];
+        let pixel = pixels[(y * SIDE + x) as usize];
         assert!(
-            pixel
-                .iter()
-                .zip(expected)
-                .all(|(&actual, expected)| actual.abs_diff(expected) <= 2),
+            channel_deltas(pixel, expected)
+                .into_iter()
+                .all(|delta| delta <= 2),
             "pixel ({x}, {y}) was {pixel:?}, expected {expected:?}"
         );
     }
