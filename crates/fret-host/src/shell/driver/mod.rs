@@ -1,5 +1,7 @@
 //! Native event-loop orchestration and docking commands.
 
+#[cfg(feature = "backend-cpu")]
+pub(super) mod dock_damage;
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 mod dock_paint;
 mod drag;
@@ -41,6 +43,7 @@ pub(super) struct Driver<A> {
     pub(super) app: A,
     pub(super) check_popup_lifetimes: bool,
     pub(super) popup_work_area_check: Option<Instant>,
+    pub(super) window_ids: Vec<HostWindowId>,
     popup_escape: bool,
     dispatch_interrupted_by_redraw: bool,
     pending_raw_releases: Vec<input::PendingRawRelease>,
@@ -101,6 +104,7 @@ impl<A> Driver<A> {
             app,
             check_popup_lifetimes: false,
             popup_work_area_check: None,
+            window_ids: Vec::new(),
             popup_escape: false,
             dispatch_interrupted_by_redraw: false,
             pending_raw_releases: Vec::new(),
@@ -878,8 +882,14 @@ impl<A: HostApp> Driver<A> {
         if host.surface_is_closing(surface) || host.window_for_surface(surface).is_some() {
             return Err(HostError::SurfaceAlreadyPresented(surface));
         }
+        let registered = host.surfaces.contains_key(&surface);
         host.restore_surface(&mut self.app, surface)?;
-        host.open(event_loop, id, attributes, options)?;
+        if let Err(error) = host.open(event_loop, id, attributes, options) {
+            if !registered {
+                remove_surface(&mut self.app, &mut host.surfaces, surface);
+            }
+            return Err(error);
+        }
         let window = host
             .windows
             .get_mut(&id)

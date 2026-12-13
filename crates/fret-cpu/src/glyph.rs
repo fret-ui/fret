@@ -262,19 +262,12 @@ impl CpuGlyphCache {
         origin: [f32; 2],
     ) -> Option<PlacedMask> {
         let bounds = icon.fit_rect(bounds);
-        let (bounds, density) = if let Some(snap) = PixelSnap::with_origin(scale, transform, origin)
-        {
-            let bounds = if mode == SnapMode::Pixel {
-                snap.rect(bounds)
-            } else {
-                bounds
-            };
-            (bounds, snap.density())
-        } else {
-            let raster = GlyphRaster::screen(scale, transform)?;
-            (bounds, [scale * raster.zoom; 2])
-        };
-        let size = IconRasterSize::new(icon, bounds, density, MAX_MASK_EXTENT)?;
+        let snap = (mode == SnapMode::Pixel)
+            .then(|| PixelSnap::with_origin(scale, transform, origin))
+            .flatten();
+        let (raster, placement, density) =
+            GlyphRaster::screen(scale, transform)?.icon_bounds(bounds, snap);
+        let size = IconRasterSize::new(icon, raster, density, MAX_MASK_EXTENT)?;
         let key = MaskKey::Icon(icon.id(), size.pixels());
         let mask = if let Some(mask) = self.cached(key, |_| true) {
             mask
@@ -286,7 +279,7 @@ impl CpuGlyphCache {
             self.store(key, mask.clone());
             mask
         }?;
-        mask.placed(size.paint_bounds(bounds))
+        mask.placed(size.paint_bounds(placement))
     }
 
     fn cached(

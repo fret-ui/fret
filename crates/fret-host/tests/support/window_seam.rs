@@ -17,6 +17,10 @@ pub(in crate::session::window) struct FakeWindow {
     focused: Cell<bool>,
     visible_cursor: Cell<bool>,
     grabs: RefCell<Vec<CursorGrab>>,
+    release_succeeds: Cell<bool>,
+    warp_succeeds: Cell<bool>,
+    warps: RefCell<Vec<PhysicalPosition<f64>>>,
+    pub fail_ime_enable: Cell<bool>,
     pub ime: RefCell<Vec<ImeUpdate>>,
 }
 
@@ -62,11 +66,16 @@ impl PlatformWindowSeam for FakeWindow {
 
     fn grab(&self, mode: CursorGrab) -> bool {
         self.grabs.borrow_mut().push(mode);
-        mode != CursorGrab::Release
+        mode != CursorGrab::Release || self.release_succeeds.get()
     }
 
     fn cursor_visible(&self, visible: bool) {
         self.visible_cursor.set(visible);
+    }
+
+    fn warp_cursor(&self, position: PhysicalPosition<f64>) -> bool {
+        self.warps.borrow_mut().push(position);
+        self.warp_succeeds.get()
     }
 
     fn supports_surrounding_text(&self) -> bool {
@@ -74,8 +83,9 @@ impl PlatformWindowSeam for FakeWindow {
     }
 
     fn ime_update(&self, update: ImeUpdate) -> bool {
+        let succeeded = !matches!(update, ImeUpdate::Enable(_)) || !self.fail_ime_enable.get();
         self.ime.borrow_mut().push(update);
-        true
+        succeeded
     }
 }
 
@@ -179,4 +189,49 @@ fn blur_releases_native_and_retained_pointer_capture() {
     assert!(platform.visible_cursor.get());
     assert!(ui.tree.pointer_capture(PointerId::Mouse).is_none());
     assert!(!ui.tree.window_has_focus(root));
+}
+
+#[test]
+fn continuous_capture_retries_on_blur_and_invalidates_a_failed_restore() {
+    use super::super::ContinuousGrab;
+    use crate::{HostSessionDriver, PlatformEffect};
+
+    let platform = FakeWindow::default();
+    platform.activate();
+    let origin = PhysicalPosition::new(22.0, 30.0);
+    let mut cursor = Some(origin);
+    let mut grab = ContinuousGrab::new();
+    let mut owner = LockOwner::FretWidget;
+    grab.begin(
+        Some(origin.into()),
+        [240.0, 80.0],
+        |mode| platform.grab(mode),
+        |_| unreachable!(),
+    );
+    assert!(!grab.release_pointer_capture(&platform, &mut owner, &mut cursor, false));
+    assert_eq!(owner, LockOwner::None);
+    assert!(platform.visible_cursor.get());
+    assert!(grab.release_pending());
+    assert!(grab.on_device_motion([1.0, 0.0]).is_none());
+    assert!(platform.warps.borrow().is_empty());
+    assert_eq!(cursor, None);
+    assert_eq!(
+        grab.begin(None, [240.0, 80.0], |_| unreachable!(), |_| unreachable!()),
+        super::super::ContinuousGrabMode::Inactive
+    );
+
+    platform.focused.set(false);
+    platform.release_succeeds.set(true);
+    for effect in HostSessionDriver::platform_effects(None, None, false, !platform.focused()) {
+        if matches!(effect, PlatformEffect::ReleasePointerCapture) {
+            assert!(grab.end_in_window(&platform, &mut cursor));
+        }
+    }
+    assert!(!grab.needs_release());
+    assert_eq!(
+        *platform.grabs.borrow(),
+        [CursorGrab::Lock, CursorGrab::Release, CursorGrab::Release]
+    );
+    assert_eq!(*platform.warps.borrow(), [origin]);
+    assert_eq!(cursor, None);
 }

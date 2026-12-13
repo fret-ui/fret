@@ -24,7 +24,8 @@ pub use cpu::SharedCpuContext;
 pub use gpu::VectorFrame;
 #[cfg(feature = "backend-wgpu")]
 pub use gpu::{
-    DeviceErrorState, GpuErrorScopes, SharedGpuConfig, SharedGpuContext, WindowSubmissions,
+    DeviceErrorState, DeviceWakeSubscription, GpuErrorScopes, SharedGpuConfig, SharedGpuContext,
+    WindowSubmissions,
 };
 #[cfg(feature = "backend-wgpu")]
 pub use swapchain::DisplayColor;
@@ -74,11 +75,28 @@ pub struct SurfaceRuntime {
 #[cfg(feature = "backend-wgpu")]
 impl SurfaceRuntime {
     pub fn with_gpu(gpu_ownership: GpuOwnership) -> Self {
-        Self {
+        let mut runtime = Self {
             instance: gpu_ownership.initial_instance(),
             gpu_ownership,
             ..Default::default()
+        };
+        if let GpuOwnership::External {
+            startup: Some(config),
+            ..
+        } = &runtime.gpu_ownership
+        {
+            runtime
+                .uploads
+                .set_gpu_limit(Some(config.device.limits().max_texture_dimension_2d));
         }
+        runtime
+    }
+
+    /// Publishes a device generation and validates future retained uploads against its limits.
+    pub fn install_gpu(&mut self, gpu: SharedGpuContext) {
+        self.uploads
+            .set_gpu_limit(Some(gpu.device.limits().max_texture_dimension_2d));
+        self.gpu = Some(gpu);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -108,7 +126,7 @@ impl SurfaceRuntime {
                 gpu
             }
         };
-        self.gpu = Some(gpu);
+        self.install_gpu(gpu);
         Ok(true)
     }
 
@@ -116,8 +134,14 @@ impl SurfaceRuntime {
         self.gpu
             .as_ref()
             .map(|gpu| &gpu.errors)
+            .or(self.recovery_observer.as_ref())
             .or_else(|| self.gpu_ownership.startup_errors())
             .filter(|errors| errors.is_lost())
+    }
+
+    /// A device loss eligible for automatic recovery. Destroyed devices stay terminal.
+    pub fn recoverable_gpu(&self) -> Option<&std::sync::Arc<DeviceErrorState>> {
+        self.lost_gpu().filter(|errors| errors.needs_recovery())
     }
 
     pub fn release_gpu(&mut self, preserve_external_device: bool) {
@@ -132,14 +156,26 @@ impl SurfaceRuntime {
         }
         self.gpu = None;
         self.instance = None;
+        if !preserve_external_device
+            || !matches!(&self.gpu_ownership, GpuOwnership::External { .. })
+        {
+            self.uploads.set_gpu_limit(None);
+        }
     }
 
     /// Stops GPU frames and releases driver-owned swapchains and device-scoped resources.
     /// Embedders also drop any attachments and pass states they own. A shared device can
     /// remain live in the engine and be reused on resume. Retained uploads survive suspension.
     pub fn suspend_gpu(&mut self) {
+        let destroyed = self
+            .lost_gpu()
+            .filter(|device| device.is_destroyed())
+            .cloned();
         self.gpu_suspended = true;
         self.release_gpu(true);
+        if let Some(destroyed) = destroyed {
+            self.recovery_observer = Some(destroyed);
+        }
     }
 
     /// Releases isolated-layer and backdrop targets for all driver-owned attachments.
@@ -191,7 +227,7 @@ impl SurfaceRuntime {
         };
         self.recovery_observer = None;
         self.instance = Some(instance);
-        self.gpu = Some(gpu);
+        self.install_gpu(gpu);
         self.gpu_suspended = false;
         Ok(WakeDemand::OneShotDeadline { deadline_ns: 0 })
     }

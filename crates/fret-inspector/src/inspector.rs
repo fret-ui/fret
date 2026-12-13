@@ -14,9 +14,10 @@ use fret_render::Color;
 use smol_str::SmolStr;
 
 use crate::{
-    Consensus, DocumentEdit, DocumentEditSink, DocumentId, EditReceipt, EditValue, FieldDraft,
-    FieldView, FieldWidgetKind, FieldWidgetRegistry, GroupId, InspectorTargets, InspectorView,
-    SchemaId, SectionFolds, SectionView, TargetEdit, TargetId, TargetRef, WriteRejection,
+    Consensus, DocumentEdit, DocumentEditSink, DocumentId, DraftId, EditReceipt, EditValue,
+    FieldDraft, FieldView, FieldWidgetKind, FieldWidgetRegistry, GroupId, InspectorTargets,
+    InspectorView, SchemaId, SectionFolds, SectionView, TargetEdit, TargetId, TargetRef,
+    WriteRejection,
     collections::{MapDrafts, payload_kind},
     color::{ColorEdit, ColorEditKind},
     transaction::rejection,
@@ -66,6 +67,9 @@ pub struct InspectorController {
     favorites: BTreeMap<SchemaId, Vec<SmolStr>>,
     groups: Vec<(GroupId, Vec<SmolStr>)>,
     fields: HashMap<SmolStr, FieldSnapshot>,
+    refresh_revision: u64,
+    refresh_keys: HashSet<DraftId>,
+    member_scratch: Vec<Vec<(fret_data::FieldMeta, structure::Member)>>,
     drafts: HashMap<(SmolStr, Option<VectorChannel>), DraftSession>,
     field_transactions: HashMap<(SmolStr, Option<VectorChannel>), TransactionId>,
     widget_edits: HashMap<SmolStr, (CanvasGesture, FieldBaseline)>,

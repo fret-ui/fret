@@ -1,6 +1,6 @@
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use etagere::{Allocation, BucketedAtlasAllocator, Size, size2};
@@ -52,19 +52,34 @@ struct Backing {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct PageLease(AtomicBool);
+pub(super) struct PageLease {
+    retired: AtomicBool,
+    prepared: AtomicUsize,
+}
 
 impl PageLease {
     pub fn retire(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.retired.store(true, Ordering::Relaxed);
     }
 
     pub fn reuse(&self) {
-        self.0.store(false, Ordering::Relaxed);
+        self.retired.store(false, Ordering::Relaxed);
     }
 
     pub fn is_retired(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.retired.load(Ordering::Relaxed)
+    }
+
+    pub fn acquire_prepared(&self) {
+        self.prepared.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn release_prepared(&self) {
+        self.prepared.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    pub fn is_prepared(&self) -> bool {
+        self.prepared.load(Ordering::Relaxed) != 0
     }
 }
 

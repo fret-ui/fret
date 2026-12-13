@@ -180,6 +180,7 @@ impl CanvasTriangle {
 #[derive(Debug, Default)]
 pub struct Painter2D {
     commands: Vec<CanvasCmd>,
+    recycled_polylines: Vec<Vec<Point>>,
     stroke: Mutex<StrokeScratch>,
 }
 
@@ -188,6 +189,13 @@ struct StrokeScratch {
     points: Vec<Point>,
     polyline: PolylineScratch,
     paths: PathCache,
+    polygon: PolygonScratch,
+}
+
+#[derive(Debug, Default)]
+struct PolygonScratch {
+    outline: Vec<Point>,
+    triangles: Vec<[Point; 3]>,
 }
 
 #[derive(Debug, Default)]
@@ -219,6 +227,7 @@ struct PathCache {
 const PATH_CACHE_ENTRIES: usize = 2048;
 const PATH_CACHE_BYTES: usize = 4 * 1024 * 1024;
 const PATH_CACHE_RETAINED_SLOTS: usize = 128;
+const RECYCLED_POLYLINE_BYTES: usize = 128 * 1024;
 
 #[derive(Debug)]
 enum PathCacheEntry {
@@ -309,6 +318,23 @@ impl Painter2D {
         self.commands.push(command);
     }
 
+    /// Records a polyline using point storage retained from the previous frame when available.
+    pub fn push_polyline(
+        &mut self,
+        points: impl IntoIterator<Item = Point>,
+        stroke: Stroke,
+        closed: bool,
+    ) {
+        let mut storage = self.recycled_polylines.pop().unwrap_or_default();
+        storage.extend(points);
+        self.push(CanvasCmd::Polyline {
+            points: storage,
+            stroke_width: stroke.width,
+            color: stroke.color,
+            closed,
+        });
+    }
+
     /// Recorded commands in paint order.
     pub fn commands(&self) -> &[CanvasCmd] {
         &self.commands
@@ -317,7 +343,22 @@ impl Painter2D {
     /// Removes all commands and retains storage for typical strokes. Unusually large
     /// stroke-union scratch buffers are trimmed.
     pub fn clear(&mut self) {
-        self.commands.clear();
+        self.recycled_polylines.clear();
+        let mut remaining = RECYCLED_POLYLINE_BYTES;
+        for command in self.commands.drain(..).rev() {
+            if let CanvasCmd::Polyline { mut points, .. } = command {
+                let bytes = points.capacity() * size_of::<Point>() + size_of::<Vec<Point>>();
+                if points.is_empty()
+                    || points.capacity() > points.len().max(4).saturating_mul(4)
+                    || bytes > remaining
+                {
+                    continue;
+                }
+                remaining -= bytes;
+                points.clear();
+                self.recycled_polylines.push(points);
+            }
+        }
         let scratch = self
             .stroke
             .get_mut()
@@ -367,6 +408,7 @@ impl Painter2D {
             points,
             polyline,
             paths,
+            polygon,
         } = &mut *scratch;
         let effective_tolerance = tolerance_or_default(tolerance);
         if paths.tolerance != effective_tolerance {
@@ -381,8 +423,9 @@ impl Painter2D {
                     clipped_fill(out, clip, color);
                 } else {
                     paths.emit(&mut next, out, color, |previous| {
-                        let outline = polygon_outline(points);
-                        if let Some(clip) = ClipPolygon::new(&outline) {
+                        let outline = &mut polygon.outline;
+                        polygon_outline(points, outline);
+                        if let Some(clip) = ClipPolygon::new(outline) {
                             Some(PathGeometry::Clip(clip))
                         } else if outline.len() >= 3 {
                             path_mask(std::iter::once(outline.as_slice()), previous)
@@ -436,7 +479,10 @@ impl Painter2D {
     fn visit_triangles(&self, tolerance: f32, mut visit: impl FnMut(CanvasTriangle, Rect)) {
         let mut scratch = self.stroke.lock().unwrap_or_else(PoisonError::into_inner);
         let StrokeScratch {
-            points, polyline, ..
+            points,
+            polyline,
+            polygon,
+            ..
         } = &mut *scratch;
         self.walk(tolerance, points, polyline, |shape| {
             let mut emit = |mut points: [Point; 3], color| {
@@ -458,7 +504,9 @@ impl Painter2D {
                     emit([first, third, fourth], segment.color);
                 }
                 Shape::Polygon(points, color) => {
-                    for triangle in polygon_triangles(points) {
+                    polygon_outline(points, &mut polygon.outline);
+                    polygon_triangles(&mut polygon.outline, &mut polygon.triangles);
+                    for &triangle in &polygon.triangles {
                         emit(triangle, color);
                     }
                 }
@@ -840,6 +888,39 @@ fn circle_bounds(center: Point, radius: f32) -> Option<Rect> {
 mod tests {
     use super::*;
     use fret_render::IconId;
+
+    #[test]
+    fn legacy_polylines_only_recycle_within_budget_and_last_frame_demand() {
+        let mut painter = Painter2D::new();
+        let push_legacy = |painter: &mut Painter2D, points| {
+            painter.push(CanvasCmd::Polyline {
+                points,
+                stroke_width: 1.0,
+                color: Color::WHITE,
+                closed: false,
+            });
+        };
+        let large = RECYCLED_POLYLINE_BYTES / size_of::<Point>();
+        for _ in 0..3 {
+            for _ in 0..8 {
+                push_legacy(&mut painter, vec![[0.0, 0.0]; large / 2]);
+            }
+            push_legacy(&mut painter, vec![[0.0, 0.0]; large]);
+            painter.clear();
+            let bytes: usize = painter
+                .recycled_polylines
+                .iter()
+                .map(|points| points.capacity() * size_of::<Point>() + size_of::<Vec<Point>>())
+                .sum();
+            assert!(bytes > 0 && bytes <= RECYCLED_POLYLINE_BYTES);
+        }
+        push_legacy(&mut painter, vec![[0.0, 0.0]; 2]);
+        painter.clear();
+        assert_eq!(painter.recycled_polylines.len(), 1);
+        assert_eq!(painter.recycled_polylines[0].capacity(), 2);
+        painter.clear();
+        assert!(painter.recycled_polylines.is_empty());
+    }
 
     fn icon_ids(list: &DrawList) -> Vec<IconId> {
         list.icons().iter().map(Icon::id).collect()

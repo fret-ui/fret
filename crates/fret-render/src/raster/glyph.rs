@@ -1,5 +1,5 @@
 use crate::glyph::{GlyphMaskKind, GlyphMaskMeta};
-use crate::{Affine2d, GlyphKey, PositionedGlyph, Rect, SnapMode};
+use crate::{Affine2d, GlyphKey, PixelSnap, PositionedGlyph, Rect, SnapMode};
 
 /// Largest default raster extent, excluding the transparent atlas filter border.
 pub const MAX_MASK_EXTENT: u32 = 1022;
@@ -83,6 +83,25 @@ impl GlyphRaster {
         }
         let octave = zoom.clamp(0.25, f32::from(MAX_GLYPH_Q4)).log2();
         ((octave * 4.0).round() * 0.25).exp2()
+    }
+
+    /// Returns the icon's raster bounds, placement bounds, and physical raster density.
+    /// During zoom, quarter-octave density buckets reuse masks while placement stays snapped.
+    pub fn icon_bounds(self, fitted: Rect, snap: Option<PixelSnap>) -> (Rect, Rect, [f32; 2]) {
+        let Some(snap) = snap else {
+            return (fitted, fitted, [self.scale * self.zoom; 2]);
+        };
+        let placement = snap.rect(fitted);
+        let density = snap.density();
+        if density == [self.scale; 2] {
+            (placement, placement, density)
+        } else {
+            (
+                fitted,
+                placement,
+                density.map(|axis| self.scale * Self::zoom_bucket(axis / self.scale)),
+            )
+        }
     }
 
     /// Quantizes a pen position and stroke in physical pixels before rasterization.

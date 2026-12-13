@@ -97,6 +97,7 @@ impl Scene {
         let surface = setup.logical_extent();
         let mut stats = CpuFrameStats::default();
         for (index, command) in setup.list.commands().iter().enumerate() {
+            validate_paint(setup.list, command)?;
             let space = self.transforms.last().copied().flatten();
             let clip = self.clip_stack.last().copied();
             let clip_bounds = clip.map_or(setup.extent, |id| self.clips[id].bounds);
@@ -226,6 +227,9 @@ impl Scene {
                         parent.seeded |= seeded && parent.mode == BlendMode::SrcOver;
                     }
                 }
+                DrawCmd::CustomMaterial {
+                    vertex_count: 0, ..
+                } => {}
                 _ if visible => {
                     if let Some(space) = space {
                         self.draw(
@@ -517,6 +521,44 @@ impl Scene {
         }
         coverage
     }
+}
+
+fn validate_paint(list: &DrawList, command: &DrawCmd) -> Result<(), CpuRenderError> {
+    match *command {
+        DrawCmd::SdfQuad {
+            paint: Some(id), ..
+        } => {
+            let paint = list.quad_paint(id).ok_or(CpuRenderError::InvalidDrawList)?;
+            if paint
+                .decoration
+                .is_some_and(|id| list.decoration(id).is_none())
+                || list.quad_gradient(id).is_some_and(|index| {
+                    list.paint_payloads()
+                        .and_then(|rows| rows.gradient(index))
+                        .is_none()
+                })
+            {
+                return Err(CpuRenderError::InvalidDrawList);
+            }
+        }
+        DrawCmd::Sprite {
+            paint: Some(id), ..
+        }
+        | DrawCmd::ExternalTexture {
+            paint: Some(id), ..
+        } if list.texture_paint(id).is_none()
+            || (matches!(command, DrawCmd::Sprite { .. })
+                && list.texture_bg_image(id).is_some_and(|image| {
+                    list.paint_payloads()
+                        .and_then(|rows| rows.bg_image(image.index))
+                        .is_none()
+                })) =>
+        {
+            return Err(CpuRenderError::InvalidDrawList);
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 impl Setup<'_> {

@@ -190,7 +190,15 @@ impl PlatformWindowSeam for dyn Window + '_ {
                     result => return result.is_ok(),
                 }
             }
-            ImeUpdate::Disable => ImeRequest::Disable,
+            ImeUpdate::Disable => {
+                return match self.request_ime_update(ImeRequest::Disable) {
+                    Ok(()) | Err(ImeRequestError::NotEnabled) => true,
+                    Err(error) => {
+                        eprintln!("Failed to disable native IME: {error}");
+                        false
+                    }
+                };
+            }
             ImeUpdate::CursorArea(rect) => ImeRequest::Update(area(rect)),
             #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
             ImeUpdate::Surrounding {

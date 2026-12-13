@@ -10,7 +10,7 @@ use fret_core::{
 use fret_data::DataStore;
 use winit::{data_transfer::DataTransferId, dpi::PhysicalPosition, event_loop::AsyncRequestSerial};
 
-use super::FileDrag;
+use super::{FileDrag, FileHover};
 use crate::SurfaceId;
 use crate::session::driver::FileDropTarget;
 use crate::session::input::surface_input;
@@ -78,7 +78,7 @@ fn native_file_batch_drops_every_path_at_the_release_point_in_logical_pixels() {
     files.begin(id, request, Some(PhysicalPosition::new(240.0, 60.0)));
     files.received(id, request, || Ok(paths.to_vec()));
     let point = metrics.logical(files.cursor().unwrap().into());
-    let hover = files.drain_hover(Some(point)).unwrap();
+    let hover = files.drain_hover(Some(point)).unwrap().into_event();
     assert_eq!(
         hover,
         InputEvent::ExternalFileHover {
@@ -109,7 +109,10 @@ fn native_file_batch_drops_every_path_at_the_release_point_in_logical_pixels() {
         dispatch(&mut ui, &mut text, metrics, event).target,
         Some(zone)
     );
-    assert_eq!(files.drain_hover(None), Some(InputEvent::ExternalFileLeave));
+    assert_eq!(
+        files.drain_hover(None).map(FileHover::into_event),
+        Some(InputEvent::ExternalFileLeave)
+    );
     assert!(!files.pending());
     let actions = ui.tree.drain_actions().collect::<Vec<_>>();
     assert_eq!(
@@ -138,7 +141,7 @@ fn native_file_leave_clears_the_hover_without_dropping() {
     let request = AsyncRequestSerial::get();
     files.begin(id, request, Some(PhysicalPosition::new(36.0, 54.0)));
     files.received(id, request, || Ok(paths.to_vec()));
-    let hover = files.drain_hover(Some([12.0, 18.0])).unwrap();
+    let hover = files.drain_hover(Some([12.0, 18.0])).unwrap().into_event();
     assert_eq!(
         dispatch(&mut ui, &mut text, metrics, hover).target,
         Some(zone)
@@ -146,7 +149,7 @@ fn native_file_leave_clears_the_hover_without_dropping() {
     assert!(ui.tree.pseudo_state(zone).contains(PseudoState::DRAG_OVER));
 
     files.leave_offer(id);
-    let leave = files.drain_hover(None).unwrap();
+    let leave = files.drain_hover(None).unwrap().into_event();
     assert_eq!(leave, InputEvent::ExternalFileLeave);
     let _ = dispatch(&mut ui, &mut text, metrics, leave);
     assert!(!ui.tree.pseudo_state(zone).contains(PseudoState::DRAG_OVER));

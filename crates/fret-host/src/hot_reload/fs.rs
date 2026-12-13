@@ -4,7 +4,7 @@ use std::fmt::Debug;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -24,6 +24,9 @@ const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_LINK_HOPS: usize = 40;
 const RETRY_DELAYS_MS: [u64; 5] = [16, 32, 64, 128, 256];
 const ERROR_SHARING_VIOLATION: i32 = 32;
+const MAX_WATCH_PATHS: usize = 256;
+const WATCH_OVERFLOW: u8 = 1;
+const WATCH_ERROR_DROPPED: u8 = 2;
 
 records! {
     /// Failure to open or watch an asset directory.
@@ -549,6 +552,8 @@ pub struct FsAssetProvider {
     #[cfg(target_os = "macos")]
     atomic_save: Option<atomic_save::AtomicSaveWatch>,
     events: Receiver<notify::Result<Event>>,
+    watch_overflow: Arc<AtomicU8>,
+    watch_paths: HashSet<PathBuf>,
     wake: Arc<Wake>,
     timer: RetryTimer,
     retries: HashMap<AssetUri, Retry>,
@@ -561,6 +566,34 @@ pub struct FsAssetProvider {
 
 trait AssetWatcher: Watcher + Send + Debug {}
 impl<W: Watcher + Send + Debug> AssetWatcher for W {}
+
+fn queue_watch_event(
+    send: &mpsc::SyncSender<notify::Result<Event>>,
+    overflow: &AtomicU8,
+    wake: &Wake,
+    result: notify::Result<Event>,
+) {
+    if result
+        .as_ref()
+        .is_ok_and(|event| event.paths.len() > MAX_WATCH_PATHS)
+    {
+        overflow.fetch_or(WATCH_OVERFLOW, Ordering::Release);
+    } else {
+        match send.try_send(result) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(event)) => {
+                let flag = if event.is_err() {
+                    WATCH_ERROR_DROPPED
+                } else {
+                    WATCH_OVERFLOW
+                };
+                overflow.fetch_or(flag, Ordering::Release);
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => return,
+        }
+    }
+    wake.request();
+}
 
 impl FsAssetProvider {
     pub fn new(root: impl AsRef<Path>) -> Result<Self, FsAssetError> {
@@ -665,15 +698,15 @@ impl FsAssetProvider {
     ) -> Result<Self, FsAssetError> {
         let root = directory(root)?;
         let watcher_wake = Arc::clone(&wake);
-        let (send, events) = mpsc::channel();
+        let (send, events) = mpsc::sync_channel(MAX_WATCH_PATHS);
+        let watch_overflow = Arc::new(AtomicU8::new(0));
+        let overflow = Arc::clone(&watch_overflow);
         let config = config
             .with_follow_symlinks(false)
             .with_event_kinds(EventKindMask::CORE | EventKindMask::ACCESS_CLOSE);
         let mut watcher = W::new(
             move |result: notify::Result<Event>| {
-                if send.send(result).is_ok() {
-                    watcher_wake.request();
-                }
+                queue_watch_event(&send, &overflow, &watcher_wake, result);
             },
             config,
         )?;
@@ -688,6 +721,8 @@ impl FsAssetProvider {
             #[cfg(target_os = "macos")]
             atomic_save: None,
             events,
+            watch_overflow,
+            watch_paths: HashSet::new(),
             wake,
             timer,
             retries: HashMap::new(),
@@ -800,25 +835,46 @@ impl FsAssetProvider {
     ) -> AssetChanges {
         self.wake.begin_poll();
         let mut errors = std::mem::take(&mut self.watch_errors);
-        let mut paths = HashSet::new();
-        let mut rescan = false;
+        let paths = &mut self.watch_paths;
+        paths.clear();
+        let overflow = self.watch_overflow.swap(0, Ordering::AcqRel);
+        let mut rescan = overflow != 0;
+        if overflow & WATCH_ERROR_DROPPED != 0 {
+            errors.push(notify::Error::generic(
+                "Asset watcher errors were dropped because the event queue was full",
+            ));
+        }
         #[cfg(target_os = "macos")]
         if let Some(watch) = &self.atomic_save
             && watch.take_changed()
         {
             paths.insert(self.root.clone());
         }
-        for event in self.events.try_iter() {
+        let mut drained = 0;
+        for event in self.events.try_iter().take(MAX_WATCH_PATHS) {
+            drained += 1;
             match event {
                 Ok(event) => {
-                    rescan |= event.paths.is_empty();
-                    paths.extend(event.paths.iter().map(|path| watch_key(path)));
+                    rescan |= event.need_rescan() || event.paths.is_empty();
+                    if rescan {
+                        continue;
+                    }
+                    for path in event.paths.iter().map(|path| watch_key(path)) {
+                        if paths.len() == MAX_WATCH_PATHS && !paths.contains(&path) {
+                            rescan = true;
+                            break;
+                        }
+                        paths.insert(path);
+                    }
                 }
                 Err(error) => {
                     rescan = true;
                     errors.push(error);
                 }
             }
+        }
+        if drained == MAX_WATCH_PATHS {
+            self.wake.request();
         }
         let now = now();
         if rescan || !paths.is_empty() || self.retries.values().any(|retry| retry.deadline <= now) {

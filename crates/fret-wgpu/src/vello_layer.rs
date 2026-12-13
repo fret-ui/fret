@@ -121,6 +121,8 @@ pub struct VelloLayerRenderer {
     backend: Option<Box<Backend>>,
     conversion: TargetConversion,
     layers: FxHashMap<VelloLayerId, CachedLayer>,
+    pending: FxHashMap<VelloLayerId, Option<CachedLayer>>,
+    in_place_writes: FxHashSet<VelloLayerId>,
 }
 
 impl VelloLayerRenderer {
@@ -132,16 +134,18 @@ impl VelloLayerRenderer {
             backend: None,
             conversion: TargetConversion::default(),
             layers: FxHashMap::default(),
+            pending: FxHashMap::default(),
+            in_place_writes: FxHashSet::default(),
         }
     }
 
     /// Begins recording a batch of layers into one caller-owned encoder.
     pub fn begin_prepass(&mut self) -> VelloPrepass<'_> {
         VelloPrepass {
+            pending: std::mem::take(&mut self.pending),
+            in_place_writes: std::mem::take(&mut self.in_place_writes),
             renderer: self,
             used_backend: false,
-            pending: FxHashMap::default(),
-            in_place_writes: FxHashSet::default(),
             aborted: false,
         }
     }
@@ -174,6 +178,8 @@ impl VelloLayerRenderer {
     pub fn reset_and_shrink(&mut self) -> Vec<VelloLayerId> {
         let ids = self.clear();
         self.layers.shrink_to_fit();
+        self.pending.shrink_to_fit();
+        self.in_place_writes.shrink_to_fit();
         self.backend = None;
         self.conversion = TargetConversion::default();
         ids
@@ -447,6 +453,8 @@ impl Drop for VelloPrepass<'_> {
             }
         }
         self.pending.clear();
+        self.renderer.pending = std::mem::take(&mut self.pending);
+        self.renderer.in_place_writes = std::mem::take(&mut self.in_place_writes);
         self.renderer.conversion.finish_batch();
     }
 }

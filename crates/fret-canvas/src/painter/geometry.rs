@@ -225,11 +225,12 @@ pub(super) fn grid_axis(
     }
 }
 
-pub(super) fn polygon_outline(points: &[Point]) -> Vec<Point> {
+pub(super) fn polygon_outline(points: &[Point], polygon: &mut Vec<Point>) {
+    polygon.clear();
     if bounds(points).is_none() {
-        return Vec::new();
+        return;
     }
-    let mut polygon = points.to_vec();
+    polygon.extend_from_slice(points);
     polygon.dedup();
     if polygon.first() == polygon.last() {
         polygon.pop();
@@ -251,26 +252,25 @@ pub(super) fn polygon_outline(points: &[Point]) -> Vec<Point> {
             index += 1;
         }
     }
-    polygon
 }
 
-pub(super) fn polygon_triangles(points: &[Point]) -> Vec<[Point; 3]> {
-    let mut polygon = polygon_outline(points);
+pub(super) fn polygon_triangles(polygon: &mut Vec<Point>, triangles: &mut Vec<[Point; 3]>) {
+    triangles.clear();
     if polygon.len() < 3 {
-        return Vec::new();
+        return;
     }
     let area: f64 = polygon[1..]
         .windows(2)
         .map(|edge| turn(polygon[0], edge[0], edge[1]))
         .sum();
     if area == 0.0 {
-        return Vec::new();
+        return;
     }
     if area < 0.0 {
         polygon.reverse();
     }
 
-    let mut triangles = Vec::with_capacity(polygon.len() - 2);
+    triangles.reserve(polygon.len() - 2);
     while polygon.len() > 3 {
         let ear = (0..polygon.len()).find_map(|index| {
             let (prev, next) = neighbors(index, polygon.len());
@@ -287,13 +287,13 @@ pub(super) fn polygon_triangles(points: &[Point]) -> Vec<[Point; 3]> {
                 .then_some((index, [first, second, third]))
         });
         let Some((index, triangle)) = ear else {
-            return Vec::new();
+            triangles.clear();
+            return;
         };
         triangles.push(triangle);
         polygon.remove(index);
     }
     triangles.push([polygon[0], polygon[1], polygon[2]]);
-    triangles
 }
 
 fn neighbors(index: usize, len: usize) -> (usize, usize) {

@@ -25,9 +25,13 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use super::super::docking::DockContainer;
 #[cfg(feature = "vello")]
 use super::super::gpu::VectorFrame;
-use super::super::window::{NativeWindow, live_window};
+use super::super::window::{NativeWindow, PLATFORM_RETRY_DELAY, live_window};
 #[cfg(feature = "backend-wgpu")]
-use super::super::{DeviceErrorState, gpu::gpu_error, window::WindowGpu};
+use super::super::{
+    DeviceErrorState,
+    gpu::gpu_error,
+    window::{SurfaceSchedule, WindowGpu},
+};
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 use super::super::{FrameRequests, SurfacePaintIdentity};
 use super::super::{HostApp, HostError, HostSession, HostedSurface, Surfaces};
@@ -188,6 +192,14 @@ fn compose_dock<A: HostApp>(
     list.clear();
     list.set_font_scope(text.font_scope());
     let mapping = window.coordinates.mapping();
+    #[cfg(feature = "backend-cpu")]
+    let track_damage = window.cpu.is_some();
+    #[cfg(feature = "backend-cpu")]
+    let mut chrome = track_damage.then(|| {
+        dock.cpu_damage
+            .begin(window.dock_mapping == Some(mapping), list.font_scope());
+        std::mem::take(dock.cpu_damage.chrome())
+    });
     let mut siblings = Vec::new();
     let palette =
         DockPalette::from_environment(window.environment.theme, window.environment.high_contrast);
@@ -202,6 +214,8 @@ fn compose_dock<A: HostApp>(
                 floating: &surface.layout().contained,
                 scale: mapping.scale(),
                 palette,
+                #[cfg(feature = "backend-cpu")]
+                chrome: chrome.as_mut(),
                 pane: |pane: fret_dockspace::PanePlacement,
                        list: &mut DrawList,
                        text: &mut TextLayoutCache| {
@@ -211,6 +225,12 @@ fn compose_dock<A: HostApp>(
                         .ok_or(HostError::MissingSurface(surface))?;
                     #[cfg(feature = "devtools")]
                     ui.inspector.clear_batches(&mut ui.tree, ui.root);
+                    #[cfg(feature = "backend-cpu")]
+                    let previous_revision = ui.list.revision();
+                    #[cfg(feature = "backend-cpu")]
+                    if track_damage {
+                        ui.paint_cache.enable_damage_tracking();
+                    }
                     let _ = ui.tree.take_anim_frame_request();
                     if window.active == Some(surface) {
                         window.caret_clock.tick(ui, now);
@@ -226,6 +246,26 @@ fn compose_dock<A: HostApp>(
                         let frame = finish_surface_frame(ui, surface, input, clock, text, app)?;
                         Ok::<_, HostError>((frame, requests))
                     })?;
+                    #[cfg(feature = "backend-cpu")]
+                    if track_damage {
+                        let revision = ui.list.revision();
+                        dock.cpu_damage.pane(
+                            pane,
+                            ui.paint_identity(surface),
+                            previous_revision,
+                            &ui.list,
+                            cpu_frame_damage(
+                                ui,
+                                frame,
+                                input.force_extract
+                                    || !frame.repainted && revision != previous_revision,
+                            ),
+                        );
+                    }
+                    if ui.list.font_scope().namespace == list.font_scope().namespace {
+                        // The host's resolver keeps issued font IDs live across revisions.
+                        list.set_font_scope(ui.list.font_scope());
+                    }
                     compose_pane(list, &ui.list, pane, |id| {
                         #[cfg(feature = "backend-wgpu")]
                         {
@@ -245,8 +285,17 @@ fn compose_dock<A: HostApp>(
             },
         )
     });
+    list.set_font_scope(text.font_scope());
+    #[cfg(feature = "backend-cpu")]
+    if track_damage {
+        dock.cpu_damage.finish_fonts(list.font_scope());
+    }
     dock.list = list;
     dock.titles = titles;
+    #[cfg(feature = "backend-cpu")]
+    if let Some(chrome) = chrome {
+        *dock.cpu_damage.chrome() = chrome;
+    }
     #[cfg(feature = "backend-wgpu")]
     {
         dock.slot_placements = slots;
@@ -400,8 +449,12 @@ struct SubmittedWindow {
 }
 
 #[cfg(feature = "backend-wgpu")]
-fn recorded_frame(pass: &UiPassState, continuous: &mut bool) -> FrameStats {
-    *continuous |= pass.has_deferred_glyphs();
+fn recorded_frame(
+    pass: &UiPassState,
+    schedule: &mut SurfaceSchedule,
+    continuous: &mut bool,
+) -> FrameStats {
+    *continuous |= schedule.defer_glyphs(pass.glyph_atlas_pressure(), Instant::now());
     pass.last_stats()
 }
 
@@ -1221,7 +1274,11 @@ impl<A: HostApp> Driver<A> {
         };
         #[cfg(not(feature = "devtools"))]
         let _ = submitted;
-        let stats = recorded_frame(&graphics.pass, &mut continuous);
+        let stats = recorded_frame(
+            &graphics.pass,
+            &mut window.surface_schedule,
+            &mut continuous,
+        );
         if gpu.errors.is_lost() {
             return Ok(());
         }
@@ -1432,11 +1489,25 @@ impl<A: HostApp> Driver<A> {
             cpu.sync_uploads(&host.rendering.uploads)?;
             #[cfg(feature = "devtools")]
             let upload = upload_start.elapsed();
+            let mut damage = dock.cpu_damage.finish(window.coordinates.mapping());
+            if host
+                .rendering
+                .uploads
+                .has_updates_for(&dock.list, window.texture_revision)
+                || !damage.is_empty()
+                    && dock
+                        .list
+                        .commands()
+                        .iter()
+                        .any(|cmd| matches!(cmd, fret_render::DrawCmd::BackdropBlur { .. }))
+            {
+                damage = DamageRegion::FULL;
+            }
             let frame = PresentFrame {
                 list: &dock.list,
                 size: window.coordinates.pixels,
                 scale_factor: window.coordinates.scale() as f32,
-                damage: DamageRegion::FULL,
+                damage,
                 fonts: &host.text,
             };
             let stats = window
@@ -1444,6 +1515,7 @@ impl<A: HostApp> Driver<A> {
                 .as_mut()
                 .ok_or(HostError::WindowUnavailable(HostWindowId::PRIMARY))?
                 .present(cpu, None, window.options.clear_color, frame, || true)?;
+            dock.cpu_damage.commit();
             schedule_cpu_sim(window, continuous);
             if stats.is_some() {
                 window.texture_revision = host.rendering.uploads.revision();
@@ -1465,7 +1537,7 @@ impl<A: HostApp> Driver<A> {
                     }
                 }
             }
-            Ok(stats.map(|stats| (PresentedFrame::Cpu(Some(stats)), siblings)))
+            Ok(Some((PresentedFrame::Cpu(stats), siblings)))
         })
     }
 
@@ -1584,7 +1656,11 @@ impl<A: HostApp> Driver<A> {
             };
             #[cfg(not(feature = "devtools"))]
             let _ = submitted;
-            let stats = recorded_frame(&graphics.pass, &mut continuous);
+            let stats = recorded_frame(
+                &graphics.pass,
+                &mut window.surface_schedule,
+                &mut continuous,
+            );
             if gpu.errors.is_lost() {
                 return Ok(None);
             }
@@ -1652,7 +1728,7 @@ impl<A: HostApp> Driver<A> {
             return Ok(());
         };
         let dock = self.session.dock.as_mut().ok_or(HostError::Dock)?;
-        dock.commit_presentation(solved.clone(), mapping)?;
+        dock.commit_presentation(solved, mapping)?;
         let closing: Vec<_> = dock.closing.iter().copied().collect();
         let Some(window) = live_window(&mut self.session.windows, id) else {
             return Ok(());
@@ -1663,7 +1739,14 @@ impl<A: HostApp> Driver<A> {
             return Ok(());
         };
         window.reveal();
-        self.app.dock_presented(id, &solved);
+        if let Some(presentation) = self
+            .session
+            .dock
+            .as_ref()
+            .and_then(|dock| dock.presented.as_ref())
+        {
+            self.app.dock_presented(id, &presentation.surface);
+        }
         for surface in closing {
             self.cancel_pane_captures(event_loop, surface);
             if self.session.exiting || live_window(&mut self.session.windows, id).is_none() {
@@ -1944,7 +2027,7 @@ impl<A: HostApp> Driver<A> {
             return Ok(());
         }
         if self.gpu_recovery.deadline().is_none()
-            && let Some(device) = self.session.lost_gpu().cloned()
+            && let Some(device) = self.session.rendering.recoverable_gpu().cloned()
         {
             for (&id, window) in &mut self.session.windows {
                 window.clear_compositor_layers(id, &mut self.app);
@@ -1983,8 +2066,12 @@ impl<A: HostApp> Driver<A> {
                     .take()
                     .filter(|candidate| candidate.is_lost())
                     .unwrap_or(device);
-                self.gpu_recovery
-                    .schedule(device, Instant::now(), &reason)?;
+                if device.is_destroyed() {
+                    self.session.rendering.recovery_observer = Some(device);
+                } else {
+                    self.gpu_recovery
+                        .schedule(device, Instant::now(), &reason)?;
+                }
             }
         }
         Ok(())
@@ -2022,17 +2109,12 @@ impl<A: HostApp> Driver<A> {
         {
             let _ = self.cancel_dock_pointer(event_loop, HostWindowId::PRIMARY);
         }
-        let blocked_ime: Vec<_> = self
-            .session
-            .windows
-            .iter()
-            .filter_map(|(&id, window)| {
-                (!self.session.popup_route_is_live(id)
-                    || modal
-                        .is_some_and(|lock| lock.blocks_target(&self.session, id, window.active)))
-                .then_some(id)
-            })
-            .collect();
+        let mut blocked_ime = std::mem::take(&mut self.window_ids);
+        blocked_ime.extend(self.session.windows.iter().filter_map(|(&id, window)| {
+            (!self.session.popup_route_is_live(id)
+                || modal.is_some_and(|lock| lock.blocks_target(&self.session, id, window.active)))
+            .then_some(id)
+        }));
         let now = Instant::now();
         if self
             .session
@@ -2047,6 +2129,7 @@ impl<A: HostApp> Driver<A> {
             .dock
             .as_ref()
             .and_then(|dock| dock.a11y.next_scroll_update);
+        let mut retry_platform_release = false;
         for (&id, window) in &mut host.windows {
             if !(window.retiring || id == HostWindowId::PRIMARY && host.dock.is_some()) {
                 let next = flush_window_semantics(
@@ -2068,7 +2151,13 @@ impl<A: HostApp> Driver<A> {
                 window.validate_ime_session(ui);
             }
             window.finish_ime_event_batch();
+            if !window.retiring {
+                retry_platform_release |=
+                    window.retry_capture_release() || window.ime_disable_pending();
+            }
         }
+        blocked_ime.clear();
+        self.window_ids = blocked_ime;
         #[cfg(feature = "backend-wgpu")]
         if let Some(gpu) = &mut self.session.rendering.gpu {
             gpu.recall_staging();
@@ -2128,6 +2217,7 @@ impl<A: HostApp> Driver<A> {
             .chain(dock_timer)
             .chain(a11y_deadline)
             .chain(raw_release_deadline)
+            .chain(retry_platform_release.then(|| now + PLATFORM_RETRY_DELAY))
             .chain(self.session.shutdown_deadline)
             .min();
         let modal = self.session.modal_input_lock();
@@ -2181,6 +2271,10 @@ impl<A: HostApp> Driver<A> {
                     continue;
                 }
             }
+            deadline = deadline
+                .into_iter()
+                .chain(window.ime_enable_wake(now))
+                .min();
             let surface = |id| host.surfaces.get(&id).map(|(ui, _)| ui.as_ref());
             let (timer_due, timer_deadline) = if id == HostWindowId::PRIMARY
                 && let Some(dock) = &host.dock

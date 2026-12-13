@@ -2,12 +2,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
-#[cfg(any(
-    feature = "backend-wgpu",
-    all(feature = "backend-cpu", feature = "devtools")
-))]
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use accesskit_xplat::Adapter;
 use fret_core::{CursorIcon, LockOwner, SurfaceMapping};
@@ -52,7 +47,7 @@ pub(super) use pointer::{
 };
 pub(super) use presenter::WindowOptions;
 #[cfg(feature = "backend-wgpu")]
-pub(super) use presenter::{WindowGpu, configuration_error_was_reported};
+pub(super) use presenter::{SurfaceSchedule, WindowGpu, configuration_error_was_reported};
 use window_seam::CaretClock;
 pub use window_seam::CursorGrab;
 pub(super) use window_seam::PlatformWindowSeam;
@@ -61,6 +56,8 @@ pub use window_seam::SurfaceCoordinates;
 pub(super) use window_seam::apply_cursor_lock;
 pub(super) use window_seam::surface_origin;
 pub(super) use window_seam::wait_until;
+
+pub(super) const PLATFORM_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 records! {
     pub(super) struct NativeWindow {
@@ -518,8 +515,10 @@ impl NativeWindow {
             return !request;
         }
         if !request {
-            self.set_lock(LockOwner::None);
-            return true;
+            return self.set_lock(LockOwner::None);
+        }
+        if self.continuous_grab.release_pending() {
+            return false;
         }
         if self.scrub_mapping.is_some() && self.lock == LockOwner::None {
             return true;
@@ -548,29 +547,36 @@ impl NativeWindow {
         self.invalidate_ime_session();
     }
 
+    pub(super) fn retry_capture_release(&mut self) -> bool {
+        if !self.continuous_grab.release_pending() {
+            return false;
+        }
+        if !self
+            .continuous_grab
+            .end_in_window(self.window.as_ref(), &mut self.cursor)
+        {
+            return true;
+        }
+        self.window
+            .cursor_visible(self.effective_cursor() != CursorIcon::None);
+        false
+    }
+
     fn set_lock_with_cursor(&mut self, owner: LockOwner, hide_widget_cursor: bool) -> bool {
         let cursor = self.effective_cursor();
         if owner == LockOwner::None {
             self.scrub_mapping = None;
             self.scrub_press = None;
             self.lock_cursor_visible = true;
-            if self.continuous_grab.is_active() {
-                if let Some(restored) = self.continuous_grab.end(
-                    |mode| self.window.grab(mode),
-                    |pos| {
-                        self.window
-                            .warp_cursor(PhysicalPosition::new(pos[0], pos[1]))
-                    },
-                ) {
-                    self.cursor = Some(PhysicalPosition::new(restored[0], restored[1]));
-                }
-                self.lock = LockOwner::None;
-                self.window.cursor_visible(cursor != CursorIcon::None);
-                return true;
-            }
-            return self
-                .window
-                .release_pointer_capture(&mut self.lock, cursor != CursorIcon::None);
+            return self.continuous_grab.release_pointer_capture(
+                self.window.as_ref(),
+                &mut self.lock,
+                &mut self.cursor,
+                cursor != CursorIcon::None,
+            );
+        }
+        if self.continuous_grab.release_pending() {
+            return false;
         }
         if owner == LockOwner::FretWidget && self.lock == LockOwner::None {
             let mode = self.continuous_grab.begin(

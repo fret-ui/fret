@@ -11,6 +11,7 @@ use fret_core::{
 use crate::Preview;
 
 const INVALIDATION_LIMIT: usize = 512;
+const HIERARCHY_CANDIDATE_LIMIT: usize = 128;
 static INSPECTED_TREES: Mutex<BTreeMap<TreeId, TreeObservers>> = Mutex::new(BTreeMap::new());
 
 #[derive(Default)]
@@ -63,11 +64,42 @@ pub(crate) struct Observed {
     pub frames: u64,
     pub counters: Option<FrameCounters>,
     pub hierarchy_revision: u64,
-    pub hierarchy_candidates: BTreeSet<NodeId>,
+    hierarchy_candidates: Vec<NodeId>,
+    hierarchy_overflow: bool,
     pub selected: Option<OccupantId>,
     pub preview: Option<Preview>,
     pub collapsed: HashSet<OccupantId>,
     pub recent_invalidations: VecDeque<Invalidation>,
+}
+
+impl Observed {
+    fn note_hierarchy_change(&mut self, node: NodeId) {
+        if self.hierarchy_overflow || self.hierarchy_candidates.contains(&node) {
+            return;
+        }
+        if self.hierarchy_candidates.len() == HIERARCHY_CANDIDATE_LIMIT {
+            self.hierarchy_overflow = true;
+            self.hierarchy_candidates.clear();
+        } else {
+            self.hierarchy_candidates.push(node);
+        }
+    }
+
+    pub fn finish_hierarchy_changes(
+        &mut self,
+        is_subject: impl FnMut(NodeId) -> bool,
+        overflow_changed: impl FnOnce(&HashSet<OccupantId>) -> bool,
+    ) {
+        let changed = if std::mem::take(&mut self.hierarchy_overflow) {
+            overflow_changed(&self.collapsed)
+        } else {
+            self.hierarchy_candidates.iter().copied().any(is_subject)
+        };
+        if changed {
+            self.hierarchy_revision = self.hierarchy_revision.wrapping_add(1);
+        }
+        self.hierarchy_candidates.clear();
+    }
 }
 
 pub(crate) struct ObserverSlot(TreeId, NodeId);
@@ -178,7 +210,7 @@ impl UiObserver for Observer {
                 cause,
                 InvalidationCause::Topology | InvalidationCause::Semantics
             ) {
-                observed.hierarchy_candidates.insert(occupant.node);
+                observed.note_hierarchy_change(occupant.node);
             }
             if observed.recent_invalidations.len() == INVALIDATION_LIMIT {
                 observed.recent_invalidations.pop_front();
@@ -211,7 +243,7 @@ impl UiObserver for Observer {
                 .recent_invalidations
                 .retain(|event| event.occupant != occupant);
             if !observed.paused {
-                observed.hierarchy_candidates.insert(occupant.node);
+                observed.note_hierarchy_change(occupant.node);
             }
         });
         if let Some(previous) = &self.previous {

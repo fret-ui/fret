@@ -386,51 +386,54 @@ impl PerfHistory {
             return false;
         };
         let interval = last.frame - first.frame;
-        let mut points = Vec::new();
+        let inset = (stroke.width * 0.5).min(rect.width.min(rect.height) * 0.5);
+        let mut paint_run = |range: std::ops::Range<usize>| {
+            let len = range.len();
+            let mut points = self.frames.range(range).filter_map(|frame| {
+                let value = frame.duration(series)?;
+                let x = if interval == 0 {
+                    0.5
+                } else {
+                    (frame.frame - first.frame) as f64 / interval as f64
+                };
+                let y = value.as_secs_f64() / scale;
+                Some([
+                    rect.x + inset + (rect.width - 2.0 * inset) * x as f32,
+                    rect.y + inset + (rect.height - 2.0 * inset) * (1.0 - y as f32),
+                ])
+            });
+            if len == 1 {
+                if let Some(center) = points.next() {
+                    painter.push(CanvasCmd::Circle {
+                        center,
+                        radius: stroke.width * 0.5,
+                        fill_color: stroke.color,
+                        stroke: None,
+                    });
+                }
+            } else if len > 1 {
+                painter.push_polyline(points, stroke, false);
+            }
+        };
+        let mut start = None;
         let mut previous = None;
-        for frame in &self.frames {
-            if previous.is_some_and(|previous| frame.frame != previous + 1) {
-                paint_run(&mut points, stroke, painter);
+        for (index, frame) in self.frames.iter().enumerate() {
+            let present = frame.duration(series).is_some();
+            if (!present || previous.is_some_and(|previous| frame.frame != previous + 1))
+                && let Some(start) = start.take()
+            {
+                paint_run(start..index);
+            }
+            if present {
+                start.get_or_insert(index);
             }
             previous = Some(frame.frame);
-            let Some(value) = frame.duration(series) else {
-                paint_run(&mut points, stroke, painter);
-                continue;
-            };
-            let x = if interval == 0 {
-                0.5
-            } else {
-                (frame.frame - first.frame) as f64 / interval as f64
-            };
-            let y = value.as_secs_f64() / scale;
-            let inset = (stroke.width * 0.5).min(rect.width.min(rect.height) * 0.5);
-            points.push([
-                rect.x + inset + (rect.width - 2.0 * inset) * x as f32,
-                rect.y + inset + (rect.height - 2.0 * inset) * (1.0 - y as f32),
-            ]);
         }
-        paint_run(&mut points, stroke, painter);
+        if let Some(start) = start {
+            paint_run(start..self.frames.len());
+        }
         true
     }
-}
-
-fn paint_run(points: &mut Vec<[f32; 2]>, stroke: Stroke, painter: &mut Painter2D) {
-    match points.as_slice() {
-        [] => return,
-        &[center] => painter.push(CanvasCmd::Circle {
-            center,
-            radius: stroke.width * 0.5,
-            fill_color: stroke.color,
-            stroke: None,
-        }),
-        _ => painter.push(CanvasCmd::Polyline {
-            points: std::mem::take(points),
-            stroke_width: stroke.width,
-            color: stroke.color,
-            closed: false,
-        }),
-    }
-    points.clear();
 }
 
 #[cfg(test)]

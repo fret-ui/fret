@@ -1,7 +1,4 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{borrow::Cow, sync::Arc};
 
 use fret_data::{FieldKind, FieldMeta, UiValue, reflect::map_entry_path};
 use smol_str::{SmolStr, format_smolstr};
@@ -18,23 +15,27 @@ use crate::{
 impl InspectorController {
     /// Imports a fresh set of reflected fields and metadata. Drafts and folds live on the pane.
     pub fn refresh(&mut self, targets: &dyn InspectorTargets) {
-        let objects: Vec<_> = self
-            .targets()
-            .iter()
-            .map(|&id| {
-                let object = targets.resolve(id);
-                ReadTarget {
-                    id,
-                    object,
-                    schema: object.map(|object| object.schema()),
-                }
-            })
-            .collect();
-        let schemas: Vec<&fret_data::UiSchema> = objects
-            .iter()
-            .filter_map(|target| target.schema.as_deref())
-            .collect();
-        let intersected = intersect_schemas(&schemas);
+        let read = |id| {
+            let object = targets.resolve(id);
+            ReadTarget {
+                id,
+                object,
+                schema: object.map(|object| object.schema()),
+            }
+        };
+        match self.targets() {
+            [] => self.refresh_fields(&[]),
+            [id] => self.refresh_fields(&[read(*id)]),
+            ids => {
+                let objects: Vec<_> = ids.iter().copied().map(read).collect();
+                self.refresh_fields(&objects);
+            }
+        }
+    }
+
+    fn refresh_fields(&mut self, objects: &[ReadTarget<'_>]) {
+        let intersected =
+            intersect_schemas(objects.iter().filter_map(|target| target.schema.as_deref()));
         let id = intersected
             .as_ref()
             .map(|schema| SchemaId(schema.type_name.clone()));
@@ -42,30 +43,39 @@ impl InspectorController {
             self.retire_selection();
             self.schema = id;
         }
-        let previous = std::mem::take(&mut self.fields);
-        self.groups.clear();
         let Some(schema) = intersected else { return };
-        let mut active_keys = HashSet::new();
+        self.refresh_revision = self.refresh_revision.wrapping_add(1);
+        self.refresh_keys.clear();
+        let mut group_count = 0;
         for meta in &schema.fields {
             let group = GroupId(meta.category.clone().unwrap_or_default());
-            let path = meta.path.clone();
-            if let Some((_, fields)) = self.groups.iter_mut().find(|(id, _)| *id == group) {
-                fields.push(path);
+            let index = self
+                .groups
+                .iter()
+                .position(|(id, _)| *id == group)
+                .unwrap_or_else(|| {
+                    let index = self.groups.len();
+                    self.groups.push((group, Vec::new()));
+                    index
+                });
+            let index = if index >= group_count {
+                self.groups.swap(index, group_count);
+                self.groups[group_count].1.clear();
+                group_count += 1;
+                group_count - 1
             } else {
-                self.groups.push((group, vec![path]));
-            }
-            self.read_field(
-                meta.clone(),
-                Member::Field,
-                &objects,
-                &previous,
-                &mut active_keys,
-            );
+                index
+            };
+            self.groups[index].1.push(meta.path.clone());
+            self.read_field(meta.clone(), Member::Field, objects);
         }
+        self.groups.truncate(group_count);
+        self.fields
+            .retain(|_, field| field.refresh_revision == self.refresh_revision);
         self.drafts
             .retain(|(path, _), _| self.fields.contains_key(path));
         self.map.rows.retain(|id, row| {
-            active_keys.contains(id)
+            self.refresh_keys.contains(id)
                 || row.editing
                     && self.fields.get(&row.path).is_some_and(|field| {
                         matches!(payload_kind(&field.meta.kind), FieldKind::Map { .. })
@@ -73,55 +83,61 @@ impl InspectorController {
         });
     }
 
-    fn read_field(
-        &mut self,
-        meta: FieldMeta,
-        member: Member,
-        targets: &[ReadTarget<'_>],
-        previous: &HashMap<SmolStr, FieldSnapshot>,
-        active_keys: &mut HashSet<DraftId>,
-    ) {
+    fn read_field(&mut self, meta: FieldMeta, member: Member, targets: &[ReadTarget<'_>]) {
         let path = meta.path.clone();
-        let samples = targets.iter().map(|target| target.read(&meta)).collect();
-        let mut field = FieldSnapshot {
-            meta,
-            samples,
-            map_key: match member {
-                Member::Map(id) => Some(id),
-                _ => None,
-            },
-            list_index: match member {
-                Member::List(index) => Some(index),
-                _ => None,
-            },
-            children: Vec::new(),
-        };
+        let (mut samples, mut children, existed) = self.fields.remove(&path).map_or_else(
+            || (Vec::new(), Vec::new(), false),
+            |old| (old.samples, old.children, true),
+        );
+        let mut value_changed = samples.len() != targets.len();
+        for (index, target) in targets.iter().enumerate() {
+            let sample = target.read(&meta);
+            if let Some(previous) = samples.get_mut(index) {
+                value_changed |= previous.value != sample.value;
+                *previous = sample;
+            } else {
+                samples.push(sample);
+            }
+        }
+        samples.truncate(targets.len());
         // Reflection exposes positions and values but no item identities. Any changed list
         // snapshot can indicate that its indices now address different items.
-        if matches!(payload_kind(&field.meta.kind), FieldKind::List(_))
-            && let Some(old) = previous.get(&path)
-            && !old
-                .samples
-                .iter()
-                .map(|sample| &sample.value)
-                .eq(field.samples.iter().map(|sample| &sample.value))
-        {
+        if existed && value_changed && matches!(payload_kind(&meta.kind), FieldKind::List(_)) {
             self.retire_list_rows(&path);
         }
+        children.clear();
+        let mut field = FieldSnapshot {
+            refresh_revision: self.refresh_revision,
+            meta,
+            samples,
+            map_key: if let Member::Map(id) = member {
+                Some(id)
+            } else {
+                None
+            },
+            list_index: if let Member::List(index) = member {
+                Some(index)
+            } else {
+                None
+            },
+            children,
+        };
         let locked = field.read_only();
-        let children = self.members(&field);
-        for (mut child, member) in children {
+        let mut members = self.member_scratch.pop().unwrap_or_default();
+        self.members(&field, &mut members);
+        for (mut child, member) in members.drain(..) {
             child.read_only |= locked;
             if let Member::Map(id) = member {
-                active_keys.insert(id);
+                self.refresh_keys.insert(id);
             }
             field.children.push(child.path.clone());
-            self.read_field(child, member, targets, previous, active_keys);
+            self.read_field(child, member, targets);
         }
+        self.member_scratch.push(members);
         self.fields.insert(path, field);
     }
 
-    fn members(&mut self, field: &FieldSnapshot) -> Vec<(FieldMeta, Member)> {
+    fn members(&mut self, field: &FieldSnapshot, members: &mut Vec<(FieldMeta, Member)>) {
         let path = &field.meta.path;
         if matches!(field.meta.kind, FieldKind::Optional(_))
             && field.samples.iter().any(|sample| {
@@ -131,18 +147,15 @@ impl InspectorController {
                     .is_ok_and(|value| *value != UiValue::Null)
             })
         {
-            return Vec::new();
+            return;
         }
         match payload_kind(&field.meta.kind) {
-            FieldKind::Record(schema) => schema
-                .fields
-                .iter()
-                .cloned()
-                .map(|mut meta| {
+            FieldKind::Record(schema) => {
+                members.extend(schema.fields.iter().cloned().map(|mut meta| {
                     meta.path = format_smolstr!("{path}.{}", meta.path);
                     (meta, Member::Field)
-                })
-                .collect(),
+                }))
+            }
             FieldKind::List(kind) => {
                 let common_len = field
                     .samples
@@ -157,28 +170,22 @@ impl InspectorController {
                     })
                     .min()
                     .unwrap_or(0);
-                (0..common_len)
-                    .map(|index| {
-                        let child = entry(
-                            format_smolstr!("{path}[{index}]"),
-                            format_smolstr!("{index}"),
-                            kind,
-                        );
-                        (child, Member::List(index))
-                    })
-                    .collect()
+                members.extend((0..common_len).map(|index| {
+                    let child = entry(
+                        format_smolstr!("{path}[{index}]"),
+                        format_smolstr!("{index}"),
+                        kind,
+                    );
+                    (child, Member::List(index))
+                }));
             }
             FieldKind::Map { value, .. } => {
-                let Some(maps) = field
+                let mut maps = field
                     .samples
                     .iter()
-                    .map(|sample| sample.value.as_ref().ok()?.as_object())
-                    .collect::<Option<Vec<_>>>()
-                else {
-                    return Vec::new();
-                };
-                let Some(first) = maps.first() else {
-                    return Vec::new();
+                    .map(|sample| sample.value.as_ref().ok()?.as_object());
+                let Some(Some(first)) = maps.next() else {
+                    return;
                 };
                 let existing: std::collections::HashMap<_, _> = self
                     .map
@@ -187,22 +194,26 @@ impl InspectorController {
                     .filter(|draft| draft.path == *path)
                     .filter_map(|draft| Some((draft.original.clone()?, draft.id)))
                     .collect();
-                first
-                    .keys()
-                    .filter(|key| maps[1..].iter().all(|map| map.contains_key(key.as_str())))
-                    .map(|key| {
-                        let draft = existing
-                            .get(key)
-                            .copied()
-                            .unwrap_or_else(|| self.map.add(path, Some(key.clone())));
-                        (
-                            entry(map_entry_path(path, key), key.clone(), value),
-                            Member::Map(draft),
-                        )
-                    })
-                    .collect()
+                members.extend(
+                    first
+                        .keys()
+                        .filter(|key| {
+                            maps.clone()
+                                .all(|map| map.is_some_and(|map| map.contains_key(key.as_str())))
+                        })
+                        .map(|key| {
+                            let draft = existing
+                                .get(key)
+                                .copied()
+                                .unwrap_or_else(|| self.map.add(path, Some(key.clone())));
+                            (
+                                entry(map_entry_path(path, key), key.clone(), value),
+                                Member::Map(draft),
+                            )
+                        }),
+                );
             }
-            _ => Vec::new(),
+            _ => {}
         }
     }
 
@@ -459,8 +470,8 @@ impl InspectorController {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Member {
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Member {
     Field,
     List(usize),
     Map(DraftId),
@@ -493,16 +504,15 @@ fn stale_draft() -> WriteRejection {
 /// Homogeneous selections pass through unchanged; heterogeneous selections (e.g. `Light` + `Mesh`)
 /// expose every shared field path whose reflected `FieldKind` intersects cleanly, with conservative
 /// bounds and read-only aggregation and a deterministic composite `type_name`.
-fn intersect_schemas(schemas: &[&fret_data::UiSchema]) -> Option<fret_data::UiSchema> {
-    let (&first, rest) = schemas.split_first()?;
-    if rest
-        .iter()
-        .all(|schema| schema.type_name == first.type_name && *schema == first)
-    {
-        return Some(first.clone());
+fn intersect_schemas<'a>(
+    mut schemas: impl Iterator<Item = &'a fret_data::UiSchema> + Clone,
+) -> Option<Cow<'a, fret_data::UiSchema>> {
+    let first = schemas.next()?;
+    if schemas.clone().all(|schema| schema == first) {
+        return Some(Cow::Borrowed(first));
     }
-    let mut names: Vec<&str> = schemas
-        .iter()
+    let mut names: Vec<&str> = std::iter::once(first)
+        .chain(schemas.clone())
         .map(|schema| schema.type_name.as_str())
         .collect();
     names.sort_unstable();
@@ -512,7 +522,7 @@ fn intersect_schemas(schemas: &[&fret_data::UiSchema]) -> Option<fret_data::UiSc
     for field in &first.fields {
         let mut merged = field.clone();
         let mut present_in_all = true;
-        for other in rest {
+        for other in schemas.clone() {
             let Some(candidate) = other.fields.iter().find(|f| f.path == field.path) else {
                 present_in_all = false;
                 break;
@@ -527,7 +537,7 @@ fn intersect_schemas(schemas: &[&fret_data::UiSchema]) -> Option<fret_data::UiSc
             fields.push(merged);
         }
     }
-    Some(fret_data::UiSchema { type_name, fields })
+    Some(Cow::Owned(fret_data::UiSchema { type_name, fields }))
 }
 
 fn intersect_field(a: &FieldMeta, b: &FieldMeta) -> Option<FieldMeta> {
@@ -697,8 +707,8 @@ fn intersect_kind(a: &FieldKind, b: &FieldKind) -> Option<FieldKind> {
             })
         }
         (FieldKind::Record(a), FieldKind::Record(b)) => {
-            let schema = intersect_schemas(&[a, b])?;
-            (!schema.fields.is_empty()).then_some(FieldKind::Record(schema))
+            let schema = intersect_schemas([a, b].into_iter())?;
+            (!schema.fields.is_empty()).then(|| FieldKind::Record(schema.into_owned()))
         }
         _ => None,
     }

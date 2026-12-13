@@ -912,7 +912,7 @@ impl WgpuUiRenderer {
                 reuse.unwrap_or(PrepareFallbackReason::NoPreviousFrame),
             ),
             unresolved_font: false,
-            deferred_glyphs: false,
+            glyph_pressure: crate::GlyphAtlasPressure::None,
             viewport_size,
             pixel_extent,
             max_texture_dimension: self
@@ -1094,12 +1094,12 @@ impl WgpuUiRenderer {
             .atlas(&device, atlas)
             .inspect_err(|_| pins.clear())?;
         stats.deferred_glyph_rasters = atlas.deferred;
-        pass.deferred_glyphs = atlas.deferred != 0;
+        pass.glyph_pressure = atlas.pressure;
         if let Some(private) = private {
             uploads
                 .atlas(&device, private)
                 .inspect_err(|_| pins.clear())?;
-            pass.deferred_glyphs |= private.deferred != 0;
+            pass.glyph_pressure = pass.glyph_pressure.max(private.pressure);
         }
         self.pipelines
             .entry(target)
@@ -1284,6 +1284,9 @@ impl WgpuUiRenderer {
         }
         state.pipeline_pins = [Some(target), layer_target]
             .map(|key| key.map(|key| Arc::clone(self.pipeline_owners.entry(key).or_default())));
+        Arc::get_mut(&mut state.glyph_pins)
+            .expect("unique frame glyph pins")
+            .mark_prepared();
         state.prepared = Some(pass);
         state.last_stats = stats;
         state.observe_retained_capacity(&self.device);
@@ -1415,7 +1418,7 @@ impl WgpuUiRenderer {
             Reason::StagingNotSubmitted
         } else if frame.unresolved_font {
             Reason::UnresolvedFont
-        } else if frame.deferred_glyphs {
+        } else if state.has_deferred_glyphs() {
             Reason::DeferredGlyphs
         } else if frame.queue.as_ref() != uploads.queue() {
             Reason::UploadPathChanged
@@ -2019,6 +2022,90 @@ fn icon_raster_quota_converges_past_the_empty_cache_capacity() {
         }
     }
     panic!("the trailing visible icon did not reach the atlas");
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn changed_icon_prefix_retries_when_the_resumed_suffix_is_cached() {
+    use fret_render::{Color, Icon, IconPath, IconStyle, Rect};
+
+    let (adapter, device, queue) = super::noop_device();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+    renderer
+        .pipelines
+        .insert(target, renderer.shaders.pipelines(&device, target));
+    let mut state = renderer.create_pass_state();
+    let surface = UiSurface::Offscreen {
+        width: 24.0,
+        height: 24.0,
+        scale_factor: 1.0,
+    };
+    let bounds = Rect::new(0.0, 0.0, 24.0, 24.0);
+    let mut list = DrawList::new();
+    let filled = || Icon::new([IconPath::new("M0 0H24V24H0Z", IconStyle::Fill)]);
+    let cached_suffix = filled();
+    renderer.atlas.max_new_glyphs = 257;
+    for _ in 0..256 {
+        list.push_icon(
+            &Icon::new([IconPath::new("M48 48H52V52H48Z", IconStyle::Fill)]),
+            bounds,
+            Color::WHITE,
+        );
+    }
+    list.push_icon(&cached_suffix, bounds, Color::WHITE);
+    let warm = renderer
+        .prepare(&mut state, &queue, &list, target, surface)
+        .unwrap();
+    assert_eq!((warm.atlas_rasterizations, warm.glyph_instances), (257, 1));
+
+    renderer.atlas.max_new_glyphs = 1;
+    list.clear();
+    list.push_icon(&filled(), bounds, Color::WHITE);
+    list.push_icon(&filled(), bounds, Color::WHITE);
+    let limited = renderer
+        .prepare(&mut state, &queue, &list, target, surface)
+        .unwrap();
+    assert_eq!(
+        (limited.glyph_instances, limited.deferred_glyph_rasters),
+        (1, 1)
+    );
+
+    list.clear();
+    list.push_icon(&filled(), bounds, Color::WHITE);
+    list.push_icon(&cached_suffix, bounds, Color::WHITE);
+    let resumed = renderer
+        .prepare(&mut state, &queue, &list, target, surface)
+        .unwrap();
+    assert_eq!(
+        (
+            resumed.atlas_rasterizations,
+            resumed.glyph_instances,
+            resumed.deferred_glyph_rasters
+        ),
+        (0, 1, 1)
+    );
+    assert!(state.has_deferred_glyphs());
+    assert_eq!(
+        state.glyph_atlas_pressure(),
+        crate::GlyphAtlasPressure::WorkQuota
+    );
+
+    let complete = renderer
+        .prepare(&mut state, &queue, &list, target, surface)
+        .unwrap();
+    assert_eq!(
+        (complete.glyph_instances, complete.deferred_glyph_rasters),
+        (2, 0)
+    );
+    assert!(!state.has_deferred_glyphs());
+    let reused = renderer
+        .prepare(&mut state, &queue, &list, target, surface)
+        .unwrap();
+    assert_eq!(
+        (reused.glyph_instances, reused.atlas_rasterizations),
+        (2, 0)
+    );
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

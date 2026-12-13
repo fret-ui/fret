@@ -171,8 +171,7 @@ impl HostSession {
             Err(error) if self.windows.is_empty() && self.prefers_hardware_gpu() => {
                 // Release the GPU's window surface before initializing software presentation.
                 drop(window);
-                self.rendering.gpu = None;
-                self.rendering.instance = None;
+                self.release_gpu(false);
                 self.open_cpu_window(event_loop, attributes, options)
                     .map_err(|cpu| HostError::BackendStartup {
                         gpu: error.to_string(),

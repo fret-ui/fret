@@ -636,7 +636,8 @@ mod tests {
     }
 
     #[test]
-    fn warmed_native_perf_recording_allocates_zero_bytes_across_wraparound() {
+    fn warmed_native_perf_recording_and_sparkline_allocate_zero_bytes_across_wraparound() {
+        use fret_canvas::{Painter2D, Stroke};
         use fret_devtools::{TimingDevice, TimingSeries};
 
         let mut tree = UiTree::new();
@@ -661,18 +662,41 @@ mod tests {
                 Some(Ok(())),
             );
         };
-        sample(&mut inspector);
+        let warmup = 512;
+        for _ in 0..warmup {
+            sample(&mut inspector);
+        }
+        let mut painter = Painter2D::new();
+        let paint = |inspector: &HostInspector, painter: &mut Painter2D| {
+            let history = inspector.tools.perf_history().unwrap();
+            assert!(history.paint_sparkline(
+                TimingSeries {
+                    stage: TimingStage::Paint,
+                    device: TimingDevice::Cpu
+                },
+                fret_render::Rect::new(0.0, 0.0, 256.0, 32.0),
+                Stroke {
+                    width: 1.0,
+                    color: fret_render::Color::WHITE
+                },
+                painter,
+            ));
+            assert!(!painter.commands().is_empty());
+            painter.clear();
+        };
+        paint(&inspector, &mut painter);
 
         let allocations = allocation_counter::measure(|| {
             for _ in 0..2_000 {
                 sample(&mut inspector);
+                paint(&inspector, &mut painter);
             }
         });
         assert_eq!(allocations.bytes_total, 0);
         assert_eq!(allocations.count_total, 0);
 
         let history = inspector.tools.perf_history().unwrap();
-        assert_eq!(history.latest_frame(), Some(2_000));
+        assert_eq!(history.latest_frame(), Some(warmup + 1_999));
         for stage in [
             TimingStage::Bindings,
             TimingStage::Layout,
@@ -688,12 +712,42 @@ mod tests {
                     .is_some()
             );
         }
-        assert_eq!(history.attribution().subtree_hits, 4_002);
-        assert_eq!(history.attribution().renderer_prepare_hits, 2_001);
+        assert_eq!(history.attribution().subtree_hits, (warmup + 2_000) * 2);
+        assert_eq!(history.attribution().renderer_prepare_hits, warmup + 2_000);
         let histogram = inspector.latency.as_ref().unwrap();
         assert_eq!(histogram.len(), 1_000);
         assert_eq!(histogram.breached_count(), 1_000);
         assert_eq!(histogram.p99(), Some(18_000));
+    }
+
+    #[test]
+    fn repeat_polygon_tessellation_reuses_ear_clipping_storage() {
+        use fret_canvas::{CanvasCmd, Painter2D};
+
+        let mut painter = Painter2D::new();
+        painter.push(CanvasCmd::Polygon {
+            points: vec![
+                [0.0, 0.0],
+                [20.0, 0.0],
+                [20.0, 20.0],
+                [8.0, 8.0],
+                [0.0, 20.0],
+            ],
+            fill_color: fret_render::Color::WHITE,
+            stroke: None,
+        });
+        let mut triangles = Vec::new();
+        painter.tessellate(0.25, &mut triangles);
+        assert_eq!(triangles.len(), 3);
+        let expected = triangles.clone();
+        let allocations = allocation_counter::measure(|| {
+            for _ in 0..100 {
+                triangles.clear();
+                painter.tessellate(0.25, &mut triangles);
+                assert_eq!(triangles, expected);
+            }
+        });
+        assert_eq!(allocations.count_total, 0);
     }
 
     #[test]

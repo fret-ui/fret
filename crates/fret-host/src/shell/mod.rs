@@ -1364,6 +1364,8 @@ records! {
         clipboard: ClipboardService,
         #[cfg(target_os = "linux")]
         x11: files::X11,
+        #[cfg(feature = "backend-wgpu")]
+        gpu_wake: Option<crate::surface::DeviceWakeSubscription>,
         rendering: crate::surface::SurfaceRuntime,
         on_action: Option<crate::app_host::ActionHandler>,
         texture_wake_revision: u64,
@@ -1540,6 +1542,8 @@ impl HostSession {
                 clipboard: ClipboardService::default(),
                 #[cfg(target_os = "linux")]
                 x11: files::X11::default(),
+                #[cfg(feature = "backend-wgpu")]
+                gpu_wake: None,
                 proxy: None,
                 events: None,
                 #[cfg(feature = "backend-cpu")]

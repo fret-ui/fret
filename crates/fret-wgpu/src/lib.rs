@@ -18,6 +18,7 @@ mod submission;
 #[cfg(feature = "vello")]
 pub mod vello_layer;
 
+pub use atlas::GlyphAtlasPressure;
 pub use batch::BatchBreak;
 pub use fret_render::{AlphaMode, BatchBreakCounts, BatchBreakReason, ColorTransfer};
 pub use readback::{AsyncReadbackQueue, ReadbackError, ReadbackTicket, Rgba8Readback};
