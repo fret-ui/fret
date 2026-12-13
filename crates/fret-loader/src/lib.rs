@@ -16,6 +16,7 @@ pub mod error;
 pub mod expr_dag;
 pub mod host_bus;
 pub mod ink_and_text;
+pub mod rom_abi;
 pub mod schema;
 pub mod type_table;
 
@@ -27,5 +28,6 @@ pub use error::*;
 pub use expr_dag::*;
 pub use host_bus::*;
 pub use ink_and_text::*;
+pub use rom_abi::*;
 pub use schema::*;
 pub use type_table::*;

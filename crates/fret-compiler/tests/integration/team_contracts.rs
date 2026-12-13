@@ -2,8 +2,7 @@ use crate::support::{Bundle, compile};
 use fret_compiler::{
     CompileOutput, HostSlotPresence, MemoryPackageFs, ResolvedLintConfig, Severity, diff_app_abi,
 };
-use fret_loader::{BundleRole, SafeBytes, SectionKind};
-use fret_syntax::SyntaxKind as K;
+use fret_loader::{BundleRole, RomRecordTag, SafeBytes, SectionKind};
 
 fn app(source: &str, library: &str) -> CompileOutput {
     let mut fs = MemoryPackageFs::new();
@@ -75,7 +74,8 @@ export component App() {
         let bindings: Vec<_> = app_records(&output)
             .into_iter()
             .filter(|record| {
-                record.u16_le(0) == Some(K::FillArg as u16) && record.u16_le(18) == Some(2)
+                record.u16_le(0) == Some(RomRecordTag::FillArg as u16)
+                    && record.u16_le(18) == Some(2)
             })
             .map(|record| {
                 record
@@ -251,7 +251,7 @@ fn omitted_and_explicitly_empty_caption_bodies_stay_distinct_in_the_bundle() {
         let records = app_records(&output);
         let bodies: Vec<_> = records
             .iter()
-            .filter(|record| record.u16_le(0) == Some(K::NodeBody as u16))
+            .filter(|record| record.u16_le(0) == Some(RomRecordTag::NodeBody as u16))
             .collect();
         assert_eq!(bodies.len(), expected_children, "{call}");
         for body in bodies {

@@ -1,6 +1,5 @@
 use fret_compiler::{CompileOptions, CompileOutput, MemoryPackageFs, Severity, compile_package};
-use fret_loader::{BundleRole, SafeBytes, SectionKind};
-use fret_syntax::SyntaxKind;
+use fret_loader::{BundleRole, RomRecordTag, SafeBytes, SectionKind};
 
 use crate::support::Bundle;
 
@@ -880,7 +879,7 @@ fn rom_event_fields<'a>(bundle: &Bundle<'a>) -> Vec<(&'a str, Option<&'a str>, u
         for _ in 0..records {
             let refs = usize::from(rom.u16_le(offset + 2).unwrap());
             let words = usize::from(rom.u16_le(offset + 18).unwrap());
-            if rom.u16_le(offset) == Some(SyntaxKind::BindField as u16) && words != 0 {
+            if rom.u16_le(offset) == Some(RomRecordTag::BindField as u16) && words != 0 {
                 assert_eq!(words, 2);
                 let symbol = rom.u32_le(offset + 8).unwrap();
                 let name = (symbol != u32::MAX).then(|| string(symbol));

@@ -1,57 +1,19 @@
 use core::cmp::Ordering;
 
 use fret_core::layout::{Length, ViewportMetrics};
-use fret_loader::*;
+use fret_loader::{
+    expr_dag::*,
+    ink_and_text::{
+        LEN_TAG_DP, LEN_TAG_PX, LEN_TAG_REM, LEN_TAG_VH, LEN_TAG_VMAX, LEN_TAG_VMIN, LEN_TAG_VW,
+    },
+    type_table::*,
+};
 use fret_render::{Color, GradientStop, oklab_to_linear_srgb};
 
 use super::text::concat;
 use super::value::{Payload, Read, Scope};
 use super::{Operands, Register, ValSlot, VmFault, VmResult};
 
-// Mode numbers are shared with the compiler's canonical FlatExprDag emitter.
-const ADD: u16 = 0;
-const SUB: u16 = 1;
-const MUL: u16 = 2;
-const DIV: u16 = 3;
-const REM: u16 = 4;
-const NEG: u16 = 5;
-const NOT: u16 = 6;
-const LT: u16 = 7;
-const LE: u16 = 8;
-const GT: u16 = 9;
-const GE: u16 = 10;
-const RATIO: u16 = 13;
-const MIN: u16 = 14;
-const MAX: u16 = 15;
-const ABS: u16 = 16;
-const ROUND: u16 = 17;
-const FLOOR: u16 = 18;
-const CEIL: u16 = 19;
-const SIN: u16 = 20;
-const COS: u16 = 21;
-const ATAN2: u16 = 22;
-const NUMBER: u16 = 23;
-const PCT: u16 = 24;
-const CONCAT: u16 = 25;
-const LENGTH_TO_SIZE: u16 = 26;
-const LENGTH_TO_TRACK: u16 = 27;
-const LERP: u16 = 28;
-const INVERSE_LERP: u16 = 29;
-const REMAP: u16 = 30;
-const ARITH_SIZE_BASE: u16 = 32;
-
-const SIZE_FR: u16 = 0;
-const SIZE_FLEX_FIT: u16 = 1;
-const SIZE_MINMAX: u16 = 2;
-const SIZE_FIT_CONTENT: u16 = 3;
-const SIZE_TRACK_FR: u16 = 4;
-const SIZE_FROM_LENGTH: u16 = 5;
-const SIZE_REPEAT: u16 = 6;
-const ARITH_SIZE_END: u16 = ARITH_SIZE_BASE + SIZE_REPEAT;
-
-const COLOR_WITH_ALPHA: u16 = 1;
-const COLOR_LINEAR_RGBA: u16 = 2;
-const COLOR_SRGBA: u16 = 3;
 const LENGTH_PERCENT: u32 = 6;
 const MAX_TRACK_REPEAT: u8 = 64;
 const MAX_STOPS: usize = 8;
@@ -591,21 +553,21 @@ pub(super) fn arithmetic<'a>(
     let [_, _, mode] = x.op.operands;
     let a = x.arg(0)?;
     match mode {
-        ARITH_SIZE_BASE..=ARITH_SIZE_END => size(x, mode - ARITH_SIZE_BASE),
-        ADD..=REM | LT..=GE => {
+        ARITH_SIZE_MODE_BASE..=ARITH_SIZE_MODE_END => size(x, mode - ARITH_SIZE_MODE_BASE),
+        ARITH_ADD..=ARITH_REM | ARITH_LT..=ARITH_GE => {
             x.shape(3, 0)?;
             binary(x, a, x.arg(1)?, mode)
         }
-        MIN | MAX => clamp(x),
-        ATAN2 => {
+        ARITH_MIN | ARITH_MAX => clamp(x),
+        ARITH_ATAN2 => {
             x.shape(3, 0)?;
             floating(x, TY_ANGLE_ID, number(a)?.atan2(number(x.arg(1)?)?))
         }
-        CONCAT => {
+        ARITH_CONCAT => {
             x.shape(3, 0)?;
             typed(x, TY_STRING_ID, concat(x.read.scope, tree, a, x.arg(1)?)?)
         }
-        LERP | INVERSE_LERP | REMAP => interpolation(x, a, mode),
+        ARITH_LERP | ARITH_INVERSE_LERP | ARITH_REMAP => interpolation(x, a, mode),
         _ => {
             x.shape(1, 2)?;
             unary(x, a, mode)
@@ -616,15 +578,15 @@ pub(super) fn arithmetic<'a>(
 fn unary<'a>(x: Operands<'_, 'a>, a: ValSlot<'a>, mode: u16) -> VmResult<Payload<'a>> {
     let ty = a.ty.inner;
     match mode {
-        NOT if ty == TY_BOOL_ID => {
+        ARITH_NOT if ty == TY_BOOL_ID => {
             let Payload::Bool(value) = a.get()? else {
                 return Err(VmFault::Type);
             };
             typed(x, TY_BOOL_ID, Payload::Bool(!value))
         }
-        NEG | ABS => match a.get()? {
+        ARITH_NEG | ARITH_ABS => match a.get()? {
             Payload::Int(value) => {
-                let value = if mode == NEG {
+                let value = if mode == ARITH_NEG {
                     value.checked_neg()
                 } else {
                     value.checked_abs()
@@ -633,7 +595,7 @@ fn unary<'a>(x: Operands<'_, 'a>, a: ValSlot<'a>, mode: u16) -> VmResult<Payload
                 typed(x, TY_INT_ID, Payload::Int(value))
             }
             Payload::Length(value) => {
-                let value = if mode == NEG {
+                let value = if mode == ARITH_NEG {
                     value.scale(-1.0, false)?
                 } else {
                     value.absolute(x.read.scope)?
@@ -646,16 +608,24 @@ fn unary<'a>(x: Operands<'_, 'a>, a: ValSlot<'a>, mode: u16) -> VmResult<Payload
                     TY_NUMBER_ID | TY_RATIO_ID | TY_ANGLE_ID | TY_DURATION_ID
                 ) =>
             {
-                let out = if ty == TY_RATIO_ID && mode == NEG {
+                let out = if ty == TY_RATIO_ID && mode == ARITH_NEG {
                     TY_NUMBER_ID
                 } else {
                     ty
                 };
-                floating(x, out, if mode == NEG { -value } else { value.abs() })
+                floating(
+                    x,
+                    out,
+                    if mode == ARITH_NEG {
+                        -value
+                    } else {
+                        value.abs()
+                    },
+                )
             }
             _ => Err(VmFault::Type),
         },
-        ROUND | FLOOR | CEIL => match a.get()? {
+        ARITH_ROUND | ARITH_FLOOR | ARITH_CEIL => match a.get()? {
             Payload::Int(value) => typed(x, TY_INT_ID, Payload::Int(value)),
             _ => {
                 let value = number(a)?;
@@ -663,18 +633,18 @@ fn unary<'a>(x: Operands<'_, 'a>, a: ValSlot<'a>, mode: u16) -> VmResult<Payload
                     x,
                     TY_NUMBER_ID,
                     match mode {
-                        ROUND => value.round(),
-                        FLOOR => value.floor(),
+                        ARITH_ROUND => value.round(),
+                        ARITH_FLOOR => value.floor(),
                         _ => value.ceil(),
                     },
                 )
             }
         },
-        RATIO => floating(x, TY_RATIO_ID, number(a)?.clamp(0.0, 1.0)),
-        NUMBER => floating(x, TY_NUMBER_ID, number(a)?),
-        SIN => floating(x, TY_NUMBER_ID, angular_number(a)?.sin()),
-        COS => floating(x, TY_NUMBER_ID, angular_number(a)?.cos()),
-        PCT => typed(
+        ARITH_RATIO => floating(x, TY_RATIO_ID, number(a)?.clamp(0.0, 1.0)),
+        ARITH_NUMBER => floating(x, TY_NUMBER_ID, number(a)?),
+        ARITH_SIN => floating(x, TY_NUMBER_ID, angular_number(a)?.sin()),
+        ARITH_COS => floating(x, TY_NUMBER_ID, angular_number(a)?.cos()),
+        ARITH_PCT => typed(
             x,
             TY_LENGTH_ID,
             Payload::Length(LengthValue::Unit(
@@ -682,13 +652,13 @@ fn unary<'a>(x: Operands<'_, 'a>, a: ValSlot<'a>, mode: u16) -> VmResult<Payload
                 finite_f32(number(a)?)?,
             )),
         ),
-        LENGTH_TO_SIZE if ty == TY_LENGTH_ID => match a.get()? {
+        ARITH_LENGTH_TO_SIZE if ty == TY_LENGTH_ID => match a.get()? {
             Payload::Length(value) => {
                 typed(x, TY_SIZE_SPEC_ID, Payload::Size(SizeAtom::Length(value)))
             }
             _ => Err(VmFault::Type),
         },
-        LENGTH_TO_TRACK if matches!(ty, TY_LENGTH_ID | TY_SIZE_SPEC_ID) => {
+        ARITH_LENGTH_TO_TRACK if matches!(ty, TY_LENGTH_ID | TY_SIZE_SPEC_ID) => {
             let value = size_atom(a)?;
             Track::from_atom(value)?;
             typed(x, TY_TRACK_SIZE_ID, Payload::Track(Track::Simple(value)))
@@ -708,15 +678,15 @@ fn binary<'a>(
             x,
             TY_BOOL_ID,
             Payload::Bool(match mode {
-                LT => order == Ordering::Less,
-                LE => order != Ordering::Greater,
-                GT => order == Ordering::Greater,
+                ARITH_LT => order == Ordering::Less,
+                ARITH_LE => order != Ordering::Greater,
+                ARITH_GT => order == Ordering::Greater,
                 _ => order != Ordering::Less,
             }),
         )
     };
-    let relation = matches!(mode, LT..=GE);
-    if matches!(mode, DIV | REM)
+    let relation = matches!(mode, ARITH_LT..=ARITH_GE);
+    if matches!(mode, ARITH_DIV | ARITH_REM)
         && matches!(
             b.get()?,
             Payload::Int(0) | Payload::Uint(0) | Payload::Float(0.0)
@@ -727,12 +697,12 @@ fn binary<'a>(
     match (a.get()?, b.get()?) {
         (Payload::Int(a), Payload::Int(b)) if relation => ordered(a.cmp(&b)),
         (Payload::Uint(a), Payload::Uint(b)) if relation => ordered(a.cmp(&b)),
-        (Payload::Int(a), Payload::Int(b)) if mode != DIV => {
+        (Payload::Int(a), Payload::Int(b)) if mode != ARITH_DIV => {
             let value = match mode {
-                ADD => a.checked_add(b),
-                SUB => a.checked_sub(b),
-                MUL => a.checked_mul(b),
-                REM => a.checked_rem(b),
+                ARITH_ADD => a.checked_add(b),
+                ARITH_SUB => a.checked_sub(b),
+                ARITH_MUL => a.checked_mul(b),
+                ARITH_REM => a.checked_rem(b),
                 _ => None,
             }
             .ok_or(VmFault::Arithmetic)?;
@@ -740,34 +710,38 @@ fn binary<'a>(
         }
         (Payload::Uint(a), Payload::Uint(b)) => {
             let value = match mode {
-                ADD => a.checked_add(b),
-                SUB => a.checked_sub(b),
-                MUL => a.checked_mul(b),
-                DIV => a.checked_div(b),
-                REM => a.checked_rem(b),
+                ARITH_ADD => a.checked_add(b),
+                ARITH_SUB => a.checked_sub(b),
+                ARITH_MUL => a.checked_mul(b),
+                ARITH_DIV => a.checked_div(b),
+                ARITH_REM => a.checked_rem(b),
                 _ => None,
             }
             .ok_or(VmFault::Arithmetic)?;
             typed(x, TY_U64_ID, Payload::Uint(value))
         }
         (Payload::Length(a), Payload::Length(b)) => match mode {
-            LT..=GE => {
+            ARITH_LT..=ARITH_GE => {
                 let (a, b) = x.read.compare_lengths(a, b)?;
                 ordered(a.partial_cmp(&b).ok_or(VmFault::Arithmetic)?)
             }
-            ADD | SUB => typed(x, TY_LENGTH_ID, Payload::Length(a.combine(b, mode == SUB)?)),
-            DIV => {
+            ARITH_ADD | ARITH_SUB => typed(
+                x,
+                TY_LENGTH_ID,
+                Payload::Length(a.combine(b, mode == ARITH_SUB)?),
+            ),
+            ARITH_DIV => {
                 let (a, b) = a.commensurable(b)?;
                 floating(x, TY_NUMBER_ID, a / b)
             }
             _ => Err(VmFault::Type),
         },
-        (Payload::Length(length), _) if matches!(mode, MUL | DIV) => typed(
+        (Payload::Length(length), _) if matches!(mode, ARITH_MUL | ARITH_DIV) => typed(
             x,
             TY_LENGTH_ID,
-            Payload::Length(length.scale(number(b)?, mode == DIV)?),
+            Payload::Length(length.scale(number(b)?, mode == ARITH_DIV)?),
         ),
-        (_, Payload::Length(length)) if mode == MUL => typed(
+        (_, Payload::Length(length)) if mode == ARITH_MUL => typed(
             x,
             TY_LENGTH_ID,
             Payload::Length(length.scale(number(a)?, false)?),
@@ -778,11 +752,11 @@ fn binary<'a>(
                 return ordered(left.partial_cmp(&right).ok_or(VmFault::Arithmetic)?);
             }
             let result = match mode {
-                ADD => left + right,
-                SUB => left - right,
-                MUL => left * right,
-                DIV => left / right,
-                REM => left % right,
+                ARITH_ADD => left + right,
+                ARITH_SUB => left - right,
+                ARITH_MUL => left * right,
+                ARITH_DIV => left / right,
+                ARITH_REM => left % right,
                 _ => return Err(VmFault::Type),
             };
             floating(x, ty, result)
@@ -801,37 +775,15 @@ fn dimensional_numbers(
     let (l, r) = (left.ty.inner, right.ty.inner);
     match (a, b) {
         (Payload::Float(a), Payload::Float(b)) if l == r && dimension(l) => match mode {
-            ADD | SUB | LT..=GE => Ok((a, b, l)),
-            DIV => Ok((a, b, TY_NUMBER_ID)),
+            ARITH_ADD | ARITH_SUB | ARITH_LT..=ARITH_GE => Ok((a, b, l)),
+            ARITH_DIV => Ok((a, b, TY_NUMBER_ID)),
             _ => Err(VmFault::Type),
         },
-        (Payload::Float(a), _) if dimension(l) && matches!(mode, MUL | DIV) => {
+        (Payload::Float(a), _) if dimension(l) && matches!(mode, ARITH_MUL | ARITH_DIV) => {
             Ok((a, number(right)?, l))
         }
-        (_, Payload::Float(b)) if dimension(r) && mode == MUL => Ok((number(left)?, b, r)),
+        (_, Payload::Float(b)) if dimension(r) && mode == ARITH_MUL => Ok((number(left)?, b, r)),
         _ => Ok((number(left)?, number(right)?, TY_NUMBER_ID)),
-    }
-}
-
-fn clamp_type(a: u16, b: u16) -> VmResult<u16> {
-    let ordinary = |ty| matches!(ty, TY_INT_ID | TY_NUMBER_ID | TY_RATIO_ID);
-    if a == b
-        && (ordinary(a)
-            || matches!(
-                a,
-                TY_LENGTH_ID | TY_ANGLE_ID | TY_DURATION_ID | TY_SIZE_SPEC_ID
-            ))
-    {
-        Ok(a)
-    } else if ordinary(a) && ordinary(b) {
-        Ok(TY_NUMBER_ID)
-    } else if matches!(
-        (a, b),
-        (TY_SIZE_SPEC_ID, TY_LENGTH_ID) | (TY_LENGTH_ID, TY_SIZE_SPEC_ID)
-    ) {
-        Ok(TY_SIZE_SPEC_ID)
-    } else {
-        Err(VmFault::Type)
     }
 }
 
@@ -880,10 +832,10 @@ fn pick<'a>(
 pub(super) fn clamp<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
     x.scalar_flow()?;
     let (a, b) = (x.arg(0)?, x.arg(1)?);
-    let out = clamp_type(a.ty.inner, b.ty.inner)?;
+    let out = join_clamp_types(a.ty.inner, b.ty.inner).ok_or(VmFault::Type)?;
     let (out, result) = if x.op.regs() == 7 {
         let max = x.arg(2)?;
-        let out = clamp_type(out, max.ty.inner)?;
+        let out = join_clamp_types(out, max.ty.inner).ok_or(VmFault::Type)?;
         if out == TY_SIZE_SPEC_ID {
             return size(x, 0);
         }
@@ -891,10 +843,10 @@ pub(super) fn clamp<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
     } else {
         x.shape(3, 0)?;
         let [_, _, mode] = x.op.operands;
-        if !matches!(mode, MIN | MAX) {
+        if !matches!(mode, ARITH_MIN | ARITH_MAX) {
             return Err(VmFault::Type);
         }
-        (out, pick(x.read, a, b, mode == MIN)?)
+        (out, pick(x.read, a, b, mode == ARITH_MIN)?)
     };
     match (out, result.get()?) {
         (TY_NUMBER_ID, Payload::Int(int)) => floating(x, out, int as f64),
@@ -906,7 +858,7 @@ pub(super) fn clamp<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
 }
 
 fn interpolation<'a>(x: Operands<'_, 'a>, tuple: ValSlot<'a>, mode: u16) -> VmResult<Payload<'a>> {
-    let tuple_len = if mode == REMAP { 5 } else { 2 };
+    let tuple_len = if mode == ARITH_REMAP { 5 } else { 2 };
     if !x.read.scope.is_kind(tuple.ty.inner, NominalTypeKind::Tuple)
         || x.read.collection_len(tuple)? != tuple_len
     {
@@ -920,15 +872,15 @@ fn interpolation<'a>(x: Operands<'_, 'a>, tuple: ValSlot<'a>, mode: u16) -> VmRe
         Ok(slot)
     };
     match mode {
-        LERP => {
+        ARITH_LERP => {
             x.shape(3, 0)?;
             lerp(x, field(0)?, field(1)?, number(x.arg(1)?)?)
         }
-        INVERSE_LERP => {
+        ARITH_INVERSE_LERP => {
             x.shape(3, 0)?;
             floating(x, TY_NUMBER_ID, inverse(field(0)?, field(1)?, x.arg(1)?)?)
         }
-        REMAP => {
+        ARITH_REMAP => {
             x.shape(1, 2)?;
             lerp(
                 x,
@@ -1320,14 +1272,14 @@ pub(super) fn gradient<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
     };
     let default_center = [0.5, 0.5];
     let (kind, index, stops, angle, center) = match (x.op.regs(), mode) {
-        (3, 0) => {
+        (3, GRADIENT_LINEAR) => {
             let (index, list) = x.register(1)?;
             (GradientKind::Linear, index, list, angle(a)?, default_center)
         }
-        (1, 1 | 2) => {
+        (1, GRADIENT_RADIAL | GRADIENT_CONIC) => {
             x.shape(1, 2)?;
             (
-                if mode == 1 {
+                if mode == GRADIENT_RADIAL {
                     GradientKind::Radial
                 } else {
                     GradientKind::Conic
@@ -1338,8 +1290,8 @@ pub(super) fn gradient<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
                 default_center,
             )
         }
-        (3, 1) => (GradientKind::Radial, a_index, a, 0.0, center(x.arg(1)?)?),
-        (3, 2) => {
+        (3, GRADIENT_RADIAL) => (GradientKind::Radial, a_index, a, 0.0, center(x.arg(1)?)?),
+        (3, GRADIENT_CONIC) => {
             let b = x.arg(1)?;
             let (angle, center) = if b.ty.id == TY_ANGLE_ID {
                 (angle(b)?, default_center)

@@ -1,6 +1,9 @@
-use std::{cell::Cell, ops::Range};
+use std::ops::Range;
 
-use fret_loader::*;
+use fret_loader::{
+    BundleRole, EXTERN_FLAG_CONTAINS_SECRET, EXTERN_FLAG_IS_OUTER_SECRET, LoadError, SafeBytes,
+    VerifiedHostBusBindings, expr_dag::*, type_table::*,
+};
 
 use super::{
     CAPACITY, DagSource,
@@ -8,8 +11,6 @@ use super::{
     symbols::{ConstantValue, SymbolPool},
     types::{TypeTable, is_nullable},
 };
-
-mod operators;
 
 const INVALID: LoadError = LoadError::InvalidExprDagTopology;
 const HEADER_WIDTH: usize = 16;
@@ -160,16 +161,14 @@ impl DagTable {
             {
                 return Err(INVALID);
             }
-            let mut types = [TY_BOOL_ID; MAX_DAG_LEN];
-            let types = types.get_mut(..op_count).ok_or(INVALID)?;
-            let reads_hdr_env = verify.dag(dag, const_count, types)?;
+            let (types, reads_hdr_env) = verify.dag(dag, const_count)?;
             table.reads_hdr_env |= reads_hdr_env;
             let op_end = op_start.checked_add(op_count).ok_or(INVALID)?;
             table
                 .reg_types
                 .get_mut(op_start..op_end)
                 .ok_or(INVALID)?
-                .copy_from_slice(types);
+                .copy_from_slice(types.get(..op_count).ok_or(INVALID)?);
             op_start = op_end;
             const_base = end;
         }
@@ -225,8 +224,7 @@ impl Verification<'_> {
         &self,
         dag: Dag<'_>,
         const_count: usize,
-        reg_types: &mut [u16],
-    ) -> Result<bool, LoadError> {
+    ) -> Result<([u16; MAX_DAG_LEN], bool), LoadError> {
         let types = self.types;
         let constant_ty = |id, color| {
             if usize::from(id) >= const_count {
@@ -236,48 +234,23 @@ impl Verification<'_> {
             let constant = self.symbols.constant(self.raw_symbols, absolute)?;
             (matches!(constant.value, ConstantValue::Color(_)) == color).then_some(constant.ty)
         };
-        let ops = dag.ops.as_chunks::<OP_WIDTH>().0;
-        let outputs = Cell::from_mut(reg_types).as_slice_of_cells();
-        let cursor = Cell::new(0usize);
-        verify_single_flat_expr_dag(
+        let register_types = verify_single_flat_expr_dag(
             dag.ops,
-            self.role,
-            dag.kind,
-            self.allow_mod_hdr,
-            dag.result_ty,
-            dag.taint,
-            |id| {
-                // The loader checks the exact inferred type's coarse bucket once per result,
-                // in instruction order. Branch markers have no result and retain Bool.
-                let start = cursor.get();
-                let skip = ops
-                    .get(start..)?
-                    .iter()
-                    .position(|&[opcode, ..]| opcode != OP_BRANCH_FALSE)?;
-                let index = start + skip;
-                outputs.get(index)?.set(id);
-                cursor.set(index + 1);
-                types.coarse(id)
+            DagVerification {
+                role: self.role,
+                owner_kind: dag.kind,
+                allow_mod_hdr_headroom: self.allow_mod_hdr,
+                expected_result_ty_id: dag.result_ty,
+                expected_result_taint: dag.taint,
             },
-            |id| types.kind(id),
-            |id| types.inherent(id),
-            |id| types.secret_inner(id),
+            types,
             |opcode, a, b| match opcode {
-                OP_CONST_COLOR => constant_ty(a, true),
-                OP_MAKE_COMPOSITE => empty_composite_type(types, a, b),
+                OP_CONST_SCALAR | OP_CONST_COLOR => constant_ty(a, opcode == OP_CONST_COLOR),
                 _ => dag.source_type(opcode, a, b),
             },
-            |opcode, ty, b, c| child_type(types, opcode, ty, b, c),
-            |opcode, _, _, ta, tb, tc, a, b, c| match opcode {
-                OP_CONST_SCALAR => constant_ty(a, false),
-                OP_LOAD_I18N => self.i18n_type(dag, a, [ta, tb, tc], b, c),
-                _ => operators::operator_type(types, opcode, [ta, tb, tc], [a, b, c]),
-            },
+            |id, operands, b, c| self.i18n_type(dag, id, operands, b, c),
         )?;
-        if cursor.get() != ops.len() {
-            return Err(INVALID);
-        }
-        self.verify_tape(dag, const_count)
+        Ok((register_types, self.verify_tape(dag, const_count)?))
     }
 
     fn verify_tape(&self, dag: Dag<'_>, const_count: usize) -> Result<bool, LoadError> {
@@ -297,10 +270,9 @@ impl Verification<'_> {
 
         let mut sources_seen = [false; MAX_DAG_LEN];
         let mut constants_seen = [false; MAX_DAG_LEN];
-        for &[opcode, flags, a0, a1, b0, b1, c0, c1] in dag.ops.as_chunks::<OP_WIDTH>().0 {
+        for &[opcode, _, a0, a1, b0, b1, ..] in dag.ops.as_chunks::<OP_WIDTH>().0 {
             let a = u16::from_le_bytes([a0, a1]);
             let b = u16::from_le_bytes([b0, b1]);
-            let c = u16::from_le_bytes([c0, c1]);
             let source = match opcode {
                 OP_CONST_SCALAR | OP_CONST_COLOR => {
                     *constants_seen.get_mut(usize::from(a)).ok_or(INVALID)? = true;
@@ -309,12 +281,6 @@ impl Verification<'_> {
                 OP_LOAD_I18N => (opcode, a, 0),
                 OP_LOAD_TOKEN | OP_LOAD_PARAM | OP_LOAD_EXTERN | OP_LOAD_STATE
                 | OP_LOAD_CONTEXT | OP_LOAD_CONTAINER | OP_IS_PROVIDED => (opcode, a, b),
-                OP_RICH_SPAN => {
-                    if (flags & 2 == 0 && b != 0) || (flags & 4 == 0 && c != 0) {
-                        return Err(INVALID);
-                    }
-                    continue;
-                }
                 _ => continue,
             };
             let index = find_source(dag.sources, source).ok_or(INVALID)?;
@@ -424,61 +390,29 @@ impl Verification<'_> {
     }
 }
 
-fn empty_composite_type(types: &TypeTable, ty: u16, b: u16) -> Option<u16> {
-    if is_nullable(ty) {
-        return None;
+impl DagTypeTable for TypeTable {
+    fn kind(&self, ty: u16) -> Option<NominalTypeKind> {
+        Self::kind(self, ty)
     }
-    match types.kind(ty)? {
-        NominalTypeKind::Enum if b < types.slot_count(ty)? && types.child(ty, b).is_none() => {
-            Some(ty)
-        }
-        NominalTypeKind::Struct | NominalTypeKind::Tuple | NominalTypeKind::List if b == 0 => {
-            Some(ty)
-        }
-        _ => None,
-    }
-}
 
-fn child_type(types: &TypeTable, opcode: u8, ty: u16, b: u16, c: u16) -> Option<u16> {
-    if is_nullable(ty) {
-        return None;
+    fn inherent(&self, ty: u16) -> Option<u8> {
+        Self::inherent(self, ty)
     }
-    match opcode {
-        OP_FIELD_OR_TUPLE_GET | OP_MAKE_COMPOSITE if c == 0 => types.child(ty, b),
-        OP_INDEX_LIST if b == 0 && c == 0 && types.kind(ty) == Some(NominalTypeKind::List) => {
-            types.child(ty, 0)
-        }
-        OP_LIST_LEN if b == 0 && c == 0 => {
-            if let Some(inner) = types.secret_inner(ty) {
-                (types.kind(inner) == Some(NominalTypeKind::List))
-                    .then(|| types.secret_of(TY_INT_ID))?
-            } else {
-                (types.kind(ty) == Some(NominalTypeKind::List)).then_some(TY_INT_ID)
-            }
-        }
-        OP_IS_VARIANT
-            if c == 0
-                && types.kind(ty) == Some(NominalTypeKind::Enum)
-                && b < types.slot_count(ty)? =>
-        {
-            Some(types.child(ty, b).unwrap_or(TY_BOOL_ID))
-        }
-        OP_VARIANT_PAYLOAD_GET if types.kind(ty) == Some(NominalTypeKind::Enum) => {
-            let payload = types.child(ty, b)?;
-            if c == 0 {
-                return Some(payload);
-            }
-            if is_nullable(payload)
-                || !matches!(
-                    types.kind(payload),
-                    Some(NominalTypeKind::Struct | NominalTypeKind::Tuple)
-                )
-            {
-                return None;
-            }
-            types.child(payload, c - 1)
-        }
-        _ => None,
+
+    fn coarse(&self, ty: u16) -> Option<u8> {
+        Self::coarse(self, ty)
+    }
+
+    fn slot_count(&self, ty: u16) -> Option<u16> {
+        Self::slot_count(self, ty)
+    }
+
+    fn child(&self, ty: u16, slot: u16) -> Option<u16> {
+        Self::child(self, ty, slot)
+    }
+
+    fn secret_of(&self, ty: u16) -> Option<u16> {
+        Self::secret_of(self, ty)
     }
 }
 

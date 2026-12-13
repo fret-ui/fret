@@ -1,8 +1,10 @@
 use fret_compiler::{CompileOptions, MemoryPackageFs};
 use fret_loader::{
-    DOMAIN_CONTENT, DOMAIN_ED25519, DOMAIN_FRETPAK, FIRST_NOMINAL_TYPE_ID, FRETB_HEADER_LEN,
-    FRETPAK_ENTRY_LEN, FRETPAK_HEADER_LEN, OP_BRANCH_FALSE, OP_LOAD_PARAM, OP_PHI_MERGE, SafeBytes,
-    TAINT_CONTAINS_SECRET, TAINT_PUBLIC, TY_BOOL_ID, TY_STRING_ID, blake3_128,
+    DOMAIN_CONTENT, DOMAIN_ED25519, DOMAIN_FRETPAK, DagVerification, FIRST_NOMINAL_TYPE_ID,
+    FRETB_HEADER_LEN, FRETPAK_ENTRY_LEN, FRETPAK_HEADER_LEN, OP_BRANCH_FALSE, OP_CONST_COLOR,
+    OP_CONST_SCALAR, OP_LOAD_PARAM, OP_PHI_MERGE, OP_RICH_SPAN, SafeBytes, TAINT_CONTAINS_SECRET,
+    TAINT_PUBLIC, TY_BOOL_ID, TY_STRING_ID, blake3_128, verify_flat_expr_dag_directory,
+    verify_single_flat_expr_dag,
 };
 
 use super::*;
@@ -90,6 +92,81 @@ fn round_trips_text_constants_and_exact_source_types() -> Result<(), BundleError
         SafeBytes(bundle.text_bytes()).slice(text.byte_offset(), text.len as usize),
         Some("λ".as_bytes())
     );
+    Ok(())
+}
+
+#[test]
+fn standalone_and_runtime_reject_the_same_unused_rich_span_operands() -> Result<(), BundleError> {
+    let mut bytes = build_app(
+        "@fret(1)\nexport component App(label: String) { rich_text(rich([span(label)])) }\n",
+    )?;
+    let profile = MountProfile::default();
+    let bundle = FretBundle::from_fretb(&bytes, &profile)?;
+    let entry = bundle
+        .section_entry(SectionKind::FlatExprDag)
+        .ok_or(INVALID)?;
+    let (id, dag, span_index) = (0..entry.elem_count)
+        .filter_map(|id| Some((id, bundle.dag(id)?)))
+        .find_map(|(id, dag)| {
+            let span = dag
+                .ops
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .position(|&[opcode, ..]| opcode == OP_RICH_SPAN)?;
+            Some((id, dag, span))
+        })
+        .ok_or(INVALID)?;
+    let section = entry.slice(&bytes).ok_or(INVALID)?;
+    let (_, ops_base) = verify_flat_expr_dag_directory(section, BundleRole::App)?;
+    let start_op = SafeBytes(section)
+        .u32_le(16 + id as usize * 16)
+        .ok_or(INVALID)? as usize;
+    let start = entry.byte_offset as usize + ops_base + start_op * 8;
+    let span = start + span_index * 8;
+    let [_, flags, _, _, unused @ ..] = bytes.get_mut(span..span + 8).ok_or(INVALID)? else {
+        return Err(INVALID.into());
+    };
+    *flags &= !0b110;
+    unused.fill(0);
+    reseal(&mut bytes)?;
+
+    let verify_standalone = |candidate: &[u8]| {
+        verify_single_flat_expr_dag(
+            candidate.get(start..start + dag.ops.len()).ok_or(INVALID)?,
+            DagVerification {
+                role: BundleRole::App,
+                owner_kind: dag.kind,
+                allow_mod_hdr_headroom: false,
+                expected_result_ty_id: dag.result_ty,
+                expected_result_taint: dag.taint,
+            },
+            &bundle.0.verified.types,
+            |opcode, a, b| match opcode {
+                OP_CONST_SCALAR | OP_CONST_COLOR => Some(
+                    bundle
+                        .constant(dag.const_base.checked_add(u32::from(a))?)?
+                        .ty,
+                ),
+                _ => dag.source_type(opcode, a, b),
+            },
+            |_, _, _, _| None,
+        )
+        .map(|_| ())
+    };
+    verify_standalone(&bytes)?;
+    FretBundle::from_fretb(&bytes, &profile)?;
+
+    for field in [4, 6] {
+        let mut corrupt = bytes.clone();
+        *corrupt.get_mut(span + field).ok_or(INVALID)? = 1;
+        reseal(&mut corrupt)?;
+        let invalid = LoadError::InvalidExprDagTopology;
+        assert_eq!(verify_standalone(&corrupt), Err(invalid));
+        assert!(
+            matches!(FretBundle::from_fretb(&corrupt, &profile), Err(BundleError::Load(error)) if error == invalid)
+        );
+    }
     Ok(())
 }
 

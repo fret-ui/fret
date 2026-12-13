@@ -2,9 +2,9 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 use fret_compiler::{CompileOptions, MANIFEST_FILENAME, MemoryPackageFs, format_source};
 use fret_loader::{
-    BundleRole, DOMAIN_HOSTABI, OP_LOAD_STATE, SafeBytes, SectionKind, blake3_64,
-    blake3_128_domain, verify_flat_expr_dag_directory, verify_fretb_envelope,
-    verify_host_bus_bindings,
+    BundleRole, DOMAIN_HOSTABI, OP_LOAD_STATE, ROM_NODE_COMPONENT, RomRecordTag, SafeBytes,
+    SectionKind, blake3_64, blake3_128_domain, verify_flat_expr_dag_directory,
+    verify_fretb_envelope, verify_host_bus_bindings,
 };
 use fret_syntax::ast::{AstNode, Component};
 
@@ -409,7 +409,6 @@ fn studio_public_components() -> BTreeSet<String> {
 }
 
 fn assert_studio_entry_rom(rom: SafeBytes<'_>, strings: SafeBytes<'_>, dags: &[u8]) {
-    const RENDER_COMPONENT: u16 = 1 << 0;
     let pool_start = 32 + strings.u32_le(0).unwrap() as usize * 8;
     let string = |id: u32| {
         let entry = 32 + id as usize * 8;
@@ -430,8 +429,8 @@ fn assert_studio_entry_rom(rom: SafeBytes<'_>, strings: SafeBytes<'_>, dags: &[u
             let flags = rom.u16_le(offset + 16).unwrap();
             let words = usize::from(rom.u16_le(offset + 18).unwrap());
             if is_entry
-                && rom.u16_le(offset) == Some(fret_syntax::SyntaxKind::Node as u16)
-                && flags & RENDER_COMPONENT != 0
+                && rom.u16_le(offset) == Some(RomRecordTag::Node as u16)
+                && flags & ROM_NODE_COMPONENT != 0
             {
                 assert_eq!(words, 1);
                 calls.insert(string(rom.u32_le(offset + 8).unwrap()).to_owned());

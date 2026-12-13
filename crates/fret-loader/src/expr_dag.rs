@@ -2,10 +2,10 @@ use crate::container::BundleRole;
 use crate::error::{LoadError, SafeBytes};
 use crate::type_table::{
     FIRST_NOMINAL_TYPE_ID, NULLABLE_TYPE_BIT, NominalTypeKind, TAINT_CONTAINS_SECRET,
-    TAINT_OUTER_SECRET, TAINT_PUBLIC, TY_BOOL_ID, TY_COLOR_ID, TY_GRADIENT_ID, TY_INT_ID,
-    TY_NULL_LITERAL, TY_NUMBER_ID, TY_RATIO_ID, TY_RICH_SPAN_ID, TY_RICH_TEXT_ID, TY_SIZE_SPEC_ID,
-    TY_STRING_ID, TY_TRACK_SIZE_ID, TY_U64_ID, join_taint, merge_branch_types, taint_of_type_id,
-    type_assignable_to_slot,
+    TAINT_OUTER_SECRET, TAINT_PUBLIC, TY_ANGLE_ID, TY_BOOL_ID, TY_COLOR_ID, TY_DURATION_ID,
+    TY_GRADIENT_ID, TY_INT_ID, TY_LENGTH_ID, TY_NULL_LITERAL, TY_NUMBER_ID, TY_RATIO_ID,
+    TY_RICH_SPAN_ID, TY_RICH_TEXT_ID, TY_SIZE_SPEC_ID, TY_STRING_ID, TY_TRACK_SIZE_ID, TY_U64_ID,
+    join_taint, merge_branch_types, taint_of_type_id, type_assignable_to_slot,
 };
 
 pub const MAX_DAG_LEN: usize = 256;
@@ -70,6 +70,442 @@ pub const OP_RICH_SPAN: u8 = 0x1D;
 pub const OP_BUILD_RICH_TEXT: u8 = 0x1E;
 pub const OP_WRAP_SECRET: u8 = 0x1F;
 pub const OP_FORMAT: u8 = 0x20;
+
+// Frozen v1 scalar modes. These are immediates in arg_c when c_is_reg is clear.
+pub const ARITH_ADD: u16 = 0;
+pub const ARITH_SUB: u16 = 1;
+pub const ARITH_MUL: u16 = 2;
+pub const ARITH_DIV: u16 = 3;
+pub const ARITH_REM: u16 = 4;
+pub const ARITH_NEG: u16 = 5;
+pub const ARITH_NOT: u16 = 6;
+pub const ARITH_LT: u16 = 7;
+pub const ARITH_LE: u16 = 8;
+pub const ARITH_GT: u16 = 9;
+pub const ARITH_GE: u16 = 10;
+// Modes 11 and 12 are reserved. Short-circuit logic uses structured branches.
+pub const ARITH_RATIO: u16 = 13;
+pub const ARITH_MIN: u16 = 14;
+pub const ARITH_MAX: u16 = 15;
+pub const ARITH_ABS: u16 = 16;
+pub const ARITH_ROUND: u16 = 17;
+pub const ARITH_FLOOR: u16 = 18;
+pub const ARITH_CEIL: u16 = 19;
+pub const ARITH_SIN: u16 = 20;
+pub const ARITH_COS: u16 = 21;
+pub const ARITH_ATAN2: u16 = 22;
+pub const ARITH_NUMBER: u16 = 23;
+pub const ARITH_PCT: u16 = 24;
+pub const ARITH_CONCAT: u16 = 25;
+pub const ARITH_LENGTH_TO_SIZE: u16 = 26;
+pub const ARITH_LENGTH_TO_TRACK: u16 = 27;
+pub const ARITH_LERP: u16 = 28;
+pub const ARITH_INVERSE_LERP: u16 = 29;
+pub const ARITH_REMAP: u16 = 30;
+
+pub const COLOR_WITH_ALPHA: u16 = 1;
+pub const COLOR_LINEAR_RGBA: u16 = 2;
+pub const COLOR_SRGBA: u16 = 3;
+// Compiler IR selectors for three-register color operations. On the wire,
+// arg_c holds the third register and the first input type selects the operation.
+pub const COLOR_MIX: u16 = 4;
+pub const COLOR_OKLCH: u16 = 5;
+pub const GRADIENT_LINEAR: u16 = 0;
+pub const GRADIENT_RADIAL: u16 = 1;
+pub const GRADIENT_CONIC: u16 = 2;
+pub const SIZE_FR: u16 = 0;
+pub const SIZE_FLEX_FIT: u16 = 1;
+pub const SIZE_MINMAX: u16 = 2;
+pub const SIZE_FIT_CONTENT: u16 = 3;
+pub const SIZE_TRACK_FR: u16 = 4;
+pub const SIZE_FROM_LENGTH: u16 = 5;
+pub const SIZE_REPEAT: u16 = 6;
+// Pure-opcode owners reuse the sizing modes as a separate arithmetic range.
+pub const ARITH_SIZE_MODE_BASE: u16 = 32;
+pub const ARITH_SIZE_MODE_END: u16 = ARITH_SIZE_MODE_BASE + SIZE_REPEAT;
+
+/// Queries over a verified bundle-local type table.
+pub trait DagTypeTable {
+    fn kind(&self, ty: u16) -> Option<NominalTypeKind>;
+    fn inherent(&self, ty: u16) -> Option<u8>;
+    fn coarse(&self, ty: u16) -> Option<u8>;
+    fn slot_count(&self, ty: u16) -> Option<u16>;
+    fn child(&self, ty: u16, slot: u16) -> Option<u16>;
+    fn secret_of(&self, inner: u16) -> Option<u16>;
+}
+
+fn secret_inner(types: &impl DagTypeTable, ty: u16) -> Option<u16> {
+    if types.kind(ty) == Some(NominalTypeKind::SecretWrap) {
+        types.child(ty, 0)
+    } else {
+        None
+    }
+}
+
+fn lift_result(types: &impl DagTypeTable, result: u16, taint: u8) -> Option<u16> {
+    if taint == TAINT_PUBLIC {
+        return Some(result);
+    }
+    let secret = types.secret_of(result)?;
+    ((secret & NULLABLE_TYPE_BIT) == 0
+        && secret_inner(types, secret) == Some(result)
+        && taint_of_type_id(secret, &|ty| types.inherent(ty)) == Some(TAINT_OUTER_SECRET))
+    .then_some(secret)
+}
+
+/// Infers a scalar operator's exact result from its register types and immediate fields.
+/// Equality, formatting, and rich-text instructions validate their shape in the DAG verifier.
+pub fn infer_operator_type(
+    types: &impl DagTypeTable,
+    opcode: u8,
+    operands: [Option<u16>; 3],
+    [_, b, c]: [u16; 3],
+) -> Option<u16> {
+    let joined = operands
+        .into_iter()
+        .flatten()
+        .try_fold(TAINT_PUBLIC, |joined, ty| {
+            Some(join_taint(
+                joined,
+                taint_of_type_id(ty, &|ty| types.inherent(ty))?,
+            ))
+        })?;
+    let result = match opcode {
+        OP_EQ_NE_CMP => TY_BOOL_ID,
+        OP_RICH_SPAN => TY_RICH_SPAN_ID,
+        OP_BUILD_RICH_TEXT => TY_RICH_TEXT_ID,
+        OP_FORMAT => TY_STRING_ID,
+        OP_PURE_ARITH | OP_PURE_CLAMP | OP_PURE_COLOR_OP | OP_BUILD_GRADIENT
+        | OP_CONSTRUCT_SIZE => {
+            let inner = operands.map(|id| id.map(|ty| secret_inner(types, ty).unwrap_or(ty)));
+            if joined == TAINT_CONTAINS_SECRET
+                || operands
+                    .into_iter()
+                    .chain(inner)
+                    .flatten()
+                    .any(|ty| (ty & NULLABLE_TYPE_BIT) != 0)
+            {
+                return None;
+            }
+            match opcode {
+                OP_PURE_ARITH if (ARITH_SIZE_MODE_BASE..=ARITH_SIZE_MODE_END).contains(&c) => {
+                    if joined != TAINT_PUBLIC || !matches!(inner, [_, _, None]) {
+                        return None;
+                    }
+                    return size_type(inner, b, c - ARITH_SIZE_MODE_BASE);
+                }
+                OP_PURE_ARITH => arithmetic_type(types, inner, b, c),
+                OP_PURE_CLAMP => clamp_type(inner, c).filter(|&ty| {
+                    ty != TY_SIZE_SPEC_ID || matches!(inner, [_, _, None]) || joined == TAINT_PUBLIC
+                }),
+                OP_PURE_COLOR_OP => color_type(types, inner, b, c),
+                OP_BUILD_GRADIENT if joined == TAINT_PUBLIC => gradient_type(types, inner, b, c),
+                OP_CONSTRUCT_SIZE if joined == TAINT_PUBLIC => size_type(inner, b, c),
+                _ => None,
+            }?
+        }
+        _ => return None,
+    };
+    let result = lift_result(types, result, joined)?;
+    if matches!(opcode, OP_PURE_ARITH | OP_PURE_CLAMP | OP_PURE_COLOR_OP)
+        && taint_of_type_id(result, &|ty| types.inherent(ty)) != Some(joined)
+    {
+        return None;
+    }
+    Some(result)
+}
+
+fn number(ty: u16) -> bool {
+    matches!(ty, TY_INT_ID | TY_NUMBER_ID | TY_RATIO_ID)
+}
+
+fn dimension(ty: u16) -> bool {
+    matches!(ty, TY_LENGTH_ID | TY_ANGLE_ID | TY_DURATION_ID)
+}
+
+fn arithmetic_type(
+    types: &impl DagTypeTable,
+    inputs: [Option<u16>; 3],
+    b: u16,
+    mode: u16,
+) -> Option<u16> {
+    match (inputs, mode) {
+        ([Some(TY_BOOL_ID), None, None], ARITH_NOT) if b == 0 => Some(TY_BOOL_ID),
+        ([Some(a), None, None], ARITH_NEG | ARITH_ABS) if b == 0 && (number(a) || dimension(a)) => {
+            Some(if mode == ARITH_NEG && a == TY_RATIO_ID {
+                TY_NUMBER_ID
+            } else {
+                a
+            })
+        }
+        ([Some(a), None, None], ARITH_ROUND | ARITH_FLOOR | ARITH_CEIL) if b == 0 && number(a) => {
+            Some(if a == TY_INT_ID { a } else { TY_NUMBER_ID })
+        }
+        ([Some(a), None, None], ARITH_RATIO) if b == 0 && number(a) => Some(TY_RATIO_ID),
+        ([Some(a), None, None], ARITH_NUMBER) if b == 0 && number(a) => Some(TY_NUMBER_ID),
+        ([Some(a), None, None], ARITH_PCT) if b == 0 && number(a) => Some(TY_LENGTH_ID),
+        ([Some(a), None, None], ARITH_SIN | ARITH_COS)
+            if b == 0 && (number(a) || a == TY_ANGLE_ID) =>
+        {
+            Some(TY_NUMBER_ID)
+        }
+        ([Some(TY_LENGTH_ID), None, None], ARITH_LENGTH_TO_SIZE) if b == 0 => Some(TY_SIZE_SPEC_ID),
+        ([Some(TY_LENGTH_ID | TY_SIZE_SPEC_ID), None, None], ARITH_LENGTH_TO_TRACK) if b == 0 => {
+            Some(TY_TRACK_SIZE_ID)
+        }
+        ([Some(TY_STRING_ID), Some(TY_STRING_ID), None], ARITH_CONCAT) => Some(TY_STRING_ID),
+        ([Some(a), Some(b), None], ARITH_ATAN2) if number(a) && number(b) => Some(TY_ANGLE_ID),
+        ([Some(a), Some(b), None], ARITH_LT | ARITH_LE | ARITH_GT | ARITH_GE)
+            if (number(a) && number(b)) || (a == b && (dimension(a) || a == TY_U64_ID)) =>
+        {
+            Some(TY_BOOL_ID)
+        }
+        ([Some(a), Some(b), None], ARITH_ADD | ARITH_SUB | ARITH_MUL | ARITH_DIV | ARITH_REM) => {
+            binary_math(a, b, mode)
+        }
+        ([Some(a), Some(b), None], ARITH_MIN | ARITH_MAX) => join_clamp_types(a, b),
+        ([Some(pair), Some(value), None], ARITH_LERP | ARITH_INVERSE_LERP)
+            if tuple_arity(types, pair, 2) =>
+        {
+            let a = types.child(pair, 0)?;
+            let b = types.child(pair, 1)?;
+            interpolation_type(a, b, value, mode)
+        }
+        ([Some(tuple), None, None], ARITH_REMAP) if b == 0 && tuple_arity(types, tuple, 5) => {
+            let value = types.child(tuple, 0)?;
+            let lo = types.child(tuple, 1)?;
+            let hi = types.child(tuple, 2)?;
+            interpolation_type(lo, hi, value, ARITH_INVERSE_LERP)?;
+            interpolation_type(
+                types.child(tuple, 3)?,
+                types.child(tuple, 4)?,
+                TY_NUMBER_ID,
+                ARITH_LERP,
+            )
+        }
+        _ => None,
+    }
+}
+
+fn binary_math(a: u16, b: u16, mode: u16) -> Option<u16> {
+    if number(a) && number(b) {
+        return Some(if a == b && a == TY_INT_ID && mode != ARITH_DIV {
+            TY_INT_ID
+        } else {
+            TY_NUMBER_ID
+        });
+    }
+    if a == b && a == TY_U64_ID {
+        return Some(TY_U64_ID);
+    }
+    match mode {
+        ARITH_ADD | ARITH_SUB if a == b && dimension(a) => Some(a),
+        ARITH_MUL | ARITH_DIV if dimension(a) && number(b) => Some(a),
+        ARITH_MUL if number(a) && dimension(b) => Some(b),
+        ARITH_DIV if a == b && dimension(a) => Some(TY_NUMBER_ID),
+        _ => None,
+    }
+}
+
+fn interpolation_type(a: u16, b: u16, value: u16, mode: u16) -> Option<u16> {
+    let range = if a == b && dimension(a) {
+        a
+    } else if number(a) && number(b) {
+        TY_NUMBER_ID
+    } else {
+        return None;
+    };
+    match mode {
+        ARITH_LERP if number(value) => Some(range),
+        ARITH_INVERSE_LERP if value == range || (range == TY_NUMBER_ID && number(value)) => {
+            Some(TY_NUMBER_ID)
+        }
+        _ => None,
+    }
+}
+
+/// Joins two exact operand types for min, max, or clamp.
+pub fn join_clamp_types(a: u16, b: u16) -> Option<u16> {
+    if a == b && (number(a) || dimension(a) || a == TY_SIZE_SPEC_ID) {
+        Some(a)
+    } else if number(a) && number(b) {
+        Some(TY_NUMBER_ID)
+    } else if matches!(
+        (a, b),
+        (TY_SIZE_SPEC_ID, TY_LENGTH_ID) | (TY_LENGTH_ID, TY_SIZE_SPEC_ID)
+    ) {
+        Some(TY_SIZE_SPEC_ID)
+    } else {
+        None
+    }
+}
+
+fn clamp_type(operands: [Option<u16>; 3], c: u16) -> Option<u16> {
+    match operands {
+        [Some(a), Some(b), Some(c)] => join_clamp_types(join_clamp_types(a, b)?, c),
+        [Some(a), Some(b), None] if matches!(c, ARITH_MIN | ARITH_MAX) => join_clamp_types(a, b),
+        _ => None,
+    }
+}
+
+fn tuple_arity(types: &impl DagTypeTable, ty: u16, count: u16) -> bool {
+    (ty & NULLABLE_TYPE_BIT) == 0
+        && types.kind(ty) == Some(NominalTypeKind::Tuple)
+        && types.slot_count(ty) == Some(count)
+}
+
+fn color_type(
+    types: &impl DagTypeTable,
+    operands: [Option<u16>; 3],
+    b: u16,
+    c: u16,
+) -> Option<u16> {
+    let valid = match (operands, c) {
+        ([Some(TY_COLOR_ID), Some(alpha), None], COLOR_WITH_ALPHA) => number(alpha),
+        ([Some(tuple), Some(alpha), None], COLOR_LINEAR_RGBA | COLOR_SRGBA) => {
+            number(alpha)
+                && tuple_arity(types, tuple, 3)
+                && (0..3).all(|i| types.child(tuple, i).is_some_and(number))
+        }
+        ([Some(tuple), None, None], COLOR_LINEAR_RGBA | COLOR_SRGBA) if b == 0 => {
+            tuple_arity(types, tuple, 4)
+                && (0..4).all(|i| types.child(tuple, i).is_some_and(number))
+        }
+        // With three registers, c is the register index.
+        ([Some(TY_COLOR_ID), Some(TY_COLOR_ID), Some(ratio)], _) => number(ratio),
+        ([Some(l), Some(chroma), Some(hue)], _) => {
+            number(l) && number(chroma) && (number(hue) || hue == TY_ANGLE_ID)
+        }
+        _ => false,
+    };
+    valid.then_some(TY_COLOR_ID)
+}
+
+fn gradient_type(
+    types: &impl DagTypeTable,
+    operands: [Option<u16>; 3],
+    b: u16,
+    c: u16,
+) -> Option<u16> {
+    let stops = |list| {
+        (list & NULLABLE_TYPE_BIT) == 0
+            && types.kind(list) == Some(NominalTypeKind::List)
+            && types.child(list, 0).is_some_and(|stop| {
+                tuple_arity(types, stop, 2)
+                    && types.child(stop, 0) == Some(TY_COLOR_ID)
+                    && types.child(stop, 1) == Some(TY_RATIO_ID)
+            })
+    };
+    let center =
+        |ty| tuple_arity(types, ty, 2) && (0..2).all(|i| types.child(ty, i) == Some(TY_RATIO_ID));
+    let valid = match (operands, c) {
+        ([Some(TY_ANGLE_ID), Some(list), None], GRADIENT_LINEAR) => stops(list),
+        ([Some(list), None, None], GRADIENT_RADIAL | GRADIENT_CONIC) if b == 0 => stops(list),
+        ([Some(list), Some(point), None], GRADIENT_RADIAL) => stops(list) && center(point),
+        ([Some(list), Some(value), None], GRADIENT_CONIC) => {
+            stops(list) && (value == TY_ANGLE_ID || center(value))
+        }
+        ([Some(list), Some(TY_ANGLE_ID), Some(point)], _) => stops(list) && center(point),
+        _ => false,
+    };
+    valid.then_some(TY_GRADIENT_ID)
+}
+
+fn size_type(operands: [Option<u16>; 3], b: u16, mode: u16) -> Option<u16> {
+    match (operands, mode) {
+        ([Some(a), Some(b), Some(c)], _)
+            if join_clamp_types(join_clamp_types(a, b)?, c)? == TY_SIZE_SPEC_ID =>
+        {
+            Some(TY_SIZE_SPEC_ID)
+        }
+        ([Some(n), None, None], SIZE_FR | SIZE_FLEX_FIT) if b == 0 && number(n) => {
+            Some(TY_SIZE_SPEC_ID)
+        }
+        ([Some(n), None, None], SIZE_TRACK_FR) if b == 0 && number(n) => Some(TY_TRACK_SIZE_ID),
+        ([Some(TY_LENGTH_ID), None, None], SIZE_FIT_CONTENT) if b == 0 => Some(TY_TRACK_SIZE_ID),
+        ([Some(TY_LENGTH_ID), None, None], SIZE_FROM_LENGTH) if b == 0 => Some(TY_SIZE_SPEC_ID),
+        ([Some(a), Some(b), None], SIZE_MINMAX)
+            if [a, b]
+                .into_iter()
+                .all(|ty| matches!(ty, TY_LENGTH_ID | TY_TRACK_SIZE_ID)) =>
+        {
+            Some(TY_TRACK_SIZE_ID)
+        }
+        ([Some(TY_INT_ID | TY_U64_ID), Some(TY_TRACK_SIZE_ID), None], SIZE_REPEAT) => {
+            Some(TY_TRACK_SIZE_ID)
+        }
+        _ => None,
+    }
+}
+
+/// Resolves a nominal child operand using bundle-local type metadata.
+pub fn infer_child_type(
+    types: &impl DagTypeTable,
+    opcode: u8,
+    ty: u16,
+    b: u16,
+    c: u16,
+) -> Option<u16> {
+    if (ty & NULLABLE_TYPE_BIT) != 0 {
+        return None;
+    }
+    match opcode {
+        OP_FIELD_OR_TUPLE_GET | OP_MAKE_COMPOSITE if c == 0 => types.child(ty, b),
+        OP_INDEX_LIST if b == 0 && c == 0 && types.kind(ty) == Some(NominalTypeKind::List) => {
+            types.child(ty, 0)
+        }
+        OP_LIST_LEN if b == 0 && c == 0 => {
+            if let Some(inner) = secret_inner(types, ty) {
+                if types.kind(inner) != Some(NominalTypeKind::List) {
+                    return None;
+                }
+                lift_result(types, TY_INT_ID, TAINT_OUTER_SECRET)
+            } else {
+                (types.kind(ty) == Some(NominalTypeKind::List)).then_some(TY_INT_ID)
+            }
+        }
+        OP_IS_VARIANT
+            if c == 0
+                && types.kind(ty) == Some(NominalTypeKind::Enum)
+                && b < types.slot_count(ty)? =>
+        {
+            Some(types.child(ty, b).unwrap_or(TY_BOOL_ID))
+        }
+        OP_VARIANT_PAYLOAD_GET if types.kind(ty) == Some(NominalTypeKind::Enum) => {
+            let payload = types.child(ty, b)?;
+            if c == 0 {
+                return Some(payload);
+            }
+            if (payload & NULLABLE_TYPE_BIT) != 0
+                || !matches!(
+                    types.kind(payload),
+                    Some(NominalTypeKind::Struct | NominalTypeKind::Tuple)
+                )
+            {
+                return None;
+            }
+            types.child(payload, c - 1)
+        }
+        _ => None,
+    }
+}
+
+fn empty_composite_type(types: &impl DagTypeTable, ty: u16, slot: u16) -> Option<u16> {
+    if (ty & NULLABLE_TYPE_BIT) != 0 {
+        return None;
+    }
+    match types.kind(ty)? {
+        NominalTypeKind::Enum
+            if slot < types.slot_count(ty)? && types.child(ty, slot).is_none() =>
+        {
+            Some(ty)
+        }
+        NominalTypeKind::Struct | NominalTypeKind::Tuple | NominalTypeKind::List if slot == 0 => {
+            Some(ty)
+        }
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 struct BranchFrame {
@@ -151,33 +587,36 @@ pub fn verify_flat_expr_dag_directory(
     Ok((dag_count, 16 + dir_bytes))
 }
 
-/// Single-pass `O(N)` verifier for one `0x0D FlatExprDag` instruction sequence (`§3.6`, `§5`).
-#[allow(clippy::too_many_arguments)]
+/// The role, owner policy, and exact result declared for an ABI v1 expression.
+#[derive(Debug, Clone, Copy)]
+pub struct DagVerification {
+    pub role: BundleRole,
+    pub owner_kind: DagOwnerKind,
+    pub allow_mod_hdr_headroom: bool,
+    pub expected_result_ty_id: u16,
+    pub expected_result_taint: u8,
+}
+
+/// Verifies one `0x0D FlatExprDag` instruction sequence in `O(N)` and returns
+/// exact register types in instruction order. Branch markers have type Bool.
+/// The resolvers supply bundle-local constants, sources, and catalog signatures.
 pub fn verify_single_flat_expr_dag(
     raw_ops: &[u8],
-    role: BundleRole,
-    owner_kind: DagOwnerKind,
-    allow_mod_hdr_headroom: bool,
-    expected_result_ty_id: u16,
-    expected_result_taint: u8,
-    coarse_ty_of: impl Fn(u16) -> Option<u8>,
-    nominal_kind_of: impl Fn(u16) -> Option<NominalTypeKind>,
-    nominal_inherent_taint_of: impl Fn(u16) -> Option<u8>,
-    unwrap_secret_of: impl Fn(u16) -> Option<u16>,
+    config: DagVerification,
+    types: &impl DagTypeTable,
     source_ty_of: impl Fn(u8, u16, u16) -> Option<u16>,
-    child_ty_of: impl Fn(u8, u16, u16, u16) -> Option<u16>,
-    infer_opcode_ty: impl Fn(
-        u8,
-        u8,
-        bool,
-        Option<u16>,
-        Option<u16>,
-        Option<u16>,
-        u16,
-        u16,
-        u16,
-    ) -> Option<u16>,
-) -> Result<(), LoadError> {
+    i18n_ty_of: impl Fn(u16, [Option<u16>; 3], u16, u16) -> Option<u16>,
+) -> Result<[u16; MAX_DAG_LEN], LoadError> {
+    let DagVerification {
+        role,
+        owner_kind,
+        allow_mod_hdr_headroom,
+        expected_result_ty_id,
+        expected_result_taint,
+    } = config;
+    let nominal_inherent_taint_of = |ty| types.inherent(ty);
+    let unwrap_secret_of = |ty| secret_inner(types, ty);
+    let child_ty_of = |op, ty, b, c| infer_child_type(types, op, ty, b, c);
     if raw_ops.is_empty() || !raw_ops.len().is_multiple_of(8) || (raw_ops.len() / 8) > MAX_DAG_LEN {
         return Err(LoadError::InvalidExprDagTopology);
     }
@@ -204,7 +643,7 @@ pub fn verify_single_flat_expr_dag(
 
     let count = raw_ops.len() / 8;
     let reader = SafeBytes(raw_ops);
-    let mut reg_type_id = [0u16; MAX_DAG_LEN];
+    let mut reg_type_id = [TY_BOOL_ID; MAX_DAG_LEN];
     let mut live_mask = [0u64; 4];
     let mut branch_stack = [BranchFrame::default(); MAX_BRANCH_DEPTH];
     let mut branch_sp: usize = 0;
@@ -301,7 +740,7 @@ pub fn verify_single_flat_expr_dag(
                 merge_branch_types(ty_ta, ty_tb).ok_or(LoadError::InvalidExprDagTopology)?;
             taint_of_type_id(merged_ty, &nominal_inherent_taint_of)
                 .ok_or(LoadError::InvalidExprDagTopology)?;
-            if coarse_ty_of(merged_ty) != Some(out_coarse_ty)
+            if types.coarse(merged_ty) != Some(out_coarse_ty)
                 || ((merged_ty & NULLABLE_TYPE_BIT) != 0) != out_nullable
             {
                 return Err(LoadError::InvalidExprDagTopology);
@@ -391,18 +830,8 @@ pub fn verify_single_flat_expr_dag(
                 if a_is_reg || b_is_reg || c_is_reg || arg_b != 0 || arg_c != 0 {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
-                let res_ty = infer_opcode_ty(
-                    opcode,
-                    out_coarse_ty,
-                    out_nullable,
-                    ty_a,
-                    ty_b,
-                    ty_c,
-                    arg_a,
-                    arg_b,
-                    arg_c,
-                )
-                .ok_or(LoadError::InvalidExprDagTopology)?;
+                let res_ty =
+                    source_ty_of(opcode, arg_a, 0).ok_or(LoadError::InvalidExprDagTopology)?;
                 if taint_of_type_id(res_ty, &nominal_inherent_taint_of) != Some(TAINT_PUBLIC) {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
@@ -487,28 +916,8 @@ pub fn verify_single_flat_expr_dag(
                 if strip_base(ta) != strip_base(tb) {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
-                if joined_taint == TAINT_PUBLIC {
-                    TY_BOOL_ID
-                } else {
-                    let sec_bool = infer_opcode_ty(
-                        opcode,
-                        out_coarse_ty,
-                        out_nullable,
-                        ty_a,
-                        ty_b,
-                        ty_c,
-                        arg_a,
-                        arg_b,
-                        arg_c,
-                    )
-                    .ok_or(LoadError::InvalidExprDagTopology)?;
-                    if (sec_bool & NULLABLE_TYPE_BIT) != 0
-                        || unwrap_secret_of(sec_bool) != Some(TY_BOOL_ID)
-                    {
-                        return Err(LoadError::InvalidExprDagTopology);
-                    }
-                    sec_bool
-                }
+                lift_result(types, TY_BOOL_ID, joined_taint)
+                    .ok_or(LoadError::InvalidExprDagTopology)?
             }
             OP_FIELD_OR_TUPLE_GET => {
                 let obj_ty = ty_a
@@ -521,7 +930,7 @@ pub fn verify_single_flat_expr_dag(
                     let inner_nullable = (inner_obj & NULLABLE_TYPE_BIT) != 0;
                     let base_struct = inner_obj & !NULLABLE_TYPE_BIT;
                     if !matches!(
-                        nominal_kind_of(base_struct),
+                        types.kind(base_struct),
                         Some(NominalTypeKind::Struct | NominalTypeKind::Tuple)
                     ) {
                         return Err(LoadError::InvalidExprDagTopology);
@@ -546,7 +955,7 @@ pub fn verify_single_flat_expr_dag(
                 } else {
                     if arg_c != 0
                         || !matches!(
-                            nominal_kind_of(obj_ty),
+                            types.kind(obj_ty),
                             Some(NominalTypeKind::Struct | NominalTypeKind::Tuple)
                         )
                     {
@@ -583,30 +992,14 @@ pub fn verify_single_flat_expr_dag(
                         if arg_c != 0 {
                             return Err(LoadError::InvalidExprDagTopology);
                         }
-                        match nominal_kind_of(arg_a) {
-                            Some(NominalTypeKind::Enum) => {
-                                if source_ty_of(opcode, arg_a, arg_b) != Some(arg_a) {
-                                    return Err(LoadError::InvalidExprDagTopology);
-                                }
-                            }
-                            Some(
-                                NominalTypeKind::Struct
-                                | NominalTypeKind::Tuple
-                                | NominalTypeKind::List,
-                            ) => {
-                                if arg_b != 0 || source_ty_of(opcode, arg_a, 0) != Some(arg_a) {
-                                    return Err(LoadError::InvalidExprDagTopology);
-                                }
-                            }
-                            _ => return Err(LoadError::InvalidExprDagTopology),
-                        }
-                        arg_a
+                        empty_composite_type(types, arg_a, arg_b)
+                            .ok_or(LoadError::InvalidExprDagTopology)?
                     }
                     (false, true, false) => {
                         let Some(tb) = ty_b else {
                             return Err(LoadError::InvalidExprDagTopology);
                         };
-                        match nominal_kind_of(arg_a) {
+                        match types.kind(arg_a) {
                             Some(NominalTypeKind::Enum) => {
                                 let slot_ty = child_ty_of(OP_VARIANT_PAYLOAD_GET, arg_a, arg_c, 0)
                                     .ok_or(LoadError::InvalidExprDagTopology)?;
@@ -634,7 +1027,7 @@ pub fn verify_single_flat_expr_dag(
                             return Err(LoadError::InvalidExprDagTopology);
                         };
                         if !matches!(
-                            nominal_kind_of(arg_a),
+                            types.kind(arg_a),
                             Some(
                                 NominalTypeKind::Struct
                                     | NominalTypeKind::Tuple
@@ -661,7 +1054,7 @@ pub fn verify_single_flat_expr_dag(
                         if (ta & NULLABLE_TYPE_BIT) != 0
                             || taint_a == TAINT_OUTER_SECRET
                             || !matches!(
-                                nominal_kind_of(ta),
+                                types.kind(ta),
                                 Some(
                                     NominalTypeKind::Struct
                                         | NominalTypeKind::Tuple
@@ -705,7 +1098,7 @@ pub fn verify_single_flat_expr_dag(
                     })
                     .ok_or(LoadError::InvalidExprDagTopology)?;
                 let list_base = unwrap_secret_of(list_ty).unwrap_or(list_ty);
-                if nominal_kind_of(list_base) != Some(NominalTypeKind::List) {
+                if types.kind(list_base) != Some(NominalTypeKind::List) {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
                 let res_ty =
@@ -735,7 +1128,7 @@ pub fn verify_single_flat_expr_dag(
                     })
                     .ok_or(LoadError::InvalidExprDagTopology)?;
                 if taint_a == TAINT_OUTER_SECRET
-                    || nominal_kind_of(enum_ty) != Some(NominalTypeKind::Enum)
+                    || types.kind(enum_ty) != Some(NominalTypeKind::Enum)
                     || child_ty_of(opcode, enum_ty, arg_b, 0).is_none()
                 {
                     return Err(LoadError::InvalidExprDagTopology);
@@ -752,7 +1145,7 @@ pub fn verify_single_flat_expr_dag(
                     })
                     .ok_or(LoadError::InvalidExprDagTopology)?;
                 if taint_a == TAINT_OUTER_SECRET
-                    || nominal_kind_of(enum_ty) != Some(NominalTypeKind::Enum)
+                    || types.kind(enum_ty) != Some(NominalTypeKind::Enum)
                 {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
@@ -772,7 +1165,7 @@ pub fn verify_single_flat_expr_dag(
                 if !matches!(ty_b, Some(TY_INT_ID | TY_U64_ID))
                     || taint_a == TAINT_OUTER_SECRET
                     || taint_b != TAINT_PUBLIC
-                    || nominal_kind_of(list_ty) != Some(NominalTypeKind::List)
+                    || types.kind(list_ty) != Some(NominalTypeKind::List)
                 {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
@@ -796,33 +1189,15 @@ pub fn verify_single_flat_expr_dag(
                 let inner_a = unwrap_secret_of(ta).unwrap_or(ta);
                 if (ta & NULLABLE_TYPE_BIT) != 0
                     || (inner_a != TY_STRING_ID && inner_a != TY_RICH_SPAN_ID)
+                    || (!b_is_reg && arg_b != 0)
+                    || (!c_is_reg && arg_c != 0)
                     || taint_b != TAINT_PUBLIC
                     || taint_c != TAINT_PUBLIC
                 {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
-                if taint_a == TAINT_OUTER_SECRET {
-                    let res_ty = infer_opcode_ty(
-                        opcode,
-                        out_coarse_ty,
-                        out_nullable,
-                        ty_a,
-                        ty_b,
-                        ty_c,
-                        arg_a,
-                        arg_b,
-                        arg_c,
-                    )
-                    .ok_or(LoadError::InvalidExprDagTopology)?;
-                    if (res_ty & NULLABLE_TYPE_BIT) != 0
-                        || unwrap_secret_of(res_ty) != Some(TY_RICH_SPAN_ID)
-                    {
-                        return Err(LoadError::InvalidExprDagTopology);
-                    }
-                    res_ty
-                } else {
-                    TY_RICH_SPAN_ID
-                }
+                lift_result(types, TY_RICH_SPAN_ID, joined_taint)
+                    .ok_or(LoadError::InvalidExprDagTopology)?
             }
             OP_BUILD_RICH_TEXT => {
                 if a_is_reg && !b_is_reg && !c_is_reg {
@@ -833,7 +1208,7 @@ pub fn verify_single_flat_expr_dag(
                         return Err(LoadError::InvalidExprDagTopology);
                     }
                     let list_ty = unwrap_secret_of(ta).unwrap_or(ta);
-                    if nominal_kind_of(list_ty) != Some(NominalTypeKind::List) {
+                    if types.kind(list_ty) != Some(NominalTypeKind::List) {
                         return Err(LoadError::InvalidExprDagTopology);
                     }
                     let elem_ty = child_ty_of(OP_INDEX_LIST, list_ty, 0, 0)
@@ -870,28 +1245,8 @@ pub fn verify_single_flat_expr_dag(
                     return Err(LoadError::InvalidExprDagTopology);
                 }
 
-                if joined_taint != TAINT_PUBLIC {
-                    let res_ty = infer_opcode_ty(
-                        opcode,
-                        out_coarse_ty,
-                        out_nullable,
-                        ty_a,
-                        ty_b,
-                        ty_c,
-                        arg_a,
-                        arg_b,
-                        arg_c,
-                    )
-                    .ok_or(LoadError::InvalidExprDagTopology)?;
-                    if (res_ty & NULLABLE_TYPE_BIT) != 0
-                        || unwrap_secret_of(res_ty) != Some(TY_RICH_TEXT_ID)
-                    {
-                        return Err(LoadError::InvalidExprDagTopology);
-                    }
-                    res_ty
-                } else {
-                    TY_RICH_TEXT_ID
-                }
+                lift_result(types, TY_RICH_TEXT_ID, joined_taint)
+                    .ok_or(LoadError::InvalidExprDagTopology)?
             }
             OP_WRAP_SECRET => {
                 let Some(ta) = ty_a else {
@@ -946,118 +1301,27 @@ pub fn verify_single_flat_expr_dag(
                         return Err(LoadError::InvalidExprDagTopology);
                     }
                 }
-                if joined_taint != TAINT_PUBLIC {
-                    let res_ty = infer_opcode_ty(
-                        opcode,
-                        out_coarse_ty,
-                        out_nullable,
-                        ty_a,
-                        ty_b,
-                        ty_c,
-                        arg_a,
-                        arg_b,
-                        arg_c,
-                    )
-                    .ok_or(LoadError::InvalidExprDagTopology)?;
-                    if (res_ty & NULLABLE_TYPE_BIT) != 0
-                        || unwrap_secret_of(res_ty) != Some(TY_STRING_ID)
-                    {
-                        return Err(LoadError::InvalidExprDagTopology);
-                    }
-                    res_ty
-                } else {
-                    TY_STRING_ID
-                }
+                lift_result(types, TY_STRING_ID, joined_taint)
+                    .ok_or(LoadError::InvalidExprDagTopology)?
             }
-            OP_BUILD_GRADIENT => {
-                if joined_taint != TAINT_PUBLIC {
-                    return Err(LoadError::InvalidExprDagTopology);
-                }
-                let res_ty = infer_opcode_ty(
-                    opcode,
-                    out_coarse_ty,
-                    out_nullable,
-                    ty_a,
-                    ty_b,
-                    ty_c,
-                    arg_a,
-                    arg_b,
-                    arg_c,
-                )
-                .ok_or(LoadError::InvalidExprDagTopology)?;
-                if res_ty != TY_GRADIENT_ID {
-                    return Err(LoadError::InvalidExprDagTopology);
-                }
-                TY_GRADIENT_ID
-            }
-            OP_CONSTRUCT_SIZE => {
-                if joined_taint != TAINT_PUBLIC {
-                    return Err(LoadError::InvalidExprDagTopology);
-                }
-                let res_ty = infer_opcode_ty(
-                    opcode,
-                    out_coarse_ty,
-                    out_nullable,
-                    ty_a,
-                    ty_b,
-                    ty_c,
-                    arg_a,
-                    arg_b,
-                    arg_c,
-                )
-                .ok_or(LoadError::InvalidExprDagTopology)?;
-                if !matches!(res_ty, TY_SIZE_SPEC_ID | TY_TRACK_SIZE_ID) {
-                    return Err(LoadError::InvalidExprDagTopology);
-                }
-                res_ty
+            OP_PURE_ARITH | OP_PURE_CLAMP | OP_PURE_COLOR_OP | OP_BUILD_GRADIENT
+            | OP_CONSTRUCT_SIZE => {
+                infer_operator_type(types, opcode, [ty_a, ty_b, ty_c], [arg_a, arg_b, arg_c])
+                    .ok_or(LoadError::InvalidExprDagTopology)?
             }
             OP_LOAD_I18N => {
-                if joined_taint != TAINT_PUBLIC {
-                    return Err(LoadError::InvalidExprDagTopology);
-                }
-                let res_ty = infer_opcode_ty(
-                    opcode,
-                    out_coarse_ty,
-                    out_nullable,
-                    ty_a,
-                    ty_b,
-                    ty_c,
-                    arg_a,
-                    arg_b,
-                    arg_c,
-                )
-                .ok_or(LoadError::InvalidExprDagTopology)?;
-                if !matches!(res_ty, TY_STRING_ID | TY_RICH_TEXT_ID) {
-                    return Err(LoadError::InvalidExprDagTopology);
-                }
-                res_ty
-            }
-            _ => {
-                if matches!(ty_a, Some(t) if is_any_nullable(t))
-                    || matches!(ty_b, Some(t) if is_any_nullable(t))
-                    || matches!(ty_c, Some(t) if is_any_nullable(t))
+                if joined_taint != TAINT_PUBLIC
+                    || a_is_reg
+                    || (!b_is_reg && arg_b != 0)
+                    || (!c_is_reg && arg_c != 0)
                 {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
-                let res_ty = infer_opcode_ty(
-                    opcode,
-                    out_coarse_ty,
-                    out_nullable,
-                    ty_a,
-                    ty_b,
-                    ty_c,
-                    arg_a,
-                    arg_b,
-                    arg_c,
-                )
-                .ok_or(LoadError::InvalidExprDagTopology)?;
-                let rt = taint_of_type_id(res_ty, &nominal_inherent_taint_of)
-                    .ok_or(LoadError::InvalidExprDagTopology)?;
-                if joined_taint == TAINT_CONTAINS_SECRET || rt != joined_taint {
-                    return Err(LoadError::InvalidExprDagTopology);
-                }
-                res_ty
+                i18n_ty_of(arg_a, [ty_a, ty_b, ty_c], arg_b, arg_c)
+                    .filter(|&ty| matches!(ty, TY_STRING_ID | TY_RICH_TEXT_ID))
+                    .ok_or(LoadError::InvalidExprDagTopology)?
             }
+            _ => return Err(LoadError::InvalidExprDagTopology),
         };
 
         let computed_taint = taint_of_type_id(computed_ty_id, &nominal_inherent_taint_of)
@@ -1065,7 +1329,7 @@ pub fn verify_single_flat_expr_dag(
         if is_mod_owner && computed_taint != TAINT_PUBLIC {
             return Err(LoadError::ModPolicyOrBoundsViolation);
         }
-        if coarse_ty_of(computed_ty_id) != Some(out_coarse_ty)
+        if types.coarse(computed_ty_id) != Some(out_coarse_ty)
             || ((computed_ty_id & NULLABLE_TYPE_BIT) != 0) != out_nullable
         {
             return Err(LoadError::InvalidExprDagTopology);
@@ -1091,5 +1355,5 @@ pub fn verify_single_flat_expr_dag(
     {
         return Err(LoadError::InvalidExprDagTopology);
     }
-    Ok(())
+    Ok(reg_type_id)
 }

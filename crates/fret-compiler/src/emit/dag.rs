@@ -8,7 +8,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fret_loader::*;
+use fret_loader::{
+    BundleRole, LoadError, SafeBytes, expr_dag::*, type_table::*, verify_static_rgba_slot,
+};
 
 use crate::typecheck::types::EncodedTypes;
 
@@ -18,58 +20,15 @@ const HEADER_LEN: usize = 16;
 const DESC_LEN: usize = 16;
 const OP_LEN: usize = 8;
 
-// The loader delegates the scalar mode table to its inference callback. The
-// checker uses these same modes when constructing the typed expression IR.
-pub(crate) const ARITH_ADD: u16 = 0;
-pub(crate) const ARITH_SUB: u16 = 1;
-pub(crate) const ARITH_MUL: u16 = 2;
-pub(crate) const ARITH_DIV: u16 = 3;
-pub(crate) const ARITH_REM: u16 = 4;
-pub(crate) const ARITH_NEG: u16 = 5;
-pub(crate) const ARITH_NOT: u16 = 6;
-pub(crate) const ARITH_LT: u16 = 7;
-pub(crate) const ARITH_LE: u16 = 8;
-pub(crate) const ARITH_GT: u16 = 9;
-pub(crate) const ARITH_GE: u16 = 10;
-pub(crate) const ARITH_AND: u16 = 11;
-pub(crate) const ARITH_OR: u16 = 12;
-pub(crate) const ARITH_RATIO: u16 = 13;
-pub(crate) const ARITH_MIN: u16 = 14;
-pub(crate) const ARITH_MAX: u16 = 15;
-pub(crate) const ARITH_ABS: u16 = 16;
-pub(crate) const ARITH_ROUND: u16 = 17;
-pub(crate) const ARITH_FLOOR: u16 = 18;
-pub(crate) const ARITH_CEIL: u16 = 19;
-pub(crate) const ARITH_SIN: u16 = 20;
-pub(crate) const ARITH_COS: u16 = 21;
-pub(crate) const ARITH_ATAN2: u16 = 22;
-pub(crate) const ARITH_NUMBER: u16 = 23;
-pub(crate) const ARITH_PCT: u16 = 24;
-pub(crate) const ARITH_CONCAT: u16 = 25;
-pub(crate) const ARITH_LENGTH_TO_SIZE: u16 = 26;
-pub(crate) const ARITH_LENGTH_TO_TRACK: u16 = 27;
-pub(crate) const ARITH_LERP: u16 = 28;
-pub(crate) const ARITH_INVERSE_LERP: u16 = 29;
-pub(crate) const ARITH_REMAP: u16 = 30;
-
-pub(crate) const COLOR_WITH_ALPHA: u16 = 1;
-pub(crate) const COLOR_LINEAR_RGBA: u16 = 2;
-pub(crate) const COLOR_SRGBA: u16 = 3;
-pub(crate) const COLOR_MIX: u16 = 4;
-pub(crate) const COLOR_OKLCH: u16 = 5;
-pub(crate) const GRADIENT_LINEAR: u16 = 0;
-pub(crate) const GRADIENT_RADIAL: u16 = 1;
-pub(crate) const GRADIENT_CONIC: u16 = 2;
-pub(crate) const SIZE_FR: u16 = 0;
-pub(crate) const SIZE_FLEX_FIT: u16 = 1;
-pub(crate) const SIZE_MINMAX: u16 = 2;
-pub(crate) const SIZE_FIT_CONTENT: u16 = 3;
-pub(crate) const SIZE_TRACK_FR: u16 = 4;
-pub(crate) const SIZE_FROM_LENGTH: u16 = 5;
-pub(crate) const SIZE_REPEAT: u16 = 6;
-// Pure-opcode owners reuse the sizing modes as a separate arithmetic range.
-pub(crate) const ARITH_SIZE_MODE_BASE: u16 = 32;
-const ARITH_SIZE_MODE_END: u16 = ARITH_SIZE_MODE_BASE + SIZE_REPEAT;
+pub(crate) use fret_loader::expr_dag::{
+    ARITH_ABS, ARITH_ADD, ARITH_ATAN2, ARITH_CEIL, ARITH_COS, ARITH_DIV, ARITH_FLOOR, ARITH_GE,
+    ARITH_GT, ARITH_INVERSE_LERP, ARITH_LE, ARITH_LENGTH_TO_SIZE, ARITH_LENGTH_TO_TRACK,
+    ARITH_LERP, ARITH_LT, ARITH_MAX, ARITH_MIN, ARITH_MUL, ARITH_NEG, ARITH_NOT, ARITH_NUMBER,
+    ARITH_PCT, ARITH_RATIO, ARITH_REM, ARITH_REMAP, ARITH_ROUND, ARITH_SIN, ARITH_SUB,
+    COLOR_LINEAR_RGBA, COLOR_MIX, COLOR_OKLCH, COLOR_SRGBA, COLOR_WITH_ALPHA, GRADIENT_CONIC,
+    GRADIENT_LINEAR, GRADIENT_RADIAL, SIZE_FIT_CONTENT, SIZE_FLEX_FIT, SIZE_FR, SIZE_FROM_LENGTH,
+    SIZE_MINMAX, SIZE_REPEAT, SIZE_TRACK_FR,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Expr {
@@ -471,7 +430,7 @@ impl<'a> Builder<'a> {
                 index,
             } => {
                 let value = self.lower(value, depth)?;
-                if child_type(
+                if infer_child_type(
                     self.types,
                     OP_VARIANT_PAYLOAD_GET,
                     value.ty,
@@ -566,7 +525,7 @@ impl<'a> Builder<'a> {
             (OP_WRAP_SECRET, [a]) if mode == 0 => [Reg(*a), Imm(ty), ZERO],
             (OP_EQ_NE_CMP, [a, b]) => [Reg(*a), Reg(*b), Imm(mode)],
             (OP_INDEX_LIST, [a, b]) if mode == 0 => {
-                let elem = child_type(self.types, opcode, a.ty, 0, 0).ok_or(INVALID)?;
+                let elem = infer_child_type(self.types, opcode, a.ty, 0, 0).ok_or(INVALID)?;
                 let value = self.emit(opcode, elem, [Reg(*a), Reg(*b), ZERO])?;
                 return self.convert(value, ty);
             }
@@ -621,13 +580,13 @@ impl<'a> Builder<'a> {
                 .first()
                 .copied()
                 .flatten()
-                .and_then(|id| child_type(self.types, opcode, id, b, c)),
+                .and_then(|id| infer_child_type(self.types, opcode, id, b, c)),
             OP_SELECT => match operand_types {
                 [Some(yes), Some(no), Some(TY_BOOL_ID)] => merge_branch_types(yes, no),
                 _ => None,
             },
             OP_WRAP_SECRET | OP_LOAD_I18N => Some(ty),
-            _ => operator_type(self.types, opcode, operand_types, [a, b, c]),
+            _ => infer_operator_type(self.types, opcode, operand_types, [a, b, c]),
         };
         if inferred != Some(ty) {
             return Err(INVALID);
@@ -644,29 +603,6 @@ impl<'a> Builder<'a> {
         ty: u16,
         depth: usize,
     ) -> Result<Register, LoadError> {
-        if opcode == OP_PURE_ARITH && matches!(mode, ARITH_AND | ARITH_OR) {
-            let condition = self.lower(left, depth)?;
-            let right_ty = self.ty(right)?;
-            if right_ty != TY_BOOL_ID || ty != TY_BOOL_ID {
-                return Err(INVALID);
-            }
-            return match mode {
-                ARITH_AND => self.branch(
-                    condition,
-                    [right_ty, TY_BOOL_ID],
-                    ty,
-                    |builder| builder.lower(right, depth),
-                    |builder| builder.constant(TY_BOOL_ID, &Constant::Bits(0)),
-                ),
-                _ => self.branch(
-                    condition,
-                    [TY_BOOL_ID, right_ty],
-                    ty,
-                    |builder| builder.constant(TY_BOOL_ID, &Constant::Bits(1)),
-                    |builder| builder.lower(right, depth),
-                ),
-            };
-        }
         if opcode == OP_EQ_NE_CMP && (left.ty == TY_NULL_LITERAL || right.ty == TY_NULL_LITERAL) {
             if mode > 1 || ty != TY_BOOL_ID {
                 return Err(INVALID);
@@ -1142,18 +1078,16 @@ fn verify(
         };
         verify_single_flat_expr_dag(
             ops,
-            role,
-            owner,
-            allow_mod_hdr_headroom,
-            ty,
-            taint,
-            |id| types.coarse(id),
-            |id| types.kind(id),
-            |id| types.inherent(id),
-            |id| types.secret_inner(id),
+            DagVerification {
+                role,
+                owner_kind: owner,
+                allow_mod_hdr_headroom,
+                expected_result_ty_id: ty,
+                expected_result_taint: taint,
+            },
+            types,
             |opcode, a, b| context.source(opcode, a, b),
-            |opcode, ty, b, c| child_type(types, opcode, ty, b, c),
-            |opcode, _, _, ta, tb, tc, a, b, c| context.infer(opcode, [ta, tb, tc], [a, b, c]),
+            |id, operands, b, c| context.i18n_type(id, operands, b, c),
         )?;
     }
     Ok(())
@@ -1169,20 +1103,9 @@ struct Verification<'a> {
 impl Verification<'_> {
     fn source(&self, opcode: u8, a: u16, b: u16) -> Option<u16> {
         match opcode {
-            OP_CONST_COLOR => constant_ty(self.constants.get(usize::from(a))?, opcode),
-            OP_MAKE_COMPOSITE if !is_nullable(a) => match self.types.kind(a)? {
-                NominalTypeKind::Enum
-                    if b < self.types.slot_count(a)? && self.types.child(a, b).is_none() =>
-                {
-                    Some(a)
-                }
-                NominalTypeKind::Struct | NominalTypeKind::Tuple | NominalTypeKind::List
-                    if b == 0 =>
-                {
-                    Some(a)
-                }
-                _ => None,
-            },
+            OP_CONST_SCALAR | OP_CONST_COLOR => {
+                constant_ty(self.constants.get(usize::from(a))?, opcode)
+            }
             OP_LOAD_PARAM | OP_LOAD_EXTERN | OP_LOAD_STATE | OP_LOAD_CONTEXT
             | OP_LOAD_CONTAINER | OP_LOAD_TOKEN | OP_LOAD_I18N | OP_IS_PROVIDED => {
                 let index = self
@@ -1199,56 +1122,41 @@ impl Verification<'_> {
         }
     }
 
-    fn infer(&self, opcode: u8, operands: [Option<u16>; 3], args: [u16; 3]) -> Option<u16> {
-        let [a, b, c] = args;
-        match opcode {
-            OP_CONST_SCALAR => constant_ty(self.constants.get(usize::from(a))?, opcode),
-            OP_LOAD_I18N => {
-                let [None, arg_types, inline_types] = operands else {
-                    return None;
-                };
-                if !i18n_record(self.types, arg_types, b)
-                    || !i18n_record(self.types, inline_types, c)
-                {
-                    return None;
-                }
-                self.source(opcode, a, 0)
-            }
-            _ => operator_type(self.types, opcode, operands, args),
+    fn i18n_type(&self, id: u16, types: [Option<u16>; 3], b: u16, c: u16) -> Option<u16> {
+        let [None, args, inline] = types else {
+            return None;
+        };
+        if !i18n_record(self.types, args, b) || !i18n_record(self.types, inline, c) {
+            return None;
         }
+        self.source(OP_LOAD_I18N, id, 0)
     }
 }
 
-fn operator_type(
-    types: &EncodedTypes,
-    opcode: u8,
-    operands: [Option<u16>; 3],
-    [_, b, c]: [u16; 3],
-) -> Option<u16> {
-    let result = match opcode {
-        OP_EQ_NE_CMP => TY_BOOL_ID,
-        OP_RICH_SPAN => TY_RICH_SPAN_ID,
-        OP_BUILD_RICH_TEXT => TY_RICH_TEXT_ID,
-        OP_FORMAT => TY_STRING_ID,
-        OP_PURE_ARITH if (ARITH_SIZE_MODE_BASE..=ARITH_SIZE_MODE_END).contains(&c) => {
-            let [_, _, None] = operands else {
-                return None;
-            };
-            return size_type(operands, b, c - ARITH_SIZE_MODE_BASE);
-        }
-        OP_PURE_ARITH | OP_PURE_CLAMP | OP_PURE_COLOR_OP => {
-            let input = operands.map(|id| id.map(|ty| types.secret_inner(ty).unwrap_or(ty)));
-            match opcode {
-                OP_PURE_ARITH => arithmetic_type(types, input, b, c),
-                OP_PURE_CLAMP => clamp_type(input, c),
-                _ => color_type(types, input, b, c),
-            }?
-        }
-        OP_BUILD_GRADIENT => return gradient_type(types, operands, b, c),
-        OP_CONSTRUCT_SIZE => return size_type(operands, b, c),
-        _ => return None,
-    };
-    lifted_result(types, operands, result)
+impl DagTypeTable for EncodedTypes {
+    fn kind(&self, ty: u16) -> Option<NominalTypeKind> {
+        Self::kind(self, ty)
+    }
+
+    fn inherent(&self, ty: u16) -> Option<u8> {
+        Self::inherent(self, ty)
+    }
+
+    fn coarse(&self, ty: u16) -> Option<u8> {
+        Self::coarse(self, ty)
+    }
+
+    fn slot_count(&self, ty: u16) -> Option<u16> {
+        Self::slot_count(self, ty)
+    }
+
+    fn child(&self, ty: u16, slot: u16) -> Option<u16> {
+        Self::child(self, ty, slot)
+    }
+
+    fn secret_of(&self, ty: u16) -> Option<u16> {
+        Self::secret_of(self, ty)
+    }
 }
 
 fn constant_ty(constant: &EncodedConstant, opcode: u8) -> Option<u16> {
@@ -1278,49 +1186,6 @@ fn constant_ty(constant: &EncodedConstant, opcode: u8) -> Option<u16> {
     }
 }
 
-fn child_type(types: &EncodedTypes, opcode: u8, ty: u16, b: u16, c: u16) -> Option<u16> {
-    if is_nullable(ty) {
-        return None;
-    }
-    match opcode {
-        OP_FIELD_OR_TUPLE_GET | OP_MAKE_COMPOSITE if c == 0 => types.child(ty, b),
-        OP_INDEX_LIST if b == 0 && c == 0 && types.kind(ty) == Some(NominalTypeKind::List) => {
-            types.child(ty, 0)
-        }
-        OP_LIST_LEN if b == 0 && c == 0 => {
-            if let Some(inner) = types.secret_inner(ty) {
-                (types.kind(inner) == Some(NominalTypeKind::List))
-                    .then(|| types.secret_of(TY_INT_ID))?
-            } else {
-                (types.kind(ty) == Some(NominalTypeKind::List)).then_some(TY_INT_ID)
-            }
-        }
-        OP_IS_VARIANT
-            if c == 0
-                && types.kind(ty) == Some(NominalTypeKind::Enum)
-                && b < types.slot_count(ty)? =>
-        {
-            Some(types.child(ty, b).unwrap_or(TY_BOOL_ID))
-        }
-        OP_VARIANT_PAYLOAD_GET if types.kind(ty) == Some(NominalTypeKind::Enum) => {
-            let payload = types.child(ty, b)?;
-            if c == 0 {
-                return Some(payload);
-            }
-            if is_nullable(payload)
-                || !matches!(
-                    types.kind(payload),
-                    Some(NominalTypeKind::Struct | NominalTypeKind::Tuple)
-                )
-            {
-                return None;
-            }
-            types.child(payload, c - 1)
-        }
-        _ => None,
-    }
-}
-
 fn i18n_record(types: &EncodedTypes, ty: Option<u16>, arg: u16) -> bool {
     match ty {
         None => arg == 0,
@@ -1331,217 +1196,6 @@ fn i18n_record(types: &EncodedTypes, ty: Option<u16>, arg: u16) -> bool {
                     Some(NominalTypeKind::Struct | NominalTypeKind::Tuple)
                 )
         }
-    }
-}
-
-fn number(ty: u16) -> bool {
-    matches!(ty, TY_INT_ID | TY_NUMBER_ID | TY_RATIO_ID)
-}
-
-fn dimension(ty: u16) -> bool {
-    matches!(ty, TY_LENGTH_ID | TY_ANGLE_ID | TY_DURATION_ID)
-}
-
-fn arithmetic_type(
-    types: &EncodedTypes,
-    inputs: [Option<u16>; 3],
-    b: u16,
-    mode: u16,
-) -> Option<u16> {
-    match (inputs, mode) {
-        ([Some(TY_BOOL_ID), None, None], ARITH_NOT) if b == 0 => Some(TY_BOOL_ID),
-        ([Some(a), None, None], ARITH_NEG | ARITH_ABS) if b == 0 && (number(a) || dimension(a)) => {
-            Some(if mode == ARITH_NEG && a == TY_RATIO_ID {
-                TY_NUMBER_ID
-            } else {
-                a
-            })
-        }
-        ([Some(a), None, None], ARITH_ROUND | ARITH_FLOOR | ARITH_CEIL) if b == 0 && number(a) => {
-            Some(if a == TY_INT_ID { a } else { TY_NUMBER_ID })
-        }
-        ([Some(a), None, None], ARITH_RATIO) if b == 0 && number(a) => Some(TY_RATIO_ID),
-        ([Some(a), None, None], ARITH_NUMBER) if b == 0 && number(a) => Some(TY_NUMBER_ID),
-        ([Some(a), None, None], ARITH_PCT) if b == 0 && number(a) => Some(TY_LENGTH_ID),
-        ([Some(a), None, None], ARITH_SIN | ARITH_COS)
-            if b == 0 && (number(a) || a == TY_ANGLE_ID) =>
-        {
-            Some(TY_NUMBER_ID)
-        }
-        ([Some(TY_LENGTH_ID), None, None], ARITH_LENGTH_TO_SIZE) if b == 0 => Some(TY_SIZE_SPEC_ID),
-        ([Some(TY_LENGTH_ID | TY_SIZE_SPEC_ID), None, None], ARITH_LENGTH_TO_TRACK) if b == 0 => {
-            Some(TY_TRACK_SIZE_ID)
-        }
-        ([Some(TY_STRING_ID), Some(TY_STRING_ID), None], ARITH_CONCAT) => Some(TY_STRING_ID),
-        ([Some(a), Some(b), None], ARITH_ATAN2) if number(a) && number(b) => Some(TY_ANGLE_ID),
-        ([Some(a), Some(b), None], ARITH_LT | ARITH_LE | ARITH_GT | ARITH_GE)
-            if (number(a) && number(b)) || (a == b && (dimension(a) || a == TY_U64_ID)) =>
-        {
-            Some(TY_BOOL_ID)
-        }
-        ([Some(a), Some(b), None], ARITH_ADD | ARITH_SUB | ARITH_MUL | ARITH_DIV | ARITH_REM) => {
-            binary_math(a, b, mode)
-        }
-        ([Some(a), Some(b), None], ARITH_MIN | ARITH_MAX) => clamp_join(a, b),
-        ([Some(pair), Some(value), None], ARITH_LERP | ARITH_INVERSE_LERP)
-            if tuple_arity(types, pair, 2) =>
-        {
-            let a = types.child(pair, 0)?;
-            let b = types.child(pair, 1)?;
-            interpolation_type(a, b, value, mode)
-        }
-        ([Some(tuple), None, None], ARITH_REMAP) if b == 0 && tuple_arity(types, tuple, 5) => {
-            let value = types.child(tuple, 0)?;
-            let lo = types.child(tuple, 1)?;
-            let hi = types.child(tuple, 2)?;
-            interpolation_type(lo, hi, value, ARITH_INVERSE_LERP)?;
-            interpolation_type(
-                types.child(tuple, 3)?,
-                types.child(tuple, 4)?,
-                TY_NUMBER_ID,
-                ARITH_LERP,
-            )
-        }
-        _ => None,
-    }
-}
-
-fn binary_math(a: u16, b: u16, mode: u16) -> Option<u16> {
-    if number(a) && number(b) {
-        return Some(if a == b && a == TY_INT_ID && mode != ARITH_DIV {
-            TY_INT_ID
-        } else {
-            TY_NUMBER_ID
-        });
-    }
-    if a == b && a == TY_U64_ID {
-        return Some(TY_U64_ID);
-    }
-    match mode {
-        ARITH_ADD | ARITH_SUB if a == b && dimension(a) => Some(a),
-        ARITH_MUL | ARITH_DIV if dimension(a) && number(b) => Some(a),
-        ARITH_MUL if number(a) && dimension(b) => Some(b),
-        ARITH_DIV if a == b && dimension(a) => Some(TY_NUMBER_ID),
-        _ => None,
-    }
-}
-
-fn interpolation_type(a: u16, b: u16, value: u16, mode: u16) -> Option<u16> {
-    let range = if a == b && dimension(a) {
-        a
-    } else if number(a) && number(b) {
-        TY_NUMBER_ID
-    } else {
-        return None;
-    };
-    match mode {
-        ARITH_LERP if number(value) => Some(range),
-        ARITH_INVERSE_LERP if value == range || (range == TY_NUMBER_ID && number(value)) => {
-            Some(TY_NUMBER_ID)
-        }
-        _ => None,
-    }
-}
-
-fn clamp_join(a: u16, b: u16) -> Option<u16> {
-    if a == b && (number(a) || dimension(a) || a == TY_SIZE_SPEC_ID) {
-        Some(a)
-    } else if number(a) && number(b) {
-        Some(TY_NUMBER_ID)
-    } else if matches!(
-        (a, b),
-        (TY_SIZE_SPEC_ID, TY_LENGTH_ID) | (TY_LENGTH_ID, TY_SIZE_SPEC_ID)
-    ) {
-        Some(TY_SIZE_SPEC_ID)
-    } else {
-        None
-    }
-}
-
-fn clamp_type(operands: [Option<u16>; 3], c: u16) -> Option<u16> {
-    match operands {
-        [Some(a), Some(b), Some(c)] => clamp_join(clamp_join(a, b)?, c),
-        [Some(a), Some(b), None] if matches!(c, ARITH_MIN | ARITH_MAX) => clamp_join(a, b),
-        _ => None,
-    }
-}
-
-fn tuple_arity(types: &EncodedTypes, ty: u16, count: u16) -> bool {
-    !is_nullable(ty)
-        && types.kind(ty) == Some(NominalTypeKind::Tuple)
-        && types.slot_count(ty) == Some(count)
-}
-
-fn color_type(types: &EncodedTypes, operands: [Option<u16>; 3], b: u16, c: u16) -> Option<u16> {
-    let valid = match (operands, c) {
-        ([Some(TY_COLOR_ID), Some(alpha), None], COLOR_WITH_ALPHA) => number(alpha),
-        ([Some(tuple), Some(alpha), None], COLOR_LINEAR_RGBA | COLOR_SRGBA) => {
-            number(alpha)
-                && tuple_arity(types, tuple, 3)
-                && (0..3).all(|i| types.child(tuple, i).is_some_and(number))
-        }
-        ([Some(tuple), None, None], COLOR_LINEAR_RGBA | COLOR_SRGBA) if b == 0 => {
-            tuple_arity(types, tuple, 4)
-                && (0..4).all(|i| types.child(tuple, i).is_some_and(number))
-        }
-        ([Some(TY_COLOR_ID), Some(TY_COLOR_ID), Some(ratio)], _) => number(ratio),
-        ([Some(l), Some(chroma), Some(hue)], _) => {
-            number(l) && number(chroma) && (number(hue) || hue == TY_ANGLE_ID)
-        }
-        _ => false,
-    };
-    valid.then_some(TY_COLOR_ID)
-}
-
-fn gradient_type(types: &EncodedTypes, operands: [Option<u16>; 3], b: u16, c: u16) -> Option<u16> {
-    let stops = |list| {
-        !is_nullable(list)
-            && types.kind(list) == Some(NominalTypeKind::List)
-            && types.child(list, 0).is_some_and(|stop| {
-                tuple_arity(types, stop, 2)
-                    && types.child(stop, 0) == Some(TY_COLOR_ID)
-                    && types.child(stop, 1) == Some(TY_RATIO_ID)
-            })
-    };
-    let center =
-        |ty| tuple_arity(types, ty, 2) && (0..2).all(|i| types.child(ty, i) == Some(TY_RATIO_ID));
-    let valid = match (operands, c) {
-        ([Some(TY_ANGLE_ID), Some(list), None], GRADIENT_LINEAR) => stops(list),
-        ([Some(list), None, None], GRADIENT_RADIAL | GRADIENT_CONIC) if b == 0 => stops(list),
-        ([Some(list), Some(point), None], GRADIENT_RADIAL) => stops(list) && center(point),
-        ([Some(list), Some(value), None], GRADIENT_CONIC) => {
-            stops(list) && (value == TY_ANGLE_ID || center(value))
-        }
-        ([Some(list), Some(TY_ANGLE_ID), Some(point)], _) => stops(list) && center(point),
-        _ => false,
-    };
-    valid.then_some(TY_GRADIENT_ID)
-}
-
-fn size_type(operands: [Option<u16>; 3], b: u16, mode: u16) -> Option<u16> {
-    match (operands, mode) {
-        ([Some(a), Some(b), Some(c)], _)
-            if clamp_join(clamp_join(a, b)?, c)? == TY_SIZE_SPEC_ID =>
-        {
-            Some(TY_SIZE_SPEC_ID)
-        }
-        ([Some(n), None, None], SIZE_FR | SIZE_FLEX_FIT) if b == 0 && number(n) => {
-            Some(TY_SIZE_SPEC_ID)
-        }
-        ([Some(n), None, None], SIZE_TRACK_FR) if b == 0 && number(n) => Some(TY_TRACK_SIZE_ID),
-        ([Some(TY_LENGTH_ID), None, None], SIZE_FIT_CONTENT) if b == 0 => Some(TY_TRACK_SIZE_ID),
-        ([Some(TY_LENGTH_ID), None, None], SIZE_FROM_LENGTH) if b == 0 => Some(TY_SIZE_SPEC_ID),
-        ([Some(a), Some(b), None], SIZE_MINMAX)
-            if [a, b]
-                .into_iter()
-                .all(|ty| matches!(ty, TY_LENGTH_ID | TY_TRACK_SIZE_ID)) =>
-        {
-            Some(TY_TRACK_SIZE_ID)
-        }
-        ([Some(TY_INT_ID | TY_U64_ID), Some(TY_TRACK_SIZE_ID), None], SIZE_REPEAT) => {
-            Some(TY_TRACK_SIZE_ID)
-        }
-        _ => None,
     }
 }
 

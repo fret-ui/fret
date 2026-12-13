@@ -54,6 +54,85 @@ fn test_open() { tree.open_presentation(request); }
         self.assertTrue(all("src/controls/menu.rs" in message for message in errors))
 
 
+class CompiledAbiBoundaryTests(unittest.TestCase):
+    def test_raw_syntax_kind_casts_are_rejected_in_emit(self):
+        crates = check_boundaries.ROOT / "crates"
+        source = '''use fret_syntax::SyntaxKind as K;
+fn write(node: SyntaxNode, token: SyntaxToken, kind: K) {
+    let _ = node.kind() /* cast */ as u16;
+    let _ = (K::Property) as u16;
+    let tag = token.kind();
+    let _ = tag as u16;
+    let _ = kind as u16;
+    let _ = section.kind as u16;
+    let _ = offset as u16;
+    let _ = "SyntaxKind::Property as u16";
+    // node.kind() as u16
+}
+'''
+        errors = []
+        check_boundaries.check_compiled_abi_sources({
+            crates / "fret-compiler/src/emit.rs": "\nlet _ = SyntaxKind::Property as u16;",
+            crates / "fret-compiler/src/emit/rom/records.rs": source,
+            crates / "fret-compiler/src/typecheck/rom.rs": source,
+        }, errors)
+        self.assertCountEqual([error.split(";", 1)[0] for error in errors], [
+            "crates/fret-compiler/src/emit.rs:2: raw SyntaxKind as u16",
+            *[
+                f"crates/fret-compiler/src/emit/rom/records.rs:{line}: raw SyntaxKind as u16"
+                for line in (3, 4, 6, 7)
+            ],
+        ])
+
+    def test_dag_modes_have_one_owner(self):
+        crates = check_boundaries.ROOT / "crates"
+        errors = []
+        check_boundaries.check_compiled_abi_sources({
+            crates / "fret-loader/src/expr_dag.rs": "pub const COLOR_MIX: u16 = 4;",
+            crates / "fret-compiler/src/emit/dag.rs": '''pub(crate) const ARITH_ADD: u16 = 0;
+pub(crate) const ARITH_AND: u16 = 11;
+pub(crate) const COLOR_MIX: u8 = 4;
+''',
+            crates / "fret-data/src/runtime/bundle/dag/operators.rs": '''
+const COLOR_WITH_ALPHA: u16 = 1;
+const GRADIENT_CONIC: /* mode */ u16 = 2;
+const SIZE_FIT_CONTENT: u16 = 3;
+''',
+            crates / "fret-data/src/runtime/vm/scalar.rs": '''
+const ADD: u16 = 0;
+const NEG: u16 = 5;
+const LENGTH_TO_TRACK: u16 = 27;
+const INVERSE_LERP: u16 = 29;
+const REMAP: u16 = 30;
+const ARITH_SIZE_BASE: u16 = 32;
+const SIZE_FR: u16 = 0;
+const ARITH_SIZE_END: u16 = ARITH_SIZE_BASE + SIZE_REPEAT;
+const COLOR_SRGBA: u16 = 3;
+const SIZE_LIMITS: [f64; 2] = [0.25, 2.0];
+const MAX: f64 = 100.0;
+const RATIO: u8 = 1 << 1;
+const SOURCE: &str = "const SIZE_FR: u16 = 0; const ADD: u16 = 0;";
+// const ARITH_ADD: u16 = 0; const NEG: u16 = 5;
+use fret_loader::expr_dag::SIZE_REPEAT;
+''',
+        }, errors)
+        self.assertEqual([error.split(";", 1)[0] for error in errors], [
+            f"{path}:{line}: {name} redefines a DAG mode"
+            for path, declarations in (
+                ("crates/fret-compiler/src/emit/dag.rs", ((1, "ARITH_ADD"), (2, "ARITH_AND"), (3, "COLOR_MIX"))),
+                ("crates/fret-data/src/runtime/bundle/dag/operators.rs", (
+                    (2, "COLOR_WITH_ALPHA"), (3, "GRADIENT_CONIC"), (4, "SIZE_FIT_CONTENT"),
+                )),
+                ("crates/fret-data/src/runtime/vm/scalar.rs", (
+                    (2, "ADD"), (3, "NEG"), (4, "LENGTH_TO_TRACK"), (5, "INVERSE_LERP"),
+                    (6, "REMAP"), (7, "ARITH_SIZE_BASE"), (8, "SIZE_FR"),
+                    (9, "ARITH_SIZE_END"), (10, "COLOR_SRGBA"),
+                )),
+            )
+            for line, name in declarations
+        ])
+
+
 class SatelliteBoundaryTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
