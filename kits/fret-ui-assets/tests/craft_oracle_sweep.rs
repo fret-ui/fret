@@ -6,10 +6,10 @@
 
 use std::{sync::Arc, time::Duration};
 
-use fret_base::{RowKey, TreeRow};
+use fret_base::{RowKey, TreeRow, WriteOutcome};
 use fret_core::{
-    CursorIcon, InputEvent, KeyCode, KeyStroke, Modifiers, NodeId, NodeKind, PointerFilter,
-    PointerId, PseudoState, SeatId, UiAction, UiTree, UiValue,
+    CursorIcon, EditMode, EditPhase, InputEvent, KeyCode, KeyStroke, Modifiers, NodeId, NodeKind,
+    PointerFilter, PointerId, PseudoState, SeatId, UiAction, UiTree, UiValue,
     input::NavDirection,
     layout::{Direction, Display, Edges, ViewportMetrics},
     runtime::AxisSizing,
@@ -17,7 +17,7 @@ use fret_core::{
     text::{Blob, TextContent},
 };
 use fret_data::{
-    DataStore, SurfaceEnvironment,
+    DataStore, PathId, SurfaceEnvironment,
     patch::{EnvironmentScope, MountOptions},
 };
 use fret_render::{Color, DrawCmd, GlyphRunSource, Rect};
@@ -151,16 +151,16 @@ fn required_bounds(ui: &FretTester, node: NodeId) -> Rect {
 
 #[track_caller]
 fn assert_layout(ui: &mut FretTester, viewport: [u32; 2], scale: f32, fixture: &str) {
-    assert_layout_with_overscan(ui, viewport, scale, fixture, None);
+    assert_layout_with_clip_exceptions(ui, viewport, scale, fixture, |_, _, _, _| false);
 }
 
 #[track_caller]
-fn assert_layout_with_overscan(
+fn assert_layout_with_clip_exceptions(
     ui: &mut FretTester,
     viewport: [u32; 2],
     scale: f32,
     fixture: &str,
-    ruler_track: Option<NodeId>,
+    expected_clip: impl Fn(&UiTree, NodeId, NodeId, [f32; 4]) -> bool,
 ) {
     let mut text = std::mem::take(ui.text_cache());
     let inspection = inspect_layout_in_viewport(
@@ -178,29 +178,23 @@ fn assert_layout_with_overscan(
     let failures: Vec<_> = inspection
         .issues
         .iter()
-        .filter(|issue| {
-            // The timeline ruler positions ticks in track coordinates and clips their X overflow.
-            if matches!(issue.kind, LayoutIssueKind::ChildOverflow { container }
-                if Some(container) == ruler_track && ui.tree.parent(issue.node) == ruler_track)
-                && issue
-                    .finding
-                    .overflow_px
-                    .is_some_and(|[_, top, _, bottom]| top == 0.0 && bottom == 0.0)
-            {
-                return false;
-            }
-            matches!(
-                issue.kind,
-                LayoutIssueKind::InvalidRect
-                    | LayoutIssueKind::ZeroWidth
-                    | LayoutIssueKind::ZeroHeight
-                    | LayoutIssueKind::ChildOverflow { .. }
-            )
+        .filter(|issue| match issue.kind {
+            LayoutIssueKind::InvalidRect
+            | LayoutIssueKind::ZeroWidth
+            | LayoutIssueKind::ZeroHeight => true,
+            LayoutIssueKind::ChildOverflow { container } => !issue
+                .finding
+                .overflow_px
+                .is_some_and(|overflow| expected_clip(&ui.tree, issue.node, container, overflow)),
+            _ => false,
         })
         .map(|issue| {
             (
                 &issue.kind,
                 issue.node,
+                std::iter::successors(Some(issue.node), |&node| ui.tree.parent(node))
+                    .filter_map(|node| ui.tree.key(node).map(|key| (node, key)))
+                    .collect::<Vec<_>>(),
                 ui.tree.text_content(issue.node),
                 &issue.finding.measurements,
             )
@@ -217,9 +211,8 @@ fn collect_property_rows(ui: &FretTester) -> Vec<NodeId> {
         .unwrap()
         .live_nodes()
         .filter(|&id| {
-            ui.mounted().unwrap().part(id) == Some("property")
-                && ui.tree.eligibility(id).is_painted()
-                && ui.tree.bounds(id).is_some_and(|b| b.height > 0.0)
+            matches!(ui.mounted().unwrap().part(id), Some("property" | "vector"))
+                && ui.tree.is_painted(id)
         })
         .collect()
 }
@@ -248,6 +241,50 @@ fn assert_action(ui: &mut FretTester, name: &str, value: Option<UiValue>) {
         "expected {name} {value:?}, got {:?}",
         output.actions
     );
+}
+
+#[track_caller]
+fn accept_write(ui: &mut FretTester, target: PathId, expected: &UiValue) -> Vec<UiAction> {
+    let output = ui.take_output();
+    let commits: Vec<_> = output
+        .actions
+        .iter()
+        .filter(|action| {
+            matches!(
+                action,
+                UiAction::SetPath {
+                    phase: EditPhase::Commit,
+                    ..
+                }
+            )
+        })
+        .collect();
+    let [
+        action @ UiAction::SetPath {
+            path,
+            mode: EditMode::Absolute(value),
+            ..
+        },
+    ] = commits.as_slice()
+    else {
+        panic!(
+            "expected one absolute write to {target:?}, got {:?}",
+            output.actions
+        );
+    };
+    assert_eq!((*path, value), (target, expected));
+    assert!(ui.store.set(target, expected.clone()));
+    let revision = ui.store.revision(target).unwrap();
+    assert!(ui.acknowledge_base_write(
+        action,
+        WriteOutcome::Accepted {
+            canonical: expected.clone(),
+            revision
+        }
+    ));
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(ui.store.get(target), Some(expected));
+    output.actions
 }
 
 #[track_caller]
@@ -820,7 +857,7 @@ fn studio_gallery_property_rows_never_overlap_across_viewports_themes_and_text_s
 import {{ Gallery }} from "@fret_ui/studio/gallery.fret"
 
 export component Scene() {{
-    Gallery(w: 100%, h: 100%, palette: .{palette})
+    Gallery(w: $view.w, h: $view.h, palette: .{palette})
 }}
 "#
         );
@@ -829,20 +866,82 @@ export component Scene() {{
             let label = format!("{palette} {}x{} @{scale}x", viewport[0], viewport[1]);
             let track_label = required_text(&ui, "Tracks");
             let ruler = ui.tree.parent(track_label).unwrap();
-            let [_, track]: [_; 2] = ui.tree.children(ruler).try_into().unwrap();
-            // The narrow 2× gallery clips its fixed timeline rows and preview tiles.
-            // Check property-row geometry in that viewport below.
-            if scale == 1.0 {
-                assert_layout_with_overscan(&mut ui, viewport, scale, &label, Some(track));
-            }
+            let [_, ruler_track]: [_; 2] = ui.tree.children(ruler).try_into().unwrap();
+            let sheet = ui.tree.parent(ruler).unwrap();
+            let [_, body]: [_; 2] = ui.tree.children(sheet).try_into().unwrap();
+            let tracks = ui.tree.children(body)[0];
+            let pane_clip =
+                std::iter::successors(ui.tree.parent(sheet), |&node| ui.tree.parent(node))
+                    .find(|&node| ui.tree.clip_axes(node)[1]);
+            let asset_grid = only(&ui, Finder::Key("grid"));
+            assert_layout_with_clip_exceptions(
+                &mut ui,
+                viewport,
+                scale,
+                &label,
+                |tree, node, container, [left, top, right, bottom]| {
+                    // Ruler ticks may extend horizontally beyond the track at either end.
+                    if container == ruler_track
+                        && tree.parent(node) == Some(ruler_track)
+                        && top == 0.0
+                        && bottom == 0.0
+                    {
+                        return true;
+                    }
+                    if viewport != [672, 560] || scale != 2.0 {
+                        return false;
+                    }
+                    // The fixed dope sheet can extend below the split pane at this size.
+                    if Some(container) == pane_clip
+                        && std::iter::successors(Some(node), |&node| tree.parent(node))
+                            .any(|node| node == sheet)
+                        && left == 0.0
+                        && top == 0.0
+                        && right == 0.0
+                    {
+                        return true;
+                    }
+                    // The fixed track rows center their text even when its line box is taller.
+                    if container == tracks
+                        && tree.parent(node).and_then(|row| tree.parent(row)) == Some(tracks)
+                        && tree.text_content(node).is_some()
+                        && left == 0.0
+                        && right == 0.0
+                    {
+                        return true;
+                    }
+                    // The tile previews clip the thumbnail icon and kind label within the tile.
+                    tree.parent(container) == Some(asset_grid)
+                        && tree.children(container).first().copied() == tree.parent(node)
+                },
+            );
 
             // Adjacent PropertyRow siblings inside the same parent must never overlap vertically.
             let rows = collect_property_rows(&ui);
-            assert!(
-                rows.len() >= 3,
-                "{label}: expected Studio property rows, got {}",
-                rows.len()
-            );
+            assert_eq!(rows.len(), 5, "{label}: expected all Studio property rows");
+            for name in [
+                "Position",
+                "Focal length",
+                "Tint",
+                "Preview Mesh",
+                "Source Mesh",
+            ] {
+                assert!(
+                    ui.tree.node_ids().any(|node| {
+                        ui.tree
+                            .text_content(node)
+                            .is_some_and(|text| text.as_str() == name)
+                            && std::iter::successors(ui.tree.parent(node), |&parent| {
+                                ui.tree.parent(parent)
+                            })
+                            .any(|parent| rows.contains(&parent))
+                    }),
+                    "{label}: missing property row {name}"
+                );
+            }
+            for &row in &rows {
+                required_bounds(&ui, row);
+            }
             for (i, &a) in rows.iter().enumerate() {
                 let pa = ui.tree.parent(a);
                 let ba = required_bounds(&ui, a);
@@ -863,6 +962,10 @@ export component Scene() {{
                 keyed.y + keyed.height <= focal.y + 0.25,
                 "{label}: 'Keyed' ({keyed:?}) overlaps 'Focal length' ({focal:?})"
             );
+            if palette == "Light" && scale == 2.0 {
+                ui.pump(Duration::ZERO).unwrap();
+                capture_fixture(&mut ui, "studio-gallery-narrow-2x.png");
+            }
         }
     }
 }
@@ -1420,7 +1523,7 @@ export component Scene() {
         );
         assert_layout(&mut ui, [360, 180], 1.0, "pooled workbench outliner");
         if direction == Direction::Ltr {
-            capture_fixture(&ui, "studio-outliner-recycled.png");
+            capture_fixture(&mut ui, "studio-outliner-recycled.png");
         }
     }
 }
@@ -1525,6 +1628,244 @@ export component Scene() {
 }
 
 #[test]
+fn suspended_outliner_blocks_keyboard_row_operations_and_keeps_search_usable() {
+    let source = r#"@fret(1)
+import { WorkbenchOutliner } from "@fret_ui/studio"
+extern readonly loading: Bool
+extern readonly empty: Bool
+extern selected: List<RowKey>
+extern query: String
+action deleted(List<RowKey>)
+action selected_rows(List<RowKey>)
+
+export component Scene() {
+    WorkbenchOutliner(loading: loading, empty: empty, selection <=> selected, query <=> query,
+        w: 360dp, h: 160dp) {
+        on delete(keys) => emit deleted(keys)
+        on select(keys) => emit selected_rows(keys)
+    }
+}
+"#;
+    for keys in [vec![], vec![2u64.into()]] {
+        let mut store = DataStore::new();
+        let loading = store.path("loading");
+        let empty = store.path("empty");
+        let selection = store.path("selected");
+        let query = store.path("query");
+        let selected = UiValue::List(keys.into_iter().collect());
+        assert!(store.set(loading, false.into()));
+        assert!(store.set(empty, false.into()));
+        assert!(store.set(selection, selected.clone()));
+        assert!(store.set(query, "".into()));
+        let mut ui = mount_cpu_scene_with(
+            source,
+            ViewportMetrics::new([360.0, 200.0]),
+            Direction::Ltr,
+            1.0,
+            store,
+            true,
+        );
+        let outline = only(&ui, Finder::Key("outline"));
+        let control = ui.base.control(outline).unwrap();
+        ui.with_mount(|tree, store, base, _| {
+            base.set_tree_view_rows_by_key(
+                tree,
+                store,
+                control,
+                [
+                    TreeRow::new_typed(1u64, "Mesh"),
+                    TreeRow::new_typed(2u64, "Camera"),
+                ],
+            )
+        })
+        .unwrap()
+        .unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        for suspended in [loading, empty] {
+            assert!(ui.tree.set_focus_in(ui.root(), outline));
+            assert!(ui.store.set(suspended, true.into()));
+            ui.pump(Duration::ZERO).unwrap();
+            assert_eq!(ui.tree.focused(), Some(outline));
+            assert!(find_plain_text(&ui.tree, "Mesh").is_none());
+            key_down(&mut ui, KeyCode::Delete);
+            key_down(&mut ui, KeyCode::Enter);
+            ui.dispatch(InputEvent::KeyDown {
+                stroke: KeyStroke::logical(
+                    KeyCode::Character("a".into()),
+                    Modifiers {
+                        ctrl: true,
+                        ..Modifiers::default()
+                    },
+                ),
+                repeat: false,
+            });
+            for modifiers in [
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::default()
+                },
+                Modifiers {
+                    alt: true,
+                    ..Modifiers::default()
+                },
+            ] {
+                ui.dispatch(InputEvent::KeyDown {
+                    stroke: KeyStroke::logical(KeyCode::Arrow(NavDirection::Down), modifiers),
+                    repeat: false,
+                });
+            }
+            ui.pump(Duration::ZERO).unwrap();
+            assert!(ui.take_output().actions.is_empty());
+            assert_eq!(ui.store.get(selection), Some(&selected));
+
+            let search = only(&ui, Finder::Label("Search objects"));
+            ui.click(&Finder::Id(search), true).unwrap();
+            assert_eq!(ui.tree.focused(), Some(search));
+            key_down(&mut ui, KeyCode::End);
+            let input = if suspended == loading { "m" } else { "e" };
+            assert!(ui.dispatch(InputEvent::TextCommit(input.into())).consumed);
+            ui.pump(Duration::ZERO).unwrap();
+            let expected: UiValue = if suspended == loading { "m" } else { "me" }.into();
+            let actions = ui.take_output().actions;
+            assert!(actions.iter().any(|action| matches!(action,
+                UiAction::SetPath { path, mode: EditMode::Absolute(value), phase: EditPhase::Commit, .. }
+                if *path == query && *value == expected
+            )), "expected search write {expected:?}, got {actions:?}");
+            assert!(ui.store.set(query, expected));
+            assert!(ui.store.set(suspended, false.into()));
+            ui.pump(Duration::ZERO).unwrap();
+            ui.pump(Duration::ZERO).unwrap();
+            required_text(&ui, "Mesh");
+        }
+        assert!(ui.tree.set_focus_in(ui.root(), outline));
+        key_down(&mut ui, KeyCode::Delete);
+        let key = if selected.as_list().unwrap().is_empty() {
+            1u64
+        } else {
+            2u64
+        };
+        assert_action(
+            &mut ui,
+            "deleted",
+            Some(UiValue::List([key.into()].into_iter().collect())),
+        );
+    }
+}
+
+#[test]
+fn projected_outliner_rows_support_controlled_selection_and_independent_accessories() {
+    let source = r#"@fret(1)
+import { WorkbenchOutliner } from "@fret_ui/studio"
+extern selected: List<RowKey>
+action selected_rows(List<RowKey>)
+action hide(RowKey)
+action lock(RowKey)
+action layer(RowKey)
+
+export component Scene() {
+    WorkbenchOutliner(w: 360dp, h: 180dp, selection <=> selected, projected_items: [
+        { item: { id: 17u64, label: "Mesh" } },
+        { item: { id: 23u64, label: "Camera" } },
+        { item: { id: 91u64, label: "Light" } },
+    ]) {
+        on select(keys) => emit selected_rows(keys)
+        on visibility(key) => emit hide(key)
+        on lock(key) => emit lock(key)
+        on layer(key) => emit layer(key)
+    }
+}
+"#;
+    let mut store = DataStore::new();
+    let selection = store.path("selected");
+    assert!(store.set(selection, UiValue::List(Default::default())));
+    let mut ui = mount_cpu_scene_with(
+        source,
+        ViewportMetrics::new([360.0, 200.0]),
+        Direction::Ltr,
+        1.0,
+        store,
+        true,
+    );
+    ui.click(
+        &Finder::Label("Mesh").and(Finder::Role(SemanticsRole::Option)),
+        true,
+    )
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let mesh_selection = UiValue::List([17u64.into()].into_iter().collect());
+    let actions = accept_write(&mut ui, selection, &mesh_selection);
+    assert!(actions.iter().any(|action| matches!(action, UiAction::Trigger { action, payload: Some(keys), .. }
+        if ui.store.action_interner().resolve(*action) == Some("selected_rows") && *keys == mesh_selection)), "{actions:?}");
+
+    key_down(&mut ui, KeyCode::Arrow(NavDirection::Down));
+    let list = only(&ui, Finder::Role(SemanticsRole::ListBox));
+    let camera = only(
+        &ui,
+        Finder::Label("Camera").and(Finder::Role(SemanticsRole::Option)),
+    );
+    assert_eq!(
+        ui.tree.semantic_node(list).unwrap().active_descendant,
+        Some(camera)
+    );
+    ui.dispatch(InputEvent::KeyDown {
+        stroke: KeyStroke::logical(
+            KeyCode::Arrow(NavDirection::Down),
+            Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        ),
+        repeat: false,
+    });
+    ui.pump(Duration::ZERO).unwrap();
+    let range = UiValue::List([17u64, 23, 91].into_iter().map(UiValue::from).collect());
+    let actions = accept_write(&mut ui, selection, &range);
+    assert!(
+        actions.iter().any(
+            |action| matches!(action, UiAction::Trigger { action, payload: Some(keys), .. }
+        if ui.store.action_interner().resolve(*action) == Some("selected_rows") && *keys == range)
+        ),
+        "{actions:?}"
+    );
+    for (label, action) in [
+        ("Hide Mesh", "hide"),
+        ("Lock Mesh", "lock"),
+        ("Change layer for Mesh", "layer"),
+    ] {
+        ui.click(&Finder::Label(label), true).unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        assert_action(&mut ui, action, Some(17u64.into()));
+        assert_eq!(ui.store.get(selection), Some(&range));
+    }
+}
+
+#[test]
+fn standalone_outliner_row_uses_action_state_unless_explicitly_overridden() {
+    let ui = mount_cpu_scene(
+        r#"@fret(1)
+import { WorkbenchOutlinerRow } from "@fret_ui/studio/components/workbench_outliner.fret"
+
+export component Scene() {
+    col(w: 360dp) {
+        WorkbenchOutlinerRow(item: { id: 1u64, label: "Mesh" }, actions: { visible: false, locked: true })
+        WorkbenchOutlinerRow(item: { id: 2u64, label: "Camera" }, actions: { visible: false, locked: true },
+            visible: true, locked: false)
+    }
+}
+"#,
+        [360, 120],
+        Direction::Ltr,
+        1.0,
+    );
+    for label in ["Show Mesh", "Unlock Mesh", "Hide Camera", "Lock Camera"] {
+        only(
+            &ui,
+            Finder::Label(label).and(Finder::Role(SemanticsRole::Button)),
+        );
+    }
+}
+
+#[test]
 fn workbench_inspector_projects_mixed_values_and_reset_capability_independently() {
     let source = r#"@fret(1)
 import { WorkbenchInspector } from "@fret_ui/studio"
@@ -1568,14 +1909,36 @@ export component Scene() {
 }
 
 #[test]
-fn radial_wheel_chips_fit_at_default_size_when_rotated_and_scaled() {
-    let size = [300, 300];
-    for count in [2, 4, 6, 8] {
-        let mut items = r#"{ id: "0", label: "Deploy shield" }"#.to_owned();
+fn radial_wheel_chips_and_hub_fit_at_default_and_compact_sizes() {
+    let size = [368, 368];
+    for (count, explicit_size) in [
+        (4, Some(180)),
+        (2, None),
+        (4, None),
+        (6, None),
+        (8, None),
+        (6, Some(264)),
+        (8, Some(264)),
+    ] {
+        let hub_caption = if explicit_size == Some(180) {
+            "Big Dig"
+        } else {
+            "Deploy shield"
+        };
+        let mut items = format!(r#"{{ id: "0", label: "{hub_caption}" }}"#);
         for index in 1..count {
             use std::fmt::Write as _;
-            write!(items, ", {{ id: \"{index}\", label: \"Action {index}\" }}").unwrap();
+            if count > 4 && index == count - 1 {
+                write!(
+                    items,
+                    r#", {{ id: "{index}", label: "Map", disabled: true }}"#
+                )
+                .unwrap();
+            } else {
+                write!(items, ", {{ id: \"{index}\", label: \"Action {index}\" }}").unwrap();
+            }
         }
+        let size_arg = explicit_size.map_or_else(String::new, |dp| format!(", size: {dp}"));
         for angle in [0, 22, 45] {
             let source = format!(
                 r#"@fret(1)
@@ -1583,7 +1946,7 @@ import {{ RadialWheel }} from "@fret_ui/hud_recipes/radial_wheel.fret"
 
 export component Scene() {{
     col(w: 100%, h: 100%, pad: 12dp) {{
-        RadialWheel(items: [{items}], start_angle: {angle})
+        RadialWheel(items: [{items}], start_angle: {angle}{size_arg})
     }}
 }}
 "#
@@ -1595,16 +1958,20 @@ export component Scene() {{
                     Finder::Label("Action wheel").and(Finder::Role(SemanticsRole::Menu)),
                 );
                 let bounds = required_bounds(&ui, wheel);
-                assert_eq!([bounds.width, bounds.height], [264.0; 2]);
+                let expected = explicit_size.unwrap_or(if count >= 6 { 336 } else { 264 });
+                assert_eq!([bounds.width, bounds.height], [expected as f32; 2]);
                 let center = [
                     bounds.x + bounds.width / 2.0,
                     bounds.y + bounds.height / 2.0,
                 ];
-                let fixture = format!("{count} sectors, {angle} degrees, {scale}x text");
+                let fixture =
+                    format!("{count} sectors, {expected}dp, {angle} degrees, {scale}x text");
                 let sectors: Vec<_> = (0..count)
                     .map(|index| {
                         let label = if index == 0 {
-                            "Deploy shield".to_owned()
+                            hub_caption.to_owned()
+                        } else if count > 4 && index == count - 1 {
+                            "Map".to_owned()
                         } else {
                             format!("Action {index}")
                         };
@@ -1619,9 +1986,25 @@ export component Scene() {{
                 for (index, sector) in sectors.iter().copied().enumerate() {
                     let rect = required_bounds(&ui, sector);
                     let chip = ui.tree.find_by_key(sector, "radial-chip").unwrap();
-                    required_bounds(&ui, chip);
+                    let chip_bounds = required_bounds(&ui, chip);
+                    assert!(
+                        chip_bounds.y >= rect.y - 0.5
+                            && chip_bounds.y + chip_bounds.height <= rect.y + rect.height + 0.5,
+                        "{fixture}: chip text {chip_bounds:?} extends outside {rect:?}"
+                    );
                     if count > 4 {
-                        let caption = (index + 1).to_string();
+                        let disabled = index == count - 1;
+                        assert_eq!(
+                            ui.tree
+                                .semantic_flags(sector)
+                                .contains(SemanticsFlags::DISABLED),
+                            disabled
+                        );
+                        let caption = if disabled {
+                            "Map".into()
+                        } else {
+                            (index + 1).to_string()
+                        };
                         assert_eq!(ui.tree.text_content(chip).unwrap().as_str(), caption);
                         let metrics = text.full_text_metrics(&ui.tree, chip).unwrap();
                         let available = ui.tree.content_bounds(sector).unwrap();
@@ -1653,6 +2036,21 @@ export component Scene() {{
                 let control = ui.base.control(wheel).unwrap();
                 let radians = (angle as f32).to_radians();
                 assert!(ui.tree.set_focus_in(root, wheel));
+                if count > 4 {
+                    let disabled_angle = radians - std::f32::consts::TAU / count as f32;
+                    assert_eq!(
+                        ui.base.aim_radial_menu(
+                            &mut ui.tree,
+                            root,
+                            SeatId::PRIMARY,
+                            control,
+                            [disabled_angle.cos(), disabled_angle.sin()],
+                            0.0,
+                        ),
+                        None,
+                        "{fixture}: disabled sector accepted aim"
+                    );
+                }
                 assert_eq!(
                     ui.base.aim_radial_menu(
                         &mut ui.tree,
@@ -1667,12 +2065,29 @@ export component Scene() {{
                 ui.pump(Duration::ZERO).unwrap();
                 let hub = ui.tree.find_by_key(sectors[0], "radial-hub").unwrap();
                 let [caption]: [_; 1] = ui.tree.children(hub).try_into().unwrap();
-                assert_eq!(
-                    ui.tree.text_content(caption).unwrap().as_str(),
-                    "Deploy shield"
-                );
-                required_bounds(&ui, caption);
+                assert_eq!(ui.tree.text_content(caption).unwrap().as_str(), hub_caption);
+                let caption_bounds = required_bounds(&ui, caption);
                 let hub_bounds = required_bounds(&ui, hub);
+                if explicit_size == Some(180) && scale == 2.0 {
+                    let mut text = std::mem::take(ui.text_cache());
+                    let metrics = text.full_text_metrics(&ui.tree, caption).unwrap();
+                    *ui.text_cache() = text;
+                    assert_eq!(metrics.lines, 2);
+                    assert!(
+                        metrics.size[0] <= hub_bounds.width + 0.5
+                            && metrics.size[1] <= hub_bounds.height + 0.5,
+                        "{fixture}: {metrics:?} in {hub_bounds:?}"
+                    );
+                    assert!(
+                        caption_bounds.y >= hub_bounds.y - 0.5
+                            && caption_bounds.y + caption_bounds.height
+                                <= hub_bounds.y + hub_bounds.height + 0.5,
+                        "{fixture}: {caption_bounds:?} clipped by {hub_bounds:?}"
+                    );
+                    if angle == 22 {
+                        capture_fixture(&mut ui, "radial-180-wrapped-2x.png");
+                    }
+                }
                 assert!((hub_bounds.x + hub_bounds.width / 2.0 - center[0]).abs() < 1.0);
                 assert!((hub_bounds.y + hub_bounds.height / 2.0 - center[1]).abs() < 1.0);
                 assert!(
@@ -1680,8 +2095,8 @@ export component Scene() {{
                         .into_iter()
                         .all(|rect| !rects_overlap(rect, hub_bounds, 0.0))
                 );
-                if count == 8 && angle == 22 && scale == 2.0 {
-                    capture_fixture(&ui, "radial-8-rotated-2x.png");
+                if count == 8 && explicit_size == Some(264) && angle == 22 && scale == 2.0 {
+                    capture_fixture(&mut ui, "radial-8-rotated-2x.png");
                 }
                 assert_layout(&mut ui, size, scale, &fixture);
             }
@@ -1721,13 +2136,10 @@ export component Scene() {
         let capture = ui.mounted().unwrap().named_node("capture").unwrap();
         let control = ui.base.control(capture).unwrap();
         let arm = |ui: &mut FretTester| {
-            ui.by_role(Role::Button, "Interact: Key(E)")
-                .invoke()
-                .unwrap();
+            ui.click(&Finder::Label("Interact: Key(E)"), true).unwrap();
             assert!(ui.base.input_capture_is_armed(control));
             assert!(ui.store.set(capturing, true.into()));
             ui.pump(Duration::ZERO).unwrap();
-            ui.pump(Duration::from_millis(1)).unwrap();
             assert_eq!(
                 only(ui, Finder::Label("Interact: Press a key or button")),
                 trigger
@@ -1744,6 +2156,7 @@ export component Scene() {
         key_down(&mut ui, KeyCode::Escape);
         assert_action(&mut ui, "cancelled", None);
         assert!(ui.store.set(capturing, false.into()));
+        ui.pump(Duration::from_millis(16)).unwrap();
         ui.pump(Duration::ZERO).unwrap();
         let notice = required_text(&ui, "Capture cancelled");
         assert_eq!(
@@ -1786,6 +2199,49 @@ export component Scene() {
 }
 
 #[test]
+fn default_keybind_capture_rearms_and_cancels_before_time_advances() {
+    let source = r#"@fret(1)
+import { KeybindCapture } from "@fret_ui/hud_recipes/keybind_capture.fret"
+action cancelled()
+
+export component Scene() {
+    KeybindCapture &capture {
+        on cancel => emit cancelled()
+    }
+}
+"#;
+    for reduced_motion in [false, true] {
+        let mut ui = mount_cpu_scene_with(
+            source,
+            ViewportMetrics::new([440.0, 144.0]),
+            Direction::Ltr,
+            1.0,
+            DataStore::new(),
+            reduced_motion,
+        );
+        let finder = Finder::Label("Interact: Key(E)");
+        let trigger = only(&ui, Finder::Label("Interact: Key(E)"));
+        let capture = ui.mounted().unwrap().named_node("capture").unwrap();
+        let control = ui.base.control(capture).unwrap();
+        for _ in 0..2 {
+            ui.click(&finder, true).unwrap();
+            ui.pump(Duration::ZERO).unwrap();
+            assert!(ui.base.input_capture_is_armed(control));
+            assert!(find_plain_text(&ui.tree, "Capture cancelled").is_none());
+            assert_eq!(ui.tree.semantic_node(trigger).unwrap().described_by, None);
+            key_down(&mut ui, KeyCode::Escape);
+            assert_action(&mut ui, "cancelled", None);
+            ui.pump(Duration::from_millis(16)).unwrap();
+            let notice = required_text(&ui, "Capture cancelled");
+            assert_eq!(
+                ui.tree.semantic_node(trigger).unwrap().described_by,
+                Some(notice)
+            );
+        }
+    }
+}
+
+#[test]
 fn hud_safe_frame_insets_preserve_physical_edges_with_asymmetric_safe_areas() {
     for (profile, band, inset) in [
         ("Desktop", "Action", 0.0),
@@ -1799,7 +2255,8 @@ extern readonly use_safe_area: Bool
 
 export component Scene() {{
     stack(w: 480dp, h: 300dp) {{
-        HudSafeFrame(viewport: .{profile}, band: .{band}, respect_safe_area: use_safe_area) {{
+        HudSafeFrame(viewport: .{profile}, band: .{band}, respect_safe_area: use_safe_area,
+            pad_x: 8dp) {{
             fill content {{ frame(w: 100%, h: 100%, bg: #afe) }}
         }}
     }}
@@ -1831,10 +2288,10 @@ export component Scene() {{
                 } else {
                     Edges::default()
                 };
-                let w = w - area.left - area.right;
+                let w = w - area.left - area.right - 16.0;
                 let h = h - area.top - area.bottom;
                 let expected = [
-                    area.left + w * inset,
+                    8.0 + area.left + w * inset,
                     area.top + h * inset,
                     w * (1.0 - 2.0 * inset),
                     h * (1.0 - 2.0 * inset),
@@ -1849,6 +2306,14 @@ export component Scene() {{
                     );
                 }
                 assert_layout(&mut ui, [480, 300], 1.0, profile);
+                if profile == "Desktop" && physical {
+                    let name = if direction == Direction::Rtl {
+                        "hud-safe-frame-rtl.png"
+                    } else {
+                        "hud-safe-frame-ltr.png"
+                    };
+                    capture_fixture(&mut ui, name);
+                }
             }
         }
     }
@@ -1940,8 +2405,9 @@ fn save_capture(image: &RgbaImage, name: &str) {
     }
 }
 
-fn capture_fixture(ui: &FretTester, name: &str) {
+fn capture_fixture(ui: &mut FretTester, name: &str) {
     if std::env::var_os("FRET_CRAFT_CAPTURE_DIR").is_some() {
+        ui.pump(Duration::ZERO).unwrap();
         let image = CpuGoldenRenderer::default().capture(ui).unwrap().image;
         save_capture(&image, name);
     }

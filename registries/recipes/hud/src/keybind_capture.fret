@@ -5,9 +5,6 @@ import { GameViewportTokens } from "@fret_ui/game/themes/desktop.fret"
 
 import { HudActionSkin, HudLabel, HudPanelSkin } from "@fret_ui/game/components/primitives.fret"
 
-// The capture edge retires the previous notice without animating the prompt.
-keyframes capture_started { from { opacity: 1.0 } to { opacity: 1.0 } }
-
 skin CapturePromptSkin {
     truncate: true
     font_numeric: .tabular
@@ -59,6 +56,7 @@ export component KeybindCapture(
                 a11y_label: f"{action_label}: {prompt}",
                 described_by: feedback == "" ? null : &status,
             ) as export part trigger: Skin<Paint, Typography, Motion> {
+                on click => set capture_cancelled = false
                 when capturing {
                     outline: {
                         width: $GameTokens.focus_width,
@@ -67,15 +65,6 @@ export component KeybindCapture(
                     }
                 }
                 text(prompt, skin: CapturePromptSkin, selectable: false, a11y: .decorative)
-                    @animation(
-                        frames: capture_started,
-                        duration: 1ms,
-                        track: "capture",
-                        restart: capturing ? true : null,
-                        reduced_motion: .keep,
-                    ) {
-                    on animation_end => set capture_cancelled = false
-                }
             }
         }
         if feedback != "" {
