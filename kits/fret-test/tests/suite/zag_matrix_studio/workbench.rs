@@ -14,10 +14,7 @@ use fret_test::FretTester;
 use super::{
     AccessFrame, center, click, down, labelled_role, mount, move_to, press, replace_text, tick, up,
 };
-use crate::package_fixtures::part;
-
-#[path = "../zag_matrix_game_hud/paint_probe.rs"]
-mod paint_probe;
+use crate::{package_fixtures::part, paint_probe};
 
 fn commit(ui: &mut FretTester, path: &str) -> UiAction {
     let path = ui.store.path(path);

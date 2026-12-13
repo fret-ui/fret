@@ -17,15 +17,10 @@ use fret_core::{
 use fret_data::{DataStore, UiValue};
 use fret_test::FretTester;
 
-#[path = "zag_matrix_studio/collections.rs"]
 mod collections;
-#[path = "zag_matrix_studio/color.rs"]
 mod color;
-#[path = "zag_matrix_studio/menus.rs"]
 mod menus;
-#[path = "zag_matrix_studio/numbers.rs"]
 mod numbers;
-#[path = "zag_matrix_studio/workbench.rs"]
 mod workbench;
 
 const SIZE: (f32, f32) = (560.0, 520.0);
@@ -251,6 +246,3 @@ impl AccessFrame {
         tick(ui);
     }
 }
-
-#[path = "../../fret-ui-assets/tests/fixtures/packages.rs"]
-mod package_fixtures;

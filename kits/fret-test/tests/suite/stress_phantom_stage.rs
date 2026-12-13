@@ -559,25 +559,13 @@ fn phantom_stage_interruptions_allocate_zero_after_warmup() {
 
 #[test]
 fn phantom_stage_noop_validates_the_composed_halftone_pipeline() {
-    let (adapter, device, _) = headless_gpu(wgpu::Backends::NOOP);
+    let (adapter, device, _) = crate::NOOP_GPU.get();
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     register_halftone(&device, &mut renderer);
     assert!(renderer.backdrop_capabilities().captures_render_slots);
     let error = pollster::block_on(scope.pop());
     assert!(error.is_none(), "phantom halftone validation: {error:?}");
-}
-
-fn headless_gpu(backend: wgpu::Backends) -> (wgpu::Adapter, wgpu::Device, wgpu::Queue) {
-    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-    descriptor.backends = backend;
-    descriptor.backend_options.noop = wgpu::NoopBackendOptions::enabled();
-    let instance = wgpu::Instance::new(descriptor);
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
-        .expect("phantom-stage headless adapter");
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
-        .expect("phantom-stage headless device");
-    (adapter, device, queue)
 }
 
 fn register_halftone(device: &wgpu::Device, renderer: &mut WgpuUiRenderer) -> MaterialId {
@@ -612,12 +600,10 @@ fn register_halftone(device: &wgpu::Device, renderer: &mut WgpuUiRenderer) -> Ma
 #[test]
 #[ignore = "requires a headless GPU adapter"]
 fn phantom_stage_headless_pixels_show_the_slot_and_copy_boundary() {
-    let backend = if cfg!(target_os = "macos") {
-        wgpu::Backends::METAL
-    } else {
-        wgpu::Backends::PRIMARY
-    };
-    let (adapter, device, queue) = headless_gpu(backend);
+    #[cfg(target_os = "macos")]
+    let (adapter, device, queue) = crate::METAL_GPU.get();
+    #[cfg(not(target_os = "macos"))]
+    let (adapter, device, queue) = crate::PRIMARY_GPU.get();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let capabilities = renderer.backdrop_capabilities();
     assert!(capabilities.supports_target(TARGET));

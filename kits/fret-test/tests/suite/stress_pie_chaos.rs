@@ -41,6 +41,8 @@ use fret_graph::{
 };
 use fret_render::{Color, DrawCmd, DrawList, MaterialId, QUAD_SHADER_PRELUDE, Rect};
 
+use crate::{NOOP_GPU, PRIMARY_GPU, gpu_pool::GpuPool};
+
 const SIZE: [f32; 2] = [900.0, 540.0];
 const HZ: u64 = 120;
 const DT: f32 = 1.0 / HZ as f32;
@@ -266,16 +268,16 @@ fn host_input(tree: &mut UiTree, scene: NodeId, event: InputEvent) -> bool {
 
 #[test]
 fn play_in_editor_contains_four_mods_and_renders_a_live_schematic_at_120hz() {
-    run_play_in_editor(wgpu::Backends::NOOP);
+    run_play_in_editor(&NOOP_GPU);
 }
 
 #[test]
 #[ignore = "requires a live GPU adapter on the host"]
 fn play_in_editor_preserves_gpu_glyph_residency() {
-    run_play_in_editor(wgpu::Backends::PRIMARY);
+    run_play_in_editor(&PRIMARY_GPU);
 }
 
-fn run_play_in_editor(backends: wgpu::Backends) {
+fn run_play_in_editor(pool: &GpuPool) {
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let mut text = TextLayoutCache::new();
@@ -322,7 +324,7 @@ fn run_play_in_editor(backends: wgpu::Backends) {
             NodeStyle::default().with(|style| positioned(graph_rect, style)),
         )
         .unwrap();
-    let mut gpu = CurveRenderer::new(backends);
+    let mut gpu = CurveRenderer::new(pool);
     let mut graph = GraphPane {
         node: graph_node,
         controller: graph_controller(graph_rect),
@@ -683,20 +685,8 @@ struct CurveRenderer {
 }
 
 impl CurveRenderer {
-    fn new(backends: wgpu::Backends) -> Self {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends,
-            backend_options: wgpu::BackendOptions {
-                noop: wgpu::NoopBackendOptions::enabled(),
-                ..Default::default()
-            },
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .unwrap();
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+    fn new(pool: &GpuPool) -> Self {
+        let (adapter, device, queue) = pool.get();
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let mut renderer = fret_wgpu::WgpuUiRenderer::new(&device, &adapter).unwrap();
         let target = fret_wgpu::PassTargetKey::new(wgpu::TextureFormat::Rgba8UnormSrgb);

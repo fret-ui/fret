@@ -18,15 +18,10 @@ use fret_core::{
 use fret_data::{DataStore, SurfaceEnvironment, UiValue, patch::MountOptions};
 use fret_test::FretTester;
 
-#[path = "zag_matrix_game_hud/combat.rs"]
 mod combat;
-#[path = "zag_matrix_game_hud/interaction.rs"]
 mod interaction;
-#[path = "zag_matrix_game_hud/inventory.rs"]
 mod inventory;
-#[path = "zag_matrix_game_hud/panes.rs"]
 mod panes;
-#[path = "zag_matrix_game_hud/touch.rs"]
 mod touch;
 
 const P1: SeatId = SeatId::PRIMARY;
@@ -251,6 +246,3 @@ impl AccessKitFrame {
         assert!(ui.run_semantic_action(request));
     }
 }
-
-#[path = "../../fret-ui-assets/tests/fixtures/packages.rs"]
-mod package_fixtures;

@@ -505,10 +505,18 @@ fn moving_targets_and_damage_slots_at_120hz_keep_layout_and_work_bounded() {
 }
 
 #[cfg(all(feature = "golden", not(target_arch = "wasm32")))]
+#[path = "support/gpu_pool.rs"]
+mod gpu_pool;
+
+#[cfg(all(feature = "golden", not(target_arch = "wasm32")))]
 mod gpu {
     use fret_game::strategy::HdrCalibration;
     use fret_render::{Color, Corners, DrawCmd, DrawList, Rect, UiSurface};
     use fret_wgpu::{BackdropSource, PassTargetKey, UiPassState, UiRenderPass, WgpuUiRenderer};
+
+    use crate::gpu_pool::GpuPool;
+
+    static GPU: GpuPool = GpuPool::new(None);
 
     const SIDE: u32 = 64;
     const GLARE: f32 = 25.0;
@@ -521,11 +529,7 @@ mod gpu {
 
     #[test]
     fn linear_glare_and_backdrop_survive_sdr_hdr_sdr_target_switches() {
-        let instance = wgpu::Instance::default();
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
-            .expect("headless GPU adapter");
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
-            .expect("headless GPU device");
+        let (adapter, device, queue) = GPU.get();
         let mut renderer = WgpuUiRenderer::new(&device, &adapter).expect("GPU UI renderer");
         let mut scene_state = renderer.create_pass_state();
         let mut hud_state = renderer.create_pass_state();

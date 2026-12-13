@@ -1,3 +1,7 @@
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../support/gpu_pool.rs"]
+mod gpu_pool;
+
 mod apg_conformance;
 mod authored_layout_oracle;
 mod base_controls;
@@ -15,11 +19,26 @@ mod harness;
 mod matrix_smoke;
 mod page_oracles;
 mod perf_budgets;
+mod preview_stability;
 mod send_sync;
 mod stress_citadel_stash;
 mod stress_phantom_stage;
 mod stress_pie_chaos;
 mod tape;
+mod zag_matrix_app;
+mod zag_matrix_game_hud;
+mod zag_matrix_studio;
 
 #[path = "../../../fret-ui-assets/tests/fixtures/packages.rs"]
 mod package_fixtures;
+
+#[cfg(feature = "surface-audit")]
+#[path = "zag_matrix_game_hud/paint_probe.rs"]
+mod paint_probe;
+
+#[cfg(not(target_arch = "wasm32"))]
+static NOOP_GPU: gpu_pool::GpuPool = gpu_pool::GpuPool::new(Some(wgpu::Backends::NOOP));
+#[cfg(not(target_arch = "wasm32"))]
+static PRIMARY_GPU: gpu_pool::GpuPool = gpu_pool::GpuPool::new(Some(wgpu::Backends::PRIMARY));
+#[cfg(target_os = "macos")]
+static METAL_GPU: gpu_pool::GpuPool = gpu_pool::GpuPool::new(Some(wgpu::Backends::METAL));
