@@ -1,11 +1,10 @@
-mod support;
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
 };
 
+use crate::support::{Bundle, compile};
 use fret_compiler::{
     CompileOptions, CompileOutput, MemoryPackageFs, PackageFs, blake3_64, compile_package,
     format_source,
@@ -19,7 +18,8 @@ use fret_syntax::{
     SyntaxKind,
     ast::{AstNode, Module},
 };
-use support::{Bundle, compile};
+
+use crate::registry_support::{read_source, repo_root};
 
 const APP: &str = "registries/fret-ui-app";
 const ICONS: &str = "registries/fret-ui-icons";
@@ -262,10 +262,6 @@ export component RegistryApp(contrast: Bool = false) {
 }
 "#;
 
-fn repo() -> &'static Path {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-}
-
 fn files_under(dir: &Path) -> impl Iterator<Item = fs::DirEntry> {
     fs::read_dir(dir)
         .unwrap_or_else(|error| panic!("failed to read {}: {error}", dir.display()))
@@ -279,7 +275,7 @@ fn collect_files(dir: &Path, paths: &mut Vec<String>) {
             collect_files(&path, paths);
         } else {
             paths.push(
-                path.strip_prefix(repo())
+                path.strip_prefix(repo_root())
                     .expect("repository-relative path")
                     .to_str()
                     .expect("UTF-8 registry path")
@@ -293,9 +289,9 @@ fn registry_fs() -> MemoryPackageFs {
     let mut package_fs = MemoryPackageFs::new();
     for package in [APP, ICONS] {
         let mut paths = Vec::new();
-        collect_files(&repo().join(package), &mut paths);
+        collect_files(&repo_root().join(package), &mut paths);
         for path in paths {
-            let bytes = fs::read(repo().join(&path))
+            let bytes = fs::read(repo_root().join(&path))
                 .unwrap_or_else(|error| panic!("failed to read {path}: {error}"));
             package_fs.insert_bytes(path, bytes);
         }
@@ -305,7 +301,7 @@ fn registry_fs() -> MemoryPackageFs {
 
 fn app_modules() -> Vec<String> {
     let mut modules = Vec::new();
-    collect_files(&repo().join(APP), &mut modules);
+    collect_files(&repo_root().join(APP), &mut modules);
     modules.retain(|path| path.ends_with(".fret"));
     modules.sort();
     modules
@@ -323,7 +319,7 @@ fn app_inventory_exports_and_format_are_canonical() {
             .collect::<Vec<_>>()
     );
 
-    let manifest: toml::Table = fs::read_to_string(repo().join(APP).join("fret.toml"))
+    let manifest: toml::Table = fs::read_to_string(repo_root().join(APP).join("fret.toml"))
         .expect("App manifest")
         .parse()
         .expect("valid TOML");
@@ -344,7 +340,7 @@ fn app_inventory_exports_and_format_are_canonical() {
     );
 
     for path in modules {
-        let source = fs::read_to_string(repo().join(&path)).expect("UTF-8 App module");
+        let source = read_source(repo_root().join(&path)).expect("UTF-8 App module");
         assert!(source.starts_with("@fret(1)\n"), "{path}");
         for legacy in [
             "@tokens",
@@ -644,7 +640,7 @@ fn call_target(record: SafeBytes<'_>) -> Option<u32> {
 fn assert_all_exports_instantiated(rom: &TemplateRom<'_>, root: &Template<'_>) {
     let mut exports = BTreeMap::new();
     for path in app_modules() {
-        let source = fs::read_to_string(repo().join(&path)).unwrap();
+        let source = fs::read_to_string(repo_root().join(&path)).unwrap();
         let parse = fret_syntax::parse(&source);
         assert!(parse.is_ok(), "{path}: {:?}", parse.diagnostics());
         let module = Module::cast(parse.root()).unwrap();

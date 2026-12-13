@@ -1,5 +1,4 @@
-mod support;
-
+use crate::support::{Bundle, compile};
 use fret_compiler::{
     CompileOutput, DOMAIN_PKGID, MemoryPackageFs, WorkspaceManifest, blake3_64, blake3_128,
     blake3_128_domain,
@@ -20,9 +19,9 @@ use fret_loader::{
     verify_type_table,
 };
 use fret_syntax::ast::{AstNode, Module};
-use support::{Bundle, compile};
 
-const SPEC: &str = include_str!("../../../docs/fret-language-spec.md");
+use crate::frozen_spec::SPEC;
+
 const PNG: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
     0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,

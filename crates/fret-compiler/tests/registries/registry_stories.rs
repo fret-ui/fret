@@ -6,8 +6,8 @@ use std::{
 };
 
 use fret_compiler::{
-    CompileOptions, CompileOutput, MANIFEST_FILENAME, MemoryPackageFs, PackageRole,
-    blake3_128_domain, compile_package, format_source, parse_manifest,
+    CompileOptions, MANIFEST_FILENAME, MemoryPackageFs, PackageRole, blake3_128_domain,
+    format_source, parse_manifest,
 };
 use fret_loader::{
     BundleRole, SectionKind, verify_flat_expr_dag_directory, verify_fretb_envelope,
@@ -18,6 +18,8 @@ use fret_syntax::{
     ast::{Actual, AstNode, Module, Property},
     decode_string_literal,
 };
+
+use crate::registry_support::{compile_clean, read_source, repo_root};
 
 const REGISTRY: &str = "registries/stories";
 const STORY_HEADER: &str = "// fret-story ";
@@ -470,10 +472,6 @@ entry = "src/main.fret"
 "." = "src/main.fret"
 "#;
 
-fn repo_root() -> &'static Path {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-}
-
 fn collect_files(directory: &Path, paths: &mut Vec<String>) {
     let entries = fs::read_dir(directory)
         .unwrap_or_else(|error| panic!("failed to read {}: {error}", directory.display()));
@@ -507,16 +505,6 @@ fn registry_fs() -> MemoryPackageFs {
         package_fs.insert_bytes(path, bytes);
     }
     package_fs
-}
-
-fn compile_clean(package_fs: &MemoryPackageFs, root: &str) -> CompileOutput {
-    let output = compile_package(package_fs, root, None, &CompileOptions::default());
-    assert!(
-        output.diagnostics.is_empty(),
-        "{root} compilation diagnostics:\n{:#?}",
-        output.diagnostics
-    );
-    output
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -790,7 +778,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
 
     for (path, story) in sources {
         let module = format!("src/{path}");
-        let source = fs::read_to_string(registry.join(&module))
+        let source = read_source(registry.join(&module))
             .unwrap_or_else(|error| panic!("failed to read {module}: {error}"));
         let headers = source
             .lines()

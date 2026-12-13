@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
+use accesskit_consumer::{NodeRef, Tree};
 use fret_a11y::{
     Accessibility, ActionResult, GraftTarget,
     accesskit::{
@@ -20,14 +20,7 @@ use fret_data::{
     runtime::{BundleMountOptions, FretBundle},
 };
 
-struct IgnoreChanges;
-
-impl TreeChangeHandler for IgnoreChanges {
-    fn node_added(&mut self, _: &NodeRef) {}
-    fn node_removed(&mut self, _: &NodeRef) {}
-    fn node_updated(&mut self, _: &NodeRef, _: &NodeRef) {}
-    fn focus_moved(&mut self, _: Option<&NodeRef>, _: Option<&NodeRef>) {}
-}
+use crate::fixtures::IgnoreChanges;
 
 struct Ui {
     tree: UiTree,

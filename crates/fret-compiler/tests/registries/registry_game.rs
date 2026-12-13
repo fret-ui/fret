@@ -1,14 +1,16 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use fret_compiler::{
-    CompileOptions, CompileOutput, DOMAIN_PKGID, MANIFEST_FILENAME, MemoryPackageFs, PackageFs,
-    blake3_64, blake3_128, blake3_128_domain, compile_package, format_source,
+    CompileOptions, DOMAIN_PKGID, MANIFEST_FILENAME, MemoryPackageFs, PackageFs, blake3_64,
+    blake3_128, blake3_128_domain, format_source,
 };
 use fret_loader::{
     BundleRole, FRETPAK_ENTRY_LEN, FRETPAK_HEADER_LEN, MountProfile, SafeBytes, SectionEntry,
     SectionKind, align16, verify_flat_expr_dag_directory, verify_fretb_envelope,
     verify_fretpak_envelope, verify_host_bus_bindings,
 };
+
+use crate::registry_support::{compile_clean, repo_root, take_record};
 
 const GAME: &str = "registries/fret-ui-game";
 const HUD: &str = "registries/recipes/hud";
@@ -196,10 +198,6 @@ const MOD_SOURCE: &str = r##"@fret(1)
 }
 "##;
 
-fn repo_root() -> &'static Path {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-}
-
 fn fret_modules(root: &Path, dir: &Path, paths: &mut Vec<String>) {
     let entries = fs::read_dir(dir)
         .unwrap_or_else(|error| panic!("failed to read {}: {error}", dir.display()));
@@ -235,16 +233,6 @@ fn registry_fs() -> MemoryPackageFs {
         }
     }
     package_fs
-}
-
-fn compile_clean(package_fs: &MemoryPackageFs, root: &str) -> CompileOutput {
-    let output = compile_package(package_fs, root, None, &CompileOptions::default());
-    assert!(
-        output.diagnostics.is_empty(),
-        "{root} compilation diagnostics:\n{:#?}",
-        output.diagnostics
-    );
-    output
 }
 
 fn linked_app_fs() -> MemoryPackageFs {
@@ -377,12 +365,6 @@ fn bundle_section<'a>(
 }
 
 #[track_caller]
-fn take_record<'a>(remaining: &mut &'a [u8], len: usize) -> SafeBytes<'a> {
-    let (record, rest) = remaining.split_at(len);
-    *remaining = rest;
-    SafeBytes(record)
-}
-
 #[test]
 fn workshop_skin_overrides_linked_game_hud_parts() {
     let mut package_fs = linked_app_fs();

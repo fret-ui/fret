@@ -5,8 +5,10 @@ use fret_compiler::{
 };
 use fret_loader::{BundleRole, blake3_128_domain, verify_fretb_envelope};
 
-const CASES: &str = include_str!("../../../docs/ai-authoring-eval/cases.json");
-const COOKBOOK: &str = include_str!("../../../docs/custom-controls-cookbook.md");
+use crate::registry_support::read_source;
+
+const CASES: &str = include_str!("../../../../docs/ai-authoring-eval/cases.json");
+const COOKBOOK: &str = include_str!("../../../../docs/custom-controls-cookbook.md");
 const TASKS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../docs/ai-authoring-eval/tasks"
@@ -251,7 +253,7 @@ fn check_reference(task: &Path, expected_error: Option<Rejection>) -> Result<(),
     if !task.join("prompt.md").is_file() {
         return Err("missing prompt.md".into());
     }
-    let source = fs::read_to_string(task.join("reference.fret"))
+    let source = read_source(task.join("reference.fret"))
         .map_err(|error| format!("reading reference.fret: {error}"))?;
     let formatted = format_source(&source).map_err(|error| format!("formatting: {error}"))?;
     if formatted != source {

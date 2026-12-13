@@ -1,12 +1,13 @@
 use std::{collections::BTreeSet, fs, path::Path};
 
 use fret_compiler::{
-    CompileOptions, CompileOutput, MANIFEST_FILENAME, MemoryPackageFs, PackageFs, blake3_128,
-    compile_package, format_source,
+    CompileOptions, MANIFEST_FILENAME, MemoryPackageFs, PackageFs, blake3_128, format_source,
 };
 use fret_loader::{
     BundleRole, SafeBytes, SectionEntry, SectionKind, blake3_128_domain, verify_fretb_envelope,
 };
+
+use crate::registry_support::{compile_clean, repo_root, take_record};
 
 const APP_PACKAGE: &str = "registries/fret-ui-app";
 const ICONS_PACKAGE: &str = "registries/fret-ui-icons";
@@ -128,7 +129,7 @@ fn insert_src_fret_files(package_fs: &mut MemoryPackageFs, root: &Path, dir: &Pa
 }
 
 fn registry_fs() -> MemoryPackageFs {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = repo_root();
     let mut package_fs = MemoryPackageFs::new();
     for &(package, files) in REGISTRIES {
         assert!(
@@ -137,10 +138,10 @@ fn registry_fs() -> MemoryPackageFs {
         );
         insert_file(
             &mut package_fs,
-            &root,
+            root,
             format!("{package}/{MANIFEST_FILENAME}"),
         );
-        insert_src_fret_files(&mut package_fs, &root, &root.join(package).join("src"));
+        insert_src_fret_files(&mut package_fs, root, &root.join(package).join("src"));
         let locales_dir = root.join(package).join("locales");
         if locales_dir.is_dir() {
             for entry in disk_entries(&locales_dir) {
@@ -149,7 +150,7 @@ fn registry_fs() -> MemoryPackageFs {
                         .file_name()
                         .into_string()
                         .expect("UTF-8 locale filename");
-                    insert_file(&mut package_fs, &root, format!("{package}/locales/{name}"));
+                    insert_file(&mut package_fs, root, format!("{package}/locales/{name}"));
                 }
             }
         }
@@ -162,10 +163,10 @@ fn registry_fs() -> MemoryPackageFs {
         }
     }
     for (_, path) in APP_FONTS {
-        insert_file(&mut package_fs, &root, format!("{APP_PACKAGE}/{path}"));
+        insert_file(&mut package_fs, root, format!("{APP_PACKAGE}/{path}"));
     }
     for path in APP_CUES {
-        insert_file(&mut package_fs, &root, format!("{APP_PACKAGE}/{path}"));
+        insert_file(&mut package_fs, root, format!("{APP_PACKAGE}/{path}"));
     }
     let icon_dir = format!("{ICONS_PACKAGE}/{ICON_DIR}");
     for entry in disk_entries(&root.join(&icon_dir)) {
@@ -174,20 +175,10 @@ fn registry_fs() -> MemoryPackageFs {
                 .file_name()
                 .into_string()
                 .expect("UTF-8 icon filename");
-            insert_file(&mut package_fs, &root, format!("{icon_dir}/{name}"));
+            insert_file(&mut package_fs, root, format!("{icon_dir}/{name}"));
         }
     }
     package_fs
-}
-
-fn compile_clean(package_fs: &MemoryPackageFs, root: &str) -> CompileOutput {
-    let output = compile_package(package_fs, root, None, &CompileOptions::default());
-    assert!(
-        output.diagnostics.is_empty(),
-        "{root} compilation diagnostics:\n{:#?}",
-        output.diagnostics
-    );
-    output
 }
 
 #[test]
@@ -362,12 +353,6 @@ fn verify_resources(
     icon_ids
 }
 
-fn take_bytes<'a>(remaining: &mut &'a [u8], len: usize) -> SafeBytes<'a> {
-    let (head, tail) = remaining.split_at(len);
-    *remaining = tail;
-    SafeBytes(head)
-}
-
 fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids: &BTreeSet<u32>) {
     let schemas = raw.u32_le(0).expect("token schema count");
     assert_eq!(schemas, 7);
@@ -401,12 +386,12 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
     for index in 0..schemas + themes {
         let base_table = index < schemas;
         let fields = if base_table {
-            let header = take_bytes(&mut remaining, 8);
+            let header = take_record(&mut remaining, 8);
             let schema = header.u16_le(0).unwrap();
             assert!(schema >= 2 && schema_ids.insert(schema));
             header.u32_le(4).unwrap()
         } else {
-            let header = take_bytes(&mut remaining, 12);
+            let header = take_record(&mut remaining, 12);
             let name = strings[header.u32_le(0).unwrap() as usize];
             assert!(emitted_themes.insert(name), "duplicate theme {name}");
             assert!(
@@ -423,10 +408,10 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
             fields
         };
         for _ in 0..fields {
-            let field = take_bytes(&mut remaining, 4);
+            let field = take_record(&mut remaining, 4);
             let tag = field.u8_at(2).unwrap();
             let width = if tag == 12 { 4 } else { 1 };
-            let value = take_bytes(&mut remaining, width * 16);
+            let value = take_record(&mut remaining, width * 16);
             physical_slots += width;
             if base_table {
                 base_slots += width;
@@ -457,7 +442,10 @@ fn registry_sources_use_canonical_formatting() {
     for &(package, files) in REGISTRIES {
         for file in files {
             let path = format!("{package}/{file}");
-            let source = package_fs.read_utf8(&path).expect("UTF-8 registry module");
+            let source = package_fs
+                .read_utf8(&path)
+                .expect("UTF-8 registry module")
+                .replace("\r\n", "\n");
             let formatted = format_source(&source)
                 .unwrap_or_else(|error| panic!("failed to format {path}: {error}"));
             assert_eq!(formatted, source, "{path}");

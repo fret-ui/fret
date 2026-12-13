@@ -1,4 +1,4 @@
-use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
+use accesskit_consumer::Tree;
 use fret_a11y::accesskit::{Action, ActionRequest, Role, TreeId};
 use fret_a11y::{Accessibility, ActionResult, GraftTarget};
 use fret_base::{BaseRuntime, ControlId, TreeRow, TreeView};
@@ -9,6 +9,8 @@ use fret_core::{
     text::TextLayoutCache,
 };
 use fret_data::{DataStore, parse_blueprint};
+
+use crate::fixtures::IgnoreChanges;
 
 const ROW_HEIGHT: f32 = 20.0;
 
@@ -130,15 +132,6 @@ export component TreeEntry() {{
                 .consumed
         );
     }
-}
-
-struct IgnoreChanges;
-
-impl TreeChangeHandler for IgnoreChanges {
-    fn node_added(&mut self, _: &NodeRef) {}
-    fn node_removed(&mut self, _: &NodeRef) {}
-    fn node_updated(&mut self, _: &NodeRef, _: &NodeRef) {}
-    fn focus_moved(&mut self, _: Option<&NodeRef>, _: Option<&NodeRef>) {}
 }
 
 #[test]

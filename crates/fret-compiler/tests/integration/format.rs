@@ -34,7 +34,7 @@ fn reports_syntax_and_option_errors() {
     );
 }
 
-const SPEC: &str = include_str!("../../../docs/fret-language-spec.md");
+use crate::frozen_spec::SPEC;
 
 fn exemplars() -> impl Iterator<Item = &'static str> {
     let section = SPEC
@@ -224,7 +224,7 @@ fn font(family: &str) -> String {
 }
 
 const TEST_FONT: &[u8] =
-    include_bytes!("../../../kits/fret-test/tests/fixtures/FiraMono-subset.ttf");
+    include_bytes!("../../../../kits/fret-test/tests/fixtures/FiraMono-subset.ttf");
 
 fn insert_studio(fs: &mut MemoryPackageFs, source: &str) {
     insert_app(
@@ -285,7 +285,7 @@ fn insert_game(fs: &mut MemoryPackageFs) {
     fs.insert_bytes("workshop/inventory/fixture.ttf", TEST_FONT.to_vec());
     fs.insert_bytes(
         "workshop/game/threat_arc.png",
-        include_bytes!("../../../examples/hud_assets/hud_atlas.png").to_vec(),
+        include_bytes!("../../../../examples/hud_assets/hud_atlas.png").to_vec(),
     );
     fs.insert_text(
         "workshop/game/fret.toml",

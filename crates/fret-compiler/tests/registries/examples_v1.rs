@@ -10,6 +10,8 @@ use fret_syntax::{
     ast::{AstNode, Component},
 };
 
+use crate::registry_support::{read_source, repo_root};
+
 const ENTRIES: &[(&str, &[&str])] = &[
     (
         "editor.fret",
@@ -33,10 +35,6 @@ fn files_in(directory: &Path, paths: &mut Vec<PathBuf>) -> std::io::Result<()> {
         }
     }
     Ok(())
-}
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 fn read(path: &Path) -> String {
@@ -124,7 +122,7 @@ fn examples_compile() {
                 files_in(&root.join("registries").join(registry), &mut files)
                     .expect("discover Studio package resources");
                 for path in files {
-                    let relative = virtual_path(path.strip_prefix(&root).unwrap());
+                    let relative = virtual_path(path.strip_prefix(root).unwrap());
                     package.insert_bytes(relative, fs::read(&path).unwrap());
                 }
             }
@@ -188,7 +186,8 @@ fn every_example_module_is_canonically_formatted() {
     );
 
     for (path, name) in paths.iter().zip(actual) {
-        let source = read(path);
+        let source =
+            read_source(path).unwrap_or_else(|error| panic!("could not read {name}: {error}"));
         let formatted = format_source(&source).unwrap_or_else(|error| panic!("{name}: {error}"));
         assert!(formatted == source, "{name} is not in canonical format");
     }
