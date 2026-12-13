@@ -1,0 +1,549 @@
+#[tokio::test]
+async fn nominal_motion_and_theme_references_navigate_nested_exports() {
+    let (_directory, root) = temp_workspace();
+    let leaf = "@fret(1)\nexport keyframes pulse { to { opacity: 1 } }\nexport theme dark for Palette { tint = #111 }\ntheme private for Palette { tint = #222 }\nexport tokens Palette { tint: Color = #fff }\n";
+    let barrel = "@fret(1)\nexport import \"./motion.fret\" as skin\n";
+    let entry = r#"@fret(1)
+import "./barrel.fret" as ui
+enum Stage { Ready, Done }
+export component Main() {
+    state step: Stage = .Ready
+    choreography flow(step) {
+        from .Ready -> .Done { &panel { play ui::skin::pulse duration: 80ms curve: .linear } }
+    }
+    col {
+        row &panel @theme(apply: ui::skin::dark) @animation(track: "base", frames: ui::skin::pulse, duration: 80ms, curve: .linear)
+        row @theme(apply: ui::skin::private)
+    }
+}
+"#;
+    for (name, text) in [
+        ("motion.fret", leaf),
+        ("barrel.fret", barrel),
+        ("main.fret", entry),
+    ] {
+        fs::write(root.join(name), text).unwrap();
+    }
+    let main_uri = uri(&root.join("main.fret"));
+    let motion_uri = uri(&root.join("motion.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&main_uri, 1, entry).await;
+    let diagnostics = lsp.diagnostics(&main_uri, Some(1)).await;
+    assert!(
+        diagnostics.iter().any(|item| item["severity"] == 1
+            && item["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("ui::skin::private"))),
+        "{diagnostics:?}"
+    );
+    for (name, line) in [("pulse", 1), ("dark", 2)] {
+        let offset = entry.find(&format!("::{name}")).unwrap() + 2;
+        let site = at(&main_uri, entry, offset);
+        let definitions = lsp.request("textDocument/definition", site.clone()).await;
+        assert_eq!(definitions[0]["uri"], motion_uri.as_str());
+        assert_eq!(definitions[0]["range"]["start"]["line"], line);
+        if name == "pulse" {
+            let mut references = site;
+            references["context"] = json!({"includeDeclaration": false});
+            let locations = lsp.request("textDocument/references", references).await;
+            assert_eq!(locations.as_array().unwrap().len(), 2, "{locations}");
+        }
+    }
+    let offset = entry.find("::private").unwrap() + 2;
+    let private = lsp
+        .request_at("textDocument/definition", &main_uri, entry, offset)
+        .await;
+    assert!(private.as_array().is_none_or(Vec::is_empty), "{private}");
+}
+
+#[tokio::test]
+async fn nominal_symbols_keep_their_declarations_and_selective_aliases() {
+    let (_directory, root) = temp_workspace();
+    let library = r#"@fret(1)
+export(package) context tone: String = "fallback"
+/// Use a **named** greeting.
+export(package) const greeting: String = "hello" @deprecated(note: "Use a context value", since: "2.0")
+export(package) fn label<T>(input: T) -> T = input
+export(package) type Caption = String
+export(package) enum Mode { Idle, Active }
+export(package) struct Entry<T> { value: T }
+"#;
+    let barrel = r#"@fret(1)
+export(package) import { tone as palette, greeting as message, label, Caption, Mode, Entry } from "./nominal.fret"
+"#;
+    let source = r#"@fret(1)
+import "./barrel.fret" as ui
+import { message as headline } from "./barrel.fret"
+state choice: ui::Mode = ui::Mode::Idle
+state example: ui::Entry<ui::Caption> = { value: "hi" }
+component Child() {
+    consume ui::palette as caption
+    text(caption)
+}
+export component Main() {
+    provide ui::palette: ui::label::<ui::Caption>(headline)
+    Child()
+}
+"#;
+    for (file, text) in [
+        ("nominal.fret", library),
+        ("barrel.fret", barrel),
+        ("main.fret", source),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+    }
+    let main_uri = uri(&root.join("main.fret"));
+    let library_uri = uri(&root.join("nominal.fret"));
+    let barrel_uri = uri(&root.join("barrel.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&main_uri, 1, source).await;
+    let diagnostics = lsp.diagnostics(&main_uri, Some(1)).await;
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic["severity"] == 2),
+        "{diagnostics:?}"
+    );
+    let usage = source.find("(headline)").unwrap() + 1;
+    let deprecated = diagnostics
+        .iter()
+        .filter(|item| item["code"] == "W002_DEPRECATED")
+        .collect::<Vec<_>>();
+    assert_eq!(deprecated.len(), 1, "{diagnostics:?}");
+    assert_eq!(deprecated[0]["tags"], json!([2]));
+    assert_eq!(
+        deprecated[0]["range"],
+        json!({"start": position(source, usage), "end": position(source, usage + "headline".len())})
+    );
+
+    for (text, start, length) in [
+        ("consume ui::palette", "tone:", 4),
+        ("provide ui::palette", "tone:", 4),
+        ("ui::label", "label<T>", 5),
+        ("ui::Caption", "Caption =", 7),
+        ("ui::Entry", "Entry<T>", 5),
+        ("ui::Mode", "Mode {", 4),
+        ("ui::Mode::Idle", "Idle,", 4),
+        ("headline", "greeting:", 8),
+        ("(headline", "greeting:", 8),
+    ] {
+        let offset = source.find(text).unwrap()
+            + text.rsplit_once("::").map_or_else(
+                || usize::from(text.starts_with('(')),
+                |(prefix, _)| prefix.len() + 2,
+            );
+        let target = library.find(start).unwrap();
+        let definition = lsp
+            .request_at("textDocument/definition", &main_uri, source, offset)
+            .await;
+        assert_eq!(
+            definition,
+            json!([{"uri":library_uri,"range":{"start":position(library,target),"end":position(library,target+length)}}]),
+            "{text}"
+        );
+    }
+    let mut params = at(
+        &main_uri,
+        source,
+        source.find("provide ui::palette").unwrap() + "provide ui::".len(),
+    );
+    params["context"] = json!({"includeDeclaration": false});
+    let references = lsp.request("textDocument/references", params).await;
+    assert_eq!(references.as_array().unwrap().len(), 4, "{references}");
+
+    lsp.open(&library_uri, 2, library).await;
+    let generic = at(
+        &library_uri,
+        library,
+        library.find("input: T").unwrap() + "input: ".len(),
+    );
+    let definition = lsp
+        .request("textDocument/definition", generic.clone())
+        .await;
+    let start = library.find("label<T>").unwrap() + "label<".len();
+    assert_eq!(definition[0]["range"]["start"], position(library, start));
+    for (mut params, new_name, expected) in [
+        (
+            at(&main_uri, source, usage),
+            "heading",
+            vec![(&main_uri, 2)],
+        ),
+        (
+            at(&library_uri, library, library.find("greeting:").unwrap()),
+            "salutation",
+            vec![(&barrel_uri, 1), (&library_uri, 1)],
+        ),
+        (generic, "ValueType", vec![(&library_uri, 3)]),
+    ] {
+        params["newName"] = json!(new_name);
+        let result = lsp.request("textDocument/rename", params).await;
+        let changes = result["documentChanges"].as_array().unwrap();
+        assert_eq!(changes.len(), expected.len(), "{result}");
+        for (uri, count) in expected {
+            let edits = changes
+                .iter()
+                .find(|item| item["textDocument"]["uri"] == uri.as_str())
+                .unwrap()["edits"]
+                .as_array()
+                .unwrap();
+            assert_eq!(edits.len(), count, "{result}");
+            assert!(
+                edits.iter().all(|edit| edit["newText"] == new_name),
+                "{edits:?}"
+            );
+        }
+    }
+    let params = at(&main_uri, source, usage + 3);
+    let hover = lsp.request("textDocument/hover", params.clone()).await;
+    assert_eq!(hover["contents"]["kind"], "markdown");
+    let text = hover["contents"]["value"].as_str().unwrap();
+    for expected in [
+        "**named** greeting",
+        "**Deprecated** since 2.0",
+        "Use a context value",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    let completion = lsp.request("textDocument/completion", params).await;
+    let item = completion
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["label"] == "headline")
+        .unwrap();
+    assert_eq!(item["tags"], json!([1]));
+    assert_eq!(item["documentation"]["kind"], "markdown");
+    assert!(
+        item["documentation"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("**named** greeting")
+    );
+
+    for (version, damage, note) in [
+        (3, false, "Use the new greeting"),
+        (4, true, "Use the new greeting"),
+    ] {
+        let mut changed = library.replace(
+            r#"@deprecated(note: "Use a context value", since: "2.0")"#,
+            r#"@deprecated(note: "Use the new greeting")"#,
+        );
+        if damage {
+            changed.push_str("export component Broken() { row(bg: #true) }\n");
+        }
+        lsp.replace_text(&library_uri, version, changed).await;
+        lsp.diagnostics(&library_uri, Some(version)).await;
+        lsp.replace_text(&main_uri, version, source).await;
+        let issues = lsp.diagnostics(&main_uri, Some(version)).await;
+        let warning = issues
+            .iter()
+            .find(|item| item["code"] == "W002_DEPRECATED")
+            .unwrap_or_else(|| panic!("{issues:?}"));
+        assert_eq!(warning["tags"], json!([2]));
+        assert_eq!(
+            warning["range"],
+            json!({"start": position(source, usage), "end": position(source, usage + "headline".len())})
+        );
+        let params = at(&main_uri, source, usage + 3);
+        let hover = lsp.request("textDocument/hover", params.clone()).await;
+        assert!(
+            hover["contents"]["value"]
+                .as_str()
+                .is_some_and(|text| text.contains(note)),
+            "{hover}"
+        );
+        let items = lsp.request("textDocument/completion", params).await;
+        assert!(
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["label"] == "headline" && item["tags"] == json!([1])),
+            "{items}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn function_calls_resolve_past_same_named_parameters() {
+    let (_directory, root) = temp_workspace();
+    let source = "@fret(1)\nfn label() -> Int = 1\nfn other(label: Int) -> Int = label()\nexport component Main() { text(f\"{other(2)}\") }\n";
+    let path = root.join("main.fret");
+    fs::write(&path, source).unwrap();
+    let file = uri(&path);
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, source).await;
+    let diagnostics = lsp.diagnostics(&file, Some(1)).await;
+    assert!(
+        diagnostics.iter().all(|item| item["severity"] == 2),
+        "{diagnostics:?}"
+    );
+
+    let declaration = source.find("label()").unwrap();
+    let call = source.rfind("label()").unwrap();
+    let parameter = source.find("label: Int").unwrap();
+    let range = |offset| json!({"start": position(source, offset), "end": position(source, offset + "label".len())});
+    let use_site = at(&file, source, call);
+    let definition = lsp
+        .request("textDocument/definition", use_site.clone())
+        .await;
+    assert_eq!(
+        definition,
+        json!([{"uri": file, "range": range(declaration)}])
+    );
+    for (mut params, name, sites) in [
+        (use_site, "caption", vec![declaration, call]),
+        (at(&file, source, parameter), "input", vec![parameter]),
+    ] {
+        params["newName"] = json!(name);
+        let result = lsp.request("textDocument/rename", params).await;
+        let edits: Vec<_> = sites
+            .into_iter()
+            .map(|offset| json!({"range": range(offset), "newText": name}))
+            .collect();
+        assert_eq!(
+            result["documentChanges"][0]["edits"],
+            json!(edits),
+            "{result}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn nominal_motion_references_and_completions_follow_selective_reexports() {
+    let (_directory, root) = temp_workspace();
+    let leaf = "@fret(1)\n/// Enter or leave the panel.\nexport keyframes pulse { to { opacity: 1 } }\nexport theme dark for Palette { tint = #111 }\nexport keyframes hidden { to { opacity: 0 } }\nexport tokens Palette { tint: Color = #fff }\n";
+    let barrel = r#"@fret(1)
+export import { pulse as reveal, dark as dusk } from "./motion.fret"
+"#;
+    let entry = r#"@fret(1)
+import "./barrel.fret" as ui
+enum Stage { Ready, Done }
+export component Main() {
+    state step: Stage = .Ready
+    choreography flow(step) {
+        from .Ready -> .Done { &panel { play ui::reveal duration: 80ms curve: .linear } }
+    }
+    row &panel @theme(apply: [ui::dusk]) @animation(track: "base", frames: ui::reveal, duration: 80ms, curve: .linear, phase: .exit)
+}
+"#;
+    for (file, text) in [
+        ("motion.fret", leaf),
+        ("barrel.fret", barrel),
+        ("main.fret", entry),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+    }
+    let main_uri = uri(&root.join("main.fret"));
+    let motion_uri = uri(&root.join("motion.fret"));
+    let barrel_uri = uri(&root.join("barrel.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&main_uri, 1, entry).await;
+    let diagnostics = lsp.diagnostics(&main_uri, Some(1)).await;
+    assert!(
+        diagnostics.iter().all(|item| item["severity"] == 2),
+        "{diagnostics:?}"
+    );
+    for (name, line) in [("ui::reveal", 2), ("ui::dusk", 3)] {
+        for (offset, _) in entry.match_indices(name) {
+            let site = at(&main_uri, entry, offset + 4);
+            let definitions = lsp.request("textDocument/definition", site.clone()).await;
+            assert_eq!(
+                definitions[0]["uri"],
+                motion_uri.as_str(),
+                "{name}: {definitions}"
+            );
+            assert_eq!(definitions[0]["range"]["start"]["line"], line);
+            let completion = lsp.request("textDocument/completion", site).await;
+            let items = completion.as_array().unwrap();
+            assert!(
+                items.iter().any(|item| item["label"] == name),
+                "{name}: {completion}"
+            );
+            assert!(
+                items.iter().all(|item| item["label"] != "ui::hidden"),
+                "{completion}"
+            );
+        }
+    }
+    let offset = entry.find("ui::reveal").unwrap() + "ui::".len();
+    let mut site = at(&main_uri, entry, offset);
+    site["context"] = json!({"includeDeclaration": true});
+    let references = lsp.request("textDocument/references", site.clone()).await;
+    assert_eq!(references.as_array().unwrap().len(), 5, "{references}");
+    site["newName"] = json!("unfold");
+    let result = lsp.request("textDocument/rename", site).await;
+    let changes = result["documentChanges"].as_array().unwrap();
+    assert_eq!(changes.len(), 2, "{result}");
+    for (uri, count) in [(&main_uri, 2), (&barrel_uri, 1)] {
+        let edits = changes
+            .iter()
+            .find(|item| item["textDocument"]["uri"] == uri.as_str())
+            .unwrap()["edits"]
+            .as_array()
+            .unwrap();
+        assert_eq!(edits.len(), count, "{result}");
+        assert!(
+            edits.iter().all(|edit| edit["newText"] == "unfold"),
+            "{result}"
+        );
+    }
+
+    let partial = entry.replace("apply: [ui::dusk]", "apply: ");
+    lsp.replace_text(&main_uri, 2, &partial).await;
+    lsp.diagnostics(&main_uri, Some(2)).await;
+    let offset = partial.find("apply: ").unwrap() + "apply: ".len();
+    let items = lsp
+        .request_at("textDocument/completion", &main_uri, &partial, offset)
+        .await;
+    assert_eq!(items.as_array().unwrap().len(), 1, "{items}");
+    assert_eq!(items[0]["label"], "ui::dusk");
+}
+
+#[tokio::test]
+async fn navigation_and_rename_follow_namespaces_and_lexical_scopes() {
+    let (_directory, root) = temp_workspace();
+    let leaf_path = root.join("shared file.fret");
+    let main_path = root.join("main.fret");
+    let other_path = root.join("other.fret");
+    let leaf = r#"@fret(1)
+state count: Int = 1
+computed doubled: Int = count + count
+export component Card(title: String = "Label") {
+    row { text(f"{doubled} {title}") }
+}
+export component Taken() { row() }
+component Local() { state count: Int = 7; text(f"{count}") }
+"#;
+    let main = r#"@fret(1)
+import "./shared file.fret" as ui
+export component Main() { row { text("🐈"); ui::Card(title: "Call") } }
+"#;
+    let other = r#"@fret(1)
+import "./shared file.fret" as lib
+export component Another() { lib::Card() }
+"#;
+    for (path, text) in [(&leaf_path, leaf), (&main_path, main), (&other_path, other)] {
+        fs::write(path, text).unwrap();
+    }
+    let (leaf_uri, main_uri, other_uri) = (uri(&leaf_path), uri(&main_path), uri(&other_path));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&main_uri, 11, main).await;
+    lsp.open(&leaf_uri, 21, leaf).await;
+    let from_main =
+        |word: &str, offset: usize| at(&main_uri, main, main.find(word).unwrap() + offset);
+    let refs = |mut params: Value, include| {
+        params["context"] = json!({"includeDeclaration": include});
+        params
+    };
+    let rename = |mut params: Value, name: &str| {
+        params["newName"] = json!(name);
+        params
+    };
+    for (word, offset, target) in [
+        ("shared file.fret", 2, ""),
+        ("ui::Card", 1, ""),
+        ("ui::Card", 5, "Card"),
+        ("title: \"Call\"", 1, "title"),
+    ] {
+        let definitions = lsp
+            .request("textDocument/definition", from_main(word, offset))
+            .await;
+        let start = if target.is_empty() {
+            0
+        } else {
+            leaf.find(target).unwrap()
+        };
+        assert_eq!(
+            definitions,
+            json!([{
+                "uri": leaf_uri, "range": {"start": position(leaf, start), "end": position(leaf, start + target.len())}
+            }]),
+            "{word} -> {target}"
+        );
+    }
+    let component = from_main("ui::Card", 5);
+    let locations = lsp
+        .request("textDocument/references", refs(component.clone(), false))
+        .await;
+    assert_eq!(locations.as_array().unwrap().len(), 2);
+    assert!(
+        locations
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|location| location["uri"] == other_uri.as_str())
+    );
+    let prepare = lsp
+        .request("textDocument/prepareRename", component.clone())
+        .await;
+    let leaf_start = main.find("ui::Card").unwrap() + "ui::".len();
+    assert_eq!(
+        prepare,
+        json!({"start": position(main, leaf_start), "end": position(main, leaf_start + 4)})
+    );
+    for (params, replacement, count) in [
+        (component.clone(), "Panel", 3),
+        (
+            at(&leaf_uri, leaf, leaf.find("state count").unwrap() + 7),
+            "total",
+            3,
+        ),
+        (from_main("ui::Card", 1), "controls", 2),
+        (from_main("title: \"Call\"", 1), "caption", 3),
+    ] {
+        let result = lsp
+            .request("textDocument/rename", rename(params, replacement))
+            .await;
+        let changes = result["documentChanges"].as_array().unwrap();
+        let mut count_edits = 0;
+        for change in changes {
+            let doc = &change["textDocument"];
+            let expected = match doc["uri"].as_str().unwrap() {
+                value if value == main_uri.as_str() => json!(11),
+                value if value == leaf_uri.as_str() => json!(21),
+                value if value == other_uri.as_str() => Value::Null,
+                other => panic!("unexpected rename target {other}"),
+            };
+            assert_eq!(doc["version"], expected);
+            let edits = change["edits"].as_array().unwrap();
+            count_edits += edits.len();
+            assert!(
+                edits.iter().all(|edit| edit["newText"] == replacement),
+                "{result}"
+            );
+        }
+        assert_eq!(count_edits, count, "{replacement}: {result}");
+    }
+    for invalid in ["Taken", "bad name", "other::Card"] {
+        let result = lsp
+            .response("textDocument/rename", rename(component.clone(), invalid))
+            .await;
+        assert_eq!(result["error"]["code"], -32602, "{result}");
+    }
+    let import = from_main("shared file.fret", 2);
+    let result = lsp
+        .request("textDocument/rename", rename(import, "widgets.fret"))
+        .await;
+    let changes = result["documentChanges"].as_array().unwrap();
+    assert_eq!(changes.len(), 3);
+    assert_eq!(changes[0]["textDocument"]["version"], 11);
+    assert!(changes[1]["textDocument"]["version"].is_null());
+    assert_eq!(changes[2]["kind"], "rename");
+    assert_eq!(changes[2]["oldUri"], leaf_uri.as_str());
+    assert_eq!(
+        changes[2]["newUri"],
+        uri(&root.join("widgets.fret")).as_str()
+    );
+    assert_eq!(fs::read_to_string(leaf_path).unwrap(), leaf);
+
+    fs::write(
+        other_path,
+        format!("// changed outside the editor\n{other}"),
+    )
+    .unwrap();
+    let result = lsp
+        .response("textDocument/rename", rename(component, "Panel"))
+        .await;
+    assert_eq!(result["error"]["code"], -32801, "{result}");
+}
