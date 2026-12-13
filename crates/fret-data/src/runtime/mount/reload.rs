@@ -315,6 +315,12 @@ impl ReloadPlan {
     }
 }
 
+impl PreparedReload {
+    pub(crate) fn closing_layers(&self) -> &[NodeId] {
+        &self.plan.closing_layers
+    }
+}
+
 #[cfg(feature = "source")]
 impl PreparedReload {
     pub(crate) fn next_dormancy(
@@ -330,10 +336,6 @@ impl PreparedReload {
             .filter_map(|(id, dormant)| dormant.then_some(id))
             .collect();
         (&next != dormant).then_some(next)
-    }
-
-    pub(crate) fn closing_layers(&self) -> &[NodeId] {
-        &self.plan.closing_layers
     }
 
     pub(crate) fn controller_view<'a>(&'a self, current: &'a MountedBundle) -> BundleCandidate<'a> {

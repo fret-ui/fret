@@ -12,7 +12,7 @@ documentation = "https://docs.rs/fret-cpu"
 keywords = ["ui", "software-rendering", "headless", "wasm"]
 categories = ["gui", "rendering"]
 description = "Hostless CPU rasterizer for Fret draw lists and caller-owned pixel buffers."
-exclude = ["/tests/", "/src/**/tests.rs"]
+exclude = ["/tests/"]
 
 [lints]
 workspace = true

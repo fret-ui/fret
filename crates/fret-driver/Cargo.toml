@@ -9,7 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
 description = "Normalized Fret input, frame scheduling, and presentation for caller-owned surfaces."
-exclude = ["/tests/", "/src/**/tests.rs"]
+exclude = ["/tests/"]
 
 [lints]
 workspace = true

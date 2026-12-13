@@ -8,9 +8,8 @@ const FRET_FULL_UV: vec4<f32> = vec4<f32>(0.0, 0.0, 1.0, 1.0);
 const FRET_WORLD_RASTER_FILTER: u32 = 4u;
 override FRET_DISCARD_TRANSPARENT: bool = false;
 
-fn fret_discard_transparent(color: vec4<f32>) -> vec4<f32> {
-    if FRET_DISCARD_TRANSPARENT && color.a <= 0.0 { discard; }
-    return color;
+fn fret_discard_transparent(alpha: f32) {
+    if FRET_DISCARD_TRANSPARENT && alpha <= 0.0 { discard; }
 }
 
 fn fret_float_word(word: u32) -> vec4<f32> {

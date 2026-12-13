@@ -140,7 +140,9 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     let texel = fret_sample_image(atlas, atlas_sampler, raw_coord, uv,
                                   fitted_dx * grad_scale, fitted_dy * grad_scale, refs.y);
     let color = fret_target_color(texel * fret_premultiply(fret_float_word(word + 1u)));
-    return fret_discard_transparent(color * coverage);
+    let out = color * coverage;
+    fret_discard_transparent(out.a);
+    return out;
 }
 
 @fragment
@@ -168,5 +170,7 @@ fn fs_bg_image(input: FretVertex) -> @location(0) vec4<f32> {
     } else {
         linear = textureSampleLevel(atlas, bg_image_linear, coord, 0.0);
     }
-    return fret_discard_transparent(fret_target_color(linear * payload.tint * (bitcast<f32>(refs.w) * coverage)));
+    let out = fret_target_color(linear * payload.tint * (bitcast<f32>(refs.w) * coverage));
+    fret_discard_transparent(out.a);
+    return out;
 }

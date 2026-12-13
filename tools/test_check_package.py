@@ -71,3 +71,9 @@ class PackageArchiveTests(unittest.TestCase):
             self.verify(content[:-8])
         with self.assertRaisesRegex(ValueError, rf"{self.ROOT}\.crate: invalid archive:"):
             self.verify(content[:len(content) // 2])
+
+    def test_inline_src_unit_tests_allowed_but_test_dirs_rejected(self):
+        self.verify(self.archive(extra=["src/tests.rs", "src/runtime/vm/tests.rs"]))
+        for forbidden in ["tests.rs", "tests/integration.rs", "fixtures/a.bin", "goldens/a.png"]:
+            with self.subTest(path=forbidden), self.assertRaisesRegex(ValueError, "test path included"):
+                self.verify(self.archive(extra=[forbidden]))

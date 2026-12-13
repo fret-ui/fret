@@ -200,7 +200,8 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
         texel = fret_sample_image(image, image_sampler, uv, rect, dx, dy, refs.y);
     }
     let color = external_color(input, refs, texel);
-    return fret_dither_sdr(fret_discard_transparent(color), input.position.xy);
+    fret_discard_transparent(color.a);
+    return fret_dither_sdr(color, input.position.xy);
 }
 
 fn external_color(input: FretVertex, refs: vec4<u32>, texel: vec4<f32>) -> vec4<f32> {

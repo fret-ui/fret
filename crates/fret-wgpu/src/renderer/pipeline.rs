@@ -567,6 +567,56 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     );
 }
 
+#[cfg(target_os = "windows")]
+#[test]
+fn builtin_pipelines_compile_with_dx12_fxc() {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::DX12;
+    descriptor.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+    let instance = wgpu::Instance::new(descriptor);
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        force_fallback_adapter: false,
+        ..Default::default()
+    }))
+    .or_else(|_| {
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            force_fallback_adapter: true,
+            ..Default::default()
+        }))
+    })
+    .expect("DX12 adapter on Windows");
+    let (device, _) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .expect("DX12 device");
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).expect("WgpuUiRenderer::new");
+    let color_target = PassTargetKey::new(wgpu::TextureFormat::Bgra8UnormSrgb);
+    let depth_target = color_target
+        .with_depth_format(wgpu::TextureFormat::Depth24Plus)
+        .with_depth_write(true);
+
+    for target in [color_target, depth_target] {
+        let set = renderer.shaders.pipelines(&device, target);
+        let _ = renderer.shaders.distance_glyph_pipeline(&device, target);
+        let _ = set.paint(&renderer, target, IndexedPaint::Gradient);
+        let _ = set.paint(&renderer, target, IndexedPaint::BgImage);
+        for filtered in [false, true] {
+            for mode in [
+                BlendMode::SrcOver,
+                BlendMode::Screen,
+                BlendMode::Additive,
+                BlendMode::Multiply,
+                BlendMode::Darken,
+                BlendMode::DstIn,
+            ] {
+                let _ = renderer
+                    .shaders
+                    .layer_blend(&device, target, mode, filtered);
+            }
+        }
+        renderer.ensure_backdrop_pipelines(target, true, [true, true], [true, true], true);
+    }
+}
+
 pub(super) fn pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,

@@ -70,7 +70,13 @@ def check_archive(
                     if not member_path.is_relative_to(root) or ".." in member_path.parts:
                         raise ValueError(f"{path.name}: invalid archive path: {member.name}")
                     relative = member_path.relative_to(root)
-                    if relative.name == "tests.rs" or not TEST_DIRECTORIES.isdisjoint(relative.parts):
+                    is_inline_unit_test = (
+                        relative.parts[:1] == ("src",) and relative.name == "tests.rs"
+                    )
+                    if (
+                        (relative.name == "tests.rs" and not is_inline_unit_test)
+                        or not TEST_DIRECTORIES.isdisjoint(relative.parts)
+                    ):
                         raise ValueError(f"{path.name}: test path included: {relative}")
                     name = relative.as_posix()
                     if name not in required:

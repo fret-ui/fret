@@ -68,13 +68,13 @@ REQUIRED_FILES = (
 )
 
 # Gzip byte ceilings for the optimized release binaries, allowing roughly 10%
-# growth over the measured Phase 2 baseline. Sandbox, Playground and the game
+# growth over the measured @fret(1) v1 baseline. Sandbox, Playground and the game
 # demos include the source compiler. Playground also serves the Gallery.
 WASM_BUNDLES = {
-    "demos/sandbox/pkg/embedded_3d_sandbox": 5_800_000,
-    "demos/playground/pkg/fret_web_player": 4_650_000,
-    "demos/phantom-hud/pkg/phantom_hud_web": 3_750_000,
-    "demos/three-kingdoms/pkg/three_kingdoms_web": 3_800_000,
+    "demos/sandbox/pkg/embedded_3d_sandbox": 7_650_000,
+    "demos/playground/pkg/fret_web_player": 5_850_000,
+    "demos/phantom-hud/pkg/phantom_hud_web": 5_000_000,
+    "demos/three-kingdoms/pkg/three_kingdoms_web": 5_050_000,
     "demos/studio/pkg/studio_web": 430_000,
 }
 BUILD_FLAG = {b"export const hasWasm = false;\n": False, b"export const hasWasm = true;\n": True}
