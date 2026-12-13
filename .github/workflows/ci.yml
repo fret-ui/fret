@@ -116,6 +116,8 @@ jobs:
           cargo check --locked --manifest-path fuzz/Cargo.toml --features fuzzing --bins
           cargo check --locked --manifest-path kits/Cargo.toml -p fret-cli --features gpu
           cargo check --locked -p fret-host --no-default-features
+          cargo check --locked -p fret-devtools --no-default-features --lib
+          cargo clippy --locked -p fret-data --no-default-features --lib --test binary -- -D warnings
 
       - name: Check standalone bridges and tools
         run: |
@@ -239,6 +241,7 @@ jobs:
         run: |
           cargo nextest run --locked -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-a11y -p fret-driver -p fret-host
           cargo nextest run --locked -p fret-core --features complex-scripts
+          cargo test --locked -p fret-data --no-default-features --lib --test binary
 
       - name: Run fret-wgpu lib tests, doctests & compile GPU integration tests
         run: |
