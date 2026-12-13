@@ -92,10 +92,12 @@ col &stepper(key: "stepper", role: .navigation, a11y_label: "Steps") {
             aria_describedby: &done,
         ) {
             on click => emit request_step(step.id)
-            text(step.label)
-            if (step.completed == true) {
+            row(gap: 4px, align_y: .center) {
+                text(step.label)
+                if (step.completed == true) {
                     text &done("Completed")
                 }
+            }
         }
         }
 }

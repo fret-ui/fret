@@ -293,7 +293,7 @@ export component Fixture() {
     assert_eq!(
         message.as_str(),
         format!(
-            "Hot reload failed\n{}: {}\n{BAD_LINE}",
+            "Hot reload failed\n{}: {}\n{BAD_LINE}\n      ^",
             diagnostic.location(),
             diagnostic.message
         )
