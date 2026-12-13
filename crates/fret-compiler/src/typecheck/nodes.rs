@@ -82,6 +82,14 @@ impl NodeProperties {
     };
 
     pub(super) fn accepts(self, catalogs: &PackageCatalogs, name: &str) -> bool {
+        self.accepts_with(name, || {
+            self.custom
+                .and_then(|id| catalogs.get(id))
+                .is_some_and(|control| control.property(name).is_some())
+        })
+    }
+
+    fn accepts_with(self, name: &str, custom: impl FnOnce() -> bool) -> bool {
         if let Some(control) = self.controller {
             if control.property(name).is_some() {
                 return true;
@@ -90,12 +98,7 @@ impl NodeProperties {
                 return false;
             }
         }
-        common_property(name)
-            || self.element.contains(&name)
-            || self
-                .custom
-                .and_then(|id| catalogs.get(id))
-                .is_some_and(|control| control.property(name).is_some())
+        common_property(name) || self.element.contains(&name) || custom()
     }
 
     pub(super) fn catalog_property<'a>(
@@ -427,6 +430,62 @@ pub(crate) fn builtin_property_keywords(name: &str) -> Option<&'static [&'static
     BUILTIN_PROPERTY_KEYWORDS
         .iter()
         .find_map(|&(prop, cases)| (prop == name).then_some(cases))
+}
+
+/// Placement of a property on the frozen v1 authoring surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropertyAuthoringContext {
+    /// A direct property on a node.
+    Node,
+    /// A property in a node's `when` block.
+    ConditionalNode,
+    /// A property in a skin or Mod override.
+    Skin,
+}
+
+/// Lists the built-in value keywords admitted for a property in this context.
+/// Pass the resolved built-in tag key when known. Unrecognized tags use common properties.
+/// Returns `None` for a property without a keyword domain and an empty list for
+/// a keyword property the tag does not accept.
+pub fn property_keywords(
+    tag: Option<&str>,
+    property: &str,
+    context: PropertyAuthoringContext,
+) -> Option<&'static [&'static str]> {
+    use PropertyAuthoringContext::{Node, Skin};
+    const STYLE_DISPLAY: &[&str] = &[DisplayKeyword::Auto.as_str(), DisplayKeyword::None.as_str()];
+    const STATIC_OVERFLOW: &[&str] = &[
+        OverflowKeyword::Visible.as_str(),
+        OverflowKeyword::Clip.as_str(),
+    ];
+    let tag = tag.unwrap_or_default();
+    let props = if context == Skin {
+        NodeProperties::STYLES
+    } else {
+        NodeProperties::for_node(tag, None, None)
+    };
+    let keywords: &[&str] = match property {
+        "w" => &["auto", "fill", "fit", "split_lead"],
+        "h" | "size" | "len" => &["auto", "fill", "fit"],
+        "display" if context != Node => STYLE_DISPLAY,
+        "overflow" | "overflow_x" | "overflow_y"
+            if context == Skin || !matches!(tag, "scroll" | "scroll_view" | "scroll-view") =>
+        {
+            STATIC_OVERFLOW
+        }
+        _ => match props
+            .controller
+            .and_then(|controller| controller.property(property))
+        {
+            Some(NativeProperty::Keyword(keywords)) => keywords,
+            _ => builtin_property_keywords(property)?,
+        },
+    };
+    Some(if props.accepts_with(property, || false) {
+        keywords
+    } else {
+        &[]
+    })
 }
 
 /// Legacy or misspelled controller configuration names commonly authored as `out` ports.

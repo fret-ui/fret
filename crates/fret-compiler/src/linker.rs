@@ -551,15 +551,11 @@ impl<'a> Linker<'a> {
             };
             path
         };
-        if let Some(paths) = &mut self.dependency_paths {
-            paths
-                .entry(root.to_owned())
-                .or_default()
-                .insert(name.to_owned(), path.clone());
-        }
         let id = self.load_package(&path)?;
         let manifest = &self.program.packages[id].manifest;
-        if manifest.name != name {
+        let matching_name = manifest.name == name;
+        let matching_version = compatible_version(manifest.version, required, target_range);
+        if !matching_name {
             self.manifest_error(
                 root,
                 "E603",
@@ -568,7 +564,7 @@ impl<'a> Linker<'a> {
                     manifest.name
                 ),
             );
-        } else if !compatible_version(manifest.version, required, target_range) {
+        } else if !matching_version {
             self.manifest_error(
                 root,
                 "E609",
@@ -586,6 +582,14 @@ impl<'a> Linker<'a> {
                 "E507",
                 format!("package `{name}` must have role `{role_name}` on this dependency edge"),
             );
+        } else if matching_name
+            && matching_version
+            && let Some(paths) = &mut self.dependency_paths
+        {
+            paths
+                .entry(root.to_owned())
+                .or_default()
+                .insert(name.to_owned(), path);
         }
         Some(id)
     }

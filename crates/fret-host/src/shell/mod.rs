@@ -1070,16 +1070,24 @@ records! {
 }
 
 /// Sends commands and other host events to a running native session.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct HostEventProxy {
     pending: Arc<Mutex<Option<PendingHostEvents>>>,
     wake: EventLoopProxy,
 }
 
+impl std::fmt::Debug for HostEventProxy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostEventProxy").finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Default)]
 struct PendingHostEvents {
     queue: VecDeque<QueuedHostEvent>,
+    // Only the uninterrupted redraw suffix of the queue can absorb another redraw.
     redraws: HashSet<SurfaceId>,
+    queued_work: usize,
     drain_scheduled: bool,
 }
 
@@ -1110,7 +1118,7 @@ impl HostEventProxy {
         (proxy, receiver)
     }
 
-    /// Enqueues the event in order. Redraws for a surface share one pending command.
+    /// Enqueues the event in order. Consecutive redraws share one command per surface.
     pub fn send_event(&self, event: HostEvent) -> Result<(), mpsc::SendError<HostEvent>> {
         let wake = {
             let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1119,10 +1127,15 @@ impl HostEventProxy {
             };
             let queued = match event {
                 HostEvent::Commands(mut commands) => {
-                    if !commands.is_empty() {
+                    if commands.is_empty() {
+                        pending.redraws.clear();
+                    } else {
                         commands.retain(|command| match command {
                             HostCommand::Redraw(surface) => pending.redraws.insert(*surface),
-                            _ => true,
+                            _ => {
+                                pending.redraws.clear();
+                                true
+                            }
                         });
                         if commands.is_empty() {
                             return Ok(());
@@ -1131,9 +1144,14 @@ impl HostEventProxy {
                             commands.shrink_to_fit();
                         }
                     }
+                    pending.queued_work += commands.len().max(1);
                     QueuedHostEvent::Commands(commands.into_iter())
                 }
-                event => QueuedHostEvent::Event(event),
+                event => {
+                    pending.redraws.clear();
+                    pending.queued_work += 1;
+                    QueuedHostEvent::Event(event)
+                }
             };
             let wake = !pending.drain_scheduled
                 && (pending.queue.is_empty() || matches!(queued, QueuedHostEvent::Event(_)));
@@ -1155,15 +1173,20 @@ impl PendingHostEvents {
             }
             _ => match self.queue.pop_front()? {
                 QueuedHostEvent::Commands(commands) => commands.collect(),
-                QueuedHostEvent::Event(event) => return Some((event, 1)),
+                QueuedHostEvent::Event(event) => {
+                    self.queued_work -= 1;
+                    return Some((event, 1));
+                }
             },
         };
-        for command in &commands {
+        let count = commands.len().max(1);
+        self.queued_work -= count;
+        let drained_redraws = self.redraws.len().saturating_sub(self.queued_work);
+        for command in commands.iter().rev().take(drained_redraws) {
             if let HostCommand::Redraw(surface) = command {
                 self.redraws.remove(surface);
             }
         }
-        let count = commands.len().max(1);
         Some((HostEvent::Commands(commands), count))
     }
 }
@@ -1836,6 +1859,71 @@ mod host_event_tests {
                 .send_event(HostEvent::GpuDrained(HostWindowId::PRIMARY))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn redraws_on_both_sides_of_a_snapshot_survive_the_drain_boundary() {
+        let (sender, mut receiver, _) = channel();
+        let budget = driver::HOST_EVENT_BUDGET;
+        let surface = SurfaceId::ROOT;
+        let mut commands = vec![HostCommand::Redraw(surface)];
+        commands.extend((1..budget).map(|index| HostCommand::SetTitle {
+            window: HostWindowId::PRIMARY,
+            title: index.to_string(),
+        }));
+        commands.extend([HostCommand::SnapshotBlackbox, HostCommand::Redraw(surface)]);
+        sender.send_event(HostEvent::Commands(commands)).unwrap();
+
+        let mut delivered = Vec::new();
+        receiver.drain(budget, |event| delivered.push(event));
+        assert!(
+            matches!(delivered.as_slice(), [HostEvent::Commands(commands)]
+            if commands.len() == budget
+            && matches!(commands[0], HostCommand::Redraw(id) if id == surface)
+            && commands[1..].iter().all(|command| matches!(command, HostCommand::SetTitle { .. })))
+        );
+        assert!(receiver.finish_tick());
+
+        // Dequeuing the first redraw must leave the later epoch's pending flag set.
+        sender
+            .send_event(HostEvent::Commands(vec![HostCommand::Redraw(surface)]))
+            .unwrap();
+        delivered.clear();
+        assert!(receiver.start_tick());
+        receiver.drain(budget, |event| delivered.push(event));
+        assert!(
+            matches!(delivered.as_slice(), [HostEvent::Commands(commands)]
+            if matches!(commands.as_slice(), [HostCommand::SnapshotBlackbox, HostCommand::Redraw(id)] if *id == surface))
+        );
+        assert!(!receiver.finish_tick());
+    }
+
+    #[test]
+    fn proxy_debug_is_opaque_even_with_queued_text() {
+        let (proxy, _receiver, _) = channel();
+        let title = "host-title-test-marker";
+        let value = "accessibility-value-test-marker";
+        proxy
+            .send_event(HostEvent::Commands(vec![HostCommand::SetTitle {
+                window: HostWindowId::PRIMARY,
+                title: title.into(),
+            }]))
+            .unwrap();
+        proxy
+            .send_event(HostEvent::Accessibility {
+                window_id: WindowId::from_raw(42),
+                event: AccessEvent::ActionRequested(accesskit::ActionRequest {
+                    action: accesskit::Action::SetValue,
+                    target_tree: TreeId::ROOT,
+                    target_node: accesskit::NodeId(1),
+                    data: Some(accesskit::ActionData::Value(value.into())),
+                }),
+            })
+            .unwrap();
+        let debug = format!("{proxy:?}");
+        assert!(!debug.contains(title));
+        assert!(!debug.contains(value));
+        assert_eq!(debug, "HostEventProxy { .. }");
     }
 
     #[test]

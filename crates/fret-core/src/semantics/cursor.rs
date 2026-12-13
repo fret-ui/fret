@@ -22,12 +22,14 @@ pub struct A11yLagged;
 pub struct A11yCursor {
     tree: TreeId,
     position: u64,
+    structural_only: bool,
     _subscription: Weak<()>,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct A11yChanges {
     subscribers: OnceLock<Arc<()>>,
+    structural_subscribers: OnceLock<Arc<()>>,
     history: VecDeque<Change>,
     position: u64,
     pub(super) active_descendants: FxHashMap<NodeId, smallvec::SmallVec<[NodeId; 1]>>,
@@ -42,24 +44,36 @@ impl A11yChanges {
         self.record(node, A11yChange::Removed);
     }
 
-    fn subscribe(&self, tree: TreeId) -> A11yCursor {
+    fn subscribe(&self, tree: TreeId, structural_only: bool) -> A11yCursor {
+        let subscribers = if structural_only {
+            &self.structural_subscribers
+        } else {
+            &self.subscribers
+        };
         A11yCursor {
             tree,
             position: self.position,
-            _subscription: Arc::downgrade(self.subscribers.get_or_init(|| Arc::new(()))),
+            structural_only,
+            _subscription: Arc::downgrade(subscribers.get_or_init(|| Arc::new(()))),
         }
     }
 
     pub(crate) fn record(&mut self, node: NodeId, change: A11yChange) {
-        if self
-            .subscribers
-            .get()
-            .is_none_or(|token| Arc::weak_count(token) == 0)
-        {
-            if self.history.capacity() != 0 {
-                self.history = VecDeque::new();
+        let live = |subscribers: &OnceLock<Arc<()>>| {
+            subscribers
+                .get()
+                .is_some_and(|token| Arc::weak_count(token) != 0)
+        };
+        if !live(&self.subscribers) {
+            if !live(&self.structural_subscribers) {
+                if self.history.capacity() != 0 {
+                    self.history = VecDeque::new();
+                }
+                return;
             }
-            return;
+            if change == A11yChange::Transform {
+                return;
+            }
         }
         if self.history.len() == HISTORY_LIMIT {
             self.history.pop_front();
@@ -70,9 +84,34 @@ impl A11yChanges {
 }
 
 impl A11yCursor {
-    /// Tests for unseen changes without advancing this subscription.
+    /// Tests for unread history without advancing this subscription.
     pub fn has_pending(&self, tree: &UiTree) -> bool {
         self.tree == tree.id() && self.position != tree.a11y_changes.position
+    }
+
+    /// Advances the cursor and borrows the unread records in publication order without
+    /// allocating. A node can appear more than once. A foreign tree yields no records.
+    /// If history expired, returns [`A11yLagged`] and advances to the current snapshot.
+    pub fn changes<'a>(
+        &mut self,
+        tree: &'a UiTree,
+    ) -> Result<impl Iterator<Item = (NodeId, A11yChange)> + use<'a>, A11yLagged> {
+        let source = &tree.a11y_changes;
+        let mut unread = 0;
+        if self.tree == tree.id() {
+            unread = source.position.wrapping_sub(self.position);
+            self.position = source.position;
+        }
+        if unread > source.history.len() as u64 {
+            return Err(A11yLagged);
+        }
+        let structural_only = self.structural_only;
+        Ok(source
+            .history
+            .iter()
+            .skip(source.history.len() - unread as usize)
+            .copied()
+            .filter(move |&(_, change)| !structural_only || change != A11yChange::Transform))
     }
 
     /// Reads all unseen changes and advances this subscription.
@@ -85,23 +124,11 @@ impl A11yCursor {
         tree: &UiTree,
     ) -> Result<impl Iterator<Item = (NodeId, A11yChange)> + use<>, A11yLagged> {
         let mut changes = FxHashMap::default();
-        if self.tree == tree.id() {
-            let source = &tree.a11y_changes;
-            let unread = source.position.wrapping_sub(self.position);
-            self.position = source.position;
-            if unread > source.history.len() as u64 {
-                return Err(A11yLagged);
-            }
-            for &(node, change) in source
-                .history
-                .iter()
-                .skip(source.history.len() - unread as usize)
-            {
-                changes
-                    .entry(node)
-                    .and_modify(|current| *current = merge(*current, change))
-                    .or_insert(change);
-            }
+        for (node, change) in self.changes(tree)? {
+            changes
+                .entry(node)
+                .and_modify(|current| *current = merge(*current, change))
+                .or_insert(change);
         }
         Ok(changes.into_iter())
     }
@@ -119,6 +146,12 @@ fn merge(previous: A11yChange, next: A11yChange) -> A11yChange {
 impl UiTree {
     /// Subscribes to changes after the current snapshot. Dropping the cursor unsubscribes it.
     pub fn subscribe_a11y(&self) -> A11yCursor {
-        self.a11y_changes.subscribe(self.id())
+        self.a11y_changes.subscribe(self.id(), false)
+    }
+
+    /// Subscribes to semantic and removal changes, including occupant retirement.
+    /// Geometry-only changes are recorded only while a full subscription is live.
+    pub fn subscribe_a11y_structure(&self) -> A11yCursor {
+        self.a11y_changes.subscribe(self.id(), true)
     }
 }

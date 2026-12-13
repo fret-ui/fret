@@ -1,4 +1,4 @@
-use std::fmt::Write as _;
+use std::{borrow::Cow, fmt::Write as _};
 
 use fret_data::{
     asset::AssetUri,
@@ -1514,11 +1514,14 @@ pub(crate) fn completion_kind(kind: CompletionKind) -> Item {
     }
 }
 
-pub(crate) fn import_path_span(document: &DocumentIndex, byte: usize) -> Option<ByteSpan> {
+pub(crate) fn import_path_at(
+    document: &DocumentIndex,
+    byte: usize,
+) -> Option<(ByteSpan, Cow<'_, str>)> {
     let context = context(document, byte);
     let import = ancestors(&context).find(|node| matches!(node.kind(), K::Import | K::Reexport))?;
     let path = tokens(import)
-        .find(|token| token.kind() == K::String)
+        .find(|token| matches!(token.kind(), K::String | K::Raw))
         .or_else(|| {
             // An unclosed string belongs to the import's line recovery node.
             let recovery = child(import, K::ErrorNode)?;
@@ -1526,10 +1529,16 @@ pub(crate) fn import_path_span(document: &DocumentIndex, byte: usize) -> Option<
                 .next()
                 .filter(|token| token.kind() == K::ErrorToken)
         })?;
-    let text = path.text().strip_prefix('"')?;
-    let start = path.range().start as usize + 1;
-    let end = start + text.strip_suffix('"').unwrap_or(text).len();
-    (start..=end)
-        .contains(&byte)
-        .then_some(ByteSpan { start, end })
+    let span = bytes(fret_syntax::string_literal_body_range(&path)?);
+    let source = document.source();
+    if byte > span.end || source.get(span.start..span.end)?.contains(['\r', '\n']) {
+        return None;
+    }
+    let prefix = source.get(span.start..byte)?;
+    let prefix = if path.text().starts_with('r') {
+        Cow::Borrowed(prefix)
+    } else {
+        Cow::Owned(fret_syntax::decode_cooked_string_body(prefix)?)
+    };
+    Some((span, prefix))
 }

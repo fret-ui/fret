@@ -388,23 +388,41 @@ struct IndexEntry {
     index: usize,
 }
 
+#[cfg(test)]
+type IndexHasher = std::hash::BuildHasherDefault<std::hash::DefaultHasher>;
+#[cfg(not(test))]
+type IndexHasher = std::hash::RandomState;
+
 /// Fallible reverse lookup for indices into ABI-owned storage. The caller resolves hash
 /// collisions against its records. Keeping the load at most one half bounds expected probes.
 pub(crate) struct ReverseIndex {
     allocator: Allocator,
-    hasher: std::hash::RandomState,
+    hasher: IndexHasher,
     buckets: Buffer<Option<IndexEntry>>,
     len: usize,
+    #[cfg(test)]
+    probes: std::cell::Cell<usize>,
 }
 
 impl ReverseIndex {
     pub(crate) fn new(allocator: Allocator) -> Self {
         Self {
             allocator,
-            hasher: std::hash::RandomState::new(),
+            hasher: IndexHasher::default(),
             buckets: Buffer::new(allocator),
             len: 0,
+            #[cfg(test)]
+            probes: std::cell::Cell::new(0),
         }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn probes(&self) -> usize {
+        self.probes.get()
     }
 
     pub(crate) fn hash(&self, key: impl std::hash::Hash) -> u64 {
@@ -415,13 +433,15 @@ impl ReverseIndex {
     fn bucket(&self, hash: u64, mut matches: impl FnMut(usize) -> bool) -> Option<usize> {
         let mask = self.buckets.len().checked_sub(1)?;
         let mut cursor = hash as usize & mask;
-        while let Some(entry) = self.buckets[cursor] {
+        loop {
+            #[cfg(test)]
+            self.probes.set(self.probes.get() + 1);
+            let entry = self.buckets[cursor]?;
             if entry.hash == hash && matches(entry.index) {
                 return Some(cursor);
             }
             cursor = (cursor + 1) & mask;
         }
-        None
     }
 
     pub(crate) fn find(&self, hash: u64, matches: impl FnMut(usize) -> bool) -> Option<usize> {
@@ -724,8 +744,6 @@ impl Formatted {
 
 #[cfg(test)]
 mod symbol_tests {
-    use std::time::{Duration, Instant};
-
     use super::*;
 
     #[test]
@@ -743,13 +761,24 @@ mod symbol_tests {
         index.remove(15, 1);
         assert_eq!(index.find(7, |_| true), Some(3));
         assert_eq!(index.find(0, |_| true), Some(2));
+
+        for (hash, slot) in [(15, 0), (7, 1), (31, 4)] {
+            index.reserve_insert().unwrap();
+            index.insert_reserved(hash, slot);
+        }
+        assert_eq!(index.buckets.len(), 16);
+        index.remove(7, 3);
+        for (hash, slot) in [(15, 0), (7, 1), (0, 2), (31, 4)] {
+            assert_eq!(index.find(hash, |candidate| candidate == slot), Some(slot));
+        }
+        assert_eq!(index.find(7, |slot| slot == 3), None);
     }
 
     #[test]
-    fn ten_thousand_symbols_intern_and_resolve_in_milliseconds() {
+    fn ten_thousand_symbols_intern_and_resolve_with_linear_total_probes() {
+        const COUNT: usize = 10_000;
         let mut symbols = Symbols::new(Allocator::default());
-        let names: Vec<_> = (0..10_000).map(|index| format!("item.{index}")).collect();
-        let start = Instant::now();
+        let names: Vec<_> = (0..COUNT).map(|index| format!("item.{index}")).collect();
         for (index, name) in names.iter().enumerate() {
             let id = symbols.insert(name).unwrap().id;
             assert_eq!(id, index as u32 + 1);
@@ -758,8 +787,7 @@ mod symbol_tests {
         for (index, name) in names.iter().enumerate().rev() {
             assert_eq!(symbols.insert(name).unwrap().id, index as u32 + 1);
         }
-        let elapsed = start.elapsed();
-        eprintln!("10,000 symbol registrations and lookups: {elapsed:?}");
-        assert!(elapsed < Duration::from_millis(750), "{elapsed:?}");
+        let probes = symbols.index.probes();
+        assert!((COUNT..=8 * COUNT).contains(&probes), "{probes} probes");
     }
 }

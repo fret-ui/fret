@@ -218,6 +218,7 @@ pub use typecheck::Taint;
 pub mod contract {
     pub use crate::typecheck::nodes::{
         BUILTIN_PROPERTY_KEYWORDS, COMMON_PROPERTIES, CONTROLLER_KEYWORDS, ELEMENT_PROPERTIES,
+        PropertyAuthoringContext, property_keywords,
     };
 }
 

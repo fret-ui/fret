@@ -9,7 +9,7 @@ use fret_core::{
     input::DispatchOptions,
     layout::ViewportMetrics,
     paint::PaintCache,
-    semantics::{A11yAnnouncementCursor, A11yChange, A11yCursor, LiveRegion, SemanticsFlags},
+    semantics::{A11yAnnouncementCursor, A11yCursor, LiveRegion, SemanticsFlags},
     text::TextLayoutCache,
 };
 use fret_data::{
@@ -82,6 +82,7 @@ struct Exposures {
     slots: Buffer<Exposure>,
     by_node: ReverseIndex,
     free: Option<usize>,
+    cursor: Option<A11yCursor>,
 }
 
 impl Exposures {
@@ -90,6 +91,7 @@ impl Exposures {
             slots: Buffer::new(allocator),
             by_node: ReverseIndex::new(allocator),
             free: None,
+            cursor: None,
         }
     }
 
@@ -109,18 +111,16 @@ impl Exposures {
         }
     }
 
-    fn reclaim(&mut self, tree: &UiTree, mut cursor: A11yCursor) {
+    fn reclaim(&mut self, tree: &UiTree) {
+        let Some(cursor) = &mut self.cursor else {
+            return;
+        };
         // Removal and occupant rotation are both published by the retained tree. A lagged
         // cursor can recover once from the live slots without scanning on every exposure.
-        if !cursor.has_pending(tree) {
-            return;
-        }
-        match cursor.pull(tree) {
+        match cursor.changes(tree) {
             Ok(changes) => {
-                for (node, change) in changes {
-                    if change != A11yChange::Transform
-                        && let Some(index) = self.find(node)
-                    {
+                for (node, _) in changes {
+                    if let Some(index) = self.find(node) {
                         self.reclaim_slot(index, tree);
                     }
                 }
@@ -130,6 +130,9 @@ impl Exposures {
                     self.reclaim_slot(index, tree);
                 }
             }
+        }
+        if self.by_node.is_empty() {
+            self.cursor = None;
         }
     }
 
@@ -176,6 +179,9 @@ impl Exposures {
             self.slots.push_reserved(entry);
         }
         self.by_node.insert_reserved(self.by_node.hash(node), index);
+        // Keep history storage warm across mutations while handles are live.
+        self.cursor
+            .get_or_insert_with(|| tree.subscribe_a11y_structure());
         Ok(FretNodeHandle {
             id: handle_id(generation, index),
         })
@@ -201,6 +207,7 @@ impl Exposures {
         self.slots.clear();
         self.by_node.clear();
         self.free = None;
+        self.cursor = None;
     }
 }
 
@@ -447,13 +454,8 @@ impl Ui {
 
 impl Session {
     fn track_occupants<T>(&mut self, mutate: impl FnOnce(&mut Self) -> T) -> T {
-        // Observe topology-changing operations only. Telemetry can mutate geometry without
-        // recording accessibility updates or allocating on its hot path.
-        let cursor = (!self.exposures.slots.is_empty()).then(|| self.ui.tree.subscribe_a11y());
         let result = mutate(self);
-        if let Some(cursor) = cursor {
-            self.exposures.reclaim(&self.ui.tree, cursor);
-        }
+        self.exposures.reclaim(&self.ui.tree);
         result
     }
 
@@ -1249,10 +1251,8 @@ impl A11yStream {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package};
-    use fret_core::{ChangeSource, EventKind, UiValue, layout::Length};
+    use fret_core::{ChangeSource, EventKind, Transform2d, UiValue, layout::Length};
 
     use super::*;
 
@@ -1302,13 +1302,74 @@ mod tests {
     }
 
     #[test]
-    fn ten_thousand_handles_register_and_resolve_in_milliseconds() {
+    fn transform_frames_allocate_nothing_and_lagged_tracking_reclaims_a_retired_slot() {
         let mut session =
             Session::new(Allocator::default(), Default::default(), Default::default()).unwrap();
-        let nodes: Vec<_> = (0..10_000)
+        let moving = session.ui.root;
+        let recycled = session
+            .ui
+            .tree
+            .spawn_child(moving, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let old = session.expose(recycled, || Ok(1)).unwrap();
+        let live = session.expose(moving, || Ok(2)).unwrap();
+        // Exercise tracking while a full accessibility client records the geometry.
+        let mut observer = session.ui.tree.subscribe_a11y();
+        let translate = |session: &mut Session, frame| {
+            let transform = Transform2d {
+                translate: [frame as f32, 0.0],
+                ..Default::default()
+            };
+            assert!(
+                session
+                    .ui
+                    .tree
+                    .node_mut(moving)
+                    .unwrap()
+                    .set_transform(transform)
+                    .unwrap()
+            );
+        };
+        for frame in 1..=4096 {
+            session.track_occupants(|session| translate(session, frame));
+        }
+        let changes = observer.changes(&session.ui.tree).unwrap();
+        assert!(changes.eq(std::iter::repeat_n(
+            (moving, fret_core::semantics::A11yChange::Transform),
+            4096
+        )));
+        let measured = allocation_counter::measure(|| {
+            for frame in 4097..=4160 {
+                session.track_occupants(|session| translate(session, frame));
+            }
+        });
+        assert_eq!(measured.count_total, 0);
+        assert_eq!(session.resolve(old).unwrap().node, recycled);
+
+        session.track_occupants(|session| {
+            session.ui.tree.retire_occupant(recycled).unwrap();
+            for frame in 4161..=12_352 {
+                translate(session, frame);
+            }
+        });
+        assert!(observer.changes(&session.ui.tree).is_err());
+        assert!(matches!(session.exposures.slots[0], Exposure::Free(None)));
+        assert_eq!(session.resolve(old), Err(FRET_ERR_STALE_HANDLE));
+        let replacement = session.expose(recycled, || Ok(3)).unwrap();
+        assert_eq!(split_handle(replacement.id), Ok((3, 0)));
+        assert_eq!(session.resolve(old), Err(FRET_ERR_STALE_HANDLE));
+        assert_eq!(session.resolve(replacement).unwrap().node, recycled);
+        assert_eq!(session.resolve(live).unwrap().node, moving);
+    }
+
+    #[test]
+    fn ten_thousand_handles_register_and_resolve_with_linear_total_probes() {
+        const COUNT: usize = 10_000;
+        let mut session =
+            Session::new(Allocator::default(), Default::default(), Default::default()).unwrap();
+        let nodes: Vec<_> = (0..COUNT)
             .map(|_| session.ui.tree.spawn(NodeKind::Box, NodeStyle::default()))
             .collect();
-        let start = Instant::now();
         for (index, &node) in nodes.iter().enumerate() {
             let generation = index as u32 + 1;
             let handle = session.expose(node, || Ok(generation)).unwrap();
@@ -1319,9 +1380,8 @@ mod tests {
             let handle = session.expose(node, || Err(FRET_ERR_CAPACITY)).unwrap();
             assert_eq!(split_handle(handle.id), Ok((index as u32 + 1, index)));
         }
-        let elapsed = start.elapsed();
-        eprintln!("10,000 handle registrations and lookups: {elapsed:?}");
-        assert!(elapsed < Duration::from_millis(750), "{elapsed:?}");
+        let probes = session.exposures.by_node.probes();
+        assert!((COUNT..=8 * COUNT).contains(&probes), "{probes} probes");
     }
 
     #[test]

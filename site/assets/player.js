@@ -364,6 +364,10 @@ export class PlayerView {
       this.syncEditor();
     });
     surface.addEventListener('paste', (event) => {
+      if (this.composition) {
+        event.preventDefault();
+        return;
+      }
       const data = event.clipboardData;
       if (!this.active || !data?.types.includes('text/plain')) return;
       if (this.player.paste(data.getData('text/plain'))) {
@@ -373,6 +377,10 @@ export class PlayerView {
     });
     for (const type of ['copy', 'cut']) {
       surface.addEventListener(type, (event) => {
+        if (this.composition) {
+          event.preventDefault();
+          return;
+        }
         const data = event.clipboardData;
         if (!this.active || !data) return;
         if (this.player.copy_or_cut(type === 'cut', (text) => data.setData('text/plain', text))) {

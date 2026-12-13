@@ -35,6 +35,7 @@ fn completes_the_header_and_typed_layout_values() {
         ("|", &["@fret(1)"][..]),
         ("@|", &["@fret(1)"]),
         ("@fr|", &["@fret(1)"]),
+        ("/* leading trivia */\n\u{0009}@fr|", &["@fret(1)"]),
         (
             "@fret(1)\ncomponent Main() { row(w: .fi|) }",
             &[".fill", ".fit"],
@@ -48,6 +49,10 @@ fn completes_the_header_and_typed_layout_values() {
             &[".space_between"],
         ),
         ("@fret(1)\ncomponent Main() { flow(dir: .r|) }", &[".row"]),
+        ("@fret(1)\ncomponent Main() { row(dir: .|) }", &[]),
+        ("@fret(1)\ncomponent Main() { row(fit: .|) }", &[]),
+        ("@fret(1)\ncomponent Main() { row(w: |(1dp)) }", &[]),
+        ("@fret(1)\nskin S { display: .| }", &[".auto", ".none"]),
         (
             "@fret(1)\ncomponent Main() { scroll_view(overflow: .sc|) }",
             &[".scroll"],

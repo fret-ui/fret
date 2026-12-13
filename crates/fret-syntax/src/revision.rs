@@ -129,6 +129,56 @@ pub(crate) fn inspect(
     header
 }
 
+/// Returns the replacement span for an incomplete v1 revision header at the cursor.
+/// Leading trivia and any trailing comment remain outside the edit.
+pub fn header_completion_range(source: &str, byte: usize) -> Option<TextRange> {
+    const V1: &str = "@fret(1)";
+    if !source.is_char_boundary(byte) {
+        return None;
+    }
+    let limits = ParseLimits::default();
+    let lexed = lexer::lex_envelope(source, limits);
+    let tokens = &lexed.tokens;
+    let Some(first) = tokens
+        .iter()
+        .position(|token| !token.kind.is_trivia() && token.kind != K::Eof)
+    else {
+        let inside_comment = tokens.iter().any(|token| {
+            matches!(
+                token.kind,
+                K::LineComment | K::DocComment | K::BlockComment | K::Bom
+            ) && (token.range.start as usize..token.range.end as usize).contains(&byte)
+        });
+        return (!inside_comment).then(|| TextRange::new(byte as u32, byte as u32));
+    };
+    if tokens[first].kind != K::At {
+        return None;
+    }
+    let start = tokens[first].range.start;
+    let end = tokens[first..]
+        .iter()
+        .take_while(|&&token| match token.kind {
+            K::Newline | K::Eof => false,
+            K::BlockComment => !text(source, token).contains('\n'),
+            _ => true,
+        })
+        .filter(|token| !token.kind.is_trivia())
+        .last()?
+        .range
+        .end;
+    let partial = source.get(start as usize..end as usize)?;
+    if !(start as usize..=end as usize).contains(&byte) || partial == V1 || !V1.starts_with(partial)
+    {
+        return None;
+    }
+    let complete = tokens.windows(2).enumerate().any(|(index, pair)| {
+        pair[0].kind == K::At
+            && is_header_name(source, pair[1])
+            && read_header(source, pair[0], &tokens[index + 1..]).is_ok()
+    });
+    (!complete).then(|| TextRange::new(start, end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,7 +1,22 @@
-use std::{env, fs, path::Path, process::Command};
+use std::{error::Error, fmt, path::Path};
 
 use fret_bindgen::{Options, generate};
-use fret_data::parse_blueprint;
+use fret_core::{
+    SeatId, UiTree,
+    semantics::{SemanticActionRequest, SemanticsActions, SemanticsRole},
+};
+use fret_data::DataStore;
+use fret_tooling::project::{MemoryPackageFs, compile_project};
+
+pub mod hud_ui {
+    include!("../fixtures/readme_hud_ui.rs");
+}
+
+impl fmt::Debug for hud_ui::Entries {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Entries")
+    }
+}
 
 #[test]
 fn quick_taste_compiles_with_generated_bindings_and_casts() {
@@ -10,79 +25,48 @@ fn quick_taste_compiles_with_generated_bindings_and_casts() {
         .split_once("\n## Quick Taste")
         .expect("README Quick Taste section");
     let (quick_taste, _) = quick_taste.split_once("\n## ").unwrap();
-    let mut fret = snippets(quick_taste, "fret");
-    let blueprint = parse_blueprint(fret.next().unwrap()).unwrap();
-    assert!(fret.next().is_none());
-    let compiled = blueprint.clone().compile(&[]).unwrap();
-    let bindings = generate(&blueprint, &Options::default()).unwrap();
-    let mut rust = snippets(quick_taste, "rust");
-    let setup = rust.next().unwrap();
-    let frame = rust.next().unwrap();
-    assert!(rust.next().is_none());
-
-    let consumer = tempfile::tempdir().unwrap();
-    let source = consumer.path().join("src");
-    fs::create_dir(&source).unwrap();
-    fs::write(source.join("hud.fretb"), compiled.fretb_bytes().unwrap()).unwrap();
-    fs::write(source.join("hud_ui.rs"), bindings.code).unwrap();
-    fs::write(
-        source.join("main.rs"),
-        format!(
-            "{PRELUDE}\n{setup}\n{FRAME_STATE}\n{{ {frame} }}\n{INPUT}\n{{ {frame} }}\n{ASSERTIONS}"
-        ),
-    )
+    let mut manifests = snippets(quick_taste, "toml");
+    let mut modules = snippets(quick_taste, "fret");
+    let mut files = MemoryPackageFs::new();
+    files.insert_text("quick_taste/fret.toml", manifests.next().unwrap());
+    files.insert_text("quick_taste/src/hud.fret", modules.next().unwrap());
+    assert!(manifests.next().is_none());
+    assert!(modules.next().is_none());
+    let compiled = compile_project(&files, Path::new("quick_taste"), |path| {
+        path.to_string_lossy().into_owned()
+    })
     .unwrap();
-
-    // Build the production runtime consumer in its own target directory. A nested Cargo
-    // invocation cannot rely on the outer test build releasing its target lock.
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates");
-    fs::write(
-        consumer.path().join("Cargo.toml"),
-        format!(
-            r#"[package]
-name = "readme-quick-taste"
-version = "0.0.0"
-edition = "2024"
-
-[dependencies]
-fret-base = {{ path = {:?} }}
-fret-core = {{ path = {:?} }}
-fret-data = {{ path = {:?}, default-features = false }}
-
-[profile.dev]
-debug = 0
-"#,
-            crates.join("fret-base").to_str().unwrap(),
-            crates.join("fret-core").to_str().unwrap(),
-            crates.join("fret-data").to_str().unwrap(),
-        ),
-    )
-    .unwrap();
-    fs::write(
-        consumer.path().join("Cargo.lock"),
-        include_bytes!("../../../Cargo.lock"),
-    )
-    .unwrap();
-    let target = env::var_os("CARGO_TARGET_DIR").map_or_else(
-        || consumer.path().join("target"),
-        |target| {
-            std::path::absolute(target)
-                .unwrap()
-                .join("readme-quick-taste")
-        },
-    );
-    let output = Command::new(env!("CARGO"))
-        .current_dir(consumer.path())
-        .env("CARGO_TARGET_DIR", target)
-        .args(["run", "--offline", "--quiet"])
-        .output()
-        .unwrap();
+    let fretb = compiled
+        .fretb()
+        .unwrap_or_else(|| panic!("{:?}", compiled.diagnostics));
+    let bindings = generate(&compiled.blueprint().unwrap().unwrap(), &Options::default()).unwrap();
+    // Compile the generated API alongside the consumer. Public test modules do not
+    // need the lint attributes the generator emits for application-private modules.
     assert!(
-        output.status.success(),
-        "README Quick Taste consumer failed:\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
+        bindings
+            .code
+            .lines()
+            .filter(|line| {
+                !matches!(
+                    line.strip_prefix("#["),
+                    Some("allow(dead_code)]" | "allow(deprecated)]")
+                )
+            })
+            .eq(include_str!("../fixtures/readme_hud_ui.rs").lines()),
+        "README bindings changed; refresh readme_hud_ui.rs with fret bindgen"
     );
+
+    let mut rust = snippets(quick_taste, "rust");
+    assert_snippet(
+        "setup",
+        &rust
+            .next()
+            .unwrap()
+            .replace("include_bytes!(\"hud.fretb\")", "fretb"),
+    );
+    assert_snippet("frame", rust.next().unwrap());
+    assert!(rust.next().is_none());
+    exercise_consumer(fretb).unwrap();
 }
 
 fn snippets<'a>(markdown: &'a str, language: &str) -> impl Iterator<Item = &'a str> {
@@ -96,55 +80,145 @@ fn snippets<'a>(markdown: &'a str, language: &str) -> impl Iterator<Item = &'a s
     })
 }
 
-const PRELUDE: &str = r#"
-#![deny(warnings)]
-#![forbid(unsafe_code)]
-mod hud_ui;
-
-use fret_core::{SeatId, UiTree,
-    semantics::{SemanticActionRequest, SemanticsActions, SemanticsRole}};
-use fret_data::DataStore;
-
-struct Player { mana: i64 }
-#[derive(Default)]
-struct GameWorld { casts: Vec<u64> }
-impl GameWorld {
-    fn try_cast(&mut self, slot: u64) { self.casts.push(slot); }
+fn assert_snippet(name: &str, snippet: &str) {
+    let source = include_str!("readme.rs").replace("\r\n", "\n");
+    let (_, tested) = source
+        .split_once(&format!("// Quick Taste {name}\n"))
+        .unwrap();
+    let (tested, _) = tested.split_once("// End Quick Taste").unwrap();
+    let first = tested.lines().next().unwrap();
+    let indent = &first[..first.len() - first.trim_start().len()];
+    let tested = tested
+        .trim_end()
+        .lines()
+        .map(|line| line.strip_prefix(indent).unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        tested, snippet,
+        "README Quick Taste {name} differs from the compiled consumer"
+    );
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+struct Player {
+    mana: i64,
+}
+
+#[derive(Default)]
+struct GameWorld {
+    casts: Vec<u64>,
+}
+
+impl GameWorld {
+    fn try_cast(&mut self, slot: u64) {
+        self.casts.push(slot);
+    }
+}
+
+fn exercise_consumer(fretb: &[u8]) -> Result<(), Box<dyn Error>> {
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let mut player = Player { mana: 30 };
     let mut game_world = GameWorld::default();
-"#;
 
-const FRAME_STATE: &str = r#"
+    // Quick Taste setup
+    use fret_base::{BaseRuntime, CONTROL_TAGS};
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+    use hud_ui::{Bindings, Entries, HOST_ACTION_NAMES, HOST_SCHEMA_HASH, ViewModel};
+
+    let bundle = FretBundle::from_fretb(fretb, &Default::default())?;
+    let bindings = Bindings::bind(&bundle, &mut store)?;
+    let mut view_model = ViewModel::bind(&bundle, &mut store)?;
+    view_model.set_player_mana(player.mana);
+    view_model.sync_to_store(&mut store)?;
+    debug_assert_eq!(
+        bindings.paths.writer(&mut store).get_player_mana(),
+        Some(player.mana),
+    );
+
+    let mut base = BaseRuntime::default();
+    let mut mount = bundle.mount(
+        Entries::SKILLBAR,
+        &mut tree,
+        &mut store,
+        BundleMountOptions {
+            tags: CONTROL_TAGS,
+            extern_paths: &bindings.paths.extern_paths(),
+            actions: HOST_ACTION_NAMES,
+            host_schema_hash: Some(HOST_SCHEMA_HASH),
+            ..Default::default()
+        },
+    )?;
+    base.attach_bundle(&mut tree, &mut store, &mount)?;
+    // End Quick Taste
+
     let mut text = Default::default();
     let mut paint = Default::default();
     let mut draw_list = Default::default();
-    let root = mount.root();
     let logical_size = [320.0, 160.0];
     let scale = 1.0;
     let dt = 0.0;
-"#;
+    for activate in [false, true] {
+        if activate {
+            assert!(game_world.casts.is_empty());
+            let target = mount
+                .live_nodes()
+                .find(|&node| {
+                    tree.semantic_node(node).is_some_and(|semantic| {
+                        semantic.role == SemanticsRole::Button
+                            && semantic.label.as_deref() == Some("Cast Rift (30 MP)")
+                    })
+                })
+                .expect("mounted cast button");
+            let request =
+                SemanticActionRequest::new(&tree, target, SemanticsActions::ACTIVATE, None);
+            assert!(
+                base.dispatch_semantic_detailed(
+                    &mut tree,
+                    &mut store,
+                    mount.root(),
+                    SeatId::PRIMARY,
+                    request
+                )
+                .handled
+            );
+            player.mana = 47;
+        }
+        // Quick Taste frame
+        use fret_base::UiSurfaceRuntime;
+        use fret_core::layout::ViewportMetrics;
+        use fret_data::frame::{SurfaceFrame, SurfaceFrameInput};
+        use hud_ui::Action;
 
-const INPUT: &str = r#"
-    assert!(game_world.casts.is_empty());
-    let target = mount.live_nodes().find(|&node| {
-        tree.semantic_node(node).is_some_and(|semantic| {
-            semantic.role == SemanticsRole::Button
-                && semantic.label.as_deref() == Some("Cast Rift (30 MP)")
-        })
-    }).expect("mounted cast button");
-    let activate = SemanticActionRequest::new(&tree, target, SemanticsActions::ACTIVATE, None);
-    assert!(base.dispatch_semantic_detailed(&mut tree, &mut store, root, SeatId::PRIMARY, activate).handled);
-    player.mana = 47;
-"#;
+        view_model.set_player_mana(player.mana);
+        view_model.sync_to_store(&mut store)?;
 
-const ASSERTIONS: &str = r#"
+        let input =
+            SurfaceFrameInput::new(mount.root(), ViewportMetrics::new(logical_size), scale, dt);
+        UiSurfaceRuntime::new(
+            SurfaceFrame {
+                tree: &mut tree,
+                store: &mut store,
+                text: &mut text,
+                paint_cache: &mut paint,
+                draw_list: &mut draw_list,
+            },
+            &mut base,
+        )
+        .step_with_bundles(input, [], [&mut mount], SurfaceFrameInput::layout)?;
+
+        let published = store.publish_frame_with_bundles(&mut tree, [], [&mut mount])?;
+        for raw in published.into_actions() {
+            if let Some(Action::HudCast(slot_id)) = bindings.decode_action(&raw) {
+                game_world.try_cast(slot_id);
+            }
+        }
+        // End Quick Taste
+    }
     assert_eq!(game_world.casts, [1]);
-    assert_eq!(bindings.paths.writer(&mut store).get_player_mana(), Some(47));
+    assert_eq!(
+        bindings.paths.writer(&mut store).get_player_mana(),
+        Some(47)
+    );
     Ok(())
 }
-"#;

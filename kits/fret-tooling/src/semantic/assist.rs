@@ -1,8 +1,11 @@
 use std::collections::BTreeMap;
 
-use fret_compiler::contract::BUILTIN_PROPERTY_KEYWORDS;
+use fret_compiler::contract::{PropertyAuthoringContext, property_keywords};
 use fret_data::schema::{DescriptorCatalog, OutputVisibility, TagDescriptor};
-use fret_syntax::{BuiltinDirective, SyntaxKind as K, SyntaxNode, ast::AstNode as _};
+use fret_syntax::{
+    BuiltinDirective, SyntaxElement, SyntaxKind as K, SyntaxNode,
+    ast::{self, AstNode as _},
+};
 
 use super::index::{ancestor, child, direct_tokens, identifier, key, name, trimmed};
 use super::*;
@@ -326,63 +329,78 @@ impl DocumentIndex {
         catalog: &DescriptorCatalog,
         scope: &TagScope,
     ) -> Option<(ByteSpan, Vec<Completion>)> {
-        const HEADER: &str = "@fret(1)";
-        let source = self.source();
-        let prefix = source.get(..byte)?;
-        let first_line = source.split(['\r', '\n']).next()?;
-        let header = first_line.trim();
-        let start = first_line.len() - first_line.trim_start().len();
-        let end = start + header.len();
-        if (start..=end).contains(&byte) && header != HEADER && HEADER.starts_with(header) {
+        if self.parse().revision() != Some("1") {
+            let span = fret_syntax::header_completion_range(self.source(), byte)?;
             return Some((
-                ByteSpan { start, end },
+                bytes(span),
                 vec![Completion {
-                    label: HEADER.into(),
+                    label: "@fret(1)".into(),
                     kind: CompletionKind::Directive,
                     detail: "Fret language version".into(),
                 }],
             ));
         }
-        if self.parse().revision() != Some("1") {
-            return None;
-        }
-
-        let name_character = |c: char| c.is_ascii_alphanumeric() || c == '_';
-        let name_start = prefix.trim_end_matches(name_character).len();
-        let end = source.len() - source[byte..].trim_start_matches(name_character).len();
-        let start = if source[..name_start].ends_with('.') {
-            name_start - 1
-        } else if name_start == end {
-            byte
-        } else {
-            return None;
-        };
-        let context = nearest_context(self, start)?;
+        self.source().get(..byte)?;
+        let context = nearest_context(self, byte)?;
         let site = std::iter::successors(Some(&context), |node| node.parent())
             .find(|node| matches!(node.kind(), K::Actual | K::Property))?;
-        if let Some(node) = ancestor(site, K::Node) {
-            scope.resolve(catalog, &name(node)?).ok()??;
-        }
         let binding = child(site, K::Binding);
-        let colon = direct_tokens(binding.as_ref().unwrap_or(site))
-            .find(|token| token.kind() == K::Colon)?;
-        if !source
-            .get(colon.range().end as usize..start)?
-            .trim()
-            .is_empty()
+        let value = binding.as_ref().unwrap_or(site);
+        let colon = direct_tokens(value).find(|token| token.kind() == K::Colon)?;
+        if byte < colon.range().end as usize
+            || value.children_with_tokens().any(|item| {
+                matches!(item, SyntaxElement::Token(token)
+                if matches!(token.kind(), K::BlockComment | K::LineComment | K::DocComment)
+                && (token.range().start as usize..token.range().end as usize).contains(&byte))
+            })
         {
             return None;
         }
+
+        let tag = if let Some(node) = ancestor(site, K::Node) {
+            Some(scope.resolve(catalog, &name(node)?).ok()??)
+        } else {
+            None
+        };
+        let authoring_context = if [K::SkinBody, K::SkinLeafBody, K::ModOverride]
+            .into_iter()
+            .any(|kind| ancestor(site, kind).is_some())
+        {
+            PropertyAuthoringContext::Skin
+        } else if ancestor(site, K::WhenBlock).is_some() {
+            PropertyAuthoringContext::ConditionalNode
+        } else {
+            PropertyAuthoringContext::Node
+        };
+        let builtin = tag.filter(|tag| {
+            crate::catalog::standard_catalog().get(&tag.package, &tag.key) == Some(*tag)
+        });
         let property = key(site)?;
         let (property, _) = trimmed(&property);
-        let keywords = match property {
-            "w" | "h" | "size" => &["auto", "fill", "fit", "split_lead"][..],
-            _ => BUILTIN_PROPERTY_KEYWORDS
-                .iter()
-                .find_map(|&(key, cases)| (key == property).then_some(cases))?,
+        let keywords = property_keywords(
+            builtin.map(|tag| tag.key.as_str()),
+            property,
+            authoring_context,
+        )?;
+        let insertion = ByteSpan {
+            start: byte,
+            end: byte,
+        };
+        let expression = value
+            .children()
+            .find(|node| node.kind() == K::ErrorNode || ast::Expr::cast(node.clone()).is_some());
+        let span = match expression.as_ref().filter(|expr| !expr.range().is_empty()) {
+            Some(expr) if expr.kind() == K::DotEnum && byte <= expr.range().end as usize => {
+                bytes(expr.range())
+            }
+            Some(expr) if byte <= expr.range().start as usize => {
+                return Some((insertion, Vec::new()));
+            }
+            Some(_) => return None,
+            None => insertion,
         };
         Some((
-            ByteSpan { start, end },
+            span,
             keywords
                 .iter()
                 .map(|keyword| Completion {
@@ -407,7 +425,7 @@ pub fn complete(
         return Vec::new();
     };
     if let Some((span, mut items)) = index.header_or_value_completions(offset, catalog, scope) {
-        let prefix = &index.source()[span.start..offset];
+        let prefix = index.source().get(span.start..offset).unwrap_or_default();
         items.retain(|item| item.label.starts_with(prefix));
         return items;
     }

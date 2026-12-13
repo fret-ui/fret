@@ -1,9 +1,9 @@
 #![warn(missing_docs)]
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use fret_core::{
-    NodeId, OccupantId, TreeId, UiTree,
+    NodeId, OccupantId, SeatId, TreeId, UiTree,
     semantics::{SemanticsFlags, SemanticsNode},
 };
 use fret_data::patch::VirtualItemKey;
@@ -56,6 +56,7 @@ pub struct AriaNode {
     pub semantics: SemanticsNode,
     /// Bounds relative to the browser viewport in CSS pixels.
     pub rect_css: Rect,
+    pub(super) tab_order: Option<usize>,
 }
 
 impl AriaNode {
@@ -65,6 +66,11 @@ impl AriaNode {
             "translate3d({}px, {}px, 0)",
             self.rect_css.x, self.rect_css.y
         )
+    }
+
+    /// DOM tab index when tab stops are placed in sequential focus order.
+    pub fn tab_index(&self) -> i32 {
+        if self.tab_order.is_some() { 0 } else { -1 }
     }
 }
 
@@ -127,6 +133,12 @@ impl AriaProjector {
         let mut pending = vec![(root, None)];
         let mut semantics = tree.semantics_projection();
         let focused = tree.focused();
+        let tab_order: HashMap<_, _> = tree
+            .sequential_focus_order(root, SeatId::PRIMARY)
+            .into_iter()
+            .enumerate()
+            .map(|(index, node)| (node, index))
+            .collect();
         while let Some((node, parent)) = pending.pop() {
             let Some(target) = tree.occupant_id(node) else {
                 continue;
@@ -173,6 +185,7 @@ impl AriaProjector {
                 target,
                 semantics: semantic,
                 rect_css: coordinates.css_rect(tree.visual_bounds(node).unwrap_or_default()),
+                tab_order: tab_order.get(&node).copied(),
             };
             if proxy {
                 projection.ime_proxy_index = projection.nodes.len();

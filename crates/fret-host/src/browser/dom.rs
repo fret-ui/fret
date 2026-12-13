@@ -1,8 +1,7 @@
 use std::collections::HashMap;
 
 use fret_core::{
-    ClipboardIntent, ClipboardRequest, NodeId, OccupantId, UiTree,
-    semantics::{SemanticsFlags as Flags, SemanticsRole as Role},
+    ClipboardIntent, ClipboardRequest, NodeId, OccupantId, UiTree, semantics::SemanticsRole as Role,
 };
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{
@@ -215,11 +214,7 @@ impl BrowserDom {
             style.set_property("transform", &node.css_transform())?;
             style.set_property("width", &format!("{}px", node.rect_css.width))?;
             style.set_property("height", &format!("{}px", node.rect_css.height))?;
-            element.set_tab_index(if node.semantics.flags.contains(Flags::FOCUSABLE) {
-                0
-            } else {
-                -1
-            });
+            element.set_tab_index(node.tab_index());
             let has_text = node.semantics.role == Role::Text;
             if has_text || entry.has_text {
                 element.set_text_content(node.semantics.value.as_deref().filter(|_| has_text));
@@ -233,6 +228,12 @@ impl BrowserDom {
             )?;
         }
         if let Some(textarea) = &self.textarea {
+            textarea.set_tab_index(
+                projection
+                    .ime_proxy
+                    .as_ref()
+                    .map_or(-1, |node| node.tab_index()),
+            );
             dom_patch::attributes(
                 projection.ime_proxy.as_ref().map(|node| &node.semantics),
                 &nodes_by_target,
@@ -243,7 +244,8 @@ impl BrowserDom {
         let shadow = self.shadow.as_ref().expect("initialized shadow root");
         projector
             .reconcile_focus(|| {
-                let order = dom_patch::order(&projection)
+                let order = dom_patch::tab_order(&projection)
+                    .into_iter()
                     .filter_map(|node| self.element_for(&node.id))
                     .map(|element| AsRef::<Node>::as_ref(element).clone());
                 let focused = shadow.active_element();

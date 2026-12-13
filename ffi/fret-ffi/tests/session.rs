@@ -829,6 +829,7 @@ struct Allocations {
     reallocate: usize,
     free: usize,
     live_bytes: usize,
+    reject_after: Option<usize>,
     reject_growth: bool,
     reject_byte_growth: bool,
     misalign: bool,
@@ -840,7 +841,10 @@ unsafe extern "C" fn tracked_allocate(
     align: usize,
 ) -> *mut c_void {
     let state = unsafe { &mut *state.cast::<Allocations>() };
-    if state.reject_growth || state.reject_byte_growth && align == 1 {
+    if state.reject_growth
+        || state.reject_after == Some(state.allocate)
+        || state.reject_byte_growth && align == 1
+    {
         return ptr::null_mut();
     }
     let offset = usize::from(state.misalign && align > 1);
@@ -1003,6 +1007,14 @@ fn allocator_owns_boundary_storage_and_failed_growth_keeps_live_symbols() {
             fret_session_create(&mut pool, context, ptr::null(), &mut session),
             FRET_OK
         );
+        // Let the entry storage allocate, then fail the initial reverse index allocation.
+        tracked.reject_after = Some(tracked.allocate + 1);
+        assert_eq!(
+            fret_session_intern(&mut pool, context, session, text("first"), &mut symbol),
+            FRET_ERR_OUT_OF_MEMORY
+        );
+        assert_eq!(tracked.reject_after, Some(tracked.allocate));
+        tracked.reject_after = None;
         assert_eq!(
             fret_session_intern(&mut pool, context, session, text("first"), &mut symbol),
             FRET_OK
@@ -1036,6 +1048,36 @@ fn allocator_owns_boundary_storage_and_failed_growth_keeps_live_symbols() {
             FRET_OK
         );
         assert_eq!(symbol.id, 2);
+
+        let third = text("third symbol larger than the capacity of the byte buffer");
+        // At two entries, the third insert must grow the index before touching the bytes.
+        tracked.reject_growth = true;
+        let allocated = tracked.allocate;
+        assert_eq!(
+            fret_session_intern(&mut pool, context, session, third, &mut symbol),
+            FRET_ERR_OUT_OF_MEMORY
+        );
+        assert_eq!(tracked.allocate, allocated);
+        tracked.reject_growth = false;
+        tracked.reject_byte_growth = true;
+        assert_eq!(
+            fret_session_intern(&mut pool, context, session, third, &mut symbol),
+            FRET_ERR_OUT_OF_MEMORY
+        );
+        assert_eq!(tracked.allocate, allocated + 1);
+        for (name, id) in [("first", 1), ("abcdefghijklmnop", 2)] {
+            assert_eq!(
+                fret_session_intern(&mut pool, context, session, text(name), &mut symbol),
+                FRET_OK
+            );
+            assert_eq!(symbol.id, id);
+        }
+        tracked.reject_byte_growth = false;
+        assert_eq!(
+            fret_session_intern(&mut pool, context, session, third, &mut symbol),
+            FRET_OK
+        );
+        assert_eq!(symbol.id, 3);
         assert_eq!(fret_context_destroy(&mut pool, context), FRET_OK);
     }
     assert_eq!(tracked.reallocate, 0);

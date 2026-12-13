@@ -202,7 +202,8 @@ use hud_ui::Action;
 view_model.set_player_mana(player.mana);
 view_model.sync_to_store(&mut store)?;
 
-let input = SurfaceFrameInput::new(mount.root(), ViewportMetrics::new(logical_size), scale, dt);
+let input =
+    SurfaceFrameInput::new(mount.root(), ViewportMetrics::new(logical_size), scale, dt);
 UiSurfaceRuntime::new(
     SurfaceFrame {
         tree: &mut tree,

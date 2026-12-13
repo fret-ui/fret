@@ -8,7 +8,6 @@ mod contracts;
 mod empty;
 mod generate;
 mod push_constants;
-mod readme;
 #[path = "../support/mod.rs"]
 mod support;
 mod symbol_index;

@@ -1,4 +1,4 @@
-use crate::lexer::forbidden_control;
+use crate::{SyntaxKind as K, SyntaxToken, TextRange, lexer::forbidden_control};
 
 pub(crate) fn split_raw_open(text: &str) -> Option<(&str, &str)> {
     let text = text.strip_prefix('r')?;
@@ -10,6 +10,30 @@ pub(crate) fn split_raw_open(text: &str) -> Option<(&str, &str)> {
 pub(crate) fn raw_closing_quote(body: &str, marks: &str) -> Option<usize> {
     body.match_indices('"')
         .find_map(|(quote, _)| body[quote + 1..].starts_with(marks).then_some(quote))
+}
+
+/// Locates the content of a lexed cooked or raw string, including unterminated
+/// string tokens produced by recovery. The range excludes quotes and raw hashes.
+pub fn string_literal_body_range(token: &SyntaxToken) -> Option<TextRange> {
+    let text = token.text();
+    let (open, close) = match token.kind() {
+        K::Raw | K::ErrorToken if let Some((marks, _)) = split_raw_open(text) => (
+            marks.len() + 2,
+            if token.kind() == K::Raw {
+                marks.len() + 1
+            } else {
+                0
+            },
+        ),
+        K::String => (1, 1),
+        K::ErrorToken if text.starts_with('"') => (1, 0),
+        _ => return None,
+    };
+    let range = token.range();
+    Some(TextRange::new(
+        range.start + open as u32,
+        range.end - close as u32,
+    ))
 }
 
 /// Decodes a complete cooked or raw Fret string literal.
