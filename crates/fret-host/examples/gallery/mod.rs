@@ -54,7 +54,13 @@ type GallerySurfaces = [GallerySurface; 3];
 const APP_SURFACE: SurfaceId = SurfaceId::ROOT;
 const STUDIO_SURFACE: SurfaceId = SurfaceId(2);
 const DUAL_SURFACE: SurfaceId = SurfaceId(3);
-const CATALOG_SURFACE: SurfaceId = SurfaceId(100);
+const CATALOG_SURFACE: SurfaceId = SurfaceId(4);
+
+fn story_surface_id(index: usize) -> Option<SurfaceId> {
+    (CATALOG_SURFACE.0 + 1)
+        .checked_add(u64::try_from(index).ok()?)
+        .map(SurfaceId)
+}
 const WINDOW_SIZE: [u32; 2] = [1220, 860];
 const HEADLESS_TARGET: fret_wgpu::PassTargetKey =
     fret_wgpu::PassTargetKey::new(wgpu::TextureFormat::Rgba8UnormSrgb);
@@ -674,7 +680,11 @@ impl HostApp for GalleryApp {
         ui: &mut HostedSurface,
         request: fret_core::semantics::SemanticActionRequest,
     ) -> bool {
-        if id == APP_SURFACE && self.collections.semantic_action(&ui.tree, ui.root, request) {
+        if id == APP_SURFACE
+            && self
+                .collections
+                .semantic_action(&mut ui.tree, ui.root, request)
+        {
             ui.tree.request_anim_frame(ui.root);
             return true;
         }
@@ -1218,7 +1228,7 @@ fn mount_story_catalog(
     let mut views = Vec::new();
     let mut commands = Vec::new();
     for (index, story) in catalog.iter().enumerate() {
-        let id = SurfaceId(4 + u64::try_from(index)?);
+        let id = story_surface_id(index).ok_or("gallery story surface ID overflow")?;
         let (ui, mount) = mount_story(id, story).map_err(|error| {
             format!(
                 "story `{}` ({}): {error}",
@@ -2180,6 +2190,8 @@ fn run_native() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use fret_core::{
         KeyChord, KeyCode, KeyStroke, PseudoState, observe::SnapshotMode,
@@ -2981,6 +2993,443 @@ mod tests {
         assert_ne!(dark, light);
         select_page(&mut gallery, &mut ui, SCREEN, "Workspace")?;
         verify_staples(&mut gallery, &mut ui, SCREEN)
+    }
+
+    #[test]
+    fn export_columns_fill_the_viewport_and_survive_layout_changes() -> Result<()> {
+        use fret_core::semantics::SemanticsRole;
+        use fret_render::Rect;
+
+        fn headers(ui: &HostedSurface) -> Result<[NodeId; 2]> {
+            Ok([
+                verification::by_role_label(ui, SemanticsRole::ColumnHeader, "Export")?,
+                verification::by_role_label(ui, SemanticsRole::ColumnHeader, "State")?,
+            ])
+        }
+
+        fn bounds(ui: &HostedSurface, node: NodeId) -> Rect {
+            ui.tree.visual_bounds(node).expect("visible table node")
+        }
+
+        fn check_columns(ui: &HostedSurface, viewport: NodeId) -> Result<[Rect; 2]> {
+            let columns = headers(ui)?.map(|node| bounds(ui, node));
+            let mut physical = columns;
+            physical.sort_by(|a, b| a.x.total_cmp(&b.x));
+            let viewport = bounds(ui, viewport);
+            close(physical[0].x, viewport.x);
+            close(physical[0].x + physical[0].width, physical[1].x);
+            close(
+                physical[1].x + physical[1].width,
+                viewport.x + viewport.width,
+            );
+            assert!(columns.iter().all(|column| column.width >= 96.0));
+            Ok(columns)
+        }
+
+        #[track_caller]
+        fn close(actual: f32, expected: f32) {
+            assert!((actual - expected).abs() < 0.02, "{actual} != {expected}");
+        }
+
+        let (mut gallery, [(id, mut ui), _, _]) = HeadlessGallery::new()?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        select_page(&mut gallery, &mut ui, SCREEN, "Collections")?;
+        let viewport = verification::required(&ui, "data_table_viewport")?;
+        let export = headers(&ui)?[0];
+        let _ = ui.tree.scroll_into_view(ui.root, export);
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+
+        let drag =
+            |gallery: &mut HeadlessGallery, ui: &mut HostedSurface, node, end_x| -> Result<()> {
+                let rect = bounds(ui, node);
+                let start = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];
+                let end = [end_x, start[1]];
+                for (phase, point) in [
+                    (PointerPhase::Down(PointerButton::Primary), start),
+                    (PointerPhase::Move([end_x - start[0], 0.0]), end),
+                    (PointerPhase::Up(PointerButton::Primary), end),
+                ] {
+                    dispatch_gallery_event(gallery, id, ui, phase.at(PointerId::Mouse, point));
+                    step_headless(gallery, id, ui, SCREEN)?;
+                    check_columns(ui, viewport)?;
+                }
+                Ok(())
+            };
+        let divider = |ui: &HostedSurface| {
+            find_node_by_key(
+                &ui.tree,
+                ui.tree.parent(export).unwrap(),
+                "data_table_resize",
+            )
+            .unwrap()
+        };
+        let area = bounds(&ui, viewport);
+        let handle = bounds(&ui, divider(&ui));
+        let start = [
+            handle.x + handle.width * 0.5,
+            handle.y + handle.height * 0.5,
+        ];
+        let primary = PointerButton::Primary;
+        dispatch_gallery_event(
+            &mut gallery,
+            id,
+            &mut ui,
+            PointerPhase::Down(primary).at(PointerId::Mouse, start),
+        );
+        let left = [area.x - 80.0, start[1]];
+        let right = [area.x + area.width + 80.0, start[1]];
+        let mut previous = start;
+        for (end, size) in [(left, 96.0), (right, area.width - 96.0)] {
+            dispatch_gallery_event(
+                &mut gallery,
+                id,
+                &mut ui,
+                PointerPhase::Move([end[0] - previous[0], 0.0]).at(PointerId::Mouse, end),
+            );
+            step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+            close(check_columns(&ui, viewport)?[0].width, size);
+            previous = end;
+        }
+        dispatch_gallery_event(
+            &mut gallery,
+            id,
+            &mut ui,
+            PointerPhase::Up(primary).at(PointerId::Mouse, right),
+        );
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        close(check_columns(&ui, viewport)?[0].width, area.width - 96.0);
+
+        let narrow = UiSurface::Offscreen {
+            width: 920.0,
+            height: WINDOW_SIZE[1] as f32,
+            scale_factor: 1.0,
+        };
+        step_headless(&mut gallery, id, &mut ui, narrow)?;
+        let clamped = check_columns(&ui, viewport)?;
+        close(clamped[1].width, 96.0);
+        let narrow_area = bounds(&ui, viewport);
+        let handle = bounds(&ui, divider(&ui));
+        let start = [
+            handle.x + handle.width * 0.5,
+            handle.y + handle.height * 0.5,
+        ];
+        let end = [narrow_area.x + narrow_area.width * 0.5, start[1]];
+        dispatch_gallery_event(
+            &mut gallery,
+            id,
+            &mut ui,
+            PointerPhase::Down(primary).at(PointerId::Mouse, start),
+        );
+        dispatch_gallery_event(
+            &mut gallery,
+            id,
+            &mut ui,
+            PointerPhase::Move([end[0] - start[0], 0.0]).at(PointerId::Mouse, end),
+        );
+        step_headless(&mut gallery, id, &mut ui, narrow)?;
+        assert!(check_columns(&ui, viewport)?[0].width < clamped[0].width);
+        dispatch_gallery_event(&mut gallery, id, &mut ui, gallery_key(KeyCode::Escape));
+        step_headless(&mut gallery, id, &mut ui, narrow)?;
+        assert_eq!(check_columns(&ui, viewport)?, clamped);
+        dispatch_gallery_event(
+            &mut gallery,
+            id,
+            &mut ui,
+            PointerPhase::Up(primary).at(PointerId::Mouse, end),
+        );
+        step_headless(&mut gallery, id, &mut ui, narrow)?;
+        assert_eq!(check_columns(&ui, viewport)?, clamped);
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        close(check_columns(&ui, viewport)?[0].width, area.width - 96.0);
+
+        let handle = divider(&ui);
+        for _ in 0..2 {
+            click_node(&mut gallery, id, &mut ui, handle, SCREEN)?;
+        }
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let [export_box, _] = check_columns(&ui, viewport)?;
+        assert!(
+            export_box.width < area.width - 96.0,
+            "double-click did not fit Export"
+        );
+
+        let state = headers(&ui)?[1];
+        drag(&mut gallery, &mut ui, state, area.x + 2.0)?;
+        let [export_box, state_box] = check_columns(&ui, viewport)?;
+        assert!(state_box.x < export_box.x);
+        drag(&mut gallery, &mut ui, export, area.x - 2.0)?;
+        assert_eq!(check_columns(&ui, viewport)?, [export_box, state_box]);
+
+        // Choose an interior split for a resize where both proportional widths fit.
+        let state_divider = find_node_by_key(
+            &ui.tree,
+            ui.tree.parent(state).unwrap(),
+            "data_table_resize",
+        )
+        .ok_or("missing State resize divider")?;
+        drag(
+            &mut gallery,
+            &mut ui,
+            state_divider,
+            area.x + area.width * 0.6,
+        )?;
+        let [export_box, state_box] = check_columns(&ui, viewport)?;
+        assert!(state_box.width > export_box.width && state_box.x < export_box.x);
+        step_headless(&mut gallery, id, &mut ui, narrow)?;
+        let [export_narrow, state_narrow] = check_columns(&ui, viewport)?;
+        assert!(state_narrow.x < export_narrow.x);
+        let width = bounds(&ui, viewport).width;
+        assert!(width < area.width, "{} -> {width}", area.width);
+        close(export_narrow.width, width * export_box.width / area.width);
+        close(state_narrow.width, width * state_box.width / area.width);
+
+        gallery.app.rtl = true;
+        gallery.app.theme = GalleryTheme::Light;
+        step_headless(&mut gallery, id, &mut ui, narrow)?;
+        let [export_rtl, state_rtl] = check_columns(&ui, viewport)?;
+        assert!(export_rtl.x < state_rtl.x);
+        close(export_rtl.width, export_narrow.width);
+        close(state_rtl.width, state_narrow.width);
+        let next = verification::by_label(&ui, "Next")?;
+        let _ = ui.tree.scroll_into_view(ui.root, next);
+        click_node(&mut gallery, id, &mut ui, next, narrow)?;
+        step_headless(&mut gallery, id, &mut ui, narrow)?;
+        verification::text_node(&ui, "Cover.png")?;
+        let [export_next, state_next] = check_columns(&ui, viewport)?;
+        assert!(export_next.x < state_next.x);
+        close(export_next.width, export_rtl.width);
+        close(state_next.width, state_rtl.width);
+        Ok(())
+    }
+
+    #[test]
+    fn export_header_reorder_checks_both_axes_in_ltr_and_rtl() -> Result<()> {
+        use fret_core::semantics::SemanticsRole;
+
+        let (mut gallery, [(id, mut ui), _, _]) = HeadlessGallery::new()?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        select_page(&mut gallery, &mut ui, SCREEN, "Collections")?;
+        let headings = [
+            verification::by_role_label(&ui, SemanticsRole::ColumnHeader, "Export")?,
+            verification::by_role_label(&ui, SemanticsRole::ColumnHeader, "State")?,
+        ];
+        let header = verification::required(&ui, "data_table_columns")?;
+        let table = verification::required(&ui, "data_table")?;
+        let _ = ui.tree.scroll_into_view(ui.root, header);
+        let bounds = |ui: &HostedSurface, node| ui.tree.visual_bounds(node).unwrap();
+        let drag = |gallery: &mut HeadlessGallery,
+                    ui: &mut HostedSurface,
+                    node,
+                    end: [f32; 2]|
+         -> Result<()> {
+            let rect = bounds(ui, node);
+            let start = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];
+            for (phase, point) in [
+                (PointerPhase::Down(PointerButton::Primary), start),
+                (
+                    PointerPhase::Move([end[0] - start[0], end[1] - start[1]]),
+                    end,
+                ),
+                (PointerPhase::Up(PointerButton::Primary), end),
+            ] {
+                dispatch_gallery_event(gallery, id, ui, phase.at(PointerId::Mouse, point));
+                step_headless(gallery, id, ui, SCREEN)?;
+            }
+            Ok(())
+        };
+        for rtl in [false, true] {
+            gallery.app.rtl = rtl;
+            step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+            let area = bounds(&ui, header);
+            let table = bounds(&ui, table);
+            let mid_y = area.y + area.height * 0.5;
+            let mut physical = headings;
+            physical.sort_by(|&a, &b| bounds(&ui, a).x.total_cmp(&bounds(&ui, b).x));
+            assert_eq!(physical[usize::from(rtl)], headings[0]);
+
+            for (inside_x, outside_x) in [
+                (area.x + 2.0, area.x - 2.0),
+                (area.x + area.width - 2.0, area.x + area.width + 2.0),
+            ] {
+                let source = physical[1];
+                let before = headings.map(|node| bounds(&ui, node));
+                for end in [
+                    [inside_x, area.y - 2.0],
+                    [inside_x, table.y + table.height + 2.0],
+                    [outside_x, mid_y],
+                ] {
+                    drag(&mut gallery, &mut ui, source, end)?;
+                    assert_eq!(
+                        headings.map(|node| bounds(&ui, node)),
+                        before,
+                        "rtl={rtl}, {end:?}"
+                    );
+                }
+                drag(&mut gallery, &mut ui, source, [inside_x, mid_y])?;
+                if inside_x < area.x + area.width * 0.5 {
+                    assert!(bounds(&ui, physical[1]).x < bounds(&ui, physical[0]).x);
+                } else {
+                    assert!(bounds(&ui, physical[0]).x < bounds(&ui, physical[1]).x);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn activate_preview_asset(
+        gallery: &mut HeadlessGallery,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        tile: NodeId,
+    ) -> Result<()> {
+        use accesskit::{Action, ActionRequest, TreeId};
+        use fret_a11y::{Accessibility, GraftTarget};
+
+        let mut bridge = Accessibility::default();
+        bridge.set_active(true);
+        let _ = bridge.update(
+            &ui.tree,
+            ui.root,
+            &mut gallery.text_cache,
+            GraftTarget {
+                tree_id: TreeId::ROOT,
+                scale: 1.0,
+            },
+        );
+        assert!(
+            ui.accessibility_action(
+                id,
+                &mut *gallery.app,
+                &bridge,
+                ActionRequest {
+                    action: Action::Click,
+                    target_tree: TreeId::ROOT,
+                    target_node: bridge
+                        .published_id(tile)
+                        .ok_or("missing AccessKit grid option")?,
+                    data: None,
+                }
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn preview_asset_accesskit_activation_reveals_the_clipped_last_row() -> Result<()> {
+        let narrow = UiSurface::Offscreen {
+            width: 920.0,
+            height: WINDOW_SIZE[1] as f32,
+            scale_factor: 1.0,
+        };
+        let (mut gallery, [(id, mut ui), _, _]) = HeadlessGallery::new()?;
+        step_headless(&mut gallery, id, &mut ui, narrow)?;
+        select_page(&mut gallery, &mut ui, narrow, "Collections")?;
+        let grid = verification::required(&ui, "data_grid_viewport")?;
+        let depth = verification::required(&ui, "depth-preview")?;
+        let viewport = ui.tree.visual_bounds(grid).unwrap();
+        let before = ui.tree.visual_bounds(depth).unwrap();
+        assert!(
+            before.y >= viewport.y + viewport.height,
+            "{before:?}, {viewport:?}"
+        );
+
+        activate_preview_asset(&mut gallery, id, &mut ui, depth)?;
+        step_headless(&mut gallery, id, &mut ui, narrow)?;
+        let depth = verification::required(&ui, "depth-preview")?;
+        let revealed = ui.tree.visual_bounds(depth).unwrap();
+        assert!(
+            revealed.y >= viewport.y
+                && revealed.y + revealed.height <= viewport.y + viewport.height
+        );
+        let center = [
+            revealed.x + revealed.width * 0.5,
+            revealed.y + revealed.height * 0.5,
+        ];
+        assert_eq!(ui.tree.inspect_hit_test(ui.root, center), Some(depth));
+        assert!(ui.tree.pseudo_state(depth).contains(PseudoState::SELECTED));
+        assert_eq!(ui.tree.focused(), Some(grid));
+        assert_eq!(
+            ui.tree
+                .semantic_node(grid)
+                .and_then(|node| node.active_descendant),
+            Some(depth)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn preview_asset_selection_agrees_across_pointer_keyboard_and_accesskit() -> Result<()> {
+        let (mut gallery, [(id, mut ui), _, _]) = HeadlessGallery::new()?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        select_page(&mut gallery, &mut ui, SCREEN, "Collections")?;
+        let grid = verification::required(&ui, "data_grid_viewport")?;
+        let hero = verification::required(&ui, "hero-preview")?;
+        let detail = verification::required(&ui, "detail-preview")?;
+        for input in ["pointer", "keyboard", "AccessKit"] {
+            let _ = ui.tree.scroll_into_view(ui.root, hero);
+            click_node(&mut gallery, id, &mut ui, hero, SCREEN)?;
+            step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+            assert!(ui.tree.pseudo_state(hero).contains(PseudoState::SELECTED));
+            match input {
+                "pointer" => {
+                    click_node(&mut gallery, id, &mut ui, detail, SCREEN)?;
+                }
+                "keyboard" => {
+                    let event = gallery_key(KeyCode::Arrow(fret_core::NavDirection::Right));
+                    assert!(
+                        dispatch_gallery_event(&mut gallery, id, &mut ui, event)
+                            .0
+                            .consumed
+                    );
+                    assert!(
+                        dispatch_gallery_event(
+                            &mut gallery,
+                            id,
+                            &mut ui,
+                            gallery_key(KeyCode::Space)
+                        )
+                        .0
+                        .consumed
+                    );
+                }
+                _ => {
+                    ui.tree.set_focus(None);
+                    activate_preview_asset(&mut gallery, id, &mut ui, detail)?;
+                }
+            }
+            step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+            assert_eq!(ui.tree.focused(), Some(grid), "{input}");
+            assert_eq!(
+                ui.tree
+                    .semantic_node(grid)
+                    .and_then(|node| node.active_descendant),
+                Some(detail),
+                "{input}"
+            );
+            for (key, _) in collections::PREVIEWS {
+                let tile = verification::required(&ui, key)?;
+                assert_eq!(
+                    ui.tree.pseudo_state(tile).contains(PseudoState::SELECTED),
+                    tile == detail,
+                    "{input}: {key}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn story_surfaces_are_monotonic_and_disjoint_from_the_showcases_and_catalog() {
+        let mut ids = BTreeSet::from([APP_SURFACE, STUDIO_SURFACE, DUAL_SURFACE, CATALOG_SURFACE]);
+        assert_eq!(ids.len(), 4);
+        let mut last = CATALOG_SURFACE;
+        for index in 0..256 {
+            let id = story_surface_id(index).unwrap();
+            assert_eq!(id.0, last.0 + 1);
+            assert!(ids.insert(id));
+            last = id;
+        }
+        assert_eq!(ids.len(), 260);
     }
 
     #[test]

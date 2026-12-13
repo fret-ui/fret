@@ -1,7 +1,11 @@
 use fret_base::{RowKey, UiSurfaceRuntime};
 use fret_core::{
-    InputEvent, InputResponse, NodeId, PathId, PseudoState, UiTree, UiValue, layout::Length,
-    semantics::SemanticActionRequest, text::TextVerticalAlign,
+    InputDeviceId, InputEvent, InputResponse, NodeId, PathId, PointerButton, PseudoState, SeatId,
+    UiTree, UiValue,
+    input::PointerCapture,
+    layout::Length,
+    semantics::{SemanticActionRequest, SemanticsRole},
+    text::TextVerticalAlign,
 };
 use fret_data::{
     BlueprintError, DataStore,
@@ -11,7 +15,8 @@ use fret_data::{
 use fret_grid::{DATA_GRID_TAG, GridItem, GridMounts, GridSection, GridSlot, PoolChange};
 use fret_render::Color;
 use fret_table::{
-    ColumnDef, DATA_TABLE_TAG, Row, TableNodeChange, TableWindow, Tables, WindowRequest,
+    ColumnDef, ColumnKey, DATA_TABLE_TAG, Row, Table, TableNodeChange, TableWindow, Tables,
+    WindowRequest,
 };
 
 use super::{Result, text};
@@ -33,6 +38,7 @@ pub(super) const PREVIEWS: [(&str, &str); 6] = [
     ("depth-preview", "Depth"),
 ];
 pub(super) const EXPORT_COLUMNS: [(u64, &str); 2] = [(1, "Export"), (2, "State")];
+const EXPORT_COLUMN_MIN: f32 = 96.0;
 
 #[derive(Default)]
 pub(super) struct GalleryCollections {
@@ -41,6 +47,8 @@ pub(super) struct GalleryCollections {
     table_node: Option<NodeId>,
     grid_node: Option<NodeId>,
     table_window: Option<TableWindow>,
+    export_split: Option<(ColumnKey, f32)>,
+    export_resize: Option<ExportResize>,
     page_path: Option<PathId>,
     page: usize,
     bound_page: Option<usize>,
@@ -51,6 +59,27 @@ pub(super) struct GalleryCollections {
     rtl: bool,
     layout_pending: bool,
     dirty: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ExportResize {
+    device: InputDeviceId,
+    seat: SeatId,
+    capture: PointerCapture,
+    start_widths: [f32; 2],
+}
+
+impl ExportResize {
+    fn committed(self, event: &InputEvent, response: &InputResponse) -> bool {
+        !response.suppressed
+            && response.pointer_device == self.device
+            && response.seat == self.seat
+            && response.target == Some(self.capture.target)
+            && matches!(
+                *event,
+                InputEvent::PointerUp { id, button: PointerButton::Primary, .. } if id == self.capture.id
+            )
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -110,6 +139,7 @@ impl GalleryCollections {
             self.table_node = None;
             self.table_window = None;
             self.bound_page = None;
+            self.export_resize = None;
         }
         if self
             .grid_node
@@ -237,27 +267,36 @@ impl GalleryCollections {
             self.table_window = None;
             self.bound_page = Some(self.page);
         }
-        if self.geometry.is_none_or(|old| old[0][0] != table_extent[0])
+        let width = table_extent[0];
+        if self.geometry.is_none_or(|old| old[0][0] != width)
             || table.table.columns().is_empty()
-            || self.rtl != rtl
+            || self.rtl != rtl && self.export_resize.is_some()
         {
-            let column_width = table_extent[0] * 0.5;
-            let min_width = 96.0f32.min(column_width).max(1.0);
-            let max_width = (table_extent[0] - min_width).max(min_width);
-            let mut columns = [name_key.as_str(), state_key.as_str()];
-            if rtl {
-                columns.reverse();
+            if let Some(resize) = self.export_resize.take() {
+                let _ = tree.release_pointer_capture_for_device(
+                    resize.device,
+                    resize.capture.id,
+                    resize.capture.target,
+                );
             }
-            table.table.set_columns(
-                columns
-                    .map(|key| {
-                        let mut def = ColumnDef::new(key, column_width);
-                        def.min_size = min_width;
-                        def.max_size = max_width;
-                        def
-                    })
-                    .into(),
+            fit_export_columns(
+                &mut table.table,
+                [name_key.as_str(), state_key.as_str()],
+                width,
+                self.export_split.as_ref(),
             )?;
+        }
+        if let Some(request) = table.take_auto_fit_request() {
+            let before = export_widths(&table.table);
+            if request.apply(
+                &mut table.table,
+                runtime.frame.text,
+                input.scale_factor(),
+                input.viewport.root_font_size,
+            ) && let Some(split) = couple_export_widths(&mut table.table, width, before)
+            {
+                self.export_split = Some(split);
+            }
         }
         let mut scroll = self
             .table_window
@@ -421,7 +460,65 @@ impl GalleryCollections {
             self.dirty |= grid.handle_selection_input(tree, event, response);
         }
         if let Some(table) = self.table_node.and_then(|id| self.tables.get_mut(id)) {
-            self.dirty |= table.handle_input(tree, event, response);
+            let before = export_widths(&table.table);
+            // The table computes insertion slots along x. Reject releases outside
+            // the header strip while leaving captured dividers free to cross its edges.
+            let cancel_drop = match (event, response.target) {
+                (
+                    InputEvent::PointerUp {
+                        id,
+                        point,
+                        button: PointerButton::Primary,
+                    },
+                    Some(target),
+                ) if outside_column_header(tree, target, *point) => {
+                    Some(InputEvent::PointerCancel { id: *id })
+                }
+                _ => None,
+            };
+            let handled = table.handle_input(tree, cancel_drop.as_ref().unwrap_or(event), response);
+            let width = self.geometry.map(|geometry| geometry[0][0]);
+            if handled {
+                if let Some(width) = width {
+                    let _ = couple_export_widths(&mut table.table, width, before);
+                }
+                self.dirty = true;
+            }
+            if let Some(resize) = self.export_resize {
+                let capture = tree.pointer_capture_for_device(resize.device, resize.capture.id);
+                if capture != Some(resize.capture) {
+                    self.export_resize = None;
+                    // Keep the committed split during preview and rollback. The
+                    // starting widths can be clamped more tightly than that split.
+                    if handled
+                        && capture.is_none()
+                        && resize.committed(event, response)
+                        && export_widths(&table.table) != Some(resize.start_widths)
+                        && let (Some(width), [first, _]) = (width, table.table.columns())
+                    {
+                        self.export_split = Some((first.key.clone(), first.size / width));
+                    }
+                }
+            }
+            if self.export_resize.is_none()
+                && handled
+                && let InputEvent::PointerDown {
+                    id,
+                    button: PointerButton::Primary,
+                    ..
+                } = *event
+                && let Some(capture) = tree.pointer_capture_for_device(response.pointer_device, id)
+                && capture.cancel_on_escape
+                && tree.key(capture.target) == Some("data_table_resize")
+                && let Some(start_widths) = before
+            {
+                self.export_resize = Some(ExportResize {
+                    device: response.pointer_device,
+                    seat: response.seat,
+                    capture,
+                    start_widths,
+                });
+            }
         }
         if matches!(
             event,
@@ -450,10 +547,21 @@ impl GalleryCollections {
 
     pub(super) fn semantic_action(
         &mut self,
-        tree: &UiTree,
+        tree: &mut UiTree,
         root: NodeId,
         request: SemanticActionRequest,
     ) -> bool {
+        if let Some(node) = self.grid_node
+            && let Some(grid) = self.grids.get_mut(node)
+            && grid.handle_selection_action(tree, root, request)
+        {
+            let _ = tree.set_accessibility_focus(root, node);
+            if let Some(key) = grid.selection_cursor().cloned() {
+                let _ = grid.focus_item(tree, root, SeatId::PRIMARY, &key);
+            }
+            self.dirty = true;
+            return true;
+        }
         let handled = self
             .table_node
             .and_then(|id| self.tables.get_mut(id))
@@ -461,6 +569,83 @@ impl GalleryCollections {
         self.dirty |= handled;
         handled
     }
+}
+
+fn outside_column_header(tree: &UiTree, target: NodeId, point: [f32; 2]) -> bool {
+    if !tree
+        .authored_semantics(target)
+        .is_some_and(|semantics| semantics.role == SemanticsRole::ColumnHeader)
+    {
+        return false;
+    }
+    tree.parent(target)
+        .and_then(|clip| tree.parent(clip))
+        .filter(|&header| tree.key(header) == Some("data_table_columns"))
+        .is_some_and(|header| {
+            tree.layout_point(header, point)
+                .zip(tree.bounds(header))
+                .is_none_or(|([x, y], bounds)| !bounds.contains(x, y))
+        })
+}
+
+fn export_widths(table: &Table) -> Option<[f32; 2]> {
+    let [first, second] = table.columns() else {
+        return None;
+    };
+    Some([first.size, second.size])
+}
+
+fn fit_export_columns(
+    table: &mut Table,
+    keys: [&str; 2],
+    width: f32,
+    preferred: Option<&(ColumnKey, f32)>,
+) -> Result<()> {
+    // The mounted resize gesture owns the divider column's width. Set its
+    // bounds here so a drag can cross an edge and come back with capture intact.
+    // Update definitions in the current author order. RTL mirrors that order.
+    let mut columns = if let [first, second] = table.columns() {
+        [first.clone(), second.clone()]
+    } else {
+        keys.map(|key| ColumnDef::new(key, width * 0.5))
+    };
+    let min = EXPORT_COLUMN_MIN.min(width * 0.5);
+    let fraction = match preferred {
+        Some((key, share)) if *key == columns[0].key => *share,
+        Some((_, share)) => 1.0 - share,
+        None => 0.5,
+    };
+    let first = (width * fraction).clamp(min, width - min);
+    for (column, size) in columns.iter_mut().zip([first, width - first]) {
+        column.size = size;
+        column.min_size = min;
+        column.max_size = width - min;
+    }
+    table.set_columns(columns.into())?;
+    Ok(())
+}
+
+fn couple_export_widths(
+    table: &mut Table,
+    width: f32,
+    before: Option<[f32; 2]>,
+) -> Option<(ColumnKey, f32)> {
+    let before = before?;
+    let after = export_widths(table)?;
+    let changed = match [after[0] != before[0], after[1] != before[1]] {
+        [true, false] => 0,
+        [false, true] => 1,
+        // A reorder can exchange both widths without changing either column's size.
+        _ => return None,
+    };
+    let size = after[changed];
+    let neighbor = &table.columns()[1 - changed];
+    let remaining = width - size;
+    if neighbor.size != remaining {
+        let key = neighbor.key.clone();
+        table.set_column_size(&key, f64::from(remaining));
+    }
+    Some((table.columns()[changed].key.clone(), size / width))
 }
 
 fn style_caption(tree: &mut UiTree, id: NodeId, ink: Color, centered: bool) -> Result<()> {

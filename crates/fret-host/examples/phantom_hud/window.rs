@@ -5,7 +5,7 @@ use std::{
 
 use accesskit_xplat::{Adapter, EventHandler, WindowEvent as AccessEvent};
 use fret_a11y::{Accessibility, GraftTarget};
-use fret_core::{InputEvent, InputResponse, PointerButton, PointerId, input::PointerPhase};
+use fret_core::{InputEvent, InputResponse, PointerId};
 use fret_host::session::{NativeKey, SurfaceCoordinates};
 use winit::{
     application::ApplicationHandler,
@@ -19,7 +19,7 @@ use winit::{
 
 use super::{
     gpu::Gpu,
-    hud::{Hud, Result, SIZE},
+    hud::{Hud, PointerAnchor, Result, SIZE},
 };
 
 pub fn capture_reel(dir: &std::path::Path) -> Result<()> {
@@ -317,7 +317,7 @@ struct ArenaWindow {
     hud: Hud,
     a11y: Accessibility,
     clock: Instant,
-    cursor: Option<[f32; 2]>,
+    cursor: PointerAnchor,
     modifiers: Modifiers,
     trace_cues: bool,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -368,7 +368,7 @@ impl ArenaWindow {
             adapter,
             a11y: Accessibility::default(),
             clock: Instant::now(),
-            cursor: None,
+            cursor: PointerAnchor::default(),
             modifiers: Modifiers::default(),
             trace_cues: std::env::var_os("FRET_PHANTOM_HUD_CUES").is_some(),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -396,12 +396,17 @@ impl ArenaWindow {
 
     fn event(&mut self, event: WindowEvent) -> Result<()> {
         match event {
-            WindowEvent::SurfaceResized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                self.resize()
+            WindowEvent::SurfaceResized(_) => self.resize(),
+            WindowEvent::ScaleFactorChanged { .. } => {
+                self.cursor.reset();
+                self.resize();
             }
             WindowEvent::RedrawRequested => self.redraw()?,
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers,
             WindowEvent::Focused(focused) => {
+                if !focused {
+                    self.cursor.reset();
+                }
                 self.hud.dispatch(InputEvent::WindowFocus(focused))?;
             }
             WindowEvent::PointerMoved {
@@ -409,21 +414,14 @@ impl ArenaWindow {
                 source: PointerSource::Mouse,
                 ..
             } => {
-                let dpi = self.window.scale_factor();
-                let point = [
-                    position.x as f32 / dpi as f32,
-                    position.y as f32 / dpi as f32,
-                ];
-                let previous = self.cursor.replace(point).unwrap_or(point);
-                let delta = [point[0] - previous[0], point[1] - previous[1]];
-                self.hud
-                    .dispatch(PointerPhase::Move(delta).at(PointerId::Mouse, point))?;
+                let point = self.coordinates().logical([position.x, position.y]);
+                self.hud.dispatch(self.cursor.moved(point))?;
             }
             WindowEvent::PointerLeft {
                 kind: PointerKind::Mouse,
                 ..
             } => {
-                self.cursor = None;
+                self.cursor.reset();
                 self.hud.dispatch(InputEvent::PointerLeave {
                     id: PointerId::Mouse,
                 })?;
@@ -434,15 +432,9 @@ impl ArenaWindow {
                 button: ButtonSource::Mouse(MouseButton::Left),
                 ..
             } => {
-                let dpi = self.window.scale_factor() as f32;
-                let point = [position.x as f32 / dpi, position.y as f32 / dpi];
-                self.cursor = Some(point);
-                let phase = if state.is_pressed() {
-                    PointerPhase::Down(PointerButton::Primary)
-                } else {
-                    PointerPhase::Up(PointerButton::Primary)
-                };
-                self.hud.dispatch(phase.at(PointerId::Mouse, point))?;
+                let point = self.coordinates().logical([position.x, position.y]);
+                self.hud
+                    .dispatch(self.cursor.button(point, state.is_pressed()))?;
             }
             WindowEvent::KeyboardInput {
                 event,

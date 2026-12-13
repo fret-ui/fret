@@ -1,12 +1,15 @@
 use std::{f32::consts::TAU, mem::size_of};
 
-use fret_core::input::{CursorIcon, PointerCapture};
-use fret_core::{InputEvent, InputResponse, NodeId, PointerButton, PointerId, UiTree};
+use fret_core::input::CursorIcon;
+use fret_core::{InputEvent, InputResponse, NodeId, PointerButton, UiTree};
 use fret_inspector::TargetId;
 use fret_render::{AlphaMode, ColorTransfer, MaterialId, QUAD_SHADER_PRELUDE, TextureId};
 use fret_wgpu::{ExternalTextureDesc, MaterialDesc, PassTargetKey, WgpuUiRenderer};
 
-use super::model::{GROUP_SIZE, SceneObject};
+use super::{
+    CapturedPointer,
+    model::{GROUP_SIZE, SceneObject},
+};
 
 pub(super) const TEXTURE: TextureId = TextureId(1);
 pub(super) const EXTENT: [u32; 2] = [768, 512];
@@ -19,7 +22,7 @@ pub(super) struct Camera {
     pub snap: bool,
     pitch: f32,
     distance: f32,
-    drag: Option<PointerId>,
+    drag: Option<CapturedPointer>,
 }
 
 impl Default for Camera {
@@ -45,10 +48,12 @@ impl Camera {
         let hit = response
             .viewport_hit
             .is_some_and(|(node, _)| node == viewport);
-        if self.drag.is_some_and(|pointer| {
-            tree.pointer_capture(pointer)
-                .is_none_or(|capture| capture.target != viewport)
-        }) {
+        let device = response.pointer_device;
+        if let Some(drag) = self.drag
+            && (!drag.is_captured(tree)
+                || event.is_some_and(|event| drag.cancelled(event, response)))
+        {
+            drag.release(tree);
             self.drag = None;
         }
         if let Some(event @ (InputEvent::Wheel { .. } | InputEvent::TrackpadScroll { .. })) = event
@@ -67,31 +72,26 @@ impl Camera {
                 id,
                 button: PointerButton::Primary,
                 ..
-            }) if hit && self.drag.is_none() => {
-                if tree.capture_pointer(PointerCapture {
-                    id: *id,
-                    target: viewport,
-                    button: PointerButton::Primary,
-                    pointer_lock: false,
-                    cancel_on_escape: true,
-                }) {
-                    self.drag = Some(*id);
-                }
+            }) if hit && !response.suppressed && self.drag.is_none() => {
+                self.drag = CapturedPointer::begin(tree, device, *id, viewport);
+                response.consumed |= self.drag.is_some();
                 false
             }
             Some(InputEvent::PointerMove {
                 id,
                 delta: [dx, dy],
                 ..
-            }) if self.drag == Some(*id) && dx.is_finite() && dy.is_finite() => {
+            }) if self.drag.is_some_and(|drag| drag.owns(device, *id))
+                && !response.suppressed
+                && dx.is_finite()
+                && dy.is_finite() =>
+            {
                 self.orbit(*dx, *dy);
+                response.consumed = true;
                 *dx != 0.0 || *dy != 0.0
             }
             _ => false,
         };
-        if self.drag.is_some() || hit {
-            response.consumed = true;
-        }
         if let Ok(mut viewport) = tree.node_mut(viewport) {
             let _ = viewport.set_cursor(Some(if self.drag.is_some() {
                 CursorIcon::Grabbing
@@ -112,7 +112,7 @@ impl Camera {
 #[test]
 fn editor_camera_zooms_for_wheel_and_precise_trackpad_input_over_its_viewport() {
     use fret_core::input::{PointerPhase, ScrollPhase};
-    use fret_core::{NodeKind, NodeStyle};
+    use fret_core::{NodeKind, NodeStyle, PointerId};
 
     let mut tree = UiTree::new();
     let viewport = tree.spawn(NodeKind::Box, NodeStyle::default());

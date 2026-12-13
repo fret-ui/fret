@@ -840,6 +840,7 @@ fn press(
             is_synthetic: false,
         },
         now,
+        None,
     )?;
     Ok(())
 }

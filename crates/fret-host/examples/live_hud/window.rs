@@ -6,7 +6,7 @@ use fret_core::input::PointerPhase;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use fret_core::{ActiveInputDevice, NavDirection};
 use fret_core::{InputEvent, Modifiers, PointerButton, PointerId, WakeDemand};
-use fret_host::session::{NativeKey, SurfaceCoordinates};
+use fret_host::session::{ClipboardService, NativeKey, SurfaceCoordinates};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{
@@ -55,6 +55,7 @@ struct Windowed {
     inner_size: PhysicalSize<u32>,
     occluded: bool,
     live: Live,
+    clipboard: ClipboardService,
     cursor: Option<PhysicalPosition<f64>>,
     modifiers: NativeModifiers,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -221,7 +222,11 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 let key = NativeKey::from_winit(&event, state.modifiers, false);
-                match state.live.hud.key(key, Instant::now()) {
+                match state
+                    .live
+                    .hud
+                    .key(key, Instant::now(), Some(&mut state.clipboard))
+                {
                     Ok(response)
                         if !response.consumed
                             && event.state.is_pressed()
@@ -325,6 +330,7 @@ impl Windowed {
             inner_size: size,
             occluded: false,
             live,
+            clipboard: ClipboardService::default(),
             cursor: None,
             modifiers: NativeModifiers::default(),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -421,7 +427,11 @@ impl Windowed {
     }
 
     fn dispatch(&mut self, event: InputEvent) {
-        if let Err(error) = self.live.hud.dispatch(event, Instant::now()) {
+        if let Err(error) =
+            self.live
+                .hud
+                .dispatch_with_clipboard(event, Instant::now(), Some(&mut self.clipboard))
+        {
             eprintln!("HUD input failed ({error})");
         }
         self.window.request_redraw();

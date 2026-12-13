@@ -33,8 +33,10 @@ use fret_core::paint::{PaintOverlay, PaintOverlayContext};
 use fret_core::semantics::SemanticActionRequest;
 use fret_core::text::{Blob, TextLayoutCache};
 use fret_core::{
-    ChangeSource, EditMode, EditPhase, InputDeviceId, InputEvent, InputResponse, NodeId, NodeKind,
-    NodeStyle, TextureResolution, TextureResource, UiAction, UiCue, UiTree, UiValue,
+    ChangeSource, EditMode, EditPhase, InputDeviceId, InputEvent, InputResponse, KeyCode, NodeId,
+    NodeKind, NodeStyle, OccupantId, PointerButton, PointerId, SeatStamp, TextureResolution,
+    TextureResource, TransactionId, UiAction, UiCue, UiTree, UiValue, behaviors::Interaction,
+    input::PointerCapture,
 };
 use fret_data::frame::SurfaceFrameInput;
 use fret_data::patch::{CompiledModule, MountOptions, MountedBlueprint};
@@ -75,6 +77,28 @@ fn with_workbench_stack(test: fn() -> Result<()>) -> Result<()> {
     }
 }
 
+#[cfg(test)]
+fn ignored_escape_presses() -> [InputEvent; 2] {
+    use fret_core::{KeyStroke, Modifiers};
+
+    [
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Escape, Modifiers::default()),
+            repeat: true,
+        },
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(
+                KeyCode::Escape,
+                Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            ),
+            repeat: false,
+        },
+    ]
+}
+
 const SCENE: SurfaceId = SurfaceId::ROOT;
 const CONSOLE: SurfaceId = SurfaceId(2);
 const OVERFLOW: SurfaceId = SurfaceId(3);
@@ -82,6 +106,118 @@ const PREVIEW: SurfaceId = SurfaceId(4);
 const PRIMARY: HostWindowId = HostWindowId::PRIMARY;
 const SIZE: [u32; 2] = [1280, 760];
 const SCENE_TEXTURES: u32 = 1;
+
+#[derive(Clone, Copy)]
+struct CapturedPointer {
+    device: InputDeviceId,
+    id: PointerId,
+    owner: OccupantId,
+    seat: SeatStamp,
+    token: TransactionId,
+}
+
+impl CapturedPointer {
+    fn begin(
+        tree: &mut UiTree,
+        device: InputDeviceId,
+        id: PointerId,
+        target: NodeId,
+    ) -> Option<Self> {
+        let owner = tree.occupant_id(target)?;
+        let seat = tree.seat_stamp(tree.pointer_device_seat(device));
+        if tree
+            .controller_capture_token_for_device(device, id)
+            .is_some()
+            || !tree.capture_controller_pointer_for_device(
+                device,
+                PointerCapture {
+                    id,
+                    target,
+                    button: PointerButton::Primary,
+                    pointer_lock: false,
+                    cancel_on_escape: true,
+                },
+            )
+        {
+            return None;
+        }
+        let token = tree.controller_capture_token_for_device(device, id)?;
+        Some(Self {
+            device,
+            id,
+            owner,
+            seat,
+            token,
+        })
+    }
+
+    fn owns(self, device: InputDeviceId, id: PointerId) -> bool {
+        (self.device, self.id) == (device, id)
+    }
+
+    fn is_captured(self, tree: &UiTree) -> bool {
+        self.is_live(tree)
+            && self.has_token(tree)
+            && tree
+                .pointer_capture_for_device(self.device, self.id)
+                .is_some_and(|capture| {
+                    capture.target == self.owner.node && capture.button == PointerButton::Primary
+                })
+    }
+
+    fn is_live(self, tree: &UiTree) -> bool {
+        let root = tree.interaction_root(self.owner.node);
+        self.owner.is_live_in(tree)
+            && tree.is_seat_stamp_live(self.seat)
+            && tree.pointer_device_seat(self.device) == self.seat.seat
+            && tree.window_has_focus(root)
+            && tree.can_interact_for_seat(
+                root,
+                self.seat.seat,
+                self.owner.node,
+                Interaction::Pointer,
+            )
+    }
+
+    fn has_token(self, tree: &UiTree) -> bool {
+        tree.controller_capture_token_for_device(self.device, self.id) == Some(self.token)
+    }
+
+    fn released_to_owner(self, tree: &UiTree, response: &InputResponse) -> bool {
+        // Core retires capture before returning a successful primary release.
+        self.is_live(tree)
+            && !response.suppressed
+            && response.target == Some(self.owner.node)
+            && tree
+                .pointer_capture_for_device(self.device, self.id)
+                .is_none()
+    }
+
+    fn cancelled(self, event: &InputEvent, response: &InputResponse) -> bool {
+        match event {
+            InputEvent::WindowFocus(false) => true,
+            InputEvent::PointerCancel { id } => self.owns(response.pointer_device, *id),
+            InputEvent::Cancel { seat, .. } => *seat == self.seat.seat,
+            InputEvent::KeyDown {
+                stroke,
+                repeat: false,
+            } => {
+                response.seat == self.seat.seat
+                    && !response.ime_owned
+                    && !response.suppressed
+                    && stroke.key == KeyCode::Escape
+                    && !stroke.modifiers.shortcut()
+            }
+            _ => false,
+        }
+    }
+
+    fn release(self, tree: &mut UiTree) {
+        if self.has_token(tree) {
+            let _ = tree.release_pointer_capture_for_device(self.device, self.id, self.owner.node);
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum HistoryDirection {
@@ -791,6 +927,7 @@ impl Editor {
         }) {
             ui.layout_with_app(SCENE, input, text, self)?;
         }
+        self.workspace.assets.cancel_lost_marquee(&mut ui.tree);
         let elapsed = Duration::from_secs_f32(input.delta_seconds.max(0.0));
         self.workspace.hierarchy.prepare(ui, elapsed)?;
         Ok(())
@@ -980,6 +1117,7 @@ impl HostApp for Editor {
                     document,
                     ..
                 } = &mut self.workspace;
+                inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store);
                 if !runtime.is_layout_feedback() {
                     report(assets.sync(
                         runtime.frame.tree,
@@ -1092,6 +1230,7 @@ impl HostApp for Editor {
         if id != SCENE {
             return false;
         }
+        self.workspace.assets.cancel_lost_marquee(&mut ui.tree);
         if report(self.workspace.diagnostics.pick_input(
             ui,
             &mut [
@@ -1106,6 +1245,14 @@ impl HostApp for Editor {
         {
             return true;
         }
+        if let Some(response) =
+            report(self.workspace.inspector.pre_dispatch(ui, device, event)).flatten()
+        {
+            self.workspace
+                .diagnostics
+                .record_input(ui, event, &response);
+            return true;
+        }
         if let Some(target) = self
             .workspace
             .canvas
@@ -1117,15 +1264,10 @@ impl HostApp for Editor {
                 &InputResponse {
                     consumed: true,
                     target: Some(target),
+                    pointer_device: device,
                     ..Default::default()
                 },
             );
-            return true;
-        }
-        if let Some(response) = self.workspace.inspector.pre_dispatch(ui, event) {
-            self.workspace
-                .diagnostics
-                .record_input(ui, event, &response);
             return true;
         }
         self.workspace.hierarchy.before_input(ui, event);

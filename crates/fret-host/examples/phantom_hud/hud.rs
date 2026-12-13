@@ -6,7 +6,7 @@ use fret_base::{BaseRuntime, ControlEvent, ControlInput, UiSurfaceRuntime};
 use fret_core::{
     ActiveInputDevice, ChangeSource, InputEvent, InputResponse, KeyCode, KeyStroke, NodeId, PathId,
     PointerButton, PointerId, SeatId, UiAction, UiTree,
-    input::{CueTrigger, DispatchOptions, GamepadAxis},
+    input::{CueTrigger, DispatchOptions, GamepadAxis, PointerPhase},
     layout::{Length, ViewportMetrics},
     paint::PaintCache,
     text::{Blob, TextLayoutCache},
@@ -34,6 +34,31 @@ const DEADZONE: f32 = 0.38;
 const CUTIN_TIME: f32 = 1.4;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Default)]
+pub(super) struct PointerAnchor(Option<[f32; 2]>);
+
+impl PointerAnchor {
+    pub(super) fn reset(&mut self) {
+        self.0 = None;
+    }
+
+    pub(super) fn button(&mut self, point: [f32; 2], pressed: bool) -> InputEvent {
+        self.0 = Some(point);
+        let phase = if pressed {
+            PointerPhase::Down(PointerButton::Primary)
+        } else {
+            PointerPhase::Up(PointerButton::Primary)
+        };
+        phase.at(PointerId::Mouse, point)
+    }
+
+    pub(super) fn moved(&mut self, point: [f32; 2]) -> InputEvent {
+        let previous = self.0.replace(point).unwrap_or(point);
+        let delta = [point[0] - previous[0], point[1] - previous[1]];
+        PointerPhase::Move(delta).at(PointerId::Mouse, point)
+    }
+}
 
 pub struct Hud {
     pub tree: UiTree,
@@ -520,10 +545,14 @@ impl Hud {
             self.base
                 .dispatch(&mut self.tree, &mut self.store, root, event, options)
         };
-        if let Some((id, dx)) = drag {
+        if !self.paused
+            && let Some((id, dx)) = drag
+        {
             if let Some(dx) = dx {
-                self.yaw = (self.yaw + 0.008 * dx).rem_euclid(std::f32::consts::TAU);
-            } else if !response.consumed && !self.paused {
+                if dx != 0.0 {
+                    self.yaw = (self.yaw + 0.008 * dx).rem_euclid(std::f32::consts::TAU);
+                }
+            } else if !response.consumed {
                 self.active_drag = Some(id);
                 self.arena_presses += 1;
             }
@@ -702,6 +731,9 @@ impl Hud {
 
     fn toggle_pause(&mut self) {
         self.paused = !self.paused;
+        if self.paused {
+            self.active_drag = None;
+        }
         let _ = self
             .store
             .set(self.paths.paused, UiValue::Bool(self.paused));
@@ -722,5 +754,95 @@ impl Hud {
         let _ = self
             .store
             .set(self.paths.cooldown_label, "Recharging".into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fret_host::session::SurfaceCoordinates;
+
+    use super::*;
+
+    fn arena() -> Result<Hud> {
+        let mut hud = Hud::new()?;
+        hud.advance(
+            SurfaceCoordinates::new(SIZE, 1.0, 1.0).surface(),
+            Duration::ZERO,
+        )?;
+        Ok(hud)
+    }
+
+    #[test]
+    fn pause_cancels_the_held_drag_and_freezes_camera_orbit() -> Result<()> {
+        let mut hud = arena()?;
+        let mut pointer = PointerAnchor::default();
+        let down = [600.0, 410.0];
+        hud.dispatch(pointer.button(down, true))?;
+        assert_eq!(hud.arena_presses, 1);
+        let initial = hud.yaw;
+        hud.dispatch(pointer.moved([625.0, 410.0]))?;
+        let dragged = hud.yaw;
+        assert_ne!(initial, dragged);
+
+        let pause = |hud: &mut Hud| -> Result<()> {
+            hud.dispatch(InputEvent::KeyDown {
+                stroke: KeyStroke::logical(KeyCode::Escape, Default::default()),
+                repeat: false,
+            })?;
+            Ok(())
+        };
+        pause(&mut hud)?;
+        hud.advance(
+            SurfaceCoordinates::new(SIZE, 1.0, 1.0).surface(),
+            Duration::from_millis(80),
+        )?;
+        hud.dispatch(pointer.moved([680.0, 410.0]))?;
+        assert_eq!(hud.yaw, dragged);
+        pause(&mut hud)?;
+        hud.dispatch(pointer.moved([720.0, 410.0]))?;
+        assert_eq!(hud.yaw, dragged, "the cancelled press cannot resume");
+        hud.dispatch(pointer.button([720.0, 410.0], false))?;
+        hud.dispatch(pointer.button(down, true))?;
+        hud.dispatch(pointer.moved([628.0, 410.0]))?;
+        assert_eq!(hud.arena_presses, 2);
+        assert_ne!(hud.yaw, dragged);
+        Ok(())
+    }
+
+    #[test]
+    fn dpi_boundary_reanchors_the_drag_and_blur_retires_it() -> Result<()> {
+        let mut hud = arena()?;
+        let mut pointer = PointerAnchor::default();
+        let old = SurfaceCoordinates::new(SIZE, 1.0, 1.0);
+        let new = SurfaceCoordinates::new(SIZE.map(|n| n * 3 / 2), 1.5, 1.0);
+        hud.dispatch(pointer.button(old.logical([600.0, 410.0]), true))?;
+        assert_eq!(hud.arena_presses, 1);
+        hud.dispatch(pointer.moved(old.logical([621.0, 410.0])))?;
+        // The first sample should be a no-op even before yaw has wrapped.
+        hud.yaw = -0.18;
+        let yaw = hud.yaw;
+        pointer.reset();
+        hud.dispatch(pointer.moved(new.logical([621.0, 410.0])))?;
+        assert_eq!(hud.yaw, yaw);
+        hud.dispatch(pointer.moved(new.logical([636.0, 410.0])))?;
+        let expected = (yaw + 0.08).rem_euclid(std::f32::consts::TAU);
+        assert!((hud.yaw - expected).abs() < 0.00001);
+
+        let yaw = hud.yaw;
+        pointer.reset();
+        hud.dispatch(InputEvent::WindowFocus(false))?;
+        hud.dispatch(InputEvent::WindowFocus(true))?;
+        let first = pointer.moved(new.logical([850.0, 530.0]));
+        assert!(matches!(
+            first,
+            InputEvent::PointerMove {
+                delta: [0.0, 0.0],
+                ..
+            }
+        ));
+        hud.dispatch(first)?;
+        hud.dispatch(pointer.moved(new.logical([900.0, 530.0])))?;
+        assert_eq!(hud.yaw, yaw);
+        Ok(())
     }
 }

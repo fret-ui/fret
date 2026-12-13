@@ -9,11 +9,13 @@ export component EditorAssetTile() {
     state asset_key: u64 = 0u64
     state label: String = ""
     state kind: String = ""
+    state selected: Bool = false
 
     AssetTile(
         asset_key: asset_key,
         label: label,
         kind_label: kind,
+        selected: selected,
         draggable: true,
         drag_kind: drag_kind,
         drag_handle: asset_key,

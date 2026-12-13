@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, iter::successors, sync::Arc};
 
 use fret_base::{CONTROL_TAGS, DraftPhase, EditKey, PartId, WriteOutcome};
 use fret_core::{
-    EditPhase, InputEvent, InputResponse, NodeId, NodeKind, PointerButton, PointerId, SeatId,
+    EditPhase, InputDeviceId, InputEvent, InputResponse, NodeId, NodeKind, PointerButton, SeatId,
     UiAction, UiTree, UiValue,
     layout::Length,
     semantics::{SemanticActionRequest, SemanticsActions},
@@ -27,7 +27,7 @@ use fret_inspector::{
 use fret_render::{Color, MaterialId};
 
 use super::{
-    Result,
+    CapturedPointer, Result,
     model::{DOCUMENT, Document, SIZE, SIZE_SOFT_LIMITS},
 };
 
@@ -48,7 +48,7 @@ pub(super) struct WorkbenchInspector {
     pin: NodeId,
     color: Option<ColorBinding>,
     previous_picker: Option<ColorPicker>,
-    sampling_press: Option<(PointerId, EyedropperRequest)>,
+    sampling_press: Option<(CapturedPointer, EyedropperRequest)>,
     material: BundleMaterialBinding,
 }
 
@@ -208,7 +208,9 @@ impl WorkbenchInspector {
     fn retire_color(&mut self, tree: &mut UiTree, store: &mut DataStore) {
         if let Some(mut color) = self.color.take() {
             self.controller.retire_color_target(color.target);
-            self.sampling_press = None;
+            if let Some((press, _)) = self.sampling_press.take() {
+                press.release(tree);
+            }
             if self.mount.is_live_node(color.popup) && tree.kind(color.popup).is_some() {
                 let _ = color.controller.close(tree, store);
                 let _ = store.set(color.open, false.into());
@@ -220,8 +222,29 @@ impl WorkbenchInspector {
     pub fn pre_dispatch(
         &mut self,
         ui: &mut HostedSurface,
+        device: InputDeviceId,
         event: &InputEvent,
-    ) -> Option<InputResponse> {
+    ) -> Result<Option<InputResponse>> {
+        if let Some((press, _)) = self.sampling_press {
+            if !self.color_is_current(&ui.tree, &ui.store) {
+                self.cancel_color(ui)?;
+            } else if !press.is_captured(&ui.tree) {
+                self.finish_sampling(ui, None)?;
+            } else {
+                // A second primary press cannot replace the current sample.
+                // Core still handles secondary cancel and other devices' presses.
+                return Ok(matches!(
+                    *event,
+                    InputEvent::PointerDown { id, button: PointerButton::Primary, .. }
+                        if press.owns(device, id)
+                )
+                .then_some(InputResponse {
+                    consumed: true,
+                    pointer_device: device,
+                    ..Default::default()
+                }));
+            }
+        }
         if let InputEvent::PointerDown {
             id,
             button: PointerButton::Primary,
@@ -234,14 +257,14 @@ impl WorkbenchInspector {
                 successors(Some(hit), |&node| ui.tree.parent(node))
                     .any(|node| node == color.controller.parts().root())
             })
+            && let Some(target) = ui.tree.find_by_key(color.popup, "color-picker-close")
+            && let Some(press) = CapturedPointer::begin(&mut ui.tree, device, id, target)
         {
-            self.sampling_press = Some((id, request));
-            return Some(InputResponse {
-                consumed: true,
-                ..Default::default()
-            });
+            // Capture on a focusable picker part so the outside press keeps the
+            // popup open while Core records the physical press and release.
+            self.sampling_press = Some((press, request));
         }
-        None
+        Ok(None)
     }
 
     pub fn semantic(&mut self, ui: &mut HostedSurface, mut request: SemanticActionRequest) -> bool {
@@ -280,41 +303,35 @@ impl WorkbenchInspector {
         event: &InputEvent,
         response: &mut InputResponse,
     ) -> Result<()> {
-        if let InputEvent::PointerUp {
-            id,
-            button: PointerButton::Primary,
-            point,
-        } = *event
-            && self
-                .sampling_press
-                .is_some_and(|(pointer, _)| pointer == id)
-        {
-            let current = self.color_is_current(&ui.tree, &ui.store);
-            if !current {
-                self.cancel_color(ui)?;
-            }
-            if let Some((_, request)) = self.sampling_press.take()
-                && let Some(color) = &mut self.color
-                && color.sample == Some(request)
-            {
-                let sample =
-                    sample_ui_fill(&ui.tree, ui.root, color.controller.parts().root(), point);
-                color
-                    .controller
-                    .resolve_eyedropper(&ui.tree, &mut ui.store, request, sample)?;
-            }
-            response.consumed = true;
-            return Ok(());
+        if self.color.is_some() && !self.color_is_current(&ui.tree, &ui.store) {
+            self.cancel_color(ui)?;
         }
-        if matches!(
-            event,
-            InputEvent::WindowFocus(false) | InputEvent::PointerCancel { .. }
-        ) {
-            self.sampling_press = None;
+        if let Some((press, _)) = self.sampling_press {
+            let device = response.pointer_device;
+            if let InputEvent::PointerUp {
+                id,
+                button: PointerButton::Primary,
+                point,
+            } = *event
+                && press.owns(device, id)
+            {
+                let point = press.released_to_owner(&ui.tree, response).then_some(point);
+                self.finish_sampling(ui, point)?;
+                response.consumed = true;
+                return Ok(());
+            }
+            if press.cancelled(event, response) || !press.is_captured(&ui.tree) {
+                self.finish_sampling(ui, None)?;
+            } else if event.pointer_id().is_some_and(|id| press.owns(device, id)) {
+                response.consumed = true;
+                return Ok(());
+            }
         }
         // A relative draft can carry a delta while the selected values still differ.
         if let InputEvent::PointerMove { id, .. } = *event
-            && let Some(capture) = ui.tree.pointer_capture(id)
+            && let Some(capture) = ui
+                .tree
+                .pointer_capture_for_device(response.pointer_device, id)
             && self.mount.is_live_node(capture.target)
             && let Some(owner) = ui.controls.part_owner(capture.target)
             && owner.part == PartId("handle")
@@ -329,13 +346,27 @@ impl WorkbenchInspector {
         {
             ui.tree.node_mut(input)?.set_text("")?;
         }
-        if self.color.is_some() && !self.color_is_current(&ui.tree, &ui.store) {
-            self.cancel_color(ui)?;
-        }
         if let Some(color) = &mut self.color {
             color
                 .controller
                 .handle_input(&mut ui.tree, &mut ui.store, ui.root, event, response)?;
+        }
+        Ok(())
+    }
+
+    fn finish_sampling(&mut self, ui: &mut HostedSurface, point: Option<[f32; 2]>) -> Result<()> {
+        if let Some((press, request)) = self.sampling_press.take() {
+            press.release(&mut ui.tree);
+            if let Some(color) = &mut self.color
+                && color.sample == Some(request)
+            {
+                let sample = point.and_then(|point| {
+                    sample_ui_fill(&ui.tree, ui.root, color.controller.parts().root(), point)
+                });
+                color
+                    .controller
+                    .resolve_eyedropper(&ui.tree, &mut ui.store, request, sample)?;
+            }
         }
         Ok(())
     }
@@ -552,6 +583,9 @@ impl WorkbenchInspector {
     }
 
     fn flush(&mut self, ui: &mut HostedSurface) -> Result<()> {
+        // A layer explicitly closed by the tree must retire its document edit
+        // before the mount can reapply the saved open value.
+        self.retire_closed_color(&mut ui.tree, &mut ui.store);
         ui.controls.flush_with_mount_deltas(
             &mut ui.tree,
             &mut ui.store,
@@ -676,6 +710,7 @@ impl WorkbenchInspector {
             ColorPickerController::attach(&mut ui.tree, &mut ui.store, &self.mount, scope, picker)?;
         controller.open(&mut ui.tree, &mut ui.store)?;
         let _ = ui.store.set(open, true.into());
+        self.flush(ui)?;
         self.color = Some(ColorBinding {
             controller,
             trigger: swatch,
@@ -686,7 +721,8 @@ impl WorkbenchInspector {
             active: false,
             sample: None,
         });
-        self.flush(ui)
+        self.retire_closed_color(&mut ui.tree, &mut ui.store);
+        Ok(())
     }
 
     fn apply_color_events(
@@ -951,7 +987,8 @@ mod tests {
     use super::super::model::{NOTE, POSITION, TINT};
     use super::*;
     use fret_core::{
-        ChangeSource, EditMode, EventKind, KeyCode, KeyStroke, Modifiers, input::PointerPhase,
+        ChangeSource, EditMode, EventKind, KeyCode, KeyStroke, Modifiers, PointerId,
+        input::{PhysicalSequenceId, PointerPhase, PointerSequenceKey},
         value::VectorChannel,
     };
     use fret_data::UiReflect;
@@ -1010,17 +1047,26 @@ mod tests {
         (*ui, inspector, document)
     }
 
-    fn pointer(ui: &mut HostedSurface, inspector: &mut WorkbenchInspector, event: InputEvent) {
-        if inspector.pre_dispatch(ui, &event).is_none() {
-            let mut response = ui.controls.dispatch(
-                &mut ui.tree,
-                &mut ui.store,
-                ui.root,
-                event.clone(),
-                Default::default(),
-            );
-            inspector.route_input(ui, &event, &mut response).unwrap();
+    fn pointer(
+        ui: &mut HostedSurface,
+        inspector: &mut WorkbenchInspector,
+        event: InputEvent,
+    ) -> InputResponse {
+        if let Some(response) = inspector
+            .pre_dispatch(ui, InputDeviceId::DEFAULT, &event)
+            .unwrap()
+        {
+            return response;
         }
+        let mut response = ui.controls.dispatch(
+            &mut ui.tree,
+            &mut ui.store,
+            ui.root,
+            event.clone(),
+            Default::default(),
+        );
+        inspector.route_input(ui, &event, &mut response).unwrap();
+        response
     }
 
     fn center(tree: &UiTree, node: NodeId) -> [f32; 2] {
@@ -1282,6 +1328,161 @@ export component Bounded() {
             );
             assert_eq!(ui.store.get(path), Some(&"Revised".into()));
             assert_eq!(document.history.undo_len(), 1);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn eyedropper_commits_only_the_stamped_device_that_pressed() -> Result<()> {
+        super::super::with_workbench_stack(|| {
+            let (mut ui, mut inspector, mut document) = opened();
+            let color = inspector.color.as_ref().unwrap();
+            let picker = color.controller.parts().root();
+            let eyedropper = ui.tree.find_by_key(color.popup, "eyedropper").unwrap();
+            let field = ui.tree.find_by_key(color.popup, "color-picker-ev").unwrap();
+            let baseline = document.targets.objects[0].tint;
+            let arm = |ui: &mut HostedSurface,
+                       inspector: &mut WorkbenchInspector,
+                       document: &mut Document|
+             -> Result<()> {
+                assert!(
+                    ui.tree
+                        .trigger(eyedropper, &EventKind::Click, ChangeSource::Mouse)
+                );
+                assert!(!inspector.drain_actions(ui, document, [])?.0);
+                assert!(inspector.color.as_ref().unwrap().sample.is_some());
+                Ok(())
+            };
+            arm(&mut ui, &mut inspector, &mut document)?;
+            let point = [550.0, 630.0];
+            let sample = sample_ui_fill(&ui.tree, ui.root, picker, point)
+                .ok_or("missing eyedropper sample")?;
+            let id = PointerId::Mouse;
+            let button = PointerButton::Primary;
+            let stamp = |device, button, serial| PointerSequenceKey {
+                device: InputDeviceId(device),
+                pointer: id,
+                button,
+                sequence: PhysicalSequenceId(serial),
+            };
+            let send = |ui: &mut HostedSurface,
+                        inspector: &mut WorkbenchInspector,
+                        key: PointerSequenceKey,
+                        event: InputEvent|
+             -> Result<InputResponse> {
+                if let Some(response) = inspector.pre_dispatch(ui, key.device, &event)? {
+                    return Ok(response);
+                }
+                let mut response = ui.controls.dispatch_for_pointer(
+                    &mut ui.tree,
+                    &mut ui.store,
+                    ui.root,
+                    event.clone(),
+                    Default::default(),
+                    (Some(key.device), Some(key)),
+                );
+                assert_eq!(response.pointer_device, key.device);
+                inspector.route_input(ui, &event, &mut response)?;
+                Ok(response)
+            };
+            let a = stamp(8, button, 8);
+            let b = stamp(9, button, 9);
+            let down = PointerPhase::Down(button).at(id, point);
+            let up = PointerPhase::Up(button).at(id, point);
+            send(&mut ui, &mut inspector, a, down.clone())?;
+            assert!(ui.tree.pointer_capture_for_device(a.device, id).is_some());
+            assert!(!inspector.drain_actions(&mut ui, &mut document, [])?.0);
+            assert!(ui.tree.pointer_capture_for_device(a.device, id).is_some());
+            for event in super::super::ignored_escape_presses() {
+                pointer(&mut ui, &mut inspector, event);
+                assert!(ui.tree.pointer_capture_for_device(a.device, id).is_some());
+            }
+            let field_point = center(&ui.tree, field);
+            let response = send(
+                &mut ui,
+                &mut inspector,
+                b,
+                PointerPhase::Down(button).at(id, field_point),
+            )?;
+            assert_eq!(response.target, Some(field));
+            send(
+                &mut ui,
+                &mut inspector,
+                b,
+                PointerPhase::Up(button).at(id, field_point),
+            )?;
+            assert_eq!(ui.tree.focused(), Some(field));
+            assert!(
+                pointer(
+                    &mut ui,
+                    &mut inspector,
+                    InputEvent::ImePreedit {
+                        text: "漢".into(),
+                        selection_utf16: None,
+                    }
+                )
+                .consumed
+            );
+            let stroke = KeyStroke::logical(KeyCode::Escape, Default::default());
+            let escape = pointer(
+                &mut ui,
+                &mut inspector,
+                InputEvent::KeyDown {
+                    stroke: stroke.clone(),
+                    repeat: false,
+                },
+            );
+            assert!(escape.ime_owned && escape.consumed);
+            assert!(ui.tree.pointer_capture_for_device(a.device, id).is_some());
+            pointer(&mut ui, &mut inspector, InputEvent::KeyUp { stroke });
+            send(&mut ui, &mut inspector, b, InputEvent::PointerCancel { id })?;
+            assert!(
+                inspector
+                    .sampling_press
+                    .is_some_and(|(press, _)| press.owns(a.device, id))
+            );
+            assert!(!inspector.drain_actions(&mut ui, &mut document, [])?.0);
+            assert_eq!(document.targets.objects[0].tint, baseline);
+            assert_eq!(document.history.undo_len(), 0);
+
+            let secondary = PointerButton::Secondary;
+            let right = stamp(a.device.0, secondary, 10);
+            let result = send(
+                &mut ui,
+                &mut inspector,
+                right,
+                PointerPhase::Down(secondary).at(id, point),
+            )?;
+            assert!(result.consumed);
+            assert!(inspector.sampling_press.is_none());
+            assert!(ui.tree.pointer_capture_for_device(a.device, id).is_none());
+            send(
+                &mut ui,
+                &mut inspector,
+                right,
+                PointerPhase::Up(secondary).at(id, point),
+            )?;
+            send(&mut ui, &mut inspector, a, up.clone())?;
+            assert!(!inspector.drain_actions(&mut ui, &mut document, [])?.0);
+            assert_eq!(document.targets.objects[0].tint, baseline);
+            assert_eq!(document.history.undo_len(), 0);
+
+            arm(&mut ui, &mut inspector, &mut document)?;
+            let a = stamp(a.device.0, button, 11);
+            send(&mut ui, &mut inspector, a, down)?;
+            assert!(ui.tree.pointer_capture_for_device(a.device, id).is_some());
+            send(&mut ui, &mut inspector, a, up)?;
+            assert!(inspector.drain_actions(&mut ui, &mut document, [])?.0);
+            assert_eq!(
+                document.targets.objects[0].tint,
+                Color {
+                    a: baseline.a,
+                    ..sample
+                }
+            );
+            assert_eq!(document.history.undo_len(), 1);
+            assert!(inspector.sampling_press.is_none());
+            assert!(ui.tree.pointer_capture_for_device(a.device, id).is_none());
             Ok(())
         })
     }
