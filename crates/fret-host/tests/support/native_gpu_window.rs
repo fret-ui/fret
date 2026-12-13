@@ -7,6 +7,10 @@ use wgpu::TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb
 use winit::dpi::PhysicalSize;
 
 use super::{HostConfig, SurfaceCoordinates, WindowOptions, clamped_pixels, configured_pixels};
+use crate::session::native_backend_tests::{
+    GPU,
+    gpu_pool::{GpuContext, wait_for_submission},
+};
 
 fn config_from_capabilities(
     caps: &wgpu::SurfaceCapabilities,
@@ -123,15 +127,18 @@ fn popup_dpi_can_change_even_when_the_platform_size_writer_is_disabled() {
 
 #[test]
 fn native_unorm_pass_matches_the_srgb_swapchain_pixel() {
-    let instance = wgpu::Instance::default();
-    let adapter = match pollster::block_on(instance.request_adapter(&Default::default())) {
-        Ok(adapter) => adapter,
+    let GpuContext {
+        adapter,
+        device,
+        queue,
+        ..
+    } = match GPU.shared_gpu() {
+        Ok(gpu) => gpu,
         Err(error) => {
             eprintln!("Native color readback requires a GPU adapter: {error}");
             return;
         }
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let golden = [43, 117, 201, 255];
     let size = PhysicalSize::new(4, 4);
@@ -204,15 +211,18 @@ fn mapped_hud_draws_inside_the_same_letterbox_used_by_input() {
             style.height = Length::Px(240.0);
         }),
     );
-    let instance = wgpu::Instance::default();
-    let adapter = match pollster::block_on(instance.request_adapter(&Default::default())) {
-        Ok(adapter) => adapter,
+    let GpuContext {
+        adapter,
+        device,
+        queue,
+        ..
+    } = match GPU.shared_gpu() {
+        Ok(gpu) => gpu,
         Err(error) => {
             eprintln!("Mapped HUD readback requires a GPU adapter: {error}");
             return;
         }
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let caps = capabilities(vec![Rgba8UnormSrgb]);
     let mut paint = PaintCache::new();
@@ -358,12 +368,7 @@ fn read_pixels<const N: usize>(
     readback.map_async(wgpu::MapMode::Read, .., move |result| {
         send.send(result).unwrap()
     });
-    device
-        .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: Some(Duration::from_secs(10)),
-        })
-        .unwrap();
+    wait_for_submission(device, Some(submission), Duration::from_secs(10));
     receive
         .recv_timeout(Duration::from_secs(10))
         .unwrap()

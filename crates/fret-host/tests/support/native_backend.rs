@@ -2,6 +2,13 @@ use fret_core::{NodeKind, NodeStyle};
 
 use super::*;
 
+#[cfg(feature = "backend-wgpu")]
+#[path = "gpu_pool.rs"]
+pub(super) mod gpu_pool;
+
+#[cfg(feature = "backend-wgpu")]
+pub(super) static GPU: gpu_pool::GpuPool = gpu_pool::GpuPool::new(Default::default);
+
 fn primary() -> HostedSurface {
     let mut tree = UiTree::new();
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
