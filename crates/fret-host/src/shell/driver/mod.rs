@@ -23,7 +23,7 @@ use fret_core::{FrameClockSample, FrameStage, InputEvent, InputResponse, UiCue};
 use fret_data::frame::{PublishedAction, SurfaceFrameInput};
 use fret_render::DrawList;
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::{WindowAttributes, WindowId};
 
@@ -37,6 +37,9 @@ use super::{
     Surfaces,
 };
 use crate::{HostWindowId, SurfaceId};
+
+// Count each command in a batch so a single large submission also yields to winit.
+pub(super) const HOST_EVENT_BUDGET: usize = 64;
 
 pub(super) struct Driver<A> {
     pub(super) session: HostSession,
@@ -1365,6 +1368,15 @@ impl<A: HostApp> Driver<A> {
 }
 
 impl<A: HostApp> Driver<A> {
+    fn drain_host_events(&mut self, event_loop: &dyn ActiveEventLoop) {
+        if let Some(mut events) = self.session.events.take() {
+            events.drain(HOST_EVENT_BUDGET, |event| {
+                self.handle_host_event(event_loop, event)
+            });
+            self.session.events = Some(events);
+        }
+    }
+
     pub(super) fn handle_host_event(&mut self, event_loop: &dyn ActiveEventLoop, event: HostEvent) {
         self.flush_mouse_motion(event_loop);
         match event {
@@ -1604,6 +1616,17 @@ impl<A: HostApp> Driver<A> {
 }
 
 impl<A: HostApp> ApplicationHandler for Driver<A> {
+    fn new_events(&mut self, event_loop: &dyn ActiveEventLoop, _cause: StartCause) {
+        if self
+            .session
+            .events
+            .as_mut()
+            .is_some_and(super::HostEventReceiver::start_tick)
+        {
+            self.drain_host_events(event_loop);
+        }
+    }
+
     fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         if self.session.fatal.is_some() || self.session.windows.contains_key(&HostWindowId::PRIMARY)
         {
@@ -1616,14 +1639,7 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
     }
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
-        while let Some(event) = self
-            .session
-            .events
-            .as_ref()
-            .and_then(|events| events.try_recv().ok())
-        {
-            self.handle_host_event(event_loop, event);
-        }
+        self.drain_host_events(event_loop);
     }
 
     fn window_event(
@@ -1647,6 +1663,16 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.refresh_popup_work_areas(event_loop, Instant::now());
         self.wait(event_loop);
+        if self
+            .session
+            .events
+            .as_mut()
+            .is_some_and(super::HostEventReceiver::finish_tick)
+        {
+            // Poll after winit has dispatched native messages. On Windows, a posted
+            // proxy wake here would take priority over pending input and paint messages.
+            event_loop.set_control_flow(ControlFlow::Poll);
+        }
         if let Some(next) = self.popup_work_area_check {
             match event_loop.control_flow() {
                 ControlFlow::Wait => event_loop.set_control_flow(ControlFlow::WaitUntil(next)),

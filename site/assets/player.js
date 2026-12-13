@@ -348,6 +348,10 @@ export class PlayerView {
     });
     ime.addEventListener('input', (event) => {
       if (event.isComposing || this.composition || /Composition/.test(event.inputType || '')) return;
+      if (event.inputType === 'insertFromPaste' || event.inputType === 'deleteByCut') {
+        ime.value = '';
+        return;
+      }
       const text = event.data ?? ime.value;
       if (text) this.player.text_commit(text);
       // Mobile keyboards can emit deletion as input without a keydown.
@@ -359,18 +363,22 @@ export class PlayerView {
       ime.value = '';
       this.syncEditor();
     });
-    ime.addEventListener('paste', (event) => {
-      if (!event.clipboardData) return;
-      event.preventDefault();
-      this.player.paste(event.clipboardData.getData('text/plain'));
+    surface.addEventListener('paste', (event) => {
+      const data = event.clipboardData;
+      if (!this.active || !data?.types.includes('text/plain')) return;
+      if (this.player.paste(data.getData('text/plain'))) {
+        event.preventDefault();
+        this.syncEditor();
+      }
     });
     for (const type of ['copy', 'cut']) {
-      ime.addEventListener(type, (event) => {
-        const text = this.player.clipboard_text();
-        if (text == null || !event.clipboardData) return;
-        event.clipboardData.setData('text/plain', text);
-        event.preventDefault();
-        if (type === 'cut') this.player.finish_cut();
+      surface.addEventListener(type, (event) => {
+        const data = event.clipboardData;
+        if (!this.active || !data) return;
+        if (this.player.copy_or_cut(type === 'cut', (text) => data.setData('text/plain', text))) {
+          event.preventDefault();
+          this.syncEditor();
+        }
       });
     }
     const blur = () => {

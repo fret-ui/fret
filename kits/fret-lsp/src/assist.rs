@@ -1495,6 +1495,7 @@ pub(crate) fn completion_kind(kind: CompletionKind) -> Item {
     match kind {
         CompletionKind::Tag | CompletionKind::Directive => Item::KEYWORD,
         CompletionKind::Property => Item::PROPERTY,
+        CompletionKind::Value => Item::ENUM_MEMBER,
         CompletionKind::Port | CompletionKind::Part | CompletionKind::Output => Item::FIELD,
         CompletionKind::Event => Item::EVENT,
         CompletionKind::Symbol(kind) => match kind {
@@ -1511,4 +1512,24 @@ pub(crate) fn completion_kind(kind: CompletionKind) -> Item {
             _ => Item::VARIABLE,
         },
     }
+}
+
+pub(crate) fn import_path_span(document: &DocumentIndex, byte: usize) -> Option<ByteSpan> {
+    let context = context(document, byte);
+    let import = ancestors(&context).find(|node| matches!(node.kind(), K::Import | K::Reexport))?;
+    let path = tokens(import)
+        .find(|token| token.kind() == K::String)
+        .or_else(|| {
+            // An unclosed string belongs to the import's line recovery node.
+            let recovery = child(import, K::ErrorNode)?;
+            tokens(&recovery)
+                .next()
+                .filter(|token| token.kind() == K::ErrorToken)
+        })?;
+    let text = path.text().strip_prefix('"')?;
+    let start = path.range().start as usize + 1;
+    let end = start + text.strip_suffix('"').unwrap_or(text).len();
+    (start..=end)
+        .contains(&byte)
+        .then_some(ByteSpan { start, end })
 }

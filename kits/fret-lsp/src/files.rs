@@ -319,6 +319,51 @@ impl Files {
             .flat_map(|edges| edges.values().map(PathBuf::as_path))
     }
 
+    pub(crate) fn import_path_candidates(&self, from: &AssetUri, prefix: &str) -> BTreeSet<String> {
+        let mut packages: BTreeMap<&str, Option<&PackageManifest>> = self
+            .builtin_manifests
+            .iter()
+            .map(|(name, manifest)| (name.as_str(), Some(manifest)))
+            .collect();
+        if let Some((base, _)) = self.disk_location(from)
+            && let Some(origin) = self.manifests.get(base)
+        {
+            let resolved = self.dependencies.get(base);
+            for name in origin.dependencies.keys() {
+                let manifest = resolved
+                    .and_then(|edges| edges.get(name))
+                    .and_then(|path| self.manifests.get(path));
+                if manifest.is_some() || !packages.contains_key(name.as_str()) {
+                    packages.insert(name, manifest);
+                }
+            }
+        }
+
+        let mut paths = BTreeSet::new();
+        for (name, manifest) in packages {
+            if name.starts_with(prefix) {
+                paths.insert(name.to_owned());
+            } else if !prefix
+                .strip_prefix(name)
+                .is_some_and(|suffix| suffix.starts_with('/'))
+            {
+                continue;
+            }
+            for export in manifest
+                .into_iter()
+                .flat_map(|manifest| manifest.exports.keys())
+            {
+                if let Some(export) = export.strip_prefix("./") {
+                    let path = format!("{name}/{export}");
+                    if path.starts_with(prefix) {
+                        paths.insert(path);
+                    }
+                }
+            }
+        }
+        paths
+    }
+
     /// Resolves imports to their physical module identity for navigation and overlays.
     pub(crate) fn resolve_import(&self, from: &AssetUri, authored: &str) -> Option<AssetUri> {
         if authored.starts_with("./") || authored.starts_with("../") {

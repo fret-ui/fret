@@ -51,10 +51,8 @@ pub use winit::icon::Icon;
 pub use winit::monitor::Fullscreen;
 pub use winit::window::{ResizeDirection, UserAttentionType, WindowLevel};
 
-use std::collections::HashMap;
-#[cfg(feature = "backend-wgpu")]
-use std::sync::Arc;
-use std::sync::mpsc;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Instant;
 
 use accesskit::TreeId;
@@ -1074,20 +1072,175 @@ records! {
 /// Sends commands and other host events to a running native session.
 #[derive(Clone, Debug)]
 pub struct HostEventProxy {
-    sender: mpsc::Sender<HostEvent>,
+    pending: Arc<Mutex<Option<PendingHostEvents>>>,
     wake: EventLoopProxy,
 }
 
+#[derive(Debug, Default)]
+struct PendingHostEvents {
+    queue: VecDeque<QueuedHostEvent>,
+    redraws: HashSet<SurfaceId>,
+    drain_scheduled: bool,
+}
+
+#[derive(Debug)]
+enum QueuedHostEvent {
+    Commands(std::vec::IntoIter<HostCommand>),
+    Event(HostEvent),
+}
+
+#[derive(Debug)]
+struct HostEventReceiver {
+    proxy: HostEventProxy,
+    drained_this_tick: bool,
+    resume_next_tick: bool,
+}
+
 impl HostEventProxy {
-    fn channel(wake: EventLoopProxy) -> (Self, mpsc::Receiver<HostEvent>) {
-        let (sender, events) = mpsc::channel();
-        (Self { sender, wake }, events)
+    fn channel(wake: EventLoopProxy) -> (Self, HostEventReceiver) {
+        let proxy = Self {
+            pending: Arc::new(Mutex::new(Some(PendingHostEvents::default()))),
+            wake,
+        };
+        let receiver = HostEventReceiver {
+            proxy: proxy.clone(),
+            drained_this_tick: false,
+            resume_next_tick: false,
+        };
+        (proxy, receiver)
     }
 
+    /// Enqueues the event in order. Redraws for a surface share one pending command.
     pub fn send_event(&self, event: HostEvent) -> Result<(), mpsc::SendError<HostEvent>> {
-        self.sender.send(event)?;
-        self.wake.wake_up();
+        let wake = {
+            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(pending) = pending.as_mut() else {
+                return Err(mpsc::SendError(event));
+            };
+            let queued = match event {
+                HostEvent::Commands(mut commands) => {
+                    if !commands.is_empty() {
+                        commands.retain(|command| match command {
+                            HostCommand::Redraw(surface) => pending.redraws.insert(*surface),
+                            _ => true,
+                        });
+                        if commands.is_empty() {
+                            return Ok(());
+                        }
+                        if commands.capacity() > commands.len().saturating_mul(2) {
+                            commands.shrink_to_fit();
+                        }
+                    }
+                    QueuedHostEvent::Commands(commands.into_iter())
+                }
+                event => QueuedHostEvent::Event(event),
+            };
+            let wake = !pending.drain_scheduled
+                && (pending.queue.is_empty() || matches!(queued, QueuedHostEvent::Event(_)));
+            pending.queue.push_back(queued);
+            wake
+        };
+        if wake {
+            self.wake.wake_up();
+        }
         Ok(())
+    }
+}
+
+impl PendingHostEvents {
+    fn take(&mut self, budget: usize) -> Option<(HostEvent, usize)> {
+        let commands: Vec<_> = match self.queue.front_mut()? {
+            QueuedHostEvent::Commands(commands) if commands.len() > budget => {
+                commands.take(budget).collect()
+            }
+            _ => match self.queue.pop_front()? {
+                QueuedHostEvent::Commands(commands) => commands.collect(),
+                QueuedHostEvent::Event(event) => return Some((event, 1)),
+            },
+        };
+        for command in &commands {
+            if let HostCommand::Redraw(surface) = command {
+                self.redraws.remove(surface);
+            }
+        }
+        let count = commands.len().max(1);
+        Some((HostEvent::Commands(commands), count))
+    }
+}
+
+impl HostEventReceiver {
+    fn take(&self, budget: usize) -> Option<(HostEvent, usize)> {
+        self.proxy
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()?
+            .take(budget)
+    }
+
+    fn start_tick(&mut self) -> bool {
+        self.drained_this_tick = false;
+        std::mem::take(&mut self.resume_next_tick)
+    }
+
+    fn drain(&mut self, mut budget: usize, mut handle: impl FnMut(HostEvent)) {
+        if std::mem::replace(&mut self.drained_this_tick, true) {
+            return;
+        }
+        if let Some(pending) = self
+            .proxy
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            pending.drain_scheduled = true;
+        }
+        while budget != 0 {
+            let Some((event, count)) = self.take(budget) else {
+                return;
+            };
+            budget -= count;
+            handle(event);
+        }
+    }
+
+    fn finish_tick(&mut self) -> bool {
+        let mut pending = self
+            .proxy
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(pending) = pending.as_mut() else {
+            return false;
+        };
+        self.resume_next_tick = !pending.queue.is_empty();
+        pending.drain_scheduled = self.resume_next_tick;
+        self.resume_next_tick
+    }
+
+    #[cfg(test)]
+    fn try_recv(&self) -> Result<HostEvent, mpsc::TryRecvError> {
+        self.take(usize::MAX)
+            .map(|(event, _)| event)
+            .ok_or(mpsc::TryRecvError::Empty)
+    }
+
+    #[cfg(test)]
+    fn try_iter(&self) -> impl Iterator<Item = HostEvent> + '_ {
+        std::iter::from_fn(|| self.try_recv().ok())
+    }
+}
+
+impl Drop for HostEventReceiver {
+    fn drop(&mut self) {
+        let pending = self
+            .proxy
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop(pending);
     }
 }
 
@@ -1371,7 +1524,7 @@ records! {
         texture_wake_revision: u64,
         #[cfg(feature = "backend-cpu")]
         cpu_display: Option<softbuffer::Context<winit::event_loop::OwnedDisplayHandle>>,
-        proxy: Option<HostEventProxy>, events: Option<mpsc::Receiver<HostEvent>>,
+        proxy: Option<HostEventProxy>, events: Option<HostEventReceiver>,
         next_window: u64, fatal: Option<HostError>,
         shutdown_deadline: Option<std::time::Instant>, exiting: bool,
         deferred_close: HashMap<HostWindowId, ClosePlan>, exit_pending: Option<Vec<ExitClose>>,
@@ -1622,5 +1775,153 @@ impl HostSession {
             events.run_app_on_demand(&mut handler)?;
             handler.session.fatal.map_or(Ok(()), Err)
         }
+    }
+}
+
+#[cfg(test)]
+mod host_event_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    use winit::event_loop::EventLoopProxyProvider;
+
+    use super::*;
+
+    #[derive(Debug, Default)]
+    struct Wakeups(AtomicUsize);
+
+    impl EventLoopProxyProvider for Wakeups {
+        fn wake_up(&self) {
+            self.0.fetch_add(1, Relaxed);
+        }
+    }
+
+    fn channel() -> (HostEventProxy, HostEventReceiver, Arc<Wakeups>) {
+        let wakeups = Arc::new(Wakeups::default());
+        let (sender, receiver) = HostEventProxy::channel(EventLoopProxy::new(wakeups.clone()));
+        (sender, receiver, wakeups)
+    }
+
+    #[test]
+    fn redraw_bursts_keep_one_pending_command_per_surface() {
+        let (sender, receiver, wakeups) = channel();
+        for _ in 0..10_000 {
+            sender
+                .send_event(HostEvent::Commands(vec![HostCommand::Redraw(
+                    SurfaceId::ROOT,
+                )]))
+                .unwrap();
+        }
+        let second = SurfaceId(2);
+        let burst = (0..10_000).map(|_| HostCommand::Redraw(second)).collect();
+        sender.send_event(HostEvent::Commands(burst)).unwrap();
+        assert_eq!(wakeups.0.load(Relaxed), 1);
+        let queued: Vec<_> = receiver.try_iter().collect();
+        let [HostEvent::Commands(first), HostEvent::Commands(last)] = queued.as_slice() else {
+            panic!("unexpected queued events: {queued:?}");
+        };
+        assert!(matches!(
+            first.as_slice(),
+            [HostCommand::Redraw(SurfaceId::ROOT)]
+        ));
+        assert!(matches!(last.as_slice(), [HostCommand::Redraw(surface)] if *surface == second));
+        assert!(last.capacity() <= 2);
+        sender
+            .send_event(HostEvent::Commands(vec![HostCommand::Redraw(second)]))
+            .unwrap();
+        assert!(receiver.try_recv().is_ok());
+        assert_eq!(wakeups.0.load(Relaxed), 2);
+        drop(receiver);
+        assert!(
+            sender
+                .send_event(HostEvent::GpuDrained(HostWindowId::PRIMARY))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn drain_splits_large_batches_and_preserves_close_and_accessibility_order() {
+        let (sender, mut receiver, wakeups) = channel();
+        let budget = driver::HOST_EVENT_BUDGET;
+        let commands = (0..budget + 1)
+            .map(|index| HostCommand::SetTitle {
+                window: HostWindowId::PRIMARY,
+                title: index.to_string(),
+            })
+            .collect();
+        sender.send_event(HostEvent::Commands(commands)).unwrap();
+        let window_id = WindowId::from_raw(42);
+        sender
+            .send_event(HostEvent::Accessibility {
+                window_id,
+                event: AccessEvent::InitialTreeRequested,
+            })
+            .unwrap();
+        let plan = ClosePlan {
+            window: HostWindowId::PRIMARY,
+            generation: 42,
+            surfaces: vec![SurfaceId::ROOT],
+        };
+        sender
+            .send_event(HostEvent::ResolveClose {
+                plan: plan.clone(),
+                decision: CloseDecision::Allow,
+            })
+            .unwrap();
+        sender
+            .send_event(HostEvent::Accessibility {
+                window_id,
+                event: AccessEvent::AccessibilityDeactivated,
+            })
+            .unwrap();
+
+        let mut delivered = Vec::new();
+        receiver.drain(budget, |event| delivered.push(event));
+        assert!(receiver.finish_tick());
+        assert_eq!(wakeups.0.load(Relaxed), 4);
+        let [HostEvent::Commands(commands)] = delivered.as_slice() else {
+            panic!("unexpected first drain: {delivered:?}");
+        };
+        assert_eq!(commands.len(), budget);
+        for (index, command) in commands.iter().enumerate() {
+            assert!(
+                matches!(command, HostCommand::SetTitle { title, .. } if *title == index.to_string())
+            );
+        }
+
+        delivered.clear();
+        assert!(receiver.start_tick());
+        receiver.drain(budget, |event| delivered.push(event));
+        assert!(matches!(delivered.as_slice(), [
+            HostEvent::Commands(last),
+            HostEvent::Accessibility { window_id: first, event: AccessEvent::InitialTreeRequested },
+            HostEvent::ResolveClose { plan: received, decision: CloseDecision::Allow },
+            HostEvent::Accessibility { window_id: second, event: AccessEvent::AccessibilityDeactivated },
+        ] if *received == plan && *first == window_id && *second == window_id
+            && matches!(last.as_slice(), [HostCommand::SetTitle { title, .. }] if *title == budget.to_string())));
+        assert!(receiver.try_recv().is_err());
+        assert!(!receiver.finish_tick());
+        assert_eq!(wakeups.0.load(Relaxed), 4);
+    }
+
+    #[test]
+    fn drain_yields_when_delivery_keeps_queueing_work() {
+        let (sender, mut receiver, wakeups) = channel();
+        let redraw = || HostEvent::Commands(vec![HostCommand::Redraw(SurfaceId::ROOT)]);
+        sender.send_event(redraw()).unwrap();
+        let mut handled = 0;
+        receiver.drain(8, |_| {
+            handled += 1;
+            sender.send_event(redraw()).unwrap();
+        });
+        assert_eq!(handled, 8);
+        receiver.drain(8, |_| panic!("second drain in the same event-loop tick"));
+        assert!(receiver.finish_tick());
+        assert!(receiver.start_tick());
+        receiver.drain(8, |_| handled += 1);
+        assert_eq!(handled, 9);
+        assert!(!receiver.finish_tick());
+        assert_eq!(wakeups.0.load(Relaxed), 1);
+        sender.send_event(redraw()).unwrap();
+        assert_eq!(wakeups.0.load(Relaxed), 2);
     }
 }

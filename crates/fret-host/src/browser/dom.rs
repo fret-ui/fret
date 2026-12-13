@@ -7,12 +7,12 @@ use fret_core::{
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{
     ClipboardEvent, DataTransfer, Element, FocusOptions, HtmlElement, HtmlTextAreaElement,
-    InputEvent, PointerEvent, ShadowRoot, ShadowRootInit, ShadowRootMode, VisualViewport,
+    InputEvent, Node, PointerEvent, ShadowRoot, ShadowRootInit, ShadowRootMode, VisualViewport,
 };
 
 use super::{
-    AriaId, AriaNode, AriaProjection, AriaProjector, BrowserCoordinates, BrowserInputPhase,
-    BrowserTextEdit, ClipboardEventData, ImeProxy, ImeProxySnapshot, dispatch_activated_clipboard,
+    AriaId, AriaProjection, AriaProjector, BrowserCoordinates, BrowserInputPhase, BrowserTextEdit,
+    ClipboardEventData, ImeProxy, ImeProxySnapshot, aria::dom_patch, dispatch_activated_clipboard,
     native_clipboard,
 };
 
@@ -20,6 +20,7 @@ use super::{
 struct DomNode {
     element: HtmlElement,
     target: OccupantId,
+    has_text: bool,
 }
 
 /// DOM endpoints for a browser surface. Use a dedicated element next to the canvas as `mount`.
@@ -162,6 +163,7 @@ impl BrowserDom {
         if !projector.is_active() {
             return Ok(());
         }
+        self.shadow()?;
         for node in &projection.nodes {
             if let Some(entry) = self.nodes.get_mut(&node.id) {
                 entry.target = node.target;
@@ -175,67 +177,25 @@ impl BrowserDom {
                 style.set_property("left", "0")?;
                 style.set_property("pointer-events", "none")?;
                 style.set_property("color", "transparent")?;
-                self.shadow()?.append_child(&element)?;
                 self.nodes.insert(
                     node.id.clone(),
                     DomNode {
                         element,
                         target: node.target,
+                        has_text: false,
                     },
                 );
             }
         }
         let mut nodes_by_target = HashMap::with_capacity(projection.nodes.len() + 1);
         let mut children: HashMap<&AriaId, Vec<String>> = HashMap::new();
-        let lookup = |id| self.element_for(id);
-        for node in projection.nodes.iter().chain(&projection.ime_proxy) {
-            if let Some(element) = lookup(&node.id) {
+        for node in dom_patch::order(&projection) {
+            if let Some(element) = self.element_for(&node.id) {
                 nodes_by_target.insert(node.target.node, element.id());
                 if let Some(parent) = &node.parent {
                     children.entry(parent).or_default().push(element.id());
                 }
             }
-        }
-        for node in &projection.nodes {
-            let element = &self.nodes[&node.id].element;
-            let style = element.style();
-            style.set_property("transform", &node.css_transform())?;
-            style.set_property("width", &format!("{}px", node.rect_css.width))?;
-            style.set_property("height", &format!("{}px", node.rect_css.height))?;
-            element.set_tab_index(if node.semantics.flags.contains(Flags::FOCUSABLE) {
-                0
-            } else {
-                -1
-            });
-            if node.semantics.role == Role::Text {
-                element.set_text_content(node.semantics.value.as_deref());
-            }
-            apply_semantics(
-                element,
-                Some(node),
-                &nodes_by_target,
-                children.get(&node.id),
-            )?;
-        }
-        if let Some(textarea) = &self.textarea {
-            apply_semantics(
-                textarea,
-                projection.ime_proxy.as_ref(),
-                &nodes_by_target,
-                None,
-            )?;
-        }
-        if let Some(element) = projection.focus.as_ref().and_then(lookup)
-            && self
-                .shadow
-                .as_ref()
-                .and_then(ShadowRoot::active_element)
-                .as_ref()
-                != Some(element.as_ref())
-        {
-            projector
-                .reconcile_focus(|| focus_element(element))
-                .transpose()?;
         }
         self.nodes.retain(|_, item| {
             let live = nodes_by_target
@@ -246,6 +206,67 @@ impl BrowserDom {
             }
             live
         });
+        for node in &projection.nodes {
+            let Some(entry) = self.nodes.get_mut(&node.id) else {
+                continue;
+            };
+            let element = &entry.element;
+            let style = element.style();
+            style.set_property("transform", &node.css_transform())?;
+            style.set_property("width", &format!("{}px", node.rect_css.width))?;
+            style.set_property("height", &format!("{}px", node.rect_css.height))?;
+            element.set_tab_index(if node.semantics.flags.contains(Flags::FOCUSABLE) {
+                0
+            } else {
+                -1
+            });
+            let has_text = node.semantics.role == Role::Text;
+            if has_text || entry.has_text {
+                element.set_text_content(node.semantics.value.as_deref().filter(|_| has_text));
+            }
+            entry.has_text = has_text;
+            dom_patch::attributes(
+                Some(&node.semantics),
+                &nodes_by_target,
+                children.get(&node.id).map_or(&[], Vec::as_slice),
+                |name, value| attribute(element, name, value),
+            )?;
+        }
+        if let Some(textarea) = &self.textarea {
+            dom_patch::attributes(
+                projection.ime_proxy.as_ref().map(|node| &node.semantics),
+                &nodes_by_target,
+                &[],
+                |name, value| attribute(textarea, name, value),
+            )?;
+        }
+        let shadow = self.shadow.as_ref().expect("initialized shadow root");
+        projector
+            .reconcile_focus(|| {
+                let order = dom_patch::order(&projection)
+                    .filter_map(|node| self.element_for(&node.id))
+                    .map(|element| AsRef::<Node>::as_ref(element).clone());
+                let focused = shadow.active_element();
+                dom_patch::reconcile_order(
+                    order,
+                    focused.as_ref().map(AsRef::as_ref),
+                    |element, next| {
+                        element.parent_node().as_ref() == Some(shadow.as_ref())
+                            && element.next_sibling().as_ref() == next
+                    },
+                    |element, next| shadow.insert_before(element, next).map(|_| ()),
+                )?;
+                if let Some(element) = projection
+                    .focus
+                    .as_ref()
+                    .and_then(|id| self.element_for(id))
+                    && shadow.active_element().as_ref() != Some(element.as_ref())
+                {
+                    focus_element(element)?;
+                }
+                Ok::<_, JsValue>(())
+            })
+            .transpose()?;
         Ok(())
     }
 
@@ -370,82 +391,4 @@ fn attribute(element: &Element, name: &str, value: Option<&str>) -> Result<(), J
         Some(value) => element.set_attribute(name, value),
         None => element.remove_attribute(name),
     }
-}
-
-fn apply_semantics(
-    element: &Element,
-    node: Option<&AriaNode>,
-    ids: &HashMap<NodeId, String>,
-    children: Option<&Vec<String>>,
-) -> Result<(), JsValue> {
-    let semantic = node.map(|node| &node.semantics);
-    let role = semantic.and_then(|semantic| match semantic.role {
-        Role::Auto | Role::Box | Role::Custom | Role::Text => None,
-        Role::MultilineTextInput => Some("textbox"),
-        Role::ScrollView | Role::Viewport => Some("group"),
-        Role::Splitter => Some("separator"),
-        role => Role::AUTHORED_NAMES
-            .iter()
-            .copied()
-            .find(|name| Role::from_name(name) == Some(role)),
-    });
-    let flag = |flag| {
-        semantic
-            .filter(|semantic| semantic.flags.contains(flag))
-            .map(|_| "true")
-    };
-    let required = semantic
-        .and_then(|semantic| semantic.properties.as_ref()?.required)
-        .map(|required| if required { "true" } else { "false" });
-    let owns = children.map(|children| children.join(" "));
-    let label = semantic.map(|semantic| {
-        semantic
-            .labelled_by_targets()
-            .filter_map(|id| ids.get(&id).map(String::as_str))
-            .collect::<Vec<_>>()
-            .join(" ")
-    });
-    let description = semantic.map(|semantic| {
-        semantic
-            .described_by_targets()
-            .filter_map(|id| ids.get(&id).map(String::as_str))
-            .collect::<Vec<_>>()
-            .join(" ")
-    });
-    for (name, value) in [
-        ("role", role),
-        (
-            "aria-label",
-            semantic.and_then(|semantic| semantic.label.as_deref()),
-        ),
-        (
-            "aria-description",
-            semantic.and_then(|semantic| semantic.description.as_deref()),
-        ),
-        (
-            "aria-labelledby",
-            label.as_deref().filter(|label| !label.is_empty()),
-        ),
-        (
-            "aria-describedby",
-            description
-                .as_deref()
-                .filter(|description| !description.is_empty()),
-        ),
-        (
-            "aria-multiline",
-            semantic
-                .filter(|semantic| semantic.role == Role::MultilineTextInput)
-                .map(|_| "true"),
-        ),
-        ("aria-disabled", flag(Flags::DISABLED)),
-        ("aria-readonly", flag(Flags::READ_ONLY)),
-        ("aria-invalid", flag(Flags::INVALID)),
-        ("aria-selected", flag(Flags::SELECTED)),
-        ("aria-required", required),
-        ("aria-owns", owns.as_deref()),
-    ] {
-        attribute(element, name, value)?;
-    }
-    Ok(())
 }

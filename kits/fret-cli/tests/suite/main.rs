@@ -20,3 +20,22 @@ mod source_commands;
 mod theme_skin;
 mod tokens;
 mod upgrade;
+
+#[test]
+fn top_level_version_flags_print_the_package_version() {
+    for flag in ["--version", "-V"] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_fret"))
+            .arg(flag)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{flag}: {output:?}");
+        assert!(output.stderr.is_empty(), "{flag}: {output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            [concat!("fret ", env!("CARGO_PKG_VERSION"))],
+        );
+    }
+}

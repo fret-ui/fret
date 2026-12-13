@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use fret_compiler::contract::BUILTIN_PROPERTY_KEYWORDS;
 use fret_data::schema::{DescriptorCatalog, OutputVisibility, TagDescriptor};
 use fret_syntax::{BuiltinDirective, SyntaxKind as K, SyntaxNode, ast::AstNode as _};
 
@@ -16,6 +17,7 @@ pub enum CompletionKind {
     Event,
     Output,
     Directive,
+    Value,
     Symbol(SymbolKind),
 }
 
@@ -316,6 +318,83 @@ fn nearest_context(index: &DocumentIndex, offset: usize) -> Option<SyntaxNode> {
         .last()
 }
 
+impl DocumentIndex {
+    /// Completes the version header or a built-in property value, with its replacement span.
+    pub fn header_or_value_completions(
+        &self,
+        byte: usize,
+        catalog: &DescriptorCatalog,
+        scope: &TagScope,
+    ) -> Option<(ByteSpan, Vec<Completion>)> {
+        const HEADER: &str = "@fret(1)";
+        let source = self.source();
+        let prefix = source.get(..byte)?;
+        let first_line = source.split(['\r', '\n']).next()?;
+        let header = first_line.trim();
+        let start = first_line.len() - first_line.trim_start().len();
+        let end = start + header.len();
+        if (start..=end).contains(&byte) && header != HEADER && HEADER.starts_with(header) {
+            return Some((
+                ByteSpan { start, end },
+                vec![Completion {
+                    label: HEADER.into(),
+                    kind: CompletionKind::Directive,
+                    detail: "Fret language version".into(),
+                }],
+            ));
+        }
+        if self.parse().revision() != Some("1") {
+            return None;
+        }
+
+        let name_character = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let name_start = prefix.trim_end_matches(name_character).len();
+        let end = source.len() - source[byte..].trim_start_matches(name_character).len();
+        let start = if source[..name_start].ends_with('.') {
+            name_start - 1
+        } else if name_start == end {
+            byte
+        } else {
+            return None;
+        };
+        let context = nearest_context(self, start)?;
+        let site = std::iter::successors(Some(&context), |node| node.parent())
+            .find(|node| matches!(node.kind(), K::Actual | K::Property))?;
+        if let Some(node) = ancestor(site, K::Node) {
+            scope.resolve(catalog, &name(node)?).ok()??;
+        }
+        let binding = child(site, K::Binding);
+        let colon = direct_tokens(binding.as_ref().unwrap_or(site))
+            .find(|token| token.kind() == K::Colon)?;
+        if !source
+            .get(colon.range().end as usize..start)?
+            .trim()
+            .is_empty()
+        {
+            return None;
+        }
+        let property = key(site)?;
+        let (property, _) = trimmed(&property);
+        let keywords = match property {
+            "w" | "h" | "size" => &["auto", "fill", "fit", "split_lead"][..],
+            _ => BUILTIN_PROPERTY_KEYWORDS
+                .iter()
+                .find_map(|&(key, cases)| (key == property).then_some(cases))?,
+        };
+        Some((
+            ByteSpan { start, end },
+            keywords
+                .iter()
+                .map(|keyword| Completion {
+                    label: format!(".{keyword}"),
+                    kind: CompletionKind::Value,
+                    detail: format!("{property} keyword"),
+                })
+                .collect(),
+        ))
+    }
+}
+
 /// CST-context completion at a UTF-16 position. Recovered and missing nodes
 /// contribute context but are never interpreted as newly authored declarations.
 pub fn complete(
@@ -327,6 +406,11 @@ pub fn complete(
     let Some(offset) = index.byte_offset(position) else {
         return Vec::new();
     };
+    if let Some((span, mut items)) = index.header_or_value_completions(offset, catalog, scope) {
+        let prefix = &index.source()[span.start..offset];
+        items.retain(|item| item.label.starts_with(prefix));
+        return items;
+    }
     use CompletionKind as C;
     use DescriptorSiteKind as D;
     let mut result = Vec::new();

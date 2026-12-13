@@ -9,7 +9,7 @@ use fret_core::{
     input::DispatchOptions,
     layout::ViewportMetrics,
     paint::PaintCache,
-    semantics::{A11yAnnouncementCursor, LiveRegion, SemanticsFlags},
+    semantics::{A11yAnnouncementCursor, A11yChange, A11yCursor, LiveRegion, SemanticsFlags},
     text::TextLayoutCache,
 };
 use fret_data::{
@@ -41,7 +41,7 @@ pub(crate) struct Session {
     pub(crate) symbols: Symbols,
     pub(crate) actions: ActionTape,
     ui: Ui,
-    exposures: Buffer<Exposure>,
+    exposures: Exposures,
     bindings: TelemetryBindings,
     packet: PacketBuilder,
     size: SurfaceSize,
@@ -70,9 +70,138 @@ struct App {
 }
 
 #[derive(Clone, Copy)]
-struct Exposure {
-    occupant: OccupantId,
-    generation: u32,
+enum Exposure {
+    Live {
+        occupant: OccupantId,
+        generation: u32,
+    },
+    Free(Option<usize>),
+}
+
+struct Exposures {
+    slots: Buffer<Exposure>,
+    by_node: ReverseIndex,
+    free: Option<usize>,
+}
+
+impl Exposures {
+    fn new(allocator: Allocator) -> Self {
+        Self {
+            slots: Buffer::new(allocator),
+            by_node: ReverseIndex::new(allocator),
+            free: None,
+        }
+    }
+
+    fn find(&self, node: NodeId) -> Option<usize> {
+        self.by_node.find(self.by_node.hash(node), |index| {
+            matches!(self.slots[index], Exposure::Live { occupant, .. } if occupant.node == node)
+        })
+    }
+
+    fn reclaim_slot(&mut self, index: usize, tree: &UiTree) {
+        if let Exposure::Live { occupant, .. } = self.slots[index]
+            && !occupant.is_live_in(tree)
+        {
+            self.by_node.remove(self.by_node.hash(occupant.node), index);
+            self.slots[index] = Exposure::Free(self.free);
+            self.free = Some(index);
+        }
+    }
+
+    fn reclaim(&mut self, tree: &UiTree, mut cursor: A11yCursor) {
+        // Removal and occupant rotation are both published by the retained tree. A lagged
+        // cursor can recover once from the live slots without scanning on every exposure.
+        if !cursor.has_pending(tree) {
+            return;
+        }
+        match cursor.pull(tree) {
+            Ok(changes) => {
+                for (node, change) in changes {
+                    if change != A11yChange::Transform
+                        && let Some(index) = self.find(node)
+                    {
+                        self.reclaim_slot(index, tree);
+                    }
+                }
+            }
+            Err(_) => {
+                for index in 0..self.slots.len() {
+                    self.reclaim_slot(index, tree);
+                }
+            }
+        }
+    }
+
+    fn expose(
+        &mut self,
+        tree: &UiTree,
+        node: NodeId,
+        issue: impl FnOnce() -> FretResult<u32>,
+    ) -> FretResult<FretNodeHandle> {
+        if tree.is_exiting_snapshot(node) {
+            return Err(FRET_ERR_STALE_HANDLE);
+        }
+        let occupant = tree.occupant_id(node).ok_or(FRET_ERR_STALE_HANDLE)?;
+        if let Some(index) = self.find(node) {
+            if let Exposure::Live {
+                occupant: previous,
+                generation,
+            } = self.slots[index]
+                && previous == occupant
+            {
+                return Ok(FretNodeHandle {
+                    id: handle_id(generation, index),
+                });
+            }
+            self.reclaim_slot(index, tree);
+        }
+        let index = self.free.unwrap_or(self.slots.len());
+        if index >= u32::MAX as usize {
+            return Err(FRET_ERR_CAPACITY);
+        }
+        if self.free.is_none() {
+            self.slots.reserve(1)?;
+        }
+        self.by_node.reserve_insert()?;
+        let generation = issue()?;
+        let entry = Exposure::Live {
+            occupant,
+            generation,
+        };
+        if let Some(Exposure::Free(next)) = self.slots.get_mut(index) {
+            self.free = *next;
+            self.slots[index] = entry;
+        } else {
+            self.slots.push_reserved(entry);
+        }
+        self.by_node.insert_reserved(self.by_node.hash(node), index);
+        Ok(FretNodeHandle {
+            id: handle_id(generation, index),
+        })
+    }
+
+    fn resolve(&self, tree: &UiTree, node: FretNodeHandle) -> FretResult<OccupantId> {
+        let (generation, index) = split_handle(node.id)?;
+        match self.slots.get(index).copied() {
+            Some(Exposure::Live {
+                occupant,
+                generation: issued,
+            }) if generation == issued
+                && occupant.is_live_in(tree)
+                && !tree.is_exiting_snapshot(occupant.node) =>
+            {
+                Ok(occupant)
+            }
+            _ => Err(FRET_ERR_STALE_HANDLE),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.slots.clear();
+        self.by_node.clear();
+        self.free = None;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -317,6 +446,17 @@ impl Ui {
 }
 
 impl Session {
+    fn track_occupants<T>(&mut self, mutate: impl FnOnce(&mut Self) -> T) -> T {
+        // Observe topology-changing operations only. Telemetry can mutate geometry without
+        // recording accessibility updates or allocating on its hot path.
+        let cursor = (!self.exposures.slots.is_empty()).then(|| self.ui.tree.subscribe_a11y());
+        let result = mutate(self);
+        if let Some(cursor) = cursor {
+            self.exposures.reclaim(&self.ui.tree, cursor);
+        }
+        result
+    }
+
     pub(crate) fn new(
         allocator: Allocator,
         desc: FretSessionDesc,
@@ -343,7 +483,7 @@ impl Session {
                 reserve(desc.action_str_capacity, 4096),
             )?,
             ui: Ui::new(direction),
-            exposures: Buffer::new(allocator),
+            exposures: Exposures::new(allocator),
             bindings: TelemetryBindings::default(),
             packet: PacketBuilder::new(allocator),
             size,
@@ -371,6 +511,10 @@ impl Session {
     }
 
     pub(crate) fn load(&mut self, asset: AppAsset<'_>) -> FretResult<()> {
+        self.track_occupants(|session| session.load_asset(asset))
+    }
+
+    fn load_asset(&mut self, asset: AppAsset<'_>) -> FretResult<()> {
         if self.ui.app.is_some() {
             return Err(FRET_ERR_BUSY);
         }
@@ -528,7 +672,7 @@ impl Session {
         }
         self.tick_telemetry();
         self.publish(false)?;
-        let consumed = self.ui.dispatch(event);
+        let consumed = self.track_occupants(|session| session.ui.dispatch(event));
         self.publish(false)?;
         Ok(consumed)
     }
@@ -614,11 +758,11 @@ impl Session {
             )
         };
         self.actions.prepare_append(1, message.len())?;
-        if !self
-            .ui
-            .controls
-            .acknowledge_write(&mut self.ui.tree, &mut self.ui.store, key, outcome)
-        {
+        if !self.track_occupants(|session| {
+            let ui = &mut session.ui;
+            ui.controls
+                .acknowledge_write(&mut ui.tree, &mut ui.store, key, outcome)
+        }) {
             return Err(FRET_ERR_STALE_HANDLE);
         }
         remove_leases(&mut self.pending, |other| other.matches(lease));
@@ -666,57 +810,11 @@ impl Session {
         node: NodeId,
         issue: impl FnOnce() -> FretResult<u32>,
     ) -> FretResult<FretNodeHandle> {
-        if self.ui.tree.is_exiting_snapshot(node) {
-            return Err(FRET_ERR_STALE_HANDLE);
-        }
-        let occupant = self
-            .ui
-            .tree
-            .occupant_id(node)
-            .ok_or(FRET_ERR_STALE_HANDLE)?;
-        if let Some(index) = self
-            .exposures
-            .iter()
-            .position(|entry| entry.occupant == occupant)
-        {
-            return Ok(FretNodeHandle {
-                id: handle_id(self.exposures[index].generation, index),
-            });
-        }
-        let index = self
-            .exposures
-            .iter()
-            .position(|entry| !entry.occupant.is_live_in(&self.ui.tree))
-            .unwrap_or(self.exposures.len());
-        if index >= u32::MAX as usize {
-            return Err(FRET_ERR_CAPACITY);
-        }
-        let generation = issue()?;
-        let entry = Exposure {
-            occupant,
-            generation,
-        };
-        if let Some(slot) = self.exposures.get_mut(index) {
-            *slot = entry;
-        } else {
-            self.exposures.push(entry)?;
-        }
-        Ok(FretNodeHandle {
-            id: handle_id(generation, index),
-        })
+        self.exposures.expose(&self.ui.tree, node, issue)
     }
 
     fn resolve(&self, node: FretNodeHandle) -> FretResult<OccupantId> {
-        let (generation, index) = split_handle(node.id)?;
-        self.exposures
-            .get(index)
-            .filter(|entry| {
-                generation == entry.generation
-                    && entry.occupant.is_live_in(&self.ui.tree)
-                    && !self.ui.tree.is_exiting_snapshot(entry.occupant.node)
-            })
-            .map(|entry| entry.occupant)
-            .ok_or(FRET_ERR_STALE_HANDLE)
+        self.exposures.resolve(&self.ui.tree, node)
     }
 
     pub(crate) fn bind_telemetry(&mut self, lane: u32, node: FretNodeHandle) -> FretResult<()> {
@@ -786,26 +884,28 @@ impl Session {
         // SAFETY: The ABI caller supplies readable descriptor bytes and provider callbacks
         // and state that remain live throughout the session and its retained snapshots.
         let (id, snapshot) = unsafe { build_virtual_window(self.rows, desc, self.max_rows)? };
-        let Some(app) = &mut self.ui.app else {
-            return self
-                .staged_rows
-                .insert(id, snapshot)
-                .map_err(virtual_adapter_status);
-        };
-        app.mount
-            .set_virtual_adapter(&mut self.ui.tree, &mut self.ui.store, &id, snapshot)
-            .map_err(|error| match error {
-                BundleError::VirtualAdapter(error) => virtual_adapter_status(error),
-                _ => FRET_ERR_ASSET,
-            })?;
-        self.ui
-            .controls
-            .reconcile_bundle(&mut self.ui.tree, &mut self.ui.store, &mut app.mount);
-        Ok(())
+        self.track_occupants(|session| {
+            let ui = &mut session.ui;
+            let Some(app) = &mut ui.app else {
+                return session
+                    .staged_rows
+                    .insert(id, snapshot)
+                    .map_err(virtual_adapter_status);
+            };
+            app.mount
+                .set_virtual_adapter(&mut ui.tree, &mut ui.store, &id, snapshot)
+                .map_err(|error| match error {
+                    BundleError::VirtualAdapter(error) => virtual_adapter_status(error),
+                    _ => FRET_ERR_ASSET,
+                })?;
+            ui.controls
+                .reconcile_bundle(&mut ui.tree, &mut ui.store, &mut app.mount);
+            Ok(())
+        })
     }
 
     fn publish(&mut self, paint: bool) -> FretResult<()> {
-        self.ui.publish(self.size, self.clock, paint)?;
+        self.track_occupants(|session| session.ui.publish(session.size, session.clock, paint))?;
         if self.suspended {
             // Cancellation closed the host leases. Drain the abandoned controller effects.
             self.ui.pending_bundle_batch = None;
@@ -1149,10 +1249,80 @@ impl A11yStream {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package};
     use fret_core::{ChangeSource, EventKind, UiValue, layout::Length};
 
     use super::*;
+
+    #[test]
+    fn node_handles_reuse_retired_slots_with_new_generations() {
+        let mut session =
+            Session::new(Allocator::default(), Default::default(), Default::default()).unwrap();
+        let root = session.ui.root;
+        let spawn = |session: &mut Session| {
+            session
+                .ui
+                .tree
+                .spawn_child(root, NodeKind::Box, NodeStyle::default())
+                .unwrap()
+        };
+        let (first, second) = (spawn(&mut session), spawn(&mut session));
+        let old = session.expose(first, || Ok(2)).unwrap();
+        let survivor = session.expose(second, || Ok(3)).unwrap();
+        assert_eq!(session.expose(first, || Err(FRET_ERR_CAPACITY)), Ok(old));
+        assert_eq!(
+            session.resolve(old),
+            session
+                .ui
+                .tree
+                .occupant_id(first)
+                .ok_or(FRET_ERR_STALE_HANDLE)
+        );
+
+        session.track_occupants(|session| session.ui.tree.retire_occupant(first).unwrap());
+        assert_eq!(session.resolve(old), Err(FRET_ERR_STALE_HANDLE));
+        assert_eq!(
+            session.expose(first, || Err(FRET_ERR_CAPACITY)),
+            Err(FRET_ERR_CAPACITY)
+        );
+        let recycled = session.expose(first, || Ok(4)).unwrap();
+        assert_eq!(split_handle(recycled.id), Ok((4, 0)));
+        assert_eq!(session.resolve(old), Err(FRET_ERR_STALE_HANDLE));
+        assert_eq!(session.resolve(recycled).unwrap().node, first);
+
+        assert!(session.track_occupants(|session| session.ui.tree.remove_subtree(first)));
+        let replacement = spawn(&mut session);
+        let current = session.expose(replacement, || Ok(5)).unwrap();
+        assert_eq!(split_handle(current.id), Ok((5, 0)));
+        assert_eq!(session.resolve(recycled), Err(FRET_ERR_STALE_HANDLE));
+        assert_eq!(session.resolve(current).unwrap().node, replacement);
+        assert_eq!(session.resolve(survivor).unwrap().node, second);
+    }
+
+    #[test]
+    fn ten_thousand_handles_register_and_resolve_in_milliseconds() {
+        let mut session =
+            Session::new(Allocator::default(), Default::default(), Default::default()).unwrap();
+        let nodes: Vec<_> = (0..10_000)
+            .map(|_| session.ui.tree.spawn(NodeKind::Box, NodeStyle::default()))
+            .collect();
+        let start = Instant::now();
+        for (index, &node) in nodes.iter().enumerate() {
+            let generation = index as u32 + 1;
+            let handle = session.expose(node, || Ok(generation)).unwrap();
+            assert_eq!(split_handle(handle.id), Ok((generation, index)));
+            assert_eq!(session.resolve(handle).unwrap().node, node);
+        }
+        for (index, &node) in nodes.iter().enumerate().rev() {
+            let handle = session.expose(node, || Err(FRET_ERR_CAPACITY)).unwrap();
+            assert_eq!(split_handle(handle.id), Ok((index as u32 + 1, index)));
+        }
+        let elapsed = start.elapsed();
+        eprintln!("10,000 handle registrations and lookups: {elapsed:?}");
+        assert!(elapsed < Duration::from_millis(750), "{elapsed:?}");
+    }
 
     #[test]
     fn frame_publication_uses_current_surface_metrics_and_flushes_the_local_write() {

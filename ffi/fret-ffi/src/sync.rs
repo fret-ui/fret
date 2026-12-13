@@ -383,20 +383,114 @@ fn encode_value(tape: &mut ActionStrings<'_>, value: &UiValue, depth: u8) -> Fre
 }
 
 #[derive(Clone, Copy)]
-struct Symbol {
-    bytes: FretTapeRange,
+struct IndexEntry {
     hash: u64,
+    index: usize,
+}
+
+/// Fallible reverse lookup for indices into ABI-owned storage. The caller resolves hash
+/// collisions against its records. Keeping the load at most one half bounds expected probes.
+pub(crate) struct ReverseIndex {
+    allocator: Allocator,
+    hasher: std::hash::RandomState,
+    buckets: Buffer<Option<IndexEntry>>,
+    len: usize,
+}
+
+impl ReverseIndex {
+    pub(crate) fn new(allocator: Allocator) -> Self {
+        Self {
+            allocator,
+            hasher: std::hash::RandomState::new(),
+            buckets: Buffer::new(allocator),
+            len: 0,
+        }
+    }
+
+    pub(crate) fn hash(&self, key: impl std::hash::Hash) -> u64 {
+        use std::hash::BuildHasher;
+        self.hasher.hash_one(key)
+    }
+
+    fn bucket(&self, hash: u64, mut matches: impl FnMut(usize) -> bool) -> Option<usize> {
+        let mask = self.buckets.len().checked_sub(1)?;
+        let mut cursor = hash as usize & mask;
+        while let Some(entry) = self.buckets[cursor] {
+            if entry.hash == hash && matches(entry.index) {
+                return Some(cursor);
+            }
+            cursor = (cursor + 1) & mask;
+        }
+        None
+    }
+
+    pub(crate) fn find(&self, hash: u64, matches: impl FnMut(usize) -> bool) -> Option<usize> {
+        self.buckets[self.bucket(hash, matches)?].map(|entry| entry.index)
+    }
+
+    pub(crate) fn reserve_insert(&mut self) -> FretResult<()> {
+        if self.len < self.buckets.len() / 2 {
+            return Ok(());
+        }
+        let capacity = self
+            .buckets
+            .len()
+            .checked_mul(2)
+            .ok_or(FRET_ERR_CAPACITY)?
+            .max(4);
+        let mut buckets = Buffer::new(self.allocator);
+        buckets.resize(capacity, None)?;
+        for entry in self.buckets.iter().flatten().copied() {
+            Self::place(&mut buckets, entry);
+        }
+        self.buckets = buckets;
+        Ok(())
+    }
+
+    fn place(buckets: &mut [Option<IndexEntry>], entry: IndexEntry) {
+        let mask = buckets.len() - 1;
+        let mut cursor = entry.hash as usize & mask;
+        while buckets[cursor].is_some() {
+            cursor = (cursor + 1) & mask;
+        }
+        buckets[cursor] = Some(entry);
+    }
+
+    pub(crate) fn insert_reserved(&mut self, hash: u64, index: usize) {
+        Self::place(&mut self.buckets, IndexEntry { hash, index });
+        self.len += 1;
+    }
+
+    pub(crate) fn remove(&mut self, hash: u64, index: usize) {
+        let Some(mut hole) = self.bucket(hash, |candidate| candidate == index) else {
+            return;
+        };
+        let mask = self.buckets.len() - 1;
+        let mut cursor = (hole + 1) & mask;
+        while let Some(entry) = self.buckets[cursor] {
+            // Move an entry back only when its probe sequence would cross the hole.
+            let home = entry.hash as usize & mask;
+            let distance = |slot: usize| slot.wrapping_sub(home) & mask;
+            if distance(hole) < distance(cursor) {
+                self.buckets[hole] = Some(entry);
+                hole = cursor;
+            }
+            cursor = (cursor + 1) & mask;
+        }
+        self.buckets[hole] = None;
+        self.len -= 1;
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.buckets.fill(None);
+        self.len = 0;
+    }
 }
 
 pub(crate) struct Symbols {
-    entries: Buffer<Symbol>,
+    entries: Buffer<FretTapeRange>,
     bytes: Buffer<u8>,
-}
-
-fn hash(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &byte| {
-        (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    })
+    index: ReverseIndex,
 }
 
 impl Symbols {
@@ -404,30 +498,29 @@ impl Symbols {
         Self {
             entries: Buffer::new(allocator),
             bytes: Buffer::new(allocator),
+            index: ReverseIndex::new(allocator),
         }
     }
 
     pub(crate) fn insert(&mut self, text: &str) -> FretResult<FretSymbolId> {
-        let digest = hash(text.as_bytes());
-        if let Some(index) = self
-            .entries
-            .iter()
-            .position(|entry| entry.hash == digest && self.bytes_of(*entry) == text.as_bytes())
-        {
+        let digest = self.index.hash(text);
+        if let Some(index) = self.index.find(digest, |index| {
+            self.bytes_of(self.entries[index]) == text.as_bytes()
+        }) {
             return Ok(FretSymbolId {
                 id: index as u32 + 1,
             });
         }
-        let id = u32::try_from(self.entries.len() + 1).map_err(|_| FRET_ERR_CAPACITY)?;
+        let index = self.entries.len();
+        let id = u32::try_from(index + 1).map_err(|_| FRET_ERR_CAPACITY)?;
         let start = self.bytes.len();
         let end = start.checked_add(text.len()).ok_or(FRET_ERR_CAPACITY)?;
         let bytes = range(start, end)?;
         self.entries.reserve(1)?;
+        self.index.reserve_insert()?;
         self.bytes.extend_from_slice(text.as_bytes())?;
-        self.entries.push(Symbol {
-            bytes,
-            hash: digest,
-        })?;
+        self.entries.push_reserved(bytes);
+        self.index.insert_reserved(digest, index);
         Ok(FretSymbolId { id })
     }
 
@@ -441,9 +534,9 @@ impl Symbols {
         Ok(unsafe { std::str::from_utf8_unchecked(self.bytes_of(*entry)) })
     }
 
-    fn bytes_of(&self, entry: Symbol) -> &[u8] {
-        let start = entry.bytes.offset as usize;
-        &self.bytes[start..start + entry.bytes.len as usize]
+    fn bytes_of(&self, entry: FretTapeRange) -> &[u8] {
+        let start = entry.offset as usize;
+        &self.bytes[start..start + entry.len as usize]
     }
 }
 
@@ -479,11 +572,7 @@ pub(crate) fn apply_patch(
             && let Some(current) = store.public_value(path)
         {
             let unchanged = match (&value, current) {
-                (PatchValue::Str(new), UiValue::Str(old)) => {
-                    new.len() == old.len()
-                        && hash(new.as_bytes()) == hash(old.as_bytes())
-                        && *new == &**old
-                }
+                (PatchValue::Str(new), UiValue::Str(old)) => *new == &**old,
                 (PatchValue::Scalar(new), old) => *new != UiValue::Null && new == old,
                 _ => false,
             };
@@ -630,5 +719,47 @@ impl Formatted {
         }
         .map_err(|_| FRET_ERR_CAPACITY)?;
         simdutf8::basic::from_utf8(&self.bytes[..self.len]).map_err(|_| FRET_ERR_INVALID_ARGUMENT)
+    }
+}
+
+#[cfg(test)]
+mod symbol_tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn reverse_index_preserves_colliding_entries_after_wrapped_deletion() {
+        let mut index = ReverseIndex::new(Allocator::default());
+        for (slot, hash) in [7, 15, 0, 7].into_iter().enumerate() {
+            index.reserve_insert().unwrap();
+            index.insert_reserved(hash, slot);
+        }
+        index.remove(7, 0);
+        assert_eq!(index.find(7, |slot| slot == 0), None);
+        assert_eq!(index.find(7, |_| true), Some(3));
+        assert_eq!(index.find(15, |_| true), Some(1));
+        assert_eq!(index.find(0, |_| true), Some(2));
+        index.remove(15, 1);
+        assert_eq!(index.find(7, |_| true), Some(3));
+        assert_eq!(index.find(0, |_| true), Some(2));
+    }
+
+    #[test]
+    fn ten_thousand_symbols_intern_and_resolve_in_milliseconds() {
+        let mut symbols = Symbols::new(Allocator::default());
+        let names: Vec<_> = (0..10_000).map(|index| format!("item.{index}")).collect();
+        let start = Instant::now();
+        for (index, name) in names.iter().enumerate() {
+            let id = symbols.insert(name).unwrap().id;
+            assert_eq!(id, index as u32 + 1);
+            assert_eq!(symbols.get(id), Ok(name.as_str()));
+        }
+        for (index, name) in names.iter().enumerate().rev() {
+            assert_eq!(symbols.insert(name).unwrap().id, index as u32 + 1);
+        }
+        let elapsed = start.elapsed();
+        eprintln!("10,000 symbol registrations and lookups: {elapsed:?}");
+        assert!(elapsed < Duration::from_millis(750), "{elapsed:?}");
     }
 }

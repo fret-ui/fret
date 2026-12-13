@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use fret_tooling::{
     EditError, Position, Source, TextEdit,
     {
-        catalog::{TagScope, load_descriptor_catalog_json},
+        catalog::{TagScope, load_descriptor_catalog_json, standard_descriptor_catalog},
         diagnostics::{SourceDiagnosticCode, projection_diagnostics, source_diagnostics},
         semantic::{
             CompletionKind, DocumentIndex, Projection, ReferenceKind, RenameError, SymbolKind,
@@ -25,6 +25,58 @@ fn projection(index: &DocumentIndex) -> Projection<'_> {
         index,
         imports: BTreeMap::new(),
     }
+}
+
+#[test]
+fn completes_the_header_and_typed_layout_values() {
+    let catalog = standard_descriptor_catalog();
+    let scope = TagScope::default();
+    for (marked, expected) in [
+        ("|", &["@fret(1)"][..]),
+        ("@|", &["@fret(1)"]),
+        ("@fr|", &["@fret(1)"]),
+        (
+            "@fret(1)\ncomponent Main() { row(w: .fi|) }",
+            &[".fill", ".fit"],
+        ),
+        (
+            "@fret(1)\ncomponent Main() { row(display: .co|) }",
+            &[".contents"],
+        ),
+        (
+            "@fret(1)\ncomponent Main() { row(align_x: .space_b|) }",
+            &[".space_between"],
+        ),
+        ("@fret(1)\ncomponent Main() { flow(dir: .r|) }", &[".row"]),
+        (
+            "@fret(1)\ncomponent Main() { scroll_view(overflow: .sc|) }",
+            &[".scroll"],
+        ),
+    ] {
+        let text = marked.replacen('|', "", 1);
+        let index = DocumentIndex::new("complete.fret", &text);
+        let position = index.position(marked.find('|').unwrap()).unwrap();
+        let items = complete(&index, &catalog, &scope, position);
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>(),
+            expected,
+            "{marked}"
+        );
+    }
+
+    let index = DocumentIndex::new(
+        "complete.fret",
+        "@fret(1)\ncomponent Card(w: String) { row() }\ncomponent Main() { Card(w: .fi) }",
+    );
+    let cursor = index.source().find(".fi").unwrap() + ".fi".len();
+    assert!(
+        index
+            .header_or_value_completions(cursor, &catalog, &scope)
+            .is_none()
+    );
 }
 
 #[test]

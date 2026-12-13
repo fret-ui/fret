@@ -11,6 +11,16 @@ use fret_render::Rect;
 
 use super::BrowserCoordinates;
 
+#[cfg(any(
+    test,
+    all(
+        target_arch = "wasm32",
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    )
+))]
+#[path = "dom_patch.rs"]
+pub(super) mod dom_patch;
+
 /// The stable key for a shadow element. A recycled slot takes the new item's key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AriaId {
@@ -68,6 +78,7 @@ pub struct AriaProjection {
     pub ime_proxy: Option<AriaNode>,
     /// Shadow element that should receive accessibility focus.
     pub focus: Option<AriaId>,
+    pub(super) ime_proxy_index: usize,
 }
 
 /// Projects retained semantics for one browser surface and manages DOM focus reconciliation.
@@ -164,6 +175,7 @@ impl AriaProjector {
                 rect_css: coordinates.css_rect(tree.visual_bounds(node).unwrap_or_default()),
             };
             if proxy {
+                projection.ime_proxy_index = projection.nodes.len();
                 projection.ime_proxy = Some(aria_node);
             } else {
                 projection.nodes.push(aria_node);
