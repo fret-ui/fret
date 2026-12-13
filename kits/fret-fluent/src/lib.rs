@@ -7,7 +7,7 @@ pub mod cldr;
 mod number;
 mod pattern;
 
-use std::{collections::HashMap, fmt, iter, slice};
+use std::{cell::Cell, collections::HashMap, fmt, iter, slice};
 
 use fluent_bundle::{
     FluentArgs, FluentError, FluentResource, FluentValue, concurrent::FluentBundle,
@@ -26,11 +26,45 @@ use unic_langid::{CharacterDirection, LanguageIdentifier, LanguageIdentifierErro
 
 pub use number::{FluentInteger, FluentUnsignedInteger};
 
-use number::{MAX_FRACTION_DIGITS, NumberRules, number_function};
+use number::resolver::{add_number_selector, rewrite_number_selectors};
+use number::{MAX_FRACTION_DIGITS, Number, NumberRules, number_function};
 use pattern::{Argument, Pattern, RenderOptions, invalid_fraction_option};
 
 /// Formats a Fluent placeable, or returns `None` to use the default formatting.
 pub type Formatter = fn(&FluentValue<'_>, &IntlLangMemoizer) -> Option<String>;
+
+// Fluent's formatter hook takes a function pointer. The render scope supplies the
+// catalog's callback and restores it when a nested render returns.
+thread_local! {
+    static ACTIVE_FORMATTER: Cell<Option<Formatter>> = const { Cell::new(None) };
+}
+
+struct FormatterScope(Option<Formatter>);
+
+impl FormatterScope {
+    fn enter(formatter: Option<Formatter>) -> Self {
+        Self(ACTIVE_FORMATTER.replace(formatter))
+    }
+}
+
+impl Drop for FormatterScope {
+    fn drop(&mut self) {
+        ACTIVE_FORMATTER.set(self.0);
+    }
+}
+
+fn format_placeable(value: &FluentValue<'_>, memoizer: &IntlLangMemoizer) -> Option<String> {
+    if let Some(formatted) = ACTIVE_FORMATTER
+        .get()
+        .and_then(|format| format(value, memoizer))
+    {
+        return Some(formatted);
+    }
+    match value {
+        FluentValue::Number(number) => Some(Number::Float(number.value).format(&number.options)),
+        _ => None,
+    }
+}
 
 type MissingKeyHandler = dyn Fn(&str, Option<&str>) + Send + Sync;
 type PatternUpdates = Vec<(Box<str>, Option<CompiledMessage>)>;
@@ -114,7 +148,7 @@ pub struct FluentCatalog {
     full_resolver: bool,
     use_isolating: bool,
     number_enabled: bool,
-    formatter_enabled: bool,
+    formatter: Option<Formatter>,
     rules: NumberRules,
     resource_count: usize,
     patterns: HashMap<Box<str>, CompiledMessage>,
@@ -174,6 +208,10 @@ impl FluentCatalog {
         };
         let mut bundle = FluentBundle::new_concurrent(vec![language]);
         bundle.add_function("NUMBER", number_function)?;
+        if full_resolver {
+            add_number_selector(&mut bundle, rules.clone())?;
+        }
+        bundle.set_formatter(Some(format_placeable));
         let mut catalog = Self {
             locale,
             direction,
@@ -181,7 +219,7 @@ impl FluentCatalog {
             full_resolver,
             use_isolating: true,
             number_enabled: true,
-            formatter_enabled: false,
+            formatter: None,
             rules,
             resource_count: 0,
             patterns: HashMap::new(),
@@ -218,12 +256,14 @@ impl FluentCatalog {
         source: String,
     ) -> Result<(FluentResource, PatternUpdates), CatalogError> {
         let index = self.resource_count;
-        let resource =
+        let parse = |source| {
             FluentResource::try_new(source).map_err(|(_, errors)| CatalogError::Parse {
                 locale: self.locale.clone(),
                 index,
                 errors,
-            })?;
+            })
+        };
+        let resource = parse(source)?;
         let mut updates = Vec::new();
         for entry in resource.entries() {
             let (key, value, attrs) = match entry {
@@ -258,6 +298,13 @@ impl FluentCatalog {
             };
             updates.push((key.into(), compiled));
         }
+        let resource = if self.full_resolver
+            && let Some(source) = rewrite_number_selectors(&resource)
+        {
+            parse(source)?
+        } else {
+            resource
+        };
         Ok((resource, updates))
     }
 
@@ -281,8 +328,7 @@ impl FluentCatalog {
 
     /// Sets a Fluent placeable formatter. A custom formatter may allocate.
     pub fn set_formatter(&mut self, formatter: Option<Formatter>) {
-        self.formatter_enabled = formatter.is_some();
-        self.bundle.set_formatter(formatter);
+        self.formatter = formatter;
     }
 
     /// Registers a host function for this catalog's Fluent patterns.
@@ -308,6 +354,9 @@ impl FluentCatalog {
         Args: Iterator<Item = (&'value str, Argument<'value>)>,
     {
         if let Some(pattern) = self.patterns.get(key).and_then(|msg| msg.pattern(attr)) {
+            let _formatter = self
+                .formatter
+                .map(|formatter| FormatterScope::enter(Some(formatter)));
             return pattern.write(
                 &|name: &str| args().find_map(|(key, argument)| (key == name).then_some(argument)),
                 out,
@@ -315,7 +364,7 @@ impl FluentCatalog {
                     rules: &self.rules,
                     use_isolating: self.use_isolating,
                     number_enabled: self.number_enabled,
-                    formatter_bundle: self.formatter_enabled.then_some(&self.bundle),
+                    formatter_bundle: self.formatter.map(|_| &self.bundle),
                 },
             );
         }
@@ -334,6 +383,7 @@ impl FluentCatalog {
             .map(|(name, argument)| (name, argument.into_fluent()))
             .collect::<FluentArgs<'_>>();
         let mut errors = Vec::new();
+        let _formatter = FormatterScope::enter(self.formatter);
         bundle.write_pattern(out, pattern, Some(&args), &mut errors)?;
         if errors.is_empty() {
             Ok(())

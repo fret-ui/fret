@@ -428,11 +428,18 @@ impl TimelineTrack {
     pub(crate) fn delete_keys(&mut self, selected: &FxHashSet<KeyId>) {
         match &mut self.content {
             TrackContent::Curve(track) => {
-                for &id in selected {
-                    if let KeyId::Curve(key) = id {
-                        track.curve.delete_key(key);
-                        track.held.remove(&key);
-                    }
+                let mut keys: Vec<_> = selected
+                    .iter()
+                    .filter_map(|&id| match id {
+                        KeyId::Curve(key) => Some((track.curve.key_index(key)?, key)),
+                        KeyId::Event(_) => None,
+                    })
+                    .collect();
+                // Deleting from the end skips shifts and reindexing for other selected keys.
+                keys.sort_unstable_by_key(|&(index, _)| std::cmp::Reverse(index));
+                for (_, key) in keys {
+                    track.curve.delete_key(key);
+                    track.held.remove(&key);
                 }
             }
             TrackContent::Events(track) => {

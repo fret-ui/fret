@@ -399,7 +399,7 @@ impl Prepared {
                 format!(
                     "{} {} writable={}",
                     path.name.ident,
-                    path.ty.signature(),
+                    path.ty.abi_signature(),
                     path.writable
                 ),
             );

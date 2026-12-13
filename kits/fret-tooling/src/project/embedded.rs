@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use fret_data::asset::{AssetBytes, AssetProvider, AssetStatus, AssetUri};
@@ -11,6 +12,11 @@ use super::{MANIFEST_FILENAME, ProjectCompilation, ProjectFiles, compile_project
 #[derive(Debug)]
 pub struct EmbeddedPackages {
     parent: PathBuf,
+    index: Arc<EmbeddedIndex>,
+}
+
+#[derive(Debug)]
+struct EmbeddedIndex {
     assets: BTreeMap<PathBuf, (AssetUri, AssetBytes, String)>,
     children: BTreeMap<PathBuf, BTreeSet<String>>,
 }
@@ -32,7 +38,6 @@ impl EmbeddedPackages {
             let package = uri
                 .package_id()
                 .ok_or_else(|| format!("{uri}: expected a package asset"))?;
-            let base = parent.join(package);
             let AssetStatus::Ready { mut bytes, .. } = provider.fetch(name) else {
                 return Err(format!("{uri}: missing embedded asset"));
             };
@@ -66,8 +71,8 @@ impl EmbeddedPackages {
                         .into(),
                 );
             }
-            let path = base.join(uri.rel_path());
-            for path in path.ancestors().take_while(|path| *path != parent) {
+            let path = Path::new(package).join(uri.rel_path());
+            for path in path.ancestors() {
                 if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
                     children
                         .entry(parent.to_owned())
@@ -79,25 +84,40 @@ impl EmbeddedPackages {
         }
         Ok(Self {
             parent: parent.to_owned(),
-            assets,
-            children,
+            index: Arc::new(EmbeddedIndex { assets, children }),
         })
     }
 
+    /// Projects the same immutable assets beneath another compiler lookup directory.
+    pub fn at(&self, parent: &Path) -> Self {
+        Self {
+            parent: parent.to_owned(),
+            index: Arc::clone(&self.index),
+        }
+    }
+
     pub fn read(&self, file: &Path) -> Option<Vec<u8>> {
-        Some(self.assets.get(file)?.1.as_ref().to_vec())
+        Some(self.asset(file)?.1.as_ref().to_vec())
     }
 
     pub fn list(&self, path: &Path) -> impl Iterator<Item = &String> {
-        self.children.get(path).into_iter().flatten()
+        path.strip_prefix(&self.parent)
+            .ok()
+            .and_then(|relative| self.index.children.get(relative))
+            .into_iter()
+            .flatten()
     }
 
     pub fn uri(&self, file: &Path) -> Option<&AssetUri> {
-        Some(&self.assets.get(file)?.0)
+        Some(&self.asset(file)?.0)
     }
 
     pub fn origin(&self, file: &Path) -> Option<&str> {
-        Some(&self.assets.get(file)?.2)
+        Some(&self.asset(file)?.2)
+    }
+
+    fn asset(&self, file: &Path) -> Option<&(AssetUri, AssetBytes, String)> {
+        self.index.assets.get(file.strip_prefix(&self.parent).ok()?)
     }
 
     /// Compiles a specific source (or its public facade) as the entry of a preview App.
@@ -116,7 +136,7 @@ impl EmbeddedPackages {
         };
         let mut manifest: toml::Table = parse_table(uri, &bytes)?;
         let entry = if uri.rel_path().starts_with("src/")
-            && self.assets.contains_key(&root.join(uri.rel_path()))
+            && self.uri(&root.join(uri.rel_path())).is_some()
         {
             uri.rel_path()
         } else {

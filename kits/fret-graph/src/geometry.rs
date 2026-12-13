@@ -219,12 +219,13 @@ impl GraphGeometry {
         to: PortRef,
         replacing: Option<EdgeId>,
     ) -> Option<WireGeometry> {
-        let [source, target] = [snapshot.node(from.node)?, snapshot.node(to.node)?];
+        let (source, from_port) = snapshot.node_port(from)?;
+        let (target, to_port) = snapshot.node_port(to)?;
         if !node_visible(snapshot, source) || !node_visible(snapshot, target) {
             return None;
         }
-        let start = port_anchor(source, snapshot.port(from)?);
-        let end = port_anchor(target, snapshot.port(to)?);
+        let start = port_anchor(source, from_port);
+        let end = port_anchor(target, to_port);
         let cubic = if from.node == to.node {
             loop_between(start, end, node_rect(source))
         } else {

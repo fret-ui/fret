@@ -501,6 +501,137 @@ fn host_supplied_fraction_digits_are_bounded_in_both_formatting_paths() {
 }
 
 #[test]
+fn number_rounds_and_pads_in_both_resolvers() {
+    let source = r#"
+empty = { "" }
+fast = { NUMBER($number, minimumFractionDigits: 2, maximumFractionDigits: 2) }
+full = { empty }{ NUMBER($number, minimumFractionDigits: 2, maximumFractionDigits: 2) }
+zero = { NUMBER($number, minimumFractionDigits: 0, maximumFractionDigits: 0) }
+literal = { NUMBER(9.995, maximumFractionDigits: 2) }
+literal_unpadded = { NUMBER(9.995, minimumFractionDigits: 0, maximumFractionDigits: 2) }
+"#;
+    let mut catalog = FluentCatalog::with_full_resolver("en", [source]).unwrap();
+    catalog.set_use_isolating(false);
+    let localizer = FluentLocalizer::new(catalog);
+    let mut out = String::with_capacity(64);
+    for (number, expected, integer) in [
+        (UiValue::F64(1.234), "1.23", "1"),
+        (UiValue::F64(-1.235), "-1.24", "-1"),
+        (UiValue::F64(9.995), "10.00", "10"),
+        (UiValue::F64(-99.999), "-100.00", "-100"),
+        (UiValue::F64(-0.005), "-0.01", "-0"),
+        (UiValue::F64(2.5), "2.50", "3"),
+        (UiValue::F64(-2.5), "-2.50", "-3"),
+        (UiValue::F64(0.0), "0.00", "0"),
+        (
+            UiValue::I64(i64::MIN),
+            "-9223372036854775808.00",
+            "-9223372036854775808",
+        ),
+        (
+            UiValue::U64(u64::MAX),
+            "18446744073709551615.00",
+            "18446744073709551615",
+        ),
+    ] {
+        let args = [("number", number)];
+        assert_eq!(render(&localizer, message("full"), &args), expected);
+        for (key, expected) in [("fast", expected), ("zero", integer)] {
+            out.clear();
+            let measured = allocation_counter::measure(|| {
+                write(&localizer, message(key), &args, &mut out).unwrap();
+            });
+            assert_eq!(measured.count_total, 0);
+            assert_eq!(out, expected);
+        }
+    }
+    assert_eq!(render(&localizer, message("literal"), &[]), "10.00");
+    assert_eq!(render(&localizer, message("literal_unpadded"), &[]), "10");
+}
+
+#[test]
+fn number_selectors_use_rounded_and_padded_precision_in_both_resolvers() {
+    let source = r#"
+whole = { NUMBER($number, maximumFractionDigits: 0) ->
+    [one] { NUMBER($number, maximumFractionDigits: 0) } item
+   *[other] { NUMBER($number, maximumFractionDigits: 0) } items
+}
+padded = { NUMBER($number, minimumFractionDigits: 2, maximumFractionDigits: 1) ->
+    [one] { NUMBER($number, minimumFractionDigits: 2, maximumFractionDigits: 1) } item
+   *[other] { NUMBER($number, minimumFractionDigits: 2, maximumFractionDigits: 1) } items
+}
+exact = { NUMBER($number) ->
+    [9007199254740992] Even
+    [9007199254740993] Odd
+   *[other] Other
+}
+full-whole = { whole }
+full-padded = { padded }
+full-exact = { exact }
+"#;
+    let mut catalog = FluentCatalog::with_full_resolver("en", [source]).unwrap();
+    catalog.set_use_isolating(false);
+    let localizer = FluentLocalizer::new(catalog);
+    let mut out = String::with_capacity(32);
+    for (key, number, expected) in [
+        ("whole", UiValue::F64(1.2), "1 item"),
+        ("whole", UiValue::F64(0.9), "1 item"),
+        ("padded", UiValue::F64(0.96), "1.0 items"),
+        ("exact", UiValue::I64(9_007_199_254_740_992), "Even"),
+        ("exact", UiValue::U64(9_007_199_254_740_993), "Odd"),
+    ] {
+        let args = [("number", number)];
+        out.clear();
+        let measured = allocation_counter::measure(|| {
+            write(&localizer, message(key), &args, &mut out).unwrap();
+        });
+        assert_eq!(measured.bytes_total, 0, "{key}");
+        assert_eq!(measured.count_total, 0, "{key}");
+        assert_eq!(out, expected, "{key}");
+        let reference = format!("full-{key}");
+        assert_eq!(
+            render(&localizer, message(&reference), &args),
+            expected,
+            "{reference}"
+        );
+    }
+}
+
+#[test]
+fn number_passes_the_original_value_and_options_to_custom_formatters() {
+    fn formatter<M: MemoizerKind>(value: &FluentValue<'_>, _: &M) -> Option<String> {
+        let FluentValue::Number(number) = value else {
+            return None;
+        };
+        assert_eq!(number.options.maximum_fraction_digits, Some(2));
+        (number.value < 0.0).then(|| format!("custom {}", number.value))
+    }
+    let mut catalog = FluentCatalog::with_full_resolver(
+        "en",
+        [
+            "empty = { \"\" }\nfast = { NUMBER($number, maximumFractionDigits: 2) }\n\
+             full = { empty }{ NUMBER($number, maximumFractionDigits: 2) }",
+        ],
+    )
+    .unwrap();
+    catalog.set_use_isolating(false);
+    catalog.set_formatter(Some(formatter));
+    let localizer = FluentLocalizer::new(catalog);
+    for key in ["fast", "full"] {
+        for (number, expected) in [(-1.235, "custom -1.235"), (1.235, "1.24")] {
+            assert_eq!(
+                render(
+                    &localizer,
+                    message(key),
+                    &[("number", UiValue::F64(number))]
+                ),
+                expected,
+            );
+        }
+    }
+}
+
+#[test]
 fn formatter_and_isolating_apply_to_both_paths() {
     fn formatter<M: MemoizerKind>(value: &FluentValue<'_>, _: &M) -> Option<String> {
         match value {

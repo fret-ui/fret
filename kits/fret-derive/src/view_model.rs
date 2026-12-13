@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{Data, DeriveInput, Error, Fields, Ident, Index, LitStr, Path, Result, ext::IdentExt};
+use syn::{Data, DeriveInput, Error, Fields, Ident, LitStr, Path, Result, ext::IdentExt};
 
 pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
     let Data::Struct(model) = &input.data else {
@@ -49,10 +49,10 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         }
         let path = LitStr::new(&path, alias.span());
         let ty = &field.ty;
-        let index = Index::from(slots.len());
-        slots.push(quote!(::core::option::Option<(#data::PathKey<#ty>, #ty)>));
+        let slot = format_ident!("field_{}", slots.len());
+        slots.push(quote!(#slot: ::core::option::Option<(#data::PathKey<#ty>, #ty)>));
         fields.push(quote! {
-            changed += __fret_sync_field(store, &mut previous.fields.#index, #path, &self.#member)?
+            changed += __fret_sync_field(store, &mut previous.#slot, #path, &self.#member)?
                 as ::core::primitive::usize;
         });
         let extern_type = quote!(__FretExternType::<#ty, {
@@ -74,7 +74,7 @@ pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         #[derive(::core::default::Default, ::core::fmt::Debug)]
         #visibility struct #snapshot {
             store: ::core::option::Option<#data::store::StoreId>,
-            fields: (#(#slots,)*),
+            #(#slots,)*
         }
 
         const _: () = {

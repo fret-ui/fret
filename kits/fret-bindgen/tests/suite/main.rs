@@ -12,4 +12,5 @@ mod push_constants;
 mod support;
 mod symbol_index;
 mod typed;
+pub mod wide_tuples;
 mod write_if_changed;

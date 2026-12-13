@@ -462,6 +462,75 @@ fn time_picker_steps_wrap_or_clamp_and_projects_bounded_slots() {
 }
 
 #[test]
+fn default_midnight_clamps_use_the_visible_precision_and_preserve_external_values() {
+    for (show_seconds, segment, ceiling) in [
+        (false, TimeSegment::Minute, time(23, 59, 0)),
+        (true, TimeSegment::Second, time(23, 59, 59)),
+    ] {
+        let options = TimePickerOptions {
+            format: TimeFormatSpec {
+                show_seconds,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut picker = TimePickerState::new(ceiling, options.clone()).unwrap();
+        assert!(picker.set_active_segment(segment));
+        picker.step(true);
+        assert_eq!(picker.displayed(), ceiling);
+        let with_hidden_precision = if show_seconds {
+            Time::constant(23, 59, 58, 123)
+        } else {
+            Time::constant(23, 58, 29, 123)
+        };
+        let precise_ceiling = if show_seconds {
+            Time::constant(23, 59, 59, 123)
+        } else {
+            Time::constant(23, 59, 29, 123)
+        };
+        picker.sync_external(with_hidden_precision);
+        for _ in 0..2 {
+            picker.step(true);
+            assert_eq!(picker.displayed(), precise_ceiling);
+        }
+        picker.sync_external(Time::MAX);
+        assert_eq!(picker.value(), Time::MAX);
+        picker.step(true);
+        assert_eq!(picker.displayed(), Time::MAX);
+        picker.sync_external(Time::MIN);
+        picker.step(false);
+        assert_eq!(picker.displayed(), Time::MIN);
+
+        let mut wrapping = TimePickerState::new(
+            ceiling,
+            TimePickerOptions {
+                step_policy: TimeStepPolicy::Wrap,
+                ..options.clone()
+            },
+        )
+        .unwrap();
+        assert!(wrapping.set_active_segment(segment));
+        wrapping.step(true);
+        assert_eq!(wrapping.displayed(), Time::MIN);
+        wrapping.step(false);
+        assert_eq!(wrapping.displayed(), ceiling);
+
+        let explicit = Time::constant(23, 59, 59, 42);
+        let mut bounded = TimePickerState::new(
+            ceiling,
+            TimePickerOptions {
+                max_time: Some(explicit),
+                ..options
+            },
+        )
+        .unwrap();
+        assert!(bounded.set_active_segment(segment));
+        bounded.step(true);
+        assert_eq!(bounded.displayed(), explicit);
+    }
+}
+
+#[test]
 fn blur_keeps_structured_range_errors_until_correction_or_explicit_revert() {
     let mut picker = DatePickerState::new(
         CalendarState::new(

@@ -323,7 +323,7 @@ impl TimePickerState {
             };
             return self.stage(next, commit);
         }
-        let (min, max) = self.bounds();
+        let (min, max) = self.editing_bounds(time);
         let next = if forward {
             time.checked_add(duration)
         } else {
@@ -459,8 +459,8 @@ impl TimePickerState {
         self.reset_digits();
         let segment = self.active;
         let time = self.displayed();
-        let (min, max) = self.bounds();
         let (first, last) = self.segment_limits(segment);
+        let (min, max) = self.editing_bounds(time);
         // Search the segment in display order. At a time bound, smaller units
         // may need to move while the chosen value and larger units stay fixed.
         let next = (first..=last)
@@ -490,6 +490,15 @@ impl TimePickerState {
             self.options.min_time.unwrap_or(Time::MIN),
             self.options.max_time.unwrap_or(Time::MAX),
         )
+    }
+
+    fn editing_bounds(&self, displayed: Time) -> (Time, Time) {
+        let (min, _) = self.bounds();
+        let max = self
+            .options
+            .max_time
+            .unwrap_or_else(|| self.options.format.last_editable_time(displayed).max(min));
+        (min, max)
     }
 
     pub(crate) fn slot_allowed(&self, time: Time) -> bool {
@@ -523,16 +532,16 @@ impl TimePickerState {
         value: i8,
         commit: bool,
     ) -> PickerUpdate<Time> {
-        let Some(time) = self.with_segment(time, segment, value) else {
+        let Some(candidate) = self.with_segment(time, segment, value) else {
             return PickerUpdate::ignored();
         };
-        let (min, max) = self.bounds();
+        let (min, max) = self.editing_bounds(time);
         // The composite owns validation and can present an out-of-range draft
         // on its time segments before accepting a new civil date and time.
         let draft = if self.edit.is_embedded() {
-            time
+            candidate
         } else {
-            time.clamp(min, max)
+            candidate.clamp(min, max)
         };
         self.stage(draft, commit)
     }

@@ -337,10 +337,10 @@ async fn package_and_public_subpath_imports_cannot_rename_sibling_exports() {
     let (_directory, root) = temp_workspace();
     fs::write(
         root.join("fret.toml"),
-        "[workspace]\nmembers = ['settings', 'widgets']\n",
+        "[workspace]\nmembers = ['settings', 'widgets']\n[workspace.lints]\nunused_dependency = 'deny'\n",
     )
     .unwrap();
-    let manifest = "[package]\nname = 'widgets'\nrole = 'library'\nversion = '1.0.0'\n[exports]\n'.' = 'src/card.fret'\n'./panel.fret' = 'src/panel.fret'\n";
+    let manifest = "[package]\nname = 'widgets'\nrole = 'library'\nversion = '1.0.0'\n[exports]\n'.' = 'src/card.fret'\n'./panel.fret' = 'src/panel.fret'\n[lints]\nworkspace = true\n";
     let card = "@fret(1)\nexport component Card() { row() }\n";
     let panel = "@fret(1)\nexport component Panel() { col() }\n";
     package(
@@ -351,7 +351,7 @@ async fn package_and_public_subpath_imports_cannot_rename_sibling_exports() {
     let main = "@fret(1)\nimport { Card } from \"widgets\"\nimport { Panel } from \"widgets/panel.fret\"\nexport component Main() { col { Card(); Panel() } }\n";
     package(
         &root.join("settings"),
-        &format!("{APP_MANIFEST}[dependencies]\nwidgets = '^1'\n"),
+        &format!("{APP_MANIFEST}[dependencies]\nwidgets = '^1'\n[lints]\nworkspace = true\n"),
         &[("main.fret", main)],
     );
     let entry = uri(&root.join("settings/src/main.fret"));

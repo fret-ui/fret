@@ -8,6 +8,8 @@ use fluent_bundle::{
 use intl_memoizer::{IntlLangMemoizer, concurrent};
 use intl_pluralrules::{PluralCategory, PluralRules, operands::PluralOperands};
 
+pub(crate) mod resolver;
+
 pub(crate) const MAX_FRACTION_DIGITS: usize = 20;
 
 fn bounded_fraction_digits(digits: Option<usize>) -> Option<usize> {
@@ -17,6 +19,14 @@ fn bounded_fraction_digits(digits: Option<usize>) -> Option<usize> {
 pub(crate) fn bound_fraction_options(options: &mut FluentNumberOptions) {
     options.minimum_fraction_digits = bounded_fraction_digits(options.minimum_fraction_digits);
     options.maximum_fraction_digits = bounded_fraction_digits(options.maximum_fraction_digits);
+}
+
+fn fraction_digits(options: &FluentNumberOptions) -> (usize, Option<usize>) {
+    let maximum = bounded_fraction_digits(options.maximum_fraction_digits);
+    let minimum = bounded_fraction_digits(options.minimum_fraction_digits)
+        .unwrap_or(0)
+        .min(maximum.unwrap_or(MAX_FRACTION_DIGITS));
+    (minimum, maximum)
 }
 
 /// An integer argument too wide for Fluent's `f64` number representation.
@@ -45,12 +55,7 @@ impl FluentType for FluentInteger {
 
 impl FluentInteger {
     fn format(&self) -> String {
-        let mut out = self.value.to_string();
-        if let Some(digits) = bounded_fraction_digits(self.options.minimum_fraction_digits) {
-            out.push('.');
-            out.extend(std::iter::repeat_n('0', digits));
-        }
-        out
+        Number::Integer(self.value).format(&self.options)
     }
 }
 
@@ -80,12 +85,7 @@ impl FluentType for FluentUnsignedInteger {
 
 impl FluentUnsignedInteger {
     fn format(&self) -> String {
-        let mut out = self.value.to_string();
-        if let Some(digits) = bounded_fraction_digits(self.options.minimum_fraction_digits) {
-            out.push('.');
-            out.extend(std::iter::repeat_n('0', digits));
-        }
-        out
+        Number::Unsigned(self.value).format(&self.options)
     }
 }
 
@@ -126,6 +126,13 @@ pub(crate) enum Number {
 }
 
 impl Number {
+    pub(crate) fn format(self, options: &FluentNumberOptions) -> String {
+        let mut out = String::new();
+        self.write(&mut out, options)
+            .expect("the decimal buffer holds any f64");
+        out
+    }
+
     pub(crate) fn into_fluent(self, mut options: FluentNumberOptions) -> FluentValue<'static> {
         bound_fraction_options(&mut options);
         match self {
@@ -146,30 +153,32 @@ impl Number {
         out: &mut impl fmt::Write,
         options: &FluentNumberOptions,
     ) -> fmt::Result {
-        match self {
-            Self::Integer(number) => write!(out, "{number}")?,
-            Self::Unsigned(number) => write!(out, "{number}")?,
-            Self::Float(number) => write!(out, "{number}")?,
-        }
-        if let Some(digits) = bounded_fraction_digits(options.minimum_fraction_digits) {
-            let padding = match self {
-                Self::Float(number) => {
-                    let mut buffer = DecimalBuffer::default();
-                    visible_fraction(buffer.format(number)?).map_or_else(
-                        || out.write_char('.').map(|()| digits),
-                        |fraction| Ok(digits.saturating_sub(fraction.len())),
-                    )?
-                }
-                Self::Integer(_) | Self::Unsigned(_) => {
-                    out.write_char('.')?;
-                    digits
-                }
-            };
-            for _ in 0..padding {
-                out.write_char('0')?;
+        let (minimum, maximum) = fraction_digits(options);
+        let fraction = match self {
+            Self::Integer(number) => {
+                write!(out, "{number}")?;
+                None
             }
+            Self::Unsigned(number) => {
+                write!(out, "{number}")?;
+                None
+            }
+            Self::Float(number) if !number.is_finite() || (minimum == 0 && maximum.is_none()) => {
+                return write!(out, "{number}");
+            }
+            Self::Float(number) => {
+                let mut buffer = DecimalBuffer::default();
+                let decimal = buffer.rounded(number, maximum)?;
+                out.write_str(decimal)?;
+                decimal.split_once('.').map(|(_, fraction)| fraction.len())
+            }
+        };
+        let padding = minimum.saturating_sub(fraction.unwrap_or(0));
+        if padding > 0 && fraction.is_none() {
+            out.write_char('.')?;
         }
-        Ok(())
+        const ZEROS: &str = "00000000000000000000";
+        out.write_str(&ZEROS[..padding])
     }
 
     pub(crate) fn matches(self, key: Self) -> bool {
@@ -199,9 +208,11 @@ impl Number {
         rules: &PluralRules,
         options: &FluentNumberOptions,
     ) -> Option<PluralCategory> {
+        let (minimum, maximum) = fraction_digits(options);
         let mut operands = match self {
             Self::Integer(number) => PluralOperands::from(number.unsigned_abs()),
             Self::Unsigned(number) => PluralOperands::from(number),
+            Self::Float(number) if !number.is_finite() => return None,
             Self::Float(number) if number.fract() == 0.0 => {
                 let absolute = number.abs();
                 let integer = if absolute < U64_LIMIT {
@@ -216,18 +227,14 @@ impl Number {
             }
             Self::Float(number) => {
                 let mut buffer = DecimalBuffer::default();
-                PluralOperands::try_from(buffer.format(number).ok()?).ok()?
+                PluralOperands::try_from(buffer.rounded(number, maximum).ok()?).ok()?
             }
         };
-        if let Some(digits) = bounded_fraction_digits(options.minimum_fraction_digits)
-            && digits > operands.v
-        {
-            if operands.f != 0 {
-                operands.f = operands
-                    .f
-                    .checked_mul(10_u64.checked_pow((digits - operands.v).try_into().ok()?)?)?;
-            }
-            operands.v = digits;
+        if minimum > operands.v {
+            let padded = u128::from(operands.f) * 10_u128.pow((minimum - operands.v) as u32);
+            operands.f = u64::try_from(padded)
+                .unwrap_or_else(|_| CLDR_PERIOD + (padded % u128::from(CLDR_PERIOD)) as u64);
+            operands.v = minimum;
         }
         rules.select(operands).ok()
     }
@@ -239,6 +246,10 @@ pub(crate) struct NumericLiteral {
 }
 
 impl NumericLiteral {
+    pub(crate) fn matches(&self, number: Number, options: &FluentNumberOptions) -> bool {
+        self.options == *options && self.number.matches(number)
+    }
+
     pub(crate) fn parse(value: &str) -> Option<Self> {
         if let Ok(integer) = value.parse::<i64>()
             && (integer != 0 || !value.starts_with('-'))
@@ -266,9 +277,9 @@ impl NumericLiteral {
 
 const U64_LIMIT: f64 = u64::MAX as f64;
 
-/// CLDR 37's generated rules compare `i` with small constants or take its
-/// residue modulo a divisor of one million. For larger integers, keep `i`
-/// beyond every literal range and preserve all of those residues.
+/// CLDR 37's generated rules compare `i` and `f` with small constants or take
+/// their residues modulo divisors of one million. When an operand cannot fit,
+/// keep it beyond every literal range and preserve all of those residues.
 const CLDR_PERIOD: u64 = 1_000_000;
 
 const DISPLAY_CAPACITY: usize = 384;
@@ -288,15 +299,74 @@ impl DecimalBuffer {
         let len = DISPLAY_CAPACITY - remaining.len();
         str::from_utf8(&self.0[..len]).map_err(|_| fmt::Error)
     }
+
+    fn rounded(&mut self, number: f64, maximum: Option<usize>) -> Result<&str, fmt::Error> {
+        let decimal = self.format(number)?;
+        let len = decimal.len();
+        let Some((whole, fraction)) = decimal.split_once('.') else {
+            return str::from_utf8(&self.0[..len]).map_err(|_| fmt::Error);
+        };
+        let Some(digits) = maximum.filter(|&digits| digits < fraction.len()) else {
+            return str::from_utf8(&self.0[..len]).map_err(|_| fmt::Error);
+        };
+        let point = whole.len();
+        let round_up = self.0[point + 1 + digits] >= b'5';
+        let mut end = if digits == 0 {
+            point
+        } else {
+            point + 1 + digits
+        };
+        if round_up {
+            let sign = usize::from(self.0[0] == b'-');
+            if !round_decimal_up(&mut self.0[sign..end]) {
+                self.0.copy_within(sign..end, sign + 1);
+                self.0[sign] = b'1';
+                end += 1;
+            }
+        }
+        if digits > 0 {
+            while self.0[end - 1] == b'0' {
+                end -= 1;
+            }
+            if self.0[end - 1] == b'.' {
+                end -= 1;
+            }
+        }
+        str::from_utf8(&self.0[..end]).map_err(|_| fmt::Error)
+    }
 }
 
-fn visible_fraction(decimal: &str) -> Option<&str> {
-    decimal.split_once('.').map(|(_, fraction)| fraction)
+fn round_decimal_up(digits: &mut [u8]) -> bool {
+    for digit in digits.iter_mut().rev() {
+        match *digit {
+            b'.' => {}
+            b'9' => *digit = b'0',
+            _ => {
+                *digit += 1;
+                return true;
+            }
+        }
+    }
+    false
 }
 
+#[derive(Clone)]
 pub(crate) struct NumberRules {
     pub(crate) cardinal: PluralRules,
     pub(crate) ordinal: PluralRules,
+}
+
+pub(crate) fn plural_keyword(name: &str) -> Option<PluralCategory> {
+    use PluralCategory::*;
+    match name {
+        "zero" => Some(ZERO),
+        "one" => Some(ONE),
+        "two" => Some(TWO),
+        "few" => Some(FEW),
+        "many" => Some(MANY),
+        "other" => Some(OTHER),
+        _ => None,
+    }
 }
 
 impl NumberRules {

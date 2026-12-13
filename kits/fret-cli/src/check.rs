@@ -295,26 +295,19 @@ fn inspect_package(
         .any(|item| item.severity == Severity::Error)
     {
         let needs_manifest = schema.is_some() || entry.is_some() || policy.is_some();
-        let result = package.blueprint().and_then(|blueprint| {
-            blueprint
-                .map(|blueprint| {
-                    let compiled = blueprint.compile(catalog.tags())?;
-                    let manifest = needs_manifest
-                        .then(|| {
-                            entry.map_or_else(
-                                || compiled.manifest_all(),
-                                |name| compiled.manifest(name),
-                            )
-                        })
-                        .transpose()?;
-                    Ok(manifest)
+        let result = package.checked_module().and_then(|module| {
+            module
+                .filter(|_| needs_manifest)
+                .map(|module| {
+                    entry.map_or_else(|| module.manifest_all(), |name| module.manifest(name))
                 })
                 .transpose()
+                .map_err(std::sync::Arc::new)
         });
         match result {
             Ok(manifest) => {
                 if let Some(schema) = &mut schema {
-                    schema.add_project(&package, manifest.flatten().as_ref())?;
+                    schema.add_project(&package, manifest.as_ref())?;
                 }
             }
             Err(error) => diagnostics.extend(check_error_with_file_uris(

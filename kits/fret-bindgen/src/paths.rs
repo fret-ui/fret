@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use fret_data::patch::CompiledModule;
 
@@ -17,10 +17,10 @@ pub(super) enum PathType {
 }
 
 impl PathType {
-    pub fn signature(&self) -> &str {
+    pub fn abi_signature(&self) -> Cow<'_, str> {
         match self {
-            Self::Stored(ty) => ty,
-            Self::Schema(codec) => &codec.signature,
+            Self::Stored(ty) => Cow::Borrowed(ty),
+            Self::Schema(codec) => Cow::Owned(codec.abi_signature()),
         }
     }
 

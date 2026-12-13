@@ -66,14 +66,16 @@ impl Payload<Codec> {
     pub fn signature(&self) -> Option<String> {
         match self {
             Self::Unit => None,
-            Self::Tuple { ty, .. } => Some(ty.signature.clone()),
+            Self::Tuple { ty, .. } => Some(ty.abi_signature()),
             Self::NamedFields(fields) => Some(format!(
                 "{{{}}}",
                 fields
                     .iter()
                     .map(|field| format!(
                         "{:?}={}:{}",
-                        field.source, field.ident, field.ty.signature
+                        field.source,
+                        field.ident,
+                        field.ty.abi_signature()
                     ))
                     .collect::<Vec<_>>()
                     .join(", "),

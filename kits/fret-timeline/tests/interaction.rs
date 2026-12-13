@@ -1236,6 +1236,54 @@ fn keyboard_insert_and_delete_batch_reindexes_events_through_rejection_undo_and_
 }
 
 #[test]
+fn deleting_multiple_keys_from_one_curve_preserves_survivor_ids_and_undo() {
+    let model = || {
+        let mut curve = BezierCurve::new_f64(0.0..=8.0, -1.0..=1.0).unwrap();
+        for time in 1..=8 {
+            curve.add_key_f64([f64::from(time), 0.0]).unwrap();
+        }
+        TimelineSnapshot::new(vec![TimelineTrack::numeric(NUMERIC, "Position", curve)]).unwrap()
+    };
+    let mut doc = Document {
+        snapshot: model(),
+        ..Default::default()
+    };
+    let mut timeline = TimelineController::new(model());
+    let original = timeline
+        .snapshot()
+        .track(NUMERIC)
+        .unwrap()
+        .curve()
+        .unwrap()
+        .keys()
+        .to_vec();
+    let selected =
+        [0, 2, 5, 6, 7].map(|index| TimelineSelectId::Key(NUMERIC, original[index].id.into()));
+    let survivors = [1, 3, 4].map(|index| original[index]);
+    select_keys(&mut timeline, &selected);
+    assert!(timeline.delete_selected_keys(&mut doc).unwrap().is_some());
+    assert_eq!(doc.undo.len(), 1);
+    assert_eq!(doc.undo[0].changes().len(), 1);
+
+    let check = |snapshot: &TimelineSnapshot, expected: &[fret_canvas::CurveKey]| {
+        let curve = snapshot.track(NUMERIC).unwrap().curve().unwrap();
+        assert_eq!(curve.keys(), expected);
+        for (index, key) in expected.iter().enumerate() {
+            assert_eq!(curve.key_index(key.id), Some(index));
+        }
+    };
+    check(timeline.snapshot(), &survivors);
+    check(&doc.snapshot, &survivors);
+    for (direction, expected) in [
+        (TimelineDirection::Reverse, original.as_slice()),
+        (TimelineDirection::Forward, survivors.as_slice()),
+    ] {
+        timeline.apply_transaction(&doc.undo[0], direction).unwrap();
+        check(timeline.snapshot(), expected);
+    }
+}
+
+#[test]
 fn clipboard_keeps_subframe_offsets_authored_tangents_holds_and_event_labels() {
     fn with_metadata() -> (TimelineSnapshot, [CurveKeyId; 4]) {
         let mut curve = BezierCurve::new(0.0..=30.0, -4.0..=4.0).unwrap();

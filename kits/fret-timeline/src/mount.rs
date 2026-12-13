@@ -6,11 +6,7 @@ use fret_base::BaseRuntime;
 use fret_core::{
     EditPhase, NodeId, OccupantId, PathId, TransactionId, UiTree, UiValue, layout::Length,
 };
-use fret_data::{
-    BlueprintError, DataStore,
-    patch::{CustomTagSpec, MountedBlueprint},
-    store::StoreId,
-};
+use fret_data::{BlueprintError, DataStore, patch::MountedBlueprint, store::StoreId};
 use fret_render::Rect;
 
 use crate::{
@@ -19,11 +15,9 @@ use crate::{
     dopesheet::right,
 };
 
-pub const DOPE_SHEET_TAG: CustomTagSpec =
-    CustomTagSpec::new("timeline_dope_sheet", &[]).with_projected_contract("fret-timeline", 1);
-pub const CURVE_EDITOR_TAG: CustomTagSpec =
-    CustomTagSpec::new("timeline_curve_editor", &[]).with_projected_contract("fret-timeline", 1);
-pub const TIMELINE_TAGS: &[CustomTagSpec] = &[DOPE_SHEET_TAG, CURVE_EDITOR_TAG];
+mod tags;
+
+pub use tags::{CURVE_EDITOR_TAG, DOPE_SHEET_TAG, TIMELINE_TAGS};
 
 /// Pane credentials captured after a successful mount or reconciliation.
 #[derive(Debug, Default, Clone, Copy)]

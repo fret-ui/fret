@@ -409,12 +409,7 @@ impl Project {
                 related,
             }
         }));
-        let checked = package.blueprint().and_then(|blueprint| {
-            blueprint
-                .map(|blueprint| blueprint.compile(self.catalog.tags()))
-                .transpose()
-        });
-        match checked {
+        match package.checked_module() {
             Ok(Some(module)) => {
                 if let Some(expected) = manifest
                     && let Err(message) = check_manifest(&module, expected)

@@ -3,7 +3,10 @@ use std::{
     fmt,
     fmt::Write,
     ops::Range,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use fret_base::{NodePool, NodeSlotToken, VirtualFocus, VirtualFocusRequest};
@@ -39,6 +42,7 @@ pub(crate) struct Slots {
     pub(super) cached_eligibility: HashMap<RowKey, (u64, ItemEligibility, bool)>,
     pub(super) selection_presses: HashMap<PointerId, OccupantId>,
     drag_mapper: Option<DragPayloadMapper>,
+    group_payload: Option<CachedGroupPayload>,
     payloads: HashMap<NodeId, Option<DragPayload>>,
     spring_targets: HashMap<GridSlot, SpringLoad>,
     focus: VirtualFocus<RowKey>,
@@ -120,6 +124,7 @@ impl Default for Slots {
             cached_eligibility: HashMap::new(),
             selection_presses: HashMap::new(),
             drag_mapper: None,
+            group_payload: None,
             payloads: HashMap::new(),
             spring_targets: HashMap::new(),
             focus: VirtualFocus::default(),
@@ -137,9 +142,19 @@ impl Default for Slots {
 #[derive(Debug)]
 struct ItemMove {
     items: Vec<(RowKey, Place, Place)>,
+    primary: usize,
     swap: bool,
 }
 
+#[derive(Debug)]
+struct CachedGroupPayload {
+    selection_revision: u64,
+    order_revision: u64,
+    item_generation: u64,
+    payload: Option<Arc<GroupPayload>>,
+}
+
+#[derive(Debug)]
 struct GroupPayload {
     text: SmolStr,
     indices: HashMap<RowKey, u64>,
@@ -576,12 +591,11 @@ impl Grid {
                     .slot_key(tile.slot.clone(), (!responsive).then_some(tile.cell))
             })
             .collect();
-        let group_payload = self
-            .slots
-            .drag_mapper
-            .is_none()
-            .then(|| self.group_payload())
-            .flatten();
+        let group_payload = if self.slots.drag_mapper.is_none() {
+            self.group_payload()
+        } else {
+            None
+        };
         self.snapshot_live_eligibility(tree, parent);
         let mut pool = std::mem::take(&mut self.slots.pool);
         pool.reconcile_revision(
@@ -599,7 +613,7 @@ impl Grid {
                         tree.set_spring_load(*node, None);
                         let item = matches!(&key.slot, GridSlot::Item(_));
                         if let GridSlot::Item(key) = &key.slot {
-                            self.sync_slot_drag(tree, *node, key, true, group_payload.as_ref());
+                            self.sync_slot_drag(tree, *node, key, true, group_payload.as_deref());
                             tree.set_control_pointer_focus(*node, Some(parent));
                         } else {
                             tree.set_drag_source(*node, None);
@@ -717,7 +731,7 @@ impl Grid {
             tree.append_child(container, node)?;
             set_slot_geometry(tree, node, rect)?;
             if let GridSlot::Item(key) = &tile.slot {
-                self.sync_slot_drag(tree, node, key, false, group_payload.as_ref());
+                self.sync_slot_drag(tree, node, key, false, group_payload.as_deref());
             }
             tree.set_spring_load(node, self.slots.spring_targets.get(&tile.slot).copied());
             let token = self
@@ -1175,7 +1189,11 @@ impl Grid {
         movement: ItemMove,
         source: Option<&mut Self>,
     ) -> Result<bool, GridError> {
-        let ItemMove { items, swap } = movement;
+        let ItemMove {
+            items,
+            primary,
+            swap,
+        } = movement;
         if let Some(origin) = source {
             let source_edits: Vec<_> = items.iter().map(|(_, from, _)| (*from, -1)).collect();
             let target_edits: Vec<_> = items.iter().map(|(_, _, to)| (*to, 1)).collect();
@@ -1199,20 +1217,33 @@ impl Grid {
                 _ => false,
             });
             let transferring: HashSet<_> = items.iter().map(|(key, _, _)| key).collect();
-            let selected: Vec<_> = transferring
+            let selected: Vec<_> = items
                 .iter()
-                .copied()
+                .map(|(key, _, _)| key)
                 .filter(|key| origin.selected().contains(*key))
                 .collect();
+            let primary = &items[primary].0;
+            let primary_selected = origin.selected().contains(primary);
             origin.prepare_selection_removal(|key| transferring.contains(key));
             let mut moved = origin.take_items(&items);
+            origin.order_revision = origin.order_revision.wrapping_add(1);
             self.item_generation += 1;
             for (_, location) in moved.values_mut() {
                 location.generation = self.item_generation;
             }
             self.put_items(&items, moved);
-            for key in selected {
-                self.add_selection(key);
+            if self.selected().mode() == SelectionMode::Single {
+                if !(primary_selected && self.add_selection(primary)) {
+                    for key in selected {
+                        if self.add_selection(key) {
+                            break;
+                        }
+                    }
+                }
+            } else {
+                for key in selected {
+                    self.add_selection(key);
+                }
             }
             origin.prune_focus();
             if let Some(geometry) = source_geometry {
@@ -1240,6 +1271,7 @@ impl Grid {
                 self.put_item(items[0].1, displaced, location);
             }
             self.put_items(&items, moved);
+            self.order_revision = self.order_revision.wrapping_add(1);
             if let Some(geometry) = geometry {
                 self.replace_geometry(geometry);
             }
@@ -1316,7 +1348,7 @@ impl Grid {
             }
             neighbor = next;
         };
-        let group = self.group_payload();
+        let group = self.build_group_payload();
         let Some(payload) = self.payload_for(&key, group.as_ref()) else {
             return Ok(false);
         };
@@ -1414,7 +1446,25 @@ impl Grid {
         (lead < keys.len()).then_some((keys, lead))
     }
 
-    fn group_payload(&self) -> Option<GroupPayload> {
+    fn group_payload(&mut self) -> Option<Arc<GroupPayload>> {
+        if let Some(cached) = &self.slots.group_payload
+            && cached.selection_revision == self.selection.revision
+            && cached.order_revision == self.order_revision
+            && cached.item_generation == self.item_generation
+        {
+            return cached.payload.clone();
+        }
+        let payload = self.build_group_payload().map(Arc::new);
+        self.slots.group_payload = Some(CachedGroupPayload {
+            selection_revision: self.selection.revision,
+            order_revision: self.order_revision,
+            item_generation: self.item_generation,
+            payload: payload.clone(),
+        });
+        payload
+    }
+
+    fn build_group_payload(&self) -> Option<GroupPayload> {
         if self.selected().len() < 2 {
             return None;
         }
@@ -1452,13 +1502,16 @@ impl Grid {
         let generation = self.locations.get(key)?.generation;
         let mut payload =
             DragPayload::with_handles(GRID_ITEM_DRAG, [u64::from(self.slots.instance), generation]);
-        payload.text = Some(key.focus_key());
-        if let Some(group) = group
-            && let Some(&index) = group.indices.get(key)
-        {
-            payload.text = Some(group.text.clone());
-            payload.handles.push(index);
-        }
+        payload.text = Some(
+            if let Some(group) = group
+                && let Some(&index) = group.indices.get(key)
+            {
+                payload.handles.push(index);
+                group.text.clone()
+            } else {
+                key.focus_key()
+            },
+        );
         Some(payload)
     }
 
@@ -1632,6 +1685,7 @@ impl Grid {
             .collect::<Option<_>>()?;
         (!local || movements.iter().any(|(_, from, to)| from != to)).then_some(ItemMove {
             items: movements,
+            primary: lead,
             swap,
         })
     }
@@ -1927,4 +1981,108 @@ pub(super) fn set_slot_geometry(
             .and_then(|mut node| node.set_style(style))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fret_core::UiValue;
+
+    fn section(keys: &[&str]) -> crate::GridSection {
+        crate::GridSection {
+            items: keys
+                .iter()
+                .map(|&key| GridItem {
+                    key: key.into(),
+                    value: UiValue::Null,
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn flow(keys: &[&str]) -> Grid {
+        let mut grid = Grid::new(crate::GridLayout::Responsive {
+            tile_width: 40.0,
+            tile_height: 20.0,
+            header_height: 8.0,
+        })
+        .unwrap();
+        grid.set_sections(vec![section(keys)]).unwrap();
+        grid.set_viewport([80.0, 20.0]).unwrap();
+        grid
+    }
+
+    #[test]
+    fn single_selection_drop_prefers_the_dragged_item_then_presentation_order() {
+        for _ in 0..64 {
+            for (selection_changes, expected) in [(false, "second"), (true, "first")] {
+                let mut origin = flow(&["first", "second", "third"]);
+                for key in ["third", "first", "second"] {
+                    assert!(origin.add_selection(&key.into()));
+                }
+                let primary = "second".into();
+                let group = origin.group_payload().unwrap();
+                let payload = origin.payload_for(&primary, Some(&group)).unwrap();
+                if selection_changes {
+                    assert!(origin.select_item(&primary, fret_core::Modifiers::PRIMARY));
+                    assert!(!origin.selected().contains(&primary));
+                }
+
+                let mut destination = flow(&[]);
+                destination.configure_selection(false, false);
+                let movement = destination
+                    .prepare_move(
+                        &origin,
+                        &payload,
+                        Place::Flow {
+                            section: 0,
+                            index: 0,
+                        },
+                    )
+                    .unwrap();
+                assert!(destination.apply_move(movement, Some(&mut origin)).unwrap());
+                let items = &destination.sections().unwrap()[0].items;
+                assert_eq!(
+                    items
+                        .iter()
+                        .map(|item| item.key.as_str().unwrap())
+                        .collect::<Vec<_>>(),
+                    ["first", "second", "third"]
+                );
+                assert_eq!(destination.selected().len(), 1);
+                assert!(destination.selected().contains(&expected.into()));
+                assert!(origin.selected().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn scroll_sync_reuses_group_payload_until_membership_or_order_changes() {
+        let mut grid = flow(&["a", "b", "c", "d", "e", "f"]);
+        let [a, b, c] = ["a", "b", "c"].map(RowKey::from);
+        assert!(grid.add_selection(&a));
+        assert!(grid.add_selection(&b));
+        let first = grid.group_payload().unwrap();
+
+        let mut tree = UiTree::new();
+        let root = tree.spawn(fret_core::NodeKind::Box, Default::default());
+        for scroll in [0.0, 20.0, 40.0, 0.0] {
+            grid.scroll_to([0.0, scroll]);
+            grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
+            assert!(Arc::ptr_eq(&first, &grid.group_payload().unwrap()));
+        }
+
+        assert!(grid.add_selection(&c));
+        let expanded = grid.group_payload().unwrap();
+        assert_eq!(expanded.indices.len(), 3);
+        assert!(!Arc::ptr_eq(&first, &expanded));
+
+        grid.set_sections(vec![section(&["c", "b", "a", "d", "e", "f"])])
+            .unwrap();
+        let reordered = grid.group_payload().unwrap();
+        assert_eq!(reordered.indices[&c], 0);
+        let drag = grid.payload_for(&b, Some(&reordered)).unwrap();
+        assert_eq!(grid.drag_keys(&drag).unwrap(), (vec![c, b, a], 1));
+    }
 }
