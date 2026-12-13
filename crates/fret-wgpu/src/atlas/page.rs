@@ -81,6 +81,12 @@ struct Region {
     offset: usize,
 }
 
+pub(crate) enum GrowOutcome {
+    Allocated(u32, Allocation),
+    OverBudget(u64),
+    Full,
+}
+
 impl Page {
     pub fn new(extent: u32, kind: PageKind, layers: u32) -> Self {
         Self {
@@ -181,15 +187,16 @@ impl Page {
             })
     }
 
-    pub fn grow_for(&mut self, size: Size, limit: u32) -> Option<(u32, Allocation)> {
-        if !self.can_grow_to(limit) {
-            return None;
+    pub fn grow_for(&mut self, size: Size, max_extent: u32, max_delta_bytes: u64) -> GrowOutcome {
+        if !self.can_grow_to(max_extent) {
+            return GrowOutcome::Full;
         }
-        // Grow the unpublished layout while preserving coordinates already used by this frame.
+        // Grow the unpublished layout deterministically against the hardware/page cap,
+        // independent of the byte budget so raising max_bytes never changes packing.
         let desired = self
             .extent
             .saturating_add(size.width.max(size.height) as u32)
-            .min(limit);
+            .min(max_extent);
         let mut allocators = self.allocators.clone();
         let mut extent = desired;
         loop {
@@ -197,15 +204,20 @@ impl Page {
             allocators
                 .iter_mut()
                 .for_each(|allocator| allocator.grow(grown));
-            if let Some(allocation) = Self::allocate_in(&mut allocators, size) {
+            if let Some((layer, allocation)) = Self::allocate_in(&mut allocators, size) {
+                let new_bytes = self.kind.page_bytes(extent, self.allocators.len() as u32);
+                let delta = new_bytes.saturating_sub(self.byte_len());
+                if delta > max_delta_bytes {
+                    return GrowOutcome::OverBudget(delta);
+                }
                 self.allocators = allocators;
                 self.extent = extent;
-                return Some(allocation);
+                return GrowOutcome::Allocated(layer, allocation);
             }
-            if extent == limit {
-                return None;
+            if extent == max_extent {
+                return GrowOutcome::Full;
             }
-            extent = limit;
+            extent = max_extent;
         }
     }
 

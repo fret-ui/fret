@@ -81,7 +81,7 @@ pub(super) struct BuiltinShaders {
     shaders: [(wgpu::ShaderModule, wgpu::PipelineLayout); 4],
     distance_layout: wgpu::PipelineLayout,
     paint_layouts: [OnceLock<PaintLayout>; 2],
-    pub(super) srgb_blits: [OnceLock<SrgbBlit>; 2],
+    pub(super) srgb_blits: [OnceLock<SrgbBlit>; 4],
 }
 
 impl BuiltinShaders {

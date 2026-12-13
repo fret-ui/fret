@@ -872,6 +872,33 @@ mod tests {
     }
 
     #[test]
+    fn over_budget_straight_stroke_has_no_raster_seams() {
+        use fret_render::raster::{IconRasterSize, IconRasterizer, RasterImage};
+
+        let mut painter = Painter2D::new();
+        painter.push(CanvasCmd::Polyline {
+            points: (0..=32_768)
+                .map(|i| [i as f32 * (528.0 / 32_768.0), 4.0])
+                .collect(),
+            stroke_width: 4.0,
+            color: Color::WHITE,
+            closed: false,
+        });
+        let mut list = DrawList::new();
+        painter.emit_draw_list(&mut list, 0.25);
+        let [icon] = list.icons() else {
+            panic!("expected a single stroke mask");
+        };
+        let mut mask = RasterImage::default();
+        let size = IconRasterSize::new(icon, icon.view_box(), [1.0; 2], 1024).unwrap();
+        assert!(IconRasterizer::default().render(icon, size, &mut mask));
+        assert_eq!(mask.placement.width, 528);
+        let middle = &mask.data[2 * 528..3 * 528];
+        assert_eq!(middle[16], 255, "coverage at x = 16.5");
+        assert!(middle.iter().all(|&coverage| coverage == 255));
+    }
+
+    #[test]
     fn path_cache_limits_entries_and_bytes_and_releases_peak_slots() {
         let mut cache = PathCache::default();
         let mut list = DrawList::new();

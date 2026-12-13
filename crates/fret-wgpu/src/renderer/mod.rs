@@ -47,6 +47,7 @@ use pipeline::{BuiltinShaders, LayerBlendPipelines, PipelineSet};
 #[cfg(feature = "vello")]
 pub use prepare::VelloRingRecording;
 pub use prepare::{InstanceUpload, StagedRecording, StagingUploadToken};
+pub use presentation::SdrPresentationAlpha;
 use presentation::SdrSurface;
 use record::{PassPinPool, RenderSlotEntry};
 pub use record::{RenderSlotCall, UiRenderPass};

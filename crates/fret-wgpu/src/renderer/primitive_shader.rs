@@ -158,7 +158,12 @@ fn fret_sample_image(tex: texture_2d<f32>, samp: sampler, coord: vec2<f32>, rect
     }
     let size = vec2<f32>(textureDimensions(tex));
     let levels = textureNumLevels(tex);
-    if (flags & 3u) == 1u && (!any(fret_atlas_axes(rect)) || (levels == 1u && params.w == 1u)) {
+    let hardware = (flags & 3u) == 1u;
+    if hardware && !any(fret_atlas_axes(rect)) {
+        return textureSampleGrad(tex, samp, coord, dx, dy);
+    }
+    // A partial atlas can use the half-texel inset only for linear filtering.
+    if hardware && levels == 1u && params.w == 1u && (params.z & 3u) == 3u {
         return textureSampleGrad(tex, samp, fret_atlas_coord(coord, rect, size), dx, dy);
     }
 
@@ -168,11 +173,11 @@ fn fret_sample_image(tex: texture_2d<f32>, samp: sampler, coord: vec2<f32>, rect
     let minor = min(lengths.x, lengths.y);
     let taps = u32(clamp(ceil(major / max(minor, 1.0)), 1.0, f32(params.w)));
     let footprint = max(minor, major / f32(taps));
+    let linear = (params.z & select(1u, 2u, footprint > 1.0)) != 0u;
     let lod = fret_atlas_lod(tex, rect, clamp(log2(max(footprint, 1.0e-8)), 0.0, f32(levels - 1u)));
     let mip_linear = (params.z & 4u) != 0u;
     let low = u32(select(floor(lod + 0.5), floor(lod), mip_linear));
     let high = min(low + 1u, levels - 1u);
-    let linear = (params.z & select(1u, 2u, footprint > 1.0)) != 0u;
     let axis = select(dy, dx, lengths.x >= lengths.y);
     var sum = vec4<f32>(0.0);
     for (var i = 0u; i < taps; i += 1u) {

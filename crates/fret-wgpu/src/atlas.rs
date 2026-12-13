@@ -27,7 +27,7 @@ pub(crate) use icon::{IconRasterCursor, IconRasterSource};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::renderer::RenderError;
-use page::{Page, PageKind};
+use page::{GrowOutcome, Page, PageKind};
 
 const PAGE_SIZE: u32 = MAX_MASK_EXTENT + 2 * PADDING;
 const PADDING: u32 = 1;
@@ -746,12 +746,21 @@ impl GlyphAtlas {
         }))
     }
 
+    fn max_page_extent_for(&self, device: &wgpu::Device, kind: PageKind) -> u32 {
+        let bound = if kind == PageKind::Distance {
+            512
+        } else {
+            self.max_page_extent
+        };
+        device.limits().max_texture_dimension_2d.min(bound)
+    }
+
     fn page_extent(&self, device: &wgpu::Device, kind: PageKind) -> u32 {
-        device
-            .limits()
-            .max_texture_dimension_2d
-            .min(self.max_page_extent)
-            .min(extent_for_bytes(self.budget.max_bytes, kind, device))
+        self.max_page_extent_for(device, kind).min(extent_for_bytes(
+            self.budget.max_bytes,
+            kind,
+            device,
+        ))
     }
 
     fn allocate(
@@ -779,42 +788,45 @@ impl GlyphAtlas {
         let (mut pages, mut bytes) = self.usage();
         let min_extent = size.width.max(size.height) as u32;
         let new_page_bytes = kind.page_bytes(min_extent, kind.layers(device));
-        let page_share = self.budget.max_bytes / self.budget.max_pages.max(1) as u64;
-        let initial_extent = loop {
+        let max_extent = self.max_page_extent_for(device, kind);
+        let (initial_extent, grow_needed_bytes) = loop {
             let remaining = self.budget.max_bytes.saturating_sub(bytes);
-            let can_add_page = pages < self.budget.max_pages
-                && min_extent <= extent
-                && new_page_bytes <= remaining;
+            let mut grow_needed_bytes = None;
             for (index, page) in self
                 .pages
                 .iter_mut()
                 .enumerate()
                 .filter_map(|(i, slot)| Some((i, slot.as_mut()?)))
             {
-                if append_page.is_none_or(|active| active == Some(index)) && page.kind == kind {
-                    let page_bytes = page.byte_len();
-                    // Pack into the page's share of the budget. Beyond that share, prefer a
-                    // new page if growing the unpublished layout would cost more bytes.
-                    let growth_budget = if can_add_page {
-                        remaining.min(new_page_bytes.max(page_share.saturating_sub(page_bytes)))
-                    } else {
-                        remaining
-                    };
-                    let limit =
-                        extent.min(extent_for_bytes(growth_budget + page_bytes, kind, device));
-                    if let Some((layer, allocation)) = page.grow_for(size, limit) {
-                        return Ok(Some((index, layer, allocation)));
+                if append_page.is_none_or(|active| active == Some(index))
+                    && page.kind == kind
+                    && (page.used == 0 || page.used == self.serial)
+                {
+                    match page.grow_for(size, max_extent, remaining) {
+                        GrowOutcome::Allocated(layer, allocation) => {
+                            return Ok(Some((index, layer, allocation)));
+                        }
+                        GrowOutcome::OverBudget(delta) => {
+                            grow_needed_bytes = Some(
+                                grow_needed_bytes.map_or(delta, |current: u64| current.min(delta)),
+                            );
+                        }
+                        GrowOutcome::Full => {}
                     }
                 }
             }
-            if can_add_page {
-                break min_extent;
+            if grow_needed_bytes.is_none()
+                && pages < self.budget.max_pages
+                && min_extent <= extent
+                && new_page_bytes <= remaining
+            {
+                break (min_extent, None);
             }
             if self.evictions >= self.max_evictions {
-                break 0;
+                break (0, grow_needed_bytes);
             }
             let Some((index, page)) = self.oldest_page(|page| page.is_cold(self.serial)) else {
-                break 0;
+                break (0, grow_needed_bytes);
             };
             if pages <= self.budget.max_pages
                 && bytes <= self.budget.max_bytes
@@ -853,12 +865,25 @@ impl GlyphAtlas {
                     (pages + 1, bytes + page.byte_len())
                 });
             let remaining = self.budget.max_bytes.saturating_sub(bytes);
-            if pages >= self.budget.max_pages
-                || self
+            let has_reclaimable = !self.retired_pages.is_empty()
+                || (self.max_evictions > 0
+                    && self
+                        .pages
+                        .iter()
+                        .flatten()
+                        .any(|page| page.used != self.serial));
+            let can_recycle_after_reclaim = pages < self.budget.max_pages
+                && self
                     .page_extent(device, kind)
                     .min(extent_for_bytes(remaining, kind, device))
-                    < min_extent
-            {
+                    >= min_extent;
+            if let Some(delta) = grow_needed_bytes {
+                if !has_reclaimable || (delta > remaining && !can_recycle_after_reclaim) {
+                    return Err(RenderError::GlyphAtlasFull);
+                }
+                return Ok(None);
+            }
+            if !can_recycle_after_reclaim {
                 return Err(RenderError::GlyphAtlasFull);
             }
             return Ok(None);
@@ -1019,28 +1044,98 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn increasing_the_byte_budget_keeps_three_demand_sized_pages_admissible() {
+    fn increasing_the_byte_budget_is_monotonic_and_preserves_single_page_batching() {
         let (adapter, device, _) = crate::renderer::noop_device();
         let renderer = crate::WgpuUiRenderer::new(&device, &adapter).unwrap();
-        let kind = PageKind::Coverage;
-        for max_bytes in 2081..=2704 {
+        let run = |requests: &[(i32, PageKind)], max_pages: usize, max_bytes: u64| {
             let mut atlas = renderer.empty_glyph_atlas();
             atlas.set_budget(GlyphAtlasBudget {
-                max_pages: 3,
+                max_pages,
                 max_bytes,
             });
             atlas.begin_frame();
-            for side in [26, 26, 27] {
+            for &(side, kind) in requests {
                 let extent = atlas.page_extent(&device, kind);
-                let (index, _, _) = atlas
-                    .allocate(&device, extent, size2(side, side), kind)
-                    .unwrap_or_else(|error| panic!("{max_bytes} B, glyph {side}: {error}"))
-                    .unwrap();
-                atlas.pages[index].as_mut().unwrap().used = atlas.serial;
+                let allocated = atlas.allocate(&device, extent, size2(side, side), kind);
+                match allocated {
+                    Ok(Some((index, _, _))) => {
+                        atlas.pages[index].as_mut().unwrap().used = atlas.serial;
+                    }
+                    Ok(None) => panic!("unexpected deferral with no cold pages at {max_bytes} B"),
+                    Err(RenderError::GlyphAtlasFull) => return None,
+                    Err(other) => panic!("unexpected error at {max_bytes} B: {other}"),
+                }
             }
-            assert_eq!(atlas.usage(), (3, 2081));
             assert_eq!(atlas.evictions, 0);
+            let usage = atlas.usage();
+            assert!(usage.0 <= max_pages && usage.1 <= max_bytes);
+            Some(usage)
+        };
+
+        // Monotonicity across every byte budget including the former non-monotonic
+        // thresholds ([26, 26, 27] across 2081..=2704 and [16, 16, 48] at 3071/3072).
+        for (requests, max_pages, budgets) in [
+            (
+                &[
+                    (26, PageKind::Coverage),
+                    (26, PageKind::Coverage),
+                    (27, PageKind::Coverage),
+                ][..],
+                3,
+                vec![2081, 2703, 2704, 3432, 3433, 6240, 6241, 65536],
+            ),
+            (
+                &[
+                    (16, PageKind::Coverage),
+                    (16, PageKind::Coverage),
+                    (48, PageKind::Coverage),
+                ][..],
+                3,
+                vec![2816, 3071, 3072, 3328, 6399, 6400, 65536],
+            ),
+            (
+                &[
+                    (16, PageKind::Coverage),
+                    (32, PageKind::Color),
+                    (16, PageKind::Coverage),
+                ][..],
+                3,
+                vec![4351, 4352, 5119, 5120, 8192, 65536],
+            ),
+            (
+                &[(512, PageKind::Coverage), (513, PageKind::Coverage)][..],
+                2,
+                vec![
+                    512 * 512 + 513 * 513 - 1,
+                    512 * 512 + 513 * 513,
+                    1024 * 1024,
+                    2 * 1024 * 1024,
+                ],
+            ),
+        ] {
+            let mut ever_succeeded = false;
+            for max_bytes in budgets {
+                let result = run(requests, max_pages, max_bytes);
+                if ever_succeeded {
+                    assert!(
+                        result.is_some(),
+                        "{requests:?} regressed from Ok to GlyphAtlasFull at {max_bytes} B"
+                    );
+                }
+                ever_succeeded |= result.is_some();
+            }
+            assert!(ever_succeeded, "{requests:?} never succeeded");
         }
+
+        // Batch preservation: same-kind glyphs in one frame share one page instead of
+        // fragmenting across max_pages tiny single-glyph textures.
+        let usage = run(
+            &[(26, PageKind::Coverage), (26, PageKind::Coverage)],
+            GlyphAtlasBudget::default().max_pages,
+            GlyphAtlasBudget::default().max_bytes,
+        )
+        .unwrap();
+        assert_eq!(usage.0, 1);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1051,7 +1146,15 @@ mod tests {
         for (requests, budgets) in [
             (
                 [(26, PageKind::Coverage), (802, PageKind::Coverage)],
-                [(2, 802 * 802 + 26 * 26), (1, 1024 * 1024), (2, 1024 * 1024)],
+                [(1, 828 * 828), (1, 1024 * 1024), (2, 1024 * 1024)],
+            ),
+            (
+                [(512, PageKind::Coverage), (513, PageKind::Coverage)],
+                [
+                    (2, 512 * 512 + 513 * 513),
+                    (2, 1024 * 1024),
+                    (3, 2 * 1024 * 1024),
+                ],
             ),
             (
                 [(16, PageKind::Coverage), (32, PageKind::Color)],

@@ -8,10 +8,20 @@ use super::{
     pipeline::pipeline,
 };
 
+/// Alpha convention used by the compositor for an SDR UNORM surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SdrPresentationAlpha {
+    /// The compositor presents the RGB channels as opaque.
+    Opaque,
+    /// The compositor expects RGB premultiplied by alpha after sRGB encoding.
+    Premultiplied,
+}
+
 #[derive(Debug)]
 pub(super) struct SdrSurface {
     output: Format,
     composition: Format,
+    alpha: SdrPresentationAlpha,
     pub(super) extent: [u32; 2],
     pub(super) linear: Option<LinearAttachment>,
 }
@@ -44,7 +54,7 @@ impl SdrSurface {
             return;
         }
         self.linear = None;
-        let blit = renderer.srgb_blit(self.output);
+        let blit = renderer.srgb_blit(self.output, self.alpha);
         let view = attachment_texture(
             renderer,
             "Fret linear SDR composition",
@@ -117,6 +127,24 @@ impl WgpuUiRenderer {
         extent: [u32; 2],
         srgb_view: bool,
     ) -> Option<UiPassState> {
+        self.create_sdr_surface_pass_state_with_alpha(
+            format,
+            extent,
+            srgb_view,
+            SdrPresentationAlpha::Opaque,
+        )
+    }
+
+    /// Creates an SDR surface pass with the compositor's alpha convention.
+    /// Premultiplied presentation composites in linear light before encoding and
+    /// premultiplying in sRGB. Clear colors are premultiplied linear for both modes.
+    pub fn create_sdr_surface_pass_state_with_alpha(
+        &self,
+        format: Format,
+        extent: [u32; 2],
+        srgb_view: bool,
+        alpha: SdrPresentationAlpha,
+    ) -> Option<UiPassState> {
         if !matches!(format, Format::Rgba8Unorm | Format::Bgra8Unorm) {
             return None;
         }
@@ -124,7 +152,8 @@ impl WgpuUiRenderer {
         state.sdr_surface = Some(Box::new(SdrSurface {
             output: format,
             extent,
-            composition: if srgb_view {
+            alpha,
+            composition: if srgb_view && alpha == SdrPresentationAlpha::Opaque {
                 format.add_srgb_suffix()
             } else {
                 Format::Rgba16Float
@@ -134,7 +163,7 @@ impl WgpuUiRenderer {
         Some(state)
     }
 
-    /// Clears and records the prepared screen pass into a caller-owned texture.
+    /// Clears and records the prepared screen pass into mip 0, layer 0 of a caller-owned 2D texture.
     /// For an SDR surface pass this uses the configured sRGB view or blits the completed
     /// linear composition with sRGB encoding. Record any layer prepasses first.
     pub fn render_screen_to_texture_with_slots(
@@ -145,6 +174,9 @@ impl WgpuUiRenderer {
         clear: wgpu::Color,
         slots: impl for<'pass> FnMut(RenderSlotCall, &mut wgpu::RenderPass<'pass>),
     ) -> Result<(), RenderError> {
+        if texture.dimension() != wgpu::TextureDimension::D2 {
+            return Err(RenderError::InvalidPresentationTarget);
+        }
         let size = [texture.width(), texture.height()];
         let mut view_format = None;
         let mut linear = None;
@@ -153,28 +185,32 @@ impl WgpuUiRenderer {
                 return Err(RenderError::InvalidPresentationTarget);
             }
             if surface.needs_blit() {
-                linear = Some(
-                    surface
-                        .linear
-                        .as_ref()
-                        .filter(|target| target.size == size)
-                        .ok_or(RenderError::InvalidAttachmentExtent)?,
-                );
+                let target = surface
+                    .linear
+                    .as_ref()
+                    .filter(|target| target.size == size)
+                    .ok_or(RenderError::InvalidAttachmentExtent)?;
+                linear = Some((target, surface.alpha));
             } else {
                 view_format = Some(surface.composition);
             }
         }
         let output = texture.create_view(&wgpu::TextureViewDescriptor {
             format: view_format,
+            dimension: Some(wgpu::TextureViewDimension::D2),
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            base_array_layer: 0,
+            array_layer_count: Some(1),
             ..Default::default()
         });
         {
-            let view = linear.map_or(&output, |target| &target.view);
+            let view = linear.map_or(&output, |(target, _)| &target.view);
             let mut pass = color_pass(encoder, view, clear);
             self.render_screen_with_slots(state, &mut UiRenderPass::new(&mut pass, size), slots)?;
         }
-        if let Some(target) = linear {
-            let blit = self.srgb_blit(texture.format());
+        if let Some((target, alpha)) = linear {
+            let blit = self.srgb_blit(texture.format(), alpha);
             let mut pass = color_pass(encoder, &output, wgpu::Color::TRANSPARENT);
             pass.set_pipeline(&blit.pipeline);
             pass.set_bind_group(1, &target.binding, &[]);
@@ -183,8 +219,10 @@ impl WgpuUiRenderer {
         Ok(())
     }
 
-    fn srgb_blit(&self, output: Format) -> &SrgbBlit {
-        self.shaders.srgb_blits[usize::from(output == Format::Bgra8Unorm)].get_or_init(|| {
+    fn srgb_blit(&self, output: Format, alpha: SdrPresentationAlpha) -> &SrgbBlit {
+        let premultiplied = alpha == SdrPresentationAlpha::Premultiplied;
+        let index = 2 * usize::from(output == Format::Bgra8Unorm) + usize::from(premultiplied);
+        self.shaders.srgb_blits[index].get_or_init(|| {
             let device = &self.device;
             let label = "Fret SDR presentation blit";
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -212,7 +250,11 @@ impl WgpuUiRenderer {
                 label,
                 PassTargetKey::new(output),
                 "vs_filter",
-                ("fs_present_srgb", None, &[]),
+                (
+                    "fs_present_srgb",
+                    None,
+                    &[("FRET_PRESENT_PREMULTIPLIED", f64::from(premultiplied))],
+                ),
             );
             SrgbBlit { layout, pipeline }
         })
