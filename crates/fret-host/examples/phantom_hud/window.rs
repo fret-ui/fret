@@ -317,11 +317,36 @@ struct ArenaWindow {
     hud: Hud,
     a11y: Accessibility,
     clock: Instant,
-    cursor: Option<[f32; 2]>,
+    cursor: PointerAnchor,
     modifiers: Modifiers,
     trace_cues: bool,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     gamepads: Option<gilrs::Gilrs>,
+}
+
+#[derive(Default)]
+struct PointerAnchor(Option<[f32; 2]>);
+
+impl PointerAnchor {
+    fn reset(&mut self) {
+        self.0 = None;
+    }
+
+    fn button(&mut self, point: [f32; 2], pressed: bool) -> InputEvent {
+        self.0 = Some(point);
+        let phase = if pressed {
+            PointerPhase::Down(PointerButton::Primary)
+        } else {
+            PointerPhase::Up(PointerButton::Primary)
+        };
+        phase.at(PointerId::Mouse, point)
+    }
+
+    fn moved(&mut self, point: [f32; 2]) -> InputEvent {
+        let previous = self.0.replace(point).unwrap_or(point);
+        let delta = [point[0] - previous[0], point[1] - previous[1]];
+        PointerPhase::Move(delta).at(PointerId::Mouse, point)
+    }
 }
 
 impl ArenaWindow {
@@ -368,7 +393,7 @@ impl ArenaWindow {
             adapter,
             a11y: Accessibility::default(),
             clock: Instant::now(),
-            cursor: None,
+            cursor: PointerAnchor::default(),
             modifiers: Modifiers::default(),
             trace_cues: std::env::var_os("FRET_PHANTOM_HUD_CUES").is_some(),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -396,12 +421,17 @@ impl ArenaWindow {
 
     fn event(&mut self, event: WindowEvent) -> Result<()> {
         match event {
-            WindowEvent::SurfaceResized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                self.resize()
+            WindowEvent::SurfaceResized(_) => self.resize(),
+            WindowEvent::ScaleFactorChanged { .. } => {
+                self.cursor.reset();
+                self.resize();
             }
             WindowEvent::RedrawRequested => self.redraw()?,
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers,
             WindowEvent::Focused(focused) => {
+                if !focused {
+                    self.cursor.reset();
+                }
                 self.hud.dispatch(InputEvent::WindowFocus(focused))?;
             }
             WindowEvent::PointerMoved {
@@ -409,21 +439,14 @@ impl ArenaWindow {
                 source: PointerSource::Mouse,
                 ..
             } => {
-                let dpi = self.window.scale_factor();
-                let point = [
-                    position.x as f32 / dpi as f32,
-                    position.y as f32 / dpi as f32,
-                ];
-                let previous = self.cursor.replace(point).unwrap_or(point);
-                let delta = [point[0] - previous[0], point[1] - previous[1]];
-                self.hud
-                    .dispatch(PointerPhase::Move(delta).at(PointerId::Mouse, point))?;
+                let point = self.coordinates().logical([position.x, position.y]);
+                self.hud.dispatch(self.cursor.moved(point))?;
             }
             WindowEvent::PointerLeft {
                 kind: PointerKind::Mouse,
                 ..
             } => {
-                self.cursor = None;
+                self.cursor.reset();
                 self.hud.dispatch(InputEvent::PointerLeave {
                     id: PointerId::Mouse,
                 })?;
@@ -434,15 +457,9 @@ impl ArenaWindow {
                 button: ButtonSource::Mouse(MouseButton::Left),
                 ..
             } => {
-                let dpi = self.window.scale_factor() as f32;
-                let point = [position.x as f32 / dpi, position.y as f32 / dpi];
-                self.cursor = Some(point);
-                let phase = if state.is_pressed() {
-                    PointerPhase::Down(PointerButton::Primary)
-                } else {
-                    PointerPhase::Up(PointerButton::Primary)
-                };
-                self.hud.dispatch(phase.at(PointerId::Mouse, point))?;
+                let point = self.coordinates().logical([position.x, position.y]);
+                self.hud
+                    .dispatch(self.cursor.button(point, state.is_pressed()))?;
             }
             WindowEvent::KeyboardInput {
                 event,
@@ -581,6 +598,96 @@ impl ArenaWindow {
             };
             self.hud.dispatch(input)?;
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fret_core::{KeyCode, KeyStroke};
+
+    use super::*;
+
+    fn arena() -> Result<Hud> {
+        let mut hud = Hud::new()?;
+        hud.advance(
+            SurfaceCoordinates::new(SIZE, 1.0, 1.0).surface(),
+            Duration::ZERO,
+        )?;
+        Ok(hud)
+    }
+
+    #[test]
+    fn pause_cancels_the_held_drag_and_freezes_camera_orbit() -> Result<()> {
+        let mut hud = arena()?;
+        let mut pointer = PointerAnchor::default();
+        let down = [600.0, 410.0];
+        hud.dispatch(pointer.button(down, true))?;
+        assert_eq!(hud.arena_presses, 1);
+        let initial = hud.yaw;
+        hud.dispatch(pointer.moved([625.0, 410.0]))?;
+        let dragged = hud.yaw;
+        assert_ne!(initial, dragged);
+
+        let pause = |hud: &mut Hud| -> Result<()> {
+            hud.dispatch(InputEvent::KeyDown {
+                stroke: KeyStroke::logical(KeyCode::Escape, Default::default()),
+                repeat: false,
+            })?;
+            Ok(())
+        };
+        pause(&mut hud)?;
+        hud.advance(
+            SurfaceCoordinates::new(SIZE, 1.0, 1.0).surface(),
+            Duration::from_millis(80),
+        )?;
+        hud.dispatch(pointer.moved([680.0, 410.0]))?;
+        assert_eq!(hud.yaw, dragged);
+        pause(&mut hud)?;
+        hud.dispatch(pointer.moved([720.0, 410.0]))?;
+        assert_eq!(hud.yaw, dragged, "the cancelled press cannot resume");
+        hud.dispatch(pointer.button([720.0, 410.0], false))?;
+        hud.dispatch(pointer.button(down, true))?;
+        hud.dispatch(pointer.moved([628.0, 410.0]))?;
+        assert_eq!(hud.arena_presses, 2);
+        assert_ne!(hud.yaw, dragged);
+        Ok(())
+    }
+
+    #[test]
+    fn dpi_boundary_reanchors_the_drag_and_blur_retires_it() -> Result<()> {
+        let mut hud = arena()?;
+        let mut pointer = PointerAnchor::default();
+        let old = SurfaceCoordinates::new(SIZE, 1.0, 1.0);
+        let new = SurfaceCoordinates::new(SIZE.map(|n| n * 3 / 2), 1.5, 1.0);
+        hud.dispatch(pointer.button(old.logical([600.0, 410.0]), true))?;
+        assert_eq!(hud.arena_presses, 1);
+        hud.dispatch(pointer.moved(old.logical([621.0, 410.0])))?;
+        // The first sample should be a no-op even before yaw has wrapped.
+        hud.yaw = -0.18;
+        let yaw = hud.yaw;
+        pointer.reset();
+        hud.dispatch(pointer.moved(new.logical([621.0, 410.0])))?;
+        assert_eq!(hud.yaw, yaw);
+        hud.dispatch(pointer.moved(new.logical([636.0, 410.0])))?;
+        let expected = (yaw + 0.08).rem_euclid(std::f32::consts::TAU);
+        assert!((hud.yaw - expected).abs() < 0.00001);
+
+        let yaw = hud.yaw;
+        pointer.reset();
+        hud.dispatch(InputEvent::WindowFocus(false))?;
+        hud.dispatch(InputEvent::WindowFocus(true))?;
+        let first = pointer.moved(new.logical([850.0, 530.0]));
+        assert!(matches!(
+            first,
+            InputEvent::PointerMove {
+                delta: [0.0, 0.0],
+                ..
+            }
+        ));
+        hud.dispatch(first)?;
+        hud.dispatch(pointer.moved(new.logical([900.0, 530.0])))?;
+        assert_eq!(hud.yaw, yaw);
         Ok(())
     }
 }

@@ -520,10 +520,14 @@ impl Hud {
             self.base
                 .dispatch(&mut self.tree, &mut self.store, root, event, options)
         };
-        if let Some((id, dx)) = drag {
+        if !self.paused
+            && let Some((id, dx)) = drag
+        {
             if let Some(dx) = dx {
-                self.yaw = (self.yaw + 0.008 * dx).rem_euclid(std::f32::consts::TAU);
-            } else if !response.consumed && !self.paused {
+                if dx != 0.0 {
+                    self.yaw = (self.yaw + 0.008 * dx).rem_euclid(std::f32::consts::TAU);
+                }
+            } else if !response.consumed {
                 self.active_drag = Some(id);
                 self.arena_presses += 1;
             }
@@ -702,6 +706,9 @@ impl Hud {
 
     fn toggle_pause(&mut self) {
         self.paused = !self.paused;
+        if self.paused {
+            self.active_drag = None;
+        }
         let _ = self
             .store
             .set(self.paths.paused, UiValue::Bool(self.paused));

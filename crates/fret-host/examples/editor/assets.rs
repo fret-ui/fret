@@ -1,26 +1,26 @@
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
-use fret_base::{BaseRuntime, CollectionItem, ReadingAnchor, SizeModel, VirtualAxis};
+use fret_base::{BaseRuntime, CollectionItem, ReadingAnchor, ScrollAnchor, SizeModel, VirtualAxis};
 use fret_core::{
-    DirtyFlags, InputEvent, InputResponse, Modifiers, NodeId, PointerButton, PointerId, UiTree,
-    UiValue,
-    input::PointerCapture,
-    layout::{LayoutDirection, Length, OverflowAnchor, Position, RootSizing},
+    DirtyFlags, InputEvent, InputResponse, Modifiers, NodeId, PointerButton, UiTree, UiValue,
+    layout::{Length, OverflowAnchor, Position, RootSizing},
     paint::{PaintOverlay, PaintOverlayContext},
+    runtime::ThemeContextId,
 };
 use fret_data::{
     DataStore,
     patch::{MountedBlueprint, VirtualRowPool},
 };
-use fret_grid::{Cell, Grid, GridItem, GridLayout, GridSection, GridSlot, RowKey};
+use fret_grid::{Cell, Grid, GridItem, GridLayout, GridSection, RowKey};
 use fret_host::session::HostedSurface;
 use fret_render::{BorderWidths, Color, DrawList, QuadPaint, Rect};
 
-use super::{Result, STUDIO_REGISTRY, package, set_value};
+use super::{CapturedPointer, Result, STUDIO_REGISTRY, package, set_value};
 
 const MIN_TILE: u32 = 64;
 const MAX_TILE: u32 = 160;
 const GAP: f64 = 4.0;
+pub(super) const MARQUEE_INK: Color = Color::from_linear(0.04, 0.19, 0.58, 1.0);
 
 pub(super) struct AssetBrowser {
     pub view: NodeId,
@@ -33,14 +33,17 @@ pub(super) struct AssetBrowser {
     listbox: NodeId,
     pool: VirtualRowPool<RowKey>,
     window_keys: Vec<RowKey>,
-    window_offset: Option<[f64; 2]>,
+    window_rows: Option<Range<usize>>,
+    window_fields: Vec<[UiValue; 4]>,
+    selection_revision: Option<u64>,
+    theme_context: Option<ThemeContextId>,
 }
 
+#[derive(Clone, Copy)]
 struct Marquee {
-    pointer: PointerId,
-    start: [f32; 2],
-    end: [f32; 2],
-    content_start: [f64; 2],
+    pointer: CapturedPointer,
+    anchor: [f64; 2],
+    point: [f32; 2],
     additive: bool,
 }
 
@@ -67,11 +70,14 @@ impl AssetBrowser {
                 module,
                 "EditorAssetTile",
                 usize::MAX,
-                ["asset_key", "label", "kind"],
+                ["asset_key", "label", "kind", "selected"],
             )
             .with_presenting_surface(surface),
             window_keys: Vec::new(),
-            window_offset: None,
+            window_rows: None,
+            window_fields: Vec::new(),
+            selection_revision: None,
+            theme_context: None,
         })
     }
 
@@ -151,7 +157,7 @@ impl AssetBrowser {
             self.grid.set_layout(layout(zoom))?;
             self.zoom = zoom;
             self.restore_anchor(anchor, &[]);
-            self.window_offset = None;
+            self.window_rows = None;
         }
         Ok(())
     }
@@ -187,6 +193,11 @@ impl AssetBrowser {
         controls: &mut BaseRuntime,
         mount: &MountedBlueprint,
     ) -> Result<()> {
+        // This also runs between Core dispatch and delivery of a captured Up.
+        // A retired capture alone cannot distinguish that release from a cancel.
+        if self.marquee.is_some_and(|drag| !drag.pointer.is_live(tree)) {
+            self.cancel_marquee(tree);
+        }
         let Some(bounds) = tree.scroll_viewport_rect(self.view) else {
             return Ok(());
         };
@@ -211,12 +222,13 @@ impl AssetBrowser {
         let viewport = [bounds.width, bounds.height].map(f64::from);
         if replacement.is_some() || viewport != self.viewport {
             let anchor = self.scroll_anchor();
-            self.window_offset = None;
             if viewport != self.viewport {
                 self.grid.set_viewport(viewport)?;
                 self.viewport = viewport;
+                self.window_rows = None;
             }
             if let Some(rows) = replacement {
+                self.cancel_marquee(tree);
                 self.replace_inventory(rows, anchor, store)?;
             } else {
                 self.restore_anchor(anchor, &[]);
@@ -230,43 +242,56 @@ impl AssetBrowser {
                 tree.request_anim_frame(self.view);
             }
         }
-        self.pool.inherit_themes(tree, store, mount, self.view)?;
-        if self.window_offset == Some(self.grid.scroll_offset()) {
-            return Ok(());
+        let theme_context = tree.node_theme_context(self.view);
+        if self.window_rows.is_none() || self.theme_context != theme_context {
+            self.pool.inherit_themes(tree, store, mount, self.view)?;
+            self.theme_context = theme_context;
         }
-        let plan = self.grid.plan(&[]);
-        set_value(
-            store,
-            "editor.grid_height",
-            UiValue::F64(plan.content_size[1]),
+        let axis = self.row_axis();
+        let frame = axis.begin_frame(
+            self.grid.scroll_offset()[1],
+            viewport[1],
+            ScrollAnchor::Start,
         );
+        let rows = axis
+            .plan(&frame, self.grid.options().overscan, &[], &[])
+            .window;
+        if self.window_rows.as_ref() == Some(&rows) {
+            return self.sync_tile_selection(tree, store);
+        }
+        set_value(store, "editor.grid_height", UiValue::F64(axis.total_size()));
         set_value(store, "editor.grid_zoom", i64::from(self.zoom).into());
         let id = controls
             .control(self.listbox)
             .ok_or("Missing asset Listbox")?;
-        let mut items = Vec::new();
-        let mut fields = Vec::new();
-        let mut keys = Vec::new();
-        let mut rects = Vec::new();
-        for tile in plan.tiles {
-            let GridSlot::Item(key) = tile.slot else {
-                continue;
-            };
-            let Some(asset) = self.grid.item(&key).and_then(|item| item.value.as_object()) else {
-                continue;
-            };
-            let label = asset
-                .get("label")
-                .and_then(UiValue::as_str)
-                .unwrap_or("Untitled");
-            let kind = asset
-                .get("kind")
-                .and_then(UiValue::as_str)
-                .unwrap_or("Asset");
-            items.push(CollectionItem::new_typed(key.clone(), label));
-            fields.push([key.to_value(), label.into(), kind.into()]);
-            keys.push(key);
-            rects.push(tile.rect);
+        // The browser packs one uncategorized section into uniform rows. Every
+        // lane fits across this vertical scroller, including the clipped single
+        // lane in a narrow pane. Absolute tile positions only change on reflow.
+        let lanes = self.grid.lanes();
+        let mut items = Vec::with_capacity(rows.len() * lanes);
+        self.window_fields.clear();
+        for row in rows.clone() {
+            for column in 0..lanes {
+                let Some(item) = self.grid.item_at(Cell::new(row, column)) else {
+                    break;
+                };
+                let asset = item.value.as_object().expect("asset inventory object");
+                let label = asset
+                    .get("label")
+                    .and_then(UiValue::as_str)
+                    .unwrap_or("Untitled");
+                let kind = asset
+                    .get("kind")
+                    .and_then(UiValue::as_str)
+                    .unwrap_or("Asset");
+                items.push(CollectionItem::new_typed(item.key.clone(), label));
+                self.window_fields.push([
+                    item.key.to_value(),
+                    label.into(),
+                    kind.into(),
+                    self.grid.selected().contains(&item.key).into(),
+                ]);
+            }
         }
         if !controls.set_collection_items_by_key(tree, id, items)
             || !controls.reconcile_collection_window_by_key(
@@ -274,28 +299,69 @@ impl AssetBrowser {
                 store,
                 id,
                 &mut self.pool,
-                fields.iter().map(<[_; 3]>::as_slice).enumerate(),
+                self.window_fields
+                    .iter()
+                    .map(<[_; 4]>::as_slice)
+                    .enumerate(),
             )?
         {
             return Err("Asset Listbox rejected its collection window".into());
         }
         let px = |value: f64| Length::Px(value as f32);
-        for (key, rect) in keys.iter().zip(rects) {
-            let row = self.pool.row_mount(key).ok_or("Missing asset tile")?.root();
-            tree.set_root_sizing(row, RootSizing::Intrinsic { max: None })?;
-            tree.node_mut(row)?.edit_style(|style| {
+        let tile_width = f64::from(self.zoom) + GAP;
+        let height = tile_height(self.zoom);
+        self.window_keys.clear();
+        for (index, fields) in self.window_fields.iter().enumerate() {
+            let key = RowKey::from_value(&fields[0]).expect("asset row key");
+            let node = self
+                .pool
+                .row_mount(&key)
+                .ok_or("Missing asset tile")?
+                .root();
+            let column = index % lanes;
+            let row = rows.start + index / lanes;
+            tree.set_root_sizing(node, RootSizing::Intrinsic { max: None })?;
+            tree.node_mut(node)?.edit_style(|style| {
                 style.position = Position::Absolute;
-                style.inset.start = px(rect.x + plan.scroll_offset[0] + GAP * 0.5);
-                style.inset.top = px(rect.y + plan.scroll_offset[1] + GAP * 0.5);
+                style.inset.start = px(column as f64 * tile_width + GAP * 0.5);
+                style.inset.top = px(axis.prefix(row) + GAP * 0.5);
                 style.w = None;
                 style.h = None;
-                style.width = px((rect.width - GAP).min(self.viewport[0] - GAP).max(0.0));
-                style.height = px(rect.height - GAP);
+                style.width = px((tile_width.min(viewport[0]) - GAP).max(0.0));
+                style.height = px(height - GAP);
                 style.overflow_anchor = OverflowAnchor::None;
             })?;
+            self.window_keys.push(key);
         }
-        self.window_keys = keys;
-        self.window_offset = Some(plan.scroll_offset);
+        self.window_rows = Some(rows);
+        self.sync_tile_selection(tree, store)
+    }
+
+    fn sync_tile_selection(&mut self, tree: &mut UiTree, store: &mut DataStore) -> Result<()> {
+        let revision = store
+            .find_path("editor.grid_selection")
+            .and_then(|path| store.revision(path));
+        if revision == self.selection_revision {
+            return Ok(());
+        }
+        // The Listbox owns selection semantics on the pooled row. Its child paints
+        // the same selection through the AssetTile's authored selected input.
+        for (key, _) in self.pool.slots() {
+            let Some(key) = key else { continue };
+            let path = self
+                .pool
+                .row_path(key, "selected")
+                .ok_or("asset selection field")?;
+            let value = self.grid.selected().contains(key).into();
+            if store.get(path) != Some(&value) {
+                let token = self.pool.slot_token(key).ok_or("asset selection slot")?;
+                if !self.pool.set_guarded(tree, store, token, path, value) {
+                    return Err("Asset tile rejected its selection projection".into());
+                }
+            }
+        }
+        self.pool.flush(tree, store)?;
+        self.selection_revision = revision;
         Ok(())
     }
 
@@ -319,6 +385,7 @@ impl AssetBrowser {
         }])?;
         set_value(store, "editor.grid_selection", self.selection_value());
         let previous = self.inventory.replace(rows);
+        self.window_rows = None;
         self.restore_anchor(anchor, previous.as_deref().unwrap_or_default());
         Ok(())
     }
@@ -329,85 +396,121 @@ impl AssetBrowser {
         event: &InputEvent,
         response: &mut InputResponse,
     ) -> Result<()> {
-        let Some(bounds) = ui.tree.scroll_viewport_rect(self.view) else {
-            return Ok(());
-        };
-        match *event {
-            InputEvent::PointerDown {
+        let device = response.pointer_device;
+        if let Some(drag) = self.marquee {
+            if drag.pointer.cancelled(event, response) {
+                self.cancel_marquee(&mut ui.tree);
+                response.consumed = true;
+            } else if let InputEvent::PointerUp {
                 id,
                 point,
                 button: PointerButton::Primary,
-            } if response.target.is_some_and(|node| {
-                node == self.view || ui.tree.key(node) == Some("assets-content")
-            }) =>
+            } = *event
+                && drag.pointer.owns(device, id)
             {
-                if ui.tree.capture_pointer(PointerCapture {
-                    id,
-                    target: self.view,
-                    button: PointerButton::Primary,
-                    pointer_lock: false,
-                    cancel_on_escape: true,
-                }) {
-                    self.marquee = Some(Marquee {
-                        pointer: id,
-                        start: point,
-                        end: point,
-                        content_start: self.content_point(&ui.tree, bounds, point),
-                        additive: ui.tree.input_modifiers().shortcut()
-                            || ui.tree.input_modifiers().shift,
-                    });
+                if drag.pointer.released_to_owner(&ui.tree, response)
+                    && let Some(end) = self.content_point(&ui.tree, point)
+                {
+                    self.grid.select_marquee(drag.anchor, end, drag.additive);
+                    set_value(
+                        &mut ui.store,
+                        "editor.grid_selection",
+                        self.selection_value(),
+                    );
                     response.consumed = true;
                 }
-            }
-            InputEvent::PointerMove { id, point, .. } => {
-                if let Some(marquee) = self.marquee.as_mut().filter(|drag| drag.pointer == id) {
-                    marquee.end = point;
+                self.cancel_marquee(&mut ui.tree);
+            } else {
+                self.cancel_lost_marquee(&mut ui.tree);
+                if let InputEvent::PointerMove { id, point, .. } = *event
+                    && let Some(drag) = &mut self.marquee
+                    && drag.pointer.owns(device, id)
+                    && !response.suppressed
+                {
+                    drag.point = point;
                     ui.tree.mark_dirty(self.view, DirtyFlags::PAINT);
                     response.consumed = true;
                 }
             }
-            InputEvent::PointerUp {
-                id,
+            return Ok(());
+        }
+        if let InputEvent::PointerDown {
+            id,
+            point,
+            button: PointerButton::Primary,
+        } = *event
+            && !response.suppressed
+            && response.target.is_some_and(|node| {
+                node == self.view || ui.tree.key(node) == Some("assets-content")
+            })
+            && let Some(anchor) = self.content_point(&ui.tree, point)
+            && let Some(pointer) = CapturedPointer::begin(&mut ui.tree, device, id, self.view)
+        {
+            let keys = ui.tree.input_modifiers();
+            self.marquee = Some(Marquee {
+                pointer,
+                anchor,
                 point,
-                button: PointerButton::Primary,
-            } if self.marquee.as_ref().is_some_and(|drag| drag.pointer == id) => {
-                let drag = self.marquee.take().expect("matching asset marquee");
-                let end = self.content_point(&ui.tree, bounds, point);
-                self.grid
-                    .select_marquee(drag.content_start, end, drag.additive);
-                set_value(
-                    &mut ui.store,
-                    "editor.grid_selection",
-                    self.selection_value(),
-                );
-                ui.tree.mark_dirty(self.view, DirtyFlags::PAINT);
-                response.consumed = true;
-            }
-            InputEvent::PointerCancel { .. }
-            | InputEvent::Cancel { .. }
-            | InputEvent::WindowFocus(false)
-                if self.marquee.take().is_some() =>
-            {
-                ui.tree.mark_dirty(self.view, DirtyFlags::PAINT);
-            }
-            _ => {}
+                additive: keys.shortcut() || keys.shift,
+            });
+            response.consumed = true;
         }
         Ok(())
     }
 
-    fn content_point(&self, tree: &UiTree, bounds: Rect, [x, y]: [f32; 2]) -> [f64; 2] {
+    pub fn cancel_lost_marquee(&mut self, tree: &mut UiTree) {
+        if self.marquee.is_some_and(|drag| {
+            !drag.pointer.is_captured(tree)
+                || tree.kind(self.listbox).is_none()
+                || tree.scroll_viewport_rect(self.view).is_none()
+        }) {
+            self.cancel_marquee(tree);
+        }
+    }
+
+    fn cancel_marquee(&mut self, tree: &mut UiTree) {
+        if let Some(drag) = self.marquee.take() {
+            drag.pointer.release(tree);
+            tree.mark_dirty(self.view, DirtyFlags::PAINT);
+        }
+    }
+
+    fn content_point(&self, tree: &UiTree, point: [f32; 2]) -> Option<[f64; 2]> {
+        let bounds = tree.scroll_viewport_rect(self.view)?;
+        let [x, y] = tree.world_homography(self.view)?.unproject(point)?;
         let x = (x - bounds.x).clamp(0.0, bounds.width);
-        let x = if tree
-            .style(self.view)
-            .is_some_and(|style| style.direction == LayoutDirection::Rtl)
-        {
+        let x = if tree.resolved_layout_direction(self.view).is_rtl() {
             bounds.width - x
         } else {
             x
         };
         let y = (y - bounds.y).clamp(0.0, bounds.height);
         let offset = tree.scroll_offset(self.view);
-        [f64::from(x + offset[0]), f64::from(y + offset[1])]
+        Some([
+            f64::from(x) + f64::from(offset[0]),
+            f64::from(y) + f64::from(offset[1]),
+        ])
+    }
+
+    fn marquee_rect(&self, tree: &UiTree, bounds: Rect) -> Option<Rect> {
+        let drag = self.marquee.filter(|drag| drag.pointer.is_captured(tree))?;
+        let viewport = tree.scroll_viewport_rect(self.view)?;
+        let scroll = tree.scroll_offset(self.view).map(f64::from);
+        let rtl = tree.resolved_layout_direction(self.view).is_rtl();
+        let project = |[x, y]: [f64; 2]| {
+            let x = ((x - scroll[0]) as f32).clamp(0.0, viewport.width);
+            let y = ((y - scroll[1]) as f32).clamp(0.0, viewport.height);
+            let x = if rtl { viewport.width - x } else { x };
+            [bounds.x + viewport.x + x, bounds.y + viewport.y + y]
+        };
+        let [x1, y1] = project(drag.anchor);
+        let [x2, y2] = project(self.content_point(tree, drag.point)?);
+        Some(Rect::new(
+            x1.min(x2),
+            y1.min(y2),
+            (x2 - x1).abs(),
+            (y2 - y1).abs(),
+        ))
     }
 }
 
@@ -417,27 +520,16 @@ impl PaintOverlay for AssetBrowser {
     }
 
     fn paint(&mut self, tree: &UiTree, context: PaintOverlayContext, out: &mut DrawList) {
-        let Some(drag) = &self.marquee else { return };
-        let bounds = context.bounds;
-        let clamp = |p: [f32; 2]| {
-            [
-                p[0].clamp(bounds.x, bounds.x + bounds.width),
-                p[1].clamp(bounds.y, bounds.y + bounds.height),
-            ]
+        let Some(rect) = self.marquee_rect(tree, context.bounds) else {
+            return;
         };
-        let [x1, y1] = clamp(drag.start);
-        let [x2, y2] = clamp(drag.end);
-        let rect = Rect::new(x1.min(x2), y1.min(y2), (x2 - x1).abs(), (y2 - y1).abs());
-        let ink = tree
-            .style(self.view)
-            .map_or(Color::WHITE, |style| style.border_color);
         out.push_quad(
             rect,
-            ink.modulate_alpha(0.18),
+            MARQUEE_INK.modulate_alpha(0.18),
             BorderWidths::all(1.0),
             context.opacity,
             QuadPaint {
-                border_color: ink,
+                border_color: MARQUEE_INK,
                 ..Default::default()
             },
         );

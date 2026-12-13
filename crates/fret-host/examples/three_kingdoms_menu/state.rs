@@ -6,6 +6,7 @@ use std::{sync::Arc, time::Duration};
 use fret_base::{BaseRuntime, UiSurfaceRuntime};
 use fret_core::{
     InputEvent, InputResponse, KeyCode, NavDirection, NodeId, PathId, SeatId, UiAction, UiTree,
+    WakeDemand,
     input::DispatchOptions,
     layout::{Length, ViewportMetrics},
     paint::PaintCache,
@@ -629,6 +630,9 @@ pub struct Showcase {
     paint: PaintCache,
     paths: Paths,
     frame: u64,
+    projection_dirty: bool,
+    #[cfg(test)]
+    projection_count: usize,
 
     // Showcase domain state
     pub screen: Screen,
@@ -868,6 +872,9 @@ impl Showcase {
             paint: PaintCache::new(),
             paths,
             frame: 0,
+            projection_dirty: true,
+            #[cfg(test)]
+            projection_count: 0,
             screen: Screen::Opening,
             hero_idx: 0,
             menu_idx: 0,
@@ -897,6 +904,7 @@ impl Showcase {
         };
         app.start_opening();
         app.sync_store()?;
+        app.sync_motion()?;
         app.flush()?;
         Ok(app)
     }
@@ -906,6 +914,7 @@ impl Showcase {
     }
 
     pub fn start_opening(&mut self) {
+        self.projection_dirty = true;
         self.screen = Screen::Opening;
         self.opening_t = 0.0;
         self.switch_t = 0.0;
@@ -921,6 +930,7 @@ impl Showcase {
     }
 
     pub fn enter_overworld(&mut self) {
+        self.projection_dirty |= self.screen != Screen::Overworld;
         self.screen = Screen::Overworld;
         self.opening_t = 0.0;
         self.switch_t = 0.0;
@@ -928,6 +938,7 @@ impl Showcase {
     }
 
     pub fn enter_main_menu_settled(&mut self) {
+        self.projection_dirty |= self.screen != Screen::MainMenu;
         self.screen = Screen::MainMenu;
         self.opening_t = 1.2;
         self.switch_t = 0.0;
@@ -950,6 +961,7 @@ impl Showcase {
             self.enter_main_menu_settled();
         }
         if self.menu_idx != idx {
+            self.projection_dirty = true;
             self.menu_idx = idx;
             self.item_springs[idx].snap(22.0);
             self.item_springs[idx].target = 0.0;
@@ -963,6 +975,7 @@ impl Showcase {
     }
 
     pub fn open_subscreen(&mut self, idx: usize) {
+        self.projection_dirty = true;
         self.menu_idx = idx.min(3);
         self.screen = Screen::SubMenu(self.menu_idx);
         self.sub_row_idx = if self.menu_idx == 0 {
@@ -982,6 +995,7 @@ impl Showcase {
     pub fn select_hero(&mut self, idx: usize) {
         let idx = idx.min(3);
         if self.hero_idx != idx {
+            self.projection_dirty = true;
             self.hero_idx = idx;
             self.switch_t = 0.24; // Crisp P5R silhouette slash transition!
             self.nameplate_spring.snap(180.0);
@@ -992,6 +1006,16 @@ impl Showcase {
                 self.sub_row_idx = self.roster[self.hero_idx].equipped_idx;
             }
         }
+    }
+
+    fn select_sub_row(&mut self, index: usize) {
+        self.projection_dirty |= self.sub_row_idx != index;
+        self.sub_row_idx = index;
+    }
+
+    fn toggle_slow_mo(&mut self) {
+        self.slow_mo = !self.slow_mo;
+        self.projection_dirty = true;
     }
 
     fn confirm_subscreen(&mut self) {
@@ -1034,8 +1058,9 @@ impl Showcase {
                     self.sub_notice_text = "该军备已耗尽，请选择其它补给。".into();
                 }
             }
-            _ => {}
+            _ => return,
         }
+        self.projection_dirty = true;
     }
 
     pub fn stage_uniforms(&self, pixel_size: [u32; 2]) -> StageUniforms {
@@ -1097,7 +1122,55 @@ impl Showcase {
             1.0,
         ));
         let raw_dt = dt.as_secs_f32().min(0.05);
-        let sim_dt = if self.slow_mo { raw_dt / 2.4 } else { raw_dt };
+        let motion = self.needs_motion();
+        if motion {
+            self.advance_motion(if self.slow_mo { raw_dt / 2.4 } else { raw_dt });
+        }
+        self.base
+            .advance(&mut self.tree, &mut self.store, self.frame, dt);
+        let _ = self
+            .tree
+            .tick_animations_domains_for_frame(self.frame, dt.as_secs_f32(), raw_dt);
+        self.drain_actions()?;
+        let projected = self.sync_store()?;
+        if motion || projected {
+            self.sync_motion()?;
+        }
+        self.flush()?;
+
+        let input = SurfaceFrameInput::new(self.root(), viewport, surface.scale_factor(), raw_dt)
+            .for_surface(surface)
+            .with_frame_epoch(self.frame);
+        self.surface_runtime().finish(input, |input, tree, text| {
+            input.layout(tree, text);
+            None
+        })?;
+        Ok(())
+    }
+
+    fn needs_motion(&self) -> bool {
+        // The overworld beacon and main-menu speedlines continuously sample
+        // shader time. The subscreen's only time-dependent shader is the skill burst.
+        !matches!(self.screen, Screen::SubMenu(_)) || self.skill_burst_t > 0.0
+    }
+
+    pub fn wake_demand(&self) -> WakeDemand {
+        if self.needs_motion() {
+            return WakeDemand::ContinuousFrame;
+        }
+        let now = self.tree.frame_monotonic_ns();
+        if self.projection_dirty || self.store.has_pending_publication(&self.tree) {
+            return WakeDemand::OneShotDeadline { deadline_ns: now };
+        }
+        let root = self.root();
+        self.tree.surface_wake_demand(root, now).demand.combine(
+            self.base
+                .surface_timer_wake_demand(&self.tree, root, now)
+                .demand,
+        )
+    }
+
+    fn advance_motion(&mut self, sim_dt: f32) {
         self.elapsed += sim_dt;
 
         if self.switch_t > 0.0 {
@@ -1137,6 +1210,7 @@ impl Showcase {
             }
             if t >= 0.85 {
                 self.screen = Screen::MainMenu;
+                self.projection_dirty = true;
             }
         }
 
@@ -1152,25 +1226,9 @@ impl Showcase {
         self.band_spring.step(sim_dt);
         self.parallax_x.step(sim_dt);
         self.hero_cam_scale.step(sim_dt);
-
-        self.sync_store()?;
-        self.base
-            .advance(&mut self.tree, &mut self.store, self.frame, dt);
-        let _ = self.tree.tick_animations_for_frame(self.frame, raw_dt);
-        self.drain_actions()?;
-        self.flush()?;
-
-        let input = SurfaceFrameInput::new(self.root(), viewport, surface.scale_factor(), raw_dt)
-            .for_surface(surface)
-            .with_frame_epoch(self.frame);
-        self.surface_runtime().finish(input, |input, tree, text| {
-            input.layout(tree, text);
-            None
-        })?;
-        Ok(())
     }
 
-    fn sync_store(&mut self) -> Result<()> {
+    fn sync_motion(&mut self) -> Result<()> {
         let hero = &self.roster[self.hero_idx];
         let show_overworld = self.screen == Screen::Overworld;
         let show_subscreen = matches!(self.screen, Screen::SubMenu(_));
@@ -1211,17 +1269,6 @@ impl Showcase {
         let _ = self
             .store
             .set(self.paths.callout_opacity, UiValue::F64(callout_alpha));
-        let _ = self
-            .store
-            .set(self.paths.callout_quote, hero.callout_quote.into());
-
-        // Slow-mo indicator
-        let badge = if self.slow_mo {
-            "[慢放 0.42x] 按 S 切回实速 · 按 R 重播破屏开场"
-        } else {
-            ""
-        };
-        let _ = self.store.set(self.paths.slowmo_badge, badge.into());
 
         // Hero texture, silhouette tint, and camera transform
         let (tex, is_silhouette, rect, scale, rot_deg) = match self.screen {
@@ -1313,14 +1360,6 @@ impl Showcase {
         let _ = self
             .store
             .set(self.paths.hero_texture, self.assets.image(tex)?);
-        let _ = self.store.set(
-            self.paths.hero_inspect_texture,
-            self.assets.image(hero.inspect_tex)?,
-        );
-        let _ = self.store.set(
-            self.paths.hero_crest_texture,
-            self.assets.image(hero.crest_tex)?,
-        );
         let _ = self
             .store
             .set(self.paths.hero_silhouette, UiValue::Bool(is_silhouette));
@@ -1358,9 +1397,6 @@ impl Showcase {
             let _ = self
                 .store
                 .set(self.paths.item_opacity[i], UiValue::F64(op as f64));
-            let _ = self
-                .store
-                .set(self.paths.is_sel[i], UiValue::Bool(self.menu_idx == i));
         }
         let _ = self.store.set(
             self.paths.active_scale,
@@ -1378,6 +1414,37 @@ impl Showcase {
             self.paths.footer_dy,
             UiValue::F64(self.footer_spring.value as f64),
         );
+
+        Ok(())
+    }
+
+    fn sync_store(&mut self) -> Result<bool> {
+        if !self.projection_dirty {
+            return Ok(false);
+        }
+        let hero = &self.roster[self.hero_idx];
+        let _ = self
+            .store
+            .set(self.paths.callout_quote, hero.callout_quote.into());
+        let badge = if self.slow_mo {
+            "[慢放 0.42x] 按 S 切回实速 · 按 R 重播破屏开场"
+        } else {
+            ""
+        };
+        let _ = self.store.set(self.paths.slowmo_badge, badge.into());
+        let _ = self.store.set(
+            self.paths.hero_inspect_texture,
+            self.assets.image(hero.inspect_tex)?,
+        );
+        let _ = self.store.set(
+            self.paths.hero_crest_texture,
+            self.assets.image(hero.crest_tex)?,
+        );
+        for i in 0..4 {
+            let _ = self
+                .store
+                .set(self.paths.is_sel[i], UiValue::Bool(self.menu_idx == i));
+        }
 
         // Hero identity & stats
         let _ = self.store.set(self.paths.hero_en_name, hero.en_name.into());
@@ -1540,7 +1607,12 @@ impl Showcase {
             }
             _ => {}
         }
-        Ok(())
+        self.projection_dirty = false;
+        #[cfg(test)]
+        {
+            self.projection_count += 1;
+        }
+        Ok(true)
     }
 
     pub fn dispatch(&mut self, event: InputEvent) -> Result<InputResponse> {
@@ -1553,7 +1625,7 @@ impl Showcase {
             _ => None,
         };
 
-        let response = self.base.dispatch(
+        let mut response = self.base.dispatch(
             &mut self.tree,
             &mut self.store,
             root,
@@ -1561,23 +1633,25 @@ impl Showcase {
             DispatchOptions::default(),
         );
 
-        if let Some(code) = key {
-            self.handle_key(code);
+        response.consumed |= self.drain_actions()?;
+        if !response.consumed
+            && !response.ime_owned
+            && !response.suppressed
+            && let Some(code) = key
+        {
+            response.consumed = self.handle_key(code);
         }
-        self.drain_actions()?;
         Ok(response)
     }
 
-    fn handle_key(&mut self, code: KeyCode) {
+    fn handle_key(&mut self, code: KeyCode) -> bool {
         match code {
             KeyCode::Character(ref c) if c.eq_ignore_ascii_case("m") => match self.screen {
                 Screen::Overworld => self.start_opening(),
                 _ => self.enter_overworld(),
             },
             KeyCode::Character(ref c) if c.eq_ignore_ascii_case("r") => self.start_opening(),
-            KeyCode::Character(ref c) if c.eq_ignore_ascii_case("s") => {
-                self.slow_mo = !self.slow_mo;
-            }
+            KeyCode::Character(ref c) if c.eq_ignore_ascii_case("s") => self.toggle_slow_mo(),
             KeyCode::Character(ref c) if c == "1" => self.select_hero(0),
             KeyCode::Character(ref c) if c == "2" => self.select_hero(1),
             KeyCode::Character(ref c) if c == "3" => self.select_hero(2),
@@ -1590,12 +1664,12 @@ impl Showcase {
             }
             KeyCode::Arrow(NavDirection::Up) => match self.screen {
                 Screen::Opening | Screen::MainMenu => self.select_menu((self.menu_idx + 3) % 4),
-                Screen::SubMenu(0..=2) => self.sub_row_idx = (self.sub_row_idx + 3) % 4,
+                Screen::SubMenu(0..=2) => self.select_sub_row((self.sub_row_idx + 3) % 4),
                 _ => {}
             },
             KeyCode::Arrow(NavDirection::Down) => match self.screen {
                 Screen::Opening | Screen::MainMenu => self.select_menu((self.menu_idx + 1) % 4),
-                Screen::SubMenu(0..=2) => self.sub_row_idx = (self.sub_row_idx + 1) % 4,
+                Screen::SubMenu(0..=2) => self.select_sub_row((self.sub_row_idx + 1) % 4),
                 _ => {}
             },
             KeyCode::Enter | KeyCode::Space => match self.screen {
@@ -1609,8 +1683,9 @@ impl Showcase {
                 Screen::MainMenu | Screen::Opening => self.enter_overworld(),
                 Screen::Overworld => {}
             },
-            _ => {}
+            _ => return false,
         }
+        true
     }
 
     pub fn accessibility_action(
@@ -1628,7 +1703,7 @@ impl Showcase {
                 request,
             );
         }
-        self.drain_actions()
+        self.drain_actions().map(|_| ())
     }
 
     fn surface_runtime(&mut self) -> UiSurfaceRuntime<'_> {
@@ -1642,8 +1717,9 @@ impl Showcase {
         UiSurfaceRuntime::new(frame, &mut self.base)
     }
 
-    fn drain_actions(&mut self) -> Result<()> {
+    fn drain_actions(&mut self) -> Result<bool> {
         let batch = self.store.publish_frame(&mut self.tree, [])?;
+        let emitted = !batch.actions.is_empty();
         self.base.settle_bundle_edits(
             &mut self.tree,
             &mut self.store,
@@ -1660,7 +1736,7 @@ impl Showcase {
             match self.store.action_interner().resolve(action) {
                 Some("tk.open_menu") | Some("tk.replay_opening") => self.start_opening(),
                 Some("tk.close_menu") => self.enter_overworld(),
-                Some("tk.toggle_slowmo") => self.slow_mo = !self.slow_mo,
+                Some("tk.toggle_slowmo") => self.toggle_slow_mo(),
                 Some("tk.back_to_main") => self.enter_main_menu_settled(),
                 Some("tk.menu.0") => {
                     if self.menu_idx == 0 && self.screen == Screen::MainMenu {
@@ -1695,26 +1771,26 @@ impl Showcase {
                 Some("tk.hero.2") => self.select_hero(2),
                 Some("tk.hero.3") => self.select_hero(3),
                 Some("tk.sub.0") => {
-                    self.sub_row_idx = 0;
+                    self.select_sub_row(0);
                     self.confirm_subscreen();
                 }
                 Some("tk.sub.1") => {
-                    self.sub_row_idx = 1;
+                    self.select_sub_row(1);
                     self.confirm_subscreen();
                 }
                 Some("tk.sub.2") => {
-                    self.sub_row_idx = 2;
+                    self.select_sub_row(2);
                     self.confirm_subscreen();
                 }
                 Some("tk.sub.3") => {
-                    self.sub_row_idx = 3;
+                    self.select_sub_row(3);
                     self.confirm_subscreen();
                 }
                 Some("tk.sub.confirm") => self.confirm_subscreen(),
                 _ => {}
             }
         }
-        Ok(())
+        Ok(emitted)
     }
 
     fn flush(&mut self) -> Result<()> {
@@ -1726,9 +1802,141 @@ impl Showcase {
 
 #[cfg(test)]
 mod tests {
+    use fret_core::KeyStroke;
     use fret_render::DrawCmd;
 
     use super::*;
+
+    const SURFACE: UiSurface = UiSurface::Offscreen {
+        width: SIZE[0] as f32,
+        height: SIZE[1] as f32,
+        scale_factor: 1.0,
+    };
+
+    fn press(showcase: &mut Showcase, key: KeyCode) -> Result<()> {
+        let stroke = KeyStroke::logical(key, Default::default());
+        assert!(
+            showcase
+                .dispatch(InputEvent::KeyDown {
+                    stroke: stroke.clone(),
+                    repeat: false
+                })?
+                .consumed
+        );
+        showcase.dispatch(InputEvent::KeyDown {
+            stroke: stroke.clone(),
+            repeat: true,
+        })?;
+        showcase.dispatch(InputEvent::KeyUp { stroke })?;
+        Ok(())
+    }
+
+    #[test]
+    fn focused_subscreen_buttons_own_enter_and_space() -> Result<()> {
+        let mut showcase = Showcase::new()?;
+        for key in [KeyCode::Enter, KeyCode::Space] {
+            for screen in [1, 2] {
+                showcase.open_subscreen(screen);
+                showcase.item_counts[0] = 2;
+                showcase.roster[0].sp = showcase.roster[0].max_sp;
+                showcase.advance(SURFACE, Duration::ZERO)?;
+                let initial_sp = showcase.roster[0].sp;
+                let cost = showcase.roster[0].skills[0].sp_cost;
+                let node = showcase
+                    .tree
+                    .find_by_key(showcase.root(), "sub-confirm")
+                    .ok_or("missing confirm button")?;
+                assert!(showcase.tree.set_focus_in(showcase.root(), node));
+                press(&mut showcase, key.clone())?;
+                assert_eq!(
+                    showcase.item_counts[0],
+                    if screen == 2 { 1 } else { 2 },
+                    "{key:?}, screen {screen}"
+                );
+                assert_eq!(
+                    showcase.roster[0].sp,
+                    if screen == 1 {
+                        initial_sp - cost
+                    } else {
+                        initial_sp
+                    }
+                );
+
+                let inventory = showcase.item_counts;
+                let sp = showcase.roster[0].sp;
+                let back = showcase
+                    .tree
+                    .find_by_key(showcase.root(), "sub-back")
+                    .ok_or("missing Back button")?;
+                assert!(showcase.tree.set_focus_in(showcase.root(), back));
+                press(&mut showcase, key.clone())?;
+                assert_eq!(showcase.screen, Screen::MainMenu);
+                assert_eq!(showcase.item_counts, inventory);
+                assert_eq!(showcase.roster[0].sp, sp);
+            }
+        }
+        showcase.open_subscreen(2);
+        showcase.item_counts[0] = 2;
+        showcase.advance(SURFACE, Duration::ZERO)?;
+        showcase.tree.set_focus(None);
+        press(&mut showcase, KeyCode::Enter)?;
+        assert_eq!(
+            showcase.item_counts[0], 1,
+            "global fallback with no focused button"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn idle_ticks_park_without_reprojecting_and_skill_motion_wakes_then_parks() -> Result<()> {
+        let mut showcase = Showcase::new()?;
+        showcase.open_subscreen(1);
+        showcase.advance(SURFACE, Duration::ZERO)?;
+        let projections = showcase.projection_count;
+        let rev = showcase.store.value_revision();
+        let shader_time = showcase.elapsed;
+        let tick = Duration::from_millis(16);
+        for _ in 0..8 {
+            assert_eq!(showcase.wake_demand(), WakeDemand::Parked);
+            showcase.advance(SURFACE, tick)?;
+            assert_eq!(showcase.projection_count, projections);
+            assert_eq!(showcase.store.value_revision(), rev);
+            assert_eq!(showcase.elapsed, shader_time);
+        }
+        let allocations = allocation_counter::measure(|| assert!(!showcase.sync_store().unwrap()));
+        assert_eq!(allocations.count_total, 0);
+
+        showcase.tree.set_focus(None);
+        let sp = showcase.roster[0].sp;
+        press(&mut showcase, KeyCode::Enter)?;
+        assert!(showcase.roster[0].sp < sp);
+        assert_eq!(showcase.wake_demand(), WakeDemand::ContinuousFrame);
+        for _ in 0..50 {
+            showcase.advance(SURFACE, tick)?;
+        }
+        assert_eq!(showcase.skill_burst_t, 0.0);
+        assert_eq!(showcase.wake_demand(), WakeDemand::Parked);
+        assert_eq!(showcase.projection_count, projections + 1);
+        assert_eq!(
+            showcase
+                .store
+                .get(showcase.paths.hero_sp_text)
+                .and_then(UiValue::as_str),
+            Some(
+                format!(
+                    "SP {} / {}",
+                    showcase.roster[0].sp, showcase.roster[0].max_sp
+                )
+                .as_str()
+            )
+        );
+        showcase.enter_main_menu_settled();
+        showcase.advance(SURFACE, tick)?;
+        assert_eq!(showcase.wake_demand(), WakeDemand::ContinuousFrame);
+        let allocations = allocation_counter::measure(|| assert!(!showcase.sync_store().unwrap()));
+        assert_eq!(allocations.count_total, 0);
+        Ok(())
+    }
 
     #[test]
     fn verified_assets_follow_the_selected_hero_offscreen() -> Result<()> {

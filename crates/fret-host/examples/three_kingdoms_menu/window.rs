@@ -9,7 +9,9 @@ use std::{
 
 use accesskit_xplat::{Adapter, EventHandler, WindowEvent as AccessEvent};
 use fret_a11y::{Accessibility, GraftTarget};
-use fret_core::{InputEvent, InputResponse, PointerButton, PointerId, input::PointerPhase};
+use fret_core::{
+    InputEvent, InputResponse, PointerButton, PointerId, WakeDemand, input::PointerPhase,
+};
 use fret_host::session::{NativeKey, SurfaceCoordinates};
 use fret_render::UiSurface;
 use winit::{
@@ -258,8 +260,10 @@ impl App {
                 window.app.accessibility_action(&window.a11y, request)
             }
         };
-        if let Err(error) = result.and_then(|()| window.redraw()) {
+        if let Err(error) = result {
             self.stop(event_loop, error);
+        } else {
+            window.window.request_redraw();
         }
     }
 }
@@ -298,13 +302,11 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
-        let Some(window) = &mut self.window else {
-            return;
-        };
-        window.window.request_redraw();
-        event_loop.set_control_flow(ControlFlow::WaitUntil(
-            Instant::now() + Duration::from_millis(16),
-        ));
+        let deadline = self
+            .window
+            .as_ref()
+            .and_then(|window| window.redraw_deadline(Instant::now()));
+        event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 
@@ -317,6 +319,7 @@ struct MenuWindow {
     app: Showcase,
     a11y: Accessibility,
     clock: Instant,
+    occluded: bool,
     cursor: Option<[f32; 2]>,
     modifiers: Modifiers,
 }
@@ -357,6 +360,7 @@ impl MenuWindow {
         let gpu = Gpu::new(&gpu_adapter, config.format, &app)?;
         surface.configure(&gpu.device, &config);
         window.set_visible(true);
+        window.request_redraw();
         Ok(Self {
             window,
             surface,
@@ -366,6 +370,7 @@ impl MenuWindow {
             adapter,
             a11y: Accessibility::default(),
             clock: Instant::now(),
+            occluded: false,
             cursor: None,
             modifiers: Modifiers::default(),
         })
@@ -389,15 +394,55 @@ impl MenuWindow {
         }
     }
 
+    fn redraw_deadline(&self, now: Instant) -> Option<Instant> {
+        let size = self.window.surface_size();
+        if self.occluded
+            || size.width == 0
+            || size.height == 0
+            || self.window.is_minimized() == Some(true)
+        {
+            return None;
+        }
+        let deadline = match self.app.wake_demand() {
+            WakeDemand::Parked => return None,
+            WakeDemand::ContinuousFrame => self.clock + Duration::from_millis(16),
+            WakeDemand::OneShotDeadline { deadline_ns } => {
+                self.clock
+                    + Duration::from_nanos(
+                        deadline_ns.saturating_sub(self.app.tree.frame_monotonic_ns()),
+                    )
+            }
+        };
+        if now < deadline {
+            Some(deadline)
+        } else {
+            self.window.request_redraw();
+            None
+        }
+    }
+
+    fn dispatch(&mut self, event: InputEvent) -> Result<InputResponse> {
+        let response = self.app.dispatch(event)?;
+        self.window.request_redraw();
+        Ok(response)
+    }
+
     fn event(&mut self, event: WindowEvent) -> Result<()> {
         match event {
             WindowEvent::SurfaceResized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                self.resize()
+                self.resize();
+                self.window.request_redraw();
+            }
+            WindowEvent::Occluded(occluded) => {
+                self.occluded = occluded;
+                if !occluded {
+                    self.window.request_redraw();
+                }
             }
             WindowEvent::RedrawRequested => self.redraw()?,
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers,
             WindowEvent::Focused(focused) => {
-                self.app.dispatch(InputEvent::WindowFocus(focused))?;
+                self.dispatch(InputEvent::WindowFocus(focused))?;
             }
             WindowEvent::PointerMoved {
                 position,
@@ -411,15 +456,14 @@ impl MenuWindow {
                 ];
                 let previous = self.cursor.replace(point).unwrap_or(point);
                 let delta = [point[0] - previous[0], point[1] - previous[1]];
-                self.app
-                    .dispatch(PointerPhase::Move(delta).at(PointerId::Mouse, point))?;
+                self.dispatch(PointerPhase::Move(delta).at(PointerId::Mouse, point))?;
             }
             WindowEvent::PointerLeft {
                 kind: PointerKind::Mouse,
                 ..
             } => {
                 self.cursor = None;
-                self.app.dispatch(InputEvent::PointerLeave {
+                self.dispatch(InputEvent::PointerLeave {
                     id: PointerId::Mouse,
                 })?;
             }
@@ -437,7 +481,7 @@ impl MenuWindow {
                 } else {
                     PointerPhase::Up(PointerButton::Primary)
                 };
-                self.app.dispatch(phase.at(PointerId::Mouse, point))?;
+                self.dispatch(phase.at(PointerId::Mouse, point))?;
             }
             WindowEvent::KeyboardInput {
                 event,
@@ -446,7 +490,7 @@ impl MenuWindow {
             } => {
                 let mut error = None;
                 NativeKey::from_winit(&event, self.modifiers, is_synthetic).dispatch(|event| {
-                    match self.app.dispatch(event) {
+                    match self.dispatch(event) {
                         Ok(response) => response,
                         Err(failure) => {
                             error = Some(failure);
@@ -473,6 +517,7 @@ impl MenuWindow {
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.resize();
+                self.window.request_redraw();
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
@@ -483,9 +528,7 @@ impl MenuWindow {
             }
         };
         let now = Instant::now();
-        let dt = now
-            .saturating_duration_since(std::mem::replace(&mut self.clock, now))
-            .min(Duration::from_millis(50));
+        let dt = now.saturating_duration_since(std::mem::replace(&mut self.clock, now));
         let surface = self.coordinates().surface();
         self.app.advance(surface, dt)?;
         self.gpu.draw(

@@ -4,8 +4,10 @@ use std::{
 };
 
 use fret_core::{
-    InputEvent, InputResponse, KeyCode, KeyStroke, Modifiers, NodeId, PointerButton, PointerId,
-    input::PointerPhase, text::TextLayoutCache,
+    InputDeviceId, InputEvent, InputResponse, KeyCode, KeyStroke, Modifiers, NodeId, PointerButton,
+    PointerId,
+    input::{PointerPhase, PointerSequenceKey},
+    text::TextLayoutCache,
 };
 use fret_data::frame::SurfaceFrameInput;
 use fret_host::{
@@ -96,22 +98,35 @@ impl HeadlessEditor {
         input: SurfaceFrameInput,
         event: InputEvent,
     ) -> Result<(InputResponse, Vec<HostCommand>)> {
+        self.dispatch_pointer_input(id, ui, input, (InputDeviceId::DEFAULT, None), event)
+    }
+
+    fn dispatch_pointer_input(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        input: SurfaceFrameInput,
+        (device, press): (InputDeviceId, Option<PointerSequenceKey>),
+        event: InputEvent,
+    ) -> Result<(InputResponse, Vec<HostCommand>)> {
         ui.prepare_input_layout(id, &event, input, &mut self.text, self.app.as_mut())?;
-        if self.app.intercept_input(id, ui, &event) {
+        if self.app.intercept_input_for_device(id, ui, device, &event) {
             return Ok((
                 InputResponse {
                     consumed: true,
+                    pointer_device: device,
                     ..Default::default()
                 },
                 Vec::new(),
             ));
         }
-        let mut response = ui.controls.dispatch(
+        let mut response = ui.controls.dispatch_for_pointer(
             &mut ui.tree,
             &mut ui.store,
             ui.root,
             event.clone(),
             Default::default(),
+            (Some(device), press),
         );
         let commands = ui.settle_input_with_app(
             self.app.as_mut(),
@@ -845,7 +860,7 @@ mod tests {
         DragSource, DropZone, ExternalKey, LayoutDirection, LogicalPoint, LogicalRect, TabKey,
     };
     use fret_base::RowKey;
-    use fret_core::{NavDirection, PseudoState, layout::Direction};
+    use fret_core::{NavDirection, PseudoState, input::PhysicalSequenceId, layout::Direction};
     use fret_data::{
         UiReflect,
         i18n::{L10nRequest, Localizer, PseudoLocalizer},
@@ -1279,28 +1294,352 @@ mod tests {
         })
     }
 
+    fn mouse_sample(
+        device: u64,
+        event: &InputEvent,
+    ) -> (InputDeviceId, Option<PointerSequenceKey>) {
+        let device = InputDeviceId(device);
+        let press = matches!(
+            event,
+            InputEvent::PointerDown { .. } | InputEvent::PointerUp { .. }
+        )
+        .then_some(PointerSequenceKey {
+            device,
+            pointer: PointerId::Mouse,
+            button: PointerButton::Primary,
+            sequence: PhysicalSequenceId(device.0),
+        });
+        (device, press)
+    }
+
+    #[test]
+    fn scene_camera_ignores_a_second_mouse_with_the_same_pointer_id() -> Result<()> {
+        with_workbench_stack(|| {
+            let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+            let viewport = editor.app.workspace.viewport;
+            let point = center(&scene, viewport);
+            let input = frame_input(scene.root, SIZE);
+            let id = PointerId::Mouse;
+            let button = PointerButton::Primary;
+            let down = PointerPhase::Down(button).at(id, point);
+            let movement =
+                PointerPhase::Move([40.0, 15.0]).at(id, [point[0] + 40.0, point[1] + 15.0]);
+            let start = editor.app.workspace.camera.yaw;
+            let a = mouse_sample(11, &down);
+            editor.dispatch_pointer_input(SCENE, &mut scene, input, a, down.clone())?;
+            assert_eq!(
+                scene
+                    .tree
+                    .pointer_capture_for_device(a.0, id)
+                    .map(|owner| owner.target),
+                Some(viewport)
+            );
+            for event in [
+                down,
+                movement.clone(),
+                PointerPhase::Up(button).at(id, point),
+                InputEvent::PointerCancel { id },
+            ] {
+                let b = mouse_sample(12, &event);
+                editor.dispatch_pointer_input(SCENE, &mut scene, input, b, event)?;
+                assert_eq!(editor.app.workspace.camera.yaw, start);
+                assert!(scene.tree.pointer_capture_for_device(a.0, id).is_some());
+            }
+            editor.dispatch_pointer_input(SCENE, &mut scene, input, (a.0, None), movement)?;
+            assert_ne!(editor.app.workspace.camera.yaw, start);
+            editor.dispatch_pointer_input(
+                SCENE,
+                &mut scene,
+                input,
+                a,
+                PointerPhase::Up(button).at(id, point),
+            )?;
+            assert!(scene.tree.pointer_capture_for_device(a.0, id).is_none());
+            Ok(())
+        })
+    }
+
+    fn asset_inventory(label: &str) -> fret_core::UiValue {
+        use fret_core::UiValue;
+        UiValue::List(
+            (0_u64..160)
+                .map(|index| {
+                    UiValue::Object(std::sync::Arc::new(
+                        [
+                            ("id".into(), index.into()),
+                            ("label".into(), format!("{label} {index}").into()),
+                            ("kind".into(), "Mesh".into()),
+                        ]
+                        .into(),
+                    ))
+                })
+                .collect(),
+        )
+    }
+
+    fn mounted_asset_grid() -> Result<(Box<HeadlessEditor>, Box<HostedSurface>)> {
+        let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+        super::super::set_value(
+            &mut scene.store,
+            "editor.asset_inventory",
+            asset_inventory("Test asset"),
+        );
+        editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+        Ok((editor, scene))
+    }
+
+    fn asset_viewport(ui: &HostedSurface, view: NodeId) -> Rect {
+        let viewport = ui.tree.scroll_viewport_rect(view).unwrap();
+        ui.tree.visual_rect(view, viewport).unwrap()
+    }
+
+    fn marquee_quad(ui: &HostedSurface, view: NodeId) -> Option<Rect> {
+        let ink = super::super::assets::MARQUEE_INK;
+        let area = ui
+            .tree
+            .visual_rect(view, ui.tree.scroll_viewport_rect(view)?)?;
+        let list = ui.draw_list();
+        list.commands().iter().find_map(|draw| match draw {
+            DrawCmd::SdfQuad {
+                bounds,
+                fill,
+                border_width,
+                opacity,
+                paint: Some(paint),
+            } if *fill == ink.modulate_alpha(0.18)
+                && fill.a > 0.0
+                && *opacity > 0.0
+                && *border_width == fret_render::BorderWidths::all(1.0)
+                && list.quad_paint(*paint).is_some_and(|paint| {
+                    paint.border_color == ink && paint.border_color.a == 1.0
+                })
+                && area.contains(
+                    bounds.x + bounds.width * 0.5,
+                    bounds.y + bounds.height * 0.5,
+                ) =>
+            {
+                Some(*bounds)
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn marquee_cancellation_retires_the_overlay_and_blocks_late_release() -> Result<()> {
+        with_workbench_stack(|| {
+            use fret_core::UiValue;
+            let (mut editor, mut scene) = mounted_asset_grid()?;
+            let view = editor.app.workspace.assets.view;
+            let area = asset_viewport(&scene, view);
+            let start = [area.x + area.width - 24.0, area.y + 18.0];
+            let end = [area.x + 12.0, area.y + 53.0];
+            let id = PointerId::Mouse;
+            let button = PointerButton::Primary;
+            let baseline = UiValue::List([0u64.into()].into());
+            let first = labelled(&scene, "Test asset 0")?;
+            click(&mut editor, SCENE, &mut scene, first)?;
+            assert_eq!(editor.app.workspace.assets.selection_value(), baseline);
+            for reason in [
+                "Escape",
+                "PointerCancel",
+                "blur",
+                "capture loss",
+                "unavailable target",
+            ] {
+                editor.dispatch(SCENE, &mut scene, PointerPhase::Down(button).at(id, start))?;
+                assert!(
+                    scene
+                        .tree
+                        .pointer_capture(id)
+                        .is_some_and(|capture| capture.target == view),
+                    "marquee did not start for {reason}"
+                );
+                let movement =
+                    PointerPhase::Move([end[0] - start[0], end[1] - start[1]]).at(id, end);
+                editor.dispatch(SCENE, &mut scene, movement.clone())?;
+                assert!(marquee_quad(&scene, view).is_some(), "{reason}");
+                match reason {
+                    "Escape" => {
+                        key(
+                            &mut editor,
+                            SCENE,
+                            &mut scene,
+                            KeyCode::Escape,
+                            Modifiers::default(),
+                        )?;
+                    }
+                    "PointerCancel" => {
+                        editor.dispatch(SCENE, &mut scene, InputEvent::PointerCancel { id })?;
+                    }
+                    "blur" => {
+                        editor.dispatch(SCENE, &mut scene, InputEvent::WindowFocus(false))?;
+                        editor.dispatch(SCENE, &mut scene, InputEvent::WindowFocus(true))?;
+                    }
+                    "capture loss" => {
+                        assert!(scene.tree.release_pointer_capture(id, view));
+                        editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+                    }
+                    _ => {
+                        scene.tree.node_mut(view)?.edit_style(|style| {
+                            style.display = fret_core::layout::Display::None;
+                        })?;
+                        editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+                    }
+                }
+                assert!(scene.tree.pointer_capture(id).is_none(), "{reason}");
+                assert!(marquee_quad(&scene, view).is_none(), "{reason}");
+                editor.dispatch(SCENE, &mut scene, movement)?;
+                editor.dispatch(SCENE, &mut scene, PointerPhase::Up(button).at(id, end))?;
+                assert_eq!(
+                    editor.app.workspace.assets.selection_value(),
+                    baseline,
+                    "{reason}"
+                );
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn marquee_tracks_scrolled_content_and_ignores_foreign_release_and_cancel() -> Result<()> {
+        with_workbench_stack(|| {
+            use fret_core::UiValue;
+            let (mut editor, mut scene) = mounted_asset_grid()?;
+            let assets = &editor.app.workspace.assets;
+            let view = assets.view;
+            let row_height = assets.grid.plan(&[]).tiles[0].rect.height as f32;
+            let lanes = assets.grid.lanes();
+            let area = asset_viewport(&scene, view);
+            let start = [area.x + area.width - 24.0, area.y + 18.0];
+            let end = [area.x + 12.0, area.y + 53.0];
+            let id = PointerId::Mouse;
+            let button = PointerButton::Primary;
+            let input = frame_input(scene.root, SIZE);
+            let down = PointerPhase::Down(button).at(id, start);
+            let up = PointerPhase::Up(button).at(id, end);
+            let a = mouse_sample(11, &down);
+            editor.dispatch_pointer_input(SCENE, &mut scene, input, a, down.clone())?;
+            assert!(
+                scene
+                    .tree
+                    .pointer_capture_for_device(a.0, id)
+                    .is_some_and(|capture| capture.target == view)
+            );
+            editor.dispatch_pointer_input(
+                SCENE,
+                &mut scene,
+                input,
+                (a.0, None),
+                PointerPhase::Move([end[0] - start[0], end[1] - start[1]]).at(id, end),
+            )?;
+            editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+            let initial = marquee_quad(&scene, view).ok_or("missing marquee")?;
+            for event in [
+                down,
+                PointerPhase::Move([10.0, 45.0]).at(id, [end[0] + 10.0, end[1] + 45.0]),
+                up.clone(),
+                InputEvent::PointerCancel { id },
+            ] {
+                let b = mouse_sample(12, &event);
+                editor.dispatch_pointer_input(SCENE, &mut scene, input, b, event)?;
+                assert!(scene.tree.pointer_capture_for_device(a.0, id).is_some());
+                assert!(editor.app.workspace.assets.grid.selected().is_empty());
+            }
+            editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+            assert_eq!(marquee_quad(&scene, view), Some(initial));
+            let wheel = PointerPhase::Wheel([0.0, row_height], Default::default()).at(id, end);
+            let (response, _) =
+                editor.dispatch_pointer_input(SCENE, &mut scene, input, (a.0, None), wheel)?;
+            assert!(response.consumed);
+            assert_eq!(scene.tree.scroll_offset(view)[1], row_height);
+            editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+            let drawn = marquee_quad(&scene, view).ok_or("missing scrolled marquee")?;
+            assert!(
+                (initial.y - drawn.y - 18.0).abs() < 0.01,
+                "{initial:?} -> {drawn:?}"
+            );
+            assert!((initial.y + initial.height - drawn.y - drawn.height).abs() < 0.01);
+            assert_eq!([drawn.x, drawn.width], [initial.x, initial.width]);
+
+            let (response, _) = editor.dispatch_pointer_input(SCENE, &mut scene, input, a, up)?;
+            assert_eq!(response.target, Some(view));
+            assert!(response.consumed && !response.suppressed);
+            editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+            assert_eq!(
+                editor.app.workspace.assets.selection_value(),
+                UiValue::List((0..2 * lanes as u64).map(UiValue::from).collect())
+            );
+            for index in lanes..3 * lanes {
+                let tile = labelled(&scene, &format!("Test asset {index}"))?;
+                assert_eq!(
+                    scene
+                        .tree
+                        .pseudo_state(tile)
+                        .contains(PseudoState::SELECTED),
+                    index < 2 * lanes,
+                    "selection paint state of asset {index}"
+                );
+            }
+            let list = scene.draw_list();
+            let selected_border = fret_render::Color::from_srgb8(124, 180, 255, 255);
+            assert!(list.commands().iter().any(|draw| matches!(
+                draw,
+                DrawCmd::SdfQuad { paint: Some(paint), .. }
+                    if list.quad_paint(*paint).is_some_and(|p| p.border_color == selected_border)
+            )));
+            assert!(marquee_quad(&scene, view).is_none());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn asset_grid_scroll_reuses_the_window_until_keys_or_data_change() -> Result<()> {
+        with_workbench_stack(|| {
+            let (mut editor, mut scene) = mounted_asset_grid()?;
+            let view = editor.app.workspace.assets.view;
+            assert!(scene.tree.set_scroll_offset(view, [0.0, 1.0]));
+            editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+            let first = labelled(&scene, "Test asset 0")?;
+            let occupant = scene.tree.occupant_id(first).unwrap();
+            for y in [2.0, 3.0, 4.0] {
+                assert!(scene.tree.set_scroll_offset(view, [0.0, y]));
+                let workspace = &mut editor.app.workspace;
+                let ui = &mut *scene;
+                let allocations = allocation_counter::measure(|| {
+                    workspace
+                        .assets
+                        .sync(
+                            &mut ui.tree,
+                            &mut ui.store,
+                            &mut ui.controls,
+                            &workspace.mount,
+                        )
+                        .unwrap();
+                });
+                assert_eq!(allocations.count_total, 0, "scroll offset {y}");
+                assert_eq!(ui.tree.occupant_id(first), Some(occupant));
+            }
+            super::super::set_value(
+                &mut scene.store,
+                "editor.asset_inventory",
+                asset_inventory("Renamed asset"),
+            );
+            editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+            assert_eq!(labelled(&scene, "Renamed asset 0")?, first);
+            assert!(labelled(&scene, "Test asset 0").is_err());
+            assert!(scene.tree.set_scroll_offset(view, [0.0, 210.0]));
+            editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+            assert!(labelled(&scene, "Renamed asset 0").is_err());
+            Ok(())
+        })
+    }
+
     #[test]
     fn asset_grid_space_toggle_preserves_a_recycled_selection() -> Result<()> {
         with_workbench_stack(|| {
             use fret_core::UiValue;
 
-            let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
-            let inventory = (0_u64..160)
-                .map(|index| {
-                    let fields = [
-                        ("id".into(), index.into()),
-                        ("label".into(), format!("Test asset {index}").into()),
-                        ("kind".into(), "Mesh".into()),
-                    ];
-                    UiValue::Object(std::sync::Arc::new(fields.into()))
-                })
-                .collect();
-            super::super::set_value(
-                &mut scene.store,
-                "editor.asset_inventory",
-                UiValue::List(inventory),
-            );
-            editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+            let (mut editor, mut scene) = mounted_asset_grid()?;
             let first = labelled(&scene, "Test asset 0")?;
             click(&mut editor, SCENE, &mut scene, first)?;
             assert_eq!(
