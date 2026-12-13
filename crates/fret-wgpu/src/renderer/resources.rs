@@ -214,95 +214,7 @@ pub(super) fn storage_buffer(device: &wgpu::Device, size: u64, label: &str) -> w
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod retained_capacity_tests {
-    use super::*;
-    use crate::{PassTargetKey, WgpuUiRenderer};
-    use fret_core::{
-        NodeKind, NodeStyle, UiTree,
-        paint::{PaintCache, extract_draw_list},
-        text::TextLayoutCache,
-    };
-    use fret_render::{Color, DrawList, Rect, UiSurface};
-
-    #[test]
-    fn repeated_subtree_mounts_reuse_small_pass_storage_after_a_large_frame() {
-        let (adapter, device, queue) = super::super::noop_device();
-        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
-        let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
-        renderer
-            .pipelines
-            .insert(target, renderer.shaders.pipelines(&device, target));
-        let mut pass = renderer.create_pass_state();
-        let surface = UiSurface::Offscreen {
-            width: 128.0,
-            height: 128.0,
-            scale_factor: 1.0,
-        };
-        let mut list = DrawList::new();
-        for index in 0..1024 {
-            list.push_quad(
-                Rect::new(
-                    (index % 32) as f32 * 4.0,
-                    (index / 32) as f32 * 4.0,
-                    4.0,
-                    4.0,
-                ),
-                Color::WHITE,
-                Default::default(),
-                1.0,
-                Default::default(),
-            );
-        }
-        let large = renderer
-            .prepare(&mut pass, &queue, &list, target, surface)
-            .unwrap();
-        let oversized = pass.frame_buffers.instances.size();
-        assert!(oversized >= large.instance_upload_bytes - size_of::<GpuClip>() as u64);
-        let mut tree = UiTree::new();
-        let mut text = TextLayoutCache::new();
-        let mut paint = PaintCache::new();
-        let mut first_small = None;
-        let mut trimmed = None;
-        for cycle in 0..100 {
-            let root = tree.spawn(
-                NodeKind::Box,
-                NodeStyle::default().with(|style| style.background = Color::WHITE),
-            );
-            let _ = tree
-                .node_mut(root)
-                .unwrap()
-                .set_bounds(Rect::new(0.0, 0.0, 8.0, 8.0));
-            extract_draw_list(&tree, root, &mut text, &mut paint, 1.0, &mut list);
-            let updated = renderer
-                .prepare(&mut pass, &queue, &list, target, surface)
-                .unwrap();
-            assert_eq!(updated.draw_calls, 1);
-            let small = *first_small.get_or_insert(updated.instance_upload_bytes);
-            assert_eq!(updated.instance_upload_bytes, small);
-            for _ in 0..6 {
-                assert_eq!(
-                    renderer
-                        .prepare(&mut pass, &queue, &list, target, surface)
-                        .unwrap()
-                        .instance_upload_bytes,
-                    0
-                );
-            }
-            let capacity = pass.frame_buffers.instances.size();
-            if cycle >= 86 {
-                assert!(capacity < oversized / 32);
-                assert_eq!(capacity, *trimmed.get_or_insert(capacity));
-            }
-            assert!(tree.remove_subtree(root));
-            text.prune_removed(&tree);
-            queue.submit([]);
-        }
-        println!(
-            "GPU instance buffer: {oversized} B after spike, {} B after 100 mount/drop cycles",
-            trimmed.unwrap()
-        );
-    }
-}
+mod retained_capacity_tests;
 
 pub(super) fn texture_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     sampled_texture_layout(device, wgpu::TextureViewDimension::D2)
@@ -506,52 +418,7 @@ impl ImageSampler {
 }
 
 #[cfg(test)]
-mod sampler_tests {
-    use super::TextureSamplerDesc;
-
-    #[test]
-    fn anisotropy_is_clamped_without_changing_filters() {
-        let trilinear = TextureSamplerDesc {
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..TextureSamplerDesc::LINEAR
-        };
-        for (requested, expected) in [(0, 1), (1, 1), (8, 8), (u16::MAX, 16)] {
-            let sampler = TextureSamplerDesc {
-                anisotropy_clamp: requested,
-                ..trilinear
-            };
-            assert_eq!(
-                sampler.normalized(true),
-                TextureSamplerDesc {
-                    anisotropy_clamp: expected,
-                    ..trilinear
-                }
-            );
-            assert_eq!(sampler.normalized(false), trilinear);
-        }
-        assert_eq!(TextureSamplerDesc::default().anisotropy_clamp, 1);
-        for sampler in [
-            TextureSamplerDesc::LINEAR,
-            TextureSamplerDesc {
-                min_filter: wgpu::FilterMode::Nearest,
-                ..trilinear
-            },
-            TextureSamplerDesc {
-                mag_filter: wgpu::FilterMode::Nearest,
-                ..trilinear
-            },
-        ] {
-            assert_eq!(
-                TextureSamplerDesc {
-                    anisotropy_clamp: 8,
-                    ..sampler
-                }
-                .normalized(true),
-                sampler
-            );
-        }
-    }
-}
+mod sampler_tests;
 
 /// A filterable 2D view or a recipe for creating one during texture registration.
 #[derive(Debug, Clone)]

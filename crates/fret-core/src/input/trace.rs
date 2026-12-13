@@ -532,30 +532,3 @@ impl UiTree {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::{NodeKind, NodeStyle};
-
-    use super::*;
-
-    #[test]
-    fn both_trace_queues_keep_only_the_latest_bounded_history() {
-        let mut tree = UiTree::new();
-        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
-        let subscription = tree.subscribe_routing_trace(root, root);
-        tree.enable_routing_trace(true);
-        for index in 0..TRACE_CAPACITY + 40 {
-            let seat = SeatId(index as u32);
-            tree.trace_dispatch(root, RoutingEvent::Key, seat, |_| InputResponse::default());
-        }
-        let trace = tree.take_routing_trace().unwrap().into_entries();
-        assert_eq!(trace.len(), TRACE_CAPACITY);
-        assert_eq!(trace[0].seat, SeatId(40));
-        assert_eq!(
-            trace[TRACE_CAPACITY - 1].seat,
-            SeatId((TRACE_CAPACITY + 39) as u32)
-        );
-        assert_eq!(subscription.drain(), trace);
-    }
-}

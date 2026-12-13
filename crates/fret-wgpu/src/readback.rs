@@ -443,77 +443,6 @@ mod tests {
     }
 
     #[test]
-    fn async_queue_rejects_bad_extents_and_caps_outstanding_tickets() {
-        let (device, queue) = wgpu::Device::noop(&Default::default());
-        let texture = rgba8_texture(&device, SIZE);
-        let mut copies = AsyncReadbackQueue::new(1);
-        let mut encoder = device.create_command_encoder(&Default::default());
-        assert!(matches!(
-            copies.enqueue_copy(&device, &mut encoder, &texture, [0, 2]),
-            Err(ReadbackError::Size(_))
-        ));
-        assert!(matches!(
-            copies.enqueue_copy(&device, &mut encoder, &texture, [1, 2]),
-            Err(ReadbackError::SourceTexture(_))
-        ));
-        let ticket = copies
-            .enqueue_copy(&device, &mut encoder, &texture, SIZE)
-            .unwrap();
-        assert!(copies.try_take().is_none());
-        assert_eq!(copies.poll_ready(&device).unwrap(), 0);
-        let mut second = device.create_command_encoder(&Default::default());
-        assert!(matches!(
-            copies.enqueue_copy(&device, &mut second, &texture, SIZE),
-            Err(ReadbackError::QueueFull)
-        ));
-        drop(encoder);
-        assert!(
-            matches!(copies.try_take(), Some((found, Err(ReadbackError::MapFailed))) if found == ticket)
-        );
-        let ticket = copies
-            .enqueue_copy(&device, &mut second, &texture, SIZE)
-            .unwrap();
-        queue.submit([second.finish()]);
-        assert_eq!(copies.poll_ready(&device).unwrap(), 0);
-        assert!(copies.confirm_submitted(ticket));
-        assert_eq!(copies.poll_ready(&device).unwrap(), 1);
-        let (found, pixels) = copies.try_take().unwrap();
-        assert_eq!(found, ticket);
-        assert_eq!(pixels.unwrap().len(), PIXELS.as_flattened().len());
-    }
-
-    #[test]
-    fn reuse_of_an_early_slot_cannot_starve_an_older_ready_ticket() {
-        let (device, queue) = wgpu::Device::noop(&Default::default());
-        let texture = rgba8_texture(&device, SIZE);
-        let mut copies = AsyncReadbackQueue::new(2);
-        let mut waiting = device.create_command_encoder(&Default::default());
-        let oldest = copies
-            .enqueue_copy(&device, &mut waiting, &texture, SIZE)
-            .unwrap();
-        let submit = |copies: &mut AsyncReadbackQueue| {
-            let mut encoder = device.create_command_encoder(&Default::default());
-            let ticket = copies
-                .enqueue_copy(&device, &mut encoder, &texture, SIZE)
-                .unwrap();
-            queue.submit([encoder.finish()]);
-            assert!(copies.confirm_submitted(ticket));
-            copies.poll_ready(&device).unwrap();
-            ticket
-        };
-        let next = submit(&mut copies);
-        assert_eq!(copies.try_take().unwrap().0, next);
-        let older_ready = submit(&mut copies);
-        queue.submit([waiting.finish()]);
-        assert!(copies.confirm_submitted(oldest));
-        assert_eq!(copies.poll_ready(&device).unwrap(), 2);
-        assert_eq!(copies.try_take().unwrap().0, oldest);
-        let newest = submit(&mut copies);
-        assert_eq!(copies.try_take().unwrap().0, older_ready);
-        assert_eq!(copies.try_take().unwrap().0, newest);
-    }
-
-    #[test]
     fn explicit_loss_settles_waiting_and_already_mapped_tickets() {
         let (device, queue) = wgpu::Device::noop(&Default::default());
         let texture = rgba8_texture(&device, SIZE);
@@ -554,99 +483,11 @@ mod tests {
     }
 
     #[test]
-    fn async_queue_can_be_dropped_before_submission_or_while_mapping() {
-        let (device, queue) = wgpu::Device::noop(&Default::default());
-        let texture = rgba8_texture(&device, SIZE);
-        for submit_first in [false, true] {
-            let mut copies = AsyncReadbackQueue::new(1);
-            let mut encoder = device.create_command_encoder(&Default::default());
-            copies
-                .enqueue_copy(&device, &mut encoder, &texture, SIZE)
-                .unwrap();
-            let buffer = encoder.finish();
-            if submit_first {
-                queue.submit([buffer]);
-                drop(copies);
-            } else {
-                drop(copies);
-                queue.submit([buffer]);
-            }
-            device.poll(wgpu::PollType::Poll).unwrap();
-        }
-    }
-
-    #[test]
     fn rgba8_readback_strips_padding_without_altering_channels() {
         let readback = Rgba8Readback::new(SIZE, &wgpu::Limits::default()).unwrap();
         let mut padded = [0xab; 512];
         padded[..12].copy_from_slice(PIXELS[..3].as_flattened());
         padded[256..268].copy_from_slice(PIXELS[3..].as_flattened());
         assert_eq!(readback.pack_rows(&padded), PIXELS.as_flattened());
-    }
-
-    #[test]
-    fn rgba8_readback_checks_padded_size_and_row_overflow() {
-        let limits = wgpu::Limits {
-            max_texture_dimension_2d: u32::MAX,
-            max_buffer_size: 511,
-            ..Default::default()
-        };
-        for size in [[0, 1], SIZE, [u32::MAX / 4 + 2, 1], [u32::MAX / 4, 1]] {
-            assert!(matches!(
-                Rgba8Readback::new(size, &limits),
-                Err(ReadbackError::Size(rejected)) if rejected == size
-            ));
-        }
-        assert!(Rgba8Readback::new([3, 1], &limits).is_ok());
-    }
-
-    #[test]
-    fn rgba8_readback_submits_caller_commands_and_preserves_gpu_bytes() {
-        let instance = wgpu::Instance::default();
-        let (device, queue) =
-            match pollster::block_on(instance.request_adapter(&Default::default())) {
-                Ok(adapter) => pollster::block_on(adapter.request_device(&Default::default()))
-                    .expect("readback device"),
-                Err(error) => {
-                    eprintln!("GPU unavailable ({error}); validating readback commands with NOOP");
-                    wgpu::Device::noop(&Default::default())
-                }
-            };
-        let readback = Rgba8Readback::new(SIZE, &device.limits()).unwrap();
-        let make_texture = || {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("RGBA8 readback test texture"),
-                size: readback.extent(),
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            })
-        };
-        let upload = make_texture();
-        let target = make_texture();
-        queue.write_texture(
-            upload.as_image_copy(),
-            PIXELS.as_flattened(),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(12),
-                rows_per_image: None,
-            },
-            readback.extent(),
-        );
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_texture(
-            upload.as_image_copy(),
-            target.as_image_copy(),
-            readback.extent(),
-        );
-        let bytes = readback.read(&device, &queue, encoder, &target).unwrap();
-        assert_eq!(bytes.len(), PIXELS.as_flattened().len());
-        if device.adapter_info().backend != wgpu::Backend::Noop {
-            assert_eq!(bytes, PIXELS.as_flattened());
-        }
     }
 }

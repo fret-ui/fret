@@ -1,11 +1,15 @@
-use fret_core::text::{TextEditConfig, TextLayoutCache};
+use std::ops::Range;
+
+use fret_core::text::{Affinity, Caret, TextEditConfig, TextLayoutCache};
 use fret_core::{
     ActionId, ChangeSource, CommitPolicy, EditMode, EditPhase, InputEvent, KeyBinding, KeyChord,
     KeyCode, KeyStroke, Modifiers, NavDirection, NodeId, NodeKind, NodeStyle, PathId, PhysicalKey,
-    PointerButton, PointerId, ShortcutPlatform, UiAction, UiTree, Utf16Range, WriteBinding,
+    PointerButton, PointerId, ShortcutPlatform, UiAction, UiTree, UiValue, Utf16Range,
+    WriteBinding,
     behaviors::{Layer, LayerKind},
 };
 use fret_render::Rect;
+use unicode_segmentation::UnicodeSegmentation;
 
 fn field(tree: &mut UiTree, value: &str, multiline: bool) -> NodeId {
     let id = tree.spawn(
@@ -1483,4 +1487,550 @@ fn clear_linked_text_preserves_ime_and_focus_revision_when_already_focused() {
         tree.focus_revision_for_seat(fret_core::SeatId::PRIMARY),
         rev_before
     );
+}
+
+fn bind_value(tree: &mut UiTree, id: NodeId, commit: CommitPolicy) {
+    tree.set_write_bindings(
+        id,
+        &[(
+            "value".into(),
+            WriteBinding {
+                path: PathId(7),
+                commit,
+            },
+        )],
+    );
+}
+
+fn history_key(stroke: KeyStroke) -> InputEvent {
+    InputEvent::KeyDown {
+        stroke,
+        repeat: false,
+    }
+}
+
+#[test]
+fn matching_binding_echo_preserves_undo_but_identical_authority_resets_it() {
+    let mut tree = UiTree::new();
+    let id = field(&mut tree, "abc", false);
+    assert!(tree.set_focus_in(id, id));
+    bind_value(&mut tree, id, CommitPolicy::Change);
+    let undo = KeyStroke::logical(
+        KeyCode::Character("z".into()),
+        tree.shortcut_platform().primary_modifiers(),
+    );
+    assert!(tree.paste_text(id, "!", ChangeSource::Keyboard));
+    let revision = tree.text_edit(id).unwrap().doc_revision();
+    assert!(
+        !tree
+            .node_mut(id)
+            .unwrap()
+            .apply_property("value", &UiValue::from("abc!"))
+    );
+    assert_eq!(tree.text_edit(id).unwrap().doc_revision(), revision);
+    assert!(
+        tree.dispatch(id, history_key(undo.clone()), Default::default())
+            .consumed
+    );
+    assert_eq!(tree.text_edit(id).unwrap().draft(), "abc");
+
+    assert!(tree.paste_text(id, "!", ChangeSource::Keyboard));
+    tree.node_mut(id).unwrap().set_text("abc!").unwrap();
+    assert!(
+        tree.dispatch(id, history_key(undo), Default::default())
+            .consumed
+    );
+    assert_eq!(tree.text_edit(id).unwrap().draft(), "abc!");
+}
+
+#[derive(Clone)]
+struct Snapshot {
+    text: String,
+    selection: [Caret; 2],
+}
+
+impl Snapshot {
+    fn new(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            selection: [Caret {
+                byte: text.len(),
+                affinity: Affinity::Downstream,
+            }; 2],
+        }
+    }
+
+    fn span(&self) -> Range<usize> {
+        let [a, b] = self.selection.map(|caret| caret.byte);
+        a.min(b)..a.max(b)
+    }
+
+    fn splice(&mut self, span: Range<usize>, text: &str) -> Range<usize> {
+        let inserted = span.start..span.start + text.len();
+        self.text.replace_range(span, text);
+        let caret = self
+            .text
+            .grapheme_indices(true)
+            .map(|(byte, _)| byte)
+            .find(|&byte| byte >= inserted.end)
+            .unwrap_or(self.text.len());
+        self.selection = [Caret {
+            byte: caret,
+            affinity: Affinity::Downstream,
+        }; 2];
+        inserted
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Operation<'a> {
+    Select(usize, usize),
+    Paste(&'a str),
+    Preedit(&'a str),
+    CommitIme(&'a str),
+    CancelIme,
+    Undo,
+    Redo,
+    Replace(&'a str),
+    AdoptPreedit,
+    Retire,
+    Begin,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RefIme {
+    Idle,
+    Superseded,
+    Retired,
+}
+
+struct ReferenceEditor {
+    draft: Snapshot,
+    marked: Option<(Snapshot, Range<usize>)>,
+    ime: RefIme,
+    undo: Vec<(Snapshot, Snapshot)>,
+    redo: Vec<(Snapshot, Snapshot)>,
+    baseline: String,
+    editing: bool,
+    published: Option<String>,
+    actions: Vec<(EditPhase, String)>,
+}
+
+impl ReferenceEditor {
+    fn new(text: &str) -> Self {
+        Self {
+            draft: Snapshot::new(text),
+            marked: None,
+            ime: RefIme::Idle,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            baseline: text.to_owned(),
+            editing: true,
+            published: None,
+            actions: Vec::new(),
+        }
+    }
+
+    fn publish(&mut self) {
+        if self.published.is_none() {
+            self.actions.push((EditPhase::Begin, self.baseline.clone()));
+            self.published = Some(self.baseline.clone());
+        }
+        self.actions
+            .push((EditPhase::Live, self.draft.text.clone()));
+    }
+
+    fn record(&mut self, before: Snapshot) {
+        if before.text != self.draft.text {
+            self.undo.push((before, self.draft.clone()));
+            self.redo.clear();
+            self.publish();
+        }
+    }
+
+    fn authoritative(&mut self, text: &str) {
+        let had_mark = self.marked.is_some();
+        let previous = self
+            .marked
+            .take()
+            .map_or(self.draft.selection, |(before, _)| before.selection);
+        if had_mark && self.ime != RefIme::Retired {
+            self.ime = RefIme::Superseded;
+        }
+        self.baseline = text.to_owned();
+        self.draft = Snapshot::new(text);
+        if self.editing {
+            self.draft.selection = previous.map(|caret| Caret {
+                byte: text
+                    .grapheme_indices(true)
+                    .map(|(byte, _)| byte)
+                    .chain([text.len()])
+                    .take_while(|&byte| byte <= caret.byte)
+                    .last()
+                    .unwrap(),
+                affinity: caret.affinity,
+            });
+        }
+        self.undo.clear();
+        self.redo.clear();
+    }
+
+    // Acceptance and whether the operation created a document revision.
+    fn step(&mut self, op: Operation<'_>) -> (bool, bool) {
+        match op {
+            Operation::Select(a, b) => {
+                let text = &self.draft.text;
+                let endpoint = |units, affinity| {
+                    text.grapheme_indices(true)
+                        .map(|(byte, _)| byte)
+                        .chain([text.len()])
+                        .find(|&byte| text[..byte].encode_utf16().count() == units)
+                        .map(|byte| Caret { byte, affinity })
+                };
+                let (Some(anchor), Some(focus)) = (
+                    endpoint(a, Affinity::Upstream),
+                    endpoint(b, Affinity::Downstream),
+                ) else {
+                    return (false, false);
+                };
+                self.draft.selection = [anchor, focus];
+            }
+            Operation::Paste(text) => {
+                let before = self.draft.clone();
+                self.draft.splice(before.span(), text);
+                self.record(before);
+            }
+            Operation::Preedit(text) => {
+                if self.ime == RefIme::Retired {
+                    return (false, false);
+                }
+                let (before, span) = self
+                    .marked
+                    .take()
+                    .unwrap_or_else(|| (self.draft.clone(), self.draft.span()));
+                self.marked = Some((before, self.draft.splice(span, text)));
+                self.ime = RefIme::Idle;
+            }
+            Operation::CommitIme(text) => {
+                if let Some((before, span)) = self.marked.take() {
+                    self.draft.splice(span, text);
+                    self.record(before);
+                    self.ime = RefIme::Idle;
+                } else if self.editing && self.ime == RefIme::Idle {
+                    let before = self.draft.clone();
+                    self.draft.splice(before.span(), text);
+                    self.record(before);
+                } else {
+                    return (false, false);
+                }
+            }
+            Operation::CancelIme => {
+                let Some((before, _)) = self.marked.take() else {
+                    return (false, false);
+                };
+                self.draft = before;
+                self.ime = RefIme::Idle;
+            }
+            Operation::Undo => {
+                let Some((before, after)) = self.undo.pop() else {
+                    return (true, false);
+                };
+                self.draft = before.clone();
+                self.redo.push((before, after));
+                self.publish();
+            }
+            Operation::Redo => {
+                let Some((before, after)) = self.redo.pop() else {
+                    return (true, false);
+                };
+                self.draft = after.clone();
+                self.undo.push((before, after));
+                self.publish();
+            }
+            Operation::Replace(text) => self.authoritative(text),
+            Operation::AdoptPreedit => self.authoritative(&self.draft.text.clone()),
+            Operation::Retire => {
+                self.editing = false;
+                if let Some(begin_baseline) = self.published.take() {
+                    self.actions.push((EditPhase::Cancel, begin_baseline));
+                }
+                self.ime = RefIme::Retired;
+                self.authoritative(&self.baseline.clone());
+            }
+            Operation::Begin => {
+                self.editing = true;
+                return (true, false);
+            }
+        }
+        (true, true)
+    }
+}
+
+#[test]
+fn editor_matches_snapshot_reference_across_scripts() {
+    use Operation::*;
+    for suffix in ["asciiz", "שלום", "العربية", "👩‍🚀"] {
+        let a = format!("A😀e\u{301}{suffix}");
+        let end = a.encode_utf16().count();
+        let mut tree = UiTree::new();
+        let id = field(&mut tree, &a, false);
+        assert!(tree.set_focus_in(id, id));
+        bind_value(&mut tree, id, CommitPolicy::Session);
+        let mut model = ReferenceEditor::new(&a);
+        let primary = tree.shortcut_platform().primary_modifiers();
+        let mut retired_revision = None;
+        for op in [
+            Select(2, 3),
+            Select(4, 5),
+            Select(end, 5),
+            Paste("אב"),
+            Paste("é"),
+            Undo,
+            Undo,
+            Redo,
+            Paste("👩‍🚀"),
+            Redo,
+            Preedit("ni"),
+            Preedit("你"),
+            Preedit("你"),
+            CommitIme("你"),
+            Undo,
+            Redo,
+            Preedit("試"),
+            CancelIme,
+            CommitIme("typed"),
+            Undo,
+            Preedit("文"),
+            AdoptPreedit,
+            CancelIme,
+            CommitIme("late"),
+            Undo,
+            Preedit("新"),
+            CommitIme("新"),
+            Undo,
+            Replace("é"),
+            Retire,
+            Replace("B"),
+            Begin,
+            CommitIme("old A"),
+            Retire,
+            Replace(&a),
+            Begin,
+            CommitIme("old B"),
+        ] {
+            let edit = tree.text_edit(id).unwrap();
+            let before = edit.draft().to_owned();
+            let (revision, content, incarnation) = (
+                edit.doc_revision(),
+                edit.content_revision(),
+                edit.editor_incarnation(),
+            );
+            let (accepted, revised) = model.step(op);
+            let observed = match op {
+                Select(a, b) => tree.validate_and_apply_text_selection(
+                    id,
+                    revision,
+                    (a, Affinity::Upstream),
+                    (b, Affinity::Downstream),
+                ),
+                Paste(text) => tree.paste_text(id, text, ChangeSource::Keyboard),
+                Preedit(text) => {
+                    tree.dispatch(
+                        id,
+                        InputEvent::ImePreedit {
+                            text: text.into(),
+                            selection_utf16: None,
+                        },
+                        Default::default(),
+                    )
+                    .consumed
+                }
+                CommitIme(text) => {
+                    tree.dispatch(id, InputEvent::TextCommit(text.into()), Default::default())
+                        .consumed
+                }
+                CancelIme => tree.discard_text_preedit(id, id),
+                Undo | Redo => {
+                    tree.dispatch(
+                        id,
+                        history_key(KeyStroke::logical(
+                            KeyCode::Character("z".into()),
+                            Modifiers {
+                                shift: matches!(op, Redo),
+                                ..primary
+                            },
+                        )),
+                        Default::default(),
+                    )
+                    .consumed
+                }
+                Replace(text) => tree.set_text_authoritative(id, text).is_ok(),
+                AdoptPreedit => tree.set_text_authoritative(id, before.as_str()).is_ok(),
+                Retire => {
+                    retired_revision = Some(revision);
+                    assert!(tree.retire_occupant(id).is_some());
+                    assert!(
+                        tree.text_ime_epoch(id).is_some()
+                            && tree.text_edit(id).unwrap().editor_incarnation() > incarnation
+                    );
+                    assert!(tree.text_edit(id).unwrap().config().is_some());
+                    assert!(!tree.is_text_editing(id));
+                    assert!(!tree.validate_and_apply_text_selection(
+                        id,
+                        revision,
+                        (0, Affinity::Upstream),
+                        (0, Affinity::Downstream),
+                    ));
+                    assert!(!tree.discard_text_preedit(id, id));
+                    assert!(
+                        !tree
+                            .dispatch(
+                                id,
+                                InputEvent::TextCommit("late".into()),
+                                Default::default()
+                            )
+                            .consumed
+                    );
+                    true
+                }
+                Begin => {
+                    tree.set_text_editing(id, true);
+                    tree.is_text_editing(id)
+                }
+            };
+            let edit = tree.text_edit(id).unwrap();
+            assert_eq!(observed, accepted, "{suffix} {op:?}");
+            assert_eq!(edit.draft(), model.draft.text, "{suffix} {op:?}");
+            assert_eq!(
+                edit.visual_selection(),
+                model.draft.selection,
+                "{suffix} {op:?}"
+            );
+            assert_eq!(
+                tree.marked_range_utf16(id),
+                model.marked.as_ref().map(|(_, span)| {
+                    let units = |byte| model.draft.text[..byte].encode_utf16().count();
+                    Utf16Range::new(units(span.start), units(span.end))
+                }),
+                "{suffix} {op:?}"
+            );
+            assert_eq!(edit.is_editing(), model.editing, "{suffix} {op:?}");
+            assert_eq!(
+                edit.doc_revision().cmp(&revision),
+                if revised {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Equal
+                },
+                "{suffix} {op:?}"
+            );
+            assert_eq!(
+                edit.content_revision(),
+                content + u64::from(before != model.draft.text),
+                "{suffix} {op:?}"
+            );
+            assert_eq!(
+                edit.editor_incarnation() > incarnation,
+                matches!(op, Retire)
+            );
+            let actions = tree
+                .drain_actions()
+                .map(|action| match action {
+                    UiAction::SetPath {
+                        phase,
+                        mode: EditMode::Absolute(value),
+                        ..
+                    } => (phase, value.as_str().unwrap().to_owned()),
+                    other => panic!("unexpected action: {other:?}"),
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                actions,
+                std::mem::take(&mut model.actions),
+                "{suffix} {op:?}"
+            );
+            if let Some(stale) = retired_revision {
+                assert!(!tree.validate_and_apply_text_selection(
+                    id,
+                    stale,
+                    (0, Affinity::Downstream),
+                    (0, Affinity::Upstream)
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn revision_and_epoch_guard_a_deferred_commit() {
+    let mut tree = UiTree::new();
+    let id = field(&mut tree, "x😀y", false);
+    assert!(tree.set_focus_in(id, id));
+    bind_value(&mut tree, id, CommitPolicy::Session);
+    let preedit = |tree: &mut UiTree, id, text: &str| {
+        tree.dispatch(
+            id,
+            InputEvent::ImePreedit {
+                text: text.into(),
+                selection_utf16: None,
+            },
+            Default::default(),
+        )
+        .consumed
+    };
+    assert!(tree.set_text_selection_utf16(id, [3, 1]));
+    assert!(preedit(&mut tree, id, "文"));
+    let mark_revision = tree.text_edit(id).unwrap().doc_revision();
+    assert!(preedit(&mut tree, id, ""));
+    let restored = tree.text_edit(id).unwrap();
+    assert!(restored.doc_revision() > mark_revision);
+    assert_eq!(restored.draft(), "x😀y");
+    assert_eq!(tree.selected_range_utf16(id), Some(Utf16Range::new(1, 3)));
+    assert!(tree.pending_actions().is_empty());
+    let epoch = tree.text_ime_epoch(id).unwrap();
+    let pending = tree.capture_ime_commit(id).expect("pending composition");
+
+    let stroke = KeyStroke::logical(KeyCode::Home, Default::default());
+    assert!(
+        tree.dispatch(
+            id,
+            InputEvent::KeyDown {
+                stroke,
+                repeat: false
+            },
+            Default::default()
+        )
+        .consumed
+    );
+    assert_eq!(tree.selected_range_utf16(id), Some(Utf16Range::new(0, 0)));
+    let edit = tree.text_edit(id).unwrap();
+    let revision = edit.doc_revision();
+    let selection = edit.visual_selection();
+    assert_ne!(tree.text_ime_epoch(id), Some(epoch));
+    assert!(!tree.commit_ime_text(id, pending, "late", ChangeSource::Keyboard));
+    assert!(
+        !tree
+            .dispatch(
+                id,
+                InputEvent::TextCommit("late".into()),
+                Default::default()
+            )
+            .consumed
+    );
+    assert!(!tree.discard_text_preedit(id, id));
+    let edit = tree.text_edit(id).unwrap();
+    assert_eq!(edit.doc_revision(), revision);
+    assert_eq!(edit.draft(), "x😀y");
+    assert_eq!(edit.visual_selection(), selection);
+    assert!(tree.pending_actions().is_empty());
+
+    assert!(tree.insert_text(id, id, "n", ChangeSource::Keyboard));
+    assert_eq!(tree.text_edit(id).unwrap().draft(), "nx😀y");
+    assert!(preedit(&mut tree, id, "新"));
+    assert!(preedit(&mut tree, id, ""));
+    let fresh = tree.capture_ime_commit(id).expect("new composition");
+    assert!(!tree.commit_ime_text(id, pending, "late", ChangeSource::Keyboard));
+    assert!(tree.commit_ime_text(id, fresh, "新", ChangeSource::Keyboard));
+    assert!(!tree.commit_ime_text(id, fresh, "again", ChangeSource::Keyboard));
+    assert_eq!(tree.text_edit(id).unwrap().draft(), "n新x😀y");
 }

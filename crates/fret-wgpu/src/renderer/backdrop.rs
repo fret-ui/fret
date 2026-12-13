@@ -197,51 +197,6 @@ fn reduced_extent(mut extent: wgpu::Extent3d) -> wgpu::Extent3d {
     extent
 }
 
-#[cfg(test)]
-#[test]
-fn fractional_offscreen_bounds_keep_their_subpixel_backdrop_padding() {
-    let visible = Bounds {
-        min: [14.25, 8.75],
-        max: [46.25, 30.25],
-    };
-    let scale = 1.5;
-    let draw = BackdropDraw::new(visible, 4.0, scale, 1.0);
-    assert_eq!((draw.sigma, draw.reductions), (3.0, 0));
-    for axis in 0..2 {
-        let before = (visible.min[axis] - draw.sample_bounds.min[axis]) * scale;
-        let after = (draw.sample_bounds.max[axis] - visible.max[axis]) * scale;
-        assert!((before - 11.0).abs() < 1e-5 && (after - 11.0).abs() < 1e-5);
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn backdrop_flux_counts_both_composites_for_each_destination_sample() {
-    let pixels = PixelRegion {
-        origin: [0; 2],
-        size: [16, 16],
-    };
-    let draw = BackdropDraw::new(
-        Bounds {
-            min: [0.0; 2],
-            max: [16.0; 2],
-        },
-        4.0,
-        1.0,
-        1.0,
-    );
-    let work = |samples| draw.filter_work(pixels, 1.0, samples, (None, 0, 4096));
-    let [
-        (copy_and_filter, base),
-        (single_passes, single),
-        (msaa_passes, msaa),
-    ] = [0, 1, 4].map(work);
-    assert_eq!(single_passes, copy_and_filter);
-    assert_eq!(msaa_passes, copy_and_filter);
-    assert_eq!(single - base, 2 * 16 * 16);
-    assert_eq!(msaa - single, 2 * 16 * 16 * 3);
-}
-
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 struct FilterParams {
@@ -1299,3 +1254,48 @@ fn record_filter(
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn fractional_offscreen_bounds_keep_their_subpixel_backdrop_padding() {
+    let visible = Bounds {
+        min: [14.25, 8.75],
+        max: [46.25, 30.25],
+    };
+    let scale = 1.5;
+    let draw = BackdropDraw::new(visible, 4.0, scale, 1.0);
+    assert_eq!((draw.sigma, draw.reductions), (3.0, 0));
+    for axis in 0..2 {
+        let before = (visible.min[axis] - draw.sample_bounds.min[axis]) * scale;
+        let after = (draw.sample_bounds.max[axis] - visible.max[axis]) * scale;
+        assert!((before - 11.0).abs() < 1e-5 && (after - 11.0).abs() < 1e-5);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn backdrop_flux_counts_both_composites_for_each_destination_sample() {
+    let pixels = PixelRegion {
+        origin: [0; 2],
+        size: [16, 16],
+    };
+    let draw = BackdropDraw::new(
+        Bounds {
+            min: [0.0; 2],
+            max: [16.0; 2],
+        },
+        4.0,
+        1.0,
+        1.0,
+    );
+    let work = |samples| draw.filter_work(pixels, 1.0, samples, (None, 0, 4096));
+    let [
+        (copy_and_filter, base),
+        (single_passes, single),
+        (msaa_passes, msaa),
+    ] = [0, 1, 4].map(work);
+    assert_eq!(single_passes, copy_and_filter);
+    assert_eq!(msaa_passes, copy_and_filter);
+    assert_eq!(single - base, 2 * 16 * 16);
+    assert_eq!(msaa - single, 2 * 16 * 16 * 3);
+}

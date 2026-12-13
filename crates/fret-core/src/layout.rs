@@ -4044,38 +4044,6 @@ mod tests {
     };
 
     #[test]
-    fn default_layout_tracks_changed_surface_geometry_and_visual_dirtiness() {
-        let mut tree = UiTree::new();
-        let [left, right] = [(); 2].map(|()| {
-            tree.spawn(
-                NodeKind::Box,
-                NodeStyle::default().with(|style| {
-                    style.width = Length::Px(60.0);
-                    style.height = Length::Px(40.0);
-                }),
-            )
-        });
-        let pass = || LayoutPass::new(ViewportMetrics::new([240.0, 180.0]));
-        tree.layout(pass());
-        let [left_revision, right_revision] = [left, right].map(|root| {
-            assert!(tree.has_dirty_surface_visuals(root));
-            tree.surface_geometry_revision(root)
-        });
-        assert_ne!(left_revision, 0);
-        assert_ne!(right_revision, 0);
-        tree.clear_dirty();
-        assert!(!tree.has_dirty_surface_visuals(left));
-        tree.node_mut(left)
-            .unwrap()
-            .edit_style(|style| style.width = Length::Px(90.0))
-            .unwrap();
-        tree.layout(pass());
-        assert!(tree.has_dirty_surface_visuals(left));
-        assert_ne!(tree.surface_geometry_revision(left), left_revision);
-        assert_eq!(tree.surface_geometry_revision(right), right_revision);
-    }
-
-    #[test]
     fn a_clean_overlay_pass_does_not_order_the_placement_graph() {
         use crate::behaviors::PlacementTarget;
 
@@ -4448,54 +4416,6 @@ mod tests {
     }
 
     #[test]
-    fn clean_layout_measures_anchor_width_before_the_live_layout_catches_up() {
-        let mut tree = UiTree::new();
-        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
-        let anchor = tree
-            .spawn_child(
-                root,
-                NodeKind::Box,
-                NodeStyle::default().with(|style| {
-                    style.width = Length::Px(16.0);
-                    style.height = Length::Px(16.0);
-                }),
-            )
-            .unwrap();
-        tree.node_mut(anchor)
-            .unwrap()
-            .set_transform(Transform2d {
-                scale: [2.0, 1.0],
-                ..Default::default()
-            })
-            .unwrap();
-        let popup = tree.spawn(NodeKind::Box, NodeStyle::default());
-        tree.open_layer(
-            root,
-            Layer::new(popup, LayerKind::Popover).with(|layer| {
-                layer.anchor = Some(anchor);
-                layer.placement = Some(Placement::default());
-                layer.placement_size = PlacementSize::MATCH_ANCHOR_WIDTH;
-            }),
-        )
-        .unwrap();
-        let metrics = ViewportMetrics::new([160.0, 80.0]);
-        tree.layout(LayoutPass::new(metrics));
-        let previous = tree.local_bounds(popup).unwrap();
-        assert_eq!(previous.width, 32.0);
-
-        tree.style_mut(anchor, |style| style.width = Length::Px(40.0))
-            .unwrap();
-        let mut text = TextLayoutCache::new();
-        let clean = tree.clean_layout_rects(Some(root), metrics, &mut text, 1.0);
-        let expected = clean.into_iter().find(|(id, _)| *id == popup).unwrap().1;
-        assert_eq!(expected.width, 80.0);
-        assert_eq!(tree.local_bounds(popup), Some(previous));
-
-        tree.layout(LayoutPass::new(metrics));
-        assert_eq!(tree.local_bounds(popup), Some(expected));
-    }
-
-    #[test]
     fn post_walk_skips_stable_branches_and_updates_descendants_of_moved_nodes() {
         let mut tree = UiTree::new();
         let fixed = |width, height| {
@@ -4550,5 +4470,53 @@ mod tests {
             |_, id| visited.push(id),
         );
         assert_eq!(visited, [descendant]);
+    }
+
+    #[test]
+    fn clean_layout_measures_anchor_width_before_the_live_layout_catches_up() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let anchor = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|style| {
+                    style.width = Length::Px(16.0);
+                    style.height = Length::Px(16.0);
+                }),
+            )
+            .unwrap();
+        tree.node_mut(anchor)
+            .unwrap()
+            .set_transform(Transform2d {
+                scale: [2.0, 1.0],
+                ..Default::default()
+            })
+            .unwrap();
+        let popup = tree.spawn(NodeKind::Box, NodeStyle::default());
+        tree.open_layer(
+            root,
+            Layer::new(popup, LayerKind::Popover).with(|layer| {
+                layer.anchor = Some(anchor);
+                layer.placement = Some(Placement::default());
+                layer.placement_size = PlacementSize::MATCH_ANCHOR_WIDTH;
+            }),
+        )
+        .unwrap();
+        let metrics = ViewportMetrics::new([160.0, 80.0]);
+        tree.layout(LayoutPass::new(metrics));
+        let previous = tree.local_bounds(popup).unwrap();
+        assert_eq!(previous.width, 32.0);
+
+        tree.style_mut(anchor, |style| style.width = Length::Px(40.0))
+            .unwrap();
+        let mut text = TextLayoutCache::new();
+        let clean = tree.clean_layout_rects(Some(root), metrics, &mut text, 1.0);
+        let expected = clean.into_iter().find(|(id, _)| *id == popup).unwrap().1;
+        assert_eq!(expected.width, 80.0);
+        assert_eq!(tree.local_bounds(popup), Some(previous));
+
+        tree.layout(LayoutPass::new(metrics));
+        assert_eq!(tree.local_bounds(popup), Some(expected));
     }
 }

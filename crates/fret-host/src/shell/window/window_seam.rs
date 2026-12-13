@@ -17,10 +17,6 @@ use super::native_drop::{FileDrag, winit_file_drag};
 use super::pointer::PlatformPointer;
 use crate::records;
 
-#[cfg(test)]
-#[path = "../../../tests/support/window_seam.rs"]
-pub(super) mod tests;
-
 // Winit's constructor accepts lengths strictly below its advertised limit.
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 pub(super) const IME_SURROUNDING_MAX_BYTES: usize = ImeSurroundingText::MAX_TEXT_BYTES - 1;
@@ -355,25 +351,6 @@ pub(in crate::session) fn apply_cursor_lock(
     grabbed
 }
 
-#[test]
-fn failed_native_cursor_release_still_clears_ownership_and_reveals_the_cursor() {
-    let mut owner = LockOwner::FretWidget;
-    let mut visible = false;
-    let mut grab_modes = Vec::new();
-    assert!(!apply_cursor_lock(
-        &mut owner,
-        LockOwner::None,
-        true,
-        |mode| {
-            grab_modes.push(mode);
-            false
-        },
-        |show| visible = show,
-    ));
-    assert_eq!(grab_modes, [CursorGrab::Release]);
-    assert_eq!(owner, LockOwner::None);
-    assert!(visible);
-}
 impl SurfaceCoordinates {
     /// Updates the DPI while retaining the last physical extent until a resize event.
     /// Returns a clamped physical size when the estimated platform proposal exceeds `limit`.
@@ -438,3 +415,27 @@ impl CaretClock {
         (changed, deadline)
     }
 }
+
+#[test]
+fn failed_native_cursor_release_still_clears_ownership_and_reveals_the_cursor() {
+    let mut owner = LockOwner::FretWidget;
+    let mut visible = false;
+    let mut grab_modes = Vec::new();
+    assert!(!apply_cursor_lock(
+        &mut owner,
+        LockOwner::None,
+        true,
+        |mode| {
+            grab_modes.push(mode);
+            false
+        },
+        |show| visible = show,
+    ));
+    assert_eq!(grab_modes, [CursorGrab::Release]);
+    assert_eq!(owner, LockOwner::None);
+    assert!(visible);
+}
+
+#[cfg(test)]
+#[path = "../../../tests/support/window_seam.rs"]
+pub(super) mod tests;

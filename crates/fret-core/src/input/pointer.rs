@@ -2837,17 +2837,45 @@ fn within_pointer_slop(start: [f32; 2], point: [f32; 2], slop: f32) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        ActionId, InputDeviceId, NodeKind, NodeStyle, PhysicalSequenceId, UiAction,
+        ActionId, InputDeviceId, NodeKind, NodeStyle, PhysicalSequenceId,
         behaviors::LayerKind,
-        input::{
-            DragKindId, DragPayload,
-            arena::{
-                CandidateState, GestureAdmissionError, GestureArena, GestureRegistration,
-                OwnerStamp, PointerSequenceKey,
-            },
-        },
+        input::arena::{GestureAdmissionError, GestureArena, PointerSequenceKey},
     };
     use fret_render::Rect;
+
+    #[test]
+    fn removing_one_subtree_prunes_only_its_strict_tap_registrations() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let removed = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let leaf = tree
+            .spawn_child(removed, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let unrelated = (0..128)
+            .map(|_| {
+                tree.spawn_child(root, NodeKind::Box, NodeStyle::default())
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        for node in [root, removed, leaf]
+            .into_iter()
+            .chain(unrelated.iter().copied())
+        {
+            tree.set_strict_pointer_tap(node, true);
+        }
+        assert!(tree.remove_subtree(removed));
+        assert!(!tree.input.arena.strict_taps.contains_key(removed));
+        assert!(!tree.input.arena.strict_taps.contains_key(leaf));
+        assert_eq!(tree.input.arena.strict_taps.len(), unrelated.len() + 1);
+        assert!(tree.input.arena.strict_taps.contains_key(root));
+        assert!(
+            unrelated
+                .iter()
+                .all(|&node| tree.input.arena.strict_taps.contains_key(node))
+        );
+    }
 
     fn physical_press(serial: u64) -> PointerSequenceKey {
         PointerSequenceKey {
@@ -2905,161 +2933,5 @@ mod tests {
         assert!(tree.resolve_dismiss_attempt(attempt, true));
         assert!(!tree.layers().contains(dialog));
         assert!(tree.drain_actions().next().is_none());
-    }
-
-    #[test]
-    fn retiring_one_pending_candidate_preserves_the_other_candidate() {
-        let mut tree = UiTree::new();
-        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
-        let child = tree
-            .spawn_child(root, NodeKind::Box, NodeStyle::default())
-            .unwrap();
-        tree.set_bounds(root, Rect::new(0.0, 0.0, 100.0, 100.0));
-        tree.set_bounds(child, Rect::new(0.0, 0.0, 50.0, 50.0));
-        let key = physical_press(1);
-        let id = tree
-            .begin_pointer_sequence(root, SeatId::PRIMARY, key, [10.0; 2], 0)
-            .unwrap();
-        let retired = tree.occupant_id(child).unwrap();
-        let mut register = |node, depth| {
-            tree.register_gesture_candidate(
-                id,
-                GestureRegistration {
-                    owner: OwnerStamp {
-                        node,
-                        occupant: tree.occupant_epoch(node).unwrap(),
-                        registration_gen: 0,
-                    },
-                    spec: GestureSpec::FreeDrag { slop: 5.0 },
-                    depth,
-                    immediate: false,
-                    strict_tap: false,
-                },
-            )
-            .unwrap()
-        };
-        let deepest = register(child, 1);
-        let remaining = register(root, 0);
-        assert!(tree.seal_pointer_sequence(id).is_empty());
-        assert!(tree.retire_occupant(child).is_some());
-        assert_eq!(
-            tree.gesture_arena().candidate_state(id, deepest),
-            Some(CandidateState::Rejected)
-        );
-        assert_eq!(tree.cancel_gestures_for_occupant(retired), 0);
-        let events = tree.advance_pointer_sequence(key, [30.0, 10.0], 1);
-        assert_eq!(events.last().unwrap().candidate, remaining);
-        assert_eq!(
-            events.last().unwrap().delivery,
-            GestureDelivery::Begin { delta: [20.0, 0.0] }
-        );
-    }
-
-    #[test]
-    fn transfer_cancels_press_visuals_before_begin_and_suppresses_the_click() {
-        let mut tree = UiTree::new();
-        let button = tree.spawn(NodeKind::Box, NodeStyle::default());
-        tree.set_bounds(button, Rect::new(0.0, 0.0, 100.0, 50.0));
-        tree.set_control_activation(button, true);
-        tree.set_drag_source(button, Some(DragPayload::new(DragKindId(7), 1)));
-        tree.set_event_actions(
-            button,
-            &[
-                (EventKind::Click, ActionId(1)),
-                (EventKind::Cancel, ActionId(2)),
-                (EventKind::DragStart, ActionId(3)),
-            ],
-        );
-        let pointer = PointerId::Mouse;
-        let press = PointerButton::Primary;
-        let _ = tree.dispatch(
-            button,
-            PointerPhase::Down(press).at(pointer, [10.0; 2]),
-            Default::default(),
-        );
-        assert!(tree.pseudo_state(button).contains(PseudoState::ACTIVE));
-        let _ = tree.dispatch(
-            button,
-            PointerPhase::Move([20.0, 0.0]).at(pointer, [30.0, 10.0]),
-            Default::default(),
-        );
-        assert!(!tree.pseudo_state(button).contains(PseudoState::ACTIVE));
-        let _ = tree.dispatch(
-            button,
-            PointerPhase::Up(press).at(pointer, [30.0, 10.0]),
-            Default::default(),
-        );
-        let mut actions = tree.drain_actions().filter_map(|event| match event {
-            UiAction::Trigger { action, .. } => Some(action),
-            _ => None,
-        });
-        assert_eq!(actions.next(), Some(ActionId(2)));
-        assert_eq!(actions.next(), Some(ActionId(3)));
-        assert_eq!(actions.next(), None);
-    }
-
-    #[test]
-    fn strict_tap_is_opt_in_for_a_wide_button() {
-        for strict in [false, true] {
-            let mut tree = UiTree::new();
-            let root = tree.spawn(NodeKind::Box, NodeStyle::default());
-            tree.set_bounds(root, Rect::new(0.0, 0.0, 100.0, 50.0));
-            tree.set_control_activation(root, true);
-            tree.set_strict_pointer_tap(root, strict);
-            tree.set_event_actions(root, &[(EventKind::Click, ActionId(1))]);
-            let press = PointerButton::Primary;
-            for (phase, point) in [
-                (PointerPhase::Down(press), [10.0, 10.0]),
-                (PointerPhase::Move([30.0, 0.0]), [40.0, 10.0]),
-                (PointerPhase::Move([-30.0, 0.0]), [10.0, 10.0]),
-                (PointerPhase::Up(press), [10.0, 10.0]),
-            ] {
-                let _ = tree.dispatch(root, phase.at(PointerId::Mouse, point), Default::default());
-            }
-            assert_eq!(
-                tree.drain_actions().any(|event| matches!(
-                    event,
-                    UiAction::Trigger {
-                        action: ActionId(1),
-                        ..
-                    }
-                )),
-                !strict
-            );
-        }
-    }
-
-    #[test]
-    fn removing_one_subtree_prunes_only_its_strict_tap_registrations() {
-        let mut tree = UiTree::new();
-        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
-        let removed = tree
-            .spawn_child(root, NodeKind::Box, NodeStyle::default())
-            .unwrap();
-        let leaf = tree
-            .spawn_child(removed, NodeKind::Box, NodeStyle::default())
-            .unwrap();
-        let unrelated = (0..128)
-            .map(|_| {
-                tree.spawn_child(root, NodeKind::Box, NodeStyle::default())
-                    .unwrap()
-            })
-            .collect::<Vec<_>>();
-        for node in [root, removed, leaf]
-            .into_iter()
-            .chain(unrelated.iter().copied())
-        {
-            tree.set_strict_pointer_tap(node, true);
-        }
-        assert!(tree.remove_subtree(removed));
-        assert!(!tree.input.arena.strict_taps.contains_key(removed));
-        assert!(!tree.input.arena.strict_taps.contains_key(leaf));
-        assert_eq!(tree.input.arena.strict_taps.len(), unrelated.len() + 1);
-        assert!(tree.input.arena.strict_taps.contains_key(root));
-        assert!(
-            unrelated
-                .iter()
-                .all(|&node| tree.input.arena.strict_taps.contains_key(node))
-        );
     }
 }

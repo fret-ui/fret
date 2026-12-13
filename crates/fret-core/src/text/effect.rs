@@ -413,8 +413,6 @@ fn visible_ink(style: ResolvedTextStyle<'_>, color: Color) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::UiValue;
-    use crate::text::TextStyle;
 
     #[test]
     fn text_effect_reverse_fade_and_extreme_time_stay_finite_without_underflow() {
@@ -454,22 +452,5 @@ mod tests {
         )
         .unwrap();
         assert!(wave.offset(0).into_iter().all(f32::is_finite));
-    }
-
-    #[test]
-    fn visible_chars_and_max_lines_accept_u64_and_clear_on_null() {
-        let mut style = TextStyle::default();
-        assert!(style.apply_property("visible-chars", &UiValue::U64(12)));
-        assert_eq!(style.visible_chars, Some(12));
-        assert!(!style.apply_property("visible-chars", &UiValue::U64(u64::MAX)));
-        assert!(style.apply_property("visible-chars", &UiValue::Null));
-        assert_eq!(style.visible_chars, None);
-
-        assert!(style.apply_property("max-lines", &UiValue::U64(3)));
-        assert_eq!(style.max_lines.map(std::num::NonZeroU32::get), Some(3));
-        assert!(!style.apply_property("max-lines", &UiValue::U64(0)));
-        assert!(!style.apply_property("max-lines", &UiValue::U64(u64::MAX)));
-        assert!(style.apply_property("max-lines", &UiValue::Null));
-        assert_eq!(style.max_lines, None);
     }
 }

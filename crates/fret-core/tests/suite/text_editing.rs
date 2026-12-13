@@ -1037,3 +1037,80 @@ fn escaped_text_input_does_not_reopen_or_claim_clipboard_before_keymap() {
     );
     assert!(tree.is_text_editing(input));
 }
+
+fn preedit(tree: &mut UiTree, id: NodeId, text: &str) -> bool {
+    tree.dispatch(
+        id,
+        InputEvent::ImePreedit {
+            text: text.into(),
+            selection_utf16: None,
+        },
+        Default::default(),
+    )
+    .consumed
+}
+
+#[test]
+fn window_blur_cancels_preedit_but_preserves_nested_undo_groups() {
+    let mut tree = UiTree::new();
+    let id = editor(&mut tree, "base", false, 180.0, 30.0);
+    assert!(tree.begin_undo_group(id));
+    assert!(tree.insert_text(id, id, "a", ChangeSource::Keyboard));
+    assert!(tree.begin_undo_group(id));
+    assert!(preedit(&mut tree, id, "編"));
+    let _ = tree.dispatch(id, InputEvent::WindowFocus(false), Default::default());
+    assert_eq!(tree.text_edit(id).unwrap().draft(), "basea");
+    assert!(tree.marked_range_utf16(id).is_none());
+    let _ = tree.dispatch(id, InputEvent::WindowFocus(true), Default::default());
+    assert!(tree.insert_text(id, id, "b", ChangeSource::Keyboard));
+    assert!(tree.end_undo_group(id));
+    assert!(tree.end_undo_group(id));
+    assert!(!tree.end_undo_group(id));
+    let primary = tree.shortcut_platform().primary_modifiers();
+    assert!(
+        tree.dispatch(
+            id,
+            InputEvent::KeyDown {
+                stroke: KeyStroke::logical(KeyCode::Character("z".into()), primary),
+                repeat: false,
+            },
+            Default::default()
+        )
+        .consumed
+    );
+    assert_eq!(tree.text_edit(id).unwrap().draft(), "base");
+}
+
+#[test]
+fn escape_owns_repeat_and_release_after_cancelling_preedit() {
+    let mut tree = UiTree::new();
+    let id = editor(&mut tree, "base", false, 180.0, 30.0);
+    assert!(preedit(&mut tree, id, "仮"));
+    let epoch_before = tree.text_ime_epoch(id).unwrap();
+    let stroke = KeyStroke::logical(KeyCode::Escape, Default::default());
+    for event in [
+        InputEvent::KeyDown {
+            stroke: stroke.clone(),
+            repeat: false,
+        },
+        InputEvent::KeyDown {
+            stroke: stroke.clone(),
+            repeat: true,
+        },
+        InputEvent::KeyUp { stroke },
+    ] {
+        let result = tree.dispatch(id, event, Default::default());
+        assert!(result.consumed && result.ime_owned);
+        assert_eq!(tree.text_edit(id).unwrap().draft(), "base");
+        assert!(tree.marked_range_utf16(id).is_none());
+        assert!(tree.pending_actions().is_empty());
+    }
+    assert!(tree.text_ime_epoch(id).unwrap() > epoch_before);
+    assert!(!tree.text_commit_is_ime(id));
+    assert!(preedit(&mut tree, id, "新"));
+    assert!(
+        tree.dispatch(id, InputEvent::TextCommit("新".into()), Default::default())
+            .consumed
+    );
+    assert_eq!(tree.text_edit(id).unwrap().draft(), "base新");
+}

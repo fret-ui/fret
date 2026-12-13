@@ -1,7 +1,6 @@
 use fret_render::{
-    AlphaMode, BgImageRomTemplate, BlendMode, Color, ColorTransfer, Corners, DrawCmd, DrawList,
-    GradientRomTemplate, PaintInkRef, PaintTemplateId, PaintThemeContextId, Rect, TextureId,
-    UiSurface, UvRect, font_resolver,
+    BgImageRomTemplate, BlendMode, Color, Corners, DrawCmd, DrawList, GradientRomTemplate,
+    PaintInkRef, PaintTemplateId, PaintThemeContextId, Rect, UvRect, font_resolver,
 };
 
 use super::*;
@@ -11,82 +10,13 @@ use crate::renderer::{
     noop_device_with_limits,
 };
 
-const SIZE: [u32; 2] = [64, 64];
-const SURFACE: UiSurface = UiSurface::Offscreen {
-    width: SIZE[0] as f32,
-    height: SIZE[1] as f32,
-    scale_factor: 1.0,
-};
-const TARGET: PassTargetKey = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
-const ASSET: TextureId = TextureId(7);
-const QUAD: Rect = Rect::new(4.0, 4.0, 12.0, 12.0);
-const IMAGE: Rect = Rect::new(20.0, 4.0, 12.0, 12.0);
+#[path = "fixture.rs"]
+mod fixture;
+use fixture::{ASSET, IMAGE, QUAD, SIZE, SURFACE, TARGET, extract, gradient, image};
 
 fn setup(limits: wgpu::Limits) -> (WgpuUiRenderer, wgpu::Queue) {
     let (adapter, device, queue) = noop_device_with_limits(limits);
-    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: None,
-        size: wgpu::Extent3d {
-            width: 8,
-            height: 4,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: TARGET.color_format(),
-        usage: wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    });
-    renderer
-        .register_external_texture(
-            ASSET,
-            ExternalTextureDesc::from_texture(
-                texture,
-                ColorTransfer::Linear,
-                AlphaMode::Straight,
-                TextureSamplerDesc {
-                    address_mode_u: wgpu::AddressMode::Repeat,
-                    ..TextureSamplerDesc::default()
-                },
-            ),
-        )
-        .unwrap();
-    (renderer, queue)
-}
-
-fn gradient(red: f32) -> GpuGradientPayload {
-    let mut row = GpuGradientPayload {
-        header_packed: (2 << 8) | (1 << 16),
-        ..Default::default()
-    };
-    row.stop_colors[0] = [red, 0.0, 0.0, 0.5];
-    row.stop_colors[1] = [0.0, 0.0, 1.0, 1.0];
-    row.stop_positions[1] = 1.0;
-    row
-}
-
-fn image(red: f32) -> GpuBgImagePayload {
-    GpuBgImagePayload {
-        asset_id: ASSET.0,
-        modes_packed: u32::from_le_bytes([3, 1, 1, 0]),
-        tint_rgba: [red, 0.5, 0.5, 0.5],
-        slice_insets: [1.0, 2.0, 3.0, 4.0],
-        ..Default::default()
-    }
-}
-
-fn extract(list: &mut DrawList, quad: Rect, colors: [f32; 2], gradient_count: usize) {
-    list.clear();
-    let paints = list.paint_payloads_mut();
-    let bg = paints.push_dynamic_bg_image(image(colors[1])).unwrap();
-    let first = paints.push_dynamic_gradient(gradient(colors[0])).unwrap();
-    for _ in 1..gradient_count {
-        paints.push_dynamic_gradient(gradient(colors[0])).unwrap();
-    }
-    list.push_gradient_quad(quad, first, Default::default(), 1.0, Default::default());
-    assert!(list.push_bg_image(IMAGE, bg, Corners::default(), 0.5, true));
+    (fixture::setup(&device, &adapter), queue)
 }
 
 fn binding_pair(state: &UiPassState) -> [wgpu::BindGroup; 2] {
@@ -138,37 +68,6 @@ fn wave3c_keeps_independent_uploads_through_geometry_edits_and_growth() {
             .instance_upload_bytes,
         2 * 64 + 2 * 176 + 48
     );
-}
-
-#[test]
-fn wave3c_double_buffered_draw_lists_reuse_byte_identical_paint() {
-    let (mut renderer, queue) = setup(wgpu::Limits::default());
-    let mut state = renderer.create_pass_state();
-    let mut front = DrawList::new();
-    let mut back = DrawList::new();
-    extract(&mut front, QUAD, [0.25, 0.5], 1);
-    extract(&mut back, QUAD, [0.25, 0.5], 1);
-    for (list, paint_bytes) in [
-        (&front, 176 + 48),
-        (&back, 0),
-        (&front, 0),
-        (&back, 0),
-        (&front, 0),
-    ] {
-        let stats = renderer
-            .prepare(&mut state, &queue, list, TARGET, SURFACE)
-            .unwrap();
-        assert_eq!(stats.instance_upload_bytes, 2 * 64 + paint_bytes);
-        queue.submit([]);
-    }
-    extract(&mut back, QUAD, [0.5, 0.5], 1);
-    for (list, paint_bytes) in [(&back, 176), (&front, 0)] {
-        let stats = renderer
-            .prepare(&mut state, &queue, list, TARGET, SURFACE)
-            .unwrap();
-        assert_eq!(stats.instance_upload_bytes, 2 * 64 + paint_bytes);
-        queue.submit([]);
-    }
 }
 
 #[test]

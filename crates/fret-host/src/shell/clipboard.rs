@@ -1029,35 +1029,6 @@ mod linux {
         }
         Err(native_error("X11 clipboard transfer timed out"))
     }
-
-    #[cfg(test)]
-    #[test]
-    #[ignore = "requires an X11 session and access to its clipboard"]
-    fn x11_custom_mime_and_primary_selection_round_trip() {
-        use crate::ClipboardService;
-
-        assert!(env::var_os("WAYLAND_DISPLAY").is_none());
-        let mut writer = ClipboardService::default();
-        let mut reader = ClipboardService::default();
-        let large = X11Window::open()
-            .unwrap()
-            .connection
-            .maximum_request_bytes()
-            + 7;
-        let mime = "application/vnd.fret-data";
-        writer.set_primary_text("primary selection").unwrap();
-        for payload in [Vec::new(), vec![3, 0, 7, 0], vec![0x8f; large]] {
-            writer.set_mime(mime, &payload).unwrap();
-            assert_eq!(reader.get_mime(mime).unwrap(), payload);
-            assert_eq!(reader.get_primary_text().unwrap(), "primary selection");
-        }
-        writer.set_text("ordinary clipboard").unwrap();
-        assert_eq!(reader.get_text().unwrap(), "ordinary clipboard");
-        assert!(matches!(
-            reader.get_mime(mime),
-            Err(ClipboardError::ContentUnavailable)
-        ));
-    }
 }
 
 #[cfg(test)]

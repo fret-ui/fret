@@ -115,30 +115,6 @@ impl GpuAdmissionLimits {
     }
 }
 
-#[test]
-fn tightening_the_global_or_sandbox_limit_never_increases_atlas_evictions() {
-    for global in 0..=DEFAULT_MAX_EVICTIONS + 2 {
-        for restricted in 0..=DEFAULT_MAX_EVICTIONS + 2 {
-            let quota = SandboxRenderQuota {
-                max_glyph_evictions_per_frame: restricted,
-                ..Default::default()
-            };
-            let limits = GpuAdmissionLimits {
-                max_glyph_evictions_per_frame: global,
-                ..Default::default()
-            };
-            let actual = limits.glyph_evictions(Some(quota));
-            assert_eq!(actual, global.min(restricted).min(DEFAULT_MAX_EVICTIONS));
-            let tighter = GpuAdmissionLimits {
-                max_glyph_evictions_per_frame: global.saturating_sub(1),
-                ..limits
-            };
-            assert!(tighter.glyph_evictions(Some(quota)) <= actual);
-            assert!(actual <= limits.glyph_evictions(None));
-        }
-    }
-}
-
 /// Resource named by a GPU admission rejection. Pixel budgets report physical samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -447,4 +423,28 @@ pub(super) fn admit_sandbox(
     GpuAdmissionResource::SandboxOffscreenPasses
         .check(prefix_passes + filter_passes, quota.max_offscreen_passes)?;
     GpuAdmissionResource::SandboxPixelFlux.check(flux, quota.max_pixel_flux)
+}
+
+#[test]
+fn tightening_the_global_or_sandbox_limit_never_increases_atlas_evictions() {
+    for global in 0..=DEFAULT_MAX_EVICTIONS + 2 {
+        for restricted in 0..=DEFAULT_MAX_EVICTIONS + 2 {
+            let quota = SandboxRenderQuota {
+                max_glyph_evictions_per_frame: restricted,
+                ..Default::default()
+            };
+            let limits = GpuAdmissionLimits {
+                max_glyph_evictions_per_frame: global,
+                ..Default::default()
+            };
+            let actual = limits.glyph_evictions(Some(quota));
+            assert_eq!(actual, global.min(restricted).min(DEFAULT_MAX_EVICTIONS));
+            let tighter = GpuAdmissionLimits {
+                max_glyph_evictions_per_frame: global.saturating_sub(1),
+                ..limits
+            };
+            assert!(tighter.glyph_evictions(Some(quota)) <= actual);
+            assert!(actual <= limits.glyph_evictions(None));
+        }
+    }
 }

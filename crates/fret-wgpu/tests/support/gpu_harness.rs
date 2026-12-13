@@ -51,14 +51,19 @@ pub fn headless_gpu() -> GpuContext {
 /// Use only for tests that can validate commands without rendering pixels.
 pub fn headless_gpu_or_noop() -> GpuContext {
     try_headless_gpu().unwrap_or_else(|error| {
-        NOOP_GPU
-            .get_or_init(|| request_device(noop_adapter(error), &Default::default()))
-            .clone()
+        eprintln!("GPU unavailable ({error}); running resource and command validation on NOOP");
+        noop_gpu()
     })
 }
 
-fn noop_adapter(error: &wgpu::RequestAdapterError) -> wgpu::Adapter {
-    eprintln!("GPU unavailable ({error}); running resource and command validation on NOOP");
+/// Shares a validation device for tests that require the no-op backend.
+pub fn noop_gpu() -> GpuContext {
+    NOOP_GPU
+        .get_or_init(|| request_device(noop_adapter(), &Default::default()))
+        .clone()
+}
+
+fn noop_adapter() -> wgpu::Adapter {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = wgpu::Backends::NOOP;
     descriptor.backend_options.noop = wgpu::NoopBackendOptions::enabled();
@@ -66,7 +71,10 @@ fn noop_adapter(error: &wgpu::RequestAdapterError) -> wgpu::Adapter {
 }
 
 pub fn isolated_gpu_or_noop() -> GpuContext {
-    let adapter = request_adapter(&gpu_instance()).unwrap_or_else(|error| noop_adapter(&error));
+    let adapter = request_adapter(&gpu_instance()).unwrap_or_else(|error| {
+        eprintln!("GPU unavailable ({error}); running resource and command validation on NOOP");
+        noop_adapter()
+    });
     request_device(adapter, &Default::default())
 }
 
