@@ -78,7 +78,7 @@ CPU pixels across its OS matrix and runs GPU pixel and CPU/GPU parity checks on 
 tolerances and adapter metadata. A pixel mismatch saves `expected.png`, `actual.png`, `diff.png`,
 and a side-by-side `report.html`. A missing or unreadable baseline saves `actual.png` and an
 HTML error report.
-[Stateful harness](../kits/fret-test/src/stateful/mod.rs) | [Pixel scenes](../kits/fret-ui-assets/tests/pixel_goldens.rs)
+[Stateful harness](../kits/fret-test/src/stateful/mod.rs) | [Pixel scenes](../kits/fret-ui-assets/tests/pixel_goldens/fixture.rs)
 
 ### When to pick something else
 
