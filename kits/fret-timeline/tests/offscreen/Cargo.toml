@@ -22,3 +22,49 @@ fret-timeline = { path = "../.." }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = 0
+
+[profile.dev.package.taffy]
+opt-level = 3
+
+[profile.dev.package.fret-syntax]
+opt-level = 1
+
+[profile.dev.package.fret-loader]
+opt-level = 2
+
+[profile.dev.package.fret-compiler]
+opt-level = 2
+
+[profile.dev.package.fret-render]
+opt-level = 1
+
+[profile.dev.package.fret-core]
+opt-level = 1
+
+[profile.dev.package.fret-cpu]
+opt-level = 1
+
+[profile.dev.package.fret-data]
+opt-level = 1
+
+[profile.dev.package.fret-base]
+opt-level = 1
+
+[profile.dev.package.fret-canvas]
+opt-level = 1
+
+[profile.dev.package.fret-a11y]
+opt-level = 1
+
+[profile.dev.package.fret-inspector]
+opt-level = 1
+
+[profile.dev.package.fret-devtools]
+opt-level = 1

@@ -1,0 +1,9 @@
+name: Prepare timeline offscreen tests
+description: Seed the standalone pixel test workspace with the kits dependency versions.
+
+runs:
+  using: composite
+  steps:
+    - name: Copy the kits lockfile into the pixel test workspace
+      shell: bash
+      run: cp kits/Cargo.lock kits/fret-timeline/tests/offscreen/Cargo.lock

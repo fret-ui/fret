@@ -128,6 +128,14 @@ jobs:
           cargo test --no-run --locked --manifest-path bridges/fret-bevy/Cargo.toml
           cargo build --locked --manifest-path ffi/fret-ffi/Cargo.toml --lib
 
+      - uses: ./.github/actions/prepare-timeline-offscreen
+        if: steps.exact.outputs.cache-hit != 'true' && matrix.target_bucket == 'native'
+
+      - name: Warm timeline offscreen pixels
+        if: steps.exact.outputs.cache-hit != 'true' && matrix.target_bucket == 'native'
+        shell: bash
+        run: cargo test --no-run --manifest-path kits/fret-timeline/tests/offscreen/Cargo.toml --test pixels
+
       - name: Warm Ubuntu lint dependencies
         if: steps.exact.outputs.cache-hit != 'true' && matrix.mode == 'ubuntu-native'
         shell: bash

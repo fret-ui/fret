@@ -42,30 +42,9 @@ jobs:
 
       - name: Detect whether Rust / registry / build inputs changed
         id: changes
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "code_changed=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          base_ref="${{ github.base_ref }}"
-          git fetch --no-tags --depth=1 origin "$base_ref" || true
-          changed=$(git diff --name-only "origin/${base_ref}...HEAD" || true)
-          echo "Changed files:"
-          echo "$changed"
-          if [ -z "$changed" ]; then
-            echo "code_changed=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # Skip heavy 3-OS Rust/GPU builds only when every touched file is strictly docs/static-site/markdown.
-          # WASM sources and authored site demos require the Rust checks.
-          if echo "$changed" | grep -qE '^site/(wasm-demos/|demos/.*\.(fret|mjs|js)$|build_site\.py$|verify_site\.py$)' || echo "$changed" | grep -qvE '^(docs/|site/|README\.md$|CHANGELOG\.md$|LICENSE-)'; then
-            echo "code_changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Docs/site-only PR detected: skipping heavy Rust & GPU jobs."
-            echo "code_changed=false" >> "$GITHUB_OUTPUT"
-          fi
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 tools/check_ci_changes.py
 
       - uses: ./.github/actions/install-rust
         with:
@@ -75,6 +54,7 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo fmt --manifest-path kits/Cargo.toml --all -- --check
+          cargo fmt --manifest-path kits/fret-timeline/tests/offscreen/Cargo.toml --all -- --check
           cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check
           cargo fmt --manifest-path bridges/fret-bevy/Cargo.toml --all -- --check
           cargo fmt --manifest-path ffi/fret-ffi/Cargo.toml --all -- --check
@@ -89,6 +69,7 @@ jobs:
           python3 tools/check_boundaries.py
           python3 -m unittest tools/test_check_boundaries.py
           python3 -m unittest tools/test_check_package.py
+          python3 -m unittest tools/test_check_ci_changes.py
 
       - name: Verify VS Code extension, CLDR data, docs links & static site assembly
         run: |
@@ -274,11 +255,10 @@ jobs:
           cargo nextest run --locked --manifest-path kits/Cargo.toml -p fret-test --features stateful --test stateful_t1
           cargo test --locked --doc --manifest-path kits/Cargo.toml --workspace
 
+      - uses: ./.github/actions/prepare-timeline-offscreen
+
       - name: Test timeline offscreen pixels
-        run: |
-          offscreen=kits/fret-timeline/tests/offscreen
-          cp kits/Cargo.lock "$offscreen/Cargo.lock"
-          cargo nextest run --manifest-path "$offscreen/Cargo.toml" --test pixels
+        run: cargo nextest run --manifest-path kits/fret-timeline/tests/offscreen/Cargo.toml --test pixels
 
       - name: Replay parser, sandbox & stateful fuzz corpus
         run: cargo test --manifest-path fuzz/Cargo.toml --locked --test corpus
@@ -333,7 +313,7 @@ jobs:
     needs: preflight
     if: needs.preflight.outputs.code_changed == 'true'
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
