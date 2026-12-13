@@ -1,6 +1,20 @@
-use fret_core::layout::{AxisSizing, Length};
+use std::collections::BTreeMap;
 
-use super::*;
+use fret_core::{
+    UiTree,
+    layout::{AxisSizing, Length},
+    semantics::SemanticsRole,
+};
+use fret_data::{BlueprintDraft, DataStore, MountId, SandboxPolicy, UiValue, patch::MountOptions};
+use fret_test::{Finder, FretTester};
+
+use crate::{
+    craft_harness::record,
+    fixtures::{RegistryFixture, keyed, mount_studio_component, set_list, tags, text},
+    gallery::{APP_SIZE, STUDIO_SIZE, mount_gallery, revision, studio_workspace},
+    package_fixtures,
+    palette::registry_palette,
+};
 
 #[test]
 fn private_rules_follow_authored_nodes_through_wrappers_and_slots() {
@@ -338,4 +352,192 @@ fn studio_log_details_align_with_the_message_column() {
         }
     }
     assert_eq!(tree.bounds(plain).unwrap().height, 24.0);
+}
+
+#[test]
+fn slider_and_select_scoped_styles_pass_sandbox_and_binding_generation() {
+    let mut pack = RegistryFixture::read("app");
+    pack.replace(
+        "controls.fret",
+        r#"@fret(1)
+
+import { light } from "@fret_ui/app/themes/light.fret"
+
+import { Slider } from "@fret_ui/app/components/slider.fret"
+
+import { Select } from "@fret_ui/app/components/select.fret"
+
+extern level: Number
+
+extern mode: String?
+
+extern readonly modes: List<String>
+
+export component Main() {
+    col @theme(apply: light) {
+        Slider(label: "Level", value <=> level)
+        Select(label: "Mode", items: modes, value <=> mode)
+    }
+}
+"#
+        .into(),
+    );
+    let source = pack.load("controls.fret");
+    let expected = ["level", "mode", "modes"];
+    let module = source.clone().compile(&tags()).unwrap();
+    let channels: BTreeMap<_, _> = module
+        .public_bundle_externs()
+        .unwrap()
+        .into_iter()
+        .map(|(name, readonly, _)| (name, !readonly))
+        .collect();
+    let expected_channels = BTreeMap::from([("level", true), ("mode", true), ("modes", false)]);
+    assert_eq!(channels, expected_channels);
+    let bindings = fret_bindgen::generate(
+        &source,
+        &fret_bindgen::Options {
+            entry: Some("Main".into()),
+            custom_tags: tags(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let generated: BTreeMap<_, _> = bindings
+        .manifest
+        .paths
+        .iter()
+        .map(|path| (path.name.as_str(), path.writable))
+        .collect();
+    assert_eq!(generated, expected_channels);
+    assert!(
+        expected
+            .iter()
+            .all(|path| bindings.code.contains(&format!("\"{path}\"")))
+    );
+    assert!(
+        ["stop", "option", "value"]
+            .into_iter()
+            .all(|name| !bindings.code.contains(&format!("\"{name}\"")))
+    );
+
+    let id = MountId("mod.controls".into());
+    let mut policy = SandboxPolicy::for_mount(id.clone());
+    for path in expected {
+        policy.allow_read(path);
+    }
+    policy.gpu_surface = Some(fret_data::GpuSurfaceBounds {
+        attachment_extent: [256, 256],
+        max_scale: 1.0,
+        max_samples_per_pixel: std::num::NonZeroU32::MIN,
+    });
+    policy.allow_write("level");
+    policy.allow_write("mode");
+    for asset in [
+        "@fret_ui/app/themes/light.fret",
+        "@fret_ui/app/components/slider.fret",
+        "@fret_ui/app/components/select.fret",
+        "@fret_ui/app/components/scroll_area.fret",
+        "@fret_ui/app/components/overlay_motion.fret",
+        "@fret_ui/app/components/field.fret",
+        "@fret_ui/icons/index.fret",
+        "fonts/InterVariable.ttf",
+        "fonts/JetBrainsMonoVariable.ttf",
+    ] {
+        policy.allow_asset(asset);
+    }
+    // The bundle carries every asset in the imported Icons token schema.
+    for icon in [
+        "arrow_down",
+        "arrow_left",
+        "arrow_right",
+        "arrow_up",
+        "camera",
+        "check",
+        "chevron_down",
+        "chevron_left",
+        "chevron_right",
+        "chevron_up",
+        "close",
+        "copy",
+        "dock_close",
+        "dock_float",
+        "edit",
+        "error",
+        "external_link",
+        "eye",
+        "eye_off",
+        "file",
+        "filter",
+        "folder",
+        "folder_open",
+        "home",
+        "info",
+        "key_backspace",
+        "key_caps_lock",
+        "key_command",
+        "key_control",
+        "key_enter",
+        "key_escape",
+        "key_option",
+        "key_shift",
+        "key_space",
+        "key_tab",
+        "keyframe",
+        "layers",
+        "light",
+        "lock",
+        "material",
+        "menu",
+        "mesh",
+        "minus",
+        "more_horizontal",
+        "more_vertical",
+        "palette",
+        "paste",
+        "pause",
+        "pin",
+        "play",
+        "plus",
+        "redo",
+        "refresh",
+        "reset",
+        "scene",
+        "search",
+        "settings",
+        "sliders",
+        "sort",
+        "sparkles",
+        "stop",
+        "success",
+        "terminal",
+        "texture",
+        "trash",
+        "undo",
+        "unlock",
+        "volume_off",
+        "warning",
+    ] {
+        policy.allow_asset(format!("assets/icons/{icon}.svg"));
+    }
+    policy.allow_asset("cues/click.wav");
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let level = store.key::<f64>("level");
+    assert!(store.set_typed(level, 2.0));
+    let mode = store.path("mode");
+    let _ = store.set(mode, text("B"));
+    set_list(&mut store, "modes", ["A", "B"].map(text));
+    BlueprintDraft::new(source)
+        .mount_with_tags(
+            &mut tree,
+            &mut store,
+            "Main",
+            MountOptions {
+                namespace: Some(id),
+                ..Default::default()
+            },
+            &policy,
+            &tags(),
+        )
+        .unwrap();
 }
