@@ -2,6 +2,7 @@
 
 mod a11y;
 mod base_controls;
+mod fixtures;
 mod live_controls;
 mod projection;
 mod send_sync;

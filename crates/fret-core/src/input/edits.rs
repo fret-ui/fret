@@ -435,6 +435,23 @@ pub(super) struct Handlers {
     stamps: SmallVec<[AuthoredActionStamp; 2]>,
 }
 
+/// The admitted input prefix held while mounts apply a frame publication.
+#[doc(hidden)]
+pub struct PublishedInput {
+    actions: Vec<UiAction>,
+    events: Vec<(usize, AuthoredEvent)>,
+    stamps: SmallVec<[AuthoredActionStamp; 2]>,
+}
+
+impl std::fmt::Debug for PublishedInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PublishedInput")
+            .field("actions", &self.actions.len())
+            .field("events", &self.events.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Handlers {
     pub(super) fn retain_actions(
         &mut self,
@@ -1025,7 +1042,9 @@ impl UiTree {
         input: AuthoredEventInput,
         metadata: AuthoredEventMetadata<'_>,
     ) -> bool {
-        if self.authored_handler(source, event) != Some(handler)
+        if (!event.allowed_during_exit()
+            && (self.is_exiting_snapshot(source) || self.is_exiting_snapshot(origin)))
+            || self.authored_handler(source, event) != Some(handler)
             || input.surface.tree != self.id()
             || !self.accepts_trigger_payload(origin, input.payload.as_ref())
         {
@@ -1150,6 +1169,47 @@ impl UiTree {
         }
     }
 
+    /// Holds the admitted prefix apart from cancellation and input produced during projection.
+    #[doc(hidden)]
+    pub fn hold_published_input(&mut self, actions: usize, events: usize) -> PublishedInput {
+        let handlers = &mut self.input.handlers;
+        let held_events = handlers.pending.drain(..events).collect();
+        for (offset, _) in &mut handlers.pending {
+            *offset = offset.saturating_sub(actions);
+        }
+        let stamps = handlers
+            .stamps
+            .partition_point(|stamp| stamp.offset < actions);
+        let held_stamps = handlers.stamps.drain(..stamps).collect();
+        for stamp in &mut handlers.stamps {
+            stamp.offset -= actions;
+        }
+        PublishedInput {
+            actions: self.input.actions.drain(..actions).collect(),
+            events: held_events,
+            stamps: held_stamps,
+        }
+    }
+
+    /// Restores the prefix of a rejected publication in its original order.
+    #[doc(hidden)]
+    pub fn restore_published_input(&mut self, mut input: PublishedInput) {
+        let handlers = &mut self.input.handlers;
+        let actions = input.actions.len();
+        for (offset, _) in &mut handlers.pending {
+            *offset += actions;
+        }
+        for stamp in &mut handlers.stamps {
+            stamp.offset += actions;
+        }
+        input.actions.append(&mut self.input.actions);
+        input.events.append(&mut handlers.pending);
+        input.stamps.extend(handlers.stamps.drain(..));
+        self.input.actions = input.actions;
+        handlers.pending = input.events;
+        handlers.stamps = input.stamps;
+    }
+
     /// Cancels deferred requests made by a retired control edit.
     pub fn cancel_authored_transaction(&mut self, source: NodeId, tx: TransactionId) {
         self.input.handlers.pending.retain(|(_, event)| {
@@ -1240,6 +1300,15 @@ impl UiTree {
     pub(super) fn retire_authored_input(&mut self, node: NodeId) {
         self.input.handlers.nodes.remove(node);
         self.cancel_path_edits(node);
+    }
+}
+
+impl EventKind {
+    pub(super) fn allowed_during_exit(&self) -> bool {
+        matches!(
+            self,
+            Self::AnimationStart | Self::AnimationCancel | Self::AnimationEnd | Self::TransitionEnd
+        )
     }
 }
 

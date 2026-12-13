@@ -1,5 +1,3 @@
-use fret_data::patch::MountedBlueprint;
-
 use crate::runtime::layers::interactive_modal_close;
 
 use super::*;
@@ -13,6 +11,7 @@ pub(super) struct CollectionParts {
     pub(super) empty: Option<NodeId>,
     pub(super) value_label: Option<NodeId>,
     pub(super) close: Option<NodeId>,
+    pub(super) authored_chips: bool,
 }
 
 impl BaseRuntime {
@@ -20,7 +19,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: crate::runtime::ControlMount<'_>,
         id: ControlId,
     ) {
         if let Some(request) = self
@@ -40,7 +39,7 @@ impl BaseRuntime {
             .filter(|collection| collection.popup())
             .map(|_| {
                 let root = self.controls[id].root;
-                let port = ValuePort::resolve_live(tree, store, mount, root, id, VISIBILITY);
+                let port = ValuePort::resolve_live_mount(tree, store, mount, root, id, VISIBILITY);
                 let writer = port.writer_authority(store);
                 (port, writer)
             });
@@ -48,7 +47,10 @@ impl BaseRuntime {
         let Behavior::Collection(collection) = &mut control.behavior else {
             return;
         };
-        let mut parts = CollectionParts::default();
+        let mut parts = CollectionParts {
+            authored_chips: mount.wrapped_controller(control.root).is_some(),
+            ..Default::default()
+        };
         for binding in &control.parts {
             let slot = match binding.owner.part {
                 INPUT => &mut parts.input,
@@ -64,18 +66,23 @@ impl BaseRuntime {
         }
         collection.parts = parts;
         if collection.kind == ControlKind::Combobox {
-            let owner = PartOwner {
-                control: id,
-                part: CHIP_REMOVE,
-            };
+            let is_chip_part =
+                |owner: &PartOwner| owner.control == id && matches!(owner.part, CHIP | CHIP_REMOVE);
             collection
-                .chip_removals
-                .retain(|node, _| self.owners.get(node) == Some(&owner));
-            for binding in control.parts.iter().filter(|part| part.owner == owner) {
+                .chip_keys
+                .retain(|node, _| self.owners.get(node).is_some_and(is_chip_part));
+            for binding in control
+                .parts
+                .iter()
+                .filter(|part| is_chip_part(&part.owner))
+            {
                 let node = binding.node;
                 let key = mount
                     .active_prop(store, node, "item-key")
                     .or_else(|| {
+                        if binding.owner.part != CHIP_REMOVE {
+                            return None;
+                        }
                         let chip = successors(tree.parent(node), |&node| tree.parent(node))
                             .take_while(|&node| node != control.root)
                             .find(|ancestor| {
@@ -87,15 +94,16 @@ impl BaseRuntime {
                     })
                     .as_ref()
                     .and_then(RowKey::from_value);
-                if collection.chip_removals.get(&node) == key.as_ref() {
+                if collection.chip_keys.get(&node) == key.as_ref() {
                     continue;
                 }
-                if collection.chip_removals.remove(&node).is_some() {
+                if collection.chip_keys.remove(&node).is_some() && binding.owner.part == CHIP_REMOVE
+                {
                     tree.reset_interactive_state(node);
                     let _ = tree.retire_occupant(node);
                 }
                 if let Some(key) = key {
-                    collection.chip_removals.insert(node, key);
+                    collection.chip_keys.insert(node, key);
                 }
             }
         }
@@ -105,7 +113,8 @@ impl BaseRuntime {
                 collection.authored_open = Some(false);
             }
             if collection.open_port.as_ref() != Some(&port) || collection.open_writer != writer {
-                collection.open_request = None;
+                collection.open_writer_generation =
+                    collection.open_writer_generation.wrapping_add(1);
             }
             collection.open_port = Some(port);
             collection.open_writer = writer;
@@ -204,6 +213,7 @@ impl BaseRuntime {
                 let value = mount
                     .active_prop(store, node, "item-key")
                     .filter(is_row_key)
+                    .or_else(|| mount.active_prop(store, node, "key"))
                     .or_else(|| tree.key(node).map(UiValue::from));
                 let Some((key, value)) = value
                     .and_then(|value| Some((RowKey::from_value(&value)?, value)))
@@ -307,6 +317,9 @@ impl BaseRuntime {
             }
         }
         collection.index_rows();
+        if !collection.exiting {
+            collection.sync_row_visibility(tree);
+        }
         if let Some(previous) = previous {
             collection.items_replaced(tree, &previous);
         }
@@ -335,7 +348,11 @@ impl BaseRuntime {
         if self.collection(id).is_some_and(|collection| {
             collection.open.presented
                 && (!collection.has_palette_exit()
-                    || !collection.embedded && !collection.layer_live(tree))
+                    || !collection.embedded
+                        && !collection.layer_live(tree)
+                        && !collection
+                            .content
+                            .is_some_and(|content| self.floating.is_suspended(tree, content)))
         }) {
             self.retire_collection_presentation(tree, id);
         }
@@ -355,19 +372,31 @@ impl BaseRuntime {
             self.anchored_overlays.remove(&id);
             if collection.popup() {
                 if let Some(previous) = collection.content {
-                    tree.unregister_layer(previous);
+                    self.floating.unregister(tree, previous);
                 }
                 collection.open.retire();
                 collection.end_exit(tree, &mut self.owners);
                 if !collection.embedded
                     && let Some(content) = content
                 {
-                    let _ = tree.park_layer(content);
+                    self.floating.park(tree, content);
                 }
             }
             collection.content = content;
             collection.focus.clear();
             collection.focus.clear_cursors();
+        }
+        let suspended = !collection.embedded
+            && content.is_some_and(|content| self.floating.is_suspended(tree, content));
+        if suspended {
+            collection.open.retire();
+        } else if !collection.embedded
+            && collection.open.requested_open
+            && !collection.open.presented
+            && content.is_some_and(|content| self.floating.opening(tree, content).is_some())
+        {
+            collection.open.set_presented(true);
+            collection.reveal_after_layout = true;
         }
         let trigger = collection
             .parts
@@ -375,8 +404,9 @@ impl BaseRuntime {
             .or(collection.parts.input)
             .unwrap_or(control.root);
         if collection.open_request.as_ref().is_some_and(|request| {
-            (!collection.palette() || !request.open) && !request.is_live(tree, trigger)
-                || request.has_typeahead() && !request.typeahead_focus_is_current(tree)
+            request.open
+                && (!collection.palette() && !request.is_live(tree, trigger)
+                    || request.has_typeahead() && !request.typeahead_focus_is_current(tree))
         }) {
             collection.open_request = None;
         }
@@ -388,8 +418,8 @@ impl BaseRuntime {
         let open_changed = collection.observed_open != collection.authored_open;
         if open_changed {
             collection.observed_open = collection.authored_open;
-            if collection.authored_open == Some(false) {
-                collection.close(tree, &mut self.owners);
+            if collection.authored_open == Some(false) && collection.accepts_close_readback(tree) {
+                collection.close(tree, &mut self.owners, &mut self.floating);
                 self.anchored_overlays.remove(&id);
             }
         }
@@ -401,7 +431,8 @@ impl BaseRuntime {
         if open_changed {
             collection.execution_frame = None;
         }
-        let open_requested = collection.authored_open == Some(true) && !collection.open.presented;
+        let open_requested =
+            collection.authored_open == Some(true) && !collection.open.presented && !suspended;
         if collection.exiting && !open_requested {
             return;
         }
@@ -462,24 +493,25 @@ impl BaseRuntime {
         if collection.open.presented
             && !collection.embedded
             && let Some(content) = collection.content
-            && let Some(surface) = tree.layer_surface(content)
         {
-            let layer = tree
-                .surface_layers(surface)
-                .find(|layer| layer.root == content);
-            if let Some(mut layer) = layer {
-                if collection.palette() {
-                    layer.scrim_color = collection
-                        .scrim_color
-                        .unwrap_or(fret_render::Color::TRANSPARENT);
-                    layer.backdrop_blur = collection.backdrop_blur;
-                    layer.placement_target =
-                        Some(PlacementTarget::ViewportTop(collection.placement_inset));
+            let palette = collection.palette();
+            let scrim = collection
+                .scrim_color
+                .unwrap_or(fret_render::Color::TRANSPARENT);
+            let backdrop = collection.backdrop_blur;
+            let inset = collection.placement_inset;
+            let gap = collection.placement_gap;
+            let controlled = collection.is_controlled_open();
+            self.floating.update_layer(tree, content, |layer| {
+                layer.focus_outside_requires_receipt = controlled;
+                if palette {
+                    layer.scrim_color = scrim;
+                    layer.backdrop_blur = backdrop;
+                    layer.placement_target = Some(PlacementTarget::ViewportTop(inset));
                 } else if let Some(placement) = &mut layer.placement {
-                    placement.gap = collection.placement_gap;
+                    placement.gap = gap;
                 }
-                let _ = tree.update_open_layer(surface, layer);
-            }
+            });
         }
         if open_requested {
             if collection.palette()
@@ -495,20 +527,44 @@ impl BaseRuntime {
             let request = collection.open_request.as_ref().filter(|request| {
                 request.open && (request.origin.payload.is_none() || request.focus_is_current(tree))
             });
+            let queued_opener = request
+                .is_none()
+                .then(|| {
+                    content.and_then(|panel| tree.peek_next_layer_command_context(panel).cloned())
+                })
+                .flatten();
             let (surface, seat) = request.map_or_else(
-                || (tree.interaction_root(control.root), SeatId::PRIMARY),
-                |request| (request.origin.surface.node, request.origin.seat()),
+                || {
+                    let default_seat = queued_opener
+                        .as_ref()
+                        .map_or(SeatId::PRIMARY, |opener| opener.seat());
+                    (
+                        tree.interaction_root(control.root),
+                        self.floating.seat_for_request(
+                            tree,
+                            content.unwrap_or(control.root),
+                            default_seat,
+                        ),
+                    )
+                },
+                |request| (request.origin.surface.node, request.seat),
             );
             let transaction = request.map(|request| request.origin.key);
-            let context = request.and_then(|request| request.command_context.clone());
-            if self.present_collection(tree, surface, id, seat, context) {
+            let context = request
+                .and_then(|request| request.command_context.clone())
+                .or(queued_opener);
+            if self.present_collection(tree, surface, id, seat, context)
+                && self
+                    .collection(id)
+                    .is_some_and(|collection| collection.open.presented)
+            {
                 let intent = self
                     .collection_mut(id)
                     .and_then(|collection| collection.open_request.take())
                     .filter(|request| request.applied && Some(request.origin.key) == transaction)
                     .and_then(|request| request.origin.payload);
                 if let Some(intent) = intent {
-                    self.apply_collection_open_intent(tree, surface, id, seat, intent);
+                    self.apply_collection_open_intent(tree, surface, id, seat.seat(), intent);
                 }
             }
         }
@@ -516,9 +572,6 @@ impl BaseRuntime {
 }
 
 pub(super) fn text_label(tree: &UiTree, node: NodeId) -> Option<SmolStr> {
-    match tree.kind(node)? {
-        NodeKind::Text(text) if !text.is_empty() => Some(text.clone()),
-        NodeKind::RichText(rich) if !rich.text.is_empty() => Some(rich.text.clone()),
-        _ => None,
-    }
+    let text = tree.text_content(node)?.as_str();
+    (!text.is_empty()).then(|| text.into())
 }

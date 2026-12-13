@@ -1,5 +1,7 @@
 //! Hostless frame processing shared by embedded surfaces and headless harnesses.
 
+use std::convert::Infallible;
+
 use fret_core::{
     ActionId, AuthoredEvent, ChangeReason, CoreEditProposal, EditMode, EditPhase, NodeId, NodeKind,
     OccupantId, SurfaceMapping, TransactionId, UiAction, UiTree, WriterAuthority,
@@ -15,6 +17,7 @@ use smol_str::SmolStr;
 use crate::{
     BlueprintError, DataStore, SurfaceEnvironment,
     patch::{MountedBlueprint, PublicationStage, PublishBatchId},
+    runtime::MountedBundle,
 };
 
 /// Actions ready for host delivery after a successful atomic publication.
@@ -28,6 +31,68 @@ pub struct PublishedBatch {
     pub confirmations: Vec<ConfirmationRequest>,
     /// Terminal edit outcomes published by settlement.
     pub settlements: Vec<EditSettlement>,
+}
+
+/// Source and direct mounts participating in post-layout publication.
+#[doc(hidden)]
+pub type LayoutFeedbackMounts<'a, 'mount> = (
+    &'a mut [&'mount mut MountedBlueprint],
+    &'a mut [&'mount mut MountedBundle],
+);
+
+/// Inputs admitted together with mounts and pending writes in a logical frame.
+#[doc(hidden)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FrameMountInputs<'a> {
+    /// The presenting surface's layout dimensions, when supplied.
+    pub metrics: Option<SurfaceFrameInput>,
+    /// The publication epoch, including for batches without a layout pass.
+    pub frame_epoch: Option<u64>,
+    /// Sampled platform preferences and a fallback viewport.
+    pub environment: Option<FrameEnvironment<'a>>,
+}
+
+/// Platform environment sampled by the host for a presenting root.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct FrameEnvironment<'a> {
+    /// The presenting root when no frame metrics were supplied.
+    pub root: NodeId,
+    /// Platform preferences and last sampled geometry.
+    pub surface: SurfaceEnvironment,
+    /// Locale used when the application has no localizer.
+    pub system_locale: Option<&'a str>,
+}
+
+impl FrameMountInputs<'_> {
+    pub(crate) fn stage(self, tree: &UiTree, store: &mut DataStore) {
+        let Self {
+            metrics,
+            frame_epoch: _,
+            environment,
+        } = self;
+        if let Some(FrameEnvironment {
+            mut root,
+            mut surface,
+            system_locale,
+        }) = environment
+        {
+            if let Some(input) = metrics {
+                let geometry = input.surface_metrics();
+                root = input.root;
+                surface.viewport = geometry.viewport;
+                surface.dpi = geometry.dpi;
+                surface.scale = geometry.scale;
+            }
+            store.set_surface_environment(tree, root, surface);
+            store.set_system_locale(
+                system_locale,
+                crate::i18n::document_direction(system_locale),
+            );
+        } else if let Some(input) = metrics {
+            input.publish_metrics(tree, store);
+        }
+    }
 }
 
 impl PublishedBatch {
@@ -162,6 +227,7 @@ pub struct SurfaceFrameInput {
     mapping: Option<SurfaceMapping>,
     frame_epoch: Option<u64>,
     monotonic_ns: Option<u64>,
+    wall_clock_motion: bool,
     /// Elapsed time supplied by the host, in seconds.
     pub delta_seconds: f32,
     /// Sizing strategy used by the surface root.
@@ -185,6 +251,7 @@ impl SurfaceFrameInput {
             mapping: None,
             frame_epoch: None,
             monotonic_ns: None,
+            wall_clock_motion: false,
             delta_seconds,
             root_sizing: RootSizing::Surface,
             force_extract: false,
@@ -207,6 +274,26 @@ impl SurfaceFrameInput {
         self.monotonic_ns = Some(clock.monotonic_ns);
         self.delta_seconds = clock.dt_seconds;
         self
+    }
+
+    /// Uses successive monotonic timestamps for Real motion and the supplied step for Sim.
+    #[must_use]
+    pub fn with_wall_clock(self, clock: fret_core::FrameClockSample) -> Self {
+        Self {
+            wall_clock_motion: true,
+            ..self.with_clock(clock)
+        }
+    }
+
+    /// Samples the frame's chosen clock before publishing new motion targets.
+    pub fn catch_up_motion(self, tree: &mut UiTree) {
+        if let Some(clock) = self.clock() {
+            if self.wall_clock_motion {
+                tree.catch_up_frame_clock(clock);
+            } else {
+                tree.catch_up_frame_step(clock);
+            }
+        }
     }
 
     /// Returns the injected frame clock, when present.
@@ -259,6 +346,10 @@ impl SurfaceFrameInput {
 
     /// Publishes layout dimensions before flushing surface bindings.
     pub fn publish_metrics(self, tree: &UiTree, store: &mut DataStore) {
+        store.set_surface_metrics(tree, self.root, self.surface_metrics());
+    }
+
+    fn surface_metrics(self) -> SurfaceEnvironment {
         let (dpi, scale) = if let Some(mapping) = self.mapping {
             (mapping.dpi(), mapping.scale())
         } else if matches!(self.surface, UiSurface::WorldSpace3D { .. }) {
@@ -266,16 +357,24 @@ impl SurfaceFrameInput {
         } else {
             (self.scale_factor(), self.scale_factor())
         };
-        store.set_surface_metrics(
-            tree,
-            self.root,
-            SurfaceEnvironment::new(self.viewport, dpi, scale),
-        );
+        SurfaceEnvironment::new(self.viewport, dpi, scale)
     }
 
     /// Resolves layout without advancing the frame clock or extracting paint.
     pub fn layout(self, tree: &mut UiTree, text: &mut TextLayoutCache) {
         self.layout_with_measure(tree, text, |_, _, _, _, _| Size::ZERO);
+    }
+
+    /// Reports whether this surface still needs a geometry solve.
+    pub fn needs_layout(self, tree: &UiTree, text: &mut TextLayoutCache) -> bool {
+        let mut pass = LayoutPass::new(self.viewport)
+            .for_surface(self.surface)
+            .for_root(self.root, self.root_sizing)
+            .with_text(text, self.scale_factor());
+        if let Some(mapping) = self.mapping {
+            pass = pass.with_mapping(mapping);
+        }
+        tree.needs_layout(&pass)
     }
 
     /// Resolves layout using caller-provided intrinsic sizes for non-text leaves.
@@ -344,8 +443,10 @@ impl SurfaceFrameLayout<'_> {
 pub struct SurfaceFrameResult {
     /// Whether the frame rebuilt its draw list.
     pub repainted: bool,
-    /// Whether active motion needs a later frame.
+    /// Whether the surface needs continuous frames.
     pub motion_busy: bool,
+    /// Complete scheduling demand, including a future one-shot deadline.
+    pub wake: fret_core::WakeDemand,
 }
 
 /// Borrows the state shared by frames with or without a widget controller.
@@ -392,8 +493,8 @@ impl SurfaceFrame<'_> {
     ) -> Result<SurfaceFrameResult, BlueprintError> {
         self.tree.admit_anim_frame_requests(input.root);
         self.text.prune_removed(self.tree);
-        if let Some(now) = input.monotonic_ns {
-            self.tree.sample_frame_time(now);
+        if input.clock().is_some() {
+            input.catch_up_motion(self.tree);
             let _ = self.tree.resolve_keymap_deadlines();
         }
         let publication = self
@@ -462,19 +563,92 @@ impl SurfaceFrame<'_> {
         })
     }
 
+    /// Presents already published bundles with bounded layout feedback before paint.
+    /// The integration reconciles the bundle group and synchronizes its controllers.
+    #[doc(hidden)]
+    pub fn finish_with_bundle_context<'overlay, T>(
+        self,
+        input: SurfaceFrameInput,
+        bundles: &mut [&mut MountedBundle],
+        context: T,
+        layout: impl FnMut(&mut T, SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
+        mut publish: impl FnMut(
+            &mut T,
+            &mut UiTree,
+            &mut DataStore,
+            &mut [&mut MountedBundle],
+        ) -> Result<(), BlueprintError>,
+        overlay: impl FnOnce(T) -> Option<&'overlay mut dyn PaintOverlay>,
+    ) -> Result<SurfaceFrameResult, BlueprintError> {
+        self.finish_with_mount_context(
+            input,
+            (&mut [], bundles),
+            context,
+            layout,
+            |context, tree, store, (_, bundles)| publish(context, tree, store, bundles),
+            overlay,
+        )
+    }
+
+    /// Presents already published mounts with bounded layout feedback before paint.
+    #[doc(hidden)]
+    pub fn finish_with_mount_context<'overlay, T>(
+        self,
+        input: SurfaceFrameInput,
+        mut mounts: LayoutFeedbackMounts<'_, '_>,
+        mut context: T,
+        layout: impl FnMut(&mut T, SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
+        mut publish: impl FnMut(
+            &mut T,
+            &mut UiTree,
+            &mut DataStore,
+            LayoutFeedbackMounts<'_, '_>,
+        ) -> Result<(), BlueprintError>,
+        overlay: impl FnOnce(T) -> Option<&'overlay mut dyn PaintOverlay>,
+    ) -> Result<SurfaceFrameResult, BlueprintError> {
+        self.try_finish_with_layout(input, |frame| {
+            frame.settle_layout_with_feedback(
+                input,
+                &mut context,
+                layout,
+                |context, frame, allow_publication| {
+                    let SurfaceFrame { tree, store, .. } = frame;
+                    let (mounts, bundles) = &mut mounts;
+                    let pending = mounts
+                        .iter()
+                        .any(|mount| mount.has_pending_container_feedback(tree, input.root))
+                        || bundles
+                            .iter()
+                            .any(|bundle| bundle.has_pending_container_feedback(tree, input.root));
+                    if pending && allow_publication {
+                        publish(context, tree, store, (mounts, bundles))?;
+                    }
+                    Ok::<_, BlueprintError>(pending)
+                },
+            )?;
+            Ok(overlay(context))
+        })
+    }
+
     fn finish_with_layout<'overlay>(
-        mut self,
+        self,
         input: SurfaceFrameInput,
         layout: impl FnOnce(&mut Self) -> Option<&'overlay mut dyn PaintOverlay>,
     ) -> SurfaceFrameResult {
+        self.try_finish_with_layout(input, |frame| Ok::<_, Infallible>(layout(frame)))
+            .unwrap_or_else(|never| match never {})
+    }
+
+    #[doc(hidden)]
+    pub fn try_finish_with_layout<'overlay, E>(
+        mut self,
+        input: SurfaceFrameInput,
+        layout: impl FnOnce(&mut Self) -> Result<Option<&'overlay mut dyn PaintOverlay>, E>,
+    ) -> Result<SurfaceFrameResult, E> {
         use fret_core::{FrameStage, WakeDemand};
 
-        if let Some(now) = input.monotonic_ns {
-            self.tree.sample_frame_time(now);
-        }
-        self.store
-            .advance_frame(self.tree, input.frame_epoch, input.delta_seconds);
-        let overlay = layout(&mut self);
+        self.store.advance_frame(self.tree, input);
+        let overlay = layout(&mut self)?;
         self.store.sync_material_paint(self.tree);
         self.tree.reconcile_active_pointer_hover();
         let now = self.tree.frame_monotonic_ns();
@@ -521,10 +695,11 @@ impl SurfaceFrame<'_> {
             self.tree
                 .flush_diagnostics(epoch, FrameStage::ProjectionAndPresent);
         }
-        SurfaceFrameResult {
+        Ok(SurfaceFrameResult {
             repainted,
             motion_busy: wake.demand == WakeDemand::ContinuousFrame,
-        }
+            wake: wake.demand,
+        })
     }
 
     /// Settles proved layout dependencies, then delivers focus requests against the final geometry.
@@ -536,6 +711,59 @@ impl SurfaceFrame<'_> {
     ) {
         settle_container_metrics(self.tree, self.store, self.text, input, layout);
     }
+
+    /// Settles layout with a host-provided mount group that can be borrowed between solves.
+    /// `feedback` reports pending mount work and publishes it when within the pass limit.
+    #[doc(hidden)]
+    pub fn settle_layout_with_feedback<T, E>(
+        &mut self,
+        input: SurfaceFrameInput,
+        context: &mut T,
+        mut layout: impl FnMut(&mut T, SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
+        mut feedback: impl FnMut(&mut T, &mut SurfaceFrame<'_>, bool) -> Result<bool, E>,
+    ) -> Result<(), E> {
+        let Self {
+            tree,
+            store,
+            text,
+            paint_cache,
+            draw_list,
+        } = self;
+        tree.try_with_deferred_pointer_hover(|tree| {
+            layout(context, input, tree, text);
+            settle_layout_feedback(
+                (tree, store, text),
+                input,
+                context,
+                layout,
+                |context, tree, store, text, allow| {
+                    feedback(
+                        context,
+                        &mut SurfaceFrame {
+                            tree,
+                            store,
+                            text,
+                            paint_cache,
+                            draw_list,
+                        },
+                        allow,
+                    )
+                },
+            )
+        })
+    }
+
+    /// Borrows the same surface resources for a nested publication.
+    #[doc(hidden)]
+    pub fn reborrow(&mut self) -> SurfaceFrame<'_> {
+        SurfaceFrame {
+            tree: self.tree,
+            store: self.store,
+            text: self.text,
+            paint_cache: self.paint_cache,
+            draw_list: self.draw_list,
+        }
+    }
 }
 
 fn settle_container_metrics(
@@ -545,24 +773,167 @@ fn settle_container_metrics(
     input: SurfaceFrameInput,
     mut layout: impl FnMut(SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
 ) {
-    if store.pending_layout_feedback(tree, input.root, true) {
-        // Each binding consumes an individual metric at most once per independent layout revision.
-        // Restricted mounts have already reserved the paint demand of every possible declaration.
-        for _ in 0..store.layout_feedback_bound(tree) {
-            store.flush(tree);
-            layout(input, tree, text);
-            if !store.pending_layout_feedback(tree, input.root, true) {
-                break;
+    settle_layout_feedback(
+        (tree, store, text),
+        input,
+        &mut (),
+        |(), input, tree, text| layout(input, tree, text),
+        |(), _, _, _, _| Ok::<_, Infallible>(false),
+    )
+    .unwrap_or_else(|never| match never {});
+}
+
+const BUNDLE_LAYOUT_FEEDBACK_LIMIT: usize = 4;
+
+fn settle_layout_feedback<T, E>(
+    (tree, store, text): (&mut UiTree, &mut DataStore, &mut TextLayoutCache),
+    input: SurfaceFrameInput,
+    context: &mut T,
+    mut layout: impl FnMut(&mut T, SurfaceFrameInput, &mut UiTree, &mut TextLayoutCache),
+    mut feedback: impl FnMut(
+        &mut T,
+        &mut UiTree,
+        &mut DataStore,
+        &mut TextLayoutCache,
+        bool,
+    ) -> Result<bool, E>,
+) -> Result<(), E> {
+    let mut binding_passes = None;
+    let mut bundle_passes = 0;
+    loop {
+        let allow_publication = bundle_passes < BUNDLE_LAYOUT_FEEDBACK_LIMIT;
+        let pending = tree
+            .with_layout_feedback(|tree| feedback(context, tree, store, text, allow_publication))?;
+        let project = pending && allow_publication;
+        let mut relayout = false;
+        if project {
+            text.prune_removed(tree);
+            bundle_passes += 1;
+            relayout = input.needs_layout(tree, text);
+        }
+
+        if store.pending_layout_feedback(tree, input.root, true) {
+            // Each binding consumes a metric at most once per independent layout revision.
+            let remaining = binding_passes.get_or_insert_with(|| store.layout_feedback_bound(tree));
+            if *remaining != 0 {
+                *remaining -= 1;
+                store.flush(tree);
+                relayout |= input.needs_layout(tree, text);
             }
         }
+        if !relayout {
+            if pending && !project {
+                tree.request_anim_frame(input.root);
+            }
+            break;
+        }
+        layout(context, input, tree, text);
     }
     store.settle_focus_requests(tree, Some(input.root));
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use fret_core::{FrameClockSample, NodeStyle, WakeDemand};
+
+    #[test]
+    fn idle_wakeup_catches_up_real_tracks_before_a_new_target_and_caps_sim_independently() {
+        use fret_core::{
+            ClockDomain,
+            behaviors::{Animation, KeyframeTrack, MotionProperty},
+        };
+
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let [real, sim, new] = [(); 3].map(|_| {
+            tree.spawn_child(root, NodeKind::Box, NodeStyle::default())
+                .unwrap()
+        });
+        let animation = |delay| Animation {
+            delay,
+            tracks: vec![
+                KeyframeTrack::new(
+                    MotionProperty::Opacity,
+                    vec![(0.0, 0.25.into()), (1.0, 1.0.into())],
+                )
+                .unwrap(),
+            ],
+            ..Animation::default()
+        };
+        let mut caches = (TextLayoutCache::new(), PaintCache::new(), DrawList::new());
+        let mut step =
+            |tree: &mut UiTree, store: &mut DataStore, clock, publish: fn(&mut UiTree, NodeId)| {
+                SurfaceFrame {
+                    tree,
+                    store,
+                    text: &mut caches.0,
+                    paint_cache: &mut caches.1,
+                    draw_list: &mut caches.2,
+                }
+                .step(
+                    SurfaceFrameInput::new(root, ViewportMetrics::new([60.0, 30.0]), 1.0, 0.0)
+                        .with_wall_clock(clock),
+                    [],
+                    |tree| publish(tree, new),
+                )
+                .unwrap()
+            };
+        tree.sample_frame_time(1_000_000_000);
+        tree.set_animation(real, Some(animation(0.5)));
+        let first = step(
+            &mut tree,
+            &mut store,
+            FrameClockSample {
+                frame_epoch: 1,
+                monotonic_ns: 1_000_000_000,
+                dt_seconds: 0.0,
+            },
+            |_, _| {},
+        );
+        assert_eq!(
+            first.wake,
+            WakeDemand::OneShotDeadline {
+                deadline_ns: 1_500_000_000
+            }
+        );
+        assert!(!first.motion_busy);
+        tree.set_motion_clock_domain(sim, ClockDomain::Sim);
+        tree.set_animation(sim, Some(animation(0.0)));
+        let second = step(
+            &mut tree,
+            &mut store,
+            FrameClockSample {
+                frame_epoch: 2,
+                monotonic_ns: 1_500_000_000,
+                dt_seconds: 0.1,
+            },
+            |tree, new| {
+                assert_eq!(tree.motion_time_in(ClockDomain::Real).as_secs_f32(), 0.5);
+                assert_eq!(tree.motion_time_in(ClockDomain::Sim).as_secs_f32(), 0.1);
+                tree.set_animation(
+                    new,
+                    Some(Animation {
+                        duration: 0.05,
+                        tracks: vec![
+                            KeyframeTrack::new(
+                                MotionProperty::Opacity,
+                                vec![(0.0, 0.25.into()), (1.0, 1.0.into())],
+                            )
+                            .unwrap(),
+                        ],
+                        ..Animation::default()
+                    }),
+                );
+            },
+        );
+        assert_eq!(second.wake, WakeDemand::ContinuousFrame);
+        assert_eq!(tree.style(real).unwrap().opacity, 0.25);
+        assert!((tree.style(sim).unwrap().opacity - 0.325).abs() < 1e-6);
+        assert_eq!(tree.style(new).unwrap().opacity, 0.25);
+    }
 
     #[test]
     fn frame_clock_advances_caret_and_publishes_expired_shortcut_prefixes() {

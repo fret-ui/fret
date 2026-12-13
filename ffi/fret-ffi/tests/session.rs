@@ -6,26 +6,20 @@ use std::{
     thread,
 };
 
-use fret_base::CONTROL_TAGS;
-use fret_data::{parse_blueprint, schema::EngineRegistryPins};
+use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package};
 use fret_ffi::*;
 
 const SOURCE: &str = r#"@fret(1)
 extern title: String = "host.title"
-extern amount: Number = "host.amount"
 action probe(String) = "test.probe"
 action exact(u64) = "test.exact"
 action empty() = "test.empty"
 action nullable(String?) = "test.nullable"
 
-export template Main {
-    col &root {
-        button &target {
-            key: "target"
-            width: 40px
-            height: 25px
-            bg: #38afca
-            aria-label: "Telemetry target"
+export component Main() {
+    out ready: Bool = true
+    col {
+        button &target(w: 40px, h: 25px, bg: #38afca, a11y_label: "Telemetry target") {
             on click => {
                 emit probe(title)
                 emit exact(18446744073709551615u64)
@@ -33,59 +27,82 @@ export template Main {
                 emit nullable(null)
             }
         }
-        drag_number &scrub {
-            value <=> amount
-            relative: true
-            min: -100.0
-            max: 100.0
-            step: 1.0
-            box @part(handle) { key: "scrub"; width: 120px; height: 25px; bg: #dae5f2 }
-            text_input @part(input) { width: 120px; height: 25px; }
-        }
+    }
+}
+"#;
+
+const EDIT_SOURCE: &str = r#"@fret(1)
+extern amount: Number? = "host.amount"
+
+component Scrub(inout! value: Number?) wraps headless::DragNumber {
+    row(
+        value <=> value,
+        allow_empty: true,
+        relative: true,
+        soft_min: -100,
+        soft_max: 100,
+        step: 1,
+        drag_speed: 1,
+    ) {
+        row(w: 120px, h: 25px, bg: #dae5f2) as part handle
+        text_input(w: 120px, h: 25px) as part input
+    }
+}
+
+export component Main() {
+    col {
+        button &target(w: 40px, h: 25px, bg: #38afca, a11y_label: "Telemetry target")
+        Scrub(value <=> amount)
     }
 }
 "#;
 
 struct Asset {
     bytes: Vec<u8>,
-    manifest: String,
+    host_schema_hash: [u8; 16],
+    externs: Vec<FretBytes>,
+    actions: Vec<FretBytes>,
 }
 
 impl Asset {
     fn compile() -> Self {
-        Self::compile_source(SOURCE)
+        Self::compile_source(
+            SOURCE,
+            &["host.title"],
+            &["test.probe", "test.exact", "test.empty", "test.nullable"],
+        )
     }
 
-    fn compile_source(source: &str) -> Self {
-        let module = parse_blueprint(source)
-            .unwrap()
-            .compile(CONTROL_TAGS)
-            .unwrap();
-        let pin = || "0".repeat(64);
-        let manifest = module
-            .engine_schema_manifest(
-                1,
-                EngineRegistryPins {
-                    intrinsics: pin(),
-                    codecs: pin(),
-                    directives: pin(),
-                    capabilities: pin(),
-                    reflection: pin(),
-                },
-            )
-            .unwrap();
-        let (ir, _) = module.compiled_ir().unwrap();
-        let bytes = ir.to_fretb(&manifest, CONTROL_TAGS).unwrap();
+    fn compile_source(source: &str, externs: &[&'static str], actions: &[&'static str]) -> Self {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            "fret.toml",
+            "[package]\nname = 'ffi_test'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
+        );
+        fs.insert_text("src/main.fret", source);
+        let output = compile_package(&fs, "", None, &CompileOptions::default());
         Self {
-            bytes,
-            manifest: manifest.canonical_json(),
+            bytes: output
+                .fretb
+                .unwrap_or_else(|| panic!("{:#?}", output.diagnostics)),
+            host_schema_hash: output.abi_snapshot.unwrap().host_schema_hash,
+            externs: externs.iter().map(|name| text(name)).collect(),
+            actions: actions.iter().map(|name| text(name)).collect(),
         }
     }
 
     fn desc(&self) -> FretAssetDesc {
         FretAssetDesc {
             bytes: FretBytes::of(&self.bytes),
-            manifest_json: text(&self.manifest),
+            host_schema_hash: self.host_schema_hash,
+            externs: FretNameList {
+                names: self.externs.as_ptr(),
+                count: self.externs.len(),
+            },
+            actions: FretNameList {
+                names: self.actions.as_ptr(),
+                count: self.actions.len(),
+            },
             ..Default::default()
         }
     }
@@ -99,13 +116,17 @@ struct Host {
 
 impl Host {
     fn new(desc: FretSessionDesc) -> Self {
+        Self::with_context(desc, FretContextDesc::default())
+    }
+
+    fn with_context(desc: FretSessionDesc, context_desc: FretContextDesc) -> Self {
         let mut pool = Box::<FretContextPool>::default();
         let mut context = FretContextHandle::default();
         let mut session = FretSessionHandle::default();
         // SAFETY: Calls use the same stable pool, readable descriptors and exclusive outputs.
         unsafe {
             assert_eq!(
-                fret_context_create(&mut *pool, ptr::null(), &mut context),
+                fret_context_create(&mut *pool, &context_desc, &mut context),
                 FRET_OK
             );
             assert_eq!(
@@ -121,26 +142,29 @@ impl Host {
     }
 
     fn load(&mut self, asset: &Asset) -> FretStatus {
-        unsafe {
-            fret_session_load_fretb(&mut *self.pool, self.context, self.session, &asset.desc())
-        }
+        self.load_desc(&asset.desc())
+    }
+
+    fn load_desc(&mut self, desc: &FretAssetDesc) -> FretStatus {
+        unsafe { fret_session_load_fretb(&mut *self.pool, self.context, self.session, desc) }
     }
 
     fn frame(&mut self) -> FretRenderPacket {
+        self.try_frame(FretFrameDesc::default()).unwrap()
+    }
+
+    fn try_frame(&mut self, desc: FretFrameDesc) -> Result<FretRenderPacket, FretStatus> {
         let mut packet = FretRenderPacket::default();
-        unsafe {
-            assert_eq!(
-                fret_session_frame(
-                    &mut *self.pool,
-                    self.context,
-                    self.session,
-                    ptr::null(),
-                    &mut packet
-                ),
-                FRET_OK
-            );
-        }
-        packet
+        let status = unsafe {
+            fret_session_frame(
+                &mut *self.pool,
+                self.context,
+                self.session,
+                &desc,
+                &mut packet,
+            )
+        };
+        (status == FRET_OK).then_some(packet).ok_or(status)
     }
 
     fn find(&mut self, key: &str) -> FretNodeHandle {
@@ -154,7 +178,8 @@ impl Host {
                     text(key),
                     &mut node
                 ),
-                FRET_OK
+                FRET_OK,
+                "expected a live node for {key:?}"
             );
         }
         node
@@ -203,20 +228,21 @@ impl Host {
     }
 
     fn intern(&mut self, s: &str) -> FretSymbolId {
+        self.try_intern(s).unwrap()
+    }
+
+    fn try_intern(&mut self, s: &str) -> Result<FretSymbolId, FretStatus> {
         let mut id = FretSymbolId::default();
-        unsafe {
-            assert_eq!(
-                fret_session_intern(
-                    &mut *self.pool,
-                    self.context,
-                    self.session,
-                    text(s),
-                    &mut id
-                ),
-                FRET_OK
-            );
-        }
-        id
+        let status = unsafe {
+            fret_session_intern(
+                &mut *self.pool,
+                self.context,
+                self.session,
+                text(s),
+                &mut id,
+            )
+        };
+        (status == FRET_OK).then_some(id).ok_or(status)
     }
 
     fn patch(&mut self, tape: &[u8]) -> FretStatus {
@@ -308,6 +334,208 @@ fn record(tape: &mut Vec<u8>, kind: u16, path: FretSymbolId, value: &[u8]) {
     tape.extend_from_slice(&(4 + value.len() as u32).to_le_bytes());
     tape.extend_from_slice(&path.id.to_le_bytes());
     tape.extend_from_slice(value);
+}
+
+#[test]
+fn resized_frame_uses_current_width_and_density_in_layout_and_events() {
+    let asset = Asset::compile_source(
+        r#"@fret(1)
+action width(Length)
+action density(Number)
+export component Main() {
+    col(w: 100vw, h: 100vh, hit: .opaque) {
+        hold_button(hold_duration: 50ms) {
+            row &probe(w: $view.w - 20px, h: 20dp) as export part trigger {
+                on press => {
+                    emit width($view.w)
+                    emit density($view.hud_scale)
+                }
+            }
+        }
+    }
+}
+"#,
+        &[],
+        &["width", "density"],
+    );
+    let mut host = Host::new(FretSessionDesc::default());
+    assert_eq!(host.load(&asset), FRET_OK);
+    host.frame();
+    let probe = host.find("probe");
+    assert_eq!(host.hit(600.0, 10.0), probe);
+    assert_ne!(host.hit(10.0, 30.0), probe);
+    assert_eq!(host.pointer(FRET_POINTER_DOWN, 10.0, 10.0, 0.0), FRET_OK);
+    assert!(host.actions().0.is_empty());
+
+    host.try_frame(FretFrameDesc {
+        width: 320.0,
+        height: 200.0,
+        scale: 2.0,
+        delta_seconds: 0.06,
+        monotonic_ns: 60_000_000,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(host.hit(299.0, 30.0), probe);
+    assert_ne!(host.hit(301.0, 30.0), probe);
+    let (actions, tape) = host.actions();
+    let [width, density] = actions.as_slice() else {
+        panic!("expected two measurements: {actions:?}");
+    };
+    assert_eq!(bytes(&tape, width.name), b"width");
+    assert_eq!(width.payload.kind, FRET_VALUE_LENGTH);
+    let mut encoded_width = vec![FRET_VALUE_LENGTH as u8, 1, 0];
+    encoded_width.extend(320.0f32.to_le_bytes());
+    assert_eq!(bytes(&tape, width.payload.bytes), encoded_width);
+    assert_eq!(bytes(&tape, density.name), b"density");
+    assert_eq!(density.payload.kind, FRET_VALUE_F64);
+    assert_eq!(f64::from_bits(density.payload.bits), 2.0);
+}
+
+#[test]
+fn rejected_projection_and_action_allocation_retry_the_whole_batch_once() {
+    let asset = Asset::compile_source(
+        r#"@fret(1)
+extern recover: Bool = "host.recover"
+action changed(Bool)
+action notice(String)
+export component Main() {
+    state checked: Bool = false
+    state rows: List<Int> = [1]
+    col {
+        switch(value <=> checked) {
+            row &toggle(w: 80px, h: 25px) as export part trigger {
+                on click => {
+                    set rows = [1, 2, 3]
+                    emit changed(checked)
+                    emit notice("The switch changed")
+                }
+            }
+        }
+        if !recover {
+            for group in [0] key group {
+                for item in rows key item @bounded(max: 2) { row(h: 4px) }
+            }
+        }
+    }
+}
+"#,
+        &["host.recover"],
+        &["changed", "notice"],
+    );
+    let mut tracked = Allocations::default();
+    let mut host = Host::with_context(
+        FretSessionDesc {
+            action_str_capacity: 16,
+            ..Default::default()
+        },
+        FretContextDesc {
+            allocator: FretAllocator {
+                alloc_fn: Some(tracked_allocate),
+                realloc_fn: Some(tracked_grow),
+                free_fn: Some(tracked_free),
+                user_data: ptr::from_mut(&mut tracked).cast(),
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!(host.load(&asset), FRET_OK);
+    let recover = host.intern("host.recover");
+    let mut patch = Vec::new();
+    record(&mut patch, FRET_PATCH_BOOL, recover, &[0]);
+    assert_eq!(host.patch(&patch), FRET_OK);
+    host.frame();
+    assert!(
+        host.actions()
+            .0
+            .iter()
+            .all(|action| action.kind == FRET_ACTION_PATCH_RESULT)
+    );
+    assert_eq!(host.pointer(FRET_POINTER_DOWN, 10.0, 10.0, 0.0), FRET_OK);
+    assert_eq!(
+        host.pointer(FRET_POINTER_UP, 10.0, 10.0, 0.0),
+        FRET_ERR_REJECTED
+    );
+    assert!(matches!(
+        host.try_frame(FretFrameDesc::default()),
+        Err(FRET_ERR_REJECTED)
+    ));
+    assert!(host.actions().0.is_empty());
+
+    patch.clear();
+    record(&mut patch, FRET_PATCH_BOOL, recover, &[1]);
+    assert_eq!(host.patch(&patch), FRET_OK);
+    // Both action names fit. Recording the second action's payload requires growth.
+    tracked.reject_byte_growth = true;
+    assert!(matches!(
+        host.try_frame(FretFrameDesc::default()),
+        Err(FRET_ERR_OUT_OF_MEMORY)
+    ));
+    let (actions, tape) = host.actions();
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(actions[0].kind, FRET_ACTION_PATCH_RESULT);
+    assert_eq!(actions[0].status, FRET_OK);
+    assert!(tape.is_empty());
+
+    tracked.reject_byte_growth = false;
+    host.frame();
+    let (actions, tape) = host.actions();
+    let [changed, notice, settlement] = actions.as_slice() else {
+        panic!("expected two actions and one local receipt: {actions:?}");
+    };
+    assert_eq!(changed.kind, FRET_ACTION_TRIGGER);
+    assert_eq!(bytes(&tape, changed.name), b"changed");
+    assert_eq!(changed.payload.kind, FRET_VALUE_BOOL);
+    assert_eq!(notice.kind, FRET_ACTION_TRIGGER);
+    assert_eq!(bytes(&tape, notice.name), b"notice");
+    assert_eq!(notice.payload.kind, FRET_VALUE_UTF8);
+    assert_eq!(bytes(&tape, notice.payload.bytes), b"The switch changed");
+    assert_eq!(settlement.kind, FRET_ACTION_SETTLEMENT);
+    assert_eq!(settlement.status, FRET_OK);
+    assert_ne!(settlement.tx, 0);
+    assert_ne!(settlement.revision, 0);
+    host.frame();
+    assert!(host.actions().0.is_empty());
+
+    assert_eq!(host.pointer(FRET_POINTER_DOWN, 10.0, 10.0, 0.0), FRET_OK);
+    assert_eq!(host.pointer(FRET_POINTER_UP, 10.0, 10.0, 0.0), FRET_OK);
+    let (next, _) = host.actions();
+    let [next_changed, _, next_settlement] = next.as_slice() else {
+        panic!("expected the switch to open a fresh edit: {next:?}");
+    };
+    assert_eq!(next_changed.payload.kind, FRET_VALUE_BOOL);
+    assert_ne!(next_changed.payload.bits, changed.payload.bits);
+    assert_eq!(next_settlement.kind, FRET_ACTION_SETTLEMENT);
+    assert_eq!(next_settlement.status, FRET_OK);
+    assert_ne!(next_settlement.tx, settlement.tx);
+    assert!(next_settlement.revision > settlement.revision);
+    drop(host);
+    assert_eq!(tracked.live_bytes, 0);
+}
+
+#[test]
+fn null_patches_validate_uninitialized_extern_contracts() {
+    let asset = Asset::compile_source(
+        r#"@fret(1)
+extern title: String = "host.title"
+extern note: String? = "host.note"
+export component Main() { col { text(title); text(note ?? "") } }
+"#,
+        &["host.title", "host.note"],
+        &[],
+    );
+    let mut host = Host::new(FretSessionDesc::default());
+    assert_eq!(host.load(&asset), FRET_OK);
+    let mut tape = Vec::new();
+    record(&mut tape, FRET_PATCH_NULL, host.intern("host.title"), &[]);
+    record(&mut tape, FRET_PATCH_NULL, host.intern("host.note"), &[]);
+    assert_eq!(host.patch(&tape), FRET_OK);
+    let (receipts, _) = host.actions();
+    assert_eq!(receipts.len(), 2);
+    assert_eq!(receipts[0].kind, FRET_ACTION_PATCH_RESULT);
+    assert_eq!(receipts[0].status, FRET_ERR_REJECTED);
+    assert_eq!(receipts[1].kind, FRET_ACTION_PATCH_RESULT);
+    assert_eq!(receipts[1].status, FRET_OK);
 }
 
 unsafe fn sample(ingress: *const FretTelemetryIngress, x: f32, y: f32) -> FretStatus {
@@ -491,6 +719,57 @@ fn unloading_a_mount_retires_its_node_handles_after_remount() {
 }
 
 #[test]
+fn v1_load_checks_the_entry_port_hash_and_uses_the_host_direction() {
+    let asset = Asset::compile();
+    let changed = Asset::compile_source(
+        &SOURCE.replace("    out ready: Bool = true\n", ""),
+        &["host.title"],
+        &["test.probe", "test.exact", "test.empty", "test.nullable"],
+    );
+    assert_ne!(asset.host_schema_hash, changed.host_schema_hash);
+    let mut host = Host::new(FretSessionDesc {
+        direction: FRET_DIRECTION_RTL,
+        ..Default::default()
+    });
+    assert_eq!(
+        host.load_desc(&FretAssetDesc {
+            host_schema_hash: changed.host_schema_hash,
+            ..asset.desc()
+        }),
+        FRET_ERR_ASSET
+    );
+    let mut mismatched_bus = changed.bytes;
+    mismatched_bus[16..32].copy_from_slice(&asset.host_schema_hash);
+    let digest = fret_loader::blake3_128_domain(
+        fret_loader::DOMAIN_CONTENT,
+        &mismatched_bus[..48],
+        &mismatched_bus[fret_loader::FRETB_HEADER_LEN..],
+    );
+    mismatched_bus[48..64].copy_from_slice(&digest);
+    assert_eq!(
+        host.load_desc(&FretAssetDesc {
+            bytes: FretBytes::of(&mismatched_bus),
+            ..asset.desc()
+        }),
+        FRET_ERR_ASSET
+    );
+    let mut wrong_revision = asset.bytes.clone();
+    wrong_revision[6] = 0;
+    assert_eq!(
+        host.load_desc(&FretAssetDesc {
+            bytes: FretBytes::of(&wrong_revision),
+            ..asset.desc()
+        }),
+        FRET_ERR_ASSET
+    );
+    assert_eq!(host.load(&asset), FRET_OK);
+    host.frame();
+    let target = host.find("target");
+    assert_eq!(host.hit(630.0, 10.0), target);
+    assert_ne!(host.hit(10.0, 10.0), target);
+}
+
+#[test]
 fn two_cases_of_thirty_two_isolated_sessions() {
     let mut one_pool = Host::new(FretSessionDesc::default());
     let handles: Vec<_> = (0..32)
@@ -551,6 +830,8 @@ struct Allocations {
     free: usize,
     live_bytes: usize,
     reject_growth: bool,
+    reject_byte_growth: bool,
+    misalign: bool,
 }
 
 unsafe extern "C" fn tracked_allocate(
@@ -559,10 +840,15 @@ unsafe extern "C" fn tracked_allocate(
     align: usize,
 ) -> *mut c_void {
     let state = unsafe { &mut *state.cast::<Allocations>() };
-    let result = unsafe { alloc::alloc(Layout::from_size_align(size, align).unwrap()) };
+    if state.reject_growth || state.reject_byte_growth && align == 1 {
+        return ptr::null_mut();
+    }
+    let offset = usize::from(state.misalign && align > 1);
+    let result = unsafe { alloc::alloc(Layout::from_size_align(size + offset, align).unwrap()) };
     if !result.is_null() {
         state.allocate += 1;
         state.live_bytes += size;
+        return unsafe { result.add(offset).cast() };
     }
     result.cast()
 }
@@ -574,15 +860,25 @@ unsafe extern "C" fn tracked_grow(
     new: usize,
     align: usize,
 ) -> *mut c_void {
-    let state = unsafe { &mut *state.cast::<Allocations>() };
-    if state.reject_growth {
+    let tracking = unsafe { &mut *state.cast::<Allocations>() };
+    if tracking.reject_growth || tracking.reject_byte_growth && align == 1 {
         return ptr::null_mut();
+    }
+    if tracking.misalign && align > 1 {
+        let replacement = unsafe { tracked_allocate(state, new, align) };
+        if !replacement.is_null() {
+            unsafe {
+                ptr::copy_nonoverlapping(p.cast::<u8>(), replacement.cast::<u8>(), old);
+                tracked_free(state, p, old, align);
+            }
+        }
+        return replacement;
     }
     let result =
         unsafe { alloc::realloc(p.cast(), Layout::from_size_align(old, align).unwrap(), new) };
     if !result.is_null() {
-        state.reallocate += 1;
-        state.live_bytes += new - old;
+        tracking.reallocate += 1;
+        tracking.live_bytes += new - old;
     }
     result.cast()
 }
@@ -591,11 +887,90 @@ unsafe extern "C" fn tracked_free(state: *mut c_void, p: *mut c_void, size: usiz
     let state = unsafe { &mut *state.cast::<Allocations>() };
     state.free += 1;
     state.live_bytes -= size;
-    unsafe { alloc::dealloc(p.cast(), Layout::from_size_align(size, align).unwrap()) };
+    let offset = usize::from(!(p as usize).is_multiple_of(align));
+    unsafe {
+        alloc::dealloc(
+            p.cast::<u8>().sub(offset),
+            Layout::from_size_align(size + offset, align).unwrap(),
+        )
+    };
 }
 
 #[test]
-fn allocator_owns_boundary_storage_and_failed_realloc_keeps_live_symbols() {
+fn misaligned_symbol_growth_preserves_ids_and_pending_host_edit() {
+    let mut tracked = Allocations::default();
+    let mut host = Host::with_context(
+        FretSessionDesc::default(),
+        FretContextDesc {
+            allocator: FretAllocator {
+                alloc_fn: Some(tracked_allocate),
+                realloc_fn: Some(tracked_grow),
+                free_fn: Some(tracked_free),
+                user_data: ptr::from_mut(&mut tracked).cast(),
+            },
+            ..Default::default()
+        },
+    );
+    let asset = Asset::compile_source(EDIT_SOURCE, &["host.amount"], &[]);
+    assert_eq!(host.load(&asset), FRET_OK);
+    let names = ["host.amount", "second", "third", "fourth"];
+    let ids = names.map(|name| host.intern(name));
+    let mut patch = Vec::new();
+    record(&mut patch, FRET_PATCH_F64, ids[0], &24.0f64.to_le_bytes());
+    assert_eq!(host.patch(&patch), FRET_OK);
+    host.frame();
+    for (phase, x, dx) in [
+        (FRET_POINTER_DOWN, 10.0, 0.0),
+        (FRET_POINTER_MOVE, 30.0, 20.0),
+        (FRET_POINTER_UP, 30.0, 0.0),
+    ] {
+        assert_eq!(host.pointer(phase, x, 37.0, dx), FRET_OK);
+    }
+
+    tracked.misalign = true;
+    assert_eq!(
+        host.try_intern("new symbol"),
+        Err(FRET_ERR_INVALID_ARGUMENT)
+    );
+    tracked.misalign = false;
+    let new = host.intern("new symbol");
+    assert_eq!(new.id, 5);
+    assert_eq!(names.map(|name| host.intern(name)), ids);
+    let (actions, tape) = host.actions();
+    let commit = actions
+        .iter()
+        .find(|action| action.phase == FRET_PHASE_COMMIT)
+        .unwrap();
+    assert_eq!(bytes(&tape, commit.name), b"host.amount");
+
+    patch.clear();
+    record(&mut patch, FRET_PATCH_F64, ids[0], &44.0f64.to_le_bytes());
+    assert_eq!(host.patch(&patch), FRET_OK);
+    let accept = |host: &mut Host| unsafe {
+        fret_session_settle_edit(
+            &mut *host.pool,
+            host.context,
+            host.session,
+            commit.tx,
+            1,
+            text(""),
+        )
+    };
+    assert_eq!(accept(&mut host), FRET_OK);
+    let (actions, _) = host.actions();
+    assert_eq!(actions.len(), 2);
+    assert_eq!(actions[0].kind, FRET_ACTION_PATCH_RESULT);
+    assert_eq!(actions[0].status, FRET_OK);
+    assert_eq!(actions[1].kind, FRET_ACTION_SETTLEMENT);
+    assert_eq!(actions[1].status, FRET_OK);
+    assert_eq!(actions[1].tx, commit.tx);
+    assert_eq!(accept(&mut host), FRET_ERR_STALE_HANDLE);
+    drop(host);
+    assert_eq!(tracked.live_bytes, 0);
+}
+
+#[test]
+fn allocator_owns_boundary_storage_and_failed_growth_keeps_live_symbols() {
     let mut tracked = Allocations::default();
     let mut pool = FretContextPool::default();
     let mut context = FretContextHandle::default();
@@ -663,8 +1038,8 @@ fn allocator_owns_boundary_storage_and_failed_realloc_keeps_live_symbols() {
         assert_eq!(symbol.id, 2);
         assert_eq!(fret_context_destroy(&mut pool, context), FRET_OK);
     }
-    assert!(tracked.reallocate > 0);
-    assert!(tracked.allocate >= 6);
+    assert_eq!(tracked.reallocate, 0);
+    assert!(tracked.allocate >= 7);
     assert_eq!(tracked.allocate, tracked.free);
     assert_eq!(tracked.live_bytes, 0);
 }
@@ -817,16 +1192,16 @@ fn virtual_pull_borrows_only_the_bounded_window() {
 fn virtual_window_reconciles_retained_rows_through_the_abi() {
     let asset = Asset::compile_source(
         r#"@fret(1)
-export template Main {
-    listbox @virtual(adapter: "listbox.options") {
-        key: "rows";
-        width: 120px;
-        height: 80px;
-        for row @virtual(adapter: "listbox.options", capacity: 2) {
-            box @part(option) { key: row; item-key: row; width: 120px; height: 20px; }
+extern readonly rows: VirtualAdapter<String>
+export component Main() {
+    col(w: 120px, h: 80px) {
+        for row, _index in @virtual(rows, extent: 20px, capacity: 2, overscan: 0) {
+            text(row, key: row, w: 120px, h: 20px)
         }
     }
 }"#,
+        &[],
+        &[],
     );
     let labels = ["first", "second", "third"];
     let mut source = RowSource {
@@ -845,7 +1220,7 @@ export template Main {
         ..Default::default()
     });
     let first = FretVirtualWindowDesc {
-        adapter_id: text("listbox.options"),
+        adapter_id: text("rows"),
         generation: 1,
         revision: 1,
         visible_count: 2,
@@ -857,16 +1232,11 @@ export template Main {
     };
     assert_eq!(stage(&mut host, &first), FRET_OK);
     assert_eq!(stage(&mut host, &first), FRET_ERR_STALE_HANDLE);
-    let wrong_template = FretAssetDesc {
-        template_name: text("Missing"),
+    let wrong_entry = FretAssetDesc {
+        entry_name: text("Missing"),
         ..asset.desc()
     };
-    assert_eq!(
-        unsafe {
-            fret_session_load_fretb(&mut *host.pool, host.context, host.session, &wrong_template)
-        },
-        FRET_ERR_ASSET
-    );
+    assert_eq!(host.load_desc(&wrong_entry), FRET_ERR_ASSET);
     assert_eq!(host.load(&asset), FRET_OK);
     host.frame();
     let old = host.find("first");
@@ -981,7 +1351,7 @@ fn relative_edits_match_native_publication_and_allow_host_rejection() {
         input::PointerPhase,
         layout::{LayoutPass, ViewportMetrics},
     };
-    use fret_data::{DataStore, UiValue};
+    use fret_data::{DataStore, UiValue, parse_blueprint};
 
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
@@ -992,7 +1362,7 @@ fn relative_edits_match_native_publication_and_allow_host_rejection() {
         .mount(
             &mut tree,
             &mut store,
-            parse_blueprint(SOURCE).unwrap(),
+            parse_blueprint(EDIT_SOURCE).unwrap(),
             "Main",
             Default::default(),
         )
@@ -1000,16 +1370,7 @@ fn relative_edits_match_native_publication_and_allow_host_rejection() {
     tree.layout(LayoutPass::new(ViewportMetrics::new([640.0, 480.0])));
     base.sync_layout(&mut tree);
 
-    let mut host = Host::new(FretSessionDesc::default());
-    assert_eq!(host.load(&Asset::compile()), FRET_OK);
-    let path = host.intern("host.amount");
-    let mut tape = Vec::new();
-    record(&mut tape, FRET_PATCH_F64, path, &24.0f64.to_le_bytes());
-    assert_eq!(host.patch(&tape), FRET_OK);
-    host.frame();
-
-    let mut native = Vec::new();
-    for (wire, phase, x, dx) in [
+    let samples = [
         (
             FRET_POINTER_DOWN,
             PointerPhase::Down(PointerButton::Primary),
@@ -1028,7 +1389,9 @@ fn relative_edits_match_native_publication_and_allow_host_rejection() {
             30.0,
             0.0,
         ),
-    ] {
+    ];
+    let mut native = Vec::new();
+    for (_, phase, x, _) in samples {
         base.dispatch(
             &mut tree,
             &mut store,
@@ -1058,12 +1421,23 @@ fn relative_edits_match_native_publication_and_allow_host_rejection() {
                     _ => None,
                 }),
         );
-        assert_eq!(host.pointer(wire, x, 37.0, dx), FRET_OK);
     }
     assert_eq!(
         native.iter().map(|(phase, _)| *phase).collect::<Vec<_>>(),
         [FRET_PHASE_BEGIN, FRET_PHASE_LIVE, FRET_PHASE_COMMIT,]
     );
+
+    let mut host = Host::new(FretSessionDesc::default());
+    let asset = Asset::compile_source(EDIT_SOURCE, &["host.amount"], &[]);
+    assert_eq!(host.load(&asset), FRET_OK);
+    let path = host.intern("host.amount");
+    let mut tape = Vec::new();
+    record(&mut tape, FRET_PATCH_F64, path, &24.0f64.to_le_bytes());
+    assert_eq!(host.patch(&tape), FRET_OK);
+    host.frame();
+    for (wire, _, x, dx) in samples {
+        assert_eq!(host.pointer(wire, x, 37.0, dx), FRET_OK);
+    }
     let (actions, _) = host.actions();
     let edits: Vec<_> = actions
         .iter()
@@ -1104,7 +1478,8 @@ fn relative_edits_match_native_publication_and_allow_host_rejection() {
 #[test]
 fn trc_cancellation_retires_relative_leases_and_tts_drains_in_order() {
     let mut host = Host::new(FretSessionDesc::default());
-    assert_eq!(host.load(&Asset::compile()), FRET_OK);
+    let asset = Asset::compile_source(EDIT_SOURCE, &["host.amount"], &[]);
+    assert_eq!(host.load(&asset), FRET_OK);
     let amount = host.intern("host.amount");
     let mut tape = Vec::new();
     record(

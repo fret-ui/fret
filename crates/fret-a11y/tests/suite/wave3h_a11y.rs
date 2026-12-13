@@ -1,4 +1,4 @@
-use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
+use accesskit_consumer::{NodeRef, Tree};
 use fret_a11y::accesskit::{
     Action, ActionData, ActionRequest, NodeId as AccessId, Role, TreeId, TreeUpdate,
 };
@@ -15,19 +15,12 @@ use fret_core::{
 use fret_data::{DataStore, UiValue, parse_blueprint};
 use fret_render::Rect;
 
+use crate::fixtures::IgnoreChanges;
+
 const TARGET: GraftTarget = GraftTarget {
     tree_id: TreeId::ROOT,
     scale: 1.0,
 };
-
-struct IgnoreChanges;
-
-impl TreeChangeHandler for IgnoreChanges {
-    fn node_added(&mut self, _: &NodeRef) {}
-    fn node_removed(&mut self, _: &NodeRef) {}
-    fn node_updated(&mut self, _: &NodeRef, _: &NodeRef) {}
-    fn focus_moved(&mut self, _: Option<&NodeRef>, _: Option<&NodeRef>) {}
-}
 
 struct Editor {
     tree: UiTree,
@@ -441,17 +434,12 @@ fn recycling_a_b_a_retires_actions_and_run_ids_from_both_prior_occupants() {
 #[test]
 fn native_set_value_validates_the_logarithmic_number_domain() {
     let source = r#"
-        @fret(1)
-        template Main {
-            drag_number &number {
-                key: "number"
-                default-value: 20.0
-                log-scale: true
-                min: 1
-                max: 100
-                text_input @part(input) { key: "editor"; width: 100px; height: 24px; }
-            }
+    @fret(1)
+    export component Main() {
+        drag_number &number(key: "number", default_value: 20.0, log_scale: true, min: 1, max: 100) {
+            text_input(key: "editor", w: 100px, h: 24px) as export part input
         }
+    }
     "#;
     let mut base = BaseRuntime::default();
     let mut tree = UiTree::new();

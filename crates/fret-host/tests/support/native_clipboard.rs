@@ -102,16 +102,12 @@ fn primary_selection_paste_commits_field_and_invalidates_validation_in_one_turn(
             parse_blueprint(
                 r#"
             @fret(1)
-            template Surface {
-                field &title {
-                    key: "title"
-                    value <=> title using enter
-                    text_input &editor @part(input) {
-                        key: "editor"
-                        width: 160px
-                        height: 28px
-                        middle-mouse-paste: true
-                    }
+            extern title: String
+
+            export component Surface() {
+                field &title(key: "title", value <=> title using .enter) {
+                    text_input &editor(key: "editor", w: 160dp, h: 28dp, middle_mouse_paste: true)
+                        as part input
                 }
             }
         "#,
@@ -131,7 +127,8 @@ fn primary_selection_paste_commits_field_and_invalidates_validation_in_one_turn(
     ui.layout(
         crate::session::SurfaceCoordinates::new([200, 60], 1.0, 1.0).surface(),
         &mut text,
-    );
+    )
+    .unwrap();
     assert!(ui.tree.set_focus_in(root, editor));
     assert!(ui.tree.set_text_selection_utf16(editor, [5, 5]));
     let validation = ui
@@ -193,25 +190,11 @@ fn native_clipboard_updates_a_typing_drag_numbers_live_edit_and_validation() {
                 r#"
     @fret(1)
 
-    extern amount: Number = "amount"
-    template Surface {
-        drag_number &number {
-            key: "number"
-            value <=> amount
-            min: 0
-            max: 100
-            integer: true
-            width: 120px
-            height: 30px
-            text_input &editor @part(input) {
-                key: "editor"
-                width: 100px
-                height: 30px
-            }
-            box @part(handle) {
-                width: 20px
-                height: 30px
-            }
+    extern amount: Int = "amount"
+    export component Surface() {
+        drag_number &number(key: "number", value <=> amount, min: 0, max: 100, integer: true, w: 120dp, h: 30dp) {
+            text_input &editor(key: "editor", w: 100dp, h: 30dp) as part input
+            frame(w: 20dp, h: 30dp) as part handle
         }
     }
     "#,

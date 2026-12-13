@@ -1,5 +1,8 @@
 //! Native windows, shared renderer resources, and per-window input and presentation state.
 
+#[cfg(test)]
+#[path = "../../tests/support/bundle_fixture.rs"]
+mod bundle_fixture;
 mod clipboard;
 mod commands;
 #[cfg(feature = "backend-cpu")]
@@ -15,12 +18,14 @@ pub use fonts::FontPolicy;
 #[cfg(feature = "backend-wgpu")]
 mod gpu;
 mod input;
+mod inspection;
 #[cfg(feature = "devtools")]
 mod inspector;
 mod key;
 #[cfg(test)]
 #[path = "../../tests/support/mount_delta.rs"]
 mod mount_delta_tests;
+mod mounts;
 #[cfg(test)]
 #[path = "../../tests/support/native_backend.rs"]
 mod native_backend_tests;
@@ -38,8 +43,9 @@ pub use fret_core::input::LockOwner;
 pub use gpu::VectorFrame;
 #[cfg(feature = "backend-wgpu")]
 pub use gpu::{DeviceErrorState, SharedGpuConfig, SharedGpuContext};
+pub use inspection::BundleStyleProperty;
 pub use key::{NativeKey, gamepad_button_key};
-pub use popup::NativePopup;
+pub use popup::{NativePopup, NativePopupPolicy};
 pub use window::{ContinuousGrab, ContinuousGrabMode, CursorGrab, SurfaceCoordinates};
 pub use winit::icon::Icon;
 pub use winit::monitor::Fullscreen;
@@ -68,6 +74,7 @@ use fret_data::frame::{
     PublishedAction, PublishedBatch, SurfaceFrame, SurfaceFrameInput, SurfaceFrameResult,
 };
 use fret_data::patch::{MountDelta, MountedBlueprint};
+use fret_data::runtime::MountedBundle;
 use fret_data::{BlueprintError, DataStore};
 use fret_render::{Color, DrawList, UiSurface};
 #[cfg(feature = "backend-wgpu")]
@@ -76,7 +83,7 @@ use thiserror::Error;
 use winit::event_loop::{EventLoop, EventLoopProxy};
 use winit::window::WindowId;
 
-use self::driver::{Driver, MouseDrag};
+use self::driver::{Driver, ExitClose, MouseDrag, PaneClose};
 #[cfg(feature = "backend-wgpu")]
 use self::gpu::GpuOwnership;
 #[cfg(feature = "devtools")]
@@ -185,6 +192,8 @@ records! {
         BackendUnavailable,
         #[error(transparent)]
         Blueprint(#[from] fret_data::BlueprintError),
+        #[error(transparent)]
+        Bundle(#[from] fret_data::runtime::BundleError),
         #[cfg(feature = "devtools")]
         #[error(transparent)]
         Inspector(#[from] fret_devtools::DevToolsError),
@@ -237,6 +246,8 @@ records! {
         active_touches: Vec<PointerId>,
         accessibility_scroll: window::AccessibilityScroll,
         clock: SurfaceClock,
+        pending_environment: Option<environment::NativeSurfaceEnvironment>,
+        completed_frame_epoch: u64,
         published_actions: Vec<PublishedAction>,
         delivered_edits: EditLeases,
     }
@@ -260,6 +271,8 @@ impl HostedSurface {
                 active_touches: Vec::new(),
                 accessibility_scroll: Default::default(),
                 clock: SurfaceClock::new(Instant::now()),
+                pending_environment: None,
+                completed_frame_epoch: 0,
                 published_actions: Vec::new(),
                 delivered_edits: EditLeases::default(),
             }
@@ -369,13 +382,15 @@ impl HostedSurface {
             request.numeric = None;
         }
         let dispatch = |ui: &mut Self| {
-            ui.controls.dispatch_semantic_detailed(
-                &mut ui.tree,
-                &mut ui.store,
-                ui.root,
-                SeatId::PRIMARY,
-                request,
-            )
+            ui.tree.with_input_origin(ui.root, SeatId::PRIMARY, |tree| {
+                ui.controls.dispatch_semantic_detailed(
+                    tree,
+                    &mut ui.store,
+                    ui.root,
+                    SeatId::PRIMARY,
+                    request,
+                )
+            })
         };
         match action {
             SemanticsActions::ACTIVATE => {
@@ -448,7 +463,34 @@ impl HostedSurface {
     }
 
     fn next_native_frame_epoch(&self) -> u64 {
-        self.controls.frame_counter().saturating_add(1)
+        self.tree.active_frame_epoch().unwrap_or_else(|| {
+            self.completed_frame_epoch
+                .max(self.controls.frame_counter())
+                .saturating_add(1)
+        })
+    }
+
+    fn join_frame_epoch(&mut self, epoch: Option<u64>) -> u64 {
+        let epoch = self
+            .tree
+            .active_frame_epoch()
+            .or(epoch)
+            .unwrap_or_else(|| self.next_native_frame_epoch());
+        self.tree.set_active_frame_epoch(Some(epoch));
+        epoch
+    }
+
+    fn close_frame_epoch(&mut self) {
+        if let Some(epoch) = self.tree.active_frame_epoch() {
+            self.completed_frame_epoch = self.completed_frame_epoch.max(epoch);
+            self.tree.set_active_frame_epoch(None);
+        }
+    }
+
+    fn with_redraw_epoch<R>(&mut self, redraw: impl FnOnce(&mut Self) -> R) -> R {
+        let result = redraw(self);
+        self.close_frame_epoch();
+        result
     }
 
     fn native_frame_clock(&self, dt_seconds: f32, now: Instant) -> FrameClockSample {
@@ -503,10 +545,15 @@ impl HostedSurface {
     }
 
     /// Resolves layout with caller-provided fonts and the default intrinsic sizes.
-    pub fn layout(&mut self, surface: UiSurface, text: &mut TextLayoutCache) {
+    pub fn layout(
+        &mut self,
+        surface: UiSurface,
+        text: &mut TextLayoutCache,
+    ) -> Result<(), HostError> {
         let input = frame_input(self.root, surface, 0.0);
         self.control_frame(text)
-            .layout_for_input(input, SurfaceFrameInput::layout);
+            .layout_for_input(input, SurfaceFrameInput::layout)?;
+        Ok(())
     }
 
     /// Resolves layout with the application's intrinsic measurement hook.
@@ -516,23 +563,32 @@ impl HostedSurface {
         mut input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
         app: &mut impl HostApp,
-    ) {
+    ) -> Result<(), HostError> {
         input.root = self.root;
-        self.control_frame(text)
-            .layout_for_input(input, |input, tree, text| {
-                input.layout_with_measure(tree, text, app_measure(app, surface));
-            });
-    }
-
-    fn solve_layout_with_app(
-        &mut self,
-        surface: SurfaceId,
-        mut input: SurfaceFrameInput,
-        text: &mut TextLayoutCache,
-        app: &mut impl HostApp,
-    ) {
-        input.root = self.root;
-        input.layout_with_measure(&mut self.tree, text, app_measure(app, surface));
+        let mut context = AppLayout {
+            app,
+            surface,
+            #[cfg(feature = "devtools")]
+            root: self.root,
+            #[cfg(feature = "devtools")]
+            inspector: &mut self.inspector,
+        };
+        UiSurfaceRuntime::new(
+            SurfaceFrame {
+                tree: &mut self.tree,
+                store: &mut self.store,
+                text,
+                paint_cache: &mut self.paint_cache,
+                draw_list: &mut self.list,
+            },
+            &mut self.controls,
+        )
+        .layout_for_input_with_feedback(
+            input,
+            &mut context,
+            AppLayout::solve,
+            AppLayout::feedback,
+        )
     }
 
     pub fn draw_list(&self) -> &DrawList {
@@ -606,70 +662,86 @@ impl HostedSurface {
     /// Runs the same retained frame step as the window driver.
     pub fn step<'mount>(
         &mut self,
-        mut input: SurfaceFrameInput,
+        input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
     ) -> Result<SurfaceFrameResult, HostError> {
-        input.root = self.root;
-        Ok(self.control_frame(text).step(input, mounts)?)
+        self.step_manually(input, text, |runtime, input| runtime.step(input, mounts))
     }
 
     /// Presents using the monotonic clock sample shared by this tree's presenting roots.
     pub fn step_with_clock<'mount>(
         &mut self,
-        mut input: SurfaceFrameInput,
+        input: SurfaceFrameInput,
         clock: FrameClockSample,
         text: &mut TextLayoutCache,
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
     ) -> Result<SurfaceFrameResult, HostError> {
-        input.root = self.root;
-        Ok(self
-            .control_frame(text)
-            .with_clock(clock)
-            .step(input, mounts)?)
+        self.step(input.with_clock(clock), text, mounts)
     }
 
     /// Runs the embedded frame with Base controls and application overlays in paint order.
     pub fn step_with_overlay<'mount>(
         &mut self,
-        mut input: SurfaceFrameInput,
+        input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
         overlay: &mut dyn PaintOverlay,
     ) -> Result<SurfaceFrameResult, HostError> {
-        input.root = self.root;
-        Ok(self
-            .control_frame(text)
-            .step_with_overlay(input, mounts, overlay)?)
+        self.step_manually(input, text, |runtime, input| {
+            runtime.step_with_overlay(input, mounts, overlay)
+        })
     }
 
     /// Dispatches mount deltas before layout and paint in an embedded frame.
     pub fn step_with_mount_deltas<'mount>(
         &mut self,
-        mut input: SurfaceFrameInput,
+        input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
         receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
     ) -> Result<SurfaceFrameResult, HostError> {
-        input.root = self.root;
-        Ok(self
-            .control_frame(text)
-            .step_with_mount_deltas(input, mounts, receive)?)
+        self.step_manually(input, text, |runtime, input| {
+            runtime.step_with_mount_deltas(input, mounts, receive)
+        })
     }
 
     /// Dispatches mount deltas before layout and paints the application overlay in retained order.
     pub fn step_with_overlay_and_mount_deltas<'mount>(
         &mut self,
-        mut input: SurfaceFrameInput,
+        input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
         overlay: &mut dyn PaintOverlay,
         receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
     ) -> Result<SurfaceFrameResult, HostError> {
+        self.step_manually(input, text, |runtime, input| {
+            runtime.step_with_overlay_and_mount_deltas(input, mounts, overlay, receive)
+        })
+    }
+
+    fn step_manually(
+        &mut self,
+        mut input: SurfaceFrameInput,
+        text: &mut TextLayoutCache,
+        step: impl FnOnce(
+            UiSurfaceRuntime<'_>,
+            SurfaceFrameInput,
+        ) -> Result<SurfaceFrameResult, fret_data::BlueprintError>,
+    ) -> Result<SurfaceFrameResult, HostError> {
+        #[cfg(feature = "devtools")]
+        self.abandon_untraced_frame();
         input.root = self.root;
-        Ok(self
-            .control_frame(text)
-            .step_with_overlay_and_mount_deltas(input, mounts, overlay, receive)?)
+        Ok(self.with_redraw_epoch(|ui| {
+            let epoch = ui.join_frame_epoch(input.frame_epoch());
+            step(ui.control_frame(text), input.with_frame_epoch(epoch))
+        })?)
+    }
+
+    #[cfg(feature = "devtools")]
+    fn abandon_untraced_frame(&mut self) {
+        self.inspector.abandon_frame();
+        self.inspector.clear_batches(&mut self.tree, self.root);
     }
 
     /// Resolves the application's mounts, advances time, and extracts paint with its measurements.
@@ -684,6 +756,7 @@ impl HostedSurface {
     }
 
     /// Runs a surface frame with a caller-sampled native monotonic time.
+    /// `input.delta_seconds` drives motion unless the input requests wall-clock motion.
     pub fn step_with_app_at(
         &mut self,
         surface: SurfaceId,
@@ -693,14 +766,30 @@ impl HostedSurface {
         app: &mut impl HostApp,
     ) -> Result<SurfaceFrameResult, HostError> {
         input.root = self.root;
-        let mut clock = self.native_frame_clock(input.delta_seconds, now);
-        clock.frame_epoch = input.frame_epoch().unwrap_or(clock.frame_epoch);
-        self.tree
-            .flush_diagnostics(clock.frame_epoch, fret_core::FrameStage::InputArbitration);
-        let mut runtime = self.control_frame(text).with_clock(clock);
-        runtime.set_frame_metrics(input);
-        app.flush_surface_mounts(surface, &mut runtime)?;
-        self.finish_app_frame(surface, input, clock, text, app)
+        let result = self.with_redraw_epoch(|ui| {
+            let epoch = ui.join_frame_epoch(input.frame_epoch());
+            let clock = ui.native_frame_clock(input.delta_seconds, now);
+            input = input.with_clock(clock);
+            #[cfg(feature = "devtools")]
+            let bindings_started = {
+                ui.inspector.clear_batches(&mut ui.tree, ui.root);
+                ui.inspector.begin_frame()
+            };
+            ui.tree
+                .flush_diagnostics(epoch, fret_core::FrameStage::InputArbitration);
+            ui.flush_app_mounts(surface, Some(input), epoch, text, app, false)
+                .and_then(|(_, error)| error.map_or(Ok(()), Err))?;
+            #[cfg(feature = "devtools")]
+            ui.inspector.bindings_finished(bindings_started);
+            ui.finish_app_frame(surface, input, clock, text, app)
+        });
+        #[cfg(feature = "devtools")]
+        if result.is_ok() {
+            self.inspector.complete_frame(None);
+        } else {
+            self.inspector.abandon_frame();
+        }
+        result
     }
 
     fn finish_app_frame(
@@ -712,10 +801,36 @@ impl HostedSurface {
         app: &mut impl HostApp,
     ) -> Result<SurfaceFrameResult, HostError> {
         input.root = self.root;
+        input = input.with_clock(clock);
         #[cfg(feature = "devtools")]
-        let inspector = &mut self.inspector;
+        {
+            self.inspector.detach_if_foreign(
+                &mut self.tree,
+                &mut self.store,
+                self.root,
+                app,
+                surface,
+            );
+            self.inspector.present(&mut self.tree, self.root)?;
+        }
+        let context = AppLayout {
+            app,
+            surface,
+            #[cfg(feature = "devtools")]
+            root: self.root,
+            #[cfg(feature = "devtools")]
+            inspector: &mut self.inspector,
+        };
         #[cfg(feature = "devtools")]
-        let started = inspector.is_open().then(Instant::now);
+        let layout_started = context.inspector.measure();
+        #[cfg(feature = "devtools")]
+        let mut paint_started = None;
+        #[cfg(feature = "devtools")]
+        let mut overlay = devtools_skin::DiagnosticOverlay {
+            root: self.root,
+            marks: &[],
+            app: None,
+        };
         let runtime = UiSurfaceRuntime::new(
             SurfaceFrame {
                 tree: &mut self.tree,
@@ -727,50 +842,59 @@ impl HostedSurface {
             &mut self.controls,
         )
         .with_clock(clock);
+        let result = runtime.finish_with_layout_feedback(
+            input,
+            context,
+            AppLayout::solve,
+            AppLayout::feedback,
+            |context, _frame| -> Result<Option<&mut dyn PaintOverlay>, HostError> {
+                #[cfg(feature = "devtools")]
+                {
+                    let AppLayout {
+                        app,
+                        inspector,
+                        root,
+                        ..
+                    } = context;
+                    if inspector.is_open() {
+                        inspector.sync(_frame, root, app, surface)?;
+                        // New inspector rows or a replaced skin can dirty the panel's own geometry.
+                        if input.needs_layout(_frame.tree, _frame.text) {
+                            _frame.tree.with_deferred_pointer_hover(|tree| {
+                                input.layout_with_measure(
+                                    tree,
+                                    _frame.text,
+                                    app_measure(app, surface),
+                                );
+                            });
+                        }
+                        paint_started = layout_started.map(|_| Instant::now());
+                        overlay.marks = &inspector.marks;
+                        overlay.app = app.paint_overlay(surface);
+                        return Ok(Some(&mut overlay));
+                    }
+                    inspector.flush_pending_bundle_release(
+                        _frame.tree,
+                        _frame.store,
+                        root,
+                        app,
+                        surface,
+                    )?;
+                    Ok(app.paint_overlay(surface))
+                }
+                #[cfg(not(feature = "devtools"))]
+                Ok(context.app.paint_overlay(surface))
+            },
+        )?;
         #[cfg(feature = "devtools")]
-        let mut runtime = runtime;
-        let layout = |app: &mut &mut _,
-                      input: SurfaceFrameInput,
-                      tree: &mut UiTree,
-                      text: &mut TextLayoutCache| {
-            input.layout_with_measure(tree, text, app_measure(*app, surface));
-        };
-        #[cfg(feature = "devtools")]
-        if let Some(started) = started
-            && !inspector.detach_if_foreign(
-                runtime.frame.tree,
-                runtime.frame.store,
-                self.root,
-                app,
-                surface,
-            )
-        {
-            inspector.present(runtime.frame.tree, self.root)?;
-            let layout_start = Instant::now();
-            layout(
-                &mut &mut *app,
-                input,
-                runtime.frame.tree,
-                runtime.frame.text,
+        if let Some((layout, paint)) = layout_started.zip(paint_started) {
+            self.inspector.record_paint(
+                paint.saturating_duration_since(layout),
+                paint.elapsed(),
+                result.repainted.then(|| self.paint_cache.last_stats()),
             );
-            inspector.sync(
-                &mut runtime.frame,
-                self.root,
-                &mut app.frame_mounts(surface).collect::<Vec<_>>(),
-                layout_start.duration_since(started),
-                layout_start,
-            )?;
-            let mut overlay = devtools_skin::DiagnosticOverlay {
-                root: self.root,
-                marks: &inspector.marks,
-                app: None,
-            };
-            return Ok(runtime.finish_with_context(input, app, layout, |app| {
-                overlay.app = app.paint_overlay(surface);
-                Some(&mut overlay)
-            }));
         }
-        Ok(runtime.finish_with_context(input, app, layout, |app| app.paint_overlay(surface)))
+        Ok(result)
     }
 
     fn cursor_with_app(&self, surface: SurfaceId, app: &impl HostApp) -> CursorIcon {
@@ -778,45 +902,9 @@ impl HostedSurface {
             .cursor_icon_with(PointerId::Mouse, app.cursor_resolver(surface))
     }
 
-    fn flush_mounts_with_app(
-        &mut self,
-        surface: SurfaceId,
-        text: &mut TextLayoutCache,
-        app: &mut impl HostApp,
-    ) -> Result<(), HostError> {
-        if self.store.has_pending_publication(&self.tree) {
-            return Ok(());
-        }
-        let epoch = self.next_native_frame_epoch();
-        let mut runtime = self.control_frame(text);
-        let result = app.flush_surface_mounts(surface, &mut runtime);
-        runtime
-            .frame
-            .tree
-            .flush_diagnostics(epoch, fret_core::FrameStage::Publication);
-        result?;
-        runtime.refresh_input_state();
-        Ok(())
-    }
-
-    fn publish_mounts_with_app(
-        &mut self,
-        surface: SurfaceId,
-        text: &mut TextLayoutCache,
-        app: &mut impl HostApp,
-        frame: Option<(SurfaceFrameInput, FrameClockSample)>,
-    ) -> Result<(PublishedBatch, Option<BlueprintError>), HostError> {
-        Ok(crate::driver_core::admit_publication(
-            self.control_frame(text),
-            frame,
-            app,
-            |app, runtime| app.flush_surface_mounts(surface, runtime),
-            |app, runtime| runtime.publish(app.frame_mounts(surface), |_, _, _, _| {}),
-        )?)
-    }
-
     fn control_frame<'a>(&'a mut self, text: &'a mut TextLayoutCache) -> UiSurfaceRuntime<'a> {
-        UiSurfaceRuntime::new(
+        let epoch = self.tree.active_frame_epoch();
+        let mut runtime = UiSurfaceRuntime::new(
             SurfaceFrame {
                 tree: &mut self.tree,
                 store: &mut self.store,
@@ -825,7 +913,11 @@ impl HostedSurface {
                 draw_list: &mut self.list,
             },
             &mut self.controls,
-        )
+        );
+        if let Some(epoch) = epoch {
+            runtime.set_frame_epoch(epoch);
+        }
+        runtime
     }
 
     fn suspend(&mut self) {
@@ -880,6 +972,30 @@ fn frame_input(root: NodeId, surface: UiSurface, dt: f32) -> SurfaceFrameInput {
     .for_surface(surface)
 }
 
+struct AppLayout<'a, A> {
+    app: &'a mut A,
+    surface: SurfaceId,
+    #[cfg(feature = "devtools")]
+    root: NodeId,
+    #[cfg(feature = "devtools")]
+    inspector: &'a mut HostInspector,
+}
+
+impl<A: HostApp> AppLayout<'_, A> {
+    fn solve(&mut self, input: SurfaceFrameInput, tree: &mut UiTree, text: &mut TextLayoutCache) {
+        input.layout_with_measure(tree, text, app_measure(self.app, self.surface));
+    }
+
+    fn feedback(&mut self, runtime: &mut UiSurfaceRuntime<'_>) -> Result<(), HostError> {
+        let result = mounts::flush_surface_mounts(self.app, self.surface, runtime);
+        #[cfg(feature = "devtools")]
+        for instance in runtime.take_retired_bundles() {
+            self.inspector.forget_unmounted_bundle(instance);
+        }
+        result.map_err(HostError::from)
+    }
+}
+
 fn app_measure(
     app: &mut impl HostApp,
     surface: SurfaceId,
@@ -906,7 +1022,10 @@ records! {
         DockPane(SurfaceId),
         CloseTab(SurfaceId),
         Show(SurfaceId),
+        /// Opens a menu with keyboard navigation and light dismissal.
         OpenPopup(NativePopup),
+        /// Opens a popup with an explicit activation and dismissal policy.
+        OpenPopupWithPolicy { popup: NativePopup, policy: NativePopupPolicy },
         ClosePopup(SurfaceId),
         Zoom { window: HostWindowId, factor: f64 },
         /// Delivers the committed workspace to [`HostApp::workspace_snapshot`].
@@ -1012,6 +1131,7 @@ impl ClosePlan {
         self.window
     }
 
+    /// Surfaces covered by this approval, including live inactive and pending tabs.
     pub fn surfaces(&self) -> &[SurfaceId] {
         &self.surfaces
     }
@@ -1036,18 +1156,35 @@ pub trait HostApp {
         std::iter::empty()
     }
 
-    /// Supplies mounts for input layout, presentation, or accessibility publication.
+    /// Borrows source mounts and verified `.fretb` mounts together for the default flush.
+    /// Override this to supply direct bundles, and attach their controllers with
+    /// [`BaseRuntime::attach_bundle`] when creating the surface.
+    fn frame_mount_group(
+        &mut self,
+        id: SurfaceId,
+    ) -> (
+        impl Iterator<Item = &mut MountedBlueprint>,
+        impl Iterator<Item = &mut MountedBundle>,
+    ) {
+        (self.frame_mounts(id), std::iter::empty())
+    }
+
+    /// Supplies source-backed mounts for input layout, presentation, or accessibility publication.
     ///
     /// Override this to call [`UiSurfaceRuntime::flush_with_mount_deltas`] for external kit
     /// controllers. Supply all interdependent mounts in a single runtime flush. See
     /// [`HostedSurface::flush_with_mount_deltas`] for tracking and unmount
-    /// behavior. Expose the same mounts through [`Self::frame_mounts`] for DevTools.
+    /// behavior. Include any direct mounts through [`UiSurfaceRuntime::flush_with_bundles`].
+    /// Expose the mounts through [`Self::frame_mount_group`] for DevTools. This hook also runs
+    /// during layout feedback and can check [`UiSurfaceRuntime::is_layout_feedback`] before
+    /// collecting input or other frame-only work.
     fn flush_surface_mounts(
         &mut self,
         id: SurfaceId,
         runtime: &mut UiSurfaceRuntime<'_>,
     ) -> Result<(), BlueprintError> {
-        runtime.flush(self.frame_mounts(id))
+        let (mounts, bundles) = self.frame_mount_group(id);
+        runtime.flush_with_bundles(mounts, bundles, |_, _, _, _| {})
     }
 
     /// Runs before the session destroys a surface, while its tree and store are still available.
@@ -1090,7 +1227,7 @@ pub trait HostApp {
 
     /// Returns the intrinsic content size of a non-text leaf in logical pixels.
     ///
-    /// Taffy may probe with different constraints. Use a definite `available.width` to measure
+    /// Layout may probe with different constraints. Use a definite `available.width` to measure
     /// height at the content width. Mark the node with [`fret_core::DirtyFlags::LAYOUT`] when
     /// application-owned measurement inputs change. The default returns zero.
     fn measure(
@@ -1217,10 +1354,13 @@ records! {
         config: HostConfig, surfaces: Surfaces, windows: Windows, native: HashMap<WindowId, HostWindowId>,
         text: TextLayoutCache,
         dock: Option<Box<DockContainer>>, drag: MouseDrag, driver: HostSessionDriver,
+        monitor_work_areas: docking::native_dock::MonitorWorkAreas,
         modal_lock_window_id: Option<HostWindowId>,
+        modal_focus_owner: Option<(HostWindowId, bool)>,
         documents: Vec<ActiveDocumentPane>, next_close: u64,
-        deferred_pane_close: HashMap<u64, (ClosePlan, dockspace::ClosePlan)>,
-        pane_close_during_exit: HashMap<u64, (ClosePlan, CloseDecision)>,
+        // Previously presented tabs retain their owner while hidden.
+        tab_owners: HashMap<SurfaceId, HostWindowId>,
+        deferred_pane_close: HashMap<u64, PaneClose>,
         clipboard: ClipboardService,
         #[cfg(target_os = "linux")]
         x11: files::X11,
@@ -1232,7 +1372,8 @@ records! {
         proxy: Option<HostEventProxy>, events: Option<mpsc::Receiver<HostEvent>>,
         next_window: u64, fatal: Option<HostError>,
         shutdown_deadline: Option<std::time::Instant>, exiting: bool,
-        deferred_close: HashMap<HostWindowId, ClosePlan>, exit_pending: Option<HashMap<HostWindowId, (ClosePlan, CloseDecision)>>,
+        deferred_close: HashMap<HostWindowId, ClosePlan>, exit_pending: Option<Vec<ExitClose>>,
+        closing_surfaces: HashMap<SurfaceId, HostWindowId>,
     }
 }
 
@@ -1248,17 +1389,50 @@ impl std::fmt::Debug for HostSession {
 // Retain each surface independently so the session can move and grow its registry cheaply.
 type Surfaces = HashMap<SurfaceId, (Box<HostedSurface>, KeepLifecycle)>;
 
-accessors! {
-    fn restore_surface(app: &mut impl HostApp, surfaces: &mut Surfaces, id: SurfaceId) -> bool = {
-        use std::collections::hash_map::Entry;
-        match surfaces.entry(id) {
-            Entry::Occupied(_) => true,
-            Entry::Vacant(entry) => app.restore_tab(id).map(|ui| entry.insert((Box::new(ui), KeepLifecycle::Destroy))).is_some(),
-        }
-    };
-}
-
 impl HostSession {
+    fn surface_is_closing(&self, surface: SurfaceId) -> bool {
+        self.closing_surfaces.contains_key(&surface)
+            || self
+                .dock
+                .as_ref()
+                .is_some_and(|dock| dock.closing.contains(&surface))
+    }
+
+    fn check_surface_admission(&self, surface: SurfaceId) -> Result<(), HostError> {
+        if self.exiting
+            || self
+                .exit_pending
+                .as_ref()
+                .is_some_and(|pending| !pending.iter().any(|close| close.covers(surface)))
+        {
+            return Err(HostError::SessionClosing);
+        }
+        if self.surface_is_closing(surface) {
+            return Err(HostError::SurfaceAlreadyPresented(surface));
+        }
+        Ok(())
+    }
+
+    fn restore_surface(
+        &mut self,
+        app: &mut impl HostApp,
+        surface: SurfaceId,
+    ) -> Result<(), HostError> {
+        use std::collections::hash_map::Entry;
+        self.check_surface_admission(surface)?;
+        if let Entry::Vacant(entry) = self.surfaces.entry(surface) {
+            // A deferred close plan covers the original instance of this ID.
+            if self.exit_pending.is_some() {
+                return Err(HostError::SessionClosing);
+            }
+            let ui = app
+                .restore_tab(surface)
+                .ok_or(HostError::MissingSurface(surface))?;
+            entry.insert((Box::new(ui), KeepLifecycle::Destroy));
+        }
+        Ok(())
+    }
+
     fn gpu_is_lost(&self) -> bool {
         #[cfg(feature = "backend-wgpu")]
         return self.lost_gpu().is_some();
@@ -1284,14 +1458,13 @@ impl HostSession {
         app: &mut impl HostApp,
         surface: SurfaceId,
     ) -> Result<Option<HostWindowId>, HostError> {
+        self.check_surface_admission(surface)?;
         if let Some(window) = self.window_for_surface(surface)
             && window != HostWindowId::PRIMARY
         {
             return Ok(Some(window));
         }
-        if !restore_surface(app, &mut self.surfaces, surface) {
-            return Err(HostError::MissingSurface(surface));
-        }
+        self.restore_surface(app, surface)?;
         if let Some(dock) = &mut self.dock {
             dock.show(surface)?;
         }
@@ -1345,31 +1518,35 @@ impl HostSession {
         };
         fn with_instance(config: HostConfig, primary: impl Into<Box<HostedSurface>>, policy: FontPolicy,
             #[cfg(feature = "backend-wgpu")] gpu_ownership: GpuOwnership,
-        ) -> Self = Self {
-            #[cfg(feature = "backend-wgpu")]
-            rendering: if config.backend == HostBackend::Cpu {
-                Default::default()
-            } else {
-                crate::surface::SurfaceRuntime::with_gpu(gpu_ownership)
-            },
-            #[cfg(not(feature = "backend-wgpu"))]
-            rendering: Default::default(),
-            config, surfaces: HashMap::from([(SurfaceId::ROOT, (primary.into(), KeepLifecycle::Keep))]),
-            text: fonts::text_cache(policy),
-            on_action: None, texture_wake_revision: 0,
-            windows: HashMap::new(), native: HashMap::new(), dock: None, modal_lock_window_id: None,
-            drag: MouseDrag::default(), driver: HostSessionDriver::default(),
-            documents: Vec::new(), next_close: 0, deferred_pane_close: HashMap::new(),
-            pane_close_during_exit: HashMap::new(),
-            clipboard: ClipboardService::default(),
-            #[cfg(target_os = "linux")]
-            x11: files::X11::default(),
-            proxy: None,
-            events: None,
-            #[cfg(feature = "backend-cpu")]
-            cpu_display: None,
-            next_window: 2, fatal: None, shutdown_deadline: None, exiting: false,
-            deferred_close: HashMap::new(), exit_pending: None,
+        ) -> Self = {
+            let primary = primary.into();
+            let text = fonts::text_cache(policy);
+            Self {
+                #[cfg(feature = "backend-wgpu")]
+                rendering: if config.backend == HostBackend::Cpu {
+                    Default::default()
+                } else {
+                    crate::surface::SurfaceRuntime::with_gpu(gpu_ownership)
+                },
+                #[cfg(not(feature = "backend-wgpu"))]
+                rendering: Default::default(),
+                config, surfaces: HashMap::from([(SurfaceId::ROOT, (primary, KeepLifecycle::Keep))]),
+                text,
+                on_action: None, texture_wake_revision: 0,
+                windows: HashMap::new(), native: HashMap::new(), dock: None, modal_lock_window_id: None, modal_focus_owner: None,
+                monitor_work_areas: Default::default(),
+                drag: MouseDrag::default(), driver: HostSessionDriver::default(),
+                documents: Vec::new(), tab_owners: HashMap::new(), next_close: 0, deferred_pane_close: HashMap::new(),
+                clipboard: ClipboardService::default(),
+                #[cfg(target_os = "linux")]
+                x11: files::X11::default(),
+                proxy: None,
+                events: None,
+                #[cfg(feature = "backend-cpu")]
+                cpu_display: None,
+                next_window: 2, fatal: None, shutdown_deadline: None, exiting: false,
+                deferred_close: HashMap::new(), exit_pending: None, closing_surfaces: HashMap::new(),
+            }
         };
         fn active_mut(&mut self, id: HostWindowId) -> Option<(&mut NativeWindow, SurfaceId, &mut HostedSurface, &mut TextLayoutCache)> = {
             let window = live_window(&mut self.windows, id)?;

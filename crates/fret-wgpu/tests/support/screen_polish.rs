@@ -322,18 +322,13 @@ fn fractional_dpi_snaps_clip_texture_icon_and_backdrop_bounds_together() {
 
 #[test]
 fn backdrop_preflight_rejects_blendable_targets_without_enabled_filtering() {
-    let instance = super::primary_gpu_instance();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
     let required_features = wgpu::Features::FLOAT32_BLENDABLE;
-    if !adapter.features().contains(required_features) {
+    let Some((adapter, device, queue)) =
+        super::gpu_harness::isolated_gpu_with_features(required_features)
+    else {
         eprintln!("Skipping blendable float32 preflight: adapter lacks FLOAT32_BLENDABLE");
         return;
-    }
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features,
-        ..Default::default()
-    }))
-    .unwrap();
+    };
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let target = TARGET.with_color_format(wgpu::TextureFormat::R32Float);
     renderer.validate_target(target).unwrap();
@@ -505,7 +500,7 @@ fn disabled_screen_glass_encodes_no_captures_copies_or_filters() {
             .prepare(&mut state, &queue, &list, TARGET, surface)
             .unwrap();
         assert_eq!(state.backdrop_count(), usize::from(enabled));
-        assert_eq!(stats.draw_calls, 1 + u32::from(enabled));
+        assert_eq!(stats.draw_calls, 1 + 2 * u32::from(enabled));
         let mut encoder = device.create_command_encoder(&Default::default());
         // An active pass locks its encoder. Any copy or filter recorded by a disabled
         // prepare invalidates the encoder and this submission's readback fails.
@@ -804,23 +799,7 @@ fn msaa_depth_hud_glass_reads_resolved_world_and_earlier_hud_before_a_crisp_mark
                 .render_screen(&hud_state, &mut UiRenderPass::new(&mut pass, [SIDE; 2]))
                 .unwrap();
         }
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Resolved HUD glass readback"),
-            size: u64::from(SIDE * SIDE * 4),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        encoder.copy_texture_to_buffer(
-            resolved.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    bytes_per_row: Some(SIDE * 4),
-                    ..Default::default()
-                },
-            },
-            resolved.size(),
-        );
+        let readback = super::gpu_harness::copy_pixels(&device, &mut encoder, &resolved);
         let pixels = read_pixels(&device, queue.submit([encoder.finish()]), &readback);
         assert_eq!(
             at(&pixels, 32, 12),

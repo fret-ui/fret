@@ -194,6 +194,11 @@ impl PassTargetKey {
         self
     }
 
+    pub(super) fn writes_depth_stencil(self) -> bool {
+        self.depth_stencil()
+            .is_some_and(|state| !state.is_read_only(self.cull))
+    }
+
     pub(super) const fn screen_depth(self) -> f32 {
         match self.depth_compare() {
             Some(CompareFunction::Greater | CompareFunction::GreaterEqual) => 1.0,
@@ -211,7 +216,7 @@ pub struct BackdropCapabilities {
     pub supported: bool,
     /// Backdrop capture requires a full-attachment, zero-origin viewport (narrower scissors are supported).
     pub requires_full_attachment_viewport: bool,
-    /// Whether root backdrop capture invokes host `RenderSlot` callbacks.
+    /// Whether root backdrop capture can replay host `RenderSlot` callbacks.
     pub captures_render_slots: bool,
     /// Whether custom screen-space projection matrices are supported for backdrop passes.
     pub supports_custom_projection: bool,
@@ -284,7 +289,7 @@ impl RendererCapabilities {
         BackdropCapabilities {
             supported: self.backdrop,
             requires_full_attachment_viewport: true,
-            captures_render_slots: false,
+            captures_render_slots: self.backdrop,
             supports_custom_projection: false,
             attachments: self.attachments.clone(),
         }
@@ -475,6 +480,8 @@ fn validate_sample_count(
 
 impl WgpuUiRenderer {
     /// Returns the baseline limits to request when creating a device for the renderer.
+    /// Indexed paint also needs three storage buffers per shader stage and, for background images,
+    /// three samplers per shader stage.
     pub fn required_limits() -> wgpu::Limits {
         wgpu::Limits {
             max_storage_buffers_per_shader_stage: 2,
@@ -639,7 +646,7 @@ mod tests {
         let supported = capabilities.backdrop_capabilities();
         assert!(supported.supported);
         assert!(supported.requires_full_attachment_viewport);
-        assert!(!supported.captures_render_slots);
+        assert!(supported.captures_render_slots);
         assert!(!supported.supports_custom_projection);
 
         let full = [0.0, 0.0, 1280.0, 720.0, 0.0, 1.0];

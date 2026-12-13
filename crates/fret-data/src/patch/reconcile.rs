@@ -1,17 +1,20 @@
 mod admit;
-mod cascade;
+#[cfg(feature = "source")]
+mod bundle;
 mod children;
 mod controller;
+#[cfg(test)]
+mod gpu_tests;
 mod lifecycle;
 mod patch_apply;
 pub(super) mod pool;
 mod publication;
+pub(crate) use publication::MountWorkspace;
 #[cfg(test)]
 mod reconcile_tests;
 mod refresh;
 
 use super::admission::{self, GpuAdmissionBudget};
-pub use cascade::{CascadeDeclarationTrace, CascadePropertyTrace};
 use controller::resolve_row_template;
 pub use controller::{
     ControllerAnchor, ControllerCandidate, ControllerProjections, MountAdmission, MountPublication,
@@ -33,12 +36,12 @@ use smol_str::{SmolStr, format_smolstr};
 
 use super::configuration::{
     DragConfig, FocusConfig, LayerRequest, drag_property, focus_property, layer_property,
-    patch_texture_resource_binding, sync_texture_resource,
+    sync_texture_resource,
 };
 use super::expand::{Expansion, Scope, StateDefaults};
 use super::instances::{InstanceId, Instances};
 use super::semantics::{self, LinkIndex, SemanticProperty};
-use super::style::{self, find_prop, kind, patch_style_binding, selector_state};
+use super::style::{self, find_prop, kind, patch_style_binding};
 use super::theme_scope::ThemeScope;
 use super::virtual_adapter::{ViewportOwner, VirtualOccupancy};
 use super::{
@@ -167,7 +170,7 @@ fn refresh_node_with_effects(
 }
 
 data_records! {
-    [PartialEq, Eq] enum Change { Spawned, Properties, Removed, }
+    [PartialEq, Eq] enum Change { Spawned { observed: bool }, Properties, Removed, }
     [PartialEq, Eq] enum SessionCompatibility { Preserve, Reset, ReplaceOccupant, }
     [Default] struct SessionResets {
         nodes: FxHashSet<NodeId>, focus: SmallVec<[(SeatId, NodeId); 1]>, reload: ReloadPlan,
@@ -189,29 +192,13 @@ impl MountedNode {
         mount: MountToken,
         rebase: bool,
     ) {
-        let mut keys = SmallVec::<[_; 2]>::new();
-        let mut winners = SmallVec::<[_; 2]>::new();
-        let mut reads = SmallVec::<[_; 2]>::new();
-        reads.extend(self.focus_request.as_deref().cloned());
-        for (index, Property(_, value, _)) in self.rules.props.iter().enumerate().rev() {
-            if self.rules.applies(index)
-                && let PropertyValue::Declaration(_, effect) = value
-                && let Some(key) = effect.playback_key()
-                && !keys.contains(&key)
-            {
-                keys.push(key);
-                winners.push(index);
-                reads.extend(effect.inputs().cloned());
-            }
-        }
-        drop(keys);
-        store.replace_effect_bindings(tree, id, reads, (mount, self.max_string_bytes), rebase);
-        let max_bytes = self.max_string_bytes.unwrap_or(usize::MAX);
-        for index in winners {
-            if let PropertyValue::Declaration(_, effect) = &mut self.rules.props[index].1 {
-                effect.sample_inputs(tree, store, id, max_bytes);
-            }
-        }
+        store.replace_effect_bindings(
+            tree,
+            id,
+            self.focus_request.as_deref().cloned(),
+            (mount, self.max_string_bytes),
+            rebase,
+        );
     }
 
     fn transparent_reload_container(&self) -> bool {
@@ -241,29 +228,14 @@ impl MountedNode {
                 Reset
             }
         };
-        pub(super) fn properties(&self) -> impl DoubleEndedIterator<Item = (usize, &Property)> = {
-            let inline_start = self.rules.props.len();
-            let active_start = inline_start + self.props.len();
-            self.rules.props.iter().enumerate().filter(|(index, _)| self.rules.applies(*index))
-                .chain(self.props.iter().enumerate().map(move |(index, prop)| (inline_start + index, prop)))
-                .chain(self.active.iter().enumerate().map(move |(index, prop)| (active_start + index, prop)))
-        };
+        pub(super) fn properties(&self) -> impl DoubleEndedIterator<Item = (usize, &Property)> =
+            self.props.iter().enumerate().chain(self.active.iter().enumerate().map(|(index, prop)| (self.props.len() + index, prop)));
         pub(super) fn asset_binding(&self, store: &DataStore, property: &str) -> Option<PathId> = {
             let prop = canonical_property(&self.tag, property);
             let (_, Property(_, PropertyValue::Bound(BindingExpr::Direct(path)), _)) =
                 self.properties().rfind(|(_, Property(name, ..))| name == prop)?
             else { return None; };
             (store.origin(*path) == Some(PathOrigin::Asset)).then_some(*path)
-        };
-        fn sync_selector_states(&mut self, tree: &UiTree, id: NodeId, actual: PseudoState) -> bool = {
-            self.sync_selector_states_with_seeds(tree, id, actual, &mut [])
-        };
-        fn sync_selector_states_with_seeds(&mut self, tree: &UiTree, id: NodeId, actual: PseudoState, seeds: &mut [Option<UiValue>]) -> bool = {
-            if self.forced.as_deref().is_some_and(|(owner, _)| !owner.is_live_in(tree)) {
-                self.forced = None;
-            }
-            self.style.pseudo = self.forced.as_deref().map_or(actual, |(_, state)| *state);
-            self.rules.sync(&self.tag, &self.style, Some((tree, id)), seeds)
         };
     }
 }
@@ -284,21 +256,39 @@ pub enum SubtreeBindings {
 data_records! { [Default] pub(crate) struct MountChanges {
     pub(crate) structural_dirty: bool,
     pub(crate) privacy_dirty: bool,
-    fact_privacy_generation: u64,
     values: FxHashMap<NodeId, ActiveProps>, pending: FxHashMap<NodeId, Change>,
     semantics: FxHashMap<NodeId, SmallVec<[SemanticProperty; 2]>>,
     proposed_parts: FxHashMap<NodeId, UiValue>,
     parts_changed: FxHashSet<NodeId>, reordered: FxHashSet<NodeId>,
     dirty_parents: FxHashSet<NodeId>,
+    #[cfg(feature = "source")]
+    authored_structure: crate::runtime::mount::StructureChanges,
     sessions_reset: FxHashSet<NodeId>, track_changes: bool, configuration: FxHashMap<NodeId, bool>,
-    motion_dirty: FxHashSet<NodeId>,
-    selector_attrs: Arc<FxHashSet<SmolStr>>, rtl_rules: bool, live_binding_parts: Box<[&'static str]>,
+    live_binding_parts: Box<[&'static str]>,
     subtree_bindings: FxHashMap<NodeId, SubtreeBindings>,
+    pub(crate) resumed_bindings: SmallVec<[NodeId; 4]>,
     presence_changed: SmallVec<[NodeId; 4]>, presence: FxHashMap<NodeId, super::PresenceProperties>,
     material_layouts: FxHashMap<NodeId, crate::asset::material::MaterialLayoutDigest>,
     pub(crate) proved_containers: FxHashSet<NodeId>,
 } }
 impl MountChanges {
+    pub(crate) fn set_subtree_bindings(
+        &mut self,
+        node: NodeId,
+        policy: SubtreeBindings,
+        resume_bundle: bool,
+    ) -> bool {
+        let previous = match policy {
+            SubtreeBindings::FollowVisibility => self.subtree_bindings.remove(&node),
+            _ => self.subtree_bindings.insert(node, policy),
+        }
+        .unwrap_or(SubtreeBindings::FollowVisibility);
+        if resume_bundle && previous == SubtreeBindings::Suspend && policy != previous {
+            self.resumed_bindings.push(node);
+        }
+        previous != policy
+    }
+
     pub(super) fn set_material_layout(
         &mut self,
         id: NodeId,
@@ -335,17 +325,17 @@ impl MountChanges {
     accessors! {
         pub(super) fn props(&self, id: NodeId) -> &[(SmolStr, UiValue)] = self.values.get(&id).map_or(&[], |props| props.as_slice());
         pub(crate) fn prop(&self, id: NodeId, name: &str) -> Option<&UiValue> = find_prop(self.props(id), name);
-        pub(crate) fn drives_selector(&self, name: &str) -> bool = name.starts_with("@fact:") || self.selector_attrs.contains(name)
-            || self.rtl_rules && name == "direction" || name == "part";
         pub(crate) fn keeps_bindings(&self, id: NodeId) -> bool =
             self.subtree_bindings.get(&id) == Some(&SubtreeBindings::KeepActive)
             || !self.live_binding_parts.is_empty() && self.prop(id, "part").and_then(UiValue::as_str)
                 .is_some_and(|name| self.live_binding_parts.contains(&name));
         pub(crate) fn suspends_bindings(&self, id: NodeId) -> bool =
             self.subtree_bindings.get(&id) == Some(&SubtreeBindings::Suspend);
+        #[cfg(feature = "source")]
+        pub(crate) fn has_subtree_bindings(&self) -> bool = !self.subtree_bindings.is_empty();
         pub(crate) fn changed(&mut self, id: NodeId) -> () = { self.record(id, Change::Properties); };
         fn part_changed(&mut self, id: NodeId) -> () = {
-            if self.track_changes && self.pending.get(&id) != Some(&Change::Spawned) {
+            if self.track_changes && !matches!(self.pending.get(&id), Some(Change::Spawned { .. })) {
                 self.parts_changed.insert(id);
             }
             self.changed(id);
@@ -376,19 +366,11 @@ impl MountChanges {
         prop: &str,
         value: &UiValue,
     ) -> Option<bool> {
-        if let Some(changed) = patch_texture_resource_binding(tree, id, prop, value) {
-            return Some(changed);
-        }
         if prop == "value" && matches!(tree.kind(id), Some(NodeKind::RichText(_))) {
             return Some(super::rich_text::apply(tree, id, value));
         }
         patch_style_binding(tree, id, self.props(id), prop, value)
     }
-    pub(crate) fn queue_motion(&mut self, id: NodeId, layout_feedback: bool) {
-        self.motion_dirty.insert(id);
-        self.queue_configuration_from(id, layout_feedback);
-    }
-
     pub(super) fn replace(&mut self, id: NodeId, values: ActiveProps, effects_changed: bool) {
         self.changed(id);
         let old = self.props(id);
@@ -459,24 +441,20 @@ impl MountChanges {
         }
     }
     fn configuration_property(&self, prop: &str, has_layer: bool) -> bool {
-        self.drives_selector(prop)
-            || matches!(
-                prop,
-                "class"
-                    | "@caller-class"
-                    | "material"
-                    | "tooltip"
-                    | "key-context"
-                    | "animation-delay"
-            )
-            || prop.starts_with("class:")
-            || context_slot_key(prop).is_some()
+        matches!(
+            prop,
+            "part" | "material" | "tooltip" | "key-context" | "animation-delay"
+        ) || context_slot_key(prop).is_some()
             || drag_property(prop)
             || focus_property(prop)
             || layer_property(prop) && (prop == "layer" || has_layer)
     }
     accessors! {
-        fn remove(&mut self, id: NodeId, host_container: bool) -> () = {
+        pub(crate) fn remove(&mut self, id: NodeId, host_container: bool) -> () = {
+            self.forget_node(id);
+            self.record_removal(id, host_container);
+        };
+        fn forget_node(&mut self, id: NodeId) -> () = {
             self.values.remove(&id);
             self.presence.remove(&id);
             self.material_layouts.remove(&id);
@@ -486,11 +464,13 @@ impl MountChanges {
             self.dirty_parents.remove(&id);
             self.semantics.remove(&id);
             self.configuration.remove(&id);
-            self.motion_dirty.remove(&id);
             self.subtree_bindings.remove(&id);
+            self.resumed_bindings.retain(|&mut node| node != id);
+        };
+        fn record_removal(&mut self, id: NodeId, host_container: bool) -> () = {
             if self.track_changes {
                 self.sessions_reset.remove(&id);
-                if self.pending.remove(&id) != Some(Change::Spawned) || host_container {
+                if self.pending.remove(&id) != Some(Change::Spawned { observed: false }) || host_container {
                     self.pending.insert(id, Change::Removed);
                 }
             }
@@ -529,11 +509,12 @@ data_records! {
     /// Dropping the handle schedules store cleanup for the next flush, mount, or path update.
     /// Call [`Self::unmount`] to also remove the subtree from its owning tree.
     [] pub struct MountedBlueprint {
-        tree: TreeId, store: StoreId, root: NodeId, surface: NodeId, template: SmolStr, namespace: MountId, program: Arc<CompiledModule>,
+        tree: TreeId, store: StoreId, root: NodeId, surface: NodeId, presentation_override: Option<NodeId>,
+        template: SmolStr, namespace: MountId, program: Arc<CompiledModule>,
         nodes: SparseSecondaryMap<NodeId, MountedNode>, token: MountToken, themes: ThemeStack,
         theme_overrides: ThemeOverrides,
         links: Option<Box<LinkIndex>>, dropped_mounts: Weak<DroppedMounts>,
-        layers: FxHashMap<NodeId, Option<LayerRequest>>, layer_surface: Option<NodeId>, rtl: bool, root_rtl: bool,
+        layers: FxHashMap<NodeId, Option<LayerRequest>>, layer_surface: Option<NodeId>,
         focus_rules: FxHashMap<NodeId, FocusConfig>, drag_rules: FxHashMap<NodeId, DragConfig>,
         key_contexts: FxHashSet<NodeId>,
         instances: Instances,
@@ -561,7 +542,20 @@ data_records! {
         schema_admission: Option<Arc<super::MountSchemaAdmission>>,
         retired: bool,
         container_sites: FxHashMap<Span, u8>,
+        #[cfg(feature = "source")]
+        mounted_bundle: Option<crate::runtime::MountedBundle>,
+        #[cfg(feature = "source")]
+        bundle_nodes: FxHashSet<NodeId>,
+        #[cfg(feature = "source")]
+        bundle_projection_error: Option<crate::runtime::BundleError>,
+        controller_inputs: Option<ControllerInputs>,
     }
+}
+
+#[derive(Debug)]
+struct ControllerInputs {
+    value_write: Option<fret_core::WriteBinding>,
+    properties: FxHashMap<NodeId, ActiveProps>,
 }
 
 impl Drop for MountedBlueprint {
@@ -581,6 +575,15 @@ type PresenceSettlement<'a> =
 struct InitialMount {
     environment: Option<crate::SurfaceEnvironment>,
     input: Option<(SeatId, Vec<(SmolStr, SeatId)>)>,
+    #[cfg(feature = "source")]
+    materials: Vec<crate::runtime::BundleMaterialBinding>,
+}
+
+#[derive(Default)]
+struct Admission {
+    schema: Option<Arc<super::MountSchemaAdmission>>,
+    #[cfg(feature = "source")]
+    materials: Vec<crate::runtime::BundleMaterialBinding>,
 }
 
 enum ApplyMode<'seed, 'values> {
@@ -589,7 +592,6 @@ enum ApplyMode<'seed, 'values> {
     Mount(InitialMount),
     PoolMount(
         Option<NodeId>,
-        Option<bool>,
         &'seed mut super::row_pool::InitialRowSeed<'values>,
     ),
 }
@@ -598,6 +600,8 @@ enum ApplyMode<'seed, 'values> {
 type ReloadEvidenceMap = FxHashMap<NodeId, (Span, super::ReloadEvidence)>;
 
 struct PreparedApply {
+    #[cfg(feature = "source")]
+    bundle: Option<crate::runtime::mount::PreparedBundleUpdate>,
     replacement: Option<Arc<CompiledModule>>,
     container_sites: Option<FxHashMap<Span, u8>>,
     themes: Option<ThemeStack>,
@@ -607,7 +611,7 @@ struct PreparedApply {
     derived: usize,
     notifications: crate::store::MountNotifications,
     closing_layers: SmallVec<[NodeId; 4]>,
-    plan: ApplyPlan,
+    plan: PreparedReconcile,
 }
 
 #[derive(Debug, Default)]
@@ -637,17 +641,6 @@ struct PreparedMount {
     revision: u64,
     needs_recheck: bool,
     controller_inputs: FxHashSet<PathId>,
-}
-
-enum ApplyPlan {
-    Styles(PreparedStyles),
-    Reconcile(PreparedReconcile),
-}
-
-struct PreparedStyles {
-    changed: Vec<(NodeId, super::NodeStyleState, super::StyleRules)>,
-    tokens: FxHashSet<PathId>,
-    scoped_tokens: FxHashSet<PathId>,
 }
 
 struct PreparedReconcile {
@@ -723,19 +716,13 @@ struct ReconcileChildren {
 
 impl PreparedApply {
     fn desired_tree(&self) -> Option<&PreparedTree> {
-        match &self.plan {
-            ApplyPlan::Reconcile(plan) => plan.desired.as_deref(),
-            ApplyPlan::Styles(_) => None,
-        }
+        self.plan.desired.as_deref()
     }
 }
 
 impl PreparedApply {
     fn reads_for_admission(&self, path: PathId) -> bool {
-        let ApplyPlan::Reconcile(plan) = &self.plan else {
-            return false;
-        };
-        let Some(desired) = &plan.desired else {
+        let Some(desired) = self.desired_tree() else {
             return false;
         };
         desired.watched.contains(&path) || desired.watched_rows.contains_key(&path)
@@ -758,6 +745,156 @@ fn set_controller_output(store: &mut DataStore, path: PathId, value: &UiValue) -
 }
 
 impl MountedBlueprint {
+    #[doc(hidden)]
+    pub fn has_pending_container_feedback(&self, tree: &UiTree, surface: NodeId) -> bool {
+        #[cfg(feature = "source")]
+        if let Some(mount) = &self.mounted_bundle {
+            return mount.has_pending_container_feedback(tree, surface);
+        }
+        let _ = (tree, surface);
+        false
+    }
+
+    /// Reports whether the mounted entry currently subscribes to a data path.
+    #[cfg(feature = "source")]
+    pub fn reads_path(&self, path: PathId) -> bool {
+        self.mounted_bundle
+            .as_ref()
+            .is_some_and(|mount| mount.reads_path(path))
+    }
+
+    /// Supplies the read inputs shared by source and binary control reconciliation.
+    #[doc(hidden)]
+    pub fn with_bundle_control_inputs<T>(
+        tree: &UiTree,
+        store: &DataStore,
+        bundle: &crate::runtime::MountedBundle,
+        root: NodeId,
+        parts: impl IntoIterator<Item = NodeId>,
+        props: &[&str],
+        reconcile: impl FnOnce(&Self) -> T,
+    ) -> T {
+        let mut view = empty_mount(
+            tree.id(),
+            store.id(),
+            Arc::default(),
+            MountToken::default(),
+            MountId(SmolStr::default()),
+        );
+        view.root = root;
+        view.controller_inputs = Some(ControllerInputs {
+            value_write: bundle.node_write_binding(root, "value"),
+            properties: std::iter::once(root)
+                .chain(parts)
+                .map(|node| {
+                    let values = props
+                        .iter()
+                        .filter_map(|&prop| {
+                            Some((
+                                SmolStr::new(prop),
+                                bundle.active_property(store, node, prop)?.clone(),
+                            ))
+                        })
+                        .collect();
+                    (node, values)
+                })
+                .collect(),
+        });
+        reconcile(&view)
+    }
+
+    /// Resolves public component state in an authored node's scope, or in the entry scope.
+    pub fn state_path(&self, node: Option<NodeId>, name: &str) -> Option<PathId> {
+        #[cfg(feature = "source")]
+        if let Some(mount) = &self.mounted_bundle {
+            return mount.state_path(node, name, self.bundle_source_module(node));
+        }
+        let instance = node
+            .and_then(|node| self.instance(node))
+            .unwrap_or_else(|| self.root_instance());
+        self.local_path(instance, name)
+    }
+
+    /// Resolves an authored property that directly reads a public store path.
+    pub fn binding_path(&self, node: NodeId, name: &str) -> Option<PathId> {
+        #[cfg(feature = "source")]
+        if let Some(mount) = &self.mounted_bundle {
+            return mount.public_binding_path(node, name);
+        }
+        self.read_binding(node, name)?.direct_path()
+    }
+
+    /// Returns the public `RowKey` of the nearest authored eager loop enclosing `node`.
+    #[cfg(feature = "source")]
+    pub fn authored_row_key(&self, store: &DataStore, node: NodeId) -> Option<u64> {
+        self.ensure_mounted(store).ok()?;
+        self.mounted_bundle.as_ref()?.authored_row_key(store, node)
+    }
+
+    /// Captures v1 style diagnostics for a selected node of this mount.
+    pub fn inspect_style(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        node: Option<NodeId>,
+    ) -> Result<()> {
+        self.check_owner(tree, store)?;
+        self.ensure_mounted(store)?;
+        #[cfg(feature = "source")]
+        if let Some(mount) = &mut self.mounted_bundle {
+            mount
+                .inspect_style(tree, store, node)
+                .map_err(|error| self.bundle_error(error))?;
+            self.record_bundle_updates(store);
+        }
+        #[cfg(not(feature = "source"))]
+        let _ = node;
+        Ok(())
+    }
+
+    /// Returns the active v1 property names, values, origins and reactive reads.
+    pub fn style_trace<'a>(
+        &'a self,
+        tree: &UiTree,
+        store: &'a DataStore,
+        node: NodeId,
+    ) -> Option<impl Iterator<Item = (&'a str, Option<&'a UiValue>, &'static str, Vec<PathId>)>>
+    {
+        #[cfg(feature = "source")]
+        {
+            self.ensure_mounted(store).ok()?;
+            self.mounted_bundle.as_ref()?.style_trace(tree, store, node)
+        }
+        #[cfg(not(feature = "source"))]
+        {
+            let _ = (tree, store, node);
+            None::<std::iter::Empty<_>>
+        }
+    }
+
+    /// Forces v1 visual predicates for a live node, preserving the input state.
+    pub fn force_pseudo(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        node: NodeId,
+        mask: Option<PseudoState>,
+    ) -> Result<bool> {
+        self.check_owner(tree, store)?;
+        self.ensure_mounted(store)?;
+        #[cfg(feature = "source")]
+        if let Some(mount) = &mut self.mounted_bundle {
+            let applied = mount
+                .force_pseudo(tree, store, node, mask)
+                .map_err(|error| self.bundle_error(error))?;
+            self.record_bundle_updates(store);
+            return Ok(applied);
+        }
+        #[cfg(not(feature = "source"))]
+        let _ = (node, mask);
+        Ok(false)
+    }
+
     /// Retires an attachment granted by the host, independently of any source reload.
     pub fn revoke_host_attachment(
         &self,
@@ -770,7 +907,7 @@ impl MountedBlueprint {
         self.ensure_mounted(store)?;
         if !self.is_live_node(slot)
             || self.tag(slot) != Some("host_slot")
-            || self.nodes.contains_key(child)
+            || self.owns_node(child)
             || tree.parent(child) != Some(slot)
         {
             return Ok(false);
@@ -865,11 +1002,13 @@ impl MountedBlueprint {
         if !self.is_live_node(node) || self.ensure_mounted(store).is_err() {
             return false;
         }
-        let policies = &mut store.mount_changes_mut(self.token).subtree_bindings;
-        match policy {
-            SubtreeBindings::FollowVisibility => policies.remove(&node).is_some(),
-            _ => policies.insert(node, policy) != Some(policy),
-        }
+        #[cfg(feature = "source")]
+        let resume_bundle = self.mounted_bundle.is_some();
+        #[cfg(not(feature = "source"))]
+        let resume_bundle = false;
+        store
+            .mount_changes_mut(self.token)
+            .set_subtree_bindings(node, policy, resume_bundle)
     }
 
     /// Schedules authored children to unmount or remount at the next flush. The owning part
@@ -882,6 +1021,12 @@ impl MountedBlueprint {
     ) -> bool {
         if !self.is_live_node(node) || self.ensure_mounted(store).is_err() {
             return false;
+        }
+        #[cfg(feature = "source")]
+        if let Some(bundle) = &mut self.mounted_bundle {
+            let changed = bundle.set_children_mounted(node, mounted);
+            store.mount_changes_mut(self.token).structural_dirty |= changed;
+            return changed;
         }
         let changed = if mounted {
             self.dormant_children.remove(&node)
@@ -896,31 +1041,55 @@ impl MountedBlueprint {
 
     /// Resolves a row template in the declaring file's namespace. Qualified names resolve directly.
     pub fn resolve_entry_template(&self, id: NodeId, name: &str) -> Option<&str> {
+        #[cfg(feature = "source")]
+        if let Some(bundle) = &self.mounted_bundle {
+            return controller::resolve_bundle_row_template(&self.program, bundle, id, name);
+        }
         resolve_row_template(&self.program, self.nodes.get(id)?, name)
     }
 
     accessors! {
         /// Returns the retained root of this mount.
         pub fn root(&self) -> NodeId = self.root;
+        /// Looks up a handle declared in the mounted component.
+        pub fn named_node(&self, handle: &str) -> Option<NodeId> = {
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle {
+                return mount.named_node(handle).filter(|&id| self.is_live_node(id));
+            }
+            self.nodes.iter().find_map(|(id, node)|
+                (self.is_live_node(id) && node.style.handle.as_deref() == Some(handle)).then_some(id))
+        };
         /// Returns the surface root supplying presentation and input preferences.
-        pub fn presenting_surface(&self) -> NodeId = self.surface;
+        pub fn presenting_surface(&self) -> NodeId = self.presentation_override.unwrap_or(self.surface);
         /// Returns the stateful instance in scope at an authored node, including projected slots.
-        pub fn instance(&self, node: NodeId) -> Option<InstanceId> = self.node_instances.get(node).copied();
+        pub fn instance(&self, node: NodeId) -> Option<InstanceId> = {
+            #[cfg(feature = "source")]
+            if self.mounted_bundle.is_some() { return self.bundle_instance(node); }
+            self.node_instances.get(node).copied()
+        };
         /// The root template's local-state handle.
         pub fn root_instance(&self) -> InstanceId = InstanceId(self.token.0);
         /// Resolves a local declaration while the instance is live.
-        pub fn local_path(&self, instance: InstanceId, name: &str) -> Option<PathId> =
-            self.instances.get(instance, name).map(|(_, path)| path);
+        pub fn local_path(&self, instance: InstanceId, name: &str) -> Option<PathId> = {
+            #[cfg(feature = "source")]
+            if self.mounted_bundle.is_some() { return self.bundle_instance_state(instance, None, name); }
+            self.instances.get(instance, name).map(|(_, path)| path)
+        };
         /// Resolves a module-level state or computed path in an authored node's source file.
         pub fn module_local_path(&self, store: &DataStore, node: NodeId, name: &str) -> Option<PathId> = {
             self.ensure_mounted(store).ok()?;
             if !self.is_live_node(node) { return None; }
+            #[cfg(feature = "source")]
+            if self.mounted_bundle.is_some() { return self.bundle_module_state(node, name); }
             let file = self.source_span(node)?.file_id;
             let name = self.program.source.local_name(file, name, |key| self.program.local.contains(key))?;
             store.find_path(&self.namespace.qualify(&name))
         };
         /// Resolves a local declaration only for an instance owned by `template`.
         pub fn local_path_for(&self, template: &str, instance: InstanceId, name: &str) -> Option<PathId> = {
+            #[cfg(feature = "source")]
+            if self.mounted_bundle.is_some() { return self.bundle_instance_state(instance, Some(template), name); }
             (self.instances.owner(instance)? == template).then_some(())?;
             self.local_path(instance, name)
         };
@@ -933,7 +1102,7 @@ impl MountedBlueprint {
         #[must_use]
         pub fn set_local_for(&self, store: &mut DataStore, template: &str, instance: InstanceId, name: &str, value: UiValue) -> bool =
             self.ensure_mounted(store).is_ok()
-                && self.local_path_for(template, instance, name).is_some_and(|path| store.set(path, value));
+                && self.local_path_for(template, instance, name).is_some_and(|path| self.write_local(store, path, value));
         /// Reads a live instance's local state from the owning store.
         pub fn get_local<'a>(&self, store: &'a DataStore, instance: InstanceId, name: &str) -> Option<&'a UiValue> = {
             self.check_store(store).ok()?;
@@ -944,24 +1113,42 @@ impl MountedBlueprint {
         #[must_use]
         pub fn set_local(&self, store: &mut DataStore, instance: InstanceId, name: &str, value: UiValue) -> bool =
             self.check_store(store).is_ok() && store.mount_changes(self.token).is_some()
-                && self.local_path(instance, name).is_some_and(|path| store.set(path, value));
+                && self.local_path(instance, name).is_some_and(|path| self.write_local(store, path, value));
+        fn write_local(&self, store: &mut DataStore, path: PathId, value: UiValue) -> bool = {
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle && !mount.accepts_row_write(path, &value) { return false; }
+            store.set(path, value)
+        };
         /// Returns the identity of the tree that owns the mount.
         pub fn tree_id(&self) -> TreeId = self.tree;
         /// Reports whether this mount records controller deltas in the supplied store.
         pub fn tracks_changes(&self, store: &DataStore) -> bool =
             self.store == store.id() && store.mount_changes(self.token).is_some_and(|changes| changes.track_changes);
         /// Enumerates live authored nodes for initial attachment. Animation exits are excluded.
-        pub fn live_nodes(&self) -> impl Iterator<Item = NodeId> + '_ =
-            self.nodes.keys().filter(|id| !self.exit_paint.contains(id));
+        pub fn live_nodes(&self) -> impl Iterator<Item = NodeId> + '_ = {
+            let nodes = self.nodes.keys().filter(|id| !self.exit_paint.contains(id));
+            #[cfg(feature = "source")]
+            let nodes = nodes.chain(self.mounted_bundle.iter().flat_map(crate::runtime::MountedBundle::live_nodes));
+            nodes
+        };
         /// Reports whether the node is owned by the mount and has not entered exit paint.
-        pub fn is_live_node(&self, id: NodeId) -> bool =
-            self.nodes.contains_key(id) && !self.exit_paint.contains(&id);
-        pub(crate) fn surface_token_path(&self, store: &DataStore, name: &str) -> Option<PathId> = {
+        pub fn is_live_node(&self, id: NodeId) -> bool = {
+            if let Some(inputs) = &self.controller_inputs { return inputs.properties.contains_key(&id); }
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle { return mount.is_live_node(id); }
+            self.nodes.contains_key(id) && !self.exit_paint.contains(&id)
+        };
+        pub(crate) fn surface_token_path(&self, store: &DataStore, node: NodeId, name: &str) -> Option<PathId> = {
             self.ensure_mounted(store).ok()?;
-            store.surface_environment_path(self.tree, self.surface, name)
+            (node == self.root || self.is_live_node(node)).then_some(())?;
+            store.surface_environment_path(self.tree, self.presenting_surface(), name)
         };
         pub(crate) fn design_token_path(&self, store: &DataStore, node: NodeId, name: &str, fallback: Option<&str>) -> Option<PathId> = {
             self.ensure_mounted(store).ok()?;
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle {
+                return mount.token_path(store, node, name).or_else(|| mount.token_path(store, node, fallback?));
+            }
             let scope = if node == self.root { &self.root_theme } else { &self.nodes.get(node)?.style.theme };
             let primary = scope.find_path(store, &self.namespace, name);
             if primary.is_some_and(|path| store.get(path).is_some_and(|value| *value != UiValue::Null)) { return primary; }
@@ -974,25 +1161,91 @@ impl MountedBlueprint {
         pub fn namespace(&self) -> &MountId = &self.namespace;
         pub(crate) fn sandbox(&self) -> Option<&Sandbox> = self.program.sandbox.as_ref();
         /// Resolves the authored provenance of a mounted node.
-        pub fn source_span(&self, id: NodeId) -> Option<Span> =
-            Some(self.program.type_tables.authored_span(self.nodes.get(id)?.span));
+        pub fn source_span(&self, id: NodeId) -> Option<Span> = {
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle {
+                let key = mount.node_source_key(id)?;
+                return self.program.source.compilation.as_ref()?.node_sources.get(key);
+            }
+            Some(self.program.type_tables.authored_span(self.nodes.get(id)?.span))
+        };
         /// Returns the active decorator attachments resolved by the mount.
-        pub fn decorator_attachments(&self) -> &[super::DecoratorAttachment] = &self.decorators;
-        /// Provides or clears the host-registered domain hit named by a portal opener.
-        pub fn set_portal_domain_hit(&mut self, name: impl Into<SmolStr>, hit: Option<fret_core::behaviors::DomainHit>) -> () = self.portals.set_domain_hit(name.into(), hit);
+        pub fn decorator_attachments(&self) -> &[super::DecoratorAttachment] = {
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle {
+                return mount.decorator_attachments();
+            }
+            &self.decorators
+        };
+        /// Provides or clears the host-registered domain hit named by a legacy portal opener.
+        /// Verified portals resolve lexical anchors. Hosts open a domain-hit presentation
+        /// through [`UiTree::open_presentation`] with a typed presentation source.
+        pub fn set_portal_domain_hit(&mut self, name: impl Into<SmolStr>, hit: Option<fret_core::behaviors::DomainHit>) -> () = {
+            #[cfg(feature = "source")]
+            if self.mounted_bundle.is_some() { return; }
+            self.portals.set_domain_hit(name.into(), hit);
+        };
         /// Whether this node has a lexical subscriber path for the controller output.
-        pub fn has_controller_output(&self, id: NodeId, name: &str) -> bool =
-            self.controller_output_path(id, name).is_some();
+        pub fn has_controller_output(&self, id: NodeId, name: &str) -> bool = {
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle {
+                return mount.has_controller_output(id, name);
+            }
+            self.controller_output_path(id, name).is_some()
+        };
         /// Returns the authored tag of a mounted node.
-        pub fn tag(&self, id: NodeId) -> Option<&str> = Some(self.nodes.get(id)?.tag.as_str());
+        pub fn tag(&self, id: NodeId) -> Option<&str> = {
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle {
+                return self.is_live_node(id).then(|| mount.tag(id)).flatten();
+            }
+            Some(self.nodes.get(id)?.tag.as_str())
+        };
+        /// Returns the unqualified `wraps` controller name on a component root node.
+        pub fn wrapped_controller(&self, id: NodeId) -> Option<&str> = {
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle {
+                return self.is_live_node(id).then(|| mount.wrapped_controller(id)).flatten();
+            }
+            None
+        };
+        /// Returns the verified `AssetRef<Cursor>` BLAKE3-128 digest projected on a live node.
+        pub fn node_cursor_asset(&self, id: NodeId) -> Option<[u8; 16]> = {
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle {
+                return self.is_live_node(id).then(|| mount.node_cursor_asset(id)).flatten();
+            }
+            None
+        };
+        /// Validates instantiated part cardinality and pairing against external catalog descriptors.
+        pub fn validate_descriptor_parts(&self, descriptors: &crate::schema::DescriptorCatalog) -> std::result::Result<(), String> = {
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle {
+                return mount.validate_descriptor_parts(descriptors);
+            }
+            Ok(())
+        };
         /// Resolves the write contract after template arguments and keyed row paths are projected.
         pub fn write_binding(&self, id: NodeId, property: &str) -> Option<fret_core::WriteBinding> = {
+            if let Some(inputs) = &self.controller_inputs {
+                return (id == self.root && property == "value").then_some(inputs.value_write).flatten();
+            }
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle {
+                return mount.node_write_binding(id, canonical_property(self.tag(id)?, property));
+            }
             let node = self.nodes.get(id)?;
             let property = canonical_property(&node.tag, property);
             node.writes.iter().find_map(|(name, binding)| (name == property).then_some(*binding))
         };
         /// The winning reactive declaration, independent of its evaluated value.
+        /// For v1 bundles, returns a binding for a direct public Store read. Use
+        /// [`Self::style_trace`] for the dependencies of other verified expressions.
         pub fn read_binding(&self, id: NodeId, property: &str) -> Option<&BindingExpr> = {
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle {
+                return mount.read_binding(id, property);
+            }
             let node = self.nodes.get(id)?;
             let property = canonical_property(&node.tag, property);
             match node.properties().rfind(|(_, Property(name, ..))| name == property)?.1 {
@@ -1013,18 +1266,63 @@ impl MountedBlueprint {
             self.event_route(tree, id, event)
         };
         /// Returns this element's currently authored component part.
-        pub fn part(&self, id: NodeId) -> Option<&str> = self.nodes.get(id)?.style.part.as_deref();
+        pub fn part(&self, id: NodeId) -> Option<&str> = {
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle {
+                return self.is_live_node(id).then(|| mount.part(id)).flatten();
+            }
+            self.nodes.get(id)?.style.part.as_deref()
+        };
+        /// Returns the part role a `wraps headless::*` control root declares for itself.
+        pub fn self_part(&self, node: NodeId) -> Option<&str> = {
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle {
+                return self.is_live_node(node).then(|| mount.self_part(node)).flatten();
+            }
+            let _ = node;
+            None
+        };
         /// Finds a declared host slot by its literal key. Repeated keys resolve in slot order.
-        pub fn host_slot(&self, key: &str) -> Option<NodeId> = self.nodes.iter().find_map(|(node, mounted)|
-            (mounted.tag == "host_slot" && mounted.identity.key == key).then_some(node));
+        pub fn host_slot(&self, key: &str) -> Option<NodeId> = {
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle { return mount.host_slot(key); }
+            self.legacy_host_slots(key).next()
+        };
+        /// Enumerates visible host slots with the given literal key in mount order.
+        pub fn host_slots(&self, key: &str) -> Vec<NodeId> = {
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle { return mount.host_slots(key); }
+            self.legacy_host_slots(key).collect()
+        };
+        /// Resolves the first visible matching slot within an authored owner.
+        pub fn host_slot_in(&self, owner: NodeId, key: &str) -> Option<NodeId> = {
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle { return mount.host_slot_in(owner, key); }
+            if owner == self.root { return self.host_slot(key); }
+            let instance = self.instance(owner)?;
+            self.legacy_host_slots(key).find(|&node| self.instance(node) == Some(instance))
+        };
         /// Reports whether a mounted node admits host-owned children.
-        pub fn is_host_container(&self, id: NodeId) -> bool = self.nodes.get(id).is_some_and(|node| node.host_container);
+        pub fn is_host_container(&self, id: NodeId) -> bool = {
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle { return self.is_live_node(id) && mount.is_host_container(id); }
+            self.nodes.get(id).is_some_and(|node| node.host_container)
+        };
         /// Reports undeclared Rust attachments in node and sibling order on demand.
-        pub fn check_ownership(&self, tree: &UiTree) -> impl Iterator<Item = MountOwnership> =
-            std::iter::once(self.root).chain(self.nodes.keys())
+        pub fn check_ownership(&self, tree: &UiTree) -> impl Iterator<Item = MountOwnership> = {
+            let nodes = self.nodes.keys();
+            #[cfg(feature = "source")]
+            let nodes = nodes.chain(self.bundle_nodes.iter().copied());
+            std::iter::once(self.root).chain(nodes)
                 .filter(move |&id| self.tree == tree.id() && !self.is_host_container(id))
                 .flat_map(move |parent| tree.children(parent).iter().copied().filter_map(move |child|
-                    (!self.nodes.contains_key(child)).then_some(MountOwnership { parent, child })));
+                    (!self.owns_node(child)).then_some(MountOwnership { parent, child })))
+        };
+        fn owns_node(&self, node: NodeId) -> bool = {
+            #[cfg(feature = "source")]
+            if self.mounted_bundle.is_some() { return self.bundle_nodes.contains(&node); }
+            self.nodes.contains_key(node)
+        };
         fn check_store(&self, store: &DataStore) -> Result<()> =
             Span::default().ensure(self.store == store.id(), "mount belongs to a different DataStore");
         fn check_owner(&self, tree: &UiTree, store: &DataStore) -> Result<()> = {
@@ -1033,7 +1331,12 @@ impl MountedBlueprint {
         };
         /// Returns the authored value after the latest binding flush.
         pub fn active_prop(&self, store: &DataStore, id: NodeId, prop: &str) -> Option<UiValue> = {
-            self.check_store(store).ok()?;
+            if let Some(inputs) = &self.controller_inputs {
+                return find_prop(inputs.properties.get(&id)?, prop).cloned();
+            }
+            self.ensure_mounted(store).ok()?;
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle { return mount.active_property(store, id, prop).cloned(); }
             let prop = canonical_property(self.tag(id)?, prop);
             let changes = store.mount_changes(self.token)?;
             changes.prop(id, prop).or_else(|| match prop {
@@ -1044,23 +1347,36 @@ impl MountedBlueprint {
         /// Returns the canonical asset URI for the winning declaration, if it has an asset binding.
         pub fn asset_uri<'a>(&self, store: &'a DataStore, id: NodeId, property: &str) -> Option<&'a str> = {
             self.ensure_mounted(store).ok()?;
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle { return mount.asset_uri(store, id, property); }
             let path = self.nodes.get(id)?.asset_binding(store, property)?;
             binding_uri(store.resolve_path(path)?)
         };
         /// Returns the last published status of a declared texture, even while the node is hidden.
         pub fn resource_status(&self, store: &DataStore, id: NodeId) -> Option<ResourceStatus> = {
             self.ensure_mounted(store).ok()?;
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle { return mount.resource_status(id); }
             let path = self.nodes.get(id)?.asset_binding(store, "texture")?;
             Some(texture_resolution(store.public_value(path)).status())
         };
-        /// Returns applicable motion or cue declarations in ascending cascade order.
-        pub fn style_declarations(&self, id: NodeId, name: &str) -> impl Iterator<Item = &[Entry]> =
-            self.nodes.get(id).into_iter().flat_map(MountedNode::properties).filter_map(move |(_, Property(prop, value, _))| match value {
+        /// Returns applicable motion or cue declarations in authored order.
+        /// Verified motion declarations expose their public constant arguments.
+        pub fn style_declarations<'a>(&'a self, id: NodeId, name: &'a str) -> impl Iterator<Item = &'a [Entry]> + 'a = {
+            let legacy = self.nodes.get(id).into_iter().flat_map(MountedNode::properties).filter_map(move |(_, Property(prop, value, _))| match value {
                 PropertyValue::Declaration(entries, _) if prop == name => Some(entries.as_ref()),
                 _ => None,
             });
+            #[cfg(feature = "source")]
+            let legacy = legacy.chain(self.mounted_bundle.iter().flat_map(move |mount| mount.style_declarations(id, name)));
+            legacy
+        };
         /// Returns the source of the last applicable authored declaration.
         pub fn property_source(&self, id: NodeId, property: &str) -> Option<Span> = {
+            #[cfg(feature = "source")]
+            if let Some(mount) = &self.mounted_bundle {
+                return mount.has_active_property(id, property).then(|| self.source_span(id)).flatten();
+            }
             let node = self.nodes.get(id)?;
             let property = canonical_property(&node.tag, property);
             node.properties().rev().find_map(|(_, Property(name, _, span))| {
@@ -1073,6 +1389,18 @@ impl MountedBlueprint {
         /// Returns the host's confirmation prompt for a sandboxed action.
         pub fn action_confirmation(&self, store: &DataStore, action: ActionId) -> Option<&str> =
             { self.check_store(store).ok()?; store.mount_changes(self.token)?; self.sandbox()?.confirmation(store.action_interner().resolve(action)?) };
+        /// Retains removals for nodes already observed by a controller at attachment.
+        /// The initial additions remain available to other delta consumers.
+        #[doc(hidden)]
+        pub fn observe_pending_spawns(&self, store: &mut DataStore) -> () = {
+            if self.check_store(store).is_ok() && store.mount_changes(self.token).is_some() {
+                for change in store.mount_changes_mut(self.token).pending.values_mut() {
+                    if let Change::Spawned { observed } = change {
+                        *observed = true;
+                    }
+                }
+            }
+        };
         /// Drains the coalesced changes recorded with [`MountOptions::track_changes`].
         /// Returns an empty delta when tracking is disabled or the mount is not active in `store`.
         pub fn take_delta(&self, store: &mut DataStore) -> MountDelta = {
@@ -1093,7 +1421,12 @@ impl MountedBlueprint {
 }
 
 impl MountChanges {
-    fn take_delta(&mut self) -> MountDelta {
+    pub(crate) fn take_delta(&mut self) -> MountDelta {
+        // The mount has retired, so there are no surviving authored parents.
+        #[cfg(feature = "source")]
+        {
+            self.authored_structure = Default::default();
+        }
         let mut delta = MountDelta::default();
         self.drain_delta(&mut delta);
         delta
@@ -1102,11 +1435,20 @@ impl MountChanges {
     fn drain_delta(&mut self, delta: &mut MountDelta) {
         delta.sessions_reset.extend(self.sessions_reset.drain());
         delta.parts_changed.extend(self.parts_changed.drain());
+        #[cfg(feature = "source")]
+        {
+            let (reordered, dirty_parents) = self.authored_structure.take(
+                |node| self.pending.get(&node) != Some(&Change::Removed),
+                |node| matches!(self.pending.get(&node), Some(Change::Spawned { .. })),
+            );
+            self.reordered.extend(reordered);
+            self.dirty_parents.extend(dirty_parents);
+        }
         delta.reordered.extend(self.reordered.drain());
         delta.dirty_parents.extend(self.dirty_parents.drain());
         for (id, change) in self.pending.drain() {
             match change {
-                Change::Spawned => &mut delta.spawned,
+                Change::Spawned { .. } => &mut delta.spawned,
                 Change::Properties => &mut delta.props_changed,
                 Change::Removed => &mut delta.removed,
             }
@@ -1127,6 +1469,13 @@ impl MountChanges {
 }
 
 impl MountedBlueprint {
+    fn legacy_host_slots<'a>(&'a self, key: &'a str) -> impl Iterator<Item = NodeId> + 'a {
+        self.nodes.iter().filter_map(move |(node, mounted)| {
+            (mounted.tag == "host_slot" && mounted.identity.key == key && self.is_live_node(node))
+                .then_some(node)
+        })
+    }
+
     fn controller_output_path(&self, id: NodeId, name: &str) -> Option<PathId> {
         self.is_live_node(id).then_some(())?;
         self.nodes
@@ -1148,6 +1497,10 @@ impl MountedBlueprint {
         if self.ensure_mounted(store).is_err() {
             return false;
         }
+        #[cfg(feature = "source")]
+        if let Some(mount) = &self.mounted_bundle {
+            return mount.publish_controller_output(store, id, name, value);
+        }
         let Some(path) = self.controller_output_path(id, name) else {
             return false;
         };
@@ -1155,13 +1508,21 @@ impl MountedBlueprint {
     }
 
     #[doc(hidden)]
-    pub fn pending_binding_nodes(
+    pub fn visit_pending_binding_nodes(
         &self,
         tree: &UiTree,
         store: &DataStore,
         include: impl FnMut(NodeId, &str) -> bool,
-    ) -> SmallVec<[NodeId; 16]> {
-        store.pending_binding_nodes(tree, self.token, include)
+        visit: impl FnMut(NodeId),
+    ) {
+        #[cfg(feature = "source")]
+        if let Some(bundle) = &self.mounted_bundle {
+            return bundle.visit_pending_control_bindings(store, include, visit);
+        }
+        store
+            .pending_binding_nodes(tree, self.token, include)
+            .into_iter()
+            .for_each(visit);
     }
 
     #[doc(hidden)]
@@ -1171,11 +1532,31 @@ impl MountedBlueprint {
         id: NodeId,
         property: &str,
     ) -> Option<UiValue> {
+        #[cfg(feature = "source")]
+        if let Some(bundle) = &self.mounted_bundle {
+            return bundle.active_property(store, id, property).cloned();
+        }
         let node = self.nodes.get(id)?;
         let (_, Property(_, value, _)) = node
             .properties()
             .rfind(|(_, Property(key, ..))| key == property)?;
         Some(value.evaluate(store, node.max_string_bytes))
+    }
+
+    #[doc(hidden)]
+    pub fn project_controller_property(
+        &self,
+        tree: &UiTree,
+        store: &mut DataStore,
+        id: NodeId,
+        property: &str,
+    ) -> Option<UiValue> {
+        #[cfg(feature = "source")]
+        if let Some(bundle) = &self.mounted_bundle {
+            return bundle.projected_property(tree, store, id, property);
+        }
+        let _ = tree;
+        self.evaluate_controller_property(store, id, property)
     }
 
     /// Publishes a controller sample after checking the descriptor's linked value type.
@@ -1186,6 +1567,10 @@ impl MountedBlueprint {
         name: &str,
         value: &UiValue,
     ) -> bool {
+        #[cfg(feature = "source")]
+        if self.mounted_bundle.is_some() {
+            return self.publish_controller_output(store, id, name, value);
+        }
         self.nodes.get(id).is_some_and(|node| {
             self.program
                 .type_tables
@@ -1215,6 +1600,22 @@ impl MountedBlueprint {
     pub fn hard_reset_state(&mut self, tree: &mut UiTree, store: &mut DataStore) -> Result<()> {
         self.check_owner(tree, store)?;
         self.ensure_mounted(store)?;
+        #[cfg(feature = "source")]
+        if self.mounted_bundle.is_some() {
+            return self
+                .apply_bundle(
+                    tree,
+                    store,
+                    None,
+                    crate::runtime::mount::BundleReconcile {
+                        reset: true,
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .map(|_| ())
+                .map_err(Into::into);
+        }
         self.apply(tree, store, None, None, ApplyMode::Reset, None)
             .map(|_| ())
             .map_err(|error| self.source().attach_error_source(error.into()))
@@ -1248,6 +1649,13 @@ impl MountedBlueprint {
 
     /// Returns the effective authored seat role for a live node in this mount.
     pub fn input_seat_role(&self, node: NodeId) -> Option<&str> {
+        #[cfg(feature = "source")]
+        if let Some(mount) = &self.mounted_bundle {
+            return self
+                .is_live_node(node)
+                .then(|| mount.input_role(node))
+                .flatten();
+        }
         if node == self.root {
             self.program.template_input_role(&self.template)
         } else {
@@ -1315,12 +1723,27 @@ impl MountedBlueprint {
         tree.kind(surface)
             .ok_or_else(|| ValidationIssue::from(PatchError::MissingNode(surface)))?;
         store.register_mount_input(tree, self.token, self.surface, SeatId::PRIMARY, &[]);
+        let previous = self.presenting_surface();
         store.set_mount_input_surface(tree, self.token, surface);
-        self.flush(tree, store)
+        match self.flush(tree, store) {
+            Ok(stats) => {
+                self.presentation_override = (surface != self.surface).then_some(surface);
+                Ok(stats)
+            }
+            Err(error) => {
+                store.set_mount_input_surface(tree, self.token, previous);
+                Err(error)
+            }
+        }
     }
 
     /// Reads the settled presence value for a node in this mount.
-    pub fn presence_value<'a>(&self, store: &'a DataStore, id: NodeId) -> Option<&'a UiValue> {
+    pub fn presence_value<'a>(&'a self, store: &'a DataStore, id: NodeId) -> Option<&'a UiValue> {
+        self.ensure_mounted(store).ok()?;
+        #[cfg(feature = "source")]
+        if let Some(mount) = &self.mounted_bundle {
+            return mount.presence_value(store, id);
+        }
         let changes = store.mount_changes(self.token)?;
         changes.prop(id, changes.presence_property(id)?)
     }
@@ -1336,9 +1759,7 @@ impl MountedBlueprint {
             let stats = tree.defer_observer_invalidations(|tree| {
                 publication.sync_tree_language(tree);
                 let stats = self.flush_changes(tree, &mut publication, 0);
-                if publication.settle_focus_requests(tree, Some(tree.interaction_root(self.root))) {
-                    self.refresh_selectors(tree, &mut publication);
-                }
+                publication.settle_focus_requests(tree, Some(tree.interaction_root(self.root)));
                 publication.finish_publication(tree);
                 stats
             });
@@ -1349,6 +1770,10 @@ impl MountedBlueprint {
     }
 
     fn can_flush_layout_directly(&self, tree: &UiTree, store: &DataStore) -> bool {
+        #[cfg(feature = "source")]
+        if self.mounted_bundle.is_some() {
+            return false;
+        }
         self.program.sandbox.is_none()
             && !self.program.has_compositing
             && self.program.choreography.is_empty()
@@ -1375,7 +1800,6 @@ impl MountedBlueprint {
                     && changes.configuration.is_empty()
                     && changes.semantics.is_empty()
                     && changes.proposed_parts.is_empty()
-                    && changes.motion_dirty.is_empty()
                     && changes.presence_changed.is_empty()
             })
     }
@@ -1385,6 +1809,18 @@ impl MountedBlueprint {
         self.schema_admission
             .as_ref()
             .map_or(&[], |admission| &admission.warnings)
+    }
+
+    /// Returns the most recent adapter revision, including a removed provider's revision.
+    pub fn virtual_adapter_revision(&self, id: &str) -> Option<super::VirtualRevision> {
+        self.virtual_adapters.last_revision(id)
+    }
+
+    /// Returns the authored `(capacity, overscan)` of a one-dimensional row loop.
+    /// Capacity is the smaller of the row and occupant limits.
+    #[cfg(feature = "source")]
+    pub fn virtual_row_budget(&self, parent: NodeId, id: &str) -> Option<(usize, usize)> {
+        self.mounted_bundle.as_ref()?.virtual_row_budget(parent, id)
     }
 
     /// Stages an adapter revision for the next reconcile.
@@ -1426,11 +1862,20 @@ impl MountedBlueprint {
     /// Returns the snapshot last published for an active host viewport.
     pub fn virtual_viewport_snapshot(&self, viewport: NodeId) -> Option<&VirtualAdapterSnapshot> {
         self.is_live_node(viewport).then_some(())?;
+        #[cfg(feature = "source")]
+        if let Some(mount) = &self.mounted_bundle {
+            return mount.virtual_viewport_snapshot(viewport);
+        }
         self.virtual_viewports.get(&viewport)?.1.snapshot.as_ref()
     }
 
     /// Captures the logical occupant of an authored virtual row before a deferred operation.
     pub fn virtual_row_lease(&self, tree: &UiTree, root: NodeId) -> Option<VirtualRowLease> {
+        #[cfg(feature = "source")]
+        if let Some(mount) = &self.mounted_bundle {
+            mount.virtual_row(tree, root)?;
+            return tree.occupant_id(root).map(VirtualRowLease);
+        }
         let occupancy = self.virtual_rows.get(&root)?;
         (tree.id() == self.tree
             && tree.parent(root) == Some(occupancy.parent)
@@ -1451,19 +1896,26 @@ impl MountedBlueprint {
         node: NodeId,
     ) -> Option<VirtualRowLease> {
         (tree.id() == self.tree && self.is_live_node(node)).then_some(())?;
-        let root = std::iter::successors(Some(node), |&node| tree.parent(node))
-            .find(|node| self.virtual_rows.contains_key(node))?;
-        self.virtual_row_lease(tree, root)
+        std::iter::successors(Some(node), |&node| tree.parent(node))
+            .find_map(|root| self.virtual_row_lease(tree, root))
     }
 
     /// Returns the published partition of a mounted cell root.
     pub fn virtual_cell_region(&self, tree: &UiTree, root: NodeId) -> Option<super::VirtualRegion> {
+        #[cfg(feature = "source")]
+        if let Some(mount) = &self.mounted_bundle {
+            return mount.virtual_cell_region(tree, root);
+        }
         self.virtual_row_lease(tree, root)?;
         self.virtual_rows.get(&root)?.row.region
     }
 
     /// Returns the business key of the current occupant of a retained row or cell root.
     pub fn virtual_item_key(&self, tree: &UiTree, root: NodeId) -> Option<&super::VirtualItemKey> {
+        #[cfg(feature = "source")]
+        if let Some(mount) = &self.mounted_bundle {
+            return mount.virtual_row(tree, root).map(|(_, _, key)| key);
+        }
         self.virtual_row_lease(tree, root)?;
         Some(&self.virtual_rows.get(&root)?.row.key)
     }
@@ -1479,9 +1931,21 @@ impl MountedBlueprint {
         if self.virtual_row_lease(tree, root).is_none() {
             return Ok(None);
         }
-        let row = &self.virtual_rows[&root].row;
-        if row.adapter != adapter
-            || row.generation != generation
+        #[cfg(feature = "source")]
+        let bundle_row = self
+            .mounted_bundle
+            .as_ref()
+            .and_then(|mount| mount.virtual_row(tree, root));
+        #[cfg(not(feature = "source"))]
+        let bundle_row = None;
+        let Some((row_adapter, row_generation, key)) = bundle_row.or_else(|| {
+            let row = &self.virtual_rows.get(&root)?.row;
+            Some((row.adapter.as_str(), row.generation, &row.key))
+        }) else {
+            return Ok(None);
+        };
+        if row_adapter != adapter
+            || row_generation != generation
             || self
                 .virtual_adapters
                 .get(adapter)
@@ -1489,7 +1953,7 @@ impl MountedBlueprint {
         {
             return Ok(None);
         }
-        self.lease_virtual_key(adapter, row.key.clone())
+        self.lease_virtual_key(adapter, key.clone())
     }
 
     /// Stamps a deferred write from a live source inside a virtual row or cell.
@@ -1500,6 +1964,11 @@ impl MountedBlueprint {
         source: NodeId,
         path: PathId,
     ) -> Option<super::VirtualWriteScope> {
+        #[cfg(feature = "source")]
+        if let Some(mount) = &self.mounted_bundle {
+            let lease = self.virtual_row_lease_for_node(tree, source)?;
+            return mount.virtual_write_scope(tree, store, source, lease, path);
+        }
         if store.id() != self.store
             || tree.id() != self.tree
             || !self.is_live_node(source)
@@ -1546,6 +2015,13 @@ impl MountedBlueprint {
         let fret_core::UiAction::SetPath { source, .. } = action else {
             return None;
         };
+        #[cfg(feature = "source")]
+        if let Some(mount) = &self.mounted_bundle {
+            return mount.node_write_bindings(*source).find_map(|binding| {
+                self.virtual_write_scope(tree, store, *source, binding.path)
+                    .filter(|scope| scope.matches_action(store, action))
+            });
+        }
         self.nodes
             .get(*source)?
             .writes
@@ -1582,30 +2058,16 @@ impl MountedBlueprint {
     }
 
     accessors! {
-        /// Previews a cascade state while preserving the tree's actual input state.
-        #[must_use]
-        pub fn force_pseudo(&mut self, tree: &mut UiTree, store: &mut DataStore,
-            id: NodeId, forced: Option<PseudoState>) -> bool = {
-            if self.check_owner(tree, store).is_err() || store.mount_changes(self.token).is_none() { return false; }
-            let Some(owner) = tree.occupant_id(id) else { return false };
-            let Some(node) = self.nodes.get_mut(id) else { return false };
-            if let Some(state) = forced {
-                **node.forced.get_or_insert_with(|| Box::new((owner, state))) = (owner, state);
-            } else {
-                node.forced = None;
-            }
-            if node.sync_selector_states(tree, id, tree.pseudo_state(id)) {
-                refresh_node(tree, store, id, node, (self.token, &self.program), false, &mut []);
-                self.refresh_semantics(tree, store);
-            }
-            true
-        };
         /// Applies entry-visible theme names in order. Subtree theme overrides retain precedence.
         pub fn set_themes(&mut self, tree: &mut UiTree, store: &mut DataStore,
             names: impl IntoIterator<Item = SmolStr>) -> Result<()> = {
             self.check_owner(tree, store)?;
             self.ensure_mounted(store)?;
             let names: Box<[_]> = names.into_iter().collect();
+            #[cfg(feature = "source")]
+            if self.mounted_bundle.is_some() {
+                return self.set_bundle_themes(tree, store, &names);
+            }
             for name in &names {
                 if self.program.resolve_entry_theme(name).is_none() {
                     return Err(invalid(Span::default(), format!("unknown theme `{name}`")));
@@ -1618,11 +2080,19 @@ impl MountedBlueprint {
             self.theme_overrides = overrides;
             Ok(())
         };
-        /// Updates the top cascade tier. Clearing a property reveals its underlying value.
+        /// Overrides the animated property until the value is cleared.
         #[must_use]
         pub fn set_transition_value(&mut self, tree: &mut UiTree, store: &mut DataStore,
             id: NodeId, property: &str, value: Option<UiValue>) -> bool = {
             if self.check_owner(tree, store).is_err() || store.mount_changes(self.token).is_none() || tree.kind(id).is_none() { return false; }
+            #[cfg(feature = "source")]
+            if let Some(mount) = &mut self.mounted_bundle {
+                let property = canonical_property(mount.tag(id).unwrap_or_default(), property);
+                if self.program.sandbox.is_some()
+                    && value.as_ref().is_some_and(|value| !admission::override_fits(property, value))
+                { return false; }
+                return mount.set_transition_value(tree, store, id, property, value);
+            }
             let Some(node) = self.nodes.get_mut(id) else { return false };
             let prop = canonical_property(&node.tag, property);
             if prop == "visual-from" || prop == "material" && self.program.type_tables.material_layout(&node.tag).is_some() { return false; }
@@ -1646,6 +2116,15 @@ impl MountedBlueprint {
         pub fn unmount(&mut self, tree: &mut UiTree, store: &mut DataStore) -> MountDelta = {
             self.decorators.clear();
             if self.check_owner(tree, store).is_err() || store.mount_changes(self.token).is_none() { return MountDelta::default(); }
+            // Base retires its entire attachment on root loss. The final public delta
+            // still coalesces undelivered additions that had no host attachment.
+            for change in store.mount_changes_mut(self.token).pending.values_mut() {
+                if let Change::Spawned { observed } = change {
+                    *observed = false;
+                }
+            }
+            #[cfg(feature = "source")]
+            if self.mounted_bundle.is_some() { return self.unmount_bundle(tree, store); }
             let root = std::mem::take(&mut self.root);
             tree.uninstall_keymap(root);
             self.links = None;
@@ -1675,14 +2154,12 @@ impl MountedBlueprint {
 accessors! {
     /// Mounts a template with local values and tokens scoped to `namespace`.
     /// Enable delta tracking via [`MountOptions::track_changes`] on [`CompiledModule::mount`].
-    #[cfg(feature = "source")]
     pub fn mount_blueprint(tree: &mut UiTree, store: &mut DataStore, blueprint: UiBlueprint,
         template: &str, namespace: Option<MountId>) -> Result<MountedBlueprint> =
         mount_blueprint_with_tags(tree, store, blueprint, template, namespace, &[]);
     /// Mounts a template and validates registered third-party tags on mount and source reload.
     /// For delta tracking, compile with `custom_tags` and enable [`MountOptions::track_changes`]
     /// on [`CompiledModule::mount`].
-    #[cfg(feature = "source")]
     pub fn mount_blueprint_with_tags(tree: &mut UiTree, store: &mut DataStore, blueprint: UiBlueprint,
         template: &str, namespace: Option<MountId>, custom_tags: &[CustomTagSpec]) -> Result<MountedBlueprint> = {
         let source = Arc::new(blueprint);
@@ -1696,7 +2173,6 @@ accessors! {
 }
 
 accessors! {
-    #[cfg(feature = "source")]
     pub(crate) fn mount_internal(tree: &mut UiTree, store: &mut DataStore, source: Arc<UiBlueprint>,
         template: &str, mut options: MountOptions, custom_tags: &[CustomTagSpec], sandbox: Option<Sandbox>) -> Checked<MountedBlueprint> = {
         if let Some(sandbox) = &sandbox { sandbox.validate_source(&source, custom_tags, Some(template), None)?; }
@@ -1704,12 +2180,26 @@ accessors! {
         admission::verify_container_axes(&program, &program.source)?;
         if let Some(sandbox) = &program.sandbox { sandbox.validate_module(&program, store, template)?; }
         let virtual_adapters = options.virtual_adapters.take().unwrap_or_default();
-        mount_compiled(tree, store, program, template, options, virtual_adapters, None)
+        mount_compiled(tree, store, program, template, options, virtual_adapters, Admission::default())
     };
     fn mount_compiled(tree: &mut UiTree, store: &mut DataStore, program: Arc<CompiledModule>,
         template: &str, options: MountOptions, virtual_adapters: VirtualAdapters,
-        schema: Option<Arc<super::MountSchemaAdmission>>) -> Checked<MountedBlueprint> = {
-        let (mut mounted, initial) = init_compiled_mount(tree, store, Arc::clone(&program), template, options, virtual_adapters)?;
+        admission: Admission) -> Checked<MountedBlueprint> = {
+        let Admission { schema, #[cfg(feature = "source")] materials } = admission;
+        #[cfg(feature = "source")]
+        if program.bundle.is_some() && schema.is_some() {
+            return Err(invalid(Span::default(), "pinned constants and schema compatibility are unavailable on compiled source mounts").into());
+        }
+        let (mut mounted, initial) = init_compiled_mount(tree, store, Arc::clone(&program), template, options, virtual_adapters, false)?;
+        #[cfg(feature = "source")]
+        if let Some(bundle) = &program.bundle {
+            let initial = InitialMount { materials, ..initial };
+            if let Err(error) = mounted.mount_bundle(bundle, initial, tree, store) {
+                store.remove_mount(mounted.token);
+                return Err(error);
+            }
+            return Ok(mounted);
+        }
         if let Some(schema) = schema {
             store.install_mount_schema(mounted.token, &schema);
             mounted.schema_admission = Some(schema);
@@ -1721,13 +2211,14 @@ accessors! {
         Ok(mounted)
     };
     fn init_compiled_mount(tree: &UiTree, store: &mut DataStore, program: Arc<CompiledModule>,
-        template: &str, options: MountOptions, virtual_adapters: VirtualAdapters) -> Checked<(MountedBlueprint, InitialMount)> = {
-        if program.portable_expressions && let Some(sandbox) = &program.sandbox {
-            Span::default().ensure(options.namespace.as_ref() == Some(&sandbox.namespace), "compiled IR mount namespace does not match its grant")?;
-            sandbox.validate_module(&program, store, template)?;
-        }
-        if !program.is_entry_template(template) {
-            return Err(invalid(Span::default(), format!("unknown template `{template}`")).into());
+        template: &str, options: MountOptions, virtual_adapters: VirtualAdapters, allow_row_template: bool) -> Checked<(MountedBlueprint, InitialMount)> = {
+        let admitted = if allow_row_template {
+            program.is_row_pool_template(template)
+        } else {
+            program.is_entry_template(template)
+        };
+        if !admitted {
+            return Err(invalid(Span::default(), format!("unknown entry template `{template}`")).into());
         }
         program.check_entry_context(template)?;
         let mut roles = FxHashSet::default();
@@ -1736,7 +2227,9 @@ accessors! {
                 return Err(invalid(Span::default(), "invalid or duplicate input seat role").into());
             }
         }
-        program.validate_input_roles(template, |role| roles.contains(role))?;
+        if program.is_entry_template(template) {
+            program.validate_input_roles(template, |role| roles.contains(role))?;
+        }
         if let super::EnvironmentScope::Shared(surface) = options.environment {
             tree.kind(surface).ok_or(PatchError::MissingNode(surface))?;
         }
@@ -1758,18 +2251,28 @@ accessors! {
             environment,
             input: (options.presentation_seat != SeatId::PRIMARY || !options.input_roles.is_empty())
                 .then_some((options.presentation_seat, options.input_roles)),
+            #[cfg(feature = "source")]
+            materials: Vec::new(),
         };
-        let mounted = MountedBlueprint {
-            tree: tree.id(), store: store.id(), root: NodeId::default(), surface, template: template.into(), namespace,
-            program: Arc::clone(&program),
+        let mut mounted = empty_mount(tree.id(), store.id(), program, token, namespace);
+        mounted.surface = surface;
+        mounted.template = template.into();
+        mounted.dropped_mounts = dropped_mounts;
+        mounted.virtual_adapters = virtual_adapters;
+        Ok((mounted, initial))
+    };
+    fn empty_mount(tree: TreeId, store: StoreId, program: Arc<CompiledModule>, token: MountToken, namespace: MountId) -> MountedBlueprint = {
+        MountedBlueprint {
+            tree, store, root: NodeId::default(), surface: NodeId::default(), presentation_override: None,
+            template: SmolStr::default(), namespace, program,
             nodes: SparseSecondaryMap::new(), token, themes: ThemeStack::new(),
-            theme_overrides: ThemeOverrides::Entry(Box::default()), links: None, dropped_mounts,
-            layers: FxHashMap::default(), layer_surface: None, rtl: tree.root_direction().is_rtl(), root_rtl: tree.root_direction().is_rtl(), exiting: FxHashSet::default(), retiring_layers: FxHashSet::default(), exit_paint: FxHashSet::default(), deferred_presence: FxHashSet::default(), focus_rules: FxHashMap::default(), drag_rules: FxHashMap::default(),
+            theme_overrides: ThemeOverrides::Entry(Box::default()), links: None, dropped_mounts: Weak::new(),
+            layers: FxHashMap::default(), layer_surface: None, exiting: FxHashSet::default(), retiring_layers: FxHashSet::default(), exit_paint: FxHashSet::default(), deferred_presence: FxHashSet::default(), focus_rules: FxHashMap::default(), drag_rules: FxHashMap::default(),
             instances: Instances::default(), node_instances: SparseSecondaryMap::new(),
             root_theme: ThemeScope::default(),
             key_contexts: FxHashSet::default(),
             dormant_children: FxHashSet::default(),
-            virtual_adapters,
+            virtual_adapters: VirtualAdapters::default(),
             virtual_viewports: FxHashMap::default(),
             virtual_rows: FxHashMap::default(),
             virtual_write_generations: SparseSecondaryMap::new(),
@@ -1786,10 +2289,15 @@ accessors! {
             lifetime: Arc::new(()),
             retired: false,
             container_sites: FxHashMap::default(),
-        };
-        Ok((mounted, initial))
+            #[cfg(feature = "source")]
+            mounted_bundle: None,
+            #[cfg(feature = "source")]
+            bundle_nodes: FxHashSet::default(),
+            #[cfg(feature = "source")]
+            bundle_projection_error: None,
+            controller_inputs: None,
+        }
     };
-    #[cfg(feature = "source")]
     pub(crate) fn patch_draft(tree: &mut UiTree, store: &mut DataStore, mounted: &mut MountedBlueprint,
         source: Arc<UiBlueprint>, sandbox: Option<Sandbox>, writes: &FxHashSet<SmolStr>) -> Checked<()> = {
         mounted.check_owner(tree, store)?;
@@ -1801,7 +2309,6 @@ accessors! {
     };
 }
 
-#[cfg(feature = "source")]
 impl MountedBlueprint {
     fn compile_patch(
         &self,
@@ -1816,6 +2323,29 @@ impl MountedBlueprint {
         }
         let program =
             CompiledModule::lower(Arc::clone(source), tags, sandbox, Some(&self.template))?;
+        #[cfg(feature = "source")]
+        if self.mounted_bundle.is_some() || program.bundle.is_some() {
+            if self.mounted_bundle.is_some() != program.bundle.is_some() {
+                return Err(self
+                    .bundle_source_error(
+                        source,
+                        "reload requires the mounted blueprint's representation",
+                    )
+                    .into());
+            }
+            if !program.is_entry_template(&self.template) {
+                return Err(self
+                    .bundle_source_error(
+                        source,
+                        format!("entry component `{}` is missing", self.template),
+                    )
+                    .into());
+            }
+            program.validate_input_roles(&self.template, |role| {
+                store.has_input_role(self.token, role)
+            })?;
+            return Ok(Arc::new(program));
+        }
         if let Some(current) = &self.schema_admission {
             let next = program.admit_schema(store, current.pins.clone(), current.schema.clone())?;
             Span::default().ensure(
@@ -1829,42 +2359,6 @@ impl MountedBlueprint {
             sandbox.validate_module(&program, store, &self.template)?;
         }
         Ok(Arc::new(program))
-    }
-}
-
-#[cfg(not(feature = "source"))]
-pub(super) mod source_disabled {
-    use super::*;
-
-    pub(crate) fn mount_internal(
-        _: &mut UiTree,
-        _: &mut DataStore,
-        _: Arc<UiBlueprint>,
-        _: &str,
-        _: MountOptions,
-        _: &[CustomTagSpec],
-        _: Option<Sandbox>,
-    ) -> Checked<MountedBlueprint> {
-        Err(invalid(
-            Span::default(),
-            "Fret source compilation requires the `source` feature",
-        )
-        .into())
-    }
-
-    pub(crate) fn patch_draft(
-        _: &mut UiTree,
-        _: &mut DataStore,
-        _: &mut MountedBlueprint,
-        _: Arc<UiBlueprint>,
-        _: Option<Sandbox>,
-        _: &FxHashSet<SmolStr>,
-    ) -> Checked<()> {
-        Err(invalid(
-            Span::default(),
-            "Fret source compilation requires the `source` feature",
-        )
-        .into())
     }
 }
 
@@ -1921,7 +2415,6 @@ fn seed_tag_semantics(
     }
 }
 
-#[cfg(feature = "source")]
 impl UiBlueprint {
     /// Compiles against runtime registrations whose exported descriptors match the authoring catalog.
     pub fn compile_with_descriptor_catalog(
@@ -2058,8 +2551,16 @@ impl CompiledModule {
         options: MountOptions,
         adapters: VirtualAdapters,
     ) -> Result<MountedBlueprint> {
-        mount_compiled(tree, store, self.clone(), template, options, adapters, None)
-            .map_err(|error| self.source.attach_error_source(error.into()))
+        mount_compiled(
+            tree,
+            store,
+            self.clone(),
+            template,
+            options,
+            adapters,
+            Admission::default(),
+        )
+        .map_err(|error| self.source.attach_error_source(error.into()))
     }
 
     /// Mounts with optional read-only constants and patch-day wire negotiation.
@@ -2074,8 +2575,14 @@ impl CompiledModule {
             mut mount,
             pinned_constants,
             schema_compat,
+            #[cfg(feature = "source")]
+            materials,
         } = options;
         let result = (|| {
+            #[cfg(feature = "source")]
+            if self.bundle.is_some() && (pinned_constants.is_some() || schema_compat.is_some()) {
+                return Err(invalid(Span::default(), "pinned constants and schema compatibility are unavailable on compiled source mounts").into());
+            }
             let schema = if pinned_constants.is_some() || schema_compat.is_some() {
                 Some(Arc::new(self.admit_schema(
                     store,
@@ -2093,7 +2600,11 @@ impl CompiledModule {
                 template,
                 mount,
                 adapters,
-                schema,
+                Admission {
+                    schema,
+                    #[cfg(feature = "source")]
+                    materials,
+                },
             )
         })();
         result.map_err(|error| self.source.attach_error_source(error.into()))
@@ -2191,9 +2702,7 @@ impl CompiledModule {
             }
         }
         Ok(super::MountSchemaAdmission {
-            #[cfg(feature = "source")]
             pins,
-            #[cfg(feature = "source")]
             schema,
             reads,
             warnings,
@@ -2225,8 +2734,8 @@ fn presentation_spans(
     {
         return None;
     }
-    let mut previous = old.declarations.iter().filter(|node| !stylesheet(node));
-    let mut next = new.declarations.iter().filter(|node| !stylesheet(node));
+    let mut previous = old.declarations.iter();
+    let mut next = new.declarations.iter();
     let mut spans = FxHashMap::default();
     loop {
         match (previous.next(), next.next()) {
@@ -2236,10 +2745,6 @@ fn presentation_spans(
         }
     }
     Some(spans)
-}
-
-fn stylesheet(node: &BlueprintNode) -> bool {
-    matches!(node.tag.as_str(), "style" | "layer")
 }
 
 fn remap_spans(
@@ -2262,14 +2767,8 @@ fn remap_spans(
             .entries
             .iter()
             .filter(|entry| !is_presentation(new, entry));
-        let old_children = old
-            .children
-            .iter()
-            .filter(|node| old.tag != "theme" || !stylesheet(node));
-        let new_children = new
-            .children
-            .iter()
-            .filter(|node| new.tag != "theme" || !stylesheet(node));
+        let old_children = old.children.iter();
+        let new_children = new.children.iter();
         if old.tag != new.tag
             || old.exported != new.exported
             || old_entries.clone().count() != new_entries.clone().count()

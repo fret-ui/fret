@@ -22,7 +22,7 @@ struct Timer {
 #[derive(Debug, Default)]
 struct DeadlineClock {
     now: Duration,
-    injected: bool,
+    injected_at: Option<(Duration, Duration)>,
 }
 
 /// A scheduled controller holds one timer slot until it leaves the active set.
@@ -97,8 +97,8 @@ impl TimedControls {
             return false;
         };
         let surface = tree.interaction_root(node);
-        let elapsed_sample =
-            (!self.clock.injected && demand.deadline_ns().is_some()).then_some(self.clock.now);
+        let elapsed_sample = (self.clock.injected_at.is_none() && demand.deadline_ns().is_some())
+            .then_some(self.clock.now);
         if let Some(timer) = self.slots.get(&id)
             && timer.owner == owner
             && timer.surface == surface
@@ -155,7 +155,7 @@ impl TimedControls {
     }
 
     pub(super) fn now(&self, tree: &UiTree) -> Duration {
-        if self.clock.injected {
+        if self.clock.injected_at.is_some() {
             self.clock.now
         } else {
             self.clock.now.max(crate::Typeahead::input_time(tree))
@@ -163,13 +163,20 @@ impl TimedControls {
     }
 
     pub(super) fn advance_elapsed(&mut self, tree: &UiTree, elapsed: Duration) {
-        if !self.clock.injected {
+        if self.clock.injected_at.is_none() {
             self.clock.now = self
                 .clock
                 .now
                 .saturating_add(elapsed)
                 .max(crate::Typeahead::input_time(tree));
         }
+    }
+
+    fn hover_elapsed(&self, tree: &UiTree) -> Duration {
+        self.clock.injected_at.map_or_else(
+            || self.now(tree),
+            |(host, elapsed)| elapsed.saturating_add(self.clock.now.saturating_sub(host)),
+        )
     }
 }
 
@@ -190,30 +197,18 @@ impl BaseRuntime {
         }
     }
 
-    pub(super) fn advance_leaf(
-        &mut self,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-        id: ControlId,
-        elapsed: Duration,
-    ) {
-        match self.controls[id].behavior {
-            crate::controls::Behavior::Carousel(_) => {
-                super::carousel::Carousel::advance(self, tree, store, id, elapsed)
-            }
-            crate::controls::Behavior::Typewriter(_) => {
-                super::typewriter::Typewriter::advance(self, tree, id)
-            }
-            _ => {}
-        }
-    }
-
     pub(super) fn advance_timer_clock(&mut self, tree: &mut UiTree, elapsed: Duration) {
-        if !self.timed.clock.injected {
+        if self.timed.clock.injected_at.is_none() {
             self.pause_elapsed_toasts(tree);
             self.timed.advance_elapsed(tree, elapsed);
         }
+        self.sample_floating_hover_time(tree);
+        tree.tick_safe_corridors();
         self.sync_paused_toasts(tree);
+    }
+
+    pub(super) fn sample_floating_hover_time(&self, tree: &mut UiTree) {
+        tree.sample_floating_hover_time(self.timed.hover_elapsed(tree));
     }
 
     /// Supplies the current monotonic time before dispatching input or changing a toast timer.
@@ -223,7 +218,7 @@ impl BaseRuntime {
             return;
         }
         let time = Duration::from_nanos(monotonic_ns);
-        if self.timed.clock.injected {
+        if self.timed.clock.injected_at.is_some() {
             // Direct focus and availability changes made between samples belong to the
             // preceding input sample. Settle them before advancing past any deadline.
             self.sample_toast_timer_transitions(tree, self.timed.clock.now);
@@ -232,7 +227,7 @@ impl BaseRuntime {
             let old = self.timed.now(tree);
             self.sample_toast_timer_transitions(tree, old);
             self.timed.clock.now = time;
-            self.timed.clock.injected = true;
+            self.timed.clock.injected_at = Some((time, old));
             self.rebase_all_control_deadlines(tree, old, time);
         }
     }
@@ -302,6 +297,16 @@ impl BaseRuntime {
         store: &mut DataStore,
         clock: FrameClockSample,
     ) {
+        self.advance_with_frame_preferences(tree, store, clock, tree.reduced_motion());
+    }
+
+    pub(crate) fn advance_with_frame_preferences(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        clock: FrameClockSample,
+        reduced_motion: bool,
+    ) {
         if self.owner.is_some() && !self.owns(tree, store)
             || !self.accept_frame_epoch(tree.id(), clock.frame_epoch)
         {
@@ -309,7 +314,13 @@ impl BaseRuntime {
         }
         self.sample_timer_time(tree, clock.monotonic_ns);
         let elapsed = Duration::try_from_secs_f32(clock.dt_seconds).unwrap_or_default();
-        self.advance(tree, store, self.frame.saturating_add(1), elapsed);
+        self.advance_with_motion_preference(
+            tree,
+            store,
+            self.frame.saturating_add(1),
+            elapsed,
+            reduced_motion,
+        );
     }
 
     /// Reports controller wake demand for a surface, in the injected frame clock's clock domain.
@@ -322,6 +333,9 @@ impl BaseRuntime {
     ) -> SurfaceWakeDemand {
         let mut demand = WakeDemand::Parked;
         if self.owner.is_some_and(|(owner, _)| owner == tree.id()) {
+            if let Some(deadline_ns) = tree.safe_corridor_wake(surface_root, monotonic_ns) {
+                demand = WakeDemand::OneShotDeadline { deadline_ns };
+            }
             for timer in self
                 .timed
                 .slots

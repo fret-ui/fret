@@ -1,96 +1,99 @@
-use fret_base::BaseRuntime;
+use std::{fs, path::Path};
+
+use fret_base::{BaseRuntime, PartId, UiSurfaceRuntime};
 use fret_core::{
     ChangeSource, InputEvent, KeyCode, NodeId, SeatId, UiAction, UiTree,
     layout::{LayoutPass, ViewportMetrics},
     semantics::{HasPopup, SemanticActionRequest, SemanticsActions, SemanticsFlags, SemanticsRole},
 };
-use fret_data::{
-    DataStore, UiValue,
-    asset::{AssetBytes, AssetUri, LoadOutcome, MemoryAssetProvider, load_blueprint},
-    patch::MountedBlueprint,
-};
+use fret_data::{DataStore, UiBlueprint, UiValue, frame::SurfaceFrame, patch::MountedBlueprint};
 
 use crate::common::{center, click_events, key_down};
 
+const MANIFEST: &str = r#"
+[package]
+name = "menu_trigger_test"
+version = "1.0.0"
+role = "app"
+entry = "src/main.fret"
+
+[dependencies]
+"@fret_ui/app" = { path = "../registries/fret-ui-app" }
+"#;
+
 const MAIN: &str = r#"@fret(1)
-import "@fret-ui/app/components/menu.fret"
-import "@fret-ui/app/components/button.fret"
-import "@fret-ui/app/themes/dark.fret"
+import { Menu } from "@fret_ui/app/components/menu.fret"
 action selected(RowKey)
 action inner_activated()
-template Main {
+component TestTrigger() wraps headless::Button {
+    row(w: 128px, h: 32px, a11y_label: "Custom opener") as part trigger {
+        on press => emit inner_activated()
+        text("Custom opener", selectable: false)
+    }
+}
+export component Main() {
     col {
-        button("Before") { key: "before"; width: 100px; height: 32px }
-        Menu(items: ITEMS, close_on_select: true) {
-            on select(item) => emit selected(item)
+        button(key: "before", w: 100px, h: 32px) { text("Before") }
+        Menu(key: "menu", items: ITEMS, close_on_select: true) {
+            on select(key) => emit selected(key)
             TRIGGER
         }
-        button("After") { key: "after"; width: 100px; height: 32px }
+        button(key: "after", w: 100px, h: 32px) { text("After") }
     }
 }
 "#;
 
-const CUSTOM: &str = r#"slot trigger {
-    Button(label: "Custom opener") {
-        root { width: 128px; height: 32px }
-        on activate => emit inner_activated()
-    }
+const CUSTOM: &str = r#"fill trigger {
+    TestTrigger()
 }"#;
 
 const CHECKABLES: &str = r#"[
-    { id: "remember", label: "Remember", kind: "checkbox", default_checked: false },
-    { id: "compact", label: "Compact", kind: "radio", default_checked: false, group: "view" }
+    { id: 1u64, label: "Remember", kind: "checkbox", default_checked: false },
+    { id: 2u64, label: "Compact", kind: "radio", default_checked: false, group: "view" }
 ]"#;
+
+pub(super) fn collect_files(workspace: &Path, dir: &str, files: &mut Vec<(String, Vec<u8>)>) {
+    for entry in fs::read_dir(workspace.join(dir)).unwrap() {
+        let entry = entry.unwrap();
+        let name = format!("{dir}/{}", entry.file_name().to_str().unwrap());
+        if entry.file_type().unwrap().is_dir() {
+            collect_files(workspace, &name, files);
+        } else if name.ends_with(".fret")
+            || name.ends_with(".ftl")
+            || name.ends_with(".svg")
+            || name.ends_with(".ttf")
+            || name.ends_with(".wav")
+            || name.ends_with("/fret.toml")
+        {
+            files.push((name, fs::read(entry.path()).unwrap()));
+        }
+    }
+}
+
+fn app_menu(source: String) -> UiBlueprint {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = vec![
+        ("test/fret.toml".into(), MANIFEST.as_bytes().to_vec()),
+        ("test/src/main.fret".into(), source.into_bytes()),
+    ];
+    for package in ["registries/fret-ui-app", "registries/fret-ui-icons"] {
+        collect_files(&workspace, package, &mut files);
+    }
+    files[2..].sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    UiBlueprint::from_package_files("test", files).unwrap()
+}
 
 struct Scene {
     base: BaseRuntime,
     tree: UiTree,
     store: DataStore,
     mount: MountedBlueprint,
+    actions: Vec<UiAction>,
 }
 
 impl Scene {
     fn new(trigger: &str, items: &str) -> Self {
-        let mut assets = MemoryAssetProvider::default();
-        let source = MAIN.replace("TRIGGER", trigger).replace("ITEMS", items);
-        assets
-            .insert("test.fret", AssetBytes::Shared(source.into_bytes().into()))
-            .unwrap();
-        for (path, bytes) in [
-            (
-                "@fret-ui/app/components/menu.fret",
-                &include_bytes!("../../../../registries/fret-ui-app/components/menu.fret")[..],
-            ),
-            (
-                "@fret-ui/app/components/button.fret",
-                &include_bytes!("../../../../registries/fret-ui-app/components/button.fret")[..],
-            ),
-            (
-                "@fret-ui/app/components/progress.fret",
-                &include_bytes!("../../../../registries/fret-ui-app/components/progress.fret")[..],
-            ),
-            (
-                "@fret-ui/app/components/overlay_motion.fret",
-                &include_bytes!(
-                    "../../../../registries/fret-ui-app/components/overlay_motion.fret"
-                )[..],
-            ),
-            (
-                "@fret-ui/app/themes/dark.fret",
-                &include_bytes!("../../../../registries/fret-ui-app/themes/dark.fret")[..],
-            ),
-            (
-                "@fret-ui/icons/index.fret",
-                &include_bytes!("../../../../registries/fret-ui-icons/index.fret")[..],
-            ),
-        ] {
-            assets.insert(path, AssetBytes::Static(bytes)).unwrap();
-        }
-        let LoadOutcome::Ready(blueprint) =
-            load_blueprint(&mut assets, &AssetUri::new("test.fret").unwrap()).unwrap()
-        else {
-            panic!("expected the App menu and button assets to load");
-        };
+        let blueprint = app_menu(MAIN.replace("TRIGGER", trigger).replace("ITEMS", items));
         let mut base = BaseRuntime::default();
         let mut tree = UiTree::new();
         let mut store = DataStore::new();
@@ -103,12 +106,26 @@ impl Scene {
             tree,
             store,
             mount,
+            actions: Vec::new(),
         };
         scene.layout();
         scene
     }
 
     fn layout(&mut self) {
+        let batch = UiSurfaceRuntime::new(
+            SurfaceFrame {
+                tree: &mut self.tree,
+                store: &mut self.store,
+                text: &mut Default::default(),
+                paint_cache: &mut Default::default(),
+                draw_list: &mut Default::default(),
+            },
+            &mut self.base,
+        )
+        .publish([&mut self.mount], |_, _, _, _| {})
+        .unwrap();
+        self.actions.extend(batch.into_actions());
         self.tree
             .layout(LayoutPass::new(ViewportMetrics::new([480.0, 320.0])));
         self.base.sync_layout(&mut self.tree);
@@ -117,14 +134,35 @@ impl Scene {
     fn node(&self, key: &str) -> NodeId {
         self.mount
             .live_nodes()
-            .find(|&node| self.tree.key(node) == Some(key))
+            .find(|&node| {
+                self.mount
+                    .active_prop(&self.store, node, "key")
+                    .as_ref()
+                    .and_then(UiValue::as_str)
+                    == Some(key)
+            })
             .unwrap()
     }
 
-    fn panel(&self) -> NodeId {
+    fn labelled(&self, label: &str) -> NodeId {
         self.mount
             .live_nodes()
-            .find(|&node| self.mount.part(node) == Some("content"))
+            .find(|&node| {
+                self.tree.is_available(node)
+                    && self.tree.authored_semantics(node).is_some_and(|semantics| {
+                        semantics.label.as_deref() == Some(label)
+                            && self.mount.part(node) != Some("content")
+                    })
+            })
+            .unwrap_or_else(|| panic!("missing authored label {label}"))
+    }
+
+    fn panel(&self) -> NodeId {
+        let menu = self.base.control(self.node("menu")).unwrap();
+        self.base
+            .state(menu)
+            .unwrap()
+            .part(PartId("content"))
             .unwrap()
     }
 
@@ -172,7 +210,11 @@ impl Scene {
         assert_eq!(semantics.role, SemanticsRole::Button);
         assert_eq!(semantics.has_popup, Some(HasPopup::Menu));
         assert_eq!(semantics.controls, [panel]);
-        assert_eq!(semantics.flags.contains(SemanticsFlags::EXPANDED), open);
+        assert_eq!(
+            semantics.flags.contains(SemanticsFlags::EXPANDED),
+            open,
+            "popup semantics at {target:?}"
+        );
         assert_eq!(semantics.flags.contains(SemanticsFlags::COLLAPSED), !open);
         assert_eq!(self.tree.layer_open_generation(panel).is_some(), open);
         if open {
@@ -187,20 +229,16 @@ impl Scene {
     }
 
     fn actions(&mut self) -> Vec<UiAction> {
-        self.store
-            .publish_frame(&mut self.tree, [&mut self.mount])
-            .unwrap()
-            .into_actions()
-            .collect()
+        std::mem::take(&mut self.actions)
     }
 }
 
 #[test]
 fn app_menu_uses_one_trigger_for_tab_pointer_enter_and_semantic_click() {
-    for (trigger, key) in [("", "menu_trigger"), (CUSTOM, "button")] {
+    for (trigger, label) in [("", "Open menu"), (CUSTOM, "Custom opener")] {
         let mut scene = Scene::new(trigger, "[]");
-        let target = scene.node(key);
-        let wrapper = scene.node("menu_trigger");
+        let target = scene.labelled(label);
+        let wrapper = scene.labelled("Open menu");
         for expected in [scene.node("before"), target, scene.node("after")] {
             scene.dispatch(key_down(KeyCode::Tab));
             assert_eq!(scene.tree.focused(), Some(expected));
@@ -235,8 +273,8 @@ fn app_menu_uses_one_trigger_for_tab_pointer_enter_and_semantic_click() {
 
 #[test]
 fn app_menu_escape_restores_focus_to_the_slotted_button() {
-    let mut scene = Scene::new(CUSTOM, r#"[{ id: "open", label: "Open" }]"#);
-    let target = scene.node("button");
+    let mut scene = Scene::new(CUSTOM, r#"[{ id: 1u64, label: "Open" }]"#);
+    let target = scene.labelled("Custom opener");
     assert!(
         scene
             .tree
@@ -244,7 +282,7 @@ fn app_menu_escape_restores_focus_to_the_slotted_button() {
     );
     scene.semantic_click(target);
     scene.assert_open(target, true);
-    assert_eq!(scene.tree.focused(), Some(scene.node("menu_option")));
+    assert_eq!(scene.tree.focused(), Some(scene.labelled("Open")));
     scene.dispatch(key_down(KeyCode::Escape));
     scene.assert_open(target, false);
     assert_eq!(scene.tree.focused(), Some(target));
@@ -252,25 +290,24 @@ fn app_menu_escape_restores_focus_to_the_slotted_button() {
 
 #[test]
 fn app_menu_checkables_emit_one_public_select_even_when_acceptance_closes_the_menu() {
-    for (entry, expected_id) in [("menu_check", "remember"), ("menu_radio", "compact")] {
+    for (entry, expected_id) in [("Remember", 1), ("Compact", 2)] {
         for source in [
             ChangeSource::Mouse,
             ChangeSource::Keyboard,
             ChangeSource::Programmatic,
         ] {
             let mut scene = Scene::new("", CHECKABLES);
-            let menu_trigger = scene.node("menu_trigger");
-            let item = if entry == "menu_check" {
-                scene.node(entry)
-            } else {
-                scene
-                    .mount
-                    .live_nodes()
-                    .find(|&node| scene.mount.tag(node) == Some("menu_item_radio"))
-                    .unwrap()
-            };
+            let menu_trigger = scene.labelled("Open menu");
             scene.click(menu_trigger);
             scene.assert_open(menu_trigger, true);
+            let item = scene.labelled(entry);
+            assert_eq!(
+                scene
+                    .mount
+                    .active_prop(&scene.store, item, "close_on_select"),
+                Some(UiValue::Bool(true)),
+                "{entry} via {source:?}"
+            );
             assert!(scene.actions().is_empty());
             match source {
                 ChangeSource::Mouse => scene.click(item),
@@ -284,10 +321,13 @@ fn app_menu_checkables_emit_one_public_select_even_when_acceptance_closes_the_me
             let control = scene.base.control(item).unwrap();
             assert_eq!(
                 scene.base.state(control).unwrap().accepted_value(),
-                &UiValue::Bool(true)
+                &UiValue::Bool(true),
+                "{entry} via {source:?}"
             );
-            scene.assert_open(menu_trigger, false);
+            // Accepting the check queues the menu's close write for the next publication.
+            scene.layout();
             let actions = scene.actions();
+            scene.assert_open(menu_trigger, false);
             let [
                 UiAction::Trigger {
                     action,
@@ -304,7 +344,7 @@ fn app_menu_checkables_emit_one_public_select_even_when_acceptance_closes_the_me
                 Some("selected")
             );
             assert_eq!(
-                payload.as_ref().and_then(UiValue::as_str),
+                payload.as_ref().and_then(UiValue::as_u64),
                 Some(expected_id)
             );
             assert_eq!(*source_kind, source);

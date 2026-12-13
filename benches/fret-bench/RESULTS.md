@@ -16,17 +16,17 @@ in the [workload table](README.md#cross-framework-matrix).
 
 | Framework | Workload | Window s | Median ms | P99 ms | Alloc B median / max |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Fret 0.2.0 | `PageSwitchCold` | 1.262 | 1.0924 | 2.2098 | 3,420,518 / 3,420,518 |
-| Fret 0.2.0 | `Retained10k` | 0.106 | 0.0985 | 0.2336 | 0 / 0 |
-| Fret 0.2.0 | `List10k` | 0.160 | 0.1528 | 0.2391 | 427,677 / 464,085 |
-| Fret 0.2.0 | `Wires1000` | 1.200 | 1.1576 | 1.4747 | 384,000 / 384,000 |
-| Fret 0.2.0 | `A11yIdleOff` | 0.001 | 0.0005 | 0.0005 | 0 / 0 |
-| Fret 0.2.0 | `A11yIdleOn` | 0.001 | 0.0005 | 0.0005 | 0 / 0 |
-| Fret 0.2.0 | `A11yScroll100kOff` | 0.174 | 0.1544 | 0.4697 | 427,677 / 464,085 |
-| Fret 0.2.0 | `A11yScroll100kOn` | 0.335 | 0.3029 | 0.7126 | 597,397 / 690,990 |
-| Fret 0.2.0 | `FixedFoldCold` | 1.090 | 1.0053 | 1.1212 | 3,212,622 / 3,212,622 |
-| Fret 0.2.0 | `ScalarDirect` | 4.264 | 0.0189 | 0.0880 | 0 / 0 |
-| Fret 0.2.0 | `Scalar2PC` | 4.263 | 0.0247 | 0.1337 | 0 / 0 |
+| Fret 0.1.0 | `PageSwitchCold` | 1.262 | 1.0924 | 2.2098 | 3,420,518 / 3,420,518 |
+| Fret 0.1.0 | `Retained10k` | 0.106 | 0.0985 | 0.2336 | 0 / 0 |
+| Fret 0.1.0 | `List10k` | 0.160 | 0.1528 | 0.2391 | 427,677 / 464,085 |
+| Fret 0.1.0 | `Wires1000` | 1.200 | 1.1576 | 1.4747 | 384,000 / 384,000 |
+| Fret 0.1.0 | `A11yIdleOff` | 0.001 | 0.0005 | 0.0005 | 0 / 0 |
+| Fret 0.1.0 | `A11yIdleOn` | 0.001 | 0.0005 | 0.0005 | 0 / 0 |
+| Fret 0.1.0 | `A11yScroll100kOff` | 0.174 | 0.1544 | 0.4697 | 427,677 / 464,085 |
+| Fret 0.1.0 | `A11yScroll100kOn` | 0.335 | 0.3029 | 0.7126 | 597,397 / 690,990 |
+| Fret 0.1.0 | `FixedFoldCold` | 1.090 | 1.0053 | 1.1212 | 3,212,622 / 3,212,622 |
+| Fret 0.1.0 | `ScalarDirect` | 4.264 | 0.0189 | 0.0880 | 0 / 0 |
+| Fret 0.1.0 | `Scalar2PC` | 4.263 | 0.0247 | 0.1337 | 0 / 0 |
 | egui 0.37.0 | `PageSwitchCold` | 0.497 | 0.4321 | 1.0057 | 2,506,752 / 2,506,752 |
 | egui 0.37.0 | `Retained10k` | 0.846 | 0.7833 | 1.2427 | 3,483,950 / 3,483,950 |
 | egui 0.37.0 | `List10k` | 0.045 | 0.0428 | 0.0527 | 235,022 / 255,950 |
@@ -168,13 +168,13 @@ Times are wall-clock durations for the reported phases. Rust allocations are cou
 
 | Framework | Workload | Median ms | p95 ms | p99 ms | Rust allocations median / max | GPU draws max | Instance + atlas upload B max | RSS MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| fret 0.2.0 | B1 | 0.6392 | 0.7313 | 0.7633 | 0 / 0 | 2 | 736144 | 65.5 |
-| fret 0.2.0 | B2 | 5.5125 | 6.6865 | 8.0408 | 4 / 4 | 2 | 736192 | 65.4 |
-| fret 0.2.0 | B3 | 0.2102 | 0.2459 | 0.2988 | 0 / 0 | — | — | 33.7 |
-| fret 0.2.0 | B4 | 1.0649 | 1.3650 | 1.5378 | 133 / 140 | 2 | 26336 | 26.5 |
-| fret 0.2.0 | B5 | 0.4399 | 0.5163 | 0.5755 | 1,934 / 1,934 | — | — | 12.2 |
-| fret 0.2.0 | B6 | 0.0512 | 0.0542 | 0.0550 | 0 / 0 | — | — | 9.4 |
-| fret 0.2.0 | B7 | 0.5689 | 0.8141 | 0.9025 | 2,566 / 2,566 | — | — | 18.3 |
+| fret 0.1.0 | B1 | 0.6392 | 0.7313 | 0.7633 | 0 / 0 | 2 | 736144 | 65.5 |
+| fret 0.1.0 | B2 | 5.5125 | 6.6865 | 8.0408 | 4 / 4 | 2 | 736192 | 65.4 |
+| fret 0.1.0 | B3 | 0.2102 | 0.2459 | 0.2988 | 0 / 0 | — | — | 33.7 |
+| fret 0.1.0 | B4 | 1.0649 | 1.3650 | 1.5378 | 133 / 140 | 2 | 26336 | 26.5 |
+| fret 0.1.0 | B5 | 0.4399 | 0.5163 | 0.5755 | 1,934 / 1,934 | — | — | 12.2 |
+| fret 0.1.0 | B6 | 0.0512 | 0.0542 | 0.0550 | 0 / 0 | — | — | 9.4 |
+| fret 0.1.0 | B7 | 0.5689 | 0.8141 | 0.9025 | 2,566 / 2,566 | — | — | 18.3 |
 | egui 0.37.0 | B1 | 1.0893 | 1.3713 | 1.6144 | 57 / 57 | — | — | 18.7 |
 | egui 0.37.0 | B2 | 1.0990 | 1.6462 | 1.9902 | 57 / 78 | — | — | 17.5 |
 | egui 0.37.0 | B3 | 0.3292 | 0.3925 | 0.4370 | 37 / 37 | — | — | 3.9 |
@@ -263,7 +263,7 @@ closure excludes `wgpu`, `naga`, and `fret-wgpu`.
 
 ## Historical companion CPU vs GPU baseline (`examples/settings-starter`)
 
-Measured at commit `5fd4164` on macOS 27.2.1 (arm64, Apple M4, Metal 4), `rustc 1.100.0 (0ef1bc386 2026-11-09)`, copied outside the Fret checkout with `[patch.crates-io]` pointing at local `0.2.0` workspace crates.
+Measured at commit `5fd4164` on macOS 27.2.1 (arm64, Apple M4, Metal 4), `rustc 1.100.0 (0ef1bc386 2026-11-09)`, copied outside the Fret checkout with `[patch.crates-io]` pointing at local workspace crates (pre-release version labels normalized to `0.1.0`).
 
 - **Authored & bundled assets**: `ui/settings.fret` = `997 B`, `ui/preview.json` = `36 B`, bundled `ttf-noto-sans` (4 faces: Regular/Bold/Italic/BoldItalic) = `828,828 B`.
 - **Release binaries (stripped)**:

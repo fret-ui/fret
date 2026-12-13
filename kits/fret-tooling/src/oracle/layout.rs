@@ -1,10 +1,13 @@
+use std::collections::BTreeMap;
+
 use fret_core::{
     NodeId, NodeKind, NodeStyle, PointerFilter, UiTree,
-    layout::{AvailableSpace, Direction, Display, LayoutDirection, Length, ViewportMetrics},
+    layout::{Display, DisplayMode, Length, Overflow},
+    runtime::AxisSizing,
     semantics::{SemanticsFlags, SemanticsRole},
-    text::{TextBoxTrim, TextContent, TextLayoutCache, TextOverflow, TextStyle},
+    text::{TextContent, TextLayoutCache, TextOverflow},
 };
-use fret_data::{DataStore, UiBlueprint, UiValue, patch::MountedBlueprint};
+use fret_data::{DataStore, UiBlueprint, patch::MountedBlueprint};
 use fret_render::Rect;
 
 use super::{
@@ -75,6 +78,7 @@ impl LayoutSource<'_> {
         node: NodeId,
         property: Option<&str>,
         message: &str,
+        file_uris: &BTreeMap<u32, &str>,
     ) -> Option<RelatedSpan> {
         let span = property
             .and_then(|prop| self.mount.property_source(node, prop))
@@ -82,10 +86,12 @@ impl LayoutSource<'_> {
         let snapshot = self
             .blueprint
             .and_then(|blueprint| blueprint.source_snapshot(span.file_id));
-        if span.file_id != 0 && snapshot.is_none() {
-            return None;
-        }
-        Some(RelatedSpan::at(snapshot, span, self.uri, message))
+        let uri = file_uris
+            .get(&span.file_id)
+            .copied()
+            .or_else(|| snapshot?.uri().map(|uri| uri.as_str()))
+            .or_else(|| (span.file_id == 0).then_some(self.uri))?;
+        Some(RelatedSpan::at(snapshot, span, uri, message))
     }
 }
 
@@ -95,8 +101,6 @@ pub struct LayoutInput<'a> {
     pub root: NodeId,
     pub source: Option<LayoutSource<'a>>,
     pub text: &'a mut TextLayoutCache,
-    pub root_font_size: f32,
-    pub scale_factor: f32,
     /// Root text scale relative to the fixture's unscaled root font.
     pub text_scale: f32,
     pub policy: LayoutPolicy,
@@ -108,7 +112,6 @@ struct Visit {
     position: LayoutPosition,
     clip_depth: usize,
     intentional_zero: [bool; 2],
-    direction: Direction,
     alert: bool,
     inspect: bool,
 }
@@ -123,30 +126,28 @@ struct Clip {
 }
 
 pub fn inspect_layout(input: LayoutInput<'_>) -> LayoutInspection {
-    inspect(input, None)
+    inspect_layout_with_file_uris(input, None, &BTreeMap::new())
 }
 
 /// Includes the actual surface edge in overflow checks, independent of the root box size.
 pub fn inspect_layout_in_viewport(input: LayoutInput<'_>, viewport: Rect) -> LayoutInspection {
-    inspect(input, Some(viewport))
+    inspect_layout_with_file_uris(input, Some(viewport), &BTreeMap::new())
 }
 
-fn inspect(input: LayoutInput<'_>, viewport: Option<Rect>) -> LayoutInspection {
+/// Uses physical URIs for package-compiled source snapshots.
+pub fn inspect_layout_with_file_uris(
+    input: LayoutInput<'_>,
+    viewport: Option<Rect>,
+    file_uris: &BTreeMap<u32, &str>,
+) -> LayoutInspection {
     let LayoutInput {
         tree,
         root,
         source,
         text,
-        root_font_size,
-        scale_factor,
         text_scale,
         policy,
     } = input;
-    let root_font_size = if root_font_size.is_finite() && root_font_size > 0.0 {
-        root_font_size
-    } else {
-        ViewportMetrics::new([0.0; 2]).root_font_size
-    };
     let surface_clip = viewport
         .or_else(|| (text_scale == 2.0).then(|| tree.bounds(root)).flatten())
         .filter(|rect| valid_bounds(*rect))
@@ -162,7 +163,6 @@ fn inspect(input: LayoutInput<'_>, viewport: Option<Rect>) -> LayoutInspection {
         position,
         clip_depth: usize::from(surface_clip.is_some()),
         intentional_zero: [false; 2],
-        direction: tree.root_direction(),
         alert: false,
         inspect: true,
     };
@@ -181,7 +181,6 @@ fn inspect(input: LayoutInput<'_>, viewport: Option<Rect>) -> LayoutInspection {
         position,
         clip_depth,
         intentional_zero,
-        direction,
         alert,
         inspect,
     }) = pending.pop()
@@ -196,11 +195,6 @@ fn inspect(input: LayoutInput<'_>, viewport: Option<Rect>) -> LayoutInspection {
         }
         let Some(style) = tree.style(node) else {
             continue;
-        };
-        let direction = match style.direction {
-            LayoutDirection::Inherit => direction,
-            LayoutDirection::Ltr => Direction::Ltr,
-            LayoutDirection::Rtl => Direction::Rtl,
         };
         let role = tree.authored_semantics(node).map(|semantic| semantic.role);
         let alert = alert || role == Some(SemanticsRole::Alert);
@@ -219,19 +213,24 @@ fn inspect(input: LayoutInput<'_>, viewport: Option<Rect>) -> LayoutInspection {
         let scroll = tree.scroll_axes(node);
         let intentional = std::array::from_fn(|axis| scroll[axis] || reveals[axis].is_some());
         let mut zero_axes = intentional_zero;
-        if inspect && style.display != Display::Contents {
+        // Contents still participates in traversal. Missing geometry on an ordinary
+        // box remains an InvalidRect finding.
+        let boxless_contents = (style.display == Display::Contents
+            || style.display_mode == DisplayMode::Contents)
+            && tree.layout_box_model(node).is_none();
+        if inspect && !boxless_contents {
             let mut issue = |kind, measurements, overflow_px| {
-                let mut issue = layout_issue(tree, source, node, kind, measurements);
+                let mut issue = layout_issue(tree, source, node, kind, measurements, file_uris);
                 issue.finding.overflow_px = overflow_px;
                 result.issues.push(issue);
             };
             if let Some(rect) = bounds.filter(|rect| valid_bounds(*rect)) {
                 let local = tree.local_bounds(node).unwrap_or(rect);
                 let collapsed = [local.width <= 0.0, local.height <= 0.0];
-                let dimensions = [style.width, style.height];
+                let dimensions = [(style.w, style.width), (style.h, style.height)];
                 let tag = source.and_then(|source| source.mount.tag(node));
                 let kind = tree.kind(node);
-                let content = kind.and_then(NodeKind::text_content);
+                let content = tree.text_content(node);
                 let secret = flags.contains(SemanticsFlags::SECRET);
                 let empty_label = content.is_some_and(|text| {
                     secret || matches!(text, TextContent::Plain(value) if value.trim().is_empty())
@@ -296,34 +295,16 @@ fn inspect(input: LayoutInput<'_>, viewport: Option<Rect>) -> LayoutInspection {
                         .trim()
                         .is_empty()
                     {
-                        let default = TextStyle::default();
-                        let text_style = tree.text_style(node).unwrap_or(&default);
-                        if matches!(text_style.font_size, Length::Rem(size) if size > 0.0) {
+                        let rem = matches!(tree.effective_font_size(node), Some(Length::Rem(size)) if size > 0.0);
+                        if rem {
                             scalable += 1;
                         } else {
                             fixed += 1;
                         }
-                        let overflow = source.and_then(|source| {
-                            source
-                                .mount
-                                .active_prop(source.store, node, "text-overflow")
-                        });
-                        if let Some(measurements) = text_loss(
-                            tree,
-                            text,
-                            node,
-                            content,
-                            text_style,
-                            overflow.as_ref(),
-                            (
-                                role,
-                                alert
-                                    || text_scale == 2.0
-                                        && matches!(text_style.font_size, Length::Rem(size) if size > 0.0),
-                                direction,
-                            ),
-                            (root_font_size, scale_factor),
-                        ) {
+                        let requires_full_text = alert || text_scale == 2.0 && rem;
+                        if let Some(measurements) =
+                            text_loss(tree, text, node, &style, requires_full_text)
+                        {
                             issue(LayoutIssueKind::TextTruncation, measurements, None);
                         }
                     }
@@ -366,7 +347,6 @@ fn inspect(input: LayoutInput<'_>, viewport: Option<Rect>) -> LayoutInspection {
                     },
                     clip_depth: clips.len(),
                     intentional_zero: zero_axes,
-                    direction,
                     alert,
                     inspect,
                 }),
@@ -398,6 +378,7 @@ fn layout_issue(
     node: NodeId,
     kind: LayoutIssueKind,
     measurements: Measurements,
+    file_uris: &BTreeMap<u32, &str>,
 ) -> LayoutIssue {
     use LayoutIssueKind::*;
     let (rule, message, property, container, status) = match kind {
@@ -468,12 +449,13 @@ fn layout_issue(
     if let Some(source) = source {
         finding
             .related_spans
-            .extend(source.related(node, property, "Inspected node"));
+            .extend(source.related(node, property, "Inspected node", file_uris));
         if let Some(container) = container {
             finding.related_spans.extend(source.related(
                 container,
                 Some("clip-children"),
                 "Clipping container",
+                file_uris,
             ));
         }
     }
@@ -484,7 +466,13 @@ fn layout_issue(
     }
 }
 
-fn explicit_zero(length: Length) -> bool {
+fn explicit_zero((size, length): (Option<AxisSizing>, Length)) -> bool {
+    let length = match size {
+        Some(AxisSizing::Length(value) | AxisSizing::Fixed(value)) => value,
+        Some(AxisSizing::Percent(value)) => Length::Percent(value),
+        Some(_) => return false,
+        None => length,
+    };
     matches!(
         length,
         Length::Px(0.0)
@@ -551,7 +539,7 @@ fn concentric_radius(
         return None;
     }
     let parent_style = tree.style(parent)?;
-    if !parent_style.clip_children {
+    if tree.clip_axes(parent) != [true; 2] {
         return None;
     }
     let bounds = tree.bounds(parent)?;
@@ -594,58 +582,36 @@ fn concentric_radius(
     None
 }
 
-#[allow(clippy::too_many_arguments)]
 fn text_loss(
     tree: &UiTree,
     text: &mut TextLayoutCache,
     node: NodeId,
-    content: TextContent<'_>,
-    style: &TextStyle,
-    overflow: Option<&UiValue>,
-    (role, requires_full_text, direction): (Option<SemanticsRole>, bool, Direction),
-    (root_font_size, scale): (f32, f32),
+    style: &NodeStyle,
+    requires_full_text: bool,
 ) -> Option<Measurements> {
     let edit = tree.text_edit(node);
     if edit.is_some_and(|edit| edit.config().is_some() || edit.is_editing()) {
         return None;
     }
-    if !requires_full_text
-        && (style.text_overflow != TextOverflow::Clip
-            || overflow.and_then(UiValue::as_str) == Some("clip"))
-    {
-        return None;
-    }
     let bounds = tree.content_bounds(node)?;
     let available = [bounds.width, bounds.height];
-    let locale = tree.root_locale().map(Into::into);
-    let mut style = style.resolve(direction, locale.as_ref(), root_font_size);
-    style.text_overflow = TextOverflow::Clip;
-    let max_lines = style.max_lines.take().filter(|_| edit.is_none());
-    let optical_button = style.text_box_trim == TextBoxTrim::Auto
-        && tree.children(node).is_empty()
-        && role == Some(SemanticsRole::Button);
-    let lines = if optical_button || max_lines.is_some() {
-        let actual = text.semantic_lines(tree, node).count();
-        if optical_button && actual == 1 {
-            style.text_box_trim = TextBoxTrim::CapAlphabetic;
-        }
-        max_lines.map(|limit| [actual, limit.get() as usize])
-    } else {
-        None
-    };
-    let (width, height) = text.measure_intrinsic(
-        (tree.id(), node),
-        content,
-        style,
-        AvailableSpace::Definite(bounds.width),
-        scale,
-    );
+    let metrics = text.full_text_metrics(tree, node)?;
+    if !requires_full_text && metrics.overflow != TextOverflow::Clip {
+        return None;
+    }
+    let lines = metrics
+        .max_lines
+        .filter(|_| edit.is_none())
+        .map(|limit| [metrics.lines, limit]);
+    let overflows = [style.overflow_x, style.overflow_y];
     (lines.is_some_and(|[actual, limit]| actual > limit)
-        || width > bounds.width + TOLERANCE
-        || height > bounds.height + TOLERANCE)
-        .then_some(Measurements::Text {
-            available,
-            measured: [width, height],
-            lines,
-        })
+        || (0..2).any(|axis| {
+            (requires_full_text || overflows[axis] == Overflow::Visible)
+                && metrics.size[axis] > available[axis] + TOLERANCE
+        }))
+    .then_some(Measurements::Text {
+        available,
+        measured: metrics.size,
+        lines,
+    })
 }

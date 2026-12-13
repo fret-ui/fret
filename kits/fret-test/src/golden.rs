@@ -371,6 +371,21 @@ impl CpuGoldenRenderer {
         &mut self.0
     }
 
+    /// Uploads tightly packed straight sRGB RGBA8 texels and registers them under `id`.
+    pub fn register_rgba8_texture(
+        &mut self,
+        id: fret_render::TextureId,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) {
+        self.0.register_texture(
+            id,
+            fret_cpu::CpuTexture::from_rgba8(width, height, pixels)
+                .expect("register rgba8 cpu golden texture"),
+        );
+    }
+
     /// Captures at the tester's logical viewport and DPI using a full redraw.
     pub fn capture(&mut self, tester: &FretTester) -> Result<CpuCapture, GoldenError> {
         let (_, size @ [width, height]) = capture_viewport(tester)?;
@@ -573,6 +588,55 @@ impl GoldenRenderer {
 
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
+    }
+
+    /// Uploads tightly packed straight sRGB RGBA8 texels and registers them under `id`.
+    pub fn register_rgba8_texture(
+        &mut self,
+        id: fret_render::TextureId,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("fret-test rgba8 texture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            texture.as_image_copy(),
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.renderer
+            .register_external_texture(
+                id,
+                fret_wgpu::ExternalTextureDesc::from_texture(
+                    texture,
+                    fret_render::ColorTransfer::Linear,
+                    fret_render::AlphaMode::Straight,
+                    fret_wgpu::TextureSamplerDesc::LINEAR,
+                ),
+            )
+            .expect("register rgba8 golden texture");
     }
 
     /// Registers a shader-clipped, nonbatchable triangle-list custom material with premultiplied
@@ -1139,12 +1203,11 @@ mod tests {
     #[test]
     fn transparent_canvas_capture_matches_straight_alpha_cpu_pixels() {
         let source = r#"@fret(1)
-template Scene {
-    row {
-        width: 24px
-        height: 8px
-        box { width: 8px; height: 8px; bg: #fff; opacity: 0.85 }
-        box { width: 8px; height: 8px; bg: #0f0 }
+
+export component Scene() {
+    row(w: 24px, h: 8px) {
+        frame(w: 8px, h: 8px, bg: #fff, opacity: 0.85)
+        frame(w: 8px, h: 8px, bg: #0f0)
     }
 }
 "#;

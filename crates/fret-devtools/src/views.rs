@@ -1,11 +1,13 @@
 use fret_base::WriteRejection;
 use fret_core::{
-    NodeId, NodeKind, PathId, PseudoState, UiAction, UiTree, layout::Length,
+    NodeId, NodeKind, PathId, PseudoState, UiAction, UiTree,
+    layout::Length,
+    paint::{FullDamageReason, ScrollPaintFallback, SubtreeMissReason},
     semantics::SemanticsFlags,
 };
 use fret_data::{
     DataStore, UiValue, ValueKind,
-    patch::{CascadePropertyTrace, CascadeTier, MountedBlueprint},
+    patch::MountedBlueprint,
     store::{InspectedValue, InspectionWriteError, PathInspection, StoreId},
 };
 use fret_render::{Color, TextureId};
@@ -13,8 +15,9 @@ use smol_str::SmolStr;
 use std::iter::successors;
 
 use crate::{
-    ActionKind, EventRecord, EventTrace, FrameCounters, InputDiagnostic, Invalidation, LayoutBlame,
-    NodeDependencyTrace, PerfHistory, ReactiveEdgeDiagnostic, ReactivePath, Session,
+    ActionKind, EventRecord, EventTrace, FastPathAttribution, FrameCounters, InputDiagnostic,
+    Invalidation, LayoutBlame, NodeDependencyTrace, PerfHistory, ReactiveEdgeDiagnostic,
+    ReactivePath, RendererPrepareFallback, Session,
     elements::{ElementRow, node_label},
     skin::{count, list, object},
 };
@@ -118,7 +121,7 @@ fn names(names: impl Iterator<Item = &'static str>) -> UiValue {
 }
 
 impl Session {
-    pub(crate) fn project_cascade(
+    pub(crate) fn project_style(
         &self,
         tree: &UiTree,
         store: &DataStore,
@@ -126,85 +129,31 @@ impl Session {
     ) -> UiValue {
         let selected = self.selected_subject(tree);
         let properties = selected.and_then(|node| {
-            let mount = mounts
+            mounts
                 .iter()
-                .find(|mount| mount.tree_id() == tree.id() && mount.is_live_node(node))?;
-            Some(mount.cascade_trace(tree, store, node))
+                .find_map(|mount| mount.style_trace(tree, store, node))
         });
         object([
             ("selected", node_value(selected)),
             ("available", properties.is_some().into()),
             (
                 "properties",
-                list(
-                    properties
-                        .into_iter()
-                        .flatten()
-                        .map(|trace| cascade_property(store, trace)),
-                ),
+                list(properties.into_iter().flatten().map(
+                    |(name, value, origin, dependencies)| {
+                        object([
+                            ("property", name.into()),
+                            ("value", value.cloned().unwrap_or(UiValue::Null)),
+                            ("origin", origin.into()),
+                            (
+                                "dependencies",
+                                list(dependencies.into_iter().map(|path| path_edge(store, path))),
+                            ),
+                        ])
+                    },
+                )),
             ),
         ])
     }
-}
-
-fn cascade_property(store: &DataStore, trace: CascadePropertyTrace) -> UiValue {
-    let winner = trace.winner;
-    object([
-        ("property", trace.property.into()),
-        ("winner", winner.map_or(UiValue::Null, count)),
-        (
-            "declarations",
-            list(
-                trace
-                    .declarations
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, declaration)| {
-                        object([
-                            ("id", count(index)),
-                            ("property", declaration.property.into()),
-                            (
-                                "selector",
-                                declaration.selector.map_or(UiValue::Null, UiValue::from),
-                            ),
-                            (
-                                "layer",
-                                declaration.layer.map_or(UiValue::Null, UiValue::from),
-                            ),
-                            (
-                                "tier",
-                                match declaration.tier {
-                                    Some(CascadeTier::Base) => "base".into(),
-                                    Some(CascadeTier::Refined) => "refined".into(),
-                                    None => UiValue::Null,
-                                },
-                            ),
-                            (
-                                "source",
-                                declaration.source.map_or(UiValue::Null, |span| {
-                                    object([
-                                        ("file_id", span.file_id.into()),
-                                        ("start", count(span.start)),
-                                        ("length", count(span.len)),
-                                    ])
-                                }),
-                            ),
-                            ("matches", declaration.matches.into()),
-                            ("winner", (winner == Some(index)).into()),
-                            (
-                                "tokens",
-                                list(
-                                    declaration
-                                        .token_dependencies
-                                        .into_iter()
-                                        .map(|path| path_edge(store, path)),
-                                ),
-                            ),
-                        ])
-                    }),
-            ),
-        ),
-    ])
 }
 
 pub(crate) fn events(
@@ -368,6 +317,7 @@ pub(crate) fn perf(history: &PerfHistory, counters: Option<FrameCounters>) -> Ui
     object([
         ("available", history.is_available().into()),
         ("frames", count(history.frames().len())),
+        ("fast_paths", fast_paths(history.attribution())),
         (
             "series",
             list(history.series().into_iter().map(|series| {
@@ -381,7 +331,7 @@ pub(crate) fn perf(history: &PerfHistory, counters: Option<FrameCounters>) -> Ui
                     (
                         "latest_ms",
                         history
-                            .latest(series)
+                            .latest_frame_duration(series)
                             .map_or(UiValue::Null, |time| (time.as_secs_f64() * 1000.0).into()),
                     ),
                 ])
@@ -404,6 +354,158 @@ pub(crate) fn perf(history: &PerfHistory, counters: Option<FrameCounters>) -> Ui
             }),
         ),
     ])
+}
+
+fn fast_paths(stats: &FastPathAttribution) -> UiValue {
+    let paint = stats.paint_sampled().then_some(stats);
+    let renderer = stats.renderer_prepare_sampled().then_some(stats);
+    object([
+        (
+            "subtree_hits",
+            paint.map_or(UiValue::Null, |stats| count(stats.subtree_hits)),
+        ),
+        (
+            "subtree_misses",
+            paint.map_or(UiValue::Null, |stats| {
+                reasons(SubtreeMissReason::ALL, |reason| {
+                    stats.subtree_misses(reason)
+                })
+            }),
+        ),
+        (
+            "scroll_hits",
+            paint.map_or(UiValue::Null, |stats| count(stats.scroll_hits)),
+        ),
+        (
+            "scroll_rebuilds",
+            paint.map_or(UiValue::Null, |stats| count(stats.scroll_rebuilds)),
+        ),
+        (
+            "scroll_visible",
+            paint.map_or(UiValue::Null, |stats| count(stats.scroll_visible)),
+        ),
+        (
+            "scroll_fallbacks",
+            paint.map_or(UiValue::Null, |stats| {
+                reasons(ScrollPaintFallback::ALL, |reason| {
+                    stats.scroll_fallbacks(reason)
+                })
+            }),
+        ),
+        (
+            "damage_incremental",
+            paint.map_or(UiValue::Null, |stats| count(stats.damage_incremental)),
+        ),
+        (
+            "damage_full",
+            paint.map_or(UiValue::Null, |stats| {
+                reasons(FullDamageReason::ALL, |reason| stats.damage_full(reason))
+            }),
+        ),
+        (
+            "renderer_prepare_hits",
+            renderer.map_or(UiValue::Null, |stats| count(stats.renderer_prepare_hits)),
+        ),
+        (
+            "renderer_prepare_fallbacks",
+            renderer.map_or(UiValue::Null, |stats| {
+                reasons(RendererPrepareFallback::ALL, |reason| {
+                    stats.renderer_prepare_fallbacks(reason)
+                })
+            }),
+        ),
+    ])
+}
+
+#[cfg(test)]
+mod perf_tests {
+    use super::*;
+    use crate::{StageTiming, TimingStage};
+    use fret_core::paint::PaintExtractionStats;
+    use std::num::NonZeroUsize;
+    use std::time::Duration;
+
+    #[test]
+    fn perf_view_keeps_missing_stages_empty_in_the_latest_frame() {
+        let mut history = PerfHistory::new(NonZeroUsize::MIN.saturating_add(1));
+        let timing = |ms| StageTiming {
+            cpu: Some(Duration::from_millis(ms)),
+            gpu: None,
+        };
+        history.record_stages(
+            0,
+            &[
+                (TimingStage::Bindings, timing(1)),
+                (TimingStage::Layout, timing(2)),
+                (TimingStage::Paint, timing(3)),
+                (TimingStage::Upload, timing(4)),
+            ],
+        );
+        history.record_stages(
+            1,
+            &[
+                (TimingStage::Bindings, timing(10)),
+                (TimingStage::Layout, timing(20)),
+                (TimingStage::Paint, timing(30)),
+            ],
+        );
+        let model = perf(&history, None);
+        let series: std::collections::BTreeMap<_, _> = model.as_object().unwrap()["series"]
+            .as_list()
+            .unwrap()
+            .iter()
+            .map(|series| {
+                let series = series.as_object().unwrap();
+                (series["id"].as_str().unwrap(), &series["latest_ms"])
+            })
+            .collect();
+        assert_eq!(series["Bindings-Cpu"].as_f64(), Some(10.0));
+        assert_eq!(series["Layout-Cpu"].as_f64(), Some(20.0));
+        assert_eq!(series["Paint-Cpu"].as_f64(), Some(30.0));
+        assert_eq!(series["Upload-Cpu"], &UiValue::Null);
+    }
+
+    #[test]
+    fn unsampled_fast_paths_are_distinct_from_measured_zero_hits() {
+        let mut history = PerfHistory::new(NonZeroUsize::MIN);
+        let paths =
+            |history: &PerfHistory| perf(history, None).as_object().unwrap()["fast_paths"].clone();
+        let view = paths(&history);
+        assert!(
+            view.as_object()
+                .unwrap()
+                .values()
+                .all(|value| *value == UiValue::Null)
+        );
+
+        history
+            .attribution_mut()
+            .record_paint(PaintExtractionStats::default());
+        let view = paths(&history);
+        let view = view.as_object().unwrap();
+        assert_eq!(view["subtree_hits"], count(0));
+        assert_eq!(view["renderer_prepare_hits"], UiValue::Null);
+
+        history
+            .attribution_mut()
+            .record_renderer_prepare(Err(RendererPrepareFallback::FirstFrame));
+        let view = paths(&history);
+        let view = view.as_object().unwrap();
+        assert_eq!(view["renderer_prepare_hits"], count(0));
+        assert_ne!(view["renderer_prepare_fallbacks"], UiValue::Null);
+    }
+}
+
+fn reasons<Reason: std::fmt::Debug + Copy>(
+    reasons: impl IntoIterator<Item = Reason>,
+    missed: impl Fn(Reason) -> u64,
+) -> UiValue {
+    list(reasons.into_iter().map(|reason| {
+        object([
+            ("reason", enum_name(reason)),
+            ("count", count(missed(reason))),
+        ])
+    }))
 }
 
 #[derive(Default)]

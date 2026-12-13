@@ -15,7 +15,7 @@ fn pool_admission_error(error: VirtualRowPoolError) -> BlueprintError {
     }
 }
 
-fn tree_admission_error(error: TreeViewError) -> BlueprintError {
+pub(in crate::runtime) fn tree_admission_error(error: TreeViewError) -> BlueprintError {
     match error {
         TreeViewError::Pool(error) => pool_admission_error(error),
         error => BlueprintError::new(Default::default(), error.to_string()),
@@ -31,7 +31,10 @@ pub(in crate::runtime) struct TreeViewPoolReload {
 pub(in crate::runtime) type TreeViewPoolReloads = SmallVec<[TreeViewPoolReload; 2]>;
 
 enum ResidentPoolUpdate {
-    Source(PreparedRowPoolReload),
+    Source {
+        prepared: PreparedRowPoolReload,
+        source_changed: bool,
+    },
     Window {
         prepared: Box<PreparedRowWindow<RowKey>>,
         indices: Vec<usize>,
@@ -58,7 +61,7 @@ pub(in crate::runtime) type TreeViewPoolMounts = SmallVec<[TreeViewPoolMount; 2]
 impl TreeViewPoolReload {
     pub(in crate::runtime) fn closing_layers(&self) -> impl Iterator<Item = NodeId> + '_ {
         let (source, window) = match &self.prepared {
-            ResidentPoolUpdate::Source(plan) => (Some(plan), None),
+            ResidentPoolUpdate::Source { prepared, .. } => (Some(prepared), None),
             ResidentPoolUpdate::Window { prepared, .. } => (None, Some(prepared)),
         };
         source
@@ -115,7 +118,7 @@ impl BaseRuntime {
             let skin = view.skin_override.clone().or_else(|| {
                 TreeViewSkin::from_properties(
                     candidate.program(),
-                    |name| candidate.property(store, control.root, name),
+                    |name| candidate.property(tree, store, control.root, name),
                     |name| candidate.resolve_entry_template(control.root, name),
                 )
             });
@@ -127,7 +130,7 @@ impl BaseRuntime {
                 && rows.pool.has_theme_overrides(store, &themes);
             let row_height = row_height(
                 candidate
-                    .property(store, control.root, "row-height")
+                    .property(tree, store, control.root, "row-height")
                     .as_ref(),
             );
             if same_source
@@ -188,7 +191,8 @@ impl BaseRuntime {
                 });
                 continue;
             }
-            let prepared = if same_source && rows.skin.matches(&skin) {
+            let source_changed = !same_source || !rows.skin.matches(&skin);
+            let prepared = if !source_changed {
                 rows.pool.prepare_resident_flush(tree, store)
             } else {
                 rows.pool.prepare_module_reload_with_themes(
@@ -202,7 +206,10 @@ impl BaseRuntime {
                 plans.push(TreeViewPoolReload {
                     control: id,
                     skin,
-                    prepared: ResidentPoolUpdate::Source(prepared),
+                    prepared: ResidentPoolUpdate::Source {
+                        prepared,
+                        source_changed,
+                    },
                 });
             }
         }
@@ -245,7 +252,7 @@ impl BaseRuntime {
                         |name| node.resolve_entry_template(name),
                     );
                     let Some(skin) = skin else {
-                        if !candidate.reloading() || node.read_binding("row-template").is_some() {
+                        if !candidate.reloading() || node.property_is_bound("row-template") {
                             continue;
                         }
                         return Err(BlueprintError::new(
@@ -301,20 +308,14 @@ impl BaseRuntime {
                             };
                             Some(host.measure(tree, None, row_height).offset)
                         })
-                        .unwrap_or_else(|| f64::from(tree.scroll_offset(viewport)[1]));
-                    let measured = tree
-                        .style(viewport)
-                        .filter(|style| style.height == height)
-                        .and_then(|_| tree.scroll_viewport_rect(viewport))
+                        .unwrap_or_else(|| tree.scroll_offset_f64(viewport)[1]);
+                    let measured = (RowHost::resolved_height(tree, viewport) == height)
+                        .then(|| tree.scroll_viewport_rect(viewport))
+                        .flatten()
                         .map(|rect| rect.height);
                     (offset, measured)
                 });
-                let extent = measured
-                    .filter(|&height| height > 0.0)
-                    .unwrap_or(match height {
-                        Length::Px(height) if height > 0.0 => height,
-                        _ => row_height,
-                    });
+                let extent = RowHost::extent(measured, height, row_height);
                 let plan = match plan_tree_window(&axis, offset, f64::from(extent), &skin, &[]) {
                     Ok(plan) => plan,
                     Err(VirtualRowPoolError::Capacity(_)) if !candidate.reloading() => {
@@ -350,8 +351,8 @@ impl BaseRuntime {
             if seeds.is_empty() {
                 seeds.push((
                     None,
-                    [RowKey::default().to_value(), UiValue::from("")],
-                    None,
+                    [UiValue::U64(0), UiValue::from("")],
+                    Some(UiValue::from("")),
                 ));
             }
             if let Some(rows) = old_rows {
@@ -362,17 +363,19 @@ impl BaseRuntime {
                 previous,
                 skin,
                 themes,
+                content.retained_ancestor(),
                 candidate.effective_rtl(tree, store, &content),
                 window,
                 seeds,
             ));
         }
-        for (anchor, previous, skin, themes, rtl, window, seeds) in candidates {
+        for (anchor, previous, skin, themes, container_anchor, rtl, window, seeds) in candidates {
             let pool = Rows::new_pool(mount.presenting_surface(), &skin);
             let prepared = pool
                 .prepare_initial_window(
                     tree,
                     store,
+                    container_anchor,
                     (themes, rtl),
                     seeds.iter().map(|(key, fields, fallback)| {
                         (
@@ -424,10 +427,8 @@ impl BaseRuntime {
                 indices,
             }) = window
             else {
-                if let Some((_, id, host)) = attached
-                    && let Some(view) = self.tree_view(id)
-                {
-                    let pending = PendingSkin::new(tree, store, mount, host, skin, view)
+                if let Some((_, id, host)) = attached {
+                    let pending = PendingSkin::new(tree, store, mount, host, skin)
                         .ok()
                         .map(Box::new);
                     self.tree_view_mut(id)
@@ -455,12 +456,23 @@ impl BaseRuntime {
             tree.node_mut(rows.canvas)
                 .and_then(|mut canvas| {
                     canvas.edit_style(|style| {
-                        style.height = Length::Px(axis.total_size() as f32);
+                        style.h = Some(fret_core::layout::AxisSizing::Fixed(Length::Px(
+                            axis.total_size() as f32,
+                        )));
                     })
                 })
                 .expect("admitted tree canvas");
-            rows.bind_window(tree, &view.model, &axis, view.indentation, indices)
-                .expect("admitted tree row parts");
+            let origin = VirtualAxis::scene_origin(rows.viewport(tree, view.row_height).offset);
+            let geometry: (&VirtualAxis, f64) = (&axis, origin);
+            rows.bind_window(
+                tree,
+                store,
+                &view.model,
+                geometry,
+                view.indentation,
+                indices,
+            )
+            .expect("admitted tree row parts");
             rows.install_owners(tree, &view.model, &mut self.owners, root, id);
             view.rows = Some(rows);
             view.pending_skin = None;
@@ -491,10 +503,16 @@ impl BaseRuntime {
             }
             rows.dirty |= rows.skin.overscan != skin.overscan;
             rows.skin = skin;
-            rows.failed_window = None;
             view.pending_skin = None;
             match prepared {
-                ResidentPoolUpdate::Source(prepared) => {
+                ResidentPoolUpdate::Source {
+                    prepared,
+                    source_changed,
+                } => {
+                    // Reprojecting resident rows does not admit the rejected window.
+                    if source_changed {
+                        rows.failed_window = None;
+                    }
                     rows.pool.publish_module_reload(tree, store, prepared);
                     // The cascade may have rewritten properties owned by the virtual layout.
                     if let Some(axis) = &current_axis {
@@ -505,10 +523,10 @@ impl BaseRuntime {
                             {
                                 let _ = Rows::position_row(
                                     tree,
-                                    row.root(),
+                                    store,
+                                    row,
                                     parts,
-                                    axis,
-                                    visible.index,
+                                    Rows::row_geometry(axis, visible.index, rows.scene_origin),
                                     entry.depth as f32 * view.indentation,
                                 );
                             }
@@ -521,11 +539,20 @@ impl BaseRuntime {
                     string_row_key,
                     axis,
                 } => {
+                    rows.failed_window = None;
                     let previous: SmallVec<[_; 32]> = rows.by_node.keys().copied().collect();
                     rows.pool.publish_window(tree, store, *prepared);
                     rows.string_row_key = string_row_key;
-                    rows.bind_window(tree, &view.model, &axis, view.indentation, indices)
-                        .expect("admitted tree row window");
+                    let geometry: (&VirtualAxis, f64) = (&axis, rows.scene_origin);
+                    rows.bind_window(
+                        tree,
+                        store,
+                        &view.model,
+                        geometry,
+                        view.indentation,
+                        indices,
+                    )
+                    .expect("admitted tree row window");
                     for node in previous
                         .into_iter()
                         .filter(|node| !rows.by_node.contains_key(node))
@@ -555,7 +582,8 @@ impl BaseRuntime {
             .skin_override
             .clone()
             .or_else(|| TreeViewSkin::authored(mount, store, control.root));
-        let (Some(skin), Ok(host)) = (skin, self.tree_view_host(tree, mount, id)) else {
+        let host = self.tree_view_host(tree, mount, id);
+        let (Some(skin), Ok(host)) = (skin, host) else {
             self.retire_tree_view(tree, store, id);
             return;
         };
@@ -569,8 +597,18 @@ impl BaseRuntime {
             if view.rows.as_ref().is_some_and(|rows| !live_host(rows)) {
                 self.retire_tree_view(tree, store, id);
             }
-            if current_skin && let Some(view) = self.tree_view_mut(id) {
-                view.pending_skin = None;
+            if let Some(view) = self.tree_view_mut(id) {
+                if current_skin {
+                    view.pending_skin = None;
+                } else if view
+                    .pending_skin
+                    .as_ref()
+                    .is_none_or(|pending| pending.host != host || !pending.skin.matches(&skin))
+                {
+                    view.pending_skin = PendingSkin::new(tree, store, mount, host, skin)
+                        .ok()
+                        .map(Box::new);
+                }
             }
             return;
         }

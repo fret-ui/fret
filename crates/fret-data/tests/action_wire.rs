@@ -1,24 +1,66 @@
 #![cfg(feature = "source")]
 
-use fret_data::{ActionInterner, ActionWireEnvelope, ActionWireError, ActionWirePayload, UiValue};
+use fret_core::{
+    ChangeSource, CommandDescriptor, EventKind, FocusMode, FrameDiagnosticRecord,
+    FrameDiagnosticSink, FrameStage, InputEvent, KeyCode, KeyStroke, Modifiers, TreeId, UiAction,
+    UiTree, layout::Length,
+};
+use fret_data::{
+    ActionInterner, ActionWireEnvelope, ActionWireError, ActionWirePayload, DataStore, UiValue,
+    parse_blueprint,
+    runtime::{BundleMountOptions, FretBundle, MountedBundle},
+};
 
 #[test]
-fn typed_payload_shapes_and_nested_unsigned_maps_round_trip() {
+fn absent_actions_round_trip_against_the_host_bus() {
     let module = fret_data::parse_blueprint(
-        "@fret(1)\naction ping() = \"host.ping\"\naction note(String?)\n\
-         action count(stats: Map<Map<u64?>>, delta: Int)\n",
+        "@fret(1)\naction ping() = \"host.ping\"\nexport component Main() { row }",
     )
     .unwrap()
     .compile(&[])
     .unwrap();
+    let descriptor = module.action_descriptor("host.ping").unwrap();
+    assert_eq!(descriptor.payload_layout_hash, 0);
+    assert_eq!(descriptor.payload_byte_size, 0);
+    let json = r#"{"action":"host.ping","payload":"absent"}"#;
+    let envelope = ActionWireEnvelope::from_json_with_schema(json, &module).unwrap();
+    assert_eq!(envelope.payload, ActionWirePayload::NoPayload);
     let mut actions = ActionInterner::default();
+    let id = actions.intern("host.ping");
+    assert_eq!(
+        ActionWireEnvelope::from_action_with_schema(&actions, id, None, &module).unwrap(),
+        envelope
+    );
+    assert_eq!(envelope.to_json_with_schema(&module).unwrap(), json);
+    assert!(
+        ActionWireEnvelope::from_json_with_schema(
+            r#"{"action":"host.ping","payload":{"value":null}}"#,
+            &module
+        )
+        .is_err()
+    );
+}
 
+#[test]
+fn typed_action_layouts_are_published_and_wire_values_keep_exact_payloads() {
+    let module = fret_data::parse_blueprint(
+        r#"@fret(1)
+struct Counters { total: u64, unseen: u64? }
+struct Stats { counters: Counters }
+action note(String?)
+action count(stats: Stats, delta: Int)
+export component Main() { row }
+"#,
+    )
+    .unwrap()
+    .compile(&[])
+    .unwrap();
+    let note = module.action_descriptor("note").unwrap();
+    let count = module.action_descriptor("count").unwrap();
+    assert_ne!(note.payload_layout_hash, 0);
+    assert_ne!(count.payload_layout_hash, note.payload_layout_hash);
+    let mut actions = ActionInterner::default();
     for (id, payload, json) in [
-        (
-            "host.ping",
-            ActionWirePayload::NoPayload,
-            r#"{"action":"host.ping","payload":"absent"}"#,
-        ),
         (
             "note",
             ActionWirePayload::Payload(UiValue::Null),
@@ -30,7 +72,7 @@ fn typed_payload_shapes_and_nested_unsigned_maps_round_trip() {
             r#"{"action":"note","payload":{"value":""}}"#,
         ),
     ] {
-        let envelope = ActionWireEnvelope::from_json_with_schema(json, &module).unwrap();
+        let envelope = ActionWireEnvelope::from_json(json).unwrap();
         let id = actions.intern(id);
         let runtime_payload = match &payload {
             ActionWirePayload::NoPayload => None,
@@ -39,28 +81,25 @@ fn typed_payload_shapes_and_nested_unsigned_maps_round_trip() {
         };
         assert_eq!(envelope.payload, payload);
         assert_eq!(
-            ActionWireEnvelope::from_action_with_schema(&actions, id, runtime_payload, &module)
-                .unwrap(),
+            ActionWireEnvelope::from_action(&actions, id, runtime_payload).unwrap(),
             envelope,
         );
-        assert_eq!(envelope.to_json_with_schema(&module).unwrap(), json);
+        assert_eq!(envelope.to_json().unwrap(), json);
     }
 
-    let json = r#"{"action":"count","payload":{"fields":{"delta":-9223372036854775808,"stats":{"$u64":{"$u64":{"$u64":"18446744073709551615"},"unseen":null}}}}}"#;
-    let envelope = ActionWireEnvelope::from_json_with_schema(json, &module).unwrap();
+    let json = r#"{"action":"count","payload":{"fields":{"delta":-9223372036854775808,"stats":{"counters":{"total":{"$u64":"18446744073709551615"},"unseen":null}}}}}"#;
+    let envelope = ActionWireEnvelope::from_json(json).unwrap();
     let ActionWirePayload::Fields(fields) = &envelope.payload else {
         panic!("expected named fields");
     };
     assert_eq!(fields["delta"], UiValue::I64(i64::MIN));
-    let map = fields["stats"].as_object().unwrap()["$u64"]
+    let counters = fields["stats"].as_object().unwrap()["counters"]
         .as_object()
         .unwrap();
-    assert_eq!(map["$u64"], UiValue::U64(u64::MAX));
-    assert_eq!(map["unseen"], UiValue::Null);
-    assert_eq!(envelope.to_json_with_schema(&module).unwrap(), json);
-
+    assert_eq!(counters["total"], UiValue::U64(u64::MAX));
+    assert_eq!(counters["unseen"], UiValue::Null);
+    assert_eq!(envelope.to_json().unwrap(), json);
     for malformed in [
-        "18446744073709551615",
         r#"{"$u64":"+1"}"#,
         r#"{"$u64":"-0"}"#,
         r#"{"$u64":"01"}"#,
@@ -69,66 +108,40 @@ fn typed_payload_shapes_and_nested_unsigned_maps_round_trip() {
         r#"{"$u64":"18446744073709551616"}"#,
     ] {
         let invalid = json.replace(r#"{"$u64":"18446744073709551615"}"#, malformed);
-        assert!(ActionWireEnvelope::from_json_with_schema(&invalid, &module).is_err());
-    }
-    for (id, payload) in [
-        ("note", r#""absent""#),
-        ("host.ping", r#"{"value":null}"#),
-        ("count", r#"{"value":{"delta":0,"stats":{}}}"#),
-        ("count", r#"{"fields":{"delta":0}}"#),
-    ] {
-        let json = format!(r#"{{"action":"{id}","payload":{payload}}}"#);
-        assert!(ActionWireEnvelope::from_json_with_schema(&json, &module).is_err());
+        assert!(ActionWireEnvelope::from_json(&invalid).is_err());
     }
 }
 
+const LEGAL: &str = r#"{"action":"batch","payload":{"fields":{"id":{"$u64":"18446744073709551615"},"values":{"visible":[-9007199254740991,9007199254740991]}}}}"#;
+const UNSAFE_INTEGERS: [&str; 3] = [
+    "9007199254740992",
+    "-9007199254740992",
+    "9223372036854775807",
+];
+
 #[test]
-fn js_safe_wire_checks_signed_integers_recursively_in_both_directions() {
-    let module =
-        fret_data::parse_blueprint("@fret(1)\naction batch(values: Map<List<Int>>, id: u64)")
-            .unwrap()
-            .compile(&[])
-            .unwrap();
-    let legal = r#"{"action":"batch","payload":{"fields":{"id":{"$u64":"18446744073709551615"},"values":{"visible":[-9007199254740991,9007199254740991]}}}}"#;
-    let envelope = ActionWireEnvelope::from_js_safe_json_with_schema(legal, &module).unwrap();
-    assert_eq!(
-        envelope.to_js_safe_json_with_schema(&module).unwrap(),
-        legal
-    );
-    assert_eq!(
-        ActionWireEnvelope::from_js_safe_json(legal).unwrap(),
-        envelope
-    );
-    assert_eq!(envelope.to_js_safe_json().unwrap(), legal);
-
-    for integer in [
-        "9007199254740992",
-        "-9007199254740992",
-        "9223372036854775807",
-    ] {
-        let json = legal.replace("9007199254740991]", &format!("{integer}]"));
-        let exact = ActionWireEnvelope::from_json_with_schema(&json, &module).unwrap();
-        assert_eq!(exact.to_json_with_schema(&module).unwrap(), json);
-        for result in [
-            ActionWireEnvelope::from_js_safe_json(&json),
-            ActionWireEnvelope::from_js_safe_json_with_schema(&json, &module),
-        ] {
-            assert!(
-                matches!(result, Err(ActionWireError::UnsafeJsInteger)),
-                "{json}"
-            );
-        }
-        for result in [
-            exact.to_js_safe_json(),
-            exact.to_js_safe_json_with_schema(&module),
-        ] {
-            assert!(
-                matches!(result, Err(ActionWireError::UnsafeJsInteger)),
-                "{json}"
-            );
-        }
+fn js_safe_wire_checks_dynamic_values_in_both_directions() {
+    let envelope = ActionWireEnvelope::from_js_safe_json(LEGAL).unwrap();
+    assert_eq!(envelope.to_js_safe_json().unwrap(), LEGAL);
+    for integer in UNSAFE_INTEGERS {
+        let json = LEGAL.replace("9007199254740991]", &format!("{integer}]"));
+        let exact = ActionWireEnvelope::from_json(&json).unwrap();
+        assert_eq!(exact.to_json().unwrap(), json);
+        assert!(
+            matches!(
+                ActionWireEnvelope::from_js_safe_json(&json),
+                Err(ActionWireError::UnsafeJsInteger)
+            ),
+            "{json}"
+        );
+        assert!(
+            matches!(
+                exact.to_js_safe_json(),
+                Err(ActionWireError::UnsafeJsInteger)
+            ),
+            "{json}"
+        );
     }
-
     let overflow = r#"{"action":"dynamic","payload":{"value":[9223372036854775809]}}"#;
     assert!(matches!(
         ActionWireEnvelope::from_js_safe_json(overflow),
@@ -141,4 +154,287 @@ fn js_safe_wire_checks_signed_integers_recursively_in_both_directions() {
         native
     );
     assert_eq!(native.to_js_safe_json().unwrap(), native.to_json().unwrap());
+}
+
+fn list(values: impl IntoIterator<Item = UiValue>) -> UiValue {
+    UiValue::List(values.into_iter().collect())
+}
+
+fn action_payloads(
+    tree: &mut UiTree,
+    store: &mut DataStore,
+    mount: &mut MountedBundle,
+) -> Vec<(String, Option<UiValue>)> {
+    store
+        .publish_frame_with_bundles(tree, [], [mount])
+        .unwrap()
+        .into_actions()
+        .map(|event| match event {
+            UiAction::Trigger {
+                action, payload, ..
+            } => (
+                store.action_interner().resolve(action).unwrap().into(),
+                payload,
+            ),
+            _ => panic!("expected an action trigger: {event:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn live_bundle_nested_size_without_record_fields() {
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Faults(Mutex<Vec<FrameDiagnosticRecord>>);
+
+    impl FrameDiagnosticSink for Faults {
+        fn on_stage_boundary(
+            &self,
+            _: TreeId,
+            _: u64,
+            _: FrameStage,
+            records: &[FrameDiagnosticRecord],
+        ) {
+            self.0.lock().unwrap().extend(
+                records
+                    .iter()
+                    .copied()
+                    .filter(|record| matches!(record, FrameDiagnosticRecord::Fault { .. })),
+            );
+        }
+    }
+
+    let source = r#"@fret(1)
+struct Bounds { width: Size, offset: Length }
+enum Resize { Track(Bounds), Named(bounds: Bounds, height: Size?) }
+action bounds(Bounds)
+action resize(Resize)
+action batch(List<Bounds?>)
+action pair((Size, Length))
+action finished()
+export component Main() {
+    state width: Size = WIDTH
+    button &send {
+        on click => {
+            let value: Bounds = { width: width, offset: 24px }
+            emit bounds(value)
+            emit resize(.Track(value))
+            emit resize(.Named(bounds: value, height: width))
+            emit batch([null, value])
+            emit pair((width, 24px))
+            emit finished()
+        }
+    }
+}
+"#;
+    for (sizing, expected) in [
+        ("24px", Some(Length::Px(24.0))),
+        (".auto", Some(Length::Auto)),
+        (".fit", None),
+        ("fr(1)", None),
+        ("flex_fit(1)", None),
+        ("clamp(12px, 24px, 60px)", None),
+    ] {
+        let source = source.replace("WIDTH", sizing);
+        let bundle = FretBundle::compile_single_module(&source).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let faults = Arc::new(Faults::default());
+        tree.set_diagnostic_sink(Some(faults.clone()));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions {
+                    actions: &["bounds", "resize", "batch", "pair", "finished"],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let send = mount.named_node("send").unwrap();
+        assert!(tree.trigger(send, &EventKind::Click, ChangeSource::Programmatic));
+        let mut expected_actions = Vec::new();
+        if let Some(width) = expected {
+            let width = UiValue::Length(width);
+            let offset = UiValue::Length(Length::Px(24.0));
+            let bounds = list([width.clone(), offset.clone()]);
+            expected_actions.extend([
+                ("bounds".into(), Some(bounds.clone())),
+                (
+                    "resize".into(),
+                    Some(list([UiValue::U64(0), bounds.clone()])),
+                ),
+                (
+                    "resize".into(),
+                    Some(list([
+                        UiValue::U64(1),
+                        list([bounds.clone(), width.clone()]),
+                    ])),
+                ),
+                ("batch".into(), Some(list([UiValue::Null, bounds]))),
+                ("pair".into(), Some(list([width, offset]))),
+            ]);
+        }
+        expected_actions.push(("finished".into(), None));
+        assert_eq!(
+            action_payloads(&mut tree, &mut store, &mut mount),
+            expected_actions,
+            "{sizing}"
+        );
+        let expected_faults = if expected.is_some() {
+            &[][..]
+        } else {
+            &[
+                "value",
+                ".Track(value)",
+                ".Named(bounds: value, height: width)",
+                "[null, value]",
+                "(width, 24px)",
+            ][..]
+        };
+        assert!(action_payloads(&mut tree, &mut store, &mut mount).is_empty());
+        tree.flush_diagnostics(1, FrameStage::Publication);
+        let records = faults.0.lock().unwrap();
+        assert_eq!(records.len(), expected_faults.len(), "{sizing}");
+        for (record, expression) in records.iter().zip(expected_faults) {
+            let FrameDiagnosticRecord::Fault {
+                node,
+                span: Some(span),
+                message,
+                ..
+            } = record
+            else {
+                panic!("expected an expression fault with a source span: {record:?}");
+            };
+            assert_eq!(*node, send);
+            assert_eq!(*message, "expression value has an incompatible type");
+            assert_eq!(span.file_id, 0);
+            assert_eq!(
+                source[span.start..span.start + span.len].trim(),
+                *expression
+            );
+        }
+    }
+}
+
+#[test]
+fn shortcut_and_emit_share_size_projection() {
+    let cases = [
+        ("pixels", "resize(24px)", "resize", Some(Length::Px(24.0))),
+        ("auto", "resize(.auto)", "resize", Some(Length::Auto)),
+        ("fit", "resize(37px)", "resize", None),
+        (
+            "nested_pixels",
+            "adjust(bounds: { width: 24px })",
+            "adjust",
+            Some(Length::Px(24.0)),
+        ),
+        (
+            "nested_auto",
+            "adjust(bounds: { width: .auto })",
+            "adjust",
+            Some(Length::Auto),
+        ),
+        (
+            "nested_fit",
+            "adjust(bounds: { width: 37px })",
+            "adjust",
+            None,
+        ),
+    ];
+    let mut source = String::from(
+        "@fret(1)\nstruct Bounds { width: Size }\naction resize(Size)\naction adjust(bounds: Bounds)\nkeymap {\n",
+    );
+    use std::fmt::Write as _;
+    for (index, (_, call, ..)) in cases.iter().enumerate() {
+        writeln!(source, "    @shortcut(\"F{}\", {call})", index + 1).unwrap();
+    }
+    source.push_str("}\nexport component Main() { col {\n");
+    for (handle, call, ..) in cases {
+        writeln!(source, "    button &{handle} {{ on click => emit {call} }}").unwrap();
+    }
+    source.push_str("} }\n");
+    let bundle = bundle_with_legacy_fit_shortcuts(&source);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                actions: &["resize", "adjust"],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    for name in ["resize", "adjust"] {
+        let action = store.action_interner_mut().intern(name);
+        tree.commands_mut()
+            .register(CommandDescriptor::new(action, name));
+    }
+    for (index, (handle, _, action, length)) in cases.into_iter().enumerate() {
+        let button = mount.named_node(handle).unwrap();
+        tree.set_control_focus_mode(button, Some(FocusMode::All));
+        assert!(tree.set_focus_in(mount.root(), button));
+        assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Programmatic));
+        let click = action_payloads(&mut tree, &mut store, &mut mount);
+        let key = tree.dispatch(
+            mount.root(),
+            InputEvent::KeyDown {
+                stroke: KeyStroke::logical(
+                    KeyCode::Function(index as u8 + 1),
+                    Modifiers::default(),
+                ),
+                repeat: false,
+            },
+            Default::default(),
+        );
+        let shortcut = action_payloads(&mut tree, &mut store, &mut mount);
+        let expected = length.map(|length| {
+            let value = UiValue::Length(length);
+            let payload = if action == "adjust" {
+                UiValue::from(std::collections::BTreeMap::from([(
+                    "bounds".into(),
+                    list([value]),
+                )]))
+            } else {
+                value
+            };
+            (action.into(), Some(payload))
+        });
+        assert_eq!(key.consumed, expected.is_some(), "{handle}");
+        assert_eq!(click, expected.into_iter().collect::<Vec<_>>(), "{handle}");
+        assert_eq!(shortcut, click, "{handle}");
+    }
+}
+
+fn bundle_with_legacy_fit_shortcuts(source: &str) -> FretBundle {
+    use fret_loader::{
+        DOMAIN_CONTENT, LEN_TAG_PX, SafeBytes, SectionKind, TY_SIZE_SPEC_ID, blake3_128_domain,
+    };
+
+    // Model a bundle emitted before source validation by replacing the marked Size constants.
+    let module = parse_blueprint(source).unwrap().compile(&[]).unwrap();
+    let mut bytes = module.fretb_bytes().unwrap().to_vec();
+    let profile = Default::default();
+    let bundle = FretBundle::from_fretb(&bytes, &profile).unwrap();
+    let entry = bundle.section_entry(SectionKind::StringAndSymPool).unwrap();
+    let symbols = SafeBytes(entry.slice(&bytes).unwrap());
+    let count = |offset| symbols.u32_le(offset).unwrap() as usize;
+    let start = entry.byte_offset as usize + 32 + 8 * count(0) + count(4) + 4 * count(8);
+    let end = start + 24 * count(12);
+    let marker = (u64::from(LEN_TAG_PX) << 32) | u64::from(37_f32.to_bits());
+    let mut replaced = 0;
+    for constant in bytes[start..end].as_chunks_mut::<24>().0 {
+        let row = SafeBytes(constant);
+        if row.u16_le(0) == Some(TY_SIZE_SPEC_ID) && row.u64_le(8) == Some(marker) {
+            constant[8..16].copy_from_slice(&(1_u64 << 32).to_le_bytes());
+            replaced += 1;
+        }
+    }
+    assert!(replaced > 0);
+    let digest = blake3_128_domain(DOMAIN_CONTENT, &bytes[..48], &bytes[64..]);
+    bytes[48..64].copy_from_slice(&digest);
+    FretBundle::from_fretb(&bytes, &profile).unwrap()
 }

@@ -3648,7 +3648,7 @@ dependencies = [
 
 [[package]]
 name = "fret-a11y"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "accesskit 0.25.2",
  "fret-core",
@@ -3657,7 +3657,7 @@ dependencies = [
 
 [[package]]
 name = "fret-base"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-core",
  "fret-data",
@@ -3671,7 +3671,7 @@ dependencies = [
 
 [[package]]
 name = "fret-bench"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_consumer",
@@ -3683,10 +3683,12 @@ dependencies = [
  "fret-a11y",
  "fret-base",
  "fret-canvas",
+ "fret-compiler",
  "fret-core",
  "fret-cpu",
  "fret-data",
  "fret-game",
+ "fret-loader",
  "fret-render",
  "fret-wgpu",
  "gpui",
@@ -3704,15 +3706,26 @@ dependencies = [
 
 [[package]]
 name = "fret-canvas"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-core",
  "fret-render",
 ]
 
 [[package]]
+name = "fret-compiler"
+version = "0.1.0"
+dependencies = [
+ "fret-loader",
+ "fret-syntax",
+ "rustc-hash 2.1.4",
+ "serde",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
 name = "fret-core"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "fret-render",
@@ -3720,10 +3733,10 @@ dependencies = [
  "parley 0.14.0",
  "rustc-hash 2.1.4",
  "serde",
+ "skrifa 0.50.0",
  "slotmap",
  "smallvec",
  "smol_str 0.3.7",
- "swash",
  "taffy 0.16.1",
  "thiserror 2.0.21",
  "unicode-segmentation",
@@ -3731,18 +3744,19 @@ dependencies = [
 
 [[package]]
 name = "fret-cpu"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "fret-render",
  "rustc-hash 2.1.4",
- "swash",
 ]
 
 [[package]]
 name = "fret-data"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
+ "fret-compiler",
  "fret-core",
+ "fret-loader",
  "fret-render",
  "fret-syntax",
  "rustc-hash 2.1.4",
@@ -3755,7 +3769,7 @@ dependencies = [
 
 [[package]]
 name = "fret-game"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "fret-base",
@@ -3769,29 +3783,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "fret-loader"
+version = "0.1.0"
+
+[[package]]
 name = "fret-render"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "png 0.18.1",
  "serde",
  "skrifa 0.50.0",
  "smallvec",
- "swash",
+ "zeno",
 ]
 
 [[package]]
 name = "fret-syntax"
-version = "0.2.0"
+version = "0.1.0"
 
 [[package]]
 name = "fret-wgpu"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "etagere 0.3.1",
  "fret-render",
  "rustc-hash 2.1.4",
- "swash",
  "thiserror 2.0.21",
  "wgpu",
 ]

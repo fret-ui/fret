@@ -16,13 +16,13 @@ use fret_dockspace::{
     paint_surface,
 };
 
-const SURFACE: SurfaceId = SurfaceId::new(1);
-const INSPECTOR: ItemId = ItemId::new(1);
-const OUTLINER: ItemId = ItemId::new(2);
-const VIEWPORT: ItemId = ItemId::new(3);
-const TIMELINE: ItemId = ItemId::new(4);
-const CONSOLE: ItemId = ItemId::new(5);
-const ASSETS: ItemId = ItemId::new(6);
+const SURFACE: SurfaceId = SurfaceId::const_new::<1>();
+const INSPECTOR: ItemId = ItemId::const_new::<1>();
+const OUTLINER: ItemId = ItemId::const_new::<2>();
+const VIEWPORT: ItemId = ItemId::const_new::<3>();
+const TIMELINE: ItemId = ItemId::const_new::<4>();
+const CONSOLE: ItemId = ItemId::const_new::<5>();
+const ASSETS: ItemId = ItemId::const_new::<6>();
 
 #[derive(Default)]
 struct InvariantPainter {
@@ -125,7 +125,7 @@ fn make_dock() -> Dockspace {
     let layout = DockLayout::new([DockSurface::new(
         SURFACE,
         DockRoot::new(
-            RootId::new(1),
+            RootId::const_new::<1>(),
             DockNode::split(
                 Axis::Horizontal,
                 [

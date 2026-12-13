@@ -1,6 +1,7 @@
 //! Native Parley text layout and per-node caches for measurement and drawing.
 
 mod bidi;
+mod buffer;
 mod cache;
 mod edit;
 mod effect;
@@ -11,11 +12,12 @@ mod ime;
 mod reveal;
 mod rich;
 mod semantics;
+mod session;
 mod style;
 mod typography;
 mod whitespace;
 
-pub use cache::{CjkLocale, GlyphFont, TextLayoutCache};
+pub use cache::{CjkLocale, FullTextMetrics, GlyphFont, TextLayoutCache};
 pub use effect::{TextEffect, TextModifierRange, TextModifierUnit};
 pub use geometry::Caret;
 pub use ime::{EnterKeyHint, ImeCommitStamp, ImePurpose, ImeQuery, InputMode, Utf16Range};
@@ -49,6 +51,7 @@ pub use parley::{
     Affinity, Alignment, FontData, FontStyle, FontWeight, GenericFamily, InlineBox, LineHeight,
     OverflowWrap, VerticalAlign, WordBreak,
 };
+pub(crate) use session::TextInputStamp;
 pub use typography::{TextOverflow, WhiteSpace};
 
 #[derive(Clone, Copy, Debug)]
@@ -76,6 +79,8 @@ records! {
         pub weight: Option<FontWeight>,
         /// Font size override in logical pixels.
         pub size: Option<f32>,
+        /// Extra horizontal tracking between glyphs in logical pixels.
+        pub letter_spacing: Option<f32>,
         /// Draws a line below glyphs in the span.
         pub underline: bool,
         /// Draws a line through glyphs in the span.
@@ -154,29 +159,24 @@ pub enum TextContent<'a> {
     /// Shared rich text with spans and inline boxes.
     Rich(&'a Arc<RichText>),
 }
+
+impl<'a> TextContent<'a> {
+    /// Borrows the UTF-8 text in a plain or rich display value.
+    pub fn as_str(self) -> &'a str {
+        match self {
+            Self::Plain(text) => text,
+            Self::Rich(rich) => &rich.text,
+        }
+    }
+}
 impl<'a> From<&'a str> for TextContent<'a> {
     fn from(text: &'a str) -> Self {
         Self::Plain(text)
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Brush {
-    color: Option<Color>,
-    overline: bool,
-    decoration_color: Option<Color>,
-    background_color: Option<Color>,
-}
-
-impl Brush {
-    fn color(color: Color) -> Self {
-        Self {
-            color: Some(color),
-            ..Self::default()
-        }
-    }
-}
-
+// Parley retains glyph geometry. Span ink is resolved against its clusters at paint time.
+type Brush = ();
 type TextLayout = Layout<Brush>;
 
 // Declare each field, its default, and any conversion between authored and cached styles.
@@ -395,6 +395,8 @@ impl ResolvedTextStyle<'_> {
             self.word_spacing = 0.0;
         }
         self = self.for_measurement();
+        self.stroke = None;
+        self.shadow = None;
         self.visible_chars = None;
         self.visible_ratio = None;
         self.visible_chars_mode = VisibleCharsMode::AfterShaping;
@@ -402,6 +404,7 @@ impl ResolvedTextStyle<'_> {
     }
 
     fn for_measurement(mut self) -> Self {
+        self.decoration.color = None;
         self.caret_color = None;
         self.selection_color = None;
         self.placeholder_color = None;
@@ -460,30 +463,23 @@ records! {
     #[derive(Clone, Copy, PartialEq, Eq)]
     struct RevisionRange { editor_incarnation: u64, doc_revision: DocRevision, start: usize, end: usize }
     #[derive()]
-    struct Composition { owned: ime::ImeRange, replaced: SmolStr, selection: history::EditSelection }
+    struct Composition { owned: ime::ImeRange, replaced: buffer::EditBuffer, selection: history::EditSelection }
     #[derive()]
     struct TextDocument {
-        draft: SmolStr, selection: history::EditSelection, revision: DocRevision,
+        draft: buffer::EditBuffer, selection: history::EditSelection, revision: DocRevision,
         content_revision: u64, composition: Option<Composition>, history: history::EditHistory,
+        share_source: bool,
     }
     #[derive()]
     /// Sparse editor state. Offsets in the draft are UTF-8 byte indices.
     pub struct TextEditState {
         document: TextDocument, occupant_epoch: OccupantEpoch, editor_incarnation: u64,
-        config: Option<TextEditConfig>, original: Option<SmolStr>,
-        pending_change_echoes: std::collections::VecDeque<SmolStr>,
+        config: Option<TextEditConfig>, session: Option<session::EditorSession>, caret_elapsed: f32,
+        pending_change_echoes: std::collections::VecDeque<buffer::EditBuffer>,
         selectable: bool, selection_gesture: Option<SelectionGesture>,
         preferred_x: Option<f32>, published: bool, viewport: EditViewport,
         ime_commit: ime::ImeCommitState, ime_epoch: u64, text_run_epoch: u64,
-        secret_baseline: Option<SecretBaseline>,
-    }
-}
-
-struct SecretBaseline(SmolStr);
-
-impl std::fmt::Debug for SecretBaseline {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("<secret baseline>")
+        secret_baseline: Option<buffer::EditBuffer>,
     }
 }
 

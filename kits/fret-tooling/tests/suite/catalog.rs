@@ -1,14 +1,223 @@
 use fret_data::schema::{DescriptorCatalog, PortPhase, TagDescriptor};
 use fret_tooling::{
-    standard_tags,
+    ProjectSchema, project_symbol_docs,
     {
         catalog::{
-            TagResolveError, TagScope, canonical_descriptor_property, load_descriptor_catalog_json,
-            merge_descriptor_catalogs, presence_port, standard_descriptor_catalog,
+            ProjectCatalog, TagResolveError, TagScope, canonical_descriptor_property,
+            load_descriptor_catalog_json, merge_descriptor_catalogs, presence_port,
+            standard_descriptor_catalog,
         },
         docs::{minimal_skin, symbol_docs},
     },
 };
+
+#[test]
+fn project_catalog_accepts_manifest_references_and_an_explicit_override() {
+    use fret_tooling::catalog::ProjectCatalog;
+    use std::{io, path::Path};
+
+    let manifest = r#"[package]
+name = "catalog_fixture"
+version = "1.0.0"
+role = "app"
+entry = "src/main.fret"
+[controls]
+catalog = "controls/scrubber.fret-controls.json"
+"#;
+    assert_eq!(
+        fret_tooling::project::read_manifest(manifest)
+            .unwrap()
+            .controls
+            .unwrap()
+            .catalog,
+        "controls/scrubber.fret-controls.json",
+    );
+    let load = |explicit: Option<&Path>| {
+        ProjectCatalog::load(
+            Some(Path::new("project/fret.toml")),
+            explicit,
+            |path| match path.to_string_lossy().replace('\\', "/").as_str() {
+                "project/fret.toml" => Ok(manifest.to_owned()),
+                "project/controls/scrubber.fret-controls.json" => Ok(scrubber_json().to_owned()),
+                "replacement.json" => Ok(scrubber_json().replace("Scrubber", "JogDial")),
+                _ => Err(io::ErrorKind::NotFound.into()),
+            },
+        )
+    };
+    let catalog = load(None).unwrap();
+    assert!(catalog.descriptors().get("timeline", "Scrubber").is_some());
+    assert_eq!(
+        TagScope::default()
+            .resolve(catalog.descriptors(), "headless::Scrubber")
+            .unwrap()
+            .unwrap()
+            .key,
+        "Scrubber"
+    );
+    let replacement = load(Some(Path::new("replacement.json"))).unwrap();
+    assert!(
+        replacement
+            .descriptors()
+            .get("timeline", "Scrubber")
+            .is_none()
+    );
+    assert!(
+        replacement
+            .descriptors()
+            .get("timeline", "JogDial")
+            .is_some()
+    );
+    assert!(
+        replacement
+            .tags()
+            .iter()
+            .any(|tag| tag.tag == "base_button")
+    );
+}
+
+#[test]
+fn project_schema_keeps_the_exact_authoring_descriptor() {
+    use fret_tooling::catalog::ProjectCatalog;
+    use serde_json::{Value, json};
+    use std::path::Path;
+
+    let source = scrubber_json()
+        .replace(
+            r#""port":"visibility","forward":true"#,
+            r#""port":"visibility","forward":true,"aliases":["shown"]"#,
+        )
+        .replace(
+            r#""properties": ["#,
+            r#""properties": [{"key":"samples","type":"List<Number>","nullable":true,"modes":["fixed"],"forward":false,"default":[0.25,0.75],"effects":["control"]},"#,
+        );
+    let project = ProjectCatalog::load(None, Some(Path::new("controls.json")), |_| {
+        Ok(source.clone())
+    })
+    .unwrap();
+    let schema = ProjectSchema::with_catalog(project.tags(), project.descriptors());
+    let descriptor = project.descriptors().get("timeline", "Scrubber").unwrap();
+    let wire: Value = serde_json::from_str(&schema.to_json().unwrap()).unwrap();
+    let tag = wire["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tag| tag["package"] == "timeline" && tag["name"] == "Scrubber")
+        .unwrap();
+    assert_eq!(tag["digest"], descriptor.digest());
+    let prop = |name: &str| {
+        tag["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|prop| prop["name"] == name)
+            .unwrap()
+    };
+    let samples = prop("samples");
+    assert_eq!(samples["type"], "List<Number>");
+    assert_eq!(samples["kind"], samples["type"]);
+    assert_eq!(samples["nullable"], true);
+    assert_eq!(samples["modes"], json!(["fixed"]));
+    assert_eq!(samples["default"], json!([0.25, 0.75]));
+    assert_eq!(prop("visible")["aliases"], json!(["shown"]));
+    assert_eq!(
+        project_symbol_docs(&schema, "timeline::Scrubber.shown", project.tags()).as_deref(),
+        Some("visible (Bool)\n"),
+    );
+}
+
+#[test]
+fn project_catalog_rejects_malformed_content_and_controller_collisions() {
+    use fret_tooling::catalog::ProjectCatalog;
+    use std::path::Path;
+
+    let path = Path::new("catalog.json");
+    for (contents, expected) in [
+        ("[false]".to_owned(), "invalid"),
+        (
+            scrubber_json().replace("Scrubber", "Button"),
+            "conflicts with runtime registration",
+        ),
+    ] {
+        let error = ProjectCatalog::load(None, Some(path), |_| Ok(contents.clone())).unwrap_err();
+        assert_eq!(error.path, path);
+        assert!(error.message.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn catalog_snapshots_preserve_types_and_survive_many_hot_edits() {
+    use fret_data::schema::{PropertyCoercion, PropertyCoercionDescriptor};
+    use std::path::Path;
+
+    let mut contract = scrubber();
+    let mut property = contract.properties[1].clone();
+    for (key, kind) in [
+        ("custom-label", "String"),
+        ("dial_rotation", "Angle"),
+        ("settle", "Duration"),
+        ("settle_ms", "Number"),
+        ("glyph", "Asset"),
+        ("increment", "Increment"),
+    ] {
+        property.key = key.into();
+        property.kind = kind.into();
+        contract.properties.push(property.clone());
+    }
+    let variant = serde_json::json!({
+        "id": "Increment", "kind": "enum", "cases": [{"name": "fine"}, {"name": "coarse"}]
+    });
+    contract
+        .variants
+        .push(serde_json::from_value(variant).unwrap());
+    let event = serde_json::json!({
+        "key": "commit", "owner": "root", "payload": {"kind": "fields", "fields": [
+            {"name": "value", "type": "Number", "nullable": false},
+            {"name": "from_drag", "type": "Bool", "nullable": false}
+        ]}
+    });
+    contract.events.push(serde_json::from_value(event).unwrap());
+    contract
+        .property_coercions
+        .push(PropertyCoercionDescriptor {
+            property: "settle".into(),
+            runtime: "settle_ms".into(),
+            conversion: PropertyCoercion::DurationToMs,
+        });
+
+    let project = |contract: &TagDescriptor| {
+        ProjectCatalog::load(None, Some(Path::new("controls.json")), |_| {
+            Ok(contract.canonical_json())
+        })
+        .unwrap()
+    };
+    let original = project(&contract);
+    let descriptor = original.descriptors().get("timeline", "Scrubber").unwrap();
+    assert_eq!(
+        descriptor
+            .properties
+            .iter()
+            .find(|prop| prop.key == "custom-label")
+            .unwrap()
+            .kind,
+        "String"
+    );
+    let mut changed = contract.clone();
+    for index in 0..1025 {
+        changed.key = format!("Scrubber{index}");
+        let edited = project(&changed);
+        let reloaded = edited.descriptors().get("timeline", &changed.key).unwrap();
+        assert_eq!(reloaded.canonical_json(), changed.canonical_json());
+        assert!(
+            edited
+                .descriptors()
+                .get("timeline", &changed.key.to_ascii_lowercase())
+                .is_none()
+        );
+        assert!(edited.descriptors().get("timeline", "Scrubber").is_none());
+    }
+    assert_eq!(descriptor.key, "Scrubber");
+    assert_eq!(descriptor.canonical_json(), contract.canonical_json());
+}
 
 fn scrubber_json() -> &'static str {
     include_str!("../fixtures/scrubber.json")
@@ -22,11 +231,11 @@ fn scrubber() -> TagDescriptor {
 fn standard_catalog_covers_all_tags_and_keeps_runtime_contracts() {
     let catalog = standard_descriptor_catalog();
     let scope = TagScope::default();
-    for spec in standard_tags() {
+    for spec in ProjectCatalog::default().tags() {
         let tag = scope.resolve(&catalog, spec.tag).unwrap().unwrap();
         if let Some(expected) = spec.authoring_descriptor() {
             assert_eq!(tag, &expected);
-            catalog.validate_runtime(&spec, &tag.package).unwrap();
+            catalog.validate_runtime(spec, &tag.package).unwrap();
         }
     }
     for tag in catalog.iter().chain(std::iter::once(&scrubber())) {
@@ -269,15 +478,12 @@ fn scrubber_docs_and_skin_are_driven_by_the_descriptor() {
         canonical_descriptor_property(tag, "shown").unwrap().key,
         "visible"
     );
-    assert_eq!(
-        canonical_descriptor_property(tag, "bg").unwrap().key,
-        "background"
-    );
+    assert_eq!(canonical_descriptor_property(tag, "bg").unwrap().key, "bg");
     assert_eq!(presence_port(tag).unwrap().phase, PortPhase::Presence);
     let skin = minimal_skin(tag).unwrap();
-    assert!(skin.contains("default-visible: true"));
-    assert!(skin.contains("box @part(track)"));
-    assert!(!skin.contains("@part(marker)"));
+    assert!(skin.contains("default_visible: true"));
+    assert!(skin.contains("col as part track"));
+    assert!(!skin.contains("as part marker"));
     assert!(fret_syntax::parse(&skin).is_ok());
     let docs = symbol_docs(tag);
     for item in [
@@ -298,7 +504,7 @@ fn scrubber_docs_and_skin_are_driven_by_the_descriptor() {
     assert!(
         !minimal_skin(&ordinary)
             .unwrap()
-            .contains("default-visible: true")
+            .contains("default_visible: true")
     );
 }
 
@@ -309,9 +515,11 @@ fn skin_places_mandatory_children_and_reproduces_matching_part_keys() {
     descriptor.parts[1].parent = Some("track".into());
     descriptor.parts[1].min = 2;
     let skin = minimal_skin(&descriptor).unwrap();
-    assert!(skin.contains("        box @part(track) {\n            box @part(marker) {"));
-    assert_eq!(skin.matches("@part(marker-label)").count(), 2);
-    assert_eq!(skin.matches(r#"item-key: "part-0""#).count(), 2);
-    assert_eq!(skin.matches(r#"item-key: "part-1""#).count(), 2);
+    assert!(skin.contains(
+        "        col as part track {\n            col(item_key: \"part-0\") as part marker"
+    ));
+    assert_eq!(skin.matches("as part marker_label").count(), 2);
+    assert_eq!(skin.matches(r#"item_key: "part-0""#).count(), 2);
+    assert_eq!(skin.matches(r#"item_key: "part-1""#).count(), 2);
     assert!(fret_syntax::parse(&skin).is_ok());
 }

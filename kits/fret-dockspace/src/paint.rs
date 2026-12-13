@@ -1,4 +1,4 @@
-//! Ordered back-to-front composition of application panes and `dockspace` v0.3.0 chrome.
+//! Ordered back-to-front composition of application panes and dock chrome.
 
 use dockspace::{
     SolvedEdgeDock, SolvedFloating, SolvedJunction, SolvedOverlay, SolvedSplitter, SolvedTabs,

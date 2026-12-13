@@ -208,8 +208,7 @@ impl DockChromeState {
         changed
     }
 
-    /// Solves the surface layout, all horizontal tab strips, and any open overflow popup.
-    #[allow(clippy::too_many_arguments)]
+    /// Solves a read-only snapshot of the surface and its chrome.
     pub fn solve(
         &mut self,
         dock: &Dockspace,
@@ -220,6 +219,35 @@ impl DockChromeState {
         measurer: &mut TabLabelMeasurer<'_>,
     ) -> Result<SolvedSurface, DockError> {
         let layout = dock.solve(surface, bounds, direction, metrics)?;
+        Ok(self.solve_chrome(dock, layout, measurer))
+    }
+
+    /// Solves and records the frame that drives subsequent dock gestures.
+    pub fn solve_frame(
+        &mut self,
+        dock: &mut Dockspace,
+        surface: SurfaceId,
+        bounds: LogicalRect,
+        direction: LayoutDirection,
+        metrics: &dyn LayoutMetrics,
+        measurer: &mut TabLabelMeasurer<'_>,
+    ) -> Result<SolvedSurface, DockError> {
+        let layout = dock.solve_frame(surface, bounds, direction, metrics)?;
+        Ok(self.solve_chrome(dock, layout, measurer))
+    }
+
+    fn solve_chrome(
+        &mut self,
+        dock: &Dockspace,
+        layout: SurfaceLayout,
+        measurer: &mut TabLabelMeasurer<'_>,
+    ) -> SolvedSurface {
+        let SurfaceLayout {
+            surface,
+            bounds,
+            direction,
+            ..
+        } = layout;
         let mut live_tabs = HashSet::new();
         let mut strips = BTreeMap::new();
         let mut tabs = Vec::new();
@@ -271,7 +299,10 @@ impl DockChromeState {
 
         let mut popup = None;
         if let Some(open) = &mut self.open_popup {
-            if let Some(solved_tabs) = layout.all_tabs().find(|t| t.node == open.tabs_node) {
+            if let Some(solved_tabs) = layout
+                .all_tabs()
+                .find(|tabs| tabs.node == open.tabs_node && tabs.header_bounds.is_some())
+            {
                 let anchor = strips
                     .get(&open.tabs_node)
                     .and_then(|s| s.overflow_menu)
@@ -322,7 +353,7 @@ impl DockChromeState {
             }
         }
 
-        Ok(SolvedSurface {
+        SolvedSurface {
             surface,
             version: dock.version(),
             active_drag_source: dock.active_drag_source(),
@@ -332,7 +363,7 @@ impl DockChromeState {
             panes,
             tabs,
             background_contained,
-        })
+        }
     }
 }
 
@@ -612,11 +643,8 @@ impl SolvedSurface {
     /// Resolves a [`TabDropSlot`] when `point` hovers any visible tab bar header, respecting Z-order.
     pub fn tab_drop_slot_at(&self, point: LogicalPoint) -> Option<TabDropSlot> {
         for fl in self.layout.contained.iter().rev() {
-            if let Some(slot) = self.tree_tab_drop_slot(&fl.tree, point) {
-                return Some(slot);
-            }
             if fl.clip_bounds.contains(point) {
-                return None;
+                return self.tree_tab_drop_slot(&fl.tree, point);
             }
         }
         for dock in &self.layout.edge_docks {

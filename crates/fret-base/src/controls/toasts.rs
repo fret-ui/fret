@@ -1,3 +1,5 @@
+use fret_core::behaviors::{PanelExit, PanelPresence};
+
 use std::{
     collections::VecDeque, fmt, num::ParseIntError, str::FromStr, sync::Arc, time::Duration,
 };
@@ -8,16 +10,18 @@ use fret_core::{
     UiAction, UiTree,
     behaviors::{FocusScope, Interaction, MotionProperty, MountTimer},
     input::ControlKeys,
-    layout::Position,
+    layout::{ContainerTopology, GridPlacement, Line, Position},
     semantics::{
-        ControlSemantics, LiveRegion, SemanticsFlags as Flags, SemanticsNode, SemanticsNumeric,
-        SemanticsProperties, SemanticsRole as Role,
+        LiveRegion, SemanticsFlags as Flags, SemanticsNode, SemanticsNumeric, SemanticsProperties,
+        SemanticsRole as Role,
     },
+    text::TextContent,
 };
 use fret_data::{
     DataStore, SandboxTags, UiValue,
     schema::{PropSpec, PropType},
 };
+use fret_render::Rect;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
@@ -34,8 +38,8 @@ use crate::{
 };
 
 const MESSAGE: PartId = PartId("message");
-const TOAST_ACTION: PartId = PartId("toast-action");
-const TOAST_DISMISS: PartId = PartId("toast-dismiss");
+const TOAST_ACTION: PartId = PartId("toast_action");
+const TOAST_DISMISS: PartId = PartId("toast_dismiss");
 const TOAST_PARTS: [ControlPartSpec; 5] = [
     ControlPartSpec::new(ITEM.0, Count::OneOrMore),
     ControlPartSpec::new(TRIGGER.0, Count::ZeroOrOne),
@@ -52,6 +56,7 @@ const EXPANDED: ControlPortSpec = ControlPortSpec {
 };
 const TOAST_ATTRS: &[&str] = &[
     "data-state",
+    "data-active",
     "data-toast-id",
     "data-depth",
     "data-stack-depth",
@@ -133,6 +138,8 @@ pub(crate) const METER: ControlSpec = ControlSpec {
         METER_VALUE.value_properties()[1],
         PropSpec::new("min", PropType::Scalar),
         PropSpec::new("max", PropType::Scalar),
+        PropSpec::new("minimum", PropType::Scalar),
+        PropSpec::new("maximum", PropType::Scalar),
         PropSpec::new("low", PropType::Scalar),
         PropSpec::new("high", PropType::Scalar),
         PropSpec::new("optimum", PropType::Scalar),
@@ -255,62 +262,42 @@ struct Slot {
 #[derive(Debug)]
 struct RetainedSlot {
     owner: OccupantId,
-    exiting: bool,
-    deferred_by: Option<PointerContact>,
-    authored_opacity: Option<f32>,
+    exit: Option<PanelExit>,
+    deferred: Option<DeferredSlot>,
     translation: Option<MotionSampleLease>,
 }
 
-impl RetainedSlot {
-    fn conceal(&mut self, tree: &mut UiTree) {
-        let node = self.owner.node;
-        if self.authored_opacity.is_none() {
-            tree.set_transitions_suspended(node, true);
-        }
-        if let Some(style) = tree.style(node) {
-            if self.authored_opacity.is_none() || style.opacity != 0.0 {
-                self.authored_opacity = Some(style.opacity);
-            }
-            if style.opacity != 0.0
-                && let Ok(mut node) = tree.node_mut(node)
-            {
-                let _ = node.set_opacity(0.0);
-            }
-        }
-    }
+#[derive(Debug, Clone, Copy)]
+struct DeferredSlot {
+    contact: PointerContact,
+    exit_bounds: Option<Rect>,
+}
 
+impl RetainedSlot {
     fn restore(&self, tree: &mut UiTree) {
-        let node = self.owner.node;
         if let Some(lease) = self.translation {
             let _ = tree.release_motion_sample(lease);
         }
-        let Some(opacity) = self
-            .authored_opacity
-            .filter(|_| self.owner.is_live_in(tree))
-        else {
-            return;
-        };
-        if tree.style(node).is_some_and(|style| style.opacity == 0.0)
-            && let Ok(mut node) = tree.node_mut(node)
-        {
-            let _ = node.set_opacity(opacity);
+        if let Some(ticket) = self.exit {
+            tree.cancel_panel_exit(ticket);
         }
-        tree.set_transitions_suspended(node, false);
+        tree.set_panel_presence(self.owner, PanelPresence::InFlowReveal);
     }
 
     fn sync(&mut self, tree: &mut UiTree, deferred: bool) -> bool {
-        let node = self.owner.node;
         if !deferred {
-            self.deferred_by = None;
+            self.deferred = None;
         }
-        if self.exiting && !tree.animation_running(node) {
-            tree.clear_completed_exit(node);
-            self.exiting = false;
+        self.exit.take_if(|ticket| tree.settle_panel_exit(*ticket));
+        if self.deferred.is_some() && self.exit.is_none() {
+            tree.set_panel_presence(
+                self.owner,
+                PanelPresence::Park {
+                    reserve_layout: true,
+                },
+            );
         }
-        if self.deferred_by.is_some() && !self.exiting {
-            self.conceal(tree);
-        }
-        self.exiting || self.deferred_by.is_some()
+        self.exit.is_some() || self.deferred.is_some()
     }
 }
 
@@ -322,10 +309,46 @@ struct SwipeTranslation {
 }
 
 #[derive(Debug)]
+struct SlotRow {
+    owner: OccupantId,
+    authored: i16,
+    applied: i16,
+}
+
+impl SlotRow {
+    fn read(tree: &UiTree, node: NodeId) -> Option<i16> {
+        let Line {
+            start: GridPlacement::Line(row),
+            end: GridPlacement::Auto,
+        } = tree.style(node)?.grid_row?
+        else {
+            return None;
+        };
+        Some(row)
+    }
+
+    fn apply(&mut self, tree: &mut UiTree, row: i16) {
+        if self.applied != row
+            && let Ok(mut node) = tree.node_mut(self.owner.node)
+        {
+            let _ = node.apply_property("grid-row", &UiValue::I64(i64::from(row)));
+            self.applied = row;
+        }
+    }
+
+    fn restore(&mut self, tree: &mut UiTree) {
+        if self.owner.is_live_in(tree) && Self::read(tree, self.owner.node) == Some(self.applied) {
+            self.apply(tree, self.authored);
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct Deck {
     queue: VecDeque<Entry>,
     slots: SmallVec<[Slot; 3]>,
     retained: SmallVec<[RetainedSlot; 3]>,
+    grid_rows: SmallVec<[SlotRow; 3]>,
     pointer_dismissed: Option<(ToastId, PointerContact)>,
     hover: HoverTracker<Option<OccupantId>>,
     capacity: usize,
@@ -354,6 +377,7 @@ impl Default for Deck {
             queue: VecDeque::new(),
             slots: SmallVec::new(),
             retained: SmallVec::new(),
+            grid_rows: SmallVec::new(),
             pointer_dismissed: None,
             hover: HoverTracker::default(),
             capacity: 32,
@@ -379,6 +403,81 @@ impl Default for Deck {
 }
 
 impl Deck {
+    fn sync_grid_rows(&mut self, tree: &mut UiTree, nodes: &[NodeId]) {
+        let parent = nodes.first().and_then(|&node| tree.parent(node));
+        let grid = parent
+            .and_then(|id| tree.style(id))
+            .and_then(|style| style.topology)
+            == Some(ContainerTopology::Grid);
+        let rows: SmallVec<[_; 3]> = nodes
+            .iter()
+            .filter_map(|&node| {
+                let owner = tree.occupant_id(node)?;
+                let actual = SlotRow::read(tree, node)?;
+                let authored = self
+                    .grid_rows
+                    .iter()
+                    .find(|row| row.owner.node == node && row.applied == actual)
+                    .map_or(actual, |row| row.authored);
+                (tree.parent(node) == parent).then_some(SlotRow {
+                    owner,
+                    authored,
+                    applied: actual,
+                })
+            })
+            .collect();
+        let distinct_rows = rows.iter().enumerate().all(|(index, row)| {
+            !rows[..index]
+                .iter()
+                .any(|prior| prior.authored == row.authored)
+        });
+        for row in &mut self.grid_rows {
+            if !grid
+                || !distinct_rows
+                || rows.len() != nodes.len()
+                || !rows.iter().any(|current| current.owner == row.owner)
+            {
+                row.restore(tree);
+            }
+        }
+        if !grid || !distinct_rows || rows.len() != nodes.len() {
+            self.grid_rows.clear();
+            return;
+        }
+        self.grid_rows = rows;
+        let held: SmallVec<[_; 3]> = self
+            .retained
+            .iter()
+            .filter_map(|slot| {
+                self.grid_rows
+                    .iter()
+                    .find(|row| row.owner == slot.owner)
+                    .map(|row| row.applied)
+            })
+            .collect();
+        let mut free = SmallVec::<[_; 3]>::new();
+        free.extend(
+            self.grid_rows
+                .iter()
+                .map(|row| row.authored)
+                .filter(|row| !held.contains(row)),
+        );
+        let mut free = free.into_iter();
+        for node in self.slots.iter().map(|slot| slot.node).chain(
+            nodes
+                .iter()
+                .copied()
+                .filter(|node| !self.slots.iter().any(|slot| slot.node == *node)),
+        ) {
+            if let Some(row) = self.grid_rows.iter_mut().find(|row| row.owner.node == node)
+                && !self.retained.iter().any(|slot| slot.owner == row.owner)
+                && let Some(next) = free.next()
+            {
+                row.apply(tree, next);
+            }
+        }
+    }
+
     fn configure(&mut self, prop: impl Fn(&str) -> UiValue) {
         let count = |name, default| {
             scalar(&prop(name))
@@ -386,7 +485,7 @@ impl Deck {
                 .map_or(default, |value| value as usize)
         };
         let distance = |name, default| {
-            scalar(&prop(name))
+            crate::controls::drag_number::length_px_or_scalar(&prop(name))
                 .map(|value| value as f32)
                 .filter(|value| value.is_finite() && *value >= 0.0)
                 .unwrap_or(default)
@@ -477,9 +576,9 @@ impl Deck {
     fn should_pause(&self, tree: &UiTree, root: NodeId) -> bool {
         tree.pseudo_state(root).contains(P::HOVERED)
             || self.hover.iter().any(|entry| {
-                entry
-                    .live_position(tree)
-                    .is_some_and(|point| Self::hover_contains(tree, root, entry, point))
+                entry.live_position(tree).is_some_and(|point| {
+                    Self::hover_contains(tree, root, entry, point, &self.retained)
+                })
             })
             || self.swipe.is_some_and(|swipe| swipe.has_capture(tree))
             || tree
@@ -513,7 +612,7 @@ impl Deck {
     }
 
     fn has_exits(&self) -> bool {
-        self.retained.iter().any(|slot| slot.exiting)
+        self.retained.iter().any(|slot| slot.exit.is_some())
     }
 
     fn hover_contains(
@@ -521,11 +620,20 @@ impl Deck {
         root: NodeId,
         entry: &HoverEntry<Option<OccupantId>>,
         point: [f32; 2],
+        retained: &[RetainedSlot],
     ) -> bool {
         entry
             .metadata
             .is_some_and(|owner| owner.node == root && owner.is_live_in(tree))
-            && Self::in_viewport(tree, root, entry.surface.node, entry.seat.seat, point)
+            && Self::in_viewport(
+                tree,
+                root,
+                entry.surface.node,
+                entry.seat.seat,
+                entry.contact,
+                point,
+                retained,
+            )
     }
 
     fn in_viewport(
@@ -533,18 +641,39 @@ impl Deck {
         root: NodeId,
         surface: NodeId,
         seat: SeatId,
+        contact: PointerContact,
         point: [f32; 2],
+        retained: &[RetainedSlot],
     ) -> bool {
+        let contains = |bounds: Rect| bounds.contains(point[0], point[1]);
         tree.interaction_root(root) == surface
             && tree.can_interact_for_seat(surface, seat, root, Interaction::Pointer)
-            && tree
+            && (tree
                 .overlay_anchor_bounds(surface, root)
-                .is_some_and(|bounds| bounds.contains(point[0], point[1]))
+                .is_some_and(contains)
+                || retained.iter().any(|slot| {
+                    let Some(held) = slot.deferred.filter(|held| held.contact == contact) else {
+                        return false;
+                    };
+                    if !slot.owner.is_live_in(tree) {
+                        return false;
+                    }
+                    // Exit paint is outside layout and cannot be used as an interactive anchor.
+                    let bounds = if slot.exit.is_some() {
+                        held.exit_bounds
+                            .zip(tree.placement_viewport(surface))
+                            .and_then(|(bounds, viewport)| bounds.intersection(viewport))
+                    } else {
+                        tree.parked_panel_bounds(slot.owner)
+                    };
+                    bounds.is_some_and(contains)
+                }))
     }
 
     fn retain_hover(&mut self, tree: &UiTree, root: NodeId) -> bool {
+        let retained = &self.retained;
         self.hover.retain_live(tree, |entry, point| {
-            Self::hover_contains(tree, root, entry, point)
+            Self::hover_contains(tree, root, entry, point, retained)
         })
     }
 
@@ -560,7 +689,15 @@ impl Deck {
                 if tree
                     .pointer_position_in_for_device(input.surface, contact.0, id)
                     .is_some_and(|point| {
-                        Self::in_viewport(tree, root, input.surface, input.seat, point)
+                        Self::in_viewport(
+                            tree,
+                            root,
+                            input.surface,
+                            input.seat,
+                            contact,
+                            point,
+                            &self.retained,
+                        )
                     })
                 {
                     self.hover
@@ -584,18 +721,15 @@ impl Deck {
         self.timer_projection_dirty
             || self.pause_state_changed(tree, root)
             || self.hover.iter().any(|entry| {
-                entry
-                    .live_position(tree)
-                    .is_none_or(|point| !Self::hover_contains(tree, root, entry, point))
+                entry.live_position(tree).is_none_or(|point| {
+                    !Self::hover_contains(tree, root, entry, point, &self.retained)
+                })
             })
             || self.swipe.is_some_and(|swipe| !swipe.has_capture(tree))
-            || self.retained.iter().any(|slot| {
-                !slot.owner.is_live_in(tree)
-                    || slot.authored_opacity.is_some()
-                        && tree
-                            .style(slot.owner.node)
-                            .is_some_and(|style| style.opacity != 0.0)
-            })
+            || self
+                .retained
+                .iter()
+                .any(|slot| !slot.owner.is_live_in(tree))
     }
 
     fn countdowns(&self) -> impl Iterator<Item = ToastDeadline> + '_ {
@@ -640,12 +774,9 @@ impl Deck {
                 return false;
             }
             let node = slot.owner.node;
-            let deferred = slot.deferred_by.is_some_and(holds_slot);
+            let deferred = slot.deferred.is_some_and(|held| holds_slot(held.contact));
             if nodes.contains(&node) && slot.sync(tree, deferred) {
                 return true;
-            }
-            if slot.exiting {
-                tree.cancel_exit(node);
             }
             slot.restore(tree);
             recycled.push(node);
@@ -657,39 +788,35 @@ impl Deck {
                 && !self.queue.iter().any(|entry| entry.id == toast)
                 && let Some(owner) = tree.occupant_id(node)
             {
-                let exiting = tree.start_exit(node);
-                let deferred_by = pointer_dismissed
+                let deferred = pointer_dismissed
                     .filter(|&(dismissed, contact)| {
                         dismissed == toast && self.expanded && holds_slot(contact)
                     })
-                    .map(|(_, contact)| contact);
-                if exiting || deferred_by.is_some() {
+                    .map(|(_, contact)| DeferredSlot {
+                        contact,
+                        exit_bounds: tree.overlay_anchor_bounds(tree.interaction_root(root), node),
+                    });
+                let exit = tree.set_panel_presence(owner, PanelPresence::ExitPaint);
+                if exit.is_some() || deferred.is_some() {
                     let translation = self
                         .swipe_translation
                         .take_if(|translation| {
-                            exiting && self.swipe.is_none() && translation.node == node
+                            exit.is_some() && self.swipe.is_none() && translation.node == node
                         })
                         .map(|translation| translation.lease);
-                    let mut slot = RetainedSlot {
+                    let slot = RetainedSlot {
                         owner,
-                        exiting,
-                        deferred_by,
-                        authored_opacity: None,
+                        exit,
+                        deferred,
                         translation,
                     };
-                    if deferred_by.is_some() {
-                        // Inert slots retain layout while ending paint and interaction independently.
-                        tree.set_control_semantics(
-                            node,
-                            Some(ControlSemantics {
-                                role: Role::Status,
-                                inert: true,
-                                ..Default::default()
-                            }),
+                    if deferred.is_some() && exit.is_none() {
+                        tree.set_panel_presence(
+                            owner,
+                            PanelPresence::Park {
+                                reserve_layout: true,
+                            },
                         );
-                        if !exiting {
-                            slot.conceal(tree);
-                        }
                     }
                     tree.set_touch_drag(node, false);
                     self.retained.push(slot);
@@ -700,7 +827,7 @@ impl Deck {
         let visible = self.visible_count.min(nodes.len()).saturating_sub(
             self.retained
                 .iter()
-                .filter(|slot| slot.deferred_by.is_some())
+                .filter(|slot| slot.deferred.is_some())
                 .count(),
         );
         let assigned = |node| {
@@ -934,16 +1061,26 @@ impl Deck {
                 ITEM => {
                     let Some(card) = card.filter(|card| card.node == Some(node)) else {
                         next.semantics.live_off = true;
-                        tree.set_control_hidden(node, true);
+                        if let Some(owner) = tree.occupant_id(node) {
+                            tree.set_panel_presence(
+                                owner,
+                                PanelPresence::Park {
+                                    reserve_layout: false,
+                                },
+                            );
+                        }
                         tree.set_touch_drag(node, false);
                         projector.project(tree, control.spec, node, Some(part), next);
                         continue;
                     };
+                    next.active = matches!(card.timer, ToastTimer::Running(_));
                     if card.toast.urgent {
                         // Urgent toasts are announced via their dedicated assertive alert node.
                         next.semantics.live_off = true;
                     }
-                    tree.set_control_hidden(node, false);
+                    if let Some(owner) = tree.occupant_id(node) {
+                        tree.set_panel_presence(owner, PanelPresence::InFlowReveal);
+                    }
                     let fallback_focus = card.interactive
                         && tree
                             .style(node)
@@ -1005,7 +1142,7 @@ impl Deck {
                         if card.toast.urgent {
                             next.attr("data-urgent", "true");
                         }
-                        if !matches!(tree.kind(node), Some(NodeKind::Text(text)) if *text == card.toast.message)
+                        if !matches!(tree.text_content(node), Some(TextContent::Plain(text)) if text == card.toast.message)
                         {
                             let _ = tree
                                 .node_mut(node)
@@ -1095,8 +1232,9 @@ impl Default for Meter {
 impl Meter {
     fn from_props(prop: impl Fn(&str) -> UiValue) -> Self {
         let number = |name, default| scalar(&prop(name)).unwrap_or(default);
-        let min = number("min", 0.0);
-        let max = number("max", 1.0).max(min);
+        let [min, max] = crate::controls::drag_number::numeric_bounds(&prop);
+        let min = min.unwrap_or(0.0);
+        let max = max.unwrap_or(1.0).max(min);
         let low = number("low", min).clamp(min, max);
         let high = number("high", max).clamp(low, max);
         let optimum = number("optimum", min.midpoint(max)).clamp(min, max);
@@ -1197,7 +1335,7 @@ impl Meter {
             projector.project(tree, control.spec, node, Some(METER_FILL), projection());
         }
         if let Some(node) = control.part(METER_READING) {
-            if !matches!(tree.kind(node), Some(NodeKind::Text(text)) if *text == reading)
+            if !matches!(tree.text_content(node), Some(TextContent::Plain(text)) if text == reading)
                 && let Ok(mut reading_node) = tree.node_mut(node)
             {
                 let _ = reading_node.set_text(reading.clone());
@@ -1441,6 +1579,12 @@ impl BaseRuntime {
             })
             .collect();
         deck.sync_slots(tree, root, &nodes, reset_reflow);
+        deck.sync_grid_rows(tree, &nodes);
+        if deck.grid_rows.is_empty() {
+            self.toast_grids.remove(&id);
+        } else {
+            self.toast_grids.insert(id);
+        }
         deck.sync_swipe_translation(tree);
         deck.sync_tab_order(tree, root, &nodes);
         let displaced: SmallVec<[_; 2]> = displaced
@@ -1614,13 +1758,37 @@ impl BaseRuntime {
         }
     }
 
+    pub(super) fn sync_toast_grid_layout(&mut self, tree: &mut UiTree) {
+        // A style projection can restore an authored grid line after the deck has reflowed.
+        let changed: SmallVec<[_; 4]> = self
+            .toast_grids
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.toast_deck(id).is_some_and(|deck| {
+                    deck.grid_rows.iter().any(|row| {
+                        !row.owner.is_live_in(tree)
+                            || SlotRow::read(tree, row.owner.node) != Some(row.applied)
+                    })
+                })
+            })
+            .collect();
+        for id in changed {
+            self.project(tree, id);
+        }
+    }
+
     pub(super) fn retire_feedback(&mut self, tree: &mut UiTree, id: ControlId) {
         self.paused_toasts.remove(&id);
+        self.toast_grids.remove(&id);
         let root = self.controls[id].root;
         tree.set_outside_dismiss_exempt(root, false);
         if let Some(deck) = self.toast_deck_mut(id) {
             cancel_swipe(tree, &mut deck.swipe);
             deck.clear_swipe_translation(tree);
+            for mut row in deck.grid_rows.drain(..) {
+                row.restore(tree);
+            }
             if !deck.tab_order.is_empty() {
                 tree.set_focus_scope(root, None);
             }
@@ -1631,12 +1799,7 @@ impl BaseRuntime {
                 tree.set_touch_drag(slot.node, false);
             }
             for slot in &deck.retained {
-                if slot.owner.is_live_in(tree) {
-                    if slot.exiting {
-                        tree.cancel_exit(slot.owner.node);
-                    }
-                    slot.restore(tree);
-                }
+                slot.restore(tree);
             }
         }
         self.timed.remove(&id);

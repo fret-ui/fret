@@ -1,404 +1,750 @@
-use fret_core::{ChangeSource, ContextLookup, EventKind, SeatId, UiTree};
-use fret_data::patch::{CustomTagSpec, mount_blueprint, patch_blueprint};
-use fret_data::schema::{PartPlacement, PartSpec, PropSpec, PropType, TagDescriptor};
-use fret_data::{DataStore, UiValue, parse_blueprint};
+use fret_compiler::Severity;
+use fret_core::{
+    ChangeSource, CommitPolicy, ContextLookup, EventKind, SeatId, UiAction, UiTree,
+    layout::DisplayMode,
+};
+use fret_data::{
+    DataStore, UiValue,
+    runtime::{BundleError, BundleMountOptions, FretBundle},
+};
+
+fn bundle(source: &str) -> FretBundle {
+    FretBundle::compile_single_module(source).unwrap_or_else(|error| panic!("{error:#?}"))
+}
+
+fn assert_error(source: &str, code: &str) {
+    let Err(BundleError::Compile(diagnostics)) = FretBundle::compile_single_module(source) else {
+        panic!("expected a source diagnostic for {source}");
+    };
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error
+                && diagnostic.code == code
+                && diagnostic.span.is_some()),
+        "{code}: {diagnostics:#?}"
+    );
+}
+
+fn visible_children(tree: &UiTree, parent: fret_core::NodeId) -> Vec<fret_core::NodeId> {
+    tree.children(parent)
+        .iter()
+        .copied()
+        .filter(|&node| tree.style(node).unwrap().display_mode != DisplayMode::None)
+        .collect()
+}
 
 #[test]
-fn root_override_survives_a_wrapper_parameter_of_the_same_name() {
-    let source = r#"@fret(1)
-template Leaf {
-    forward root: Props<Paint>
-    box &face ...root { key: "face" }
+fn forward_output_selects_the_initial_branch_and_tracks_later_changes() {
+    let bundle = bundle(
+        r#"@fret(1)
+extern readonly allowed: Bool
+component Provider(input: Bool) {
+    out ready: Bool = input
+    row
 }
-template Wrapper {
-    param opacity: Number = 0.25
-    forward root: Props<Paint>
-    Leaf ...root
+export component Main() {
+    col {
+        if &provider.ready { text &badge("Ready") } else { text &waiting("Waiting") }
+        Provider &provider(input: allowed)
+    }
 }
-template Main { Wrapper(opacity: 0.125) { root { opacity: 0.75; } } }
-"#;
+"#,
+    );
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let mounted = mount_blueprint(
-        &mut tree,
-        &mut store,
-        parse_blueprint(source).unwrap(),
-        "Main",
-        None,
-    )
-    .unwrap();
-    let face = tree.find_by_key(mounted.root(), "face").unwrap();
+    let allowed = store.path("allowed");
+    assert!(store.set(allowed, true.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[allowed],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let provider = mount.named_node("provider").unwrap();
+    assert!(mount.named_node("badge").is_some());
+    assert!(mount.named_node("waiting").is_none());
+    assert!(store.set(allowed, false.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(mount.named_node("badge").is_none());
+    assert!(mount.named_node("waiting").is_some());
+    assert_eq!(mount.named_node("provider"), Some(provider));
+}
+
+#[test]
+fn stable_if_and_match_choices_do_not_allocate_a_structural_candidate() {
+    let bundle = bundle(
+        r#"@fret(1)
+extern readonly count: Int
+computed positive: Bool = count > 0
+component Provider(input: Int) {
+    out ready: Bool = input > 0
+    row
+}
+export component Main() {
+    col {
+        Provider &provider(input: count)
+        if &provider.ready { text &yes("Yes") }
+        match positive { true => { text &positive("Positive") }; _ => { text &other("Other") } }
+    }
+}
+"#,
+    );
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let count = store.path("count");
+    assert!(store.set(count, 1_i64.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[count],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let yes = mount.named_node("yes").unwrap();
+    let positive = mount.named_node("positive").unwrap();
+    mount.flush(&mut tree, &mut store).unwrap();
+    for value in [2, 3] {
+        assert!(store.set(count, UiValue::I64(value)));
+        let allocations =
+            allocation_counter::measure(|| mount.flush(&mut tree, &mut store).unwrap());
+        assert_eq!(allocations.bytes_total, 0, "{allocations:?}");
+        assert_eq!(mount.named_node("yes"), Some(yes));
+        assert_eq!(mount.named_node("positive"), Some(positive));
+    }
+    assert!(store.set(count, 0_i64.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(mount.named_node("yes").is_none());
+    assert!(mount.named_node("positive").is_none());
+    assert!(mount.named_node("other").is_some());
+}
+
+#[test]
+fn structural_rtl_and_a_faulting_match_use_the_actual_inputs() {
+    let bundle = bundle(
+        r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() {
+    col {
+        if $view.is_rtl { text &rtl("Right to left") } else { text &ltr("Left to right") }
+        match items[0] { 7 => { text &seven("Seven") }; _ => { text &fallback("Other") } }
+    }
+}
+"#,
+    );
+    let mut tree = UiTree::new();
+    tree.set_root_language(fret_core::Direction::Rtl, None);
+    let mut store = DataStore::new();
+    let items = store.path("items");
+    assert!(store.set(items, UiValue::from(vec![UiValue::I64(7)])));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[items],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(mount.named_node("rtl").is_some());
+    assert!(mount.named_node("seven").is_some());
+    assert!(store.set(items, UiValue::List(Default::default())));
+    tree.set_root_language(fret_core::Direction::Ltr, None);
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(mount.named_node("ltr").is_some());
+    assert!(mount.named_node("rtl").is_none());
+    assert!(mount.named_node("seven").is_none());
+    assert!(mount.named_node("fallback").is_none());
+    assert!(store.set(items, UiValue::from(vec![UiValue::I64(8)])));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(mount.named_node("fallback").is_some());
+}
+
+#[test]
+fn caller_overrides_reach_each_keyed_export_through_forwarding() {
+    let bundle = bundle(
+        r#"@fret(1)
+component Items() {
+    col {
+        for name in ["first", "second"] key name {
+            row(key: name) as export part item: Skin<Paint>
+        }
+    }
+}
+component Forwarded() { Items() { export part surface = item } }
+export component Main() {
+    Forwarded() { override part surface { opacity: 0.25 } }
+}
+"#,
+    );
+    let mut tree = UiTree::new();
+    let mount = bundle
+        .mount("Main", &mut tree, &mut DataStore::new(), Default::default())
+        .unwrap();
+    for key in ["first", "second"] {
+        let row = tree.find_by_key(mount.root(), key).unwrap();
+        assert_eq!(tree.style(row).unwrap().opacity, 0.25);
+    }
+}
+
+#[test]
+fn forwarded_controller_root_is_a_part_only_when_selected_by_its_owner() {
+    use fret_data::{patch::TagSpec, schema::PartSpec};
+
+    const PARTS: &[PartSpec] = &[
+        PartSpec::required("trigger").with_max_count(1),
+        PartSpec::required("entry").with_max_count(1),
+    ];
+    let tags = [
+        TagSpec::new("audit_control", &[]).with_parts(PARTS),
+        TagSpec::new("audit_button", &[]).with_parts(&[]),
+    ];
+    let bundle = bundle(
+        r#"@fret(1)
+component Press(id: String) wraps headless::AuditButton {
+    row(key: id) as export part trigger: Skin<Paint>
+}
+component Confirmation() {
+    row { Press(id: "confirm") as export part trigger = trigger }
+}
+export component Main() {
+    audit_control {
+        row &trigger as part trigger
+        Confirmation() { override part trigger { opacity: 0.25 } }
+        Press &entry(id: "entry") as export part entry = trigger
+    }
+}
+"#,
+    );
+    let mut tree = UiTree::new();
+    let mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut DataStore::new(),
+            BundleMountOptions {
+                tags: &tags,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let confirm = tree.find_by_key(mount.root(), "confirm").unwrap();
+    assert_eq!(mount.live_tag(confirm), Some("audit_button"));
+    assert_eq!(tree.style(confirm).unwrap().opacity, 0.25);
+    assert_eq!(mount.live_part(confirm), None);
     assert_eq!(
-        mounted.active_prop(&store, face, "opacity"),
-        Some(0.75.into())
+        mount.live_part(mount.named_node("trigger").unwrap()),
+        Some("trigger")
+    );
+    assert_eq!(
+        mount.live_part(mount.named_node("entry").unwrap()),
+        Some("entry")
+    );
+}
+
+#[test]
+fn component_call_projects_lexical_seat_and_decorator_owner() {
+    let bundle = bundle(
+        r#"@fret(1)
+component Primary() { button { text("Save") } }
+component Decorator() { audit_decorator }
+component Scope() { col { slot } }
+export component Main() {
+    Scope @input_seat(.player) {
+        Primary &save
+        Decorator &hint @attach_to(&save, route: .context)
+    }
+}
+"#,
+    );
+    let mut tree = UiTree::new();
+    let tags = [fret_data::patch::TagSpec::new("audit_decorator", &[])
+        .with_root_part(fret_data::schema::PartRole::Decorator, &["context"])];
+    let mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut DataStore::new(),
+            BundleMountOptions {
+                input_roles: &[("player".into(), SeatId::PRIMARY)],
+                tags: &tags,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let primary = mount.named_node("save").unwrap();
+    let decorator = mount.named_node("hint").unwrap();
+    assert_eq!(mount.input_role(primary), Some("player"));
+    assert_eq!(mount.input_role(decorator), Some("player"));
+    assert_eq!(
+        mount.decorator_attachments(),
+        &[fret_data::patch::DecoratorAttachment {
+            decorator,
+            primary,
+            route: Some("context".into()),
+        }],
+    );
+}
+
+#[test]
+fn attached_trigger_counts_once_in_the_decorator_anatomy() {
+    use fret_data::schema::{ControlAttachErrorKind, PartPlacement, PartRole, PartSpec};
+    use fret_data::{parse_blueprint, patch::TagSpec, runtime::BundleError};
+
+    const SOURCE: &str = r#"@fret(1)
+component Decorator() {
+    audit_decorator { text("Hint") as export part content }
+}
+export component Main() {
+    button &save
+    Decorator &hint @attach_to(&save, route: .context)
+}
+"#;
+    const PARTS: &[PartSpec] = &[
+        PartSpec::required("trigger")
+            .with_max_count(1)
+            .with_placement(PartPlacement::DirectChild)
+            .with_role(PartRole::Decorator)
+            .with_routes(&["context"]),
+        PartSpec::required("content"),
+    ];
+    let tags = [TagSpec::new("audit_decorator", &[]).with_parts(PARTS)];
+    parse_blueprint(SOURCE).unwrap().compile(&tags).unwrap();
+    let options = BundleMountOptions {
+        tags: &tags,
+        ..Default::default()
+    };
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mount = bundle(SOURCE)
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    let primary = mount.named_node("save").unwrap();
+    let decorator = mount.named_node("hint").unwrap();
+    let before = mount.decorator_attachments().to_vec();
+    assert!(
+        matches!(&before[..], [edge] if edge.primary == primary && edge.decorator == decorator)
+    );
+    for (invalid, expected) in [
+        (
+            SOURCE.replace(" @attach_to(&save, route: .context)", ""),
+            ControlAttachErrorKind::Missing {
+                minimum: 1,
+                actual: 0,
+            },
+        ),
+        (
+            SOURCE.replace(
+                "text(\"Hint\") as export part content",
+                "text(\"Hint\") as export part content; box as export part trigger",
+            ),
+            ControlAttachErrorKind::Duplicate {
+                maximum: 1,
+                actual: 2,
+            },
+        ),
+    ] {
+        let error = mount
+            .reload(&bundle(&invalid), "Main", &mut tree, &mut store, options)
+            .unwrap_err();
+        assert!(
+            matches!(error, BundleError::ControlPart(part)
+            if part.part == "trigger" && part.kind == expected),
+            "{error:?}"
+        );
+        assert_eq!(mount.decorator_attachments(), before);
+    }
+}
+
+fn text(tree: &UiTree, node: fret_core::NodeId) -> &str {
+    tree.text_content(node).unwrap().as_str()
+}
+
+#[test]
+fn registered_anatomy_checks_definite_source_and_active_bundle_parts() {
+    use fret_data::schema::{ControlAttachErrorKind, PartPlacement, PartSpec};
+    use fret_data::{parse_blueprint, patch::TagSpec, runtime::BundleError};
+
+    const PARTS: &[PartSpec] = &[PartSpec::required("trigger")
+        .with_max_count(1)
+        .with_placement(PartPlacement::DirectChild)];
+    let tags = [TagSpec::new("audit_control", &[]).with_parts(PARTS)];
+    for (body, kind) in [
+        (
+            "",
+            ControlAttachErrorKind::Missing {
+                minimum: 1,
+                actual: 0,
+            },
+        ),
+        (
+            "button as part trigger; button as part trigger",
+            ControlAttachErrorKind::Duplicate {
+                maximum: 1,
+                actual: 2,
+            },
+        ),
+        (
+            "col { button as part trigger }",
+            ControlAttachErrorKind::Misplaced(PartPlacement::DirectChild),
+        ),
+    ] {
+        let source = format!("@fret(1)\nexport component Main() {{ audit_control {{ {body} }} }}");
+        let error = parse_blueprint(&source)
+            .unwrap()
+            .compile(&tags)
+            .unwrap_err();
+        assert_eq!(error.control_attachment().unwrap().kind, kind);
+    }
+
+    let valid = bundle(
+        r#"@fret(1)
+export component Main() {
+    audit_control &control { button &trigger as part trigger }
+}
+"#,
+    );
+    let invalid = bundle(
+        r#"@fret(1)
+export component Main() {
+    audit_control &control { if false { button &trigger as part trigger } }
+}
+"#,
+    );
+    let options = BundleMountOptions {
+        tags: &tags,
+        ..Default::default()
+    };
+    let mut store = DataStore::new();
+    let mut tree = UiTree::new();
+    let mut mount = valid.mount("Main", &mut tree, &mut store, options).unwrap();
+    let trigger = mount.named_node("trigger").unwrap();
+    let error = mount
+        .reload(&invalid, "Main", &mut tree, &mut store, options)
+        .unwrap_err();
+    assert!(
+        matches!(error, BundleError::ControlPart(part) if matches!(part.kind, ControlAttachErrorKind::Missing { .. }))
+    );
+    assert_eq!(mount.named_node("trigger"), Some(trigger));
+    assert!(tree.kind(trigger).is_some());
+}
+
+#[test]
+fn root_override_survives_a_wrapper_default_for_the_same_property() {
+    let bundle = bundle(
+        r#"@fret(1)
+component Leaf(...root: Props<Paint>) { row(...root) }
+component Wrapper(default_opacity: Ratio = 0.25, ...root: Props<Paint>) {
+    Leaf(opacity: default_opacity, ...root)
+}
+export component Main() {
+    Wrapper &plain(default_opacity: 0.125)
+    Wrapper &face(default_opacity: 0.125, opacity: 0.75)
+}
+"#,
+    );
+    let mut tree = UiTree::new();
+    let mount = bundle
+        .mount("Main", &mut tree, &mut DataStore::new(), Default::default())
+        .unwrap();
+    assert_eq!(
+        tree.style(mount.named_node("plain").unwrap())
+            .unwrap()
+            .opacity,
+        0.125
+    );
+    assert_eq!(
+        tree.style(mount.named_node("face").unwrap())
+            .unwrap()
+            .opacity,
+        0.75
     );
 }
 
 #[test]
 fn root_grants_reject_missing_and_duplicate_receivers_and_duplicate_bindings() {
-    for (body, issue) in [
-        ("box ...root; box ...root;", "exactly one receiver"),
+    for (body, code) in [
+        ("row(...root); row(...root)", "E411"),
+        ("if flag { row(...root) } else { row }", "E411"),
         (
-            "if (flag) { box ...root; } else { box; }",
-            "exactly one receiver",
+            "if flag { row(...root); row(...root) } else { row(...root) }",
+            "E411",
         ),
         (
-            "if (flag) { box ...root; box ...root; } else { box ...root; }",
-            "exactly one receiver",
+            "match flag { true => { row(...root) }; false => { row } }",
+            "E411",
         ),
-        (
-            "match (flag) { true => { box ...root; }; false => { box; } }",
-            "exactly one receiver",
-        ),
+        ("row", "E_UNUSED_ROOT_SPREAD"),
+        ("row(...root, ...root)", "E411"),
     ] {
-        let source = format!(
-            "@fret(1)\nextern flag: Bool\ntemplate Main {{\nforward root: Props<Paint>\n{body}\n}}"
+        assert_error(
+            &format!(
+                "@fret(1)\nextern readonly flag: Bool\nexport component Main(...root: Props<Paint>) {{\n{body}\n}}"
+            ),
+            code,
         );
-        let error = parse_blueprint(&source)
-            .and_then(|source| source.compile(&[]))
-            .unwrap_err();
-        assert!(error.message.contains(issue), "{error:?}");
     }
-    let source = r#"@fret(1)
-template Leaf { forward root: Props<Paint>; box ...root; }
-template Main { Leaf { root { opacity: 0.25; opacity: 0.75; } } }
-"#;
-    let error = parse_blueprint(source)
-        .and_then(|source| source.compile(&[]))
-        .unwrap_err();
-    assert!(error.message.contains("duplicate canonical"), "{error:?}");
+    assert_error(
+        r#"@fret(1)
+component Leaf(...root: Props<Paint>) { row(...root) }
+export component Main() { Leaf(opacity: 0.25, opacity: 0.75) }
+"#,
+        "E_DUPLICATE_PROP",
+    );
 }
 
 #[test]
-fn slot_output_tracks_selected_topology_and_independent_supply() {
+fn slot_projection_distinguishes_conditional_fill_empty_fill_and_fallback() {
     let source = r#"@fret(1)
-state shown: Bool = false
-template Receiver {
-    box {
-        text &supply { key: "supply"; value: f"{has_slot(\"body\") ? \"true\" : \"false\"}"; }
-        text &output { key: "output"; value: f"{slot_has_output(\"body\") ? \"true\" : \"false\"}"; }
-        text &other { key: "other"; value: f"{slot_has_output(\"other\") ? \"true\" : \"false\"}"; }
-        slot body { text("fallback"); }
+extern readonly shown: Bool
+component Receiver() {
+    col {
+        slot body { text("fallback") }
         slot other
     }
 }
-template Main { Receiver { slot body { if (shown) { text("visible"); } } } }
+export component Main() {
+    Receiver &receiver() { fill body { if shown { text("visible") } } }
+}
 "#;
-    let source = source.replace("\\\"", "\"");
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let mut mounted = mount_blueprint(
-        &mut tree,
-        &mut store,
-        parse_blueprint(&source).unwrap(),
-        "Main",
-        None,
-    )
-    .unwrap();
-    let label =
-        |tree: &UiTree, store: &DataStore, mounted: &fret_data::patch::MountedBlueprint, key| {
-            mounted.active_prop(
-                store,
-                tree.find_by_key(mounted.root(), key).unwrap(),
-                "value",
-            )
-        };
-    assert_eq!(
-        label(&tree, &store, &mounted, "supply"),
-        Some("true".into())
-    );
-    assert_eq!(
-        label(&tree, &store, &mounted, "output"),
-        Some("false".into())
-    );
-    assert_eq!(
-        label(&tree, &store, &mounted, "other"),
-        Some("false".into())
-    );
-    let shown = store
-        .find_path(&mounted.namespace().qualify("shown"))
+    let shown = store.path("shown");
+    assert!(store.set(shown, false.into()));
+    let options = BundleMountOptions {
+        extern_paths: &[shown],
+        ..Default::default()
+    };
+    let mut mount = bundle(source)
+        .mount("Main", &mut tree, &mut store, options)
         .unwrap();
+    let receiver = mount.named_node("receiver").unwrap();
+    assert!(visible_children(&tree, receiver).is_empty());
     assert!(store.set(shown, true.into()));
-    mounted.flush(&mut tree, &mut store).unwrap();
-    assert_eq!(
-        label(&tree, &store, &mounted, "output"),
-        Some("true".into())
-    );
-    let fallback = source.replace(
-        "Receiver { slot body { if (shown) { text(\"visible\"); } } }",
-        "Receiver;",
-    );
-    patch_blueprint(
-        &mut tree,
-        &mut store,
-        &mut mounted,
-        parse_blueprint(&fallback).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        label(&tree, &store, &mounted, "supply"),
-        Some("false".into())
-    );
-    assert_eq!(
-        label(&tree, &store, &mounted, "output"),
-        Some("true".into())
-    );
+    mount.flush(&mut tree, &mut store).unwrap();
+    let [visible]: [_; 1] = visible_children(&tree, receiver).try_into().unwrap();
+    assert_eq!(text(&tree, visible), "visible");
+    let empty = bundle(&source.replace(
+        "fill body { if shown { text(\"visible\") } }",
+        "fill body {}",
+    ));
+    mount
+        .reload(&empty, "Main", &mut tree, &mut store, options)
+        .unwrap();
+    assert_eq!(mount.named_node("receiver"), Some(receiver));
+    assert!(visible_children(&tree, receiver).is_empty());
+    let fallback = bundle(&source.replace(" { fill body { if shown { text(\"visible\") } } }", ""));
+    mount
+        .reload(&fallback, "Main", &mut tree, &mut store, options)
+        .unwrap();
+    assert_eq!(mount.named_node("receiver"), Some(receiver));
+    let [label]: [_; 1] = visible_children(&tree, receiver).try_into().unwrap();
+    assert_eq!(text(&tree, label), "fallback");
 }
 
 #[test]
-fn slot_output_cannot_control_its_own_projection() {
+fn component_output_cannot_control_its_own_projection() {
     let source = r#"@fret(1)
-template Main { if (slot_has_output("body")) { slot body { text("cycle"); } } }
+component Receiver(active: Bool) {
+    out projected: Bool = active
+    col { if active { slot body } }
+}
+export component Main() {
+    computed visible: Bool = &receiver.projected
+    Receiver &receiver(active: visible) { fill body { text("Body") } }
+}
 "#;
-    let error = parse_blueprint(source)
-        .and_then(|source| source.compile(&[]))
-        .unwrap_err();
-    assert!(
-        error.message.contains("cyclic slot_has_output"),
-        "{error:?}"
-    );
+    bundle(&source.replace("active: visible", "active: true"));
+    assert_error(source, "E216");
 }
 
 #[test]
-fn fragment_slots_project_zero_or_many_roots_from_template_branches() {
-    let source = r#"@fret(1)
-state flag: Bool = false
-template Projected { if (flag) { box; box; } }
-template Receiver { slot body; }
-template Main { Receiver { slot body { Projected; } } }
-"#;
+fn fragment_slots_project_zero_or_many_roots_from_component_branches() {
+    let bundle = bundle(
+        r#"@fret(1)
+extern readonly shown: Bool
+component Projected() { if shown { text("one"); text("two") } }
+component Receiver() { col { slot body } }
+export component Main() { Receiver &receiver() { fill body { Projected() } } }
+"#,
+    );
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let mut mounted = mount_blueprint(
-        &mut tree,
-        &mut store,
-        parse_blueprint(source).unwrap(),
-        "Main",
-        None,
-    )
-    .unwrap();
-    assert!(tree.children(mounted.root()).is_empty());
-    let flag = store
-        .find_path(&mounted.namespace().qualify("flag"))
+    let shown = store.path("shown");
+    assert!(store.set(shown, false.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[shown],
+                ..Default::default()
+            },
+        )
         .unwrap();
-    assert!(store.set(flag, true.into()));
-    mounted.flush(&mut tree, &mut store).unwrap();
-    assert_eq!(tree.children(mounted.root()).len(), 2);
+    let receiver = mount.named_node("receiver").unwrap();
+    assert!(visible_children(&tree, receiver).is_empty());
+    assert!(store.set(shown, true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let visible = visible_children(&tree, receiver);
+    assert_eq!(
+        visible
+            .iter()
+            .map(|&id| text(&tree, id))
+            .collect::<Vec<_>>(),
+        ["one", "two"]
+    );
+    assert!(store.set(shown, false.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(visible_children(&tree, receiver).is_empty());
 }
 
 #[test]
-fn retired_merge_options_and_duplicate_event_writers_fail_before_mount() {
-    for (body, diagnostic) in [
-        ("slot content(merge: true, part: trigger);", "anchor: true"),
-        (
-            "button { on click => set count = 1; on click => set count = 2; }",
-            "duplicate event writer",
-        ),
-    ] {
-        let source = format!("@fret(1)\nstate count: Int = 0\ntemplate Main {{ {body} }}");
-        let error = parse_blueprint(&source)
-            .and_then(|source| source.compile(&[]))
-            .unwrap_err();
-        assert!(error.message.contains(diagnostic), "{error}");
-    }
+fn duplicate_event_handlers_fail_before_mount() {
+    let source = r#"@fret(1)
+export component Main() {
+    state count: Int = 0
+    button { on click => set count = 1; on click => set count = 2 }
+}
+"#;
+    bundle(&source.replace("; on click => set count = 2", ""));
+    assert_error(source, "E207");
 }
 
-const ANCHOR_OWNER: CustomTagSpec = CustomTagSpec::new("anchor_owner", &[])
-    .with_parts(&[PartSpec::required("trigger").with_placement(PartPlacement::DirectChild)])
-    .with_properties(&[PropSpec::new("trigger-wrapper", PropType::Bool)]);
-
 #[test]
-fn anchor_requires_an_admitted_trigger_wrapper_and_keeps_the_callers_handler() {
+fn anchored_slot_requires_one_root_and_keeps_the_callers_handler() {
     let source = r#"@fret(1)
 action activate()
-template Receiver {
-    anchor_owner &owner {
-        key: "owner"
-        trigger-wrapper: true;
-        slot trigger(anchor: true, part: trigger, handle: anchor)
-    }
+component Receiver() {
+    row { slot trigger(anchor: true, part: trigger, handle: &anchor) }
 }
-template Main { Receiver { slot trigger { button &face { key: "face"; on click => emit activate(); } } } }
+export component Main() {
+    Receiver &owner() { fill trigger { button &face { on click => emit activate() } } }
+}
 "#;
+    let bundle = bundle(source);
+    for fill in ["", "row; row", "if false { row }"] {
+        assert_error(
+            &source.replace("button &face { on click => emit activate() }", fill),
+            "E410",
+        );
+    }
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let program = parse_blueprint(source)
-        .unwrap()
-        .compile(&[ANCHOR_OWNER])
-        .unwrap();
-    let mounted = program
-        .mount(&mut tree, &mut store, "Main", Default::default())
-        .unwrap();
-    let owner = tree.find_by_key(mounted.root(), "owner").unwrap();
-    let anchor = tree.children(owner)[0];
-    assert_eq!(tree.key(anchor), None);
-    let face = tree.find_by_key(anchor, "face").unwrap();
-    assert_eq!(tree.children(owner), &[anchor]);
-    assert_eq!(tree.children(anchor), &[face]);
-    assert_eq!(mounted.part(anchor), Some("trigger"));
-    assert!(!tree.trigger(anchor, &EventKind::Click, ChangeSource::Programmatic));
-    assert!(tree.trigger(face, &EventKind::Click, ChangeSource::Programmatic));
-    assert!(
-        matches!(store.publish_frame(&mut tree, []).unwrap().into_actions().collect::<Vec<_>>().as_slice(), [fret_data::UiAction::Trigger { action, .. }] if store.action_interner().resolve(*action) == Some("activate"))
-    );
-    let denied = source.replace("trigger-wrapper: true", "trigger-wrapper: false");
-    let error = parse_blueprint(&denied)
-        .unwrap()
-        .compile(&[ANCHOR_OWNER])
-        .unwrap_err();
-    assert!(
-        error
-            .message
-            .contains("descriptor-approved trigger-wrapper"),
-        "{error}"
-    );
-    let guarded = source
-        .replace(
-            "action activate()",
-            "state wrap: Bool = true\naction activate()",
+    let mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                actions: &["activate"],
+                ..Default::default()
+            },
         )
-        .replace("trigger-wrapper: true", "trigger-wrapper: wrap");
-    let program = parse_blueprint(&guarded)
+        .unwrap();
+    let owner = mount.named_node("owner").unwrap();
+    let [face]: [_; 1] = tree.children(owner).try_into().unwrap();
+    assert_eq!(mount.part(face), Some("trigger"));
+    assert!(!tree.trigger(owner, &EventKind::Click, ChangeSource::Programmatic));
+    assert!(tree.trigger(face, &EventKind::Click, ChangeSource::Programmatic));
+    let actions: Vec<_> = store
+        .publish_frame(&mut tree, [])
         .unwrap()
-        .compile(&[ANCHOR_OWNER])
-        .unwrap();
-    let mut mounted = program
-        .mount(&mut tree, &mut store, "Main", Default::default())
-        .unwrap();
-    let owner = tree.find_by_key(mounted.root(), "owner").unwrap();
-    let anchor = tree.children(owner)[0];
-    let wrap = store
-        .find_path(&mounted.namespace().qualify("wrap"))
-        .unwrap();
-    assert!(store.set(wrap, false.into()));
-    let error = mounted.flush(&mut tree, &mut store).unwrap_err();
+        .into_actions()
+        .collect();
     assert!(
-        error
-            .message
-            .contains("does not enable its trigger wrapper"),
-        "{error}"
+        matches!(actions.as_slice(), [UiAction::Trigger { action, .. }] if store.action_interner().resolve(*action) == Some("activate"))
     );
-    assert!(mounted.is_live_node(anchor));
 }
 
 #[test]
-fn relay_keeps_supply_scope_and_its_labeled_retained_hop() {
-    let source = |label, supplied| {
+fn relay_keeps_supply_scope_and_retained_handle_identity() {
+    let source = |supply: &str| {
         format!(
             r#"@fret(1)
-template Leaf {{ box &owner {{ key: "owner"; slot body(message: "exported") @key("projection") {{ text &fallback {{ key: "fallback"; value: "fallback"; }} }} }} }}
-template Wrapper {{
-    text &output {{ key: "output"; value: f"{{slot_has_output("body") ? "true" : "false"}}"; }}
-    Leaf {{ slot body(relay: true) @key("{label}") }}
+component Leaf() {{ col {{ slot body(message: "exported") {{ text("fallback") }} }} }}
+component Wrapper() {{
+    Leaf() {{ fill body(message: supplied, relay: true) {{ slot body(message: supplied) {{ text("fallback") }} }} }}
 }}
-template Main {{
+export component Main() {{
     state lexical: String = "caller"
-    Wrapper {{ {supplied} }}
+    Wrapper &owner() {supply}
 }}
 "#
         )
     };
+    let supplied = r#"{ fill body(message: renamed) { text &content(f"{lexical} {renamed}") } }"#;
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let supplied = r#"slot body(message: renamed) { text &content { key: "content"; value: f"{lexical} {renamed}"; } }"#;
-    let mut mounted = mount_blueprint(
-        &mut tree,
-        &mut store,
-        parse_blueprint(&source("relay", supplied)).unwrap(),
-        "Main",
-        None,
-    )
-    .unwrap();
-    let owner = tree.find_by_key(mounted.root(), "owner").unwrap();
-    let content = tree.find_by_key(owner, "content").unwrap();
-    assert_eq!(tree.children(owner), &[content]);
-    assert_eq!(
-        mounted.active_prop(&store, content, "value"),
-        Some("caller exported".into())
-    );
-    let output = tree.find_by_key(mounted.root(), "output").unwrap();
-    assert_eq!(
-        mounted.active_prop(&store, output, "value"),
-        Some("true".into())
-    );
-    for (label, supply) in [
-        ("relay", supplied),
-        ("different", supplied),
-        ("different", "slot body {}"),
-        ("different", ""),
-    ] {
-        patch_blueprint(
-            &mut tree,
-            &mut store,
-            &mut mounted,
-            parse_blueprint(&source(label, supply)).unwrap(),
-        )
+    let mut mount = bundle(&source(supplied))
+        .mount("Main", &mut tree, &mut store, Default::default())
         .unwrap();
-        assert_eq!(tree.find_by_key(mounted.root(), "owner"), Some(owner));
-        assert_eq!(
-            mounted.active_prop(&store, output, "value"),
-            Some(
-                if supply == "slot body {}" {
-                    "false"
-                } else {
-                    "true"
-                }
-                .into()
+    let owner = mount.named_node("owner").unwrap();
+    let [content]: [_; 1] = tree.children(owner).try_into().unwrap();
+    assert_eq!(text(&tree, content), "caller exported");
+    for (supply, expected) in [
+        (supplied, Some("caller exported")),
+        ("{ fill body(message: _) {} }", None),
+        ("", Some("fallback")),
+    ] {
+        mount
+            .reload(
+                &bundle(&source(supply)),
+                "Main",
+                &mut tree,
+                &mut store,
+                Default::default(),
             )
-        );
-        match supply {
-            "" => assert!(tree.find_by_key(owner, "fallback").is_some()),
-            "slot body {}" => assert!(tree.children(owner).is_empty()),
-            _ => assert_eq!(
-                tree.find_by_key(owner, "content") == Some(content),
-                label == "relay"
-            ),
+            .unwrap();
+        assert_eq!(mount.named_node("owner"), Some(owner));
+        let children = visible_children(&tree, owner);
+        match expected {
+            Some(expected) => {
+                let [child]: [_; 1] = children.try_into().unwrap();
+                assert_eq!(text(&tree, child), expected);
+                if supply == supplied {
+                    assert_eq!(child, content);
+                }
+            }
+            None => assert!(children.is_empty()),
         }
     }
-}
-
-const PACK_SINK: CustomTagSpec = CustomTagSpec::new("pack_sink", &[])
-    .with_properties(&[PropSpec::new("opacity", PropType::Scalar)]);
-
-fn narrow_props() -> TagDescriptor {
-    let mut descriptor = PACK_SINK.descriptor("audit", 1, "audit.pack");
-    let property = descriptor
-        .properties
-        .iter_mut()
-        .find(|property| property.key == "opacity")
-        .unwrap();
-    property.forward = true;
-    property.modes.remove(&fret_data::schema::BindingMode::Read);
-    descriptor
 }
 
 #[test]
 fn root_grants_check_narrowed_terminal_properties_across_wrappers() {
     let source = r#"@fret(1)
-state opacity: Number = 0.75
-template Leaf { forward root: Props<Paint>; pack_sink &face ...root; }
-template Wrapper { forward root: Props<Paint>; Leaf ...root }
-template Main { Wrapper { root { opacity: 0.75; } } }
+extern readonly alpha: Ratio
+component Leaf(...root: Props<Paint>) { row(...root) }
+component Wrapper(...root: Props<Paint>) { Leaf(...root) }
+export component Main() { Wrapper(opacity: alpha) }
 "#;
-    let tags = [PACK_SINK.with_authoring_descriptor(narrow_props)];
-    let compile = |source| parse_blueprint(source).and_then(|source| source.compile(&tags));
-    compile(source).unwrap();
-    let read = source.replace("opacity: 0.75; }", "opacity: opacity; }");
-    let error = compile(&read).unwrap_err();
-    assert!(
-        error
-            .message
-            .contains("outside the receiver's Props grants"),
-        "{error}"
+    bundle(source);
+    assert_error(
+        &source.replace("Wrapper(opacity: alpha)", "Wrapper(w: 50px)"),
+        "E412",
     );
-
-    let layout = source.replace("opacity: 0.75;", "width: 50px;");
-    let error = compile(&layout).unwrap_err();
-    assert!(error.message.contains("Props grants"), "{error}");
-
-    let event = source.replace("opacity: 0.75;", "on-click: \"finish\";");
-    let error = parse_blueprint(&event).unwrap_err();
-    assert!(error.message.contains("use an on handler"), "{error}");
+    assert_error(
+        &source
+            .replace(
+                "Wrapper(...root: Props<Paint>)",
+                "Wrapper(...root: Props<Layout, Paint>)",
+            )
+            .replace("Wrapper(opacity: alpha)", "Wrapper(w: 50px)"),
+        "E412",
+    );
 }
 
 #[test]
@@ -407,157 +753,335 @@ fn component_call_context_reconciles_null_mask_and_missing_on_the_same_owner() {
         format!(
             r#"@fret(1)
 state value: String? = null
-template Last {{ box &owner {{ key: "owner"; button &child {{ key: "child" }} }} }}
-template Wrapper {{ Last; }}
-template Main {{ Wrapper {{ {context} }} }}
+component Last() {{ col {{ button {{ text("Child") }} }} }}
+component Wrapper() {{ Last() }}
+export component Main() {{ Wrapper &owner() {{ {context} }} }}
 "#
         )
     };
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let mut mounted = mount_blueprint(
-        &mut tree,
-        &mut store,
-        parse_blueprint(&source("command-context { entity: value; }")).unwrap(),
-        "Main",
-        None,
-    )
-    .unwrap();
-    let child = tree.find_by_key(mounted.root(), "child").unwrap();
-    let owner = tree.find_by_key(mounted.root(), "owner").unwrap();
+    let initial = source("command_context { entity: value }");
+    let mut mount = bundle(&initial)
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let owner = mount.named_node("owner").unwrap();
+    let [child]: [_; 1] = tree.children(owner).try_into().unwrap();
     for (authored, expected) in [
         (
-            "command-context { entity: value; }",
+            "command_context { entity: value }",
             ContextLookup::Found(&UiValue::Null),
         ),
-        ("command-context { mask entity; }", ContextLookup::Masked),
+        ("command_context { mask entity }", ContextLookup::Masked),
         ("", ContextLookup::Missing),
     ] {
-        patch_blueprint(
-            &mut tree,
-            &mut store,
-            &mut mounted,
-            parse_blueprint(&source(authored)).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(tree.find_by_key(mounted.root(), "owner"), Some(owner));
-        assert_eq!(tree.find_by_key(mounted.root(), "child"), Some(child));
+        mount
+            .reload(
+                &bundle(&source(authored)),
+                "Main",
+                &mut tree,
+                &mut store,
+                Default::default(),
+            )
+            .unwrap();
+        assert_eq!(mount.named_node("owner"), Some(owner));
+        assert_eq!(tree.children(owner), &[child]);
         let context = tree
-            .capture_command_context(mounted.root(), SeatId::PRIMARY, Some(child))
+            .capture_command_context(mount.root(), SeatId::PRIMARY, Some(child))
             .unwrap();
         assert_eq!(context.slot("entity"), expected);
     }
-    for body in ["", "box; box;"] {
-        let invalid = source("command-context { entity: value; }").replace(
-            r#"box &owner { key: "owner"; button &child { key: "child" } }"#,
-            body,
-        );
-        let error = parse_blueprint(&invalid)
-            .and_then(|source| source.compile(&[]))
-            .unwrap_err();
-        assert!(
-            error.message.contains("exactly one concrete root"),
-            "{error:?}"
-        );
+    for body in ["", "row; row"] {
+        let invalid = initial.replace("col { button { text(\"Child\") } }", body);
+        assert_error(&invalid, "E412");
     }
 }
 
 #[test]
 fn inout_parameters_forward_the_lexical_write_route_and_commit_policy() {
-    let source = r#"@fret(1)
-state target: String = "caller"
-template Leaf { param inout! value: String; text_input &editor { key: "editor"; value <=> value; } }
-template Middle { param inout! value: String; Leaf(value <=> value); }
-template Wrapper {
+    let bundle = bundle(
+        r#"@fret(1)
+extern target: String
+component Leaf(inout! value: String) { text_input(value <=> value) }
+component Middle(inout! value: String) { Leaf(value <=> value) }
+component Wrapper(inout! value: String) {
     state target: String = "shadow"
-    param inout! value: String
     Middle(value <=> value)
 }
-template Main { Wrapper(value <=> target using enter); }
-"#;
+export component Main() { Wrapper &editor(value <=> target using .enter) }
+"#,
+    );
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let mounted = mount_blueprint(
-        &mut tree,
-        &mut store,
-        parse_blueprint(source).unwrap(),
-        "Main",
-        None,
-    )
-    .unwrap();
-    let editor = tree.find_by_key(mounted.root(), "editor").unwrap();
-    let route = mounted.write_binding(editor, "value").unwrap();
-    assert_eq!(route.commit, fret_core::CommitPolicy::Enter);
-    assert_eq!(
-        store.resolve_path(route.path),
-        Some(mounted.namespace().qualify("target").as_str())
-    );
-    assert_eq!(
-        mounted.active_prop(&store, editor, "value"),
-        Some("caller".into())
-    );
+    let target = store.path("target");
+    assert!(store.set(target, "caller".into()));
+    let mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[target],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let editor = mount.named_node("editor").unwrap();
+    let route = mount.node_write_binding(editor, "value").unwrap();
+    assert_eq!(route.commit, CommitPolicy::Enter);
+    assert_eq!(route.path, target);
+    assert_eq!(text(&tree, editor), "caller");
 }
 
 #[test]
 fn required_inout_needs_a_route_after_supply_resolution() {
-    let template = r#"@fret(1)
-state target: String? = null
-template Receiver {
-    param inout! value: String?
-    text_input &editor { key: "editor"; value <=> value; }
-}
+    let prelude = r#"@fret(1)
+extern target: Number?
+component Receiver(inout! value: Number?) { slider(value <=> value) }
 "#;
-    for (invalid, issue) in [
+    for (invalid, code) in [
         (
-            template.replace(
-                "param inout! value: String?",
-                "param inout! value: String? = null",
-            ) + "template Main { Receiver; }",
-            "default",
+            prelude.replace("value: Number?", "value: Number? = null")
+                + "export component Main() { Receiver() }",
+            "E414",
         ),
         (
-            template.to_owned() + "template Main { Receiver(value: null); }",
-            "route",
+            prelude.to_owned() + "export component Main() { Receiver(value: null) }",
+            "E407",
         ),
         (
-            template.to_owned()
-                + "template Wrapper { param inout input: String? = null; Receiver(value <=>? input); }\ntemplate Main { Wrapper; }",
-            "route",
+            prelude.to_owned()
+                + "component Wrapper(inout input: Number? = null) { Receiver(value <=>? input) }\nexport component Main() { Wrapper() }",
+            "E407",
         ),
         (
-            template.to_owned()
-                + "template Wrapper { param inout input: String? = null; Receiver(value <=>? (input ?? null)); }\ntemplate Main { Wrapper; }",
-            "route",
+            prelude.to_owned()
+                + "component Wrapper(inout input: Number? = null) { Receiver(value <=>? input ?? null) }\nexport component Main() { Wrapper() }",
+            "E407",
         ),
     ] {
-        let result = parse_blueprint(&invalid).and_then(|source| {
-            mount_blueprint(
-                &mut UiTree::new(),
-                &mut DataStore::new(),
-                source,
-                "Main",
-                None,
-            )
-        });
-        let error = result.unwrap_err();
-        assert!(error.message.contains(issue), "{error}");
+        assert_error(&invalid, code);
     }
-    let valid = template.to_owned() + "template Main { Receiver(value <=> target); }";
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let mounted = mount_blueprint(
+    let target = store.path("target");
+    assert!(store.set(target, UiValue::F64(1.0)));
+    assert!(store.set(target, UiValue::Null));
+    let mount = bundle(
+        &(prelude.to_owned() + "export component Main() { Receiver &editor(value <=> target) }"),
+    )
+    .mount(
+        "Main",
         &mut tree,
         &mut store,
-        parse_blueprint(&valid).unwrap(),
-        "Main",
-        None,
+        BundleMountOptions {
+            extern_paths: &[target],
+            ..Default::default()
+        },
     )
     .unwrap();
-    let editor = tree.find_by_key(mounted.root(), "editor").unwrap();
-    let route = mounted.write_binding(editor, "value").unwrap();
+    let editor = mount.named_node("editor").unwrap();
     assert_eq!(
-        store.resolve_path(route.path),
-        Some(mounted.namespace().qualify("target").as_str())
+        mount.node_write_binding(editor, "value").unwrap().path,
+        target
     );
-    assert_eq!(store.get(route.path), Some(&UiValue::Null));
+    assert_eq!(store.get(target), Some(&UiValue::Null));
+}
+
+#[test]
+fn self_backed_inout_through_slot_fill_survives_structural_reload_without_flickering_null() {
+    let source = r#"@fret(1)
+extern locked: Bool
+
+struct Item {
+    id: RowKey
+    disabled: Bool = false
+}
+
+component Field() {
+    col {
+        slot(invalid: false)
+    }
+}
+
+component Inner(inout open: Bool? = null, items: List<Item>) {
+    col(key: "ctrl", open <=>? open) {
+        for item in items key item.id {
+            row(disabled: item.disabled)
+        }
+    }
+}
+
+component Outer(inout open: Bool? = null, items: List<Item>) {
+    Field() {
+        fill(invalid) {
+            Inner(open <=>? open, items: items)
+        }
+    }
+}
+
+export component Main() {
+    Outer(items: [{ id: 1u64 }, { id: 2u64, disabled: locked }])
+}
+"#;
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let locked = store.path("locked");
+    assert!(store.set(locked, false.into()));
+    let mut mount = bundle(source)
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[locked],
+                capture_properties: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut stack = vec![mount.root()];
+    let mut ctrl = None;
+    while let Some(id) = stack.pop() {
+        if tree.key(id) == Some("ctrl") {
+            ctrl = Some(id);
+            break;
+        }
+        stack.extend_from_slice(tree.children(id));
+    }
+    let ctrl = ctrl.unwrap();
+    let open_path = mount.node_write_binding(ctrl, "open").unwrap().path;
+    assert!(store.set(open_path, true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(
+        mount.active_property(&store, ctrl, "open"),
+        Some(&UiValue::Bool(true))
+    );
+
+    assert!(store.set(locked, true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(
+        mount.active_property(&store, ctrl, "open"),
+        Some(&UiValue::Bool(true)),
+        "self-backed inout value must not flicker to null on the structural reload frame"
+    );
+}
+
+#[test]
+fn unbacked_optional_inout_omits_primitive_binding_when_unprovided_and_forwards_when_supplied() {
+    let source = r#"@fret(1)
+extern shown: Bool
+
+component Inner(inout open: Bool) {
+    col(key: "ctrl", open <=>? open)
+}
+
+component Outer(inout open: Bool) {
+    Inner(open <=>? open)
+}
+
+export component Uncontrolled() {
+    Outer()
+}
+
+export component ReadOnly() {
+    Outer(open: true)
+}
+
+export component Controlled() {
+    Outer(open <=> shown)
+}
+"#;
+    let compiled = bundle(source);
+    let find_ctrl = |tree: &UiTree, root: fret_core::NodeId| {
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            if tree.key(id) == Some("ctrl") {
+                return id;
+            }
+            stack.extend_from_slice(tree.children(id));
+        }
+        panic!("missing ctrl node");
+    };
+
+    // 1. Omitted: neither writeback nor active property should be bound.
+    {
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let shown = store.path("shown");
+        assert!(store.set(shown, false.into()));
+        let mount = compiled
+            .mount(
+                "Uncontrolled",
+                &mut tree,
+                &mut store,
+                BundleMountOptions {
+                    extern_paths: &[shown],
+                    capture_properties: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let ctrl = find_ctrl(&tree, mount.root());
+        assert!(mount.node_write_binding(ctrl, "open").is_none());
+        assert!(mount.active_property(&store, ctrl, "open").is_none());
+    }
+
+    // 2. Read-only: property is projected without a writeback channel.
+    {
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let shown = store.path("shown");
+        assert!(store.set(shown, false.into()));
+        let mount = compiled
+            .mount(
+                "ReadOnly",
+                &mut tree,
+                &mut store,
+                BundleMountOptions {
+                    extern_paths: &[shown],
+                    capture_properties: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let ctrl = find_ctrl(&tree, mount.root());
+        assert!(mount.node_write_binding(ctrl, "open").is_none());
+        assert_eq!(
+            mount.active_property(&store, ctrl, "open"),
+            Some(&UiValue::Bool(true))
+        );
+    }
+
+    // 3. Two-way: both writeback and active property bind to `shown`.
+    {
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let shown = store.path("shown");
+        assert!(store.set(shown, false.into()));
+        let mut mount = compiled
+            .mount(
+                "Controlled",
+                &mut tree,
+                &mut store,
+                BundleMountOptions {
+                    extern_paths: &[shown],
+                    capture_properties: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let ctrl = find_ctrl(&tree, mount.root());
+        assert_eq!(mount.node_write_binding(ctrl, "open").unwrap().path, shown);
+        assert_eq!(
+            mount.active_property(&store, ctrl, "open"),
+            Some(&UiValue::Bool(false))
+        );
+        assert!(store.set(shown, true.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(
+            mount.active_property(&store, ctrl, "open"),
+            Some(&UiValue::Bool(true))
+        );
+    }
 }

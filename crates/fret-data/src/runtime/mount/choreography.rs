@@ -1,0 +1,1017 @@
+//! Binds verified choreography records to the shared host-clock player.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Weak},
+    time::Duration,
+};
+
+use fret_core::{
+    ClockDomain, NodeId, OccupantId, PseudoState, TreeId, UiTree,
+    behaviors::{MarkerEvent, MotionProperty},
+    input::{ActionInterner, CueSpec, HapticKind},
+};
+use fret_loader::{
+    NominalTypeKind, TAINT_PUBLIC, TY_ASSET_CUE_ID, TY_BOOL_ID, TY_DURATION_ID, TY_INT_ID,
+    TY_NUMBER_ID, TY_U64_ID, resolve_choreography,
+};
+use slotmap::Key;
+use smallvec::SmallVec;
+use smol_str::SmolStr;
+
+use crate::{
+    DataStore, SourceSpan, UiValue,
+    motion::{
+        AuthoredMarkerEvent, FINITE_EXIT_SECONDS, FINITE_MOTION_SECONDS,
+        choreography::{
+            AbiEdge, Candidate, Channel, Event, Generation, Handoff, Marker, Origin, Phase, Pose,
+            Prepared, Program, Runtime, Track, TrackKind,
+        },
+    },
+    sandbox::Checked,
+};
+
+use super::{
+    BundleError, MountedBundle, motion,
+    rom::{self, NO_REF},
+    style::{self, Inputs},
+    vm,
+};
+
+type Site = (u64, SmolStr);
+
+pub(super) struct Declaration {
+    site: Site,
+    instance: usize,
+    observer: u32,
+    expression: [u32; 2],
+    targets: BTreeMap<SmolStr, usize>,
+    program: Arc<Program>,
+}
+
+#[derive(Default)]
+pub(crate) struct Store(BTreeMap<(TreeId, NodeId), Playback>);
+
+#[derive(Default)]
+struct Playback {
+    lifetime: Weak<()>,
+    players: BTreeMap<Site, Player>,
+    nodes: BTreeMap<Generation, OccupantId>,
+    exits: BTreeSet<Generation>,
+}
+
+struct Player {
+    program: Arc<Program>,
+    expression: [u32; 2],
+    runtime: Runtime,
+    clock: ClockDomain,
+    playback_clock: ClockDomain,
+}
+
+impl Store {
+    pub(crate) fn remove_tree(&mut self, tree: TreeId) {
+        self.0.retain(|&(owner, _), _| owner != tree);
+    }
+
+    pub(crate) fn advance(&mut self, tree: &mut UiTree, actions: &ActionInterner, privacy: u64) {
+        let id = tree.id();
+        let reduced = tree.reduced_motion();
+        self.0.retain(|&(owner, root), playback| {
+            if owner != id {
+                return true;
+            }
+            if playback.lifetime.strong_count() == 0 || tree.kind(root).is_none() {
+                return false;
+            }
+            let mut output = Output {
+                tree,
+                actions,
+                privacy,
+                nodes: &playback.nodes,
+                exits: &mut playback.exits,
+            };
+            let mut busy = false;
+            for player in playback
+                .players
+                .values_mut()
+                .filter(|player| player.runtime.busy())
+            {
+                let now = output.tree.motion_time_in(player.playback_clock);
+                busy |= player
+                    .runtime
+                    .advance(now, reduced, |event| output.apply(event));
+            }
+            if busy {
+                tree.request_anim_frame(root);
+            }
+            true
+        });
+    }
+}
+
+impl MountedBundle {
+    pub(super) fn admit_choreography(
+        &self,
+        previous: &Self,
+        (tree, staging): (&mut UiTree, &mut UiTree),
+        store: &DataStore,
+        replacement: bool,
+        (retained, exits): (impl Fn(usize) -> Option<NodeId>, impl Fn(NodeId) -> bool),
+    ) -> Result<(), BundleError> {
+        let Some(playback) = store
+            .bundle_choreography
+            .0
+            .get(&(previous.tree, previous.root))
+        else {
+            return Ok(());
+        };
+        for declaration in &self.choreography {
+            let Some(player) = playback.players.get(&declaration.site) else {
+                continue;
+            };
+            if replacement
+                && !player.survives_reload(declaration, |target| {
+                    playback.exits.contains(&target)
+                        || self.choreography.iter().any(|declaration| {
+                            declaration.targets.values().any(|&index| {
+                                retained(index).is_some_and(|node| generation(node) == target)
+                            })
+                        })
+                })
+            {
+                continue;
+            }
+            let Some(observed) = declaration.observe(self, staging, store) else {
+                continue;
+            };
+            let mut targets = Targets::new(tree, true);
+            if !replacement
+                && let Some(prior) = previous
+                    .choreography
+                    .iter()
+                    .find(|prior| prior.site == declaration.site)
+            {
+                for (name, &index) in &prior.targets {
+                    let node = &previous.nodes[index];
+                    if !declaration.targets.contains_key(name) && exits(node.node) {
+                        targets.insert(name, Some(node.node), false, node.visible);
+                    }
+                }
+            }
+            for (name, &index) in &declaration.targets {
+                let node = retained(index);
+                let was_visible = node.is_some_and(|node| {
+                    previous
+                        .node_index(node)
+                        .is_some_and(|old| previous.nodes[old].visible)
+                });
+                targets.insert(
+                    name,
+                    node,
+                    target_visible(self, staging, store, index),
+                    was_visible,
+                );
+            }
+            targets.prepare(&player.runtime, &declaration.program, &observed)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "source")]
+    pub(crate) fn set_choreography_clock_domain(
+        &self,
+        tree: &UiTree,
+        store: &mut DataStore,
+        root_instance: crate::InstanceId,
+        instance: crate::InstanceId,
+        name: &str,
+        clock: ClockDomain,
+    ) -> bool {
+        if self.check_owner(tree, store).is_err() {
+            return false;
+        }
+        let Some(declaration) = self.choreography.iter().find(|declaration| {
+            declaration.site.1 == name
+                && self.scoped_instance_id(
+                    root_instance,
+                    self.instances[declaration.instance].state_scope,
+                ) == Some(instance)
+        }) else {
+            return false;
+        };
+        let Some(player) = store
+            .bundle_choreography
+            .0
+            .get_mut(&(self.tree, self.root))
+            .and_then(|playback| playback.players.get_mut(&declaration.site))
+        else {
+            return false;
+        };
+        player.clock = clock;
+        true
+    }
+    pub(super) fn link_choreography(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+    ) -> Result<(), BundleError> {
+        let mut declarations = Vec::new();
+        let mut channels = BTreeSet::new();
+        for (instance, frame) in self.instances.iter().enumerate() {
+            let owner = &self.rom.owners[&frame.owner];
+            for (index, record) in owner
+                .children(0)
+                .filter(|(_, r)| r.tag == rom::COMPONENT_BODY)
+                .flat_map(|(index, _)| owner.children(index))
+                .filter(|(_, r)| r.tag == rom::CHOREO)
+            {
+                let &[observer, lo, hi] = owner.payload(record) else {
+                    return Err(rom::INVALID.into());
+                };
+                let dag = self
+                    .bundle
+                    .dag(observer)
+                    .filter(|dag| dag.owner == owner.id && dag.taint == TAINT_PUBLIC)
+                    .ok_or(rom::INVALID)?;
+                let ty = dag.result_ty;
+                let count = if ty == TY_BOOL_ID {
+                    2
+                } else {
+                    let count = self.bundle.child_count(ty).ok_or(rom::INVALID)?;
+                    if self.bundle.nominal_kind(ty) != Some(NominalTypeKind::Enum)
+                        || ty & fret_loader::NULLABLE_TYPE_BIT != 0
+                        || (0..count).any(|slot| self.bundle.child_type(ty, slot).is_some())
+                    {
+                        return Err(rom::INVALID.into());
+                    }
+                    usize::from(count)
+                };
+                let mut edges = Vec::new();
+                let mut coverage = Vec::new();
+                let mut targets = BTreeMap::new();
+                for (edge, item) in owner.children(index) {
+                    if item.tag != rom::EDGE || edges.len() >= 16_384 {
+                        return Err(rom::INVALID.into());
+                    }
+                    let mut items = owner.children(edge);
+                    let side =
+                        |item: &rom::Record| match (item.tag, item.flags, owner.payload(item)) {
+                            (rom::EDGE_STATES, 0, slots) => Ok(Some(slots)),
+                            (rom::EDGE_STATES, 1, []) => Ok(None),
+                            _ => Err(rom::INVALID),
+                        };
+                    let from = side(items.next().ok_or(rom::INVALID)?.1)?;
+                    let to = side(items.next().ok_or(rom::INVALID)?.1)?;
+                    coverage.push((from, to));
+                    let mut linked = AbiEdge::default();
+                    let mut writers = BTreeSet::new();
+                    let mut handoff = false;
+                    for (record, item) in items {
+                        let input = Inputs::app(
+                            self,
+                            store,
+                            Some(instance),
+                            frame.theme_parent,
+                            Some(tree),
+                        );
+                        match item.tag {
+                            rom::HANDOFF if !handoff => {
+                                handoff = true;
+                                linked.handoff = match (item.flags, owner.payload(item)) {
+                                    (0, []) => Handoff::Immediate,
+                                    (1, []) => Handoff::WaitExit,
+                                    (2, &[at]) => Handoff::Overlap(
+                                        self.choreography_time(at, owner.id, &input, tree)?,
+                                    ),
+                                    _ => return Err(rom::INVALID.into()),
+                                };
+                            }
+                            rom::MOTION_CUE => {
+                                let (0, &[cue, at, haptic, param]) =
+                                    (item.flags, owner.payload(item))
+                                else {
+                                    return Err(rom::INVALID.into());
+                                };
+                                let cue = self.choreography_cue(
+                                    [cue, haptic, param],
+                                    owner.id,
+                                    &input,
+                                    tree,
+                                )?;
+                                linked.markers.push(Marker::new(
+                                    None,
+                                    self.choreography_time(at, owner.id, &input, tree)?,
+                                    AuthoredMarkerEvent::Cue(cue),
+                                    false,
+                                ));
+                            }
+                            rom::MOTION_TARGET => {
+                                let name = self.bundle.string(item.handle).ok_or(rom::INVALID)?;
+                                let target =
+                                    frame.handles.get(name).and_then(|&id| self.node_index(id));
+                                if let Some(target) = target {
+                                    targets.insert(SmolStr::new(name), target);
+                                }
+                                let input = Inputs::app(
+                                    self,
+                                    store,
+                                    Some(instance),
+                                    target.or(frame.theme_parent),
+                                    Some(tree),
+                                );
+                                for (track, _) in owner
+                                    .children(record)
+                                    .filter(|(_, record)| record.tag == rom::TRACK)
+                                {
+                                    let track = owner
+                                        .motion
+                                        .get(&track)
+                                        .filter(|track| track.choreography())
+                                        .ok_or(rom::INVALID)?;
+                                    let (animation, transitions) =
+                                        motion::choreography_animation(track, &input, tree)?;
+                                    let at = Duration::from_secs_f32(animation.delay);
+                                    let duration = Duration::from_secs_f32(animation.duration);
+                                    let phase = if track.exiting() {
+                                        Phase::Exit
+                                    } else {
+                                        Phase::Enter
+                                    };
+                                    let mut samples = Vec::new();
+                                    for track in &animation.tracks {
+                                        let property = track.property();
+                                        let stops = track
+                                            .frames()
+                                            .iter()
+                                            .map(|(offset, value)| {
+                                                Ok((
+                                                    *offset,
+                                                    property
+                                                        .encode_sample(value)
+                                                        .and_then(Pose::new)
+                                                        .ok_or(rom::INVALID)?,
+                                                ))
+                                            })
+                                            .collect::<Result<Vec<_>, fret_loader::LoadError>>()?;
+                                        samples.push((property, stops));
+                                    }
+                                    for lane in transitions
+                                        .iter()
+                                        .copied()
+                                        .chain(samples.iter().map(|(lane, _)| *lane))
+                                    {
+                                        if !writers.insert((name, phase, lane)) {
+                                            return Err(rom::INVALID.into());
+                                        }
+                                    }
+                                    let properties = if transitions.is_empty() {
+                                        vec![TrackKind::Samples(samples)]
+                                    } else {
+                                        transitions
+                                            .iter()
+                                            .copied()
+                                            .map(TrackKind::Transition)
+                                            .collect()
+                                    };
+                                    for marker in animation.markers {
+                                        let MarkerEvent::Emit(action) = marker.event else {
+                                            continue;
+                                        };
+                                        if let Some(name) = store.action_interner().resolve(action)
+                                        {
+                                            linked.markers.push(Marker::new(
+                                                Some(linked.tracks.len()),
+                                                duration.mul_f32(marker.offset),
+                                                AuthoredMarkerEvent::Emit(Arc::from(name)),
+                                                marker.offset == 1.0,
+                                            ));
+                                        }
+                                    }
+                                    linked.tracks.extend(properties.into_iter().map(|kind| {
+                                        Track {
+                                            site: SmolStr::new(name),
+                                            phase,
+                                            at,
+                                            duration,
+                                            curve: animation.curve,
+                                            kind,
+                                        }
+                                    }));
+                                }
+                            }
+                            _ => return Err(rom::INVALID.into()),
+                        }
+                    }
+                    edges.push(linked);
+                }
+                let matrix = resolve_choreography(count, coverage).ok_or(rom::INVALID)?;
+                let program = Arc::new(Program::from_verified_edges(count, matrix, edges));
+                for (name, property) in program.writers().collect::<BTreeSet<_>>() {
+                    if let Some(&target) = targets.get(name)
+                        && !channels.insert((target, property))
+                    {
+                        return Err(rom::INVALID.into());
+                    }
+                }
+                let name = self.bundle.string(record.symbol).ok_or(rom::INVALID)?;
+                declarations.push(Declaration {
+                    site: (frame.identity, name.into()),
+                    instance,
+                    observer,
+                    expression: [lo, hi],
+                    targets,
+                    program,
+                });
+            }
+        }
+        self.choreography = declarations;
+        Ok(())
+    }
+
+    fn choreography_cue(
+        &self,
+        [cue, haptic, param]: [u32; 3],
+        owner: u16,
+        input: &Inputs<'_>,
+        tree: &mut UiTree,
+    ) -> Result<CueSpec, BundleError> {
+        let verify = |id, accepted: &[u16]| {
+            self.bundle.dag(id).is_some_and(|dag| {
+                dag.owner == owner && dag.taint == TAINT_PUBLIC && accepted.contains(&dag.result_ty)
+            })
+        };
+        if !verify(cue, &[TY_ASSET_CUE_ID])
+            || (haptic != NO_REF && !verify(haptic, &[TY_U64_ID]))
+            || (param != NO_REF && !verify(param, &[TY_NUMBER_ID, TY_INT_ID]))
+        {
+            return Err(rom::INVALID.into());
+        }
+        let cue = vm::evaluate_with(&self.bundle, cue, input, tree, |result, _| {
+            self.bundle.cue_id(result.value().as_asset()?)
+        })
+        .ok()
+        .flatten()
+        .ok_or(rom::INVALID)?;
+        let haptic = if haptic == NO_REF {
+            HapticKind::None
+        } else {
+            use HapticKind as H;
+            vm::evaluate_with(&self.bundle, haptic, input, tree, |value, _| {
+                style::enum_value(
+                    value.value(),
+                    &[
+                        ("none", H::None),
+                        ("light", H::Light),
+                        ("medium", H::Medium),
+                        ("heavy", H::Heavy),
+                        ("selection", H::Selection),
+                        ("success", H::Success),
+                        ("warning", H::Warning),
+                        ("error", H::Error),
+                    ],
+                )
+            })
+            .map_err(|_| rom::INVALID)?
+            .ok_or(rom::INVALID)?
+        };
+        let param = if param == NO_REF {
+            None
+        } else {
+            Some(
+                vm::evaluate_with(&self.bundle, param, input, tree, |result, _| {
+                    style::number(result.value())
+                })
+                .ok()
+                .flatten()
+                .ok_or(rom::INVALID)?,
+            )
+        };
+        Ok(CueSpec { cue, haptic, param })
+    }
+
+    fn choreography_time(
+        &self,
+        dag: u32,
+        owner: u16,
+        input: &Inputs<'_>,
+        tree: &mut UiTree,
+    ) -> Result<Duration, BundleError> {
+        if dag == NO_REF {
+            return Ok(Duration::ZERO);
+        }
+        self.bundle
+            .dag(dag)
+            .filter(|dag| {
+                dag.owner == owner && dag.result_ty == TY_DURATION_ID && dag.taint == TAINT_PUBLIC
+            })
+            .ok_or(rom::INVALID)?;
+        let ms = vm::evaluate_with(&self.bundle, dag, input, tree, |value, _| {
+            value.value().as_f64()
+        })
+        .ok()
+        .flatten()
+        .ok_or(rom::INVALID)?;
+        Duration::try_from_secs_f64(ms / 1000.0)
+            .ok()
+            .filter(|duration| duration.as_secs_f64() <= FINITE_MOTION_SECONDS as f64)
+            .ok_or_else(|| rom::INVALID.into())
+    }
+
+    pub(super) fn update_choreography(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        previous: Option<(&MountedBundle, bool)>,
+    ) -> Result<(), BundleError> {
+        let key = (tree.id(), self.root);
+        if self.choreography.is_empty() && !store.bundle_choreography.0.contains_key(&key) {
+            return Ok(());
+        }
+        let mut playback = std::mem::take(store.bundle_choreography.0.entry(key).or_default());
+        playback.lifetime = Arc::downgrade(&self.lifetime);
+        let result = playback.update(self, tree, store, previous);
+        if playback.players.is_empty() {
+            store.bundle_choreography.0.remove(&key);
+        } else if let Some(slot) = store.bundle_choreography.0.get_mut(&key) {
+            *slot = playback;
+        }
+        result
+    }
+
+    pub(super) fn forget_choreography(&self, store: &mut DataStore) {
+        store.bundle_choreography.0.remove(&(self.tree, self.root));
+    }
+
+    pub(super) fn holds_choreography_exit(&self, store: &DataStore, node: NodeId) -> bool {
+        store
+            .bundle_choreography
+            .holds_exit(self.tree, self.root, node)
+    }
+
+    pub(super) fn choreography_targets(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.choreography.iter().flat_map(|declaration| {
+            declaration
+                .targets
+                .values()
+                .map(|&index| self.nodes[index].node)
+        })
+    }
+
+    pub(super) fn choreography_observers(&self) -> impl Iterator<Item = (Option<usize>, u32)> + '_ {
+        self.choreography
+            .iter()
+            .map(|declaration| (Some(declaration.instance), declaration.observer))
+    }
+}
+
+impl Store {
+    pub(super) fn holds_exit(&self, tree: TreeId, mount: NodeId, node: NodeId) -> bool {
+        self.0
+            .get(&(tree, mount))
+            .is_some_and(|playback| playback.exits.contains(&generation(node)))
+    }
+}
+
+fn generation(node: NodeId) -> Generation {
+    Generation(node.data().as_ffi())
+}
+
+impl Declaration {
+    fn observe(
+        &self,
+        mount: &MountedBundle,
+        tree: &mut UiTree,
+        store: &DataStore,
+    ) -> Option<UiValue> {
+        let frame = &mount.instances[self.instance];
+        let input = Inputs::app(
+            mount,
+            store,
+            Some(self.instance),
+            frame.theme_parent,
+            Some(tree),
+        );
+        let ordinal =
+            vm::evaluate_with(&mount.bundle, self.observer, &input, tree, |value, tree| {
+                let value = value.value();
+                value
+                    .as_bool()
+                    .map(u64::from)
+                    .or_else(|| value.to_owned_value(tree, false).ok()?.as_u64())
+            })
+            .ok()??;
+        Some(ordinal_value(ordinal))
+    }
+}
+
+impl Player {
+    fn survives_reload(&self, next: &Declaration, contains: impl Fn(Generation) -> bool) -> bool {
+        next.expression == self.expression
+            && self
+                .runtime
+                .matches_reload(&self.program, &next.program, None)
+            && self.runtime.bound_generations().all(contains)
+    }
+}
+
+fn target_visible(
+    mount: &MountedBundle,
+    tree: &mut UiTree,
+    store: &DataStore,
+    index: usize,
+) -> bool {
+    std::iter::successors(Some(index), |&index| mount.nodes[index].parent)
+        .all(|index| style::gates_pass(mount, &mount.nodes[index].gates, store, tree, index))
+}
+
+impl Playback {
+    fn update(
+        &mut self,
+        mount: &mut MountedBundle,
+        tree: &mut UiTree,
+        store: &DataStore,
+        previous: Option<(&MountedBundle, bool)>,
+    ) -> Result<(), BundleError> {
+        let reduced = tree.reduced_motion();
+        let privacy = store.privacy_generation();
+        let (source, seat) = tree.motion_origin();
+        let origin = Origin {
+            node: mount.root,
+            source,
+            seat,
+            privacy_generation: privacy,
+        };
+        if let Some(occupant) = tree.occupant_id(mount.root) {
+            self.nodes.insert(generation(mount.root), occupant);
+        }
+        let mut targets = SmallVec::<[Generation; 8]>::new();
+        for declaration in &mount.choreography {
+            for &index in declaration.targets.values() {
+                let id = mount.nodes[index].node;
+                if let Some(occupant) = tree.occupant_id(id) {
+                    let target = generation(id);
+                    self.nodes.insert(target, occupant);
+                    if !targets.contains(&target) {
+                        targets.push(target);
+                    }
+                }
+            }
+        }
+        if let Some((_, true)) = previous {
+            let mut output = Output {
+                tree,
+                actions: store.action_interner(),
+                privacy,
+                nodes: &self.nodes,
+                exits: &mut self.exits,
+            };
+            self.players.retain(|site, player| {
+                let reuse = mount
+                    .choreography
+                    .iter()
+                    .find(|decl| &decl.site == site)
+                    .is_some_and(|decl| {
+                        player.survives_reload(decl, |generation| {
+                            targets.contains(&generation) || output.exits.contains(&generation)
+                        })
+                    });
+                if !reuse {
+                    player.runtime.cancel(|event| output.apply(event));
+                }
+                reuse
+            });
+        }
+        for declaration in &mount.choreography {
+            let Some(observed) = declaration.observe(mount, tree, store) else {
+                continue;
+            };
+            if !self.players.contains_key(&declaration.site) {
+                self.players.insert(
+                    declaration.site.clone(),
+                    Player {
+                        program: declaration.program.clone(),
+                        expression: declaration.expression,
+                        runtime: Runtime::default(),
+                        clock: ClockDomain::Real,
+                        playback_clock: ClockDomain::Real,
+                    },
+                );
+            }
+            let player = self
+                .players
+                .get_mut(&declaration.site)
+                .expect("inserted choreography player");
+            let mut candidates = Targets::new(tree, false);
+            if let Some((previous, false)) = previous
+                && let Some(prior) = previous
+                    .choreography
+                    .iter()
+                    .find(|prior| prior.site == declaration.site)
+            {
+                for (name, &index) in &prior.targets {
+                    let node = &previous.nodes[index];
+                    if !declaration.targets.contains_key(name)
+                        && candidates.tree.kind(node.node).is_some()
+                    {
+                        candidates.insert(name, Some(node.node), false, node.visible);
+                    }
+                }
+            }
+            for (name, &index) in &declaration.targets {
+                let retained = &mount.nodes[index];
+                let id = retained.node;
+                if candidates.tree.kind(id).is_none() {
+                    continue;
+                }
+                let visible = target_visible(mount, candidates.tree, store, index);
+                candidates.insert(name, Some(id), visible, retained.visible);
+            }
+            let next = candidates.prepare(&player.runtime, &declaration.program, &observed)?;
+            drop(candidates);
+            let changes_state = next.changes_state();
+            if changes_state {
+                for (generation, phase, _) in next.writers() {
+                    if phase == Phase::Enter
+                        && self.exits.remove(&generation)
+                        && let Some(id) = self.nodes.get(&generation)
+                    {
+                        tree.set_pseudo_state(
+                            id.node,
+                            PseudoState::EXITING | PseudoState::ENDING,
+                            false,
+                        );
+                        tree.resume_motion_samples(id.node);
+                    }
+                }
+                for generation in next.retiring() {
+                    if let Some(id) = self.nodes.get(&generation) {
+                        self.exits.insert(generation);
+                        tree.freeze_motion_samples(id.node);
+                        tree.set_pseudo_state(
+                            id.node,
+                            PseudoState::EXITING | PseudoState::ENDING,
+                            true,
+                        );
+                    }
+                }
+            }
+            let mut output = Output {
+                tree,
+                actions: store.action_interner(),
+                privacy,
+                nodes: &self.nodes,
+                exits: &mut self.exits,
+            };
+            let now = output.tree.motion_time_in(player.clock);
+            let previous_now = output.tree.motion_time_in(player.playback_clock);
+            let accepted =
+                player
+                    .runtime
+                    .commit(next, (now, previous_now), origin, reduced, |event| {
+                        output.apply(event)
+                    });
+            if accepted && changes_state {
+                player.playback_clock = player.clock;
+            }
+            player.program = declaration.program.clone();
+        }
+        self.nodes.retain(|id, _| {
+            targets.contains(id)
+                || *id == generation(mount.root)
+                || self
+                    .players
+                    .values()
+                    .any(|p| p.runtime.generations().any(|target| target == *id))
+        });
+        if self.players.values().any(|player| player.runtime.busy()) {
+            tree.request_anim_frame(mount.root);
+        }
+        Ok(())
+    }
+}
+
+fn ordinal_value(mut ordinal: u64) -> UiValue {
+    let mut bytes = [0u8; 20];
+    let mut start = bytes.len();
+    loop {
+        start -= 1;
+        bytes[start] = b'0' + (ordinal % 10) as u8;
+        ordinal /= 10;
+        if ordinal == 0 {
+            break;
+        }
+    }
+    let text = std::str::from_utf8(&bytes[start..]).expect("ascii digits");
+    UiValue::from(text)
+}
+
+struct TargetSite<'a> {
+    name: &'a str,
+    generation: Generation,
+    node: Option<NodeId>,
+    visible: bool,
+    was_visible: bool,
+}
+
+struct Targets<'a> {
+    tree: &'a mut UiTree,
+    sites: SmallVec<[TargetSite<'a>; 8]>,
+    staging: bool,
+}
+
+impl<'a> Targets<'a> {
+    fn new(tree: &'a mut UiTree, staging: bool) -> Self {
+        Self {
+            tree,
+            sites: SmallVec::new(),
+            staging,
+        }
+    }
+
+    fn insert(&mut self, name: &'a str, node: Option<NodeId>, visible: bool, was_visible: bool) {
+        let generation = if self.staging {
+            // Staged nodes do not have live generations. Keep aliases of a
+            // retained node together so the schedule detects shared writers.
+            self.sites
+                .iter()
+                .find(|site| node.is_some() && site.node == node)
+                .map_or(Generation(self.sites.len() as u64), |site| site.generation)
+        } else {
+            generation(node.expect("live choreography target"))
+        };
+        self.sites.push(TargetSite {
+            name,
+            generation,
+            node,
+            visible,
+            was_visible,
+        });
+    }
+
+    fn node(&self, generation: Generation) -> Option<NodeId> {
+        self.sites
+            .iter()
+            .find(|site| site.generation == generation)?
+            .node
+    }
+
+    fn prepare(
+        &mut self,
+        runtime: &Runtime,
+        program: &Program,
+        observed: &UiValue,
+    ) -> Result<Prepared, BundleError> {
+        let next = runtime
+            .prepare(
+                program,
+                observed,
+                Duration::from_secs(FINITE_EXIT_SECONDS),
+                self,
+            )
+            .map_err(|_| super::mount_error("E205", "invalid choreography schedule"))?;
+        if next.writers().any(|(generation, _, property)| {
+            self.node(generation)
+                .is_some_and(|node| self.tree.motion_sample_leased(node, property))
+        }) {
+            return Err(super::mount_error(
+                "E205",
+                "choreography channel already has an exclusive writer",
+            ));
+        }
+        Ok(next)
+    }
+}
+
+impl Candidate for Targets<'_> {
+    fn generation(&mut self, site: &str, phase: Phase) -> Option<Generation> {
+        let site = self.sites.iter().find(|target| target.name == site)?;
+        match phase {
+            Phase::Enter if site.visible => Some(site.generation),
+            Phase::Exit
+                if !site.visible && site.was_visible && self.tree.bounds(site.node?).is_some() =>
+            {
+                Some(site.generation)
+            }
+            _ => None,
+        }
+    }
+
+    fn channel(
+        &mut self,
+        generation: Generation,
+        _: Phase,
+        property: MotionProperty,
+    ) -> Checked<Channel> {
+        let current = self
+            .node(generation)
+            .and_then(|id| self.tree.motion_sample(id, property))
+            .and_then(Pose::new)
+            .unwrap_or_else(|| {
+                Pose::new(property.default_sample()).expect("finite default sample")
+            });
+        Ok(Channel {
+            current,
+            resting: current,
+        })
+    }
+
+    fn theme_value(
+        &mut self,
+        _: Generation,
+        _: Phase,
+        entry: &crate::BlueprintEntry,
+    ) -> Checked<UiValue> {
+        Err(crate::blueprint::invalid(entry.span, "expected a verified keyframe sample").into())
+    }
+
+    fn encode(
+        &mut self,
+        property: MotionProperty,
+        value: &UiValue,
+        span: SourceSpan,
+    ) -> Checked<Pose> {
+        property
+            .encode_sample(value)
+            .and_then(Pose::new)
+            .ok_or_else(|| crate::blueprint::invalid(span, "invalid keyframe sample").into())
+    }
+}
+
+struct Output<'a> {
+    tree: &'a mut UiTree,
+    actions: &'a ActionInterner,
+    privacy: u64,
+    nodes: &'a BTreeMap<Generation, OccupantId>,
+    exits: &'a mut BTreeSet<Generation>,
+}
+
+impl Output<'_> {
+    fn live(&self, generation: Generation) -> Option<NodeId> {
+        self.nodes
+            .get(&generation)
+            .filter(|id| id.is_live_in(self.tree))
+            .map(|id| id.node)
+    }
+
+    fn apply(&mut self, event: Event<'_>) -> bool {
+        match event {
+            Event::Paint {
+                generation,
+                property,
+                pose,
+                ..
+            } => {
+                if let Some(id) = self.live(generation) {
+                    self.tree
+                        .set_motion_sample(id, property, Some(pose.lanes()));
+                }
+            }
+            Event::Release {
+                phase: Phase::Enter,
+                generation,
+                property,
+                ..
+            } => {
+                if let Some(id) = self.live(generation) {
+                    self.tree.set_motion_sample(id, property, None);
+                }
+            }
+            Event::ReleaseExit { generation, .. } => {
+                if self.exits.remove(&generation)
+                    && let Some(id) = self.live(generation)
+                {
+                    let _ = self.tree.remove_subtree(id);
+                }
+            }
+            Event::Marker {
+                origin,
+                target,
+                event,
+                crossing,
+                ..
+            } if origin.privacy_generation == self.privacy => {
+                let id = target
+                    .and_then(|target| self.nodes.get(&target))
+                    .map_or(origin.node, |node| node.node);
+                let marker = match event {
+                    AuthoredMarkerEvent::Cue(spec) => MarkerEvent::Cue(spec.clone()),
+                    AuthoredMarkerEvent::Emit(name) => {
+                        let Some(action) = self.actions.lookup(name) else {
+                            return true;
+                        };
+                        MarkerEvent::Emit(action)
+                    }
+                };
+                return self.tree.emit_motion_marker_at(
+                    id,
+                    (origin.source, origin.seat),
+                    &marker,
+                    self.tree
+                        .motion_subframe_offset_s(ClockDomain::Real, crossing),
+                );
+            }
+            _ => (),
+        }
+        true
+    }
+}

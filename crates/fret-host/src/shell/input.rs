@@ -1,9 +1,7 @@
 use std::collections::HashMap;
-use std::iter::successors;
 use std::time::{Duration, Instant};
 
 use fret_core::input::{InputDeviceId, PointerPhase as Mouse, ScrollPhase};
-use fret_core::layout::LayoutPass;
 use fret_core::{
     CursorIcon, InputEvent, InputOrigin, InputResponse, InputSample, PointerButton, PointerId,
 };
@@ -351,7 +349,7 @@ impl HostedSurface {
         &mut self,
         surface: SurfaceId,
         event: &InputEvent,
-        input: SurfaceFrameInput,
+        mut input: SurfaceFrameInput,
         text: &mut fret_core::text::TextLayoutCache,
         app: &mut impl HostApp,
     ) -> Result<(), HostError> {
@@ -373,60 +371,11 @@ impl HostedSurface {
                 delta, ..
             } if *delta != [0.0; 2])
         {
-            self.flush_mounts_with_app(surface, text, app)?;
-            let focused_editor = self
-                .tree
-                .focused()
-                .is_some_and(|id| self.tree.text_edit(id).is_some());
-            if focused_editor || self.input_layout_pending(input, text) {
-                self.solve_layout_with_app(surface, input, text, app);
-            }
-            self.sync_scrolled_tree_views();
-            self.controls.sync_layout(&mut self.tree);
-            if self.input_layout_pending(input, text) {
-                self.solve_layout_with_app(surface, input, text, app);
-            }
-            self.tree.reconcile_active_pointer_hover();
+            input.root = self.root;
+            self.flush_mounts_with_app(surface, Some(input), text, app)?;
+            self.layout_with_app(surface, input, text, app)?;
         }
         Ok(())
-    }
-
-    fn sync_scrolled_tree_views(&mut self) {
-        // Scroll invalidates the viewport's hit geometry without requiring a layout pass.
-        let mut controls: Vec<_> = self
-            .tree
-            .dirty_nodes()
-            .iter()
-            .copied()
-            .filter(|&node| self.tree.scroll_axes(node)[1])
-            .filter_map(|viewport| {
-                successors(Some(viewport), |&node| self.tree.parent(node))
-                    .filter_map(|node| self.controls.control(node))
-                    .find(|&control| self.controls.tree_view(control).is_some())
-            })
-            .collect();
-        controls.sort_unstable();
-        controls.dedup();
-        for control in controls {
-            let _ = self
-                .controls
-                .refresh_tree_view(&mut self.tree, &mut self.store, control);
-        }
-    }
-
-    pub(super) fn input_layout_pending(
-        &self,
-        input: SurfaceFrameInput,
-        text: &mut fret_core::text::TextLayoutCache,
-    ) -> bool {
-        let mut pass = LayoutPass::new(input.viewport)
-            .for_surface(input.render_surface())
-            .for_root(self.root, input.root_sizing)
-            .with_text(text, input.scale_factor());
-        if let Some(mapping) = input.mapping() {
-            pass = pass.with_mapping(mapping);
-        }
-        self.tree.needs_layout(&pass)
     }
 }
 
@@ -458,7 +407,11 @@ pub(super) fn dispatch_surface_input(
     clipboard: impl FnOnce(Option<&str>) -> Option<String>,
 ) -> InputResponse {
     ui.sample_control_clock(Instant::now());
-    crate::driver_core::dispatch_input(
+    #[cfg(feature = "devtools")]
+    let inspector = (origin != InputOrigin::TouchEmulated)
+        .then(|| ui.capture_inspector_input(event))
+        .flatten();
+    let response = crate::driver_core::dispatch_input(
         crate::driver_core::InputTarget {
             tree: &mut ui.tree,
             store: &mut ui.store,
@@ -473,7 +426,12 @@ pub(super) fn dispatch_surface_input(
             pointer,
         },
         clipboard,
-    )
+    );
+    #[cfg(feature = "devtools")]
+    if let Some(snapshot) = inspector {
+        return ui.route_inspector_input(event, snapshot, response);
+    }
+    response
 }
 
 pub(super) fn intercept_skips_input(
@@ -565,6 +523,7 @@ fn input_layout_tracks_pending_geometry_independent_of_paint_invalidation() {
     #[derive(Default)]
     struct App {
         flushes: usize,
+        feedback_checks: usize,
     }
     impl HostApp for App {
         fn flush_surface_mounts(
@@ -572,8 +531,15 @@ fn input_layout_tracks_pending_geometry_independent_of_paint_invalidation() {
             _: SurfaceId,
             runtime: &mut UiSurfaceRuntime<'_>,
         ) -> Result<(), fret_data::BlueprintError> {
-            self.flushes += 1;
-            runtime.flush(std::iter::empty())
+            let feedback = runtime.is_layout_feedback();
+            if feedback {
+                self.feedback_checks += 1;
+            } else {
+                self.flushes += 1;
+            }
+            runtime.flush(std::iter::empty())?;
+            assert_eq!(runtime.has_flushed(), !feedback);
+            Ok(())
         }
     }
 
@@ -601,18 +567,19 @@ fn input_layout_tracks_pending_geometry_independent_of_paint_invalidation() {
     };
     let normal = frame(SurfaceCoordinates::new([320, 180], 1.0, 1.0));
 
-    assert!(ui.input_layout_pending(normal, &mut text));
+    assert!(normal.needs_layout(&ui.tree, &mut text));
     ui.prepare_input_layout(SurfaceId::ROOT, &movement, normal, &mut text, &mut app)
         .unwrap();
     assert_eq!(ui.tree.bounds(root).unwrap().width, 320.0);
     assert_eq!(ui.tree.bounds(child).unwrap().width, 24.0);
-    assert!(!ui.input_layout_pending(normal, &mut text));
+    assert!(!normal.needs_layout(&ui.tree, &mut text));
 
     ui.tree.mark_dirty(child, DirtyFlags::PAINT);
-    assert!(!ui.input_layout_pending(normal, &mut text));
+    assert!(!normal.needs_layout(&ui.tree, &mut text));
     ui.prepare_input_layout(SurfaceId::ROOT, &movement, normal, &mut text, &mut app)
         .unwrap();
     assert_eq!(app.flushes, 2);
+    assert_eq!(app.feedback_checks, 2);
 
     ui.tree
         .node_mut(child)
@@ -620,31 +587,31 @@ fn input_layout_tracks_pending_geometry_independent_of_paint_invalidation() {
         .edit_style(|style| style.width = Length::Px(48.0))
         .unwrap();
     ui.tree.clear_dirty();
-    assert!(ui.input_layout_pending(normal, &mut text));
+    assert!(normal.needs_layout(&ui.tree, &mut text));
     ui.prepare_input_layout(SurfaceId::ROOT, &movement, normal, &mut text, &mut app)
         .unwrap();
     assert_eq!(ui.tree.bounds(child).unwrap().width, 48.0);
-    assert!(!ui.input_layout_pending(normal, &mut text));
+    assert!(!normal.needs_layout(&ui.tree, &mut text));
 
     let resized = frame(SurfaceCoordinates::new([400, 180], 1.0, 1.0));
-    assert!(ui.input_layout_pending(resized, &mut text));
+    assert!(resized.needs_layout(&ui.tree, &mut text));
     ui.prepare_input_layout(SurfaceId::ROOT, &movement, resized, &mut text, &mut app)
         .unwrap();
     assert_eq!(ui.tree.bounds(root).unwrap().width, 400.0);
 
     let retina = frame(SurfaceCoordinates::new([800, 360], 2.0, 1.0));
     assert_eq!(retina.viewport, resized.viewport);
-    assert!(ui.input_layout_pending(retina, &mut text));
+    assert!(retina.needs_layout(&ui.tree, &mut text));
     ui.prepare_input_layout(SurfaceId::ROOT, &movement, retina, &mut text, &mut app)
         .unwrap();
     assert_eq!(ui.tree.surface_mapping(root), retina.mapping());
-    assert!(!ui.input_layout_pending(retina, &mut text));
+    assert!(!retina.needs_layout(&ui.tree, &mut text));
 }
 
 #[cfg(test)]
 #[test]
 fn wheel_input_synchronizes_virtual_rows_before_the_next_hit_test() {
-    use fret_base::{BaseRuntime, TreeRow, TreeViewSkin};
+    use fret_base::{BaseRuntime, RowKey, TreeRow};
     use fret_core::{NodeKind, NodeStyle, UiTree};
     use fret_data::{DataStore, parse_blueprint, patch::MountedBlueprint};
 
@@ -666,24 +633,27 @@ fn wheel_input_synchronizes_virtual_rows_before_the_next_hit_test() {
                 r#"
         @fret(1)
 
-        template Outline {
-            tree_view &outline {
-                key: "outline"
-                row-height: 20
-                width: 120px
-                height: 100px
-                scroll_view &viewport {
-                    key: "viewport"
-                    scroll-axis: "vertical"
-                    width: 120px
-                    height: 100px
-                    flex-direction: "column"
-                    host_slot &rows @part(content) {
-                        key: "rows"
-                        width: 120px
-                        flex-shrink: 0
-                    }
+        export component Outline() {
+            tree_view &outline(
+                key: "outline",
+                row_height: 20dp,
+                row_template: "Row",
+                row_capacity: 16,
+                w: 120dp,
+                h: 100dp,
+            ) {
+                scroll_view &viewport(key: "viewport", axis: .y, w: 120dp, h: 100dp) {
+                    host_slot &rows(key: "rows", w: 120dp, h: .fit) as part content
                 }
+            }
+        }
+
+        export component Row() {
+            state row_key: RowKey = 0u64
+            state label: String = ""
+
+            row(w: 120dp, h: 20dp) as part item {
+                text(label, selectable: false)
             }
         }
     "#,
@@ -693,48 +663,16 @@ fn wheel_input_synchronizes_virtual_rows_before_the_next_hit_test() {
             Default::default(),
         )
         .unwrap();
-    let row_skin = parse_blueprint(
-        r#"
-        @fret(1)
-
-        template Row {
-            state row_key: String = ""
-            state label: String = ""
-            box @part(item) {
-                width: 120px
-                height: 20px
-                text {
-                    value: label
-                }
-            }
-        }
-    "#,
-    )
-    .unwrap()
-    .compile(&[])
-    .unwrap();
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
     let outline = tree.find_by_key(mount.root(), "outline").unwrap();
     tree.append_child(root, mount.root()).unwrap();
     let id = controls.control(outline).unwrap();
     controls
-        .set_tree_view_skin(
-            &mut tree,
-            &mut store,
-            &mount,
-            id,
-            TreeViewSkin::new(row_skin, "Row", 16),
-        )
-        .unwrap();
-    controls
-        .set_tree_view_rows(
+        .set_tree_view_rows_by_key(
             &mut tree,
             &mut store,
             id,
-            (0..100).map(|index| {
-                let key = format!("row-{index}");
-                TreeRow::new(key.as_str(), key.as_str())
-            }),
+            (0..100).map(|index| TreeRow::new_typed(RowKey::Uint(index), format!("row-{index}"))),
         )
         .unwrap();
     let mut ui = HostedSurface::new(tree, store, controls, root);
@@ -753,10 +691,16 @@ fn wheel_input_synchronizes_virtual_rows_before_the_next_hit_test() {
         ui.controls
             .tree_view(id)
             .unwrap()
-            .row_node("row-0")
+            .row_node_by_key(&RowKey::Uint(0))
             .is_some()
     );
-    assert_eq!(ui.controls.tree_view(id).unwrap().row_node("row-99"), None);
+    assert_eq!(
+        ui.controls
+            .tree_view(id)
+            .unwrap()
+            .row_node_by_key(&RowKey::Uint(99)),
+        None
+    );
 
     let wheel = InputEvent::Wheel {
         id: PointerId::Mouse,
@@ -782,8 +726,8 @@ fn wheel_input_synchronizes_virtual_rows_before_the_next_hit_test() {
         .unwrap();
     assert_eq!(ui.controls.frame_counter(), frame);
     let view = ui.controls.tree_view(id).unwrap();
-    assert_eq!(view.row_node("row-0"), None);
-    let last = view.row_node("row-99").unwrap();
+    assert_eq!(view.row_node_by_key(&RowKey::Uint(0)), None);
+    let last = view.row_node_by_key(&RowKey::Uint(99)).unwrap();
     assert!(ui.tree.bounds(last).unwrap().height > 0.0);
 }
 

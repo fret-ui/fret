@@ -1,5 +1,6 @@
 //! Shared backend resources and per-presentation attachments, independent of the desktop shell.
 
+mod backoff;
 #[cfg(feature = "backend-cpu")]
 mod cpu;
 #[cfg(feature = "backend-wgpu")]
@@ -10,6 +11,7 @@ mod slots;
 mod swapchain;
 mod textures;
 
+pub use backoff::{BackoffAction, SurfaceAcquireOutcome, SurfaceBackoff};
 #[cfg(feature = "backend-wgpu")]
 pub use slots::CompositorFrame;
 #[cfg(feature = "backend-wgpu")]
@@ -21,7 +23,9 @@ pub use cpu::SharedCpuContext;
 #[cfg(feature = "vello")]
 pub use gpu::VectorFrame;
 #[cfg(feature = "backend-wgpu")]
-pub use gpu::{DeviceErrorState, SharedGpuConfig, SharedGpuContext};
+pub use gpu::{
+    DeviceErrorState, GpuErrorScopes, SharedGpuConfig, SharedGpuContext, WindowSubmissions,
+};
 #[cfg(feature = "backend-wgpu")]
 pub use swapchain::DisplayColor;
 
@@ -30,9 +34,11 @@ pub use gpu::{GPU_RECOVERY_ATTEMPTS, GPU_RETRY_DELAY, GPU_STABLE_PERIOD};
 #[cfg(feature = "backend-wgpu")]
 pub use gpu::{GpuOwnership, GpuRecovery};
 #[cfg(feature = "backend-wgpu")]
-pub use swapchain::{GpuOptions, WindowGpu};
+pub use swapchain::{GpuOptions, SwapchainPolicy, WindowGpu};
 #[cfg(feature = "backend-wgpu")]
-pub use swapchain::{config_from_capabilities, native_pass, window_clear};
+pub use swapchain::{
+    config_from_capabilities, config_from_capabilities_with_policy, native_pass, window_clear,
+};
 
 #[cfg(feature = "backend-wgpu")]
 use crate::{HostSessionDriver, SurfaceId};
@@ -198,15 +204,35 @@ impl SurfaceRuntime {
         size: [u32; 2],
         options: GpuOptions,
     ) -> Result<(), GpuError> {
-        let gpu = self
-            .gpu
-            .as_ref()
-            .filter(|_| !self.gpu_suspended)
-            .ok_or_else(|| gpu_error("GPU presentation is suspended or unavailable"))?;
+        let gpu = self.gpu_for_attachment()?;
         let attachment = WindowGpu::new(surface, gpu, size, options)?
             .ok_or_else(|| gpu_error("device lost while configuring surface"))?;
         self.attachments.insert(id, attachment);
         Ok(())
+    }
+
+    /// Configures a driver-owned swapchain, awaiting validation before publishing it.
+    /// Create `surface` from this runtime's instance.
+    pub async fn attach_gpu_surface_async(
+        &mut self,
+        id: SurfaceId,
+        surface: wgpu::Surface<'static>,
+        size: [u32; 2],
+        options: GpuOptions,
+    ) -> Result<(), GpuError> {
+        let gpu = self.gpu_for_attachment()?;
+        let attachment = WindowGpu::new_async(surface, gpu, size, options)
+            .await?
+            .ok_or_else(|| gpu_error("device lost while configuring surface"))?;
+        self.attachments.insert(id, attachment);
+        Ok(())
+    }
+
+    fn gpu_for_attachment(&self) -> Result<&SharedGpuContext, GpuError> {
+        self.gpu
+            .as_ref()
+            .filter(|_| !self.gpu_suspended)
+            .ok_or_else(|| gpu_error("GPU presentation is suspended or unavailable"))
     }
 
     pub fn detach_gpu_surface(&mut self, id: SurfaceId) -> bool {
@@ -215,6 +241,7 @@ impl SurfaceRuntime {
 
     /// Runs an admitted GPU frame. The callback can acquire the driver-owned swapchain or
     /// record into an engine attachment. Retained pixels are replayed before the callback.
+    /// Use [`Self::frame_gpu_async`] on browser WebGPU.
     pub fn frame_gpu<T>(
         &mut self,
         id: SurfaceId,
@@ -237,6 +264,30 @@ impl SurfaceRuntime {
             self.attachments.get_mut(&id),
             &mut self.slots,
         )))
+    }
+
+    /// Runs an admitted GPU frame after awaiting validation of retained uploads.
+    /// The callback can await its producer and submission validation on browser WebGPU.
+    pub async fn frame_gpu_async<T>(
+        &mut self,
+        id: SurfaceId,
+        demand: WakeDemand,
+        monotonic_ns: u64,
+        frame: impl AsyncFnOnce(&mut SharedGpuContext, Option<&mut WindowGpu>, &mut RenderSlots) -> T,
+    ) -> Result<Option<T>, TextureUploadError> {
+        if self.gpu_suspended || !HostSessionDriver::should_present(demand, monotonic_ns) {
+            return Ok(None);
+        }
+        let Some(gpu) = self.gpu.as_mut().filter(|gpu| !gpu.errors.is_lost()) else {
+            return Ok(None);
+        };
+        gpu.sync_uploads_async(&self.uploads).await?;
+        if gpu.errors.is_lost() {
+            return Ok(None);
+        }
+        Ok(Some(
+            frame(gpu, self.attachments.get_mut(&id), &mut self.slots).await,
+        ))
     }
 }
 

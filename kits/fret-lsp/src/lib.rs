@@ -13,6 +13,7 @@ mod syntax;
 mod workspace;
 
 use std::{
+    path::PathBuf,
     process::ExitCode,
     sync::{
         Arc, Mutex,
@@ -22,7 +23,9 @@ use std::{
 
 use fret_tooling::{
     ByteSpan,
+    catalog::CONTROL_CATALOG_SUFFIX,
     format::format_edits,
+    project::MANIFEST_FILENAME,
     registry_lock::FRET_LOCK_FILE,
     semantic::{CompletionKind, complete, hover_projection},
 };
@@ -42,8 +45,18 @@ use crate::{
 /// Serves the Fret language protocol over a pair of `Content-Length` framed streams.
 /// Returns the process status based on whether the client completed shutdown.
 pub async fn serve(input: impl AsyncRead + Unpin, output: impl AsyncWrite) -> ExitCode {
+    serve_with_catalog(input, output, None).await
+}
+
+/// Serves the language protocol with a host-selected descriptor file for all opened projects.
+pub async fn serve_with_catalog(
+    input: impl AsyncRead + Unpin,
+    output: impl AsyncWrite,
+    catalog: Option<PathBuf>,
+) -> ExitCode {
     let shutdown = Arc::new(AtomicBool::new(false));
-    let (service, socket) = LspService::new(|client| Backend::new(client, shutdown.clone()));
+    let (service, socket) =
+        LspService::new(|client| Backend::new(client, shutdown.clone(), catalog));
     Server::new(input, output, socket)
         .concurrency_level(1)
         .serve(service)
@@ -60,15 +73,17 @@ struct Backend {
     client: Client,
     workspace: Arc<Mutex<Workspace>>,
     watch_files: AtomicBool,
+    catalog: Option<PathBuf>,
     shutdown: Arc<AtomicBool>,
 }
 
 impl Backend {
-    fn new(client: Client, shutdown: Arc<AtomicBool>) -> Self {
+    fn new(client: Client, shutdown: Arc<AtomicBool>, catalog: Option<PathBuf>) -> Self {
         Self {
             client,
-            workspace: Arc::new(Mutex::new(Workspace::new())),
+            workspace: Arc::new(Mutex::new(Workspace::new(catalog.clone()))),
             watch_files: false.into(),
+            catalog,
             shutdown,
         }
     }
@@ -177,7 +192,9 @@ impl LanguageServer for Backend {
                 }),
                 completion_provider: Some(CompletionOptions {
                     trigger_characters: Some(
-                        ["@", "&", "(", ":", ".", "["].map(str::to_owned).into(),
+                        ["@", "&", "(", ":", ".", "[", "$"]
+                            .map(str::to_owned)
+                            .into(),
                     ),
                     ..CompletionOptions::default()
                 }),
@@ -206,14 +223,43 @@ impl LanguageServer for Backend {
     async fn initialized(&self, _: InitializedParams) {
         if self.watch_files.load(Ordering::Relaxed) {
             let client = self.client.clone();
+            let catalog = self.catalog.clone();
             tokio::spawn(async move {
-                let watchers = ["**/*.fret".to_owned(), format!("**/{FRET_LOCK_FILE}")]
-                    .into_iter()
-                    .map(|pattern| FileSystemWatcher {
-                        glob_pattern: pattern.into(),
+                let mut watchers: Vec<_> = [
+                    "**/*.fret".to_owned(),
+                    format!("**/{FRET_LOCK_FILE}"),
+                    "**/fret.lock".to_owned(),
+                    format!("**/{MANIFEST_FILENAME}"),
+                    format!("**/*{CONTROL_CATALOG_SUFFIX}"),
+                ]
+                .into_iter()
+                .map(|pattern| FileSystemWatcher {
+                    glob_pattern: pattern.into(),
+                    kind: None,
+                })
+                .collect();
+                if let Some(path) = catalog.and_then(|path| std::path::absolute(path).ok())
+                    && let Some(parent) = path.parent().and_then(Uri::from_file_path)
+                    && let Some(name) = path.file_name().and_then(|name| name.to_str())
+                {
+                    let pattern = name
+                        .chars()
+                        .map(|character| {
+                            if "[]*?{}".contains(character) {
+                                format!("[{character}]")
+                            } else {
+                                character.to_string()
+                            }
+                        })
+                        .collect::<String>();
+                    watchers.push(FileSystemWatcher {
+                        glob_pattern: GlobPattern::Relative(RelativePattern {
+                            base_uri: OneOf::Right(parent),
+                            pattern,
+                        }),
                         kind: None,
-                    })
-                    .collect();
+                    });
+                }
                 let registration = Registration {
                     id: "fret-workspace-sources".to_owned(),
                     method: "workspace/didChangeWatchedFiles".to_owned(),
@@ -295,12 +341,12 @@ impl LanguageServer for Backend {
             let position = &params.text_document_position;
             let (project, uri, source, byte) = workspace.at(position)?;
             let index = project.index.semantic(&uri)?;
-            let scope = project.index.scope(&uri, &workspace.catalog);
+            let scope = project.index.scope(&uri, project.catalog(), &project.files);
             let assist = Assist {
                 index: &project.index,
                 uri: &uri,
                 document: index,
-                catalog: &workspace.catalog,
+                catalog: project.catalog(),
                 scope: &scope,
                 linked: project.linked(&uri),
             };
@@ -310,7 +356,7 @@ impl LanguageServer for Backend {
                 context
             } else {
                 let mut candidates =
-                    complete(index, &workspace.catalog, &scope, index.position(byte)?)
+                    complete(index, project.catalog(), &scope, index.position(byte)?)
                         .into_iter()
                         .filter(|item| !matches!(item.kind, CompletionKind::Symbol(_)))
                         .map(|item| {
@@ -363,12 +409,12 @@ impl LanguageServer for Backend {
                 workspace.at(&params.text_document_position_params)?;
             let index = project.index.semantic(&uri)?;
             let projection = project.index.projection(&uri)?;
-            let scope = project.index.scope(&uri, &workspace.catalog);
+            let scope = project.index.scope(&uri, project.catalog(), &project.files);
             let assist = Assist {
                 index: &project.index,
                 uri: &uri,
                 document: index,
-                catalog: &workspace.catalog,
+                catalog: project.catalog(),
                 scope: &scope,
                 linked: project.linked(&uri),
             };
@@ -384,7 +430,7 @@ impl LanguageServer for Backend {
                 let hover = hover_projection(
                     &projection,
                     &documents,
-                    &workspace.catalog,
+                    project.catalog(),
                     &scope,
                     index.position(byte)?,
                 )?;
@@ -482,8 +528,7 @@ impl LanguageServer for Backend {
 }
 
 fn completion_span(source: &str, byte: usize) -> ByteSpan {
-    let name =
-        |character: char| character.is_ascii_alphanumeric() || matches!(character, '_' | '-');
+    let name = |character: char| character.is_ascii_alphanumeric() || character == '_';
     let mut start = source[..byte].trim_end_matches(name).len();
     while let Some(qualified) = source[..start].strip_suffix("::") {
         start = qualified.trim_end_matches(name).len();

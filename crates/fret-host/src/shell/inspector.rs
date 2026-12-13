@@ -1,3 +1,5 @@
+mod bundle;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -6,22 +8,38 @@ use fret_core::{
     OccupantId, TreeError, UiCue, UiTree,
     behaviors::{Layer, LayerKind},
     observe::UiObserver,
+    paint::PaintExtractionStats,
 };
-use fret_data::{DataStore, frame::PublishedAction, store::StoreId};
+use fret_data::{DataStore, frame::PublishedAction, patch::InstanceId, store::StoreId};
+#[cfg(any(feature = "backend-wgpu", feature = "backend-cpu", test))]
+use fret_devtools::RendererPrepareFallback;
 use fret_devtools::{
-    BatchTrace, DevTools, DevToolsAction, DevToolsError, FrameTiming, OverlayDescriptor,
-    StageTiming, TimingStage,
+    BatchTrace, DevTools, DevToolsAction, DevToolsError, DevToolsView, LatencyHistogram,
+    OverlayDescriptor, StageTiming, TimingStage,
 };
 
-use super::{HostApp, HostedSurface, devtools_skin};
+use self::bundle::BundleInspection;
+use super::{HostApp, HostError, HostedSurface, devtools_skin};
 use crate::SurfaceId;
 
 #[derive(Debug, Default)]
 pub(super) struct HostInspector {
     tools: DevTools,
+    appearance: devtools_skin::Appearance,
+    bundle: BundleInspection,
     owner: Option<InspectorOwner>,
     pub marks: Vec<OverlayDescriptor>,
     batches: Vec<BatchTrace>,
+    latency: Option<Box<LatencyHistogram>>,
+    timings: Option<FrameTimings>,
+}
+
+#[derive(Debug, Default)]
+struct FrameTimings {
+    bindings: Option<Duration>,
+    layout: Duration,
+    paint: Option<Duration>,
+    paint_stats: Option<PaintExtractionStats>,
 }
 
 struct InspectorOwner {
@@ -41,6 +59,40 @@ impl std::fmt::Debug for InspectorOwner {
 }
 
 impl HostedSurface {
+    pub(super) fn capture_inspector_input(
+        &self,
+        event: &InputEvent,
+    ) -> Option<fret_base::ControlInputSnapshot> {
+        let owner = self.inspector.owner.as_ref()?;
+        if owner.store != self.store.id() || self.tree.occupant_id(self.root) != Some(owner.root) {
+            return None;
+        }
+        self.inspector.tools.capture_input(&self.tree, event)
+    }
+
+    pub(super) fn route_inspector_input(
+        &mut self,
+        event: &InputEvent,
+        snapshot: fret_base::ControlInputSnapshot,
+        mut response: InputResponse,
+    ) -> InputResponse {
+        if self
+            .inspector
+            .tools
+            .route_input(
+                &mut self.tree,
+                &mut self.store,
+                event,
+                snapshot,
+                &mut response,
+            )
+            .is_err()
+        {
+            response.suppressed = true;
+        }
+        response
+    }
+
     pub(super) fn inspector_input(
         &mut self,
         surface: SurfaceId,
@@ -48,7 +100,7 @@ impl HostedSurface {
         enabled: bool,
         device: InputDeviceId,
         event: &InputEvent,
-    ) -> Result<bool, DevToolsError> {
+    ) -> Result<bool, HostError> {
         let detached = self.inspector.detach_if_foreign(
             &mut self.tree,
             &mut self.store,
@@ -63,11 +115,18 @@ impl HostedSurface {
         {
             if !detached && matches!(event, InputEvent::KeyDown { repeat: false, .. }) {
                 if self.inspector.tools.is_open() {
-                    let mut mounts: Vec<_> = app.frame_mounts(surface).collect();
+                    let mut mounts: Vec<_> = app.frame_mount_group(surface).0.collect();
                     self.inspector
                         .tools
                         .close(&mut self.tree, &mut self.store, &mut mounts)?;
                     self.inspector.clear();
+                    self.inspector.flush_pending_bundle_release(
+                        &mut self.tree,
+                        &mut self.store,
+                        self.root,
+                        app,
+                        surface,
+                    )?;
                 } else {
                     self.inspector
                         .open(&mut self.tree, &mut self.store, self.root)?;
@@ -78,7 +137,7 @@ impl HostedSurface {
         // DevTools owns the matched release even if F12 closed the panel between press and release.
         let mut mounts = Vec::new();
         if self.inspector.tools.is_open() {
-            mounts.extend(app.frame_mounts(surface));
+            mounts.extend(app.frame_mount_group(surface).0);
         }
         let consumed = self.inspector.tools.pick_input_for_device(
             &mut self.tree,
@@ -99,7 +158,7 @@ impl HostedSurface {
         event: Option<&InputEvent>,
         response: &InputResponse,
         actions: &mut Vec<PublishedAction>,
-    ) -> Result<(), DevToolsError> {
+    ) -> Result<(), HostError> {
         self.inspector
             .detach_if_foreign(&mut self.tree, &mut self.store, self.root, app, surface);
         let origin = self.surface_origin();
@@ -112,7 +171,7 @@ impl HostedSurface {
         if actions.is_empty() {
             return Ok(());
         }
-        let mut mounts: Vec<_> = app.frame_mounts(surface).collect();
+        let mut mounts: Vec<_> = app.frame_mount_group(surface).0.collect();
         let mut result = Ok(());
         let mut resets = Vec::new();
         actions.retain(|item| {
@@ -164,7 +223,18 @@ impl HostedSurface {
             result = result.and(reset);
         }
         self.tree.request_anim_frame(self.root);
-        result
+        let result = result.map_err(HostError::from);
+        if self.inspector.is_open() {
+            return result;
+        }
+        let cleanup = self.inspector.flush_pending_bundle_release(
+            &mut self.tree,
+            &mut self.store,
+            self.root,
+            app,
+            surface,
+        );
+        result.and(cleanup)
     }
 
     pub(super) fn inspector_cues(&mut self, cues: &[UiCue]) {
@@ -176,27 +246,15 @@ impl HostedSurface {
         }
     }
 
+    #[cfg(feature = "backend-wgpu")]
     pub(super) fn inspector_wants_batch_trace(&self) -> bool {
         self.inspector.tools.wants_batch_trace()
     }
 
-    pub(super) fn inspector_batch_trace(
-        &mut self,
-        trace: impl Iterator<Item = fret_wgpu::BatchBreak>,
-    ) {
-        let batches: Vec<_> = trace
-            .take(512)
-            .map(|batch| BatchTrace {
-                rect: batch.bounds,
-                instance_start: batch.instance_start,
-                reason: batch.reason,
-            })
-            .collect();
-        if self.inspector.batches != batches {
-            self.inspector.tools.record_batches(batches.iter().copied());
-            self.inspector.batches = batches;
-            self.tree.request_anim_frame(self.root);
-        }
+    /// Rolling CPU time from native frame admission through accepted presentation,
+    /// with budget breaches measured against the window's refresh period.
+    pub fn inspector_latency(&self) -> Option<&LatencyHistogram> {
+        self.inspector.latency.as_deref()
     }
 }
 
@@ -209,8 +267,8 @@ impl HostInspector {
     ) -> Result<(), DevToolsError> {
         let occupant = tree.occupant_id(root).ok_or(TreeError::MissingNode)?;
         let previous = tree.observer().cloned();
-        self.tools
-            .open(tree, store, root, root, &devtools_skin::skin()?)?;
+        self.appearance
+            .open(&mut self.tools, tree, store, root, root)?;
         self.owner = Some(InspectorOwner {
             root: occupant,
             store: store.id(),
@@ -222,6 +280,7 @@ impl HostInspector {
             self.clear();
             return Err(error);
         }
+        self.latency = Some(Box::default());
         Ok(())
     }
 
@@ -247,13 +306,14 @@ impl HostInspector {
             return false;
         };
         let same_tree = owner.root.tree == tree.id();
-        if same_tree && owner.store == store.id() {
+        let same_store = owner.store == store.id();
+        if same_tree && same_store {
             if tree.occupant_id(root) == Some(owner.root) {
                 return false;
             }
-            let mut mounts: Vec<_> = app.frame_mounts(surface).collect();
+            let mut mounts: Vec<_> = app.frame_mount_group(surface).0.collect();
             if self.tools.close(tree, store, &mut mounts).is_ok() {
-                *self = Self::default();
+                self.clear();
                 return true;
             }
         }
@@ -270,7 +330,15 @@ impl HostInspector {
                 let _ = tree.remove_subtree(panel);
             }
         }
-        *self = Self::default();
+        let bundle = if same_tree && same_store {
+            std::mem::take(&mut self.bundle)
+        } else {
+            BundleInspection::default()
+        };
+        *self = Self {
+            bundle,
+            ..Self::default()
+        };
         true
     }
 
@@ -278,46 +346,187 @@ impl HostInspector {
         self.owner = None;
         self.marks.clear();
         self.batches.clear();
+        self.latency = None;
+        self.abandon_frame();
     }
 
     pub fn is_open(&self) -> bool {
         self.tools.is_open()
     }
 
+    #[cfg(test)]
+    pub(super) fn has_pending_bundle_release(&self) -> bool {
+        self.bundle.has_pending_release()
+    }
+
+    pub(super) fn flush_pending_bundle_release(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        root: NodeId,
+        app: &mut impl HostApp,
+        surface: SurfaceId,
+    ) -> Result<(), HostError> {
+        if self.bundle.needs_sync() {
+            self.bundle
+                .sync(tree, store, root, app.frame_mount_group(surface).1, None)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn forget_unmounted_bundle(&mut self, instance: InstanceId) {
+        self.bundle.forget_unmounted(instance);
+    }
+
+    pub(super) fn measure(&self) -> Option<Instant> {
+        self.captures_perf().then(Instant::now)
+    }
+
+    fn captures_perf(&self) -> bool {
+        self.tools.is_open() && !self.tools.is_picking()
+    }
+
+    pub(super) fn begin_frame(&mut self) -> Option<Instant> {
+        let started = self.measure();
+        self.timings = started.map(|_| FrameTimings::default());
+        started
+    }
+
+    pub(super) fn bindings_finished(&mut self, started: Option<Instant>) {
+        if let Some(frame) = &mut self.timings {
+            frame.bindings = started.map(|at| at.elapsed());
+        }
+    }
+
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub(super) fn layout_finished(&mut self, started: Option<Instant>) {
+        if let Some(started) = started {
+            self.record_layout(started.elapsed());
+        }
+    }
+
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    fn record_layout(&mut self, layout: Duration) {
+        if let Some(frame) = &mut self.timings {
+            frame.layout += layout;
+        }
+    }
+
+    pub(super) fn record_paint(
+        &mut self,
+        layout: Duration,
+        paint: Duration,
+        stats: Option<PaintExtractionStats>,
+    ) {
+        if let Some(frame) = &mut self.timings {
+            frame.layout += layout;
+            frame.paint = Some(paint);
+            frame.paint_stats = stats;
+        }
+    }
+
+    pub(super) fn abandon_frame(&mut self) {
+        self.timings = None;
+    }
+
+    pub(super) fn complete_frame(&mut self, upload: Option<Duration>) -> bool {
+        let (Some(frame), Some(tap)) = (self.timings.take(), self.tools.perf_tap()) else {
+            return false;
+        };
+        let ordinal = tap
+            .latest_frame()
+            .map_or(0, |frame| frame.saturating_add(1));
+        tap.record_stages(
+            ordinal,
+            &[
+                (TimingStage::Bindings, cpu_timing(frame.bindings)),
+                (TimingStage::Layout, cpu_timing(Some(frame.layout))),
+                (TimingStage::Paint, cpu_timing(frame.paint)),
+                (TimingStage::Upload, cpu_timing(upload)),
+            ],
+        );
+        if let Some(stats) = frame.paint_stats {
+            tap.attribution_mut().record_paint(stats);
+        }
+        true
+    }
+
+    #[cfg(any(feature = "backend-wgpu", feature = "backend-cpu", test))]
+    pub(super) fn record_presented(
+        &mut self,
+        upload: Duration,
+        latency: Duration,
+        budget: Duration,
+        prepare: Option<Result<(), RendererPrepareFallback>>,
+    ) {
+        if self.complete_frame(Some(upload)) {
+            if let (Some(outcome), Some(tap)) = (prepare, self.tools.perf_tap()) {
+                tap.attribution_mut().record_renderer_prepare(outcome);
+            }
+            if let Some(histogram) = &mut self.latency {
+                let micros =
+                    |duration: Duration| u32::try_from(duration.as_micros()).unwrap_or(u32::MAX);
+                histogram.record(micros(latency), micros(budget));
+            }
+        }
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    pub(super) fn publish_batches(
+        &mut self,
+        tree: &mut UiTree,
+        root: NodeId,
+        trace: &[fret_wgpu::BatchBreak],
+    ) {
+        let batches = trace.iter().take(512).map(|batch| BatchTrace {
+            rect: batch.bounds,
+            instance_start: batch.instance_start,
+            reason: batch.reason,
+        });
+        if !self.batches.iter().copied().eq(batches.clone()) {
+            self.batches.clear();
+            self.batches.extend(batches);
+            self.tools.record_batches(self.batches.iter().copied());
+            tree.request_anim_frame(root);
+        }
+    }
+
+    pub(super) fn clear_batches(&mut self, tree: &mut UiTree, root: NodeId) {
+        self.tools.clear_batches();
+        if !self.batches.is_empty() {
+            self.batches.clear();
+            self.marks
+                .retain(|mark| !matches!(mark.kind, fret_devtools::OverlayKind::Batch { .. }));
+            tree.mark_dirty(root, DirtyFlags::PAINT);
+        }
+    }
+
     pub fn sync(
         &mut self,
         frame: &mut fret_data::frame::SurfaceFrame<'_>,
         root: fret_core::NodeId,
-        mounts: &mut [&mut fret_data::patch::MountedBlueprint],
-        bindings: Duration,
-        layout_start: Instant,
-    ) -> Result<(), DevToolsError> {
-        if let Some(tap) = self.tools.perf_tap() {
-            let ordinal = tap.frames().next_back().map_or(0, |frame| frame.frame + 1);
-            tap.record(FrameTiming {
-                frame: ordinal,
-                stages: [
-                    (
-                        TimingStage::Bindings,
-                        StageTiming {
-                            cpu: Some(bindings),
-                            gpu: None,
-                        },
-                    ),
-                    (
-                        TimingStage::Layout,
-                        StageTiming {
-                            cpu: Some(layout_start.elapsed()),
-                            gpu: None,
-                        },
-                    ),
-                ]
-                .into(),
-            });
+        app: &mut impl HostApp,
+        surface: SurfaceId,
+    ) -> Result<(), HostError> {
+        frame.tree.flush_observer_invalidations();
+        let selected = if self.tools.view() == Some(DevToolsView::Style) && !self.tools.is_picking()
+        {
+            self.tools.selected()
+        } else {
+            None
+        };
+        let (mounts, bundles) = app.frame_mount_group(surface);
+        self.bundle
+            .sync(frame.tree, frame.store, root, bundles, selected)?;
+        let mounts = &mut mounts.collect::<Vec<_>>();
+        if self.tools.is_open() {
+            self.appearance
+                .refresh(&mut self.tools, frame.tree, frame.store, root, mounts)?;
+            self.present(frame.tree, root)?;
         }
         self.tools.sync(frame.tree, frame.store, mounts)?;
         if !self.tools.wants_batch_trace() {
-            self.batches.clear();
+            self.clear_batches(frame.tree, root);
         }
         let marks = self.tools.overlay_descriptors(frame.tree, frame.store);
         if marks != self.marks {
@@ -328,12 +537,41 @@ impl HostInspector {
     }
 }
 
+#[cfg(feature = "backend-wgpu")]
+pub(super) fn renderer_prepare_attribution(
+    outcome: fret_wgpu::PrepareReuseOutcome,
+) -> Result<(), RendererPrepareFallback> {
+    use RendererPrepareFallback as Fallback;
+    use fret_wgpu::{PrepareFallbackReason as Reason, PrepareReuseOutcome};
+
+    let PrepareReuseOutcome::Miss(reason) = outcome else {
+        return Ok(());
+    };
+    Err(match reason {
+        Reason::NoPreviousFrame => Fallback::FirstFrame,
+        Reason::StagingNotSubmitted => Fallback::SubmissionUnconfirmed,
+        Reason::UnresolvedFont | Reason::DeferredGlyphs => Fallback::GlyphsPending,
+        Reason::UploadPathChanged | Reason::SurfaceChanged | Reason::TargetChanged => {
+            Fallback::TargetChanged
+        }
+        Reason::DrawListChanged => Fallback::DrawListChanged,
+        Reason::AdmissionChanged => Fallback::AdmissionChanged,
+        Reason::AtlasChanged | Reason::ResourcesChanged => Fallback::ResourceChanged,
+        Reason::ScrollOffsets => Fallback::ScrollStreamChanged,
+        _ => Fallback::UnsupportedFeature,
+    })
+}
+
+fn cpu_timing(cpu: Option<Duration>) -> StageTiming {
+    StageTiming { cpu, gpu: None }
+}
+
 #[cfg(test)]
 mod tests {
     use fret_base::{CONTROL_TAGS, UiSurfaceRuntime};
     use fret_core::{
-        ChangeSource, EditMode, EditPhase, EventKind, PointerButton, PointerId, SeatId, UiAction,
-        input::PointerPhase, layout::ViewportMetrics, text::TextLayoutCache,
+        ChangeSource, EditMode, EditPhase, EventKind, NodeKind, PointerButton, PointerId, SeatId,
+        UiAction, input::PointerPhase, layout::ViewportMetrics, text::TextLayoutCache,
     };
     use fret_data::{
         BlueprintError, UiValue,
@@ -345,6 +583,232 @@ mod tests {
     use super::super::{ClipboardService, driver::drain_actions, input::surface_input};
     use super::*;
     use crate::HostWindowId;
+
+    #[cfg(feature = "backend-wgpu")]
+    #[test]
+    fn presented_frames_attribute_renderer_hits_and_misses_and_leave_cpu_unsampled() {
+        use fret_wgpu::{PrepareFallbackReason, PrepareReuseOutcome};
+
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, Default::default());
+        let mut inspector = HostInspector::default();
+        inspector
+            .open(&mut tree, &mut DataStore::new(), root)
+            .unwrap();
+        let present = |inspector: &mut HostInspector, prepare| {
+            inspector.begin_frame();
+            inspector.record_presented(Duration::ZERO, Duration::ZERO, Duration::ZERO, prepare);
+        };
+        present(&mut inspector, None);
+        assert!(
+            !inspector
+                .tools
+                .perf_history()
+                .unwrap()
+                .attribution()
+                .renderer_prepare_sampled()
+        );
+
+        for outcome in [
+            PrepareReuseOutcome::Miss(PrepareFallbackReason::NoPreviousFrame),
+            PrepareReuseOutcome::Hit,
+            PrepareReuseOutcome::Miss(PrepareFallbackReason::StagingNotSubmitted),
+        ] {
+            present(&mut inspector, Some(renderer_prepare_attribution(outcome)));
+        }
+        present(&mut inspector, None);
+
+        let attribution = inspector.tools.perf_history().unwrap().attribution();
+        assert!(attribution.renderer_prepare_sampled());
+        assert_eq!(attribution.renderer_prepare_hits, 1);
+        for reason in RendererPrepareFallback::ALL {
+            let expected = u64::from(matches!(
+                reason,
+                RendererPrepareFallback::FirstFrame
+                    | RendererPrepareFallback::SubmissionUnconfirmed
+            ));
+            assert_eq!(
+                attribution.renderer_prepare_fallbacks(reason),
+                expected,
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn warmed_native_perf_recording_allocates_zero_bytes_across_wraparound() {
+        use fret_devtools::{TimingDevice, TimingSeries};
+
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, Default::default());
+        let mut inspector = HostInspector::default();
+        inspector
+            .open(&mut tree, &mut DataStore::new(), root)
+            .unwrap();
+        let stage = Duration::from_micros(50);
+        let mut paint = PaintExtractionStats::default();
+        paint.subtree_hits = 2;
+        let sample = |inspector: &mut HostInspector| {
+            let started = inspector.begin_frame();
+            inspector.bindings_finished(started);
+            inspector.layout_finished(started);
+            inspector.record_layout(stage);
+            inspector.record_paint(stage, stage, Some(paint));
+            inspector.record_presented(
+                stage,
+                Duration::from_millis(18),
+                Duration::from_millis(16),
+                Some(Ok(())),
+            );
+        };
+        sample(&mut inspector);
+
+        let allocations = allocation_counter::measure(|| {
+            for _ in 0..2_000 {
+                sample(&mut inspector);
+            }
+        });
+        assert_eq!(allocations.bytes_total, 0);
+        assert_eq!(allocations.count_total, 0);
+
+        let history = inspector.tools.perf_history().unwrap();
+        assert_eq!(history.latest_frame(), Some(2_000));
+        for stage in [
+            TimingStage::Bindings,
+            TimingStage::Layout,
+            TimingStage::Paint,
+            TimingStage::Upload,
+        ] {
+            assert!(
+                history
+                    .latest(TimingSeries {
+                        stage,
+                        device: TimingDevice::Cpu
+                    })
+                    .is_some()
+            );
+        }
+        assert_eq!(history.attribution().subtree_hits, 4_002);
+        assert_eq!(history.attribution().renderer_prepare_hits, 2_001);
+        let histogram = inspector.latency.as_ref().unwrap();
+        assert_eq!(histogram.len(), 1_000);
+        assert_eq!(histogram.breached_count(), 1_000);
+        assert_eq!(histogram.p99(), Some(18_000));
+    }
+
+    #[test]
+    fn perf_history_uses_only_completed_frames_across_native_and_direct_steps() {
+        fn completed(ui: &HostedSurface) -> [Option<Duration>; 4] {
+            let frame = ui
+                .inspector
+                .tools
+                .perf_history()
+                .unwrap()
+                .frames()
+                .next_back()
+                .unwrap();
+            [
+                TimingStage::Bindings,
+                TimingStage::Layout,
+                TimingStage::Paint,
+                TimingStage::Upload,
+            ]
+            .map(|stage| frame.stages.get(&stage).and_then(|sample| sample.cpu))
+        }
+
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, Default::default());
+        let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+        ui.inspector
+            .open(&mut ui.tree, &mut ui.store, root)
+            .unwrap();
+        ui.inspector
+            .tools
+            .set_view(&mut ui.tree, &mut ui.store, DevToolsView::Perf)
+            .unwrap();
+        ui.inspector.begin_frame();
+        ui.inspector.timings.as_mut().unwrap().bindings = Some(Duration::from_millis(1));
+        ui.inspector
+            .record_paint(Duration::from_millis(2), Duration::from_millis(3), None);
+        ui.inspector.complete_frame(Some(Duration::from_millis(4)));
+        let first = completed(&ui);
+        assert_eq!(
+            first,
+            [1, 2, 3, 4].map(|ms| Some(Duration::from_millis(ms)))
+        );
+
+        ui.inspector.begin_frame();
+        ui.inspector.timings.as_mut().unwrap().bindings = Some(Duration::from_millis(10));
+        ui.inspector.record_layout(Duration::from_millis(20));
+        assert_eq!(completed(&ui), first);
+        ui.inspector.abandon_frame();
+        assert_eq!(completed(&ui), first);
+
+        let mut text = TextLayoutCache::new();
+        let input = SurfaceFrameInput::new(root, ViewportMetrics::new([640.0, 480.0]), 1.0, 0.0);
+        let stale_layout = Duration::from_secs(3600);
+        for frame in 1..=2 {
+            ui.inspector.begin_frame();
+            ui.inspector.record_layout(stale_layout);
+            ui.step_with_app_at(SurfaceId::ROOT, input, Instant::now(), &mut text, &mut ())
+                .unwrap();
+            let history = ui.inspector.tools.perf_history().unwrap();
+            assert_eq!(history.latest_frame(), Some(frame));
+            let [bindings, layout, paint, upload] = completed(&ui);
+            assert!(bindings.is_some());
+            assert!(layout.unwrap() < stale_layout);
+            assert!(paint.is_some());
+            assert!(upload.is_none());
+        }
+    }
+
+    #[test]
+    fn an_untraced_frame_clears_the_host_and_devtools_batch_overlays() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            fret_core::NodeStyle::default().with(|style| {
+                style.width = fret_core::layout::Length::Px(640.0);
+                style.height = fret_core::layout::Length::Px(480.0);
+            }),
+        );
+        let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+        let mut text = TextLayoutCache::new();
+        let input = SurfaceFrameInput::new(root, ViewportMetrics::new([640.0, 480.0]), 1.0, 0.0);
+        ui.step(input, &mut text, []).unwrap();
+        ui.inspector
+            .open(&mut ui.tree, &mut ui.store, root)
+            .unwrap();
+        ui.inspector
+            .tools
+            .set_overlays(fret_devtools::OverlayToggles {
+                batches: true,
+                ..Default::default()
+            });
+        let trace = BatchTrace {
+            rect: fret_render::Rect::new(10.0, 10.0, 32.0, 18.0),
+            instance_start: 1,
+            reason: fret_render::BatchBreakReason::PipelineKind,
+        };
+        ui.inspector.batches.push(trace);
+        ui.inspector.tools.record_batches([trace]);
+        let is_batch = |mark: &OverlayDescriptor| {
+            matches!(mark.kind, fret_devtools::OverlayKind::Batch { .. })
+        };
+        ui.inspector.marks = ui.inspector.tools.overlay_descriptors(&ui.tree, &ui.store);
+        assert!(ui.inspector.marks.iter().any(is_batch));
+
+        ui.step(input, &mut text, []).unwrap();
+        assert!(ui.inspector.batches.is_empty());
+        assert!(!ui.inspector.marks.iter().any(is_batch));
+        assert!(
+            !ui.inspector
+                .tools
+                .overlay_descriptors(&ui.tree, &ui.store)
+                .iter()
+                .any(is_batch)
+        );
+    }
 
     struct App {
         mount: MountedBlueprint,
@@ -444,26 +908,11 @@ mod tests {
             @fret(1)
 
             extern amount: Number = "amount"
-            template Scrubber {
-                box {
-                    width: 120px
-                    height: 32px
-                    drag_number &number {
-                        key: "number"
-                        value <=> amount
-                        min: 0
-                        max: 100
-                        width: 120px
-                        height: 32px
-                        box &handle @part(handle) {
-                            key: "handle"
-                            width: 60px
-                            height: 32px
-                        }
-                        text_input @part(input) {
-                            width: 60px
-                            height: 32px
-                        }
+            export component Scrubber() {
+                drag_number &number(key: "number", value <=> amount, min: 0, max: 100, w: 120dp, h: 32dp) {
+                    row {
+                        frame &handle(key: "handle", w: 60dp, h: 32dp) as part handle
+                        text_input(w: 60dp, h: 32dp) as part input
                     }
                 }
             }

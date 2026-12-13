@@ -11,11 +11,11 @@ use fret_render::{
     BorderWidths, ClipShape, Color, Corners, DrawCmd, DrawList, QuadDecoration, QuadPaint, Rect,
 };
 use fret_tooling::oracle::{
-    CoverageLimit, FocusBaseline, LayoutInput, LayoutIssueKind, LayoutPolicy, Measurements,
-    MixedChannelScrubObservation, ModalExitProbe, OracleFinding, OracleReport, OracleStatus,
-    OracleVerdict, ProportionalLockObservation, TextScaleSample, ValidationCue, ValidationFrame,
-    WakeObservation, inspect_focus, inspect_high_contrast_disabled, inspect_idle, inspect_layout,
-    inspect_mixed_channel_step, inspect_proportional_lock, inspect_resting_border,
+    CoverageLimit, FocusBaseline, LayoutInput, LayoutInspection, LayoutIssueKind, LayoutPolicy,
+    Measurements, MixedChannelScrubObservation, ModalExitProbe, OracleFinding, OracleReport,
+    OracleStatus, OracleVerdict, ProportionalLockObservation, TextScaleSample, ValidationCue,
+    ValidationFrame, WakeObservation, inspect_focus, inspect_high_contrast_disabled, inspect_idle,
+    inspect_layout, inspect_mixed_channel_step, inspect_proportional_lock, inspect_resting_border,
     inspect_stale_modal_backdrop, inspect_text_scale, inspect_text_scale_glyph_coverage,
     inspect_text_scale_overlay_focus, inspect_text_scale_overlay_tail_glyphs,
     inspect_validation_persistence, inspect_wake_pair,
@@ -214,6 +214,143 @@ fn sized(width: f32, height: f32) -> NodeStyle {
     })
 }
 
+fn inspect_contents_fixture(nodes: &str) -> (UiTree, NodeId, LayoutInspection) {
+    let source =
+        format!("@fret(1)\nexport component App() {{ col(w: 80dp, h: 50dp) {{ {nodes} }} }}\n");
+    let module = fret_data::parse_blueprint(&source)
+        .unwrap()
+        .compile(&[])
+        .unwrap();
+    let mut tree = UiTree::new();
+    let mut store = fret_data::DataStore::new();
+    let root = module
+        .mount(&mut tree, &mut store, "App", Default::default())
+        .unwrap()
+        .root();
+    let mut text = TextLayoutCache::new();
+    tree.layout(
+        LayoutPass::new(ViewportMetrics::new([80.0, 50.0])).for_root(root, RootSizing::Surface),
+    );
+    let result = inspect_layout(LayoutInput {
+        tree: &tree,
+        root,
+        source: None,
+        text: &mut text,
+        text_scale: 1.0,
+        policy: LayoutPolicy::AllBoxes,
+    });
+    (tree, root, result)
+}
+
+#[test]
+fn layout_oracle_skips_the_boxless_contents_wrapper() {
+    let (tree, root, result) = inspect_contents_fixture(
+        "col(key: \"wrapper\", display: .contents) { frame(w: 12dp, h: 10dp) }",
+    );
+    let wrapper = tree.find_by_key(root, "wrapper").unwrap();
+    assert!(tree.layout_box_model(wrapper).is_none());
+    assert!(result.nodes.iter().any(|node| node.node == wrapper));
+    assert!(result.issues.is_empty(), "{:#?}", result.issues);
+}
+
+#[test]
+fn layout_oracle_reports_a_real_zero_size_box() {
+    let (tree, root, result) = inspect_contents_fixture("col(key: \"empty\", w: 12dp, h: .fit)");
+    let empty = tree.find_by_key(root, "empty").unwrap();
+    assert_eq!(tree.layout_box_model(empty).unwrap().border.height, 0.0);
+    assert!(
+        result
+            .issues
+            .iter()
+            .any(|issue| issue.node == empty && issue.kind == LayoutIssueKind::ZeroHeight),
+        "{:#?}",
+        result.issues
+    );
+}
+
+#[test]
+fn layout_oracle_reports_a_zero_size_child_inside_contents() {
+    let (tree, root, result) = inspect_contents_fixture(
+        "col(key: \"wrapper\", display: .contents) { col(key: \"empty\", w: 12dp, h: .fit) }",
+    );
+    let wrapper = tree.find_by_key(root, "wrapper").unwrap();
+    let empty = tree.find_by_key(wrapper, "empty").unwrap();
+    assert!(tree.layout_box_model(wrapper).is_none());
+    assert_eq!(tree.layout_box_model(empty).unwrap().border.height, 0.0);
+    assert!(!result.issues.iter().any(|issue| issue.node == wrapper));
+    assert!(
+        result
+            .issues
+            .iter()
+            .any(|issue| issue.node == empty && issue.kind == LayoutIssueKind::ZeroHeight),
+        "{:#?}",
+        result.issues
+    );
+}
+
+#[test]
+fn layout_oracle_checks_resolved_theme_typography() {
+    let blueprint = fret_data::parse_blueprint(
+        r#"@fret(1)
+tokens Metrics {
+    body: TextStyle = { font_size: 0.5rem, line_height: 1.0x }
+}
+
+theme large for Metrics {
+    body = { font_size: 1rem, line_height: 1.4x }
+}
+
+component Caption() {
+    col(text_style: $Metrics.body) {
+        text("16 ms", w: 30dp, h: 12dp, selectable: false)
+    }
+}
+
+export component Normal() { Caption() }
+export component Large() { frame @theme(apply: large) { Caption() } }
+"#,
+    )
+    .unwrap();
+    let compiled = blueprint.compile(&[]).unwrap();
+    let viewport = ViewportMetrics::new([100.0, 60.0]);
+    for (entry, truncated) in [("Normal", false), ("Large", true)] {
+        let mut tree = UiTree::new();
+        let mut store = fret_data::DataStore::new();
+        let mount = compiled
+            .mount(&mut tree, &mut store, entry, Default::default())
+            .unwrap();
+        let root = mount.root();
+        let mut text = TextLayoutCache::new();
+        assert!(
+            text.register_font_bytes(include_bytes!(
+                "../../../fret-test/tests/fixtures/FiraMono-subset.ttf"
+            )) > 0
+        );
+        tree.layout(
+            LayoutPass::new(viewport)
+                .for_root(root, RootSizing::Surface)
+                .with_text(&mut text, 1.0),
+        );
+        let inspection = inspect_layout(LayoutInput {
+            tree: &tree,
+            root,
+            source: None,
+            text: &mut text,
+            text_scale: 1.0,
+            policy: LayoutPolicy::Preview,
+        });
+        assert_eq!(
+            inspection.issues.iter().any(|issue| {
+                matches!(issue.kind, LayoutIssueKind::TextTruncation)
+                    && issue.finding.verdict == OracleVerdict::Fail
+            }),
+            truncated,
+            "{entry}: {:?}",
+            inspection.issues,
+        );
+    }
+}
+
 #[test]
 fn persistent_motion_and_layout_feedback_block_idle_without_explicit_requests() {
     let mut tree = UiTree::new();
@@ -257,8 +394,6 @@ fn clipping_a_retained_exit_is_not_a_settled_layout_failure() {
             root,
             source: None,
             text: &mut TextLayoutCache::new(),
-            root_font_size: viewport.root_font_size,
-            scale_factor: 1.0,
             text_scale: 1.0,
             policy: LayoutPolicy::AllBoxes,
         })

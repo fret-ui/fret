@@ -2,14 +2,15 @@
 
 use std::time::Duration;
 
-use fret_base::{BaseRuntime, ControlId, EditKey, TreeRow, TreeViewSkin, WriteOutcome};
+use fret_base::{BaseRuntime, ControlId, EditKey, TreeRow, WriteOutcome};
 use fret_core::{
     FrameClockSample, InputDeviceId, InputEvent, InputResponse, KeyCode, KeyStroke, NavDirection,
     NodeId, PointerButton, PointerId, SeatId, UiTree,
+    behaviors::{Layer, LayerKind, Placement, PlacementSide},
     input::PointerPhase,
     layout::{LayoutPass, ViewportMetrics},
 };
-use fret_data::{DataStore, UiValue, parse_blueprint, patch::MountedBlueprint};
+use fret_data::{DataStore, UiValue, patch::MountedBlueprint};
 
 const PRIMARY_MOUSE: InputDeviceId = InputDeviceId(41);
 const SECONDARY_MOUSE: InputDeviceId = InputDeviceId(42);
@@ -17,11 +18,11 @@ const SECONDARY: SeatId = SeatId(2);
 const NS_PER_MS: u64 = 1_000_000;
 
 const HOVER_CARD: &str = r#"@fret(1)
-template Main {
-    col { width: 480px; height: 360px; padding-left: 80px; padding-top: 60px
-        hover_card { delay-ms: 25; placement-gap: 40
-            box @part(trigger) { key: "trigger"; width: 100px; height: 30px }
-            box @part(content) { key: "panel"; width: 120px; height: 70px }
+export component Main() {
+    col(w: 480px, h: 360px, pad_start: 80px, pad_top: 60px) {
+        hover_card(delay_ms: 25, placement_gap: 40) {
+            row(key: "trigger", w: 100px, h: 30px) as export part trigger
+            row(key: "panel", w: 120px, h: 70px) as export part content
         }
     }
 }"#;
@@ -149,8 +150,12 @@ impl Scene {
     }
 
     fn hover_bridge(&self) -> [f32; 2] {
-        let trigger = self.tree.visual_bounds(self.node("trigger")).unwrap();
-        let panel = self.tree.visual_bounds(self.node("panel")).unwrap();
+        self.bridge_between("trigger", "panel")
+    }
+
+    fn bridge_between(&self, trigger: &str, panel: &str) -> [f32; 2] {
+        let trigger = self.tree.visual_bounds(self.node(trigger)).unwrap();
+        let panel = self.tree.visual_bounds(self.node(panel)).unwrap();
         [
             trigger.x + trigger.width * 0.5,
             (trigger.y + trigger.height + panel.y) * 0.5,
@@ -206,25 +211,143 @@ fn hover_card_corridor_survives_the_clock_switch_and_secondary_seat_retirement()
 }
 
 #[test]
+fn hover_card_corridor_reaches_an_interactive_portaled_child() {
+    let mut scene = Scene::new(
+        r#"@fret(1)
+extern child_ready: Bool
+export component Main() {
+    col &host(w: 480px, h: 360px, pad_start: 80px, pad_top: 60px)
+        @portal_host(space: .local, clip: .surface, modal: .local) {
+        hover_card(delay_ms: 25, close_delay: 60, placement_gap: 40) {
+            row(key: "trigger", w: 100px, h: 30px) as export part trigger
+            col(key: "panel", w: 120px, h: 40px) as export part content {
+                row &anchor(w: 110px, h: 38px)
+            }
+        }
+        row(key: "child-portal", w: 110px, h: 32px, visible: child_ready)
+            @portal(to: &host) @anchor_to(&anchor, placement: .bottom_start) {
+            button(key: "child", value: "Details", w: 110px, h: 32px)
+        }
+    }
+}"#,
+        &[("child_ready", false.into())],
+    );
+    scene.motion(PRIMARY_MOUSE, scene.point("trigger"));
+    scene.advance(25);
+    let opening = scene
+        .base
+        .floating_opening(&scene.tree, scene.node("panel"))
+        .unwrap();
+    let ready = scene.store.path("child_ready");
+    assert!(scene.store.set(ready, true.into()));
+    scene
+        .base
+        .flush(&mut scene.tree, &mut scene.store, &mut scene.mount)
+        .unwrap();
+    scene.layout();
+    let child = scene.node("child");
+    let portal = scene.node("child-portal");
+    let child_opening = scene.tree.opening_id(portal).unwrap();
+    assert_eq!(
+        scene
+            .tree
+            .presentation_layer(child_opening)
+            .unwrap()
+            .parent_layer,
+        Some(opening.root().node)
+    );
+    assert!(scene.tree.opening_contains(opening, child));
+
+    scene.motion(PRIMARY_MOUSE, scene.hover_bridge());
+    assert!(
+        scene
+            .tree
+            .floating_hover_held(opening, (PRIMARY_MOUSE, PointerId::Mouse))
+    );
+    scene.advance(100);
+    let point = scene.point("child");
+    assert_eq!(scene.tree.hit_test(scene.mount.root(), point), Some(child));
+    scene.motion(PRIMARY_MOUSE, point);
+    scene.advance(400);
+    assert_eq!(scene.tree.opening_id(opening.root().node), Some(opening));
+    assert_eq!(scene.tree.opening_id(portal), Some(child_opening));
+
+    scene.motion(PRIMARY_MOUSE, [450.0, 350.0]);
+    scene.advance(60);
+    assert_eq!(scene.tree.opening_id(opening.root().node), None);
+    assert_eq!(scene.tree.opening_id(portal), None);
+}
+
+#[test]
 fn retiring_the_secondary_seat_immediately_clears_its_corridor_only() {
-    let mut scene = Scene::new(HOVER_CARD, &[]);
+    let mut scene = Scene::new(
+        r#"@fret(1)
+export component Main() {
+    row(w: 480px, h: 360px, pad_start: 80px, pad_top: 60px, gap: 80px) {
+        hover_card(delay_ms: 25, placement_gap: 40) {
+            row(key: "trigger", w: 100px, h: 30px) as export part trigger
+            row(key: "panel", w: 120px, h: 70px) as export part content
+        }
+        row(key: "secondary-trigger", w: 100px, h: 30px)
+        row(key: "secondary-panel", w: 120px, h: 70px)
+    }
+}"#,
+        &[],
+    );
     scene
         .tree
         .set_pointer_device_seat(SECONDARY_MOUSE, SECONDARY);
     scene.clock(0);
     scene.motion(PRIMARY_MOUSE, scene.point("trigger"));
+    scene.motion(SECONDARY_MOUSE, scene.point("secondary-trigger"));
     let opened_at = 25 * NS_PER_MS;
     scene.clock(opened_at);
     let opening = scene.opening().unwrap();
+    let secondary_trigger = scene.node("secondary-trigger");
+    let secondary_panel = scene.node("secondary-panel");
+    scene
+        .tree
+        .open_layer_for_seat(
+            scene.mount.root(),
+            Layer::new(secondary_panel, LayerKind::HoverCard).with(|layer| {
+                layer.anchor = Some(secondary_trigger);
+                layer.safe_corridor = true;
+                layer.placement = Some(Placement {
+                    side: PlacementSide::Below,
+                    gap: 40.0,
+                    ..Default::default()
+                });
+            }),
+            SECONDARY,
+        )
+        .unwrap();
+    scene.layout();
+    let secondary_opening = scene.tree.opening_id(secondary_panel).unwrap();
+    assert_eq!(
+        scene.tree.presentation_seat(secondary_panel),
+        Some(scene.tree.seat_stamp(SECONDARY))
+    );
     scene.motion(PRIMARY_MOUSE, scene.point("panel"));
-    scene.motion(SECONDARY_MOUSE, scene.point("trigger"));
-    scene.motion(SECONDARY_MOUSE, scene.hover_bridge());
+    scene.motion(
+        SECONDARY_MOUSE,
+        scene.bridge_between("secondary-trigger", "secondary-panel"),
+    );
+    assert!(
+        scene
+            .tree
+            .floating_hover_held(secondary_opening, (SECONDARY_MOUSE, PointerId::Mouse))
+    );
     assert!(scene.deadline(opened_at).is_some());
 
     scene.tree.retire_input_seat(SECONDARY);
     let now = opened_at + NS_PER_MS;
     scene.clock(now);
     assert_eq!(scene.deadline(now), None);
+    assert!(
+        !scene
+            .tree
+            .floating_hover_held(secondary_opening, (SECONDARY_MOUSE, PointerId::Mouse))
+    );
     assert_eq!(scene.opening(), Some(opening));
     scene.dispatch(
         PRIMARY_MOUSE,
@@ -239,18 +362,18 @@ fn retiring_the_secondary_seat_immediately_clears_its_corridor_only() {
 fn retired_dialog_close_receipts_do_not_settle_the_current_opening() {
     let mut scene = Scene::new(
         r#"@fret(1)
-        extern opened: Bool
-        action request_open(Bool) = "request_open"
-        template Main {
-            box { width: 480px; height: 360px
-                dialog { key: "dialog"; open: opened
-                    on open_change(open) => emit request_open(open)
-                    box @part(content) { key: "panel"; width: 180px; height: 120px
-                        box @part(close) { key: "close"; width: 100px; height: 30px }
-                    }
-                }
+extern opened: Bool
+action request_open(Bool) = "request_open"
+export component Main() {
+    row(w: 480px, h: 360px) {
+        dialog(key: "dialog", open: opened) {
+            on open_change(open) => emit request_open(open)
+            row(key: "panel", w: 180px, h: 120px) as export part content {
+                row(key: "close", w: 100px, h: 30px) as export part close
             }
-        }"#,
+        }
+    }
+}"#,
         &[("opened", UiValue::Bool(true))],
     );
     let dialog = scene.control("dialog");
@@ -295,15 +418,15 @@ fn retired_dialog_close_receipts_do_not_settle_the_current_opening() {
 fn rtl_carousel_arrows_and_swipes_move_one_logical_page() {
     let mut scene = Scene::new(
         r#"@fret(1)
-        template Main {
-            col { width: 480px; height: 360px; direction: "rtl"
-                carousel { key: "carousel"; width: 180px; flex-direction: "column"
-                    box @part(slide) { key: "first"; width: 180px; height: 100px }
-                    box @part(slide) { key: "second"; width: 180px; height: 100px }
-                    box @part(dot) { key: "dot"; width: 18px; height: 18px }
-                }
-            }
-        }"#,
+export component Main() {
+    col(w: 480px, h: 360px, direction: .rtl) {
+        carousel(key: "carousel", w: 180px) {
+            row(key: "first", w: 180px, h: 100px) as export part slide
+            row(key: "second", w: 180px, h: 100px) as export part slide
+            row(key: "dot", w: 18px, h: 18px) as export part dot
+        }
+    }
+}"#,
         &[],
     );
     let carousel = scene.control("carousel");
@@ -343,27 +466,21 @@ fn rtl_carousel_arrows_and_swipes_move_one_logical_page() {
 fn rtl_tree_view_expands_left_and_collapses_right() {
     let mut scene = Scene::new(
         r#"@fret(1)
-        template Main {
-            tree_view { key: "tree"; direction: "rtl"; width: 180px; height: 80px; row-height: 20
-                scroll_view { width: 180px; height: 80px; scroll-axis: "vertical"
-                    host_slot @part(content) { key: "rows" }
-                }
-            }
-        }"#,
+export component Main() {
+    tree_view(key: "tree", direction: .rtl, w: 180px, h: 80px, row_height: 20, row_template: "Row", row_capacity: 4) {
+        scroll_view(w: 180px, h: 80px, axis: .y) {
+            host_slot(key: "rows") as export part content
+        }
+    }
+}
+export component Row() {
+    state row_key: String = ""
+    state label: String = ""
+    row(w: 180px, h: 20px) as export part item
+}"#,
         &[],
     );
     let id = scene.control("tree");
-    let module = parse_blueprint(
-        r#"@fret(1)
-        template Row {
-            state row_key: String = ""
-            state label: String = ""
-            box @part(item) { width: 180px; height: 20px }
-        }"#,
-    )
-    .unwrap()
-    .compile(&[])
-    .unwrap();
     let mut child = TreeRow::new("child", "Child");
     child.parent = Some("branch".into());
     scene
@@ -373,16 +490,6 @@ fn rtl_tree_view_expands_left_and_collapses_right() {
             &mut scene.store,
             id,
             [TreeRow::new("branch", "Branch"), child],
-        )
-        .unwrap();
-    scene
-        .base
-        .set_tree_view_skin(
-            &mut scene.tree,
-            &mut scene.store,
-            &scene.mount,
-            id,
-            TreeViewSkin::new(module, "Row", 4),
         )
         .unwrap();
     scene.layout();

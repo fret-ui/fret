@@ -8,13 +8,15 @@ use smallvec::SmallVec;
 
 use super::{
     PaintNode, PaintOverlay, icon_paint_bounds, overlay_bounds, paint_opacity, paints_backdrop,
-    paints_quad,
+    paints_quad, project_paint_box,
 };
-use crate::{NodeId, NodeKind, UiTree, spatial::TransformSpace};
+use crate::{
+    NodeId, NodeKind, UiTree,
+    spatial::{PixelGrid, ProjectedBox, ProjectionSpace},
+};
 
 const INLINE_SIBLINGS: usize = 8;
-type ClipSpace = (Option<Rect>, TransformSpace);
-type SpatialPaint<'a> = (bool, Option<&'a dyn PaintOverlay>);
+type SpatialPaint<'a> = (bool, Option<PixelGrid>, Option<&'a dyn PaintOverlay>);
 
 #[derive(Debug, Default, Clone, Copy)]
 struct Footprint {
@@ -37,8 +39,8 @@ impl Footprint {
 struct PendingFootprint {
     index: usize,
     bounds: Rect,
-    world: TransformSpace,
-    child_world: TransformSpace,
+    sample: ProjectedBox,
+    child_space: ProjectionSpace,
     children: Footprint,
 }
 
@@ -61,14 +63,14 @@ impl Footprints {
         &mut self,
         tree: &UiTree,
         order: &[PaintNode],
-        (node, bounds): (NodeId, Rect),
+        (node, bounds, sample): (NodeId, Rect, ProjectedBox),
         children: Range<usize>,
         spatial: SpatialPaint<'_>,
-        [(clip, world), (child_clip, child_world)]: [ClipSpace; 2],
+        (clip, child_clip, child_space): (Option<Rect>, Option<Rect>, ProjectionSpace),
     ) -> bool {
         self.siblings.clear();
         // Self-paint precedes the child clip and scroll. Each command participates separately.
-        for rect in self_paint(tree, node, bounds, world)
+        for rect in self_paint(tree, node, sample)
             .into_iter()
             .filter_map(|paint| paint.visible_in(clip))
         {
@@ -84,7 +86,7 @@ impl Footprints {
         }
         let mut index = children.start;
         while index < children.end {
-            let footprint = self.subtree(tree, order, index, (bounds, child_world), spatial);
+            let footprint = self.subtree(tree, order, index, (bounds, child_space), spatial);
             index = order[index].end;
             if let Some(rect) = footprint.visible_in(child_clip)
                 && self.insert(rect)
@@ -113,44 +115,30 @@ impl Footprints {
         tree: &UiTree,
         order: &[PaintNode],
         mut index: usize,
-        parent: (Rect, TransformSpace),
+        parent: (Rect, ProjectionSpace),
         spatial: SpatialPaint<'_>,
     ) -> Footprint {
         loop {
             let node = order[index];
-            let (parent_bounds, parent_world) = self
+            let (parent_bounds, parent_space) = self
                 .pending
                 .last()
-                .map_or(parent, |parent| (parent.bounds, parent.child_world));
+                .map_or(parent, |parent| (parent.bounds, parent.child_space));
             let mut footprint = if let Some(&cached) = self.subtrees.get(&index) {
                 cached
             } else if paint_opacity(tree.styles.flags[node.id].opacity) > 0.0
                 && let Some(bounds) = node.rect(tree, Some([parent_bounds.x, parent_bounds.y]))
             {
-                let world = if spatial.0 {
-                    tree.paint_space_for_bounds(node.id, bounds)
-                        .map_or(parent_world, |local| parent_world.compose(local))
-                } else {
-                    parent_world
-                };
+                let sample =
+                    project_paint_box(tree, node.id, bounds, parent_space, spatial.1, spatial.0);
                 if index + 1 == node.end {
-                    node_footprint(
-                        tree,
-                        node.id,
-                        (bounds, world),
-                        Footprint::default(),
-                        spatial,
-                    )
+                    node_footprint(tree, node.id, sample, Footprint::default(), spatial)
                 } else {
                     self.pending.push(PendingFootprint {
                         index,
                         bounds,
-                        world,
-                        child_world: if spatial.0 {
-                            tree.child_space(node.id, world)
-                        } else {
-                            world
-                        },
+                        sample,
+                        child_space: tree.scroll_projection(node.id, sample.space),
                         children: Footprint::default(),
                     });
                     index += 1;
@@ -170,13 +158,7 @@ impl Footprints {
                 if node.end != index {
                     break;
                 }
-                footprint = node_footprint(
-                    tree,
-                    node.id,
-                    (parent.bounds, parent.world),
-                    parent.children,
-                    spatial,
-                );
+                footprint = node_footprint(tree, node.id, parent.sample, parent.children, spatial);
                 self.subtrees.insert(parent.index, footprint);
                 self.pending.pop();
             }
@@ -187,20 +169,21 @@ impl Footprints {
 fn node_footprint(
     tree: &UiTree,
     id: NodeId,
-    (bounds, world): (Rect, TransformSpace),
+    sample: ProjectedBox,
     mut footprint: Footprint,
-    (has_transforms, overlay): SpatialPaint<'_>,
+    (_, _, overlay): SpatialPaint<'_>,
 ) -> Footprint {
+    let world = sample.space.world;
+    let bounds = sample.draw_bounds();
     if let Some(rect) = footprint.clipped
-        && let Some(shape) = tree.child_clip_shape(id, bounds)
-        && (!has_transforms || tree.screen_snap(id).is_none())
+        && let Some(shape) = tree.child_clip_shape(id, sample.outer)
     {
-        let contour = shape.resolve(tree.space_snap(id, world));
+        let contour = sample.clip(shape).resolve(sample.snap);
         footprint.clipped = world
             .contour_bounds(contour)
             .and_then(|clip| rect.intersection(clip));
     }
-    for paint in self_paint(tree, id, bounds, world) {
+    for paint in self_paint(tree, id, sample) {
         footprint.include(paint);
     }
     footprint.clipped = union(
@@ -218,15 +201,18 @@ fn node_footprint(
     footprint
 }
 
-fn self_paint(tree: &UiTree, id: NodeId, bounds: Rect, world: TransformSpace) -> [Footprint; 3] {
+fn self_paint(tree: &UiTree, id: NodeId, sample: ProjectedBox) -> [Footprint; 4] {
+    let bounds = sample.draw_bounds();
+    let world = sample.space.world;
     if !has_area(bounds) {
-        return [Footprint::default(); 3];
+        return [Footprint::default(); 4];
     }
     let style = super::PaintStyle::new(tree, id);
-    let pixel_snap = tree.space_snap(id, world);
+    let pixel_snap = sample.snap;
     let snap = |rect: Rect| pixel_snap.map_or(rect, |snap| snap.rect(rect));
     let project = |rect| world.bounds(rect).filter(|&rect| has_area(rect));
-    let quad = if paints_quad(&style) {
+    let themed = tree.themed_background(id);
+    let quad = if paints_quad(&style) || themed.gradient.is_some() {
         let (shadow, ring) = style.quad_outsets();
         let bounds = snap(bounds);
         Footprint {
@@ -250,15 +236,11 @@ fn self_paint(tree: &UiTree, id: NodeId, bounds: Rect, world: TransformSpace) ->
         .and_then(|rect| project(snap(rect)))
     };
     let content = match &tree.kinds[id] {
-        NodeKind::Text(text)
-            if style.visual.text_color.a > 0.0
-                && (!text.is_empty() || tree.text_edit(id).is_some()) =>
-        {
-            project(bounds)
+        NodeKind::Text(_) | NodeKind::RichText(_) => {
+            text_footprint(tree, id, bounds).and_then(project)
         }
-        NodeKind::RichText(text) if !text.text.is_empty() => project(bounds),
-        NodeKind::Icon(icon) if !icon.paths().is_empty() && style.visual.text_color.a > 0.0 => {
-            icon_paint_bounds(tree, id, icon, world)
+        NodeKind::Icon(icon) if !icon.paths().is_empty() && tree.node_foreground(id).a > 0.0 => {
+            icon_paint_bounds(tree, id, icon, sample.space)
         }
         NodeKind::Sprite { texture: id, .. } => texture(Some(*id), Some(bounds)),
         NodeKind::Viewport {
@@ -277,7 +259,46 @@ fn self_paint(tree: &UiTree, id: NodeId, bounds: Rect, world: TransformSpace) ->
         clipped: rect.filter(|&rect| has_area(rect)),
         escaped_ring: None,
     };
-    [quad, clipped(content), clipped(backdrop)]
+    let background_image = themed.image.and_then(|_| project(snap(bounds)));
+    [
+        quad,
+        clipped(content),
+        clipped(backdrop),
+        clipped(background_image),
+    ]
+}
+
+fn text_footprint(tree: &UiTree, id: NodeId, bounds: Rect) -> Option<Rect> {
+    let text = tree.text_content(id)?;
+    if text.as_str().is_empty() && tree.text_edit(id).is_none() {
+        return None;
+    }
+    let authored = tree.text_style(id);
+    let effects = tree.text_effects(id);
+    let mut footprint = (tree.node_foreground(id).a > 0.0
+        || matches!(text, crate::text::TextContent::Rich(_)))
+    .then_some(bounds);
+    if let Some(stroke) = effects
+        .stroke
+        .or_else(|| authored.and_then(|style| style.stroke))
+        && stroke.color.a > 0.0
+        && stroke.width.is_finite()
+        && stroke.width > 0.0
+    {
+        footprint = union(
+            footprint,
+            Some(bounds.outset(Default::default(), stroke.width * 0.5)),
+        );
+    }
+    if let Some(shadow) = effects
+        .shadow
+        .or_else(|| authored.and_then(|style| style.shadow))
+        && shadow.color.a > 0.0
+        && shadow.offset.into_iter().all(f32::is_finite)
+    {
+        footprint = union(footprint, Some(bounds.translated(shadow.offset)));
+    }
+    footprint
 }
 
 fn visible_in(rect: Option<Rect>, clip: Option<Rect>) -> Option<Rect> {
@@ -315,7 +336,7 @@ fn sweep_overlap(rects: &mut [Rect], edges: &mut Vec<(f32, bool, usize)>) -> boo
     // End edges sort first so touching rectangles do not overlap.
     edges.sort_unstable_by(|a, b| {
         a.0.partial_cmp(&b.0)
-            .expect("finite edges")
+            .unwrap_or_else(|| a.0.total_cmp(&b.0))
             .then(a.1.cmp(&b.1))
     });
     let mut active = BTreeSet::new();

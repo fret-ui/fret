@@ -1,6 +1,11 @@
 //! Built-in pipeline creation and layer blend states.
 
-use super::{PassTargetKey, WgpuUiRenderer, primitive_shader::PRIMITIVE_SHADER_PRELUDE};
+use super::{
+    PassTargetKey, WgpuUiRenderer,
+    indexed_paint::{IndexedPaint, PaintLayout},
+    presentation::SrgbBlit,
+    primitive_shader::PRIMITIVE_SHADER_PRELUDE,
+};
 use fret_render::glyph::{GLYPH_MATH_WGSL, glyph_mask_wgsl};
 use fret_render::{BlendMode, FRAME_SHADER_PRELUDE};
 use std::sync::OnceLock;
@@ -13,9 +18,57 @@ pub(super) struct PipelineSet {
     pub(super) glyph: wgpu::RenderPipeline,
     pub(super) distance_glyph: OnceLock<wgpu::RenderPipeline>,
     pub(super) external: wgpu::RenderPipeline,
+    paint: [OnceLock<wgpu::RenderPipeline>; 2],
+}
+
+impl PipelineSet {
+    pub(super) fn paint(
+        &self,
+        renderer: &WgpuUiRenderer,
+        target: PassTargetKey,
+        kind: IndexedPaint,
+    ) -> &wgpu::RenderPipeline {
+        self.paint[kind as usize].get_or_init(|| {
+            let layout = renderer.shaders.paint_layout(renderer, kind);
+            let (module_index, label, entry) = match kind {
+                IndexedPaint::Gradient => (0, "Fret indexed gradient", "fs_gradient"),
+                IndexedPaint::BgImage => (1, "Fret indexed background image", "fs_bg_image"),
+            };
+            pipeline(
+                &renderer.device,
+                &layout.pipeline,
+                &renderer.shaders.shaders[module_index].0,
+                label,
+                target,
+                "vs_main",
+                (
+                    entry,
+                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    coverage_constants(target),
+                ),
+            )
+        })
+    }
 }
 
 const COLOR_MATRIX_CONSTANTS: &[(&str, f64)] = &[("FRET_COLOR_MATRIX", 1.0)];
+const COVERAGE_CONSTANTS: &[(&str, f64)] = &[("FRET_DISCARD_TRANSPARENT", 1.0)];
+
+pub(super) fn color_matrix_constants(filtered: bool) -> &'static [(&'static str, f64)] {
+    if filtered {
+        COLOR_MATRIX_CONSTANTS
+    } else {
+        &[]
+    }
+}
+
+fn coverage_constants(target: PassTargetKey) -> &'static [(&'static str, f64)] {
+    if target.writes_depth_stencil() {
+        COVERAGE_CONSTANTS
+    } else {
+        &[]
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct LayerBlendPipelines {
@@ -27,6 +80,8 @@ pub(super) struct LayerBlendPipelines {
 pub(super) struct BuiltinShaders {
     shaders: [(wgpu::ShaderModule, wgpu::PipelineLayout); 4],
     distance_layout: wgpu::PipelineLayout,
+    paint_layouts: [OnceLock<PaintLayout>; 2],
+    pub(super) srgb_blits: [OnceLock<SrgbBlit>; 4],
 }
 
 impl BuiltinShaders {
@@ -53,16 +108,17 @@ impl BuiltinShaders {
     pub(super) fn new(
         device: &wgpu::Device,
         frame: &wgpu::BindGroupLayout,
-        textures: &wgpu::BindGroupLayout,
+        images: &wgpu::BindGroupLayout,
+        glyphs: &wgpu::BindGroupLayout,
         distance: &wgpu::BindGroupLayout,
     ) -> Self {
-        let layouts = [Some(frame), Some(textures)];
         let shaders = std::array::from_fn(|index| {
             let (label, _) = Self::SOURCES[index];
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
                 source: wgpu::ShaderSource::Wgsl(Self::source(index).into()),
             });
+            let layouts = [Some(frame), Some(if index == 2 { glyphs } else { images })];
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts: &layouts[..if index == 0 { 1 } else { 2 }],
@@ -78,6 +134,8 @@ impl BuiltinShaders {
         Self {
             shaders,
             distance_layout,
+            paint_layouts: Default::default(),
+            srgb_blits: Default::default(),
         }
     }
 
@@ -94,7 +152,7 @@ impl BuiltinShaders {
                 (
                     entry,
                     Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    false,
+                    coverage_constants(target),
                 ),
             )
         };
@@ -107,7 +165,16 @@ impl BuiltinShaders {
             glyph,
             distance_glyph: OnceLock::new(),
             external,
+            paint: Default::default(),
         }
+    }
+
+    pub(super) fn paint_layout(
+        &self,
+        renderer: &WgpuUiRenderer,
+        kind: IndexedPaint,
+    ) -> &PaintLayout {
+        self.paint_layouts[kind as usize].get_or_init(|| PaintLayout::new(renderer, kind))
     }
 
     pub(super) fn distance_glyph_pipeline(
@@ -125,7 +192,7 @@ impl BuiltinShaders {
             (
                 "fs_distance",
                 Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                false,
+                coverage_constants(target),
             ),
         )
     }
@@ -161,7 +228,7 @@ impl BuiltinShaders {
                         color: weight,
                         alpha: weight,
                     }),
-                    filtered,
+                    color_matrix_constants(filtered),
                 ),
             )
         };
@@ -203,7 +270,11 @@ impl BuiltinShaders {
                 label,
                 key,
                 "vs_main",
-                (entry, Some(BlendState { color, alpha }), filtered),
+                (
+                    entry,
+                    Some(BlendState { color, alpha }),
+                    color_matrix_constants(filtered),
+                ),
             )
         };
         let over_alpha = blend(F::One, F::OneMinusSrcAlpha);
@@ -371,7 +442,7 @@ fn w2a_layer_blends_match_fixed_function_contract() {
 #[test]
 fn shaders_validate_with_default_naga_capabilities() {
     use wgpu::naga::{
-        ShaderStage,
+        AddressSpace, ShaderStage, StorageAccess, TypeInner,
         back::pipeline_constants::process_overrides,
         front::wgsl,
         valid::{Capabilities, ValidationFlags, Validator},
@@ -409,6 +480,53 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
             assert!(module.entry_points.iter().any(|point| {
                 point.stage == ShaderStage::Fragment && point.name == "fs_simple"
             }));
+        }
+        let paint = match index {
+            0 => Some((
+                "gradients",
+                "fs_gradient",
+                1,
+                size_of::<fret_render::GpuGradientPayload>(),
+                [0, 4, 8, 16, 144],
+            )),
+            1 => Some((
+                "bg_images",
+                "fs_bg_image",
+                2,
+                size_of::<fret_render::GpuBgImagePayload>(),
+                [0, 4, 8, 16, 32],
+            )),
+            _ => None,
+        };
+        if let Some((storage, entry, group, row_size, offsets)) = paint {
+            let (handle, data) = module
+                .global_variables
+                .iter()
+                .find(|(_, data)| data.name.as_deref() == Some(storage))
+                .unwrap();
+            assert_eq!(
+                data.space,
+                AddressSpace::Storage {
+                    access: StorageAccess::LOAD
+                }
+            );
+            let binding = data.binding.unwrap();
+            assert_eq!((binding.group, binding.binding), (group, 0));
+            let TypeInner::Array { base, stride, .. } = module.types[data.ty].inner else {
+                panic!("{storage} must be a storage array");
+            };
+            let TypeInner::Struct { ref members, span } = module.types[base].inner else {
+                panic!("{storage} must contain structured rows");
+            };
+            assert_eq!((stride, span), (row_size as u32, row_size as u32));
+            assert!(members.iter().map(|member| member.offset).eq(offsets));
+            let used_by = module
+                .entry_points
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !info.get_entry_point(*index)[handle].is_empty())
+                .map(|(_, point)| (point.stage, point.name.as_str()));
+            assert!(used_by.eq([(ShaderStage::Fragment, entry)]));
         }
         if index == 3 {
             let constants = COLOR_MATRIX_CONSTANTS
@@ -456,7 +574,7 @@ pub(super) fn pipeline(
     label: &str,
     target: PassTargetKey,
     vertex_entry: &str,
-    (fragment_entry, blend, filtered): (&str, Option<wgpu::BlendState>, bool),
+    (fragment_entry, blend, constants): (&str, Option<wgpu::BlendState>, &[(&str, f64)]),
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -481,11 +599,7 @@ pub(super) fn pipeline(
             module,
             entry_point: Some(fragment_entry),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: if filtered {
-                    COLOR_MATRIX_CONSTANTS
-                } else {
-                    &[]
-                },
+                constants,
                 ..Default::default()
             },
             targets: &[Some(wgpu::ColorTargetState {

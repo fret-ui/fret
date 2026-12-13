@@ -1,10 +1,11 @@
+use super::gpu_harness::read_buffer;
 use super::{
-    ClipShape, Color, Corners, DrawCmd, DrawList, MaterialDesc, MaterialId, QUAD_SHADER_PRELUDE,
-    Rect, SIDE, SURFACE, TARGET, WgpuUiRenderer, at,
-    canvas::{PathBuilder, StrokeMesh, StrokeOptions, StrokePaint},
+    SIDE, SURFACE, TARGET, at,
+    canvas::{self, PathBuilder, StrokeMesh, StrokeOptions, StrokePaint},
     headless_gpu, pipeline, read_pixels, record_pixels,
 };
-use fret_render::Affine2d;
+use fret_render::{Affine2d, ClipShape, Color, Corners, DrawCmd, DrawList, MaterialId, Rect};
+use fret_wgpu::{MaterialDesc, WgpuUiRenderer, renderer::QUAD_SHADER_PRELUDE};
 
 const SHADER: &str = r"
 @group(1) @binding(0) var<storage, read> mesh_words: array<u32>;
@@ -289,4 +290,78 @@ fn register(
             extra_layouts: [Some(storage), None, None],
         },
     )
+}
+
+#[test]
+fn folded_curve_cap_distances_match_the_wgsl_oracle() {
+    let (_, device, queue) = headless_gpu();
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Folded curve cap oracle"),
+        source: wgpu::ShaderSource::Wgsl(
+            format!(
+                "{QUAD_SHADER_PRELUDE}\n{}\n{}",
+                canvas::CURVE_SDF_SHADER_WGSL,
+                include_str!("../../../fret-canvas/src/curve_sdf/folded_caps.wgsl"),
+            )
+            .into(),
+        ),
+    });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[None, Some(&layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: Some(&pipeline_layout),
+        module: &shader,
+        entry_point: Some("folded_caps_test"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    const CASES: u32 = 32;
+    let size = u64::from(CASES) * size_of::<u32>() as u64;
+    let output = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: output.as_entire_binding(),
+        }],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(1, &binding, &[]);
+        pass.dispatch_workgroups(CASES, 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, size);
+    let results: Vec<u32> = read_buffer(&device, queue.submit([encoder.finish()]), &readback);
+    assert_eq!(results, [1; CASES as usize]);
 }

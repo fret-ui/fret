@@ -178,11 +178,20 @@ pub(super) struct SeatScopes {
 }
 
 impl BaseRuntime {
+    pub(super) fn retire_seat_scopes(
+        &mut self,
+        tree: &mut UiTree,
+        instance: fret_data::patch::InstanceId,
+    ) {
+        self.seat_scopes.remove(&instance);
+        self.arbitrate_seat_scopes(tree);
+    }
+
     pub(super) fn sync_seat_scopes(
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mount: &fret_data::patch::MountedBlueprint,
+        mount: super::ControlMount<'_>,
         delta: &fret_data::patch::MountDelta,
     ) {
         let instance = mount.root_instance();
@@ -190,6 +199,10 @@ impl BaseRuntime {
         if root == NodeId::default() {
             self.seat_scopes.remove(&instance);
         } else {
+            let mut changed = !delta.removed.is_empty()
+                || !delta.spawned.is_empty()
+                || !delta.props_changed.is_empty()
+                || !delta.sessions_reset.is_empty();
             if let Some(scopes) = self.seat_scopes.get_mut(&instance) {
                 for node in &delta.removed {
                     scopes.boundaries.remove(node);
@@ -208,13 +221,14 @@ impl BaseRuntime {
                     .parent(node)
                     .and_then(|parent| mount.input_seat_role(parent));
                 if role.is_some() && (node == root || role != inherited) {
-                    self.seat_scopes
+                    changed |= self
+                        .seat_scopes
                         .entry(instance)
                         .or_default()
                         .boundaries
                         .insert(node);
                 } else if let Some(scopes) = self.seat_scopes.get_mut(&instance) {
-                    scopes.boundaries.remove(&node);
+                    changed |= scopes.boundaries.remove(&node);
                 }
             }
             if let Some(scopes) = self.seat_scopes.get_mut(&instance) {
@@ -238,11 +252,33 @@ impl BaseRuntime {
                     self.seat_scopes.remove(&instance);
                 }
             }
+            if !changed
+                && self.owned_seat_scopes.iter().all(|(&seat, &occupant)| {
+                    occupant.is_live_in(tree)
+                        && tree.interaction_mount_live(occupant.node)
+                        && tree.seat_default_scope(seat) == Some(occupant.node)
+                })
+                && self.seat_scopes.values().all(|scopes| {
+                    scopes.claims.iter().all(|(&seat, &(occupant, stamp))| {
+                        !tree.is_seat_stamp_live(stamp)
+                            || !occupant.is_live_in(tree)
+                            || !tree.interaction_mount_live(occupant.node)
+                            || self.owned_seat_scopes.contains_key(&seat)
+                    })
+                })
+            {
+                return;
+            }
         }
+        self.arbitrate_seat_scopes(tree);
+    }
+
+    fn arbitrate_seat_scopes(&mut self, tree: &mut UiTree) {
         if self.seat_scopes.is_empty() && self.owned_seat_scopes.is_empty() {
             return;
         }
-        let mut candidates = rustc_hash::FxHashMap::<SeatId, fret_core::OccupantId>::default();
+        let mut candidates = std::mem::take(&mut self.seat_scope_candidates);
+        candidates.clear();
         for scopes in self.seat_scopes.values() {
             for (&seat, &(occupant, stamp)) in &scopes.claims {
                 if tree.is_seat_stamp_live(stamp)
@@ -270,13 +306,14 @@ impl BaseRuntime {
             }
             false
         });
-        for (seat, occupant) in candidates {
+        for (seat, occupant) in candidates.drain() {
             if tree.seat_default_scope(seat).is_none()
                 && tree.set_seat_default_scope(seat, Some(occupant.node))
             {
                 self.owned_seat_scopes.insert(seat, occupant);
             }
         }
+        self.seat_scope_candidates = candidates;
     }
 
     /// Registers a control root or bound part during collection or while routing PointerDown.
@@ -508,7 +545,17 @@ impl BaseRuntime {
                         .activate_menus(tree, store, surface, id, target, seat, source, enter);
                 }
                 Behavior::Layers(_) => {
-                    return self.activate_layers(tree, store, surface, id, target, seat, source);
+                    return self.activate_layers(
+                        tree,
+                        store,
+                        id,
+                        EditOrigin {
+                            surface,
+                            target,
+                            seat,
+                            source,
+                        },
+                    );
                 }
                 Behavior::Feedback(_) => {
                     return self.activate_feedback(tree, store, surface, id, target, seat, source);
@@ -734,6 +781,9 @@ impl BaseRuntime {
         options: DispatchOptions<'_>,
         (device, press): (Option<InputDeviceId>, Option<PointerSequenceKey>),
     ) -> InputResponse {
+        if self.owns(tree, store) {
+            self.sample_floating_hover_time(tree);
+        }
         if matches!(sample.event, InputEvent::TextCommit(_))
             && self.owns(tree, store)
             && let Some(response) = self.filter_pin_input_sample(tree, surface, &mut sample)
@@ -1863,6 +1913,11 @@ impl BaseRuntime {
                         target,
                         gesture,
                         candidate,
+                        capture_token: if touch {
+                            None
+                        } else {
+                            tree.controller_capture_token_for_device(device, pointer)
+                        },
                     }),
                 );
                 self.scrubs.insert(identity, id);
@@ -2272,7 +2327,11 @@ impl BaseRuntime {
             crossed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         }
         for (_, id, target) in crossed {
-            let member = drag_number::Pressed { target, ..press };
+            let member = drag_number::Pressed {
+                target,
+                capture_token: None,
+                ..press
+            };
             if self.start_scrub(tree, store, surface, id, member, Some((tx, leader))) {
                 self.scrub_groups
                     .get_mut(&identity)
@@ -2403,10 +2462,13 @@ impl BaseRuntime {
         } else {
             PointerLockCursor::Visible
         };
-        if join.is_none()
-            && !tree.capture_gesture_edit_pointer(press.gesture, press.candidate, *capture, cursor)
-        {
-            return false;
+        if join.is_none() {
+            if !tree.capture_gesture_edit_pointer(press.gesture, press.candidate, *capture, cursor)
+            {
+                return false;
+            }
+            scrub.press.capture_token =
+                tree.controller_capture_token_for_device(press.device, press.pointer);
         }
         if self.can_replace_rejected_draft(id, seat) {
             self.cancel_edit(tree, id, false, ChangeReason::Drag);
@@ -2427,11 +2489,7 @@ impl BaseRuntime {
             .is_none()
         {
             if join.is_none() {
-                let _ = tree.release_pointer_capture_for_device(
-                    press.device,
-                    press.pointer,
-                    press.target,
-                );
+                scrub.press.cancel(tree);
             }
             return false;
         }
@@ -2727,7 +2785,7 @@ impl BaseRuntime {
         if let Behavior::DragNumber(number) = &mut self.controls[id].behavior
             && let Some(press) = number.pressed.take()
         {
-            tree.cancel_gesture_candidate(press.gesture, press.candidate);
+            press.cancel(tree);
             if submit
                 && tree.pointer_device_seat(press.device) == SeatId::PRIMARY
                 && let Some(input) = self.controls[id].part(INPUT)
@@ -2746,7 +2804,7 @@ impl BaseRuntime {
         if let Some(draft) = self.controls[id].draft.as_mut()
             && let Some(scrub) = draft.scrub.take()
         {
-            tree.cancel_gesture_candidate(scrub.press.gesture, scrub.press.candidate);
+            scrub.press.cancel(tree);
         }
         let submitted = submit && self.submit(tree, store, id).is_some();
         if !submitted {
@@ -2775,7 +2833,7 @@ impl BaseRuntime {
                 if id == group.members[0]
                     && let Some(scrub) = draft.scrub
                 {
-                    tree.cancel_gesture_candidate(scrub.press.gesture, scrub.press.candidate);
+                    scrub.press.cancel(tree);
                 }
                 draft.scrub = None;
             }
@@ -2860,7 +2918,7 @@ impl BaseRuntime {
                 self.scrubs.remove(&pointer);
                 if let Some(press) = press.filter(|press| (press.device, press.pointer) == pointer)
                 {
-                    tree.cancel_gesture_candidate(press.gesture, press.candidate);
+                    press.cancel(tree);
                 }
                 if let Behavior::DragNumber(number) = &mut self.controls[id].behavior {
                     number.pressed = None;

@@ -449,6 +449,7 @@ impl Session {
             return Ok(SurfaceFrameResult {
                 repainted: false,
                 motion_busy: false,
+                wake: fret_core::WakeDemand::Parked,
             });
         };
         let ns = (timestamp_ms * 1_000_000.0) as u64;
@@ -479,7 +480,7 @@ impl Session {
         let frame = runtime.finish(input, |input, tree, text| {
             input.layout(tree, text);
             None
-        });
+        })?;
         self.force_extract = false;
         self.painted += u64::from(frame.repainted);
         self.tree.drain_cues().for_each(drop);

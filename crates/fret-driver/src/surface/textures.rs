@@ -11,7 +11,10 @@ use fret_render::{AlphaMode, Color, ColorTransfer};
 #[cfg(feature = "backend-wgpu")]
 use fret_wgpu::{ExternalTextureDesc, TextureSamplerDesc, WgpuUiRenderer};
 #[cfg(feature = "backend-wgpu")]
-use std::collections::hash_map::Entry;
+use std::{
+    future::Future,
+    task::{Context, Poll, Waker},
+};
 
 /// A rejected RGBA8 upload or renderer synchronization.
 #[derive(Debug, thiserror::Error)]
@@ -69,6 +72,7 @@ pub enum TextureUploadError {
 pub struct TextureUploads {
     entries: HashMap<TextureId, TextureUpload>,
     revision: u64,
+    last_retirement: u64,
 }
 
 struct TextureUpload {
@@ -130,26 +134,46 @@ impl TextureUploads {
         Ok(id)
     }
 
-    /// Changes after each accepted upload. Zero is the empty registry's revision.
+    /// Retires a retained upload. The next sync removes its backing from each renderer.
+    /// Returns whether the ID was present. A later upload may reuse the same ID.
+    pub fn remove(&mut self, id: TextureId) -> Result<bool, TextureUploadError> {
+        if !self.entries.contains_key(&id) {
+            return Ok(false);
+        }
+        let revision = self
+            .revision
+            .checked_add(1)
+            .ok_or(TextureUploadError::RevisionExhausted)?;
+        self.entries.remove(&id);
+        self.entries
+            .shrink_to(self.entries.len().saturating_mul(2).max(16));
+        self.revision = revision;
+        self.last_retirement = revision;
+        Ok(true)
+    }
+
+    /// Changes after each accepted upload or retirement. Zero is the initial revision.
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
-    /// Whether a sprite or external texture in `list` references pixels uploaded since `since`.
+    /// Whether a referenced upload changed, or an absent ID may have retired since `since`.
+    /// Retirement invalidation is conservative for absent IDs to avoid retaining tombstones.
     pub fn has_updates_for(&self, list: &DrawList, since: u64) -> bool {
         self.revision != since
             && list.commands().iter().any(|command| match *command {
                 DrawCmd::Sprite { texture, .. } | DrawCmd::ExternalTexture { texture, .. } => self
                     .entries
                     .get(&texture)
-                    .is_some_and(|upload| upload.revision > since),
+                    .map_or(self.last_retirement > since, |upload| {
+                        upload.revision > since
+                    }),
                 _ => false,
             })
     }
 
-    /// Installs changed textures and reports whether the renderer's pixels need invalidation.
-    /// Start `applied_revision` at zero for each new renderer. Keep it paired with this
-    /// registry and that renderer. Each changed entry is converted into a new `CpuTexture`.
+    /// Applies changed and retired uploads. Start `applied_revision` at zero for each
+    /// renderer and keep the revision paired with that renderer and this upload source.
     #[cfg(feature = "backend-cpu")]
     pub fn sync_cpu(
         &self,
@@ -159,13 +183,20 @@ impl TextureUploads {
         if *applied_revision == self.revision {
             return Ok(false);
         }
-        for (&id, upload) in &self.entries {
-            if upload.revision > *applied_revision {
+        let live = (*applied_revision < self.last_retirement)
+            .then_some(|id| self.entries.contains_key(&id));
+        let changed = self
+            .entries
+            .iter()
+            .filter(|(_, upload)| upload.revision > *applied_revision)
+            .map(|(&id, upload)| {
                 let [width, height] = upload.size;
-                let texture = fret_cpu::CpuTexture::from_rgba8(width, height, &upload.rgba)?;
-                renderer.register_texture(id, texture);
-            }
-        }
+                Ok((
+                    id,
+                    fret_cpu::CpuTexture::from_rgba8(width, height, &upload.rgba)?,
+                ))
+            });
+        renderer.sync_retained_textures(live, changed)?;
         *applied_revision = self.revision;
         Ok(true)
     }
@@ -200,16 +231,47 @@ impl GpuTextureCache {
         queue: &wgpu::Queue,
         renderer: &mut WgpuUiRenderer,
     ) -> Result<(), TextureUploadError> {
+        let operation = self.sync_async(uploads, device, queue, renderer);
+        match std::pin::pin!(operation).poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(result) => result,
+            Poll::Pending => Err(fret_wgpu::RenderError::AsyncTextureValidation.into()),
+        }
+    }
+
+    pub(super) async fn sync_async(
+        &mut self,
+        uploads: &TextureUploads,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        renderer: &mut WgpuUiRenderer,
+    ) -> Result<(), TextureUploadError> {
         if self.applied_revision == uploads.revision {
             return Ok(());
         }
+        if self.applied_revision < uploads.last_retirement {
+            let before = self.entries.len();
+            self.entries.retain(|&id, _| {
+                let live = uploads.entries.contains_key(&id);
+                if !live {
+                    let _ = renderer.unregister_external_texture(id);
+                }
+                live
+            });
+            if self.entries.len() < before {
+                self.entries
+                    .shrink_to(self.entries.len().saturating_mul(2).max(16));
+                if self.encoded.capacity() > 4 * 1024 * 1024 {
+                    self.encoded = Vec::new();
+                }
+            }
+        }
         let limit = device.limits().max_texture_dimension_2d;
         for (&id, upload) in &uploads.entries {
-            if upload.revision <= self.applied_revision {
-                continue;
-            }
-            let entry = self.entries.entry(id);
-            if matches!(&entry, Entry::Occupied(current) if current.get().revision == upload.revision)
+            if upload.revision <= self.applied_revision
+                || self
+                    .entries
+                    .get(&id)
+                    .is_some_and(|entry| entry.revision == upload.revision)
             {
                 continue;
             }
@@ -228,11 +290,9 @@ impl GpuTextureCache {
                 height,
                 depth_or_array_layers: 1,
             };
-            let entry = match entry {
-                Entry::Occupied(current) if current.get().texture.size() == size => {
-                    current.into_mut()
-                }
-                entry => {
+            let texture = match self.entries.get(&id) {
+                Some(current) if current.texture.size() == size => current.texture.clone(),
+                _ => {
                     let texture = device.create_texture(&wgpu::TextureDescriptor {
                         label: Some("Fret RGBA8 upload"),
                         size,
@@ -243,26 +303,23 @@ impl GpuTextureCache {
                         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                         view_formats: &[],
                     });
-                    renderer.register_external_texture(
-                        id,
-                        ExternalTextureDesc::from_texture(
-                            texture.clone(),
-                            ColorTransfer::Linear,
-                            AlphaMode::Premultiplied,
-                            TextureSamplerDesc::LINEAR,
-                        ),
-                    )?;
-                    entry
-                        .insert_entry(GpuTexture {
-                            texture,
-                            revision: 0,
-                        })
-                        .into_mut()
+                    renderer
+                        .register_external_texture_async(
+                            id,
+                            ExternalTextureDesc::from_texture(
+                                texture.clone(),
+                                ColorTransfer::Linear,
+                                AlphaMode::Premultiplied,
+                                TextureSamplerDesc::LINEAR,
+                            ),
+                        )
+                        .await?;
+                    texture
                 }
             };
             encode_premultiplied(&upload.rgba, &mut self.encoded);
             queue.write_texture(
-                entry.texture.as_image_copy(),
+                texture.as_image_copy(),
                 &self.encoded,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
@@ -271,7 +328,14 @@ impl GpuTextureCache {
                 },
                 size,
             );
-            entry.revision = upload.revision;
+            renderer.mark_texture_updated(id);
+            self.entries.insert(
+                id,
+                GpuTexture {
+                    texture,
+                    revision: upload.revision,
+                },
+            );
         }
         self.applied_revision = uploads.revision;
         Ok(())
@@ -407,6 +471,18 @@ mod tests {
         assert!(uploads.sync_cpu(&mut replacement, &mut replayed).unwrap());
         assert_eq!(pixel(&mut replacement), [0, 255, 0, 255]);
         assert_eq!(applied, replayed);
+        let direct = TextureId(99);
+        renderer.register_texture(
+            direct,
+            fret_cpu::CpuTexture::from_rgba8(1, 1, &[0; 4]).unwrap(),
+        );
+        assert!(uploads.remove(TILE).unwrap());
+        assert!(uploads.has_updates_for(&list, applied));
+        assert!(!uploads.remove(TILE).unwrap());
+        assert!(uploads.sync_cpu(&mut renderer, &mut applied).unwrap());
+        assert!(!uploads.has_updates_for(&list, applied));
+        assert!(renderer.unregister_texture(TILE).is_none());
+        assert!(renderer.unregister_texture(direct).is_some());
     }
 
     #[cfg(feature = "backend-wgpu")]
@@ -443,14 +519,10 @@ mod tests {
         let mut cache = GpuTextureCache::default();
 
         uploads.upload_rgba8(TILE, 1, 1, &[16; 4]).unwrap();
-        cache
-            .sync(&uploads, &device, &queue, &mut renderer)
-            .unwrap();
+        pollster::block_on(cache.sync_async(&uploads, &device, &queue, &mut renderer)).unwrap();
         let original = cache.entries[&TILE].texture.clone();
         uploads.upload_rgba8(TILE, 1, 1, &[32; 4]).unwrap();
-        cache
-            .sync(&uploads, &device, &queue, &mut renderer)
-            .unwrap();
+        pollster::block_on(cache.sync_async(&uploads, &device, &queue, &mut renderer)).unwrap();
         assert_eq!(cache.entries[&TILE].texture, original);
         assert_eq!(cache.entries[&TILE].revision, uploads.revision());
 
@@ -474,5 +546,20 @@ mod tests {
         assert_eq!(new.revision, uploads.revision());
         assert_ne!(new.texture, cache.entries[&TILE].texture);
         queue.submit([]);
+
+        let width = device.limits().max_texture_dimension_2d + 1;
+        uploads
+            .upload_rgba8(TILE, width, 1, &vec![0; width as usize * 4])
+            .unwrap();
+        assert!(matches!(
+            replacement.sync(&uploads, &device, &queue, &mut renderer),
+            Err(TextureUploadError::GpuExtent { id: TILE, .. })
+        ));
+        assert!(uploads.remove(TILE).unwrap());
+        pollster::block_on(replacement.sync_async(&uploads, &device, &queue, &mut renderer))
+            .unwrap();
+        assert!(replacement.entries.is_empty());
+        assert_eq!(renderer.external_texture_count(), 0);
+        assert_eq!(replacement.applied_revision, uploads.revision());
     }
 }

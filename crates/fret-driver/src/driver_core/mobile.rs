@@ -33,6 +33,7 @@ pub fn mobile_frame(
         runtime = runtime.with_clock(clock);
     }
     runtime.frame.tree.admit_anim_frame_requests(input.root);
+    input.catch_up_motion(runtime.frame.tree);
     runtime.advance(Duration::try_from_secs_f32(input.delta_seconds).unwrap_or_default());
     // Publish the full environment in this split frame. Staging basic frame metrics would
     // replace the keyboard and pointer metrics with their defaults during the flush.
@@ -41,7 +42,7 @@ pub fn mobile_frame(
         .store
         .set_surface_environment(runtime.frame.tree, input.root, environment);
     flush(&mut runtime)?;
-    Ok(runtime.finish_with_context(
+    runtime.finish_with_context(
         input,
         (),
         |(), input, tree, text| {
@@ -49,7 +50,7 @@ pub fn mobile_frame(
             tree.reveal_focused_text_input(input.root, text);
         },
         |()| None,
-    ))
+    )
 }
 
 fn unobscured_mapping(mapping: SurfaceMapping, keyboard_inset: f32) -> SurfaceMapping {

@@ -323,6 +323,8 @@ pub struct CommandContext {
     pub(in crate::input) global_shortcuts: bool,
     opener: Option<Arc<CommandContext>>,
     opening: Option<LayerOpening>,
+    #[serde(default, skip_serializing_if = "SmallVec::is_empty")]
+    source_openings: SmallVec<[LayerOpening; 1]>,
     #[serde(skip)]
     domain_hit: Option<(crate::behaviors::DomainHit, u64)>,
 }
@@ -341,7 +343,9 @@ impl CommandContext {
     }
 
     pub(crate) fn for_layer_opening(mut self, root: NodeId, generation: u64) -> Self {
-        self.opening = Some(LayerOpening { root, generation });
+        if let Some(source) = self.opening.replace(LayerOpening { root, generation }) {
+            self.source_openings.push(source);
+        }
         self
     }
 
@@ -501,19 +505,26 @@ impl CommandContext {
                 .map(|scope| scope.node)
                 == self.layer
             && self.layer.is_none_or(|layer| {
-                self.layer_generation
-                    .is_none_or(|generation| tree.layer_open_generation(layer) == Some(generation))
+                !tree.layers().is_placement_hidden(layer)
+                    && self.layer_generation.is_none_or(|generation| {
+                        tree.layer_open_generation(layer) == Some(generation)
+                    })
                     && tree.layer_opener_is_live(layer)
                     && tree
                         .portal_domain_hit(layer)
                         .is_none_or(|hit| self.opener().and_then(Self::domain_hit) == Some(hit))
             })
-            && self.opening.is_none_or(|opening| {
-                tree.layer_open_generation(opening.root) == Some(opening.generation)
-                    && tree
-                        .portal_domain_hit(opening.root)
-                        .is_none_or(|hit| self.domain_hit() == Some(hit))
-            })
+            && self
+                .opening
+                .iter()
+                .chain(&self.source_openings)
+                .all(|opening| {
+                    tree.layer_open_generation(opening.root) == Some(opening.generation)
+                        && !tree.layers().is_placement_hidden(opening.root)
+                        && tree
+                            .portal_domain_hit(opening.root)
+                            .is_none_or(|hit| self.domain_hit() == Some(hit))
+                })
             && self.domain_hit.as_ref().is_none_or(|(hit, generation)| {
                 *generation == tree.input_seat_generation(self.seat) && hit.is_live(tree)
             })
@@ -575,15 +586,10 @@ impl UiTree {
     }
 
     pub(crate) fn invalidate_command_scope(&mut self, node: NodeId) {
-        if self.kind(node).is_some() {
-            self.input
-                .keymap
-                .commands
-                .scopes
-                .entry(node)
-                .expect("live node")
-                .or_default()
-                .lifetime = next_identity();
+        if self.kind(node).is_some()
+            && let Some(entry) = self.input.keymap.commands.scopes.entry(node)
+        {
+            entry.or_default().lifetime = next_identity();
         }
     }
 
@@ -592,14 +598,10 @@ impl UiTree {
         if self.kind(root).is_none() {
             return;
         }
-        let scope = self
-            .input
-            .keymap
-            .commands
-            .scopes
-            .entry(root)
-            .expect("live node")
-            .or_default();
+        let Some(entry) = self.input.keymap.commands.scopes.entry(root) else {
+            return;
+        };
+        let scope = entry.or_default();
         let owner = Some(ContextOwner(owner));
         if scope.owner != owner {
             scope.lifetime = next_identity();
@@ -622,7 +624,10 @@ impl UiTree {
         let key = key.into();
         let slots = &mut self.input.keymap.commands.context_slots;
         if let Some(value) = value {
-            let entries = &mut slots.entry(node).expect("live node").or_default().entries;
+            let Some(entry) = slots.entry(node) else {
+                return;
+            };
+            let entries = &mut entry.or_default().entries;
             let next = NodeSlot {
                 key,
                 value,
@@ -682,7 +687,10 @@ impl UiTree {
         {
             return;
         }
-        let entries = &mut slots.entry(node).expect("live node").or_default().entries;
+        let Some(entry) = slots.entry(node) else {
+            return;
+        };
+        let entries = &mut entry.or_default().entries;
         let mut next: SmallVec<[NodeSlot; 2]> = entries
             .iter()
             .filter(|entry| entry.owner != owner && ContextOwner::is_live(entry.owner.as_ref()))
@@ -709,8 +717,10 @@ impl UiTree {
             return;
         }
         let slots = &mut self.input.keymap.commands.context_slots;
-        if slots.get(node).and_then(|slots| slots.domain.as_ref()) != domain.as_ref() {
-            slots.entry(node).expect("live node").or_default().domain = domain;
+        if slots.get(node).and_then(|slots| slots.domain.as_ref()) != domain.as_ref()
+            && let Some(entry) = slots.entry(node)
+        {
+            entry.or_default().domain = domain;
             self.sync_key_context_scope(node);
             self.command_slots_changed(node);
         }
@@ -731,14 +741,10 @@ impl UiTree {
         {
             slots.remove(node);
         }
-        self.input
-            .keymap
-            .commands
-            .scopes
-            .entry(node)
-            .expect("live node")
-            .or_default()
-            .slots_revision = next_identity();
+        let Some(entry) = self.input.keymap.commands.scopes.entry(node) else {
+            return;
+        };
+        entry.or_default().slots_revision = next_identity();
         self.prune_key_chord();
     }
 
@@ -943,6 +949,7 @@ impl UiTree {
             layer_generation: layer.map(|scope| scope.opening_generation),
             opener,
             opening: None,
+            source_openings: SmallVec::new(),
             domain_hit: None,
             focus: focus.map(|focus| (focus, self.semantics_id(focus))),
             focus_epoch: focus.and_then(|focus| self.occupant_epoch(focus)),

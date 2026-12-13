@@ -1,4 +1,8 @@
-use std::collections::{HashMap, VecDeque};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use dockspace::{
     DockEffect, MonitorWorkArea, PhysicalPoint, PhysicalRect, ScaleFactor, SurfaceId,
@@ -9,9 +13,42 @@ use winit::{
     window::{Window, WindowAttributes},
 };
 
-use super::super::window::surface_origin;
+use super::super::window::{PlatformWindowSeam, surface_origin};
 use super::super::{HostSession, SurfacePaintIdentity};
 use crate::HostWindowId;
+
+pub(in crate::session) const WORK_AREA_REFRESH: Duration = Duration::from_millis(500);
+
+#[derive(Default)]
+pub(in crate::session) struct MonitorWorkAreas(Mutex<Option<WorkAreaSnapshot>>);
+
+struct WorkAreaSnapshot {
+    monitors: Arc<[MonitorWorkArea]>,
+    expires: Instant,
+}
+
+impl MonitorWorkAreas {
+    fn snapshot(
+        &self,
+        now: Instant,
+        query: impl FnOnce() -> Vec<MonitorWorkArea>,
+    ) -> Arc<[MonitorWorkArea]> {
+        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(snapshot) = cache.as_ref().filter(|snapshot| now < snapshot.expires) {
+            return Arc::clone(&snapshot.monitors);
+        }
+        let monitors = Arc::from(query());
+        *cache = Some(WorkAreaSnapshot {
+            monitors: Arc::clone(&monitors),
+            expires: now + WORK_AREA_REFRESH,
+        });
+        monitors
+    }
+
+    pub(in crate::session) fn invalidate(&mut self) {
+        *self.0.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
 
 /// A native window presents exactly one retained pane. Pending bindings cannot receive input.
 #[derive(Debug, Clone, Copy)]
@@ -32,6 +69,7 @@ impl DockWindowBinding {
         }
     }
 
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     pub fn admit(&mut self, presented: SurfacePaintIdentity) -> bool {
         if self.pane != presented || self.live {
             return false;
@@ -66,19 +104,10 @@ impl NativeDock {
     }
 }
 
-// AppKit uses points in global desktop space and physical pixels inside each Fret surface.
-fn desktop_scale(window: &dyn Window) -> f64 {
-    if cfg!(target_os = "macos") {
-        window.scale_factor()
-    } else {
-        1.0
-    }
-}
-
 pub fn outer_bounds(window: &dyn Window) -> Option<PhysicalRect> {
     let position = window.outer_position().ok()?;
     let size = window.outer_size();
-    let scale = desktop_scale(window);
+    let scale = window.desktop_scale();
     PhysicalRect::new(
         f64::from(position.x) / scale,
         f64::from(position.y) / scale,
@@ -91,7 +120,7 @@ pub fn outer_bounds(window: &dyn Window) -> Option<PhysicalRect> {
 pub fn client_bounds(window: &dyn Window) -> Option<PhysicalRect> {
     let position = surface_origin(window)?;
     let size = window.surface_size();
-    let scale = desktop_scale(window);
+    let scale = window.desktop_scale();
     PhysicalRect::new(
         f64::from(position.x) / scale,
         f64::from(position.y) / scale,
@@ -112,10 +141,15 @@ fn appkit_rect(rect: objc2_foundation::NSRect, desktop_height: f64) -> Option<Ph
     .ok()
 }
 
-pub fn monitors(window: &dyn Window) -> Vec<MonitorWorkArea> {
+pub fn monitors(host: &HostSession, window: &dyn Window) -> Arc<[MonitorWorkArea]> {
     if window.outer_position().is_err() {
-        return Vec::new();
+        return Arc::from([]);
     }
+    host.monitor_work_areas
+        .snapshot(Instant::now(), || query_monitors(host, window))
+}
+
+fn query_monitors(_host: &HostSession, _window: &dyn Window) -> Vec<MonitorWorkArea> {
     #[cfg(target_os = "macos")]
     {
         use objc2_app_kit::NSScreen;
@@ -132,9 +166,10 @@ pub fn monitors(window: &dyn Window) -> Vec<MonitorWorkArea> {
             .iter()
             .enumerate()
             .filter_map(|(index, screen)| {
+                let bounds = appkit_rect(screen.frame(), height)?;
                 Some(MonitorWorkArea::logical_desktop(
-                    appkit_rect(screen.visibleFrame(), height)?,
-                    appkit_rect(screen.frame(), height)?,
+                    monitor_area(bounds, appkit_rect(screen.visibleFrame(), height)),
+                    bounds,
                     ScaleFactor::new(screen.backingScaleFactor()).ok()?,
                     index == 0,
                 ))
@@ -143,25 +178,42 @@ pub fn monitors(window: &dyn Window) -> Vec<MonitorWorkArea> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let primary = window.primary_monitor();
-        window
+        #[cfg(target_os = "linux")]
+        let x11 = super::super::files::xid(_window).and_then(|_| _host.x11.get());
+        #[cfg(target_os = "linux")]
+        let desktop_work_area = x11.as_deref().and_then(x11_work_area);
+        let primary = _window.primary_monitor();
+        _window
             .available_monitors()
             .filter_map(|monitor| {
-                let position = monitor.position()?;
-                let size = monitor.current_video_mode()?.size();
-                let bounds = PhysicalRect::new(
-                    position.x.into(),
-                    position.y.into(),
-                    size.width.into(),
-                    size.height.into(),
-                )
-                .ok()?;
+                let mode_bounds = || {
+                    let position = monitor.position()?;
+                    let size = monitor.current_video_mode()?.size();
+                    PhysicalRect::new(
+                        position.x.into(),
+                        position.y.into(),
+                        size.width.into(),
+                        size.height.into(),
+                    )
+                    .ok()
+                };
+                #[cfg(target_os = "linux")]
+                let bounds = x11
+                    .as_deref()
+                    .and_then(|(connection, _)| {
+                        x11_crtc_bounds(connection, u32::try_from(monitor.native_id()).ok()?)
+                    })
+                    .or_else(mode_bounds)?;
+                #[cfg(not(target_os = "linux"))]
+                let bounds = mode_bounds()?;
                 #[cfg(target_os = "windows")]
-                let work_area = windows_work_area(bounds).unwrap_or(bounds);
-                #[cfg(not(target_os = "windows"))]
-                let work_area = bounds;
+                let work_area = windows_work_area(bounds);
+                #[cfg(target_os = "linux")]
+                let work_area = desktop_work_area;
+                #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+                let work_area = None;
                 Some(MonitorWorkArea::physical(
-                    work_area,
+                    monitor_area(bounds, work_area),
                     bounds,
                     ScaleFactor::new(monitor.scale_factor()).ok()?,
                     primary.as_ref() == Some(&monitor),
@@ -169,6 +221,106 @@ pub fn monitors(window: &dyn Window) -> Vec<MonitorWorkArea> {
             })
             .collect()
     }
+}
+
+#[cfg(target_os = "linux")]
+fn x11_crtc_bounds(
+    connection: &x11rb::rust_connection::RustConnection,
+    crtc: u32,
+) -> Option<PhysicalRect> {
+    use std::io::IoSlice;
+    use x11rb::connection::RequestConnection;
+
+    // RandR GetCrtcInfo. The CRTC reply gives the rotated desktop extent.
+    let extension = connection.extension_information("RANDR").ok()??;
+    let mut request = [extension.major_opcode, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    request[2..4].copy_from_slice(&3_u16.to_ne_bytes());
+    request[4..8].copy_from_slice(&crtc.to_ne_bytes());
+    request[8..12].copy_from_slice(&x11rb::CURRENT_TIME.to_ne_bytes());
+    let reply = connection
+        .send_request_with_reply::<u32>(&[IoSlice::new(&request)], Vec::new())
+        .ok()?
+        .raw_reply()
+        .ok()?;
+    crtc_reply_bounds(&reply)
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(in crate::session) fn crtc_reply_bounds(reply: &[u8]) -> Option<PhysicalRect> {
+    let [1, 0, .., x0, x1, y0, y1, w0, w1, h0, h1] = *reply.get(..20)? else {
+        return None;
+    };
+    let width = u16::from_ne_bytes([w0, w1]);
+    let height = u16::from_ne_bytes([h0, h1]);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    PhysicalRect::new(
+        i16::from_ne_bytes([x0, x1]).into(),
+        i16::from_ne_bytes([y0, y1]).into(),
+        width.into(),
+        height.into(),
+    )
+    .ok()
+}
+
+fn monitor_area(bounds: PhysicalRect, work_area: Option<PhysicalRect>) -> PhysicalRect {
+    let Some(area) = work_area else { return bounds };
+    let x = bounds.x().max(area.x());
+    let y = bounds.y().max(area.y());
+    let width = bounds.max().x().min(area.max().x()) - x;
+    let height = bounds.max().y().min(area.max().y()) - y;
+    if width > 0.0 && height > 0.0 {
+        PhysicalRect::new(x, y, width, height).unwrap_or(bounds)
+    } else {
+        bounds
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn x11_work_area(
+    (connection, screen): &super::super::files::X11Connection,
+) -> Option<PhysicalRect> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+
+    let root = connection.setup().roots.get(*screen)?.root;
+    let current = connection.intern_atom(true, b"_NET_CURRENT_DESKTOP").ok()?;
+    let work_area = connection.intern_atom(true, b"_NET_WORKAREA").ok()?;
+    let desktop = connection
+        .get_property(
+            false,
+            root,
+            current.reply().ok()?.atom,
+            AtomEnum::CARDINAL,
+            0,
+            1,
+        )
+        .ok()?
+        .reply()
+        .ok()?
+        .value32()?
+        .next()?;
+    let area = connection
+        .get_property(
+            false,
+            root,
+            work_area.reply().ok()?.atom,
+            AtomEnum::CARDINAL,
+            desktop.checked_mul(4)?,
+            4,
+        )
+        .ok()?
+        .reply()
+        .ok()?;
+    let mut values = area.value32()?;
+    PhysicalRect::new(
+        f64::from(values.next()? as i32),
+        f64::from(values.next()? as i32),
+        f64::from(values.next()?),
+        f64::from(values.next()?),
+    )
+    .ok()
 }
 
 #[cfg(target_os = "windows")]
@@ -235,7 +387,7 @@ pub fn desktop_position(bounds: PhysicalRect) -> Position {
     }
 }
 
-fn desktop_size(bounds: PhysicalRect) -> Size {
+pub fn desktop_size(bounds: PhysicalRect) -> Size {
     if cfg!(target_os = "macos") {
         LogicalSize::new(bounds.width(), bounds.height()).into()
     } else {
@@ -270,7 +422,7 @@ pub fn restore_bounds(window: &dyn Window, bounds: PhysicalRect) {
     window.set_outer_position(desktop_position(bounds));
     let outer = window.outer_size();
     let inner = window.surface_size();
-    let scale = desktop_scale(window);
+    let scale = window.desktop_scale();
     let width =
         (bounds.width() - f64::from(outer.width.saturating_sub(inner.width)) / scale).max(1.0);
     let height =
@@ -356,7 +508,7 @@ mod tests {
         let binding = native
             .windows
             .entry(host)
-            .or_insert_with(|| DockWindowBinding::staging(SurfaceId::new(2), painted));
+            .or_insert_with(|| DockWindowBinding::staging(SurfaceId::const_new::<2>(), painted));
         assert!(!binding.admit((surface, UiTree::new().id(), root)));
         assert!(!native.route_is_live(host));
         let binding = native.windows.get_mut(&host).unwrap();
@@ -387,6 +539,55 @@ mod tests {
         assert_eq!(
             placement_desktop_bounds(saved_logical, 2.0),
             Some(expected_desktop)
+        );
+    }
+
+    #[test]
+    fn virtual_desktop_work_area_is_intersected_with_each_monitor() {
+        let rect = |x, y, w, h| PhysicalRect::new(x, y, w, h).unwrap();
+        let displays = [
+            rect(-1600.0, -80.0, 1600.0, 900.0),
+            rect(0.0, 0.0, 1920.0, 1080.0),
+        ];
+        let initial = rect(-1600.0, -80.0, 3520.0, 1120.0);
+        let moved_panel = rect(-1552.0, -80.0, 3472.0, 1160.0);
+        assert_eq!(
+            displays.map(|bounds| monitor_area(bounds, Some(initial))),
+            [displays[0], rect(0.0, 0.0, 1920.0, 1040.0)]
+        );
+        assert_eq!(
+            displays.map(|bounds| monitor_area(bounds, Some(moved_panel))),
+            [rect(-1552.0, -80.0, 1552.0, 900.0), displays[1]]
+        );
+        assert_eq!(monitor_area(displays[0], Some(displays[1])), displays[0]);
+    }
+
+    #[test]
+    fn work_area_cache_refreshes_when_only_the_reserved_area_changes() {
+        let mut cache = MonitorWorkAreas::default();
+        let now = Instant::now();
+        let bounds = PhysicalRect::new(-800.0, 0.0, 800.0, 600.0).unwrap();
+        let monitor = |height| {
+            let area = PhysicalRect::new(-800.0, 0.0, 800.0, height).unwrap();
+            vec![MonitorWorkArea::physical(
+                area,
+                bounds,
+                ScaleFactor::new(1.0).unwrap(),
+                false,
+            )]
+        };
+        let first = cache.snapshot(now, || monitor(600.0));
+        let recent = cache.snapshot(now, || monitor(560.0));
+        assert!(Arc::ptr_eq(&first, &recent));
+
+        let due = now + WORK_AREA_REFRESH;
+        let refreshed = cache.snapshot(due, || monitor(560.0));
+        assert_eq!(refreshed[0].bounds, first[0].bounds);
+        assert_eq!(refreshed[0].work_area.height(), 560.0);
+        cache.invalidate();
+        assert_eq!(
+            cache.snapshot(due, || monitor(580.0))[0].work_area.height(),
+            580.0
         );
     }
 }

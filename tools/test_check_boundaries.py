@@ -8,10 +8,147 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_boundaries
+
+
+class FloatingBoundaryTests(unittest.TestCase):
+    def test_only_production_controls_must_use_floating(self):
+        base = check_boundaries.ROOT / "crates" / "fret-base" / "src"
+        sources = {
+            base / "controls" / "menu.rs": '''
+fn present() {
+    fret_core::behaviors::Layer /* comment */ :: new(root, kind);
+    tree . open_layer(surface, layer);
+    UiTree::open_layer_for_seat(tree, surface, layer, seat);
+    tree.r#open_presentation(request);
+    tree.open_layer_with_command_context(surface, layer, context);
+    UiTree::open_portal_overlay_for_seat(tree, host, layer, anchor, seat);
+    tree.replace_presentation(opening, request);
+    tree.open_portal_overlay(host, layer, anchor);
+    floating.present(tree, request);
+    let label = "tree.open_layer(surface, layer)";
+}
+#[cfg(test)]
+mod fixture;
+#[cfg(all(test, feature = "gpu"))]
+fn test_open() { tree.open_presentation(request); }
+''',
+            base / "controls" / "menu" / "fixture.rs": "fn make() { tree.open_layer(surface, layer); }",
+            base / "overlay.rs": "fn open() { tree.open_presentation(request); }",
+        }
+        errors = []
+        check_boundaries.check_base_floating(sources, errors)
+        self.assertEqual([message.split(":")[1:3] for message in errors], [
+            ["3", " Layer"], ["4", " open_layer; use BaseRuntime's floating subsystem"],
+            ["5", " open_layer_for_seat; use BaseRuntime's floating subsystem"],
+            ["6", " open_presentation; use BaseRuntime's floating subsystem"],
+            ["7", " open_layer_with_command_context; use BaseRuntime's floating subsystem"],
+            ["8", " open_portal_overlay_for_seat; use BaseRuntime's floating subsystem"],
+            ["9", " replace_presentation; use BaseRuntime's floating subsystem"],
+            ["10", " open_portal_overlay; use BaseRuntime's floating subsystem"],
+        ])
+        self.assertTrue(all("src/controls/menu.rs" in message for message in errors))
+
+
+class SatelliteBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(check_boundaries, "ROOT", self.root))
+
+    def write(self, relative, source):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+        return path
+
+    def test_legacy_artifact_discovery_covers_satellites_and_skips_generated_files(self):
+        paths = (
+            "registries/package/main.fret", "examples/demo/main.rs", "site/demos/demo.mjs",
+            "benches/package/Cargo.toml", "editors/grammar/queries/highlights.scm",
+            "fuzz/fuzz_targets/parse.rs", ".agents/skills/demo/SKILL.md",
+        )
+        retired_magic = "FRETB" + "2"
+        expected = {self.write(path, retired_magic) for path in paths}
+        for ignored in (
+            "benches/target/generated.rs", "site/node_modules/package/index.js",
+            "site/dist/bundled.js", "tools/check_boundaries.py", "tools/test_check_boundaries.py",
+        ):
+            self.write(ignored, retired_magic)
+
+        sources = check_boundaries.collect_legacy_sources()
+        self.assertEqual(set(sources), expected)
+        errors = []
+        check_boundaries.check_no_legacy_artifacts(sources, errors)
+        self.assertEqual(len(errors), len(paths), errors)
+
+    def test_v1_dsl_markers_cover_shipped_sources_and_embedded_rust(self):
+        self.write("registries/package/main.fret", "@fret(1)\nexport template Main {}\n")
+        self.write("registries/package/fret.toml", '[dependencies]\n"@fret-ui/app" = "1"\n')
+        self.write("examples/demo/main.rs", 'const SOURCE: &str = r##"@fret(1)\nstyle (.old) {}\n"##;\n')
+        self.write("site/demos/demo/preset.fret", "layer base {}\n@style-facts\n")
+        self.write("site/demos/demo/source.mjs", "const source = `@fret(1)\ntext($(label))`;\n")
+        self.write("kits/fret-ui-assets/assets/package/main.fret", "@fret(1)\ntext($(label))\n")
+        self.write("site/wasm-demos/src/skipped.fret", "template OutsideCheckedRoots {}\n")
+        self.write("examples/README.md", "Run `$(command)` from the example directory.\n")
+        self.write("examples/macro.rs", "macro_rules! list { ($($item:expr),*) => { [$($item),*] }; }\n")
+        self.write(
+            "examples/current.fret",
+            '@fret(1)\nimport { AppTokens } from "@fret_ui/app"\n'
+            'export component Main() { text("Hello", color: $AppTokens.text.primary) }\n',
+        )
+
+        errors = []
+        check_boundaries.check_no_legacy_dsl(check_boundaries.collect_legacy_sources(), errors)
+        self.assertEqual([error.split(": ", 1)[0] for error in errors], [
+            "examples/demo/main.rs:2",
+            "kits/fret-ui-assets/assets/package/main.fret:2",
+            "registries/package/fret.toml:2",
+            "registries/package/main.fret:2",
+            "site/demos/demo/preset.fret:1",
+            "site/demos/demo/preset.fret:2",
+            "site/demos/demo/source.mjs:2",
+        ])
+        markers = ("style (", "$(", "@fret-ui/", "template", "layer base", "@style-facts", "$(")
+        for error, marker in zip(errors, markers):
+            self.assertIn(f"forbidden v0 DSL marker {marker!r}", error)
+
+    def test_taffy_encapsulation_checks_satellite_targets_and_manifests(self):
+        self.write(
+            "Cargo.toml",
+            '[workspace.dependencies]\ntaffy = { version = "0.16", default-features = false }\n',
+        )
+        self.write("crates/fret-core/Cargo.toml", "[dependencies]\ntaffy.workspace = true\n")
+        self.write("crates/fret-core/tests/layout.rs", "use taffy::Layout;\n")
+        self.write("examples/target/generated.rs", "use taffy::Layout;\n")
+        self.write("examples/demo/tests/example.rs", "#![cfg(test)]\nuse taffy::Layout;\n")
+
+        targets = (
+            "benches/demo/benches/grid.rs", "examples/nested/demo/src/main.rs",
+            "fuzz/fuzz_targets/layout.rs", "site/wasm-demos/build.rs",
+        )
+        for path in targets:
+            self.write(path, "// Production target.\nuse {taffy as solver};\n")
+        manifests = (
+            "benches/demo/Cargo.toml", "examples/nested/demo/Cargo.toml",
+            "fuzz/Cargo.toml", "site/wasm-demos/Cargo.toml",
+        )
+        for path in manifests:
+            self.write(path, '[target."cfg(unix)".build-dependencies]\nsolver = { package = "taffy", version = "0.16" }\n')
+
+        errors = []
+        check_boundaries.check_taffy_workspace(errors)
+        self.assertEqual(len(errors), len(targets) + len(manifests), errors)
+        for path in targets:
+            self.assertIn(f"{path}:2: taffy must remain encapsulated inside crates/fret-core", errors)
+        for path in manifests:
+            self.assertIn(
+                f"{path} (target.cfg(unix).build-dependencies.solver): direct taffy dependency is allowed only inside crates/fret-core",
+                errors,
+            )
 
 
 class BoundaryReportTests(unittest.TestCase):
@@ -85,12 +222,29 @@ class BoundaryReportTests(unittest.TestCase):
             except subprocess.CalledProcessError as error:
                 return subprocess.CompletedProcess(command, error.returncode, "", error.stderr)
 
+        default_root_workspace = {
+            "dependencies": {
+                "taffy": {
+                    "version": "0.16",
+                    "default-features": False,
+                    "features": ["std", "flexbox", "grid", "calc"],
+                }
+            }
+        }
+
         def read_manifest(path):
             relative = path.relative_to(check_boundaries.ROOT).as_posix()
-            return manifests.get(relative, {
+            if relative in manifests:
+                return manifests[relative]
+            if relative == "Cargo.toml":
+                return {
+                    "workspace": default_root_workspace,
+                    "lints": {"rust": {"unsafe_code": "forbid"}},
+                }
+            return {
                 "workspace": {},
                 "lints": {"rust": {"unsafe_code": "forbid"}},
-            })
+            }
 
         stdout, stderr = StringIO(), StringIO()
         with (
@@ -98,6 +252,8 @@ class BoundaryReportTests(unittest.TestCase):
             patch.object(check_boundaries.subprocess, "check_output", side_effect=check_output),
             patch.object(check_boundaries.subprocess, "run", side_effect=run),
             patch.object(check_boundaries, "read_manifest", side_effect=read_manifest),
+            patch.object(check_boundaries, "walk_source_roots", return_value=()),
+            patch.object(check_boundaries, "collect_legacy_sources", return_value={}),
             redirect_stdout(stdout), redirect_stderr(stderr),
         ):
             status = check_boundaries.main()
@@ -206,8 +362,9 @@ class BoundaryReportTests(unittest.TestCase):
 
     def test_chrono_is_rejected_in_aliased_patches_and_unused_lock_entries(self):
         patch_table = {"patch": {"crates-io": {"calendar": {"package": "chrono", "path": "vendor/calendar"}}}}
+        taffy_table = {"dependencies": {"taffy": {"version": "0.16", "default-features": False, "features": ["std", "flexbox", "grid", "calc"]}}}
         status, _, stderr, _ = self.report(manifests={
-            "Cargo.toml": {"workspace": {}, **patch_table},
+            "Cargo.toml": {"workspace": taffy_table, **patch_table},
             "kits/fret-grid/Cargo.toml": {"lints": {"rust": {"unsafe_code": "forbid"}}, **patch_table},
             "kits/Cargo.lock": {"patch": {"unused": [{"name": "chrono"}]}},
         })
@@ -265,7 +422,9 @@ class BoundaryReportTests(unittest.TestCase):
                 {"name": "layout", "rename": "dockspace", "kind": "dev"},
                 {"name": "layout", "rename": "fret-dock", "kind": "dev"},
             ]},
-            manifests={"Cargo.toml": {"workspace": {}, "patch": {"crates-io": {
+            manifests={"Cargo.toml": {
+                "workspace": {"dependencies": {"taffy": {"version": "0.16", "default-features": False, "features": ["std", "flexbox", "grid", "calc"]}}},
+                "patch": {"crates-io": {
                 "chrono": {"package": "calendar", "path": "vendor/calendar"},
             }}}},
         )
@@ -441,6 +600,18 @@ class BoundaryReportTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("fret-tooling -> helper -> png", stderr)
 
+    def test_tooling_can_parse_compiler_manifests_without_host_dependencies(self):
+        allowed = [{"name": name, "kind": None} for name in ("fret-compiler", "toml")]
+        status, _, stderr, _ = self.report(dependencies={"fret-tooling": allowed})
+        self.assertEqual(status, 0, stderr)
+        for name in ("fret-host", "wgpu"):
+            with self.subTest(name=name):
+                status, _, stderr, _ = self.report(dependencies={
+                    "fret-tooling": [*allowed, {"name": name, "kind": None}],
+                })
+                self.assertEqual(status, 1)
+                self.assertIn(name, stderr)
+
     def test_closures_ignore_features_enabled_by_other_workspace_members(self):
         for manifest, root, other, forbidden in (
             ("Cargo.toml", "fret-core", "fret-host", "wgpu"),
@@ -488,6 +659,121 @@ class BoundaryReportTests(unittest.TestCase):
         self.assertIn("WGSL manifest", stdout)
         self.assertIn("[FAILED]", stdout)
         self.assertIn("unregistered .wgsl files ['src/shaders/glyph.wgsl']", stderr)
+
+    def test_taffy_encapsulation_manifest_and_source_edge_cases(self):
+        good_root = {
+            "workspace": {
+                "dependencies": {
+                    "taffy": {
+                        "version": "0.16",
+                        "default-features": False,
+                        "features": ["std", "flexbox", "grid", "calc"],
+                    }
+                }
+            }
+        }
+        # Clean root + comments/plain identifiers/cfg(test) items pass.
+        clean_errors = []
+        check_boundaries.check_taffy_encapsulation(
+            good_root,
+            {
+                check_boundaries.ROOT / "crates" / "fret-core" / "src" / "lib.rs": (
+                    "// pub use taffy::style::Direction;\n"
+                    "pub(crate) use taffy::style::Direction as TaffyDir;\n"
+                ),
+                check_boundaries.ROOT / "crates" / "fret-data" / "src" / "ok.rs": (
+                    "#[cfg(test)]\nmod tests { use taffy::style::Direction; }\n"
+                    "fn taffy() -> usize { 1 }\n"
+                ),
+            },
+            clean_errors,
+            core_manifest={"dependencies": {"taffy": {"workspace": True, "features": ["content_size"]}}},
+        )
+        self.assertEqual(clean_errors, [])
+
+        # Missing taffy, exact pins (including spaced/compound), string shorthand, default-features, and forbidden features.
+        for label, root, core, expected_sub in (
+            ("missing", {"workspace": {}}, None, "normal semver requirement"),
+            ("exact_pin", {"workspace": {"dependencies": {"taffy": {"version": "=0.16.1", "default-features": False}}}}, None, "not an exact '=' pin"),
+            ("spaced_exact", {"workspace": {"dependencies": {"taffy": {"version": " =0.16.1", "default-features": False}}}}, None, "not an exact '=' pin"),
+            ("compound_exact", {"workspace": {"dependencies": {"taffy": {"version": ">=0.16, =0.16.1", "default-features": False}}}}, None, "not an exact '=' pin"),
+            ("string_shorthand", {"workspace": {"dependencies": {"taffy": "0.16"}}}, None, "default-features = false"),
+            ("default_features_true", {"workspace": {"dependencies": {"taffy": {"version": "0.16", "default-features": True}}}}, None, "default-features = false"),
+            ("root_taffy_tree", {"workspace": {"dependencies": {"taffy": {"version": "0.16", "default-features": False, "features": ["taffy_tree"]}}}}, None, "taffy_tree"),
+            ("root_block_layout", {"workspace": {"dependencies": {"taffy": {"version": "0.16", "default-features": False, "features": ["block_layout"]}}}}, None, "block_layout"),
+            ("member_forbidden", good_root, {"dependencies": {"taffy": {"workspace": True, "features": ["block_layout"]}}}, "crates/fret-core/Cargo.toml"),
+            ("member_string", good_root, {"dependencies": {"taffy": "=0.16.1"}}, "not use an exact '=' pin"),
+            ("member_target_alias", good_root, {"target": {"cfg(unix)": {"dependencies": {"layout_eng": {"package": "taffy", "version": "0.16", "default-features": False, "features": ["taffy_tree"]}}}}}, "taffy_tree"),
+        ):
+            with self.subTest(case=label):
+                errs = []
+                check_boundaries.check_taffy_encapsulation(root, {}, errs, core_manifest=core)
+                self.assertTrue(any(expected_sub in e for e in errs), f"{label}: {errs}")
+
+        # Direct non-dev taffy dependency in another crate (including alias/target) is rejected.
+        other_errs = []
+        check_boundaries.check_taffy_encapsulation(
+            good_root,
+            {},
+            other_errs,
+            other_manifests={
+                "crates/fret-data/Cargo.toml": {
+                    "target": {"cfg(all())": {"dependencies": {"solver": {"package": "taffy", "version": "0.16"}}}}
+                }
+            },
+        )
+        self.assertEqual(len(other_errs), 1, other_errs)
+        self.assertIn("direct taffy dependency is allowed only inside crates/fret-core", other_errs[0])
+
+        # Grouped Direction & non-Direction re-exports, extern fn under #[cfg(all(test))], grouped `use {taffy as solver};`, and production usage after #[cfg(test)].
+        src_errs = []
+        check_boundaries.check_taffy_encapsulation(
+            good_root,
+            {
+                check_boundaries.ROOT / "crates" / "fret-core" / "src" / "layout.rs": (
+                    "#[cfg(all(test))]\nextern \"C\" fn helper() {}\n"
+                    "pub use taffy::style::{Direction, Display};\n"
+                    "pub use taffy::Layout;\n"
+                ),
+                check_boundaries.ROOT / "ffi" / "fret-ffi" / "src" / "leak.rs": (
+                    "#[cfg(test)]\nmod t {}\n"
+                    "pub fn leak() { let _ = taffy::style::Direction::Ltr; }\n"
+                ),
+                check_boundaries.ROOT / "crates" / "fret-data" / "src" / "grouped.rs": (
+                    "use {taffy as solver};\n"
+                ),
+            },
+            src_errs,
+        )
+        self.assertEqual(len(src_errs), 4, src_errs)
+        self.assertTrue(any("do not re-export taffy::style::Direction" in e for e in src_errs))
+        self.assertTrue(any("do not publicly re-export taffy items from fret-core" in e for e in src_errs))
+        self.assertTrue(any("ffi/fret-ffi/src/leak.rs:3: taffy must remain encapsulated" in e for e in src_errs))
+        self.assertTrue(any("crates/fret-data/src/grouped.rs:1: taffy must remain encapsulated" in e for e in src_errs))
+
+    def test_no_legacy_artifacts_ratchet(self):
+        clean: list[str] = []
+        check_boundaries.check_no_legacy_artifacts(
+            {check_boundaries.ROOT / "crates" / "fret-loader" / "src" / "lib.rs": "const MAGIC: &[u8; 4] = b\"FRTB\";\n"},
+            clean,
+        )
+        self.assertEqual(clean, [])
+
+        bad: list[str] = []
+        check_boundaries.check_no_legacy_artifacts(
+            {
+                check_boundaries.ROOT / "crates" / "fret-loader" / "src" / "old.rs": (
+                    "const LEGACY: &str = \"" + "FRETB" + "2\";\n"
+                ),
+                check_boundaries.ROOT / "docs" / "note.md": (
+                    "See " + "Route " + "\u03a9" + " and " + "omega" + "-spec.\n"
+                ),
+            },
+            bad,
+        )
+        self.assertEqual(len(bad), 3, bad)
+        self.assertTrue(any("crates/fret-loader/src/old.rs:1:" in e for e in bad))
+        self.assertTrue(any("docs/note.md:1:" in e for e in bad))
 
 
 if __name__ == "__main__":

@@ -4,8 +4,8 @@ use std::f32::consts::{FRAC_2_SQRT_PI, FRAC_PI_2, SQRT_2, TAU};
 
 use fret_render::{
     BackgroundClip, BorderStyle, BorderWidths, ClipBox, ClipContour, Color, DrawCmd, DrawList,
-    GradientColorSpace, GradientView, MAX_BOX_SHADOWS, MAX_GRADIENT_STOPS, PixelSnap,
-    QuadDecorationView, Rect, ResolvedShadow,
+    GpuGradientPayload, GradientColorSpace, GradientView, MAX_BOX_SHADOWS, MAX_GRADIENT_STOPS,
+    PixelSnap, QuadDecorationView, Rect, ResolvedShadow,
 };
 
 use crate::pixel::{Pixel, lerp, linear_to_srgb, premultiply, scale, src_over, srgb_to_linear};
@@ -31,12 +31,48 @@ struct QuadStyle {
     outer: RoundBox,
     padding: PaddingBox,
     padding_fill: bool,
-    border: Pixel,
+    border: BorderPaint,
     dash_period_min: Option<f32>,
     ring: Option<Ring>,
     gradient: Option<PreparedGradient>,
     shadows: [ResolvedShadow; MAX_BOX_SHADOWS],
     shadow_count: usize,
+}
+
+#[derive(Debug)]
+enum BorderPaint {
+    Uniform(Pixel),
+    PerSide {
+        widths: [f32; 4],
+        colors: [Pixel; 4],
+    },
+}
+
+impl BorderPaint {
+    fn sample(&self, [x, y]: [f32; 2], [half_x, half_y]: [f32; 2]) -> Pixel {
+        match self {
+            Self::Uniform(color) => *color,
+            Self::PerSide { widths, colors } => {
+                let distances = [x + half_x, half_x - x, y + half_y, half_y - y];
+                let t = std::array::from_fn::<_, 4, _>(|side| {
+                    let width = widths[side];
+                    if width > 0.0 {
+                        distances[side] / width.max(1e-6)
+                    } else {
+                        1e30
+                    }
+                });
+                // Keep the first minimum, as in sdf_quad.wgsl.
+                let mut side = 0;
+                for candidate in 1..4 {
+                    if t[candidate] < t[side] {
+                        side = candidate;
+                    }
+                }
+                colors[side]
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -65,7 +101,7 @@ impl Quad {
             mut bounds,
             fill,
             mut border_width,
-            paint,
+            paint: paint_id,
             opacity,
         } = *command
         else {
@@ -95,10 +131,10 @@ impl Quad {
         let axis_aligned = axis_aligned(pixel_to_local);
         let widths = border_width.0.map(|width| finite_length(width).max(0.0));
         let has_border = widths != [0.0; 4];
-        if paint.is_none() && !has_border && axis_aligned {
+        if paint_id.is_none() && !has_border && axis_aligned {
             return Some(quad);
         }
-        let paint = match paint {
+        let paint = match paint_id {
             Some(id) => *list.quad_paint(id)?,
             None => Default::default(),
         };
@@ -108,9 +144,15 @@ impl Quad {
             None => None,
         };
         let size = [bounds.width, bounds.height];
-        let gradient = decoration
-            .and_then(|data| data.gradient)
-            .and_then(|gradient| PreparedGradient::new(gradient, size));
+        let gradient = match paint_id.and_then(|id| list.quad_gradient(id)) {
+            Some(index) => list
+                .paint_payloads()
+                .and_then(|buffer| buffer.gradient(index))
+                .and_then(|gradient| PreparedGradient::from_payload(gradient, size)),
+            None => decoration
+                .and_then(|data| data.gradient)
+                .and_then(|gradient| PreparedGradient::new(gradient, size)),
+        };
         let ring = decoration
             .and_then(|data| Ring::new(data, snap))
             .filter(|_| ring_visible(bounds));
@@ -170,7 +212,13 @@ impl Quad {
             },
             padding,
             padding_fill,
-            border: premultiply(paint.border_color),
+            border: decoration.and_then(|data| data.border_colors).map_or_else(
+                || BorderPaint::Uniform(premultiply(paint.border_color)),
+                |colors| BorderPaint::PerSide {
+                    widths,
+                    colors: colors.to_array().map(premultiply),
+                },
+            ),
             dash_period_min,
             ring,
             gradient,
@@ -304,13 +352,14 @@ impl QuadStyle {
         if band == 0.0 {
             return inner_fill;
         }
+        let border = self.border.sample(point, self.outer.half);
         if self.padding_fill {
-            return std::array::from_fn(|i| inner_fill[i] + self.border[i] * band);
+            return std::array::from_fn(|i| inner_fill[i] + border[i] * band);
         }
         let border_coverage = self.dash_period_min.map_or(band, |period_min| {
             band * dash_coverage(point, self.outer, period_min, edge.aa)
         });
-        let border_fill = src_over(self.border, fill);
+        let border_fill = src_over(border, fill);
         std::array::from_fn(|i| {
             inner_fill[i] + border_fill[i] * border_coverage + fill[i] * (band - border_coverage)
         })
@@ -726,6 +775,39 @@ enum GradientPosition {
     Conic { center: [f32; 2], turns: f32 },
 }
 
+impl GradientPosition {
+    fn linear(angle: f32, size: [f32; 2]) -> Self {
+        let (sin, cos) = finite_length(angle).sin_cos();
+        let direction = [cos, sin];
+        Self::Linear {
+            direction,
+            span: dot(direction.map(f32::abs), size).max(MIN_AA),
+        }
+    }
+
+    fn radial(center: [f32; 2], radius: [f32; 2]) -> Self {
+        Self::Radial {
+            center: center.map(Self::normalized_coord),
+            radii: radius.map(|value| Self::normalized_coord(value).max(MIN_AA)),
+        }
+    }
+
+    fn conic(center: [f32; 2], start_angle: f32) -> Self {
+        Self::Conic {
+            center: center.map(Self::normalized_coord),
+            turns: (finite_length(start_angle) / TAU).rem_euclid(1.0),
+        }
+    }
+
+    fn normalized_coord(value: f32) -> f32 {
+        if value.is_finite() {
+            finite_length(value)
+        } else {
+            0.5
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct GradientStop {
     offset: f32,
@@ -738,6 +820,7 @@ struct PreparedGradient {
     space: GradientColorSpace,
     stops: [GradientStop; MAX_GRADIENT_STOPS],
     count: usize,
+    clamp_oklab_rgb: bool,
 }
 
 impl PreparedGradient {
@@ -746,40 +829,14 @@ impl PreparedGradient {
         if count == 0 {
             return None;
         }
-        let center_coord = |value: f32| {
-            if value.is_finite() {
-                finite_length(value)
-            } else {
-                0.5
-            }
-        };
         let position = match gradient {
-            GradientView::Linear { angle, .. } => {
-                let (sin, cos) = finite_length(angle).sin_cos();
-                let direction = [cos, sin];
-                GradientPosition::Linear {
-                    direction,
-                    span: dot(direction.map(f32::abs), size).max(MIN_AA),
-                }
-            }
-            GradientView::Radial { center, radius, .. } => GradientPosition::Radial {
-                center: center.map(center_coord),
-                radii: radius.map(|value| {
-                    if value.is_finite() {
-                        finite_length(value).max(MIN_AA)
-                    } else {
-                        0.5
-                    }
-                }),
-            },
+            GradientView::Linear { angle, .. } => GradientPosition::linear(angle, size),
+            GradientView::Radial { center, radius, .. } => GradientPosition::radial(center, radius),
             GradientView::Conic {
                 center,
                 start_angle,
                 ..
-            } => GradientPosition::Conic {
-                center: center.map(center_coord),
-                turns: (finite_length(start_angle) / TAU).rem_euclid(1.0),
-            },
+            } => GradientPosition::conic(center, start_angle),
         };
         let space = gradient.color_space();
         let mut stops = [GradientStop::default(); MAX_GRADIENT_STOPS];
@@ -801,6 +858,50 @@ impl PreparedGradient {
             space,
             stops,
             count,
+            clamp_oklab_rgb: false,
+        })
+    }
+
+    fn from_payload(payload: &GpuGradientPayload, size: [f32; 2]) -> Option<Self> {
+        let [kind, count, flags, _] = payload.header_packed.to_le_bytes();
+        let count = usize::from(count);
+        if !(2..=MAX_GRADIENT_STOPS).contains(&count) {
+            return None;
+        }
+        let center = [payload.center_x, payload.center_y];
+        let position = match kind {
+            0 => GradientPosition::linear(payload.angle_or_from_rad, size),
+            1 => GradientPosition::radial(center, [0.5; 2]),
+            2 => GradientPosition::conic(center, payload.angle_or_from_rad),
+            _ => return None,
+        };
+        let space = if flags & 1 != 0 {
+            GradientColorSpace::Oklab
+        } else {
+            GradientColorSpace::Linear
+        };
+        let mut stops = [GradientStop::default(); MAX_GRADIENT_STOPS];
+        for (i, stop) in stops[..count].iter_mut().enumerate() {
+            let mut color = payload.stop_colors[i];
+            let [r, g, b, alpha] = color;
+            if space == GradientColorSpace::Oklab && alpha > 0.0 {
+                // Oklab conversion takes straight RGB. Weight the converted stop by alpha.
+                color = gradient_color(
+                    Color::from_linear(r / alpha, g / alpha, b / alpha, alpha),
+                    space,
+                );
+            }
+            *stop = GradientStop {
+                offset: payload.stop_positions[i],
+                color,
+            };
+        }
+        Some(Self {
+            position,
+            space,
+            stops,
+            count,
+            clamp_oklab_rgb: true,
         })
     }
 
@@ -847,6 +948,9 @@ impl PreparedGradient {
         let rgb = [r, g, b].map(|channel| channel / alpha);
         let [r, g, b] = match self.space {
             GradientColorSpace::Srgb => rgb.map(srgb_to_linear),
+            GradientColorSpace::Oklab if self.clamp_oklab_rgb => {
+                oklab_to_linear(rgb).map(|channel| channel.max(0.0))
+            }
             GradientColorSpace::Oklab => oklab_to_linear(rgb),
             GradientColorSpace::Linear => rgb,
         };

@@ -3,6 +3,19 @@
 Run these commands from the repository root. Examples load this directory by default.
 Set `FRET_EXAMPLES_DIR` to run with a different copy of the assets.
 
+The showcase sources declare `export component` entries under `@fret(1)`. Skins use `when`
+for control state, and the HUD palettes use typed `tokens` and `theme` declarations.
+Run the compiler integration test to check all seven modules. [Example source test](../crates/fret-compiler/tests/registries/examples_v1.rs)
+
+```sh
+cargo nextest run -p fret-compiler --test registries examples_v1::
+```
+
+The native and WASM launch commands describe the host integration. Full playback requires
+the v1 host adapters for external textures, lengths, material parameters, cues, and retained
+node keys. The Editor source compiles against `@fret_ui/studio` and its Icons dependency.
+The Editor host still needs a package-aware loader for those dependencies.
+
 ## Phantom // Rift
 
 The stylized game HUD interleaves a live Reverse-Z arena between HUD layers in the caller's
@@ -21,12 +34,12 @@ cargo test --release -p fret-host --test phantom_hud warmed_frame_has_no_heap_al
 
 The Persona-inspired RPG menu showcase interleaves an animated WGSL stage shader with `@fret(1)`
 staggered spring menus, character portraits, equipment/skill/item/status sub-menus, and gamepad/keyboard
-navigation.
+navigation. Set `FRET_CAPTURE_DIR` to a scratch directory for the capture command.
 [Example source](../crates/fret-host/examples/three_kingdoms_menu.rs) · [Menu asset](three_kingdoms_menu.fret)
 
 ```bash
 cargo run --release -p fret-host --example three_kingdoms_menu
-cargo run --release -p fret-host --example three_kingdoms_menu -- --capture /tmp/tk-shots
+cargo run --release -p fret-host --example three_kingdoms_menu -- --capture "$FRET_CAPTURE_DIR"
 ```
 
 ## Game HUD and diegetic 3D UI
@@ -81,7 +94,7 @@ Move focus between Shield, Pulse, Scan, and Repair using the D-pad or arrow keys
 start a cooldown. Press F12 to toggle the Visual UI Inspector. Use Pick and click a HUD node to
 see its margins, borders, padding, and content bounds. The inspector shows core counters and
 GPU batch breaks. Preview Hover, Focus, or Active and edit a writable public path in the Store
-view. Source writeback is planned in [Plan 11](../docs/plans/11-dx-lsp-ai-loop-open-registry-and-narrative.md).
+view. Authoring and tooling plans are tracked in the [plan index](../docs/plans/README.md).
 
 While the window is open, save a title or theme change, edit the `HOT_GLOW` RGB values, or replace
 the atlas descriptor and page. The live HUD sends the RGB as instance data when the rest of the
@@ -134,4 +147,4 @@ Switch between App, Studio, and Dual Coexistence (an App 36 px `Dialog` inside a
 workspace). Toggle Dark, Light, and High-Contrast palettes and LTR or RTL layout direction to
 try the controls, overlays, resizable `PropertyRow` divider, and clipboard actions. Set
 `FRET_REGISTRIES_DIR` to point to a different copy of `registries/`.
-[App catalog](../registries/fret-ui-app/index.fret) · [Studio catalog](../registries/fret-ui-studio/index.fret)
+[App catalog](../registries/fret-ui-app/src/index.fret) · [Studio catalog](../registries/fret-ui-studio/src/index.fret)

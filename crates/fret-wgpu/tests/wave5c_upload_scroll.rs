@@ -1,5 +1,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+#[path = "support/gpu_harness.rs"]
+pub mod gpu_harness;
+
 use fret_core::{
     NodeId, NodeKind, NodeStyle, UiTree,
     layout::{LayoutPass, Length, Overflow, Position, ViewportMetrics},
@@ -15,6 +18,11 @@ use fret_render::{
 };
 use fret_wgpu::{
     PassTargetKey, RenderError, UiPassState, UiRenderPass, WgpuUiRenderer, renderer::InstanceUpload,
+};
+use skrifa::MetadataProvider;
+
+use gpu_harness::{
+    OffscreenTarget, capture_artifact, channel_deltas, headless_gpu, read_pixels, record_offscreen,
 };
 
 const SIDE: u32 = 128;
@@ -36,11 +44,7 @@ struct Gpu {
 
 impl Gpu {
     fn new() -> Self {
-        let instance = wgpu::Instance::default();
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
-            .expect("headless GPU adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let (adapter, device, queue) = headless_gpu();
         let renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
         Self {
             device,
@@ -50,70 +54,17 @@ impl Gpu {
     }
 
     fn pixels(&self, state: &UiPassState) -> Result<Vec<[u8; 4]>, RenderError> {
-        let size = wgpu::Extent3d {
-            width: SIDE,
-            height: SIDE,
-            depth_or_array_layers: 1,
-        };
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&Default::default());
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: u64::from(SIDE * SIDE * 4),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
+        let target = OffscreenTarget::new([SIDE; 2], TARGET);
+        let copy = record_offscreen(&self.device, &mut encoder, target, |pass| {
             self.renderer
-                .render_screen(state, &mut UiRenderPass::new(&mut pass, [SIDE; 2]))?;
-        }
-        encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(SIDE * 4),
-                    rows_per_image: None,
-                },
-            },
-            size,
-        );
-        let submission = self.queue.submit([encoder.finish()]);
-        let (send, receive) = std::sync::mpsc::sync_channel(1);
-        readback.map_async(wgpu::MapMode::Read, .., move |result| {
-            send.send(result).unwrap()
-        });
-        self.device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
-                timeout: None,
-            })
-            .unwrap();
-        receive.recv().unwrap().unwrap();
-        Ok(bytemuck::cast_slice(&readback.get_mapped_range(..).unwrap()).to_vec())
+                .render_screen(state, &mut UiRenderPass::new(pass, [SIDE; 2]))
+        })?;
+        Ok(read_pixels(
+            &self.device,
+            self.queue.submit([encoder.finish()]),
+            &copy,
+        ))
     }
 }
 
@@ -186,7 +137,7 @@ fn glyph_length_edits_keep_the_unchanged_suffix_and_following_quad() {
     let mut state = gpu.renderer.create_pass_state();
     let mut list = DrawList::new();
     let font = font_test_data::AHEM;
-    let charmap = swash::FontRef::from_index(font, 0).unwrap().charmap();
+    let charmap = skrifa::FontRef::from_index(font, 0).unwrap().charmap();
     let fonts = font_resolver(|_| {
         Some(FontSource {
             data: font,
@@ -199,7 +150,7 @@ fn glyph_length_edits_keep_the_unchanged_suffix_and_following_quad() {
     let glyph = |ch, x, y| PositionedGlyph {
         key: GlyphKey {
             font_id: 0,
-            glyph_id: charmap.map(ch),
+            glyph_id: charmap.map(ch).unwrap_or_default().to_u32() as u16,
             size_px_q4: 8 * 16,
         },
         x,
@@ -328,10 +279,9 @@ fn assert_scroll_pixels(actual: &[[u8; 4]], expected: &[[u8; 4]]) {
     assert_eq!(actual.len(), expected.len());
     for (i, (&actual, &expected)) in actual.iter().zip(expected).enumerate() {
         assert!(
-            actual
+            channel_deltas(actual, expected)
                 .into_iter()
-                .zip(expected)
-                .all(|(a, b)| a.abs_diff(b) <= 1),
+                .all(|delta| delta <= 1),
             "pixel ({}, {}): {actual:?} versus {expected:?}",
             i % SIDE as usize,
             i / SIDE as usize
@@ -340,22 +290,8 @@ fn assert_scroll_pixels(actual: &[[u8; 4]], expected: &[[u8; 4]]) {
 }
 
 fn capture_scroll_pixels(frame: usize, pixels: &[(&str, &[[u8; 4]])]) {
-    let Some(directory) = std::env::var_os("FRET_GOLDEN_ARTIFACT_DIR") else {
-        return;
-    };
-    let directory = std::path::PathBuf::from(directory);
-    std::fs::create_dir_all(&directory).unwrap();
     for (kind, pixels) in pixels {
-        let file =
-            std::fs::File::create(directory.join(format!("scroll-{frame}-{kind}.png"))).unwrap();
-        let mut encoder = png::Encoder::new(file, SIDE, SIDE);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder
-            .write_header()
-            .unwrap()
-            .write_image_data(bytemuck::cast_slice(pixels))
-            .unwrap();
+        capture_artifact(&format!("scroll-{frame}-{kind}.png"), [SIDE; 2], pixels);
     }
 }
 

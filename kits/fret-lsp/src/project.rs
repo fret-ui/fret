@@ -14,17 +14,22 @@ use fret_data::{
     schema::{DescriptorCatalog, EngineRegistryPins, EngineSchemaManifest, TypeId},
 };
 use fret_tooling::{
-    Diagnostic, Source, check_error,
-    diagnostics::{BlueprintChecks, distinct_compiler_diagnostics, projection_diagnostics},
+    ByteSpan, Diagnostic, Source,
+    catalog::{ProjectCatalog, ProjectCatalogError},
+    check_blueprint, check_error,
+    diagnostics::{deprecation_diagnostics, distinct_compiler_diagnostics, projection_diagnostics},
+    project::{MANIFEST_FILENAME, ProjectCompilation, ProjectFiles, compile_project},
     registry_lock::FRET_LOCK_FILE,
     semantic::Location,
-    standard_tags,
 };
 use tower_lsp_server::ls_types::Uri;
 
 use crate::{
     actions,
-    files::{BuiltinSources, Files, canonical_path, raw_file_path},
+    files::{
+        BuiltinSources, Files, canonical_path, eligible_package_path, package_children,
+        package_path_escapes, project_manifest, raw_file_path, read, read_text,
+    },
     index::Index,
     workspace::OpenDocument,
 };
@@ -43,6 +48,10 @@ pub(crate) struct Project {
     opened: BTreeMap<PathBuf, Uri>,
     identities: BTreeMap<AssetUri, PathBuf>,
     linked: BTreeMap<AssetUri, LinkedDocument>,
+    catalog: ProjectCatalog,
+    catalog_error: Option<ProjectCatalogError>,
+    manifest: Option<PathBuf>,
+    compilation: Option<ProjectCompilation>,
 }
 
 #[derive(Clone, Debug)]
@@ -74,16 +83,45 @@ impl LinkedDocument {
 }
 
 impl Project {
-    pub(crate) fn new(root: PathBuf, builtin_sources: Arc<BuiltinSources>) -> Self {
-        let files = Files::new(root, builtin_sources);
+    pub(crate) fn new(
+        root: PathBuf,
+        boundary: Option<&Path>,
+        builtin_sources: Arc<BuiltinSources>,
+        explicit: Option<&Path>,
+    ) -> Self {
+        let files = Files::new(root, boundary, builtin_sources);
         let index = Index::new(files.package_roots().clone());
+        let (manifest, catalog, catalog_error) = match files.catalog(explicit) {
+            Ok((manifest, catalog)) => (manifest, catalog, None),
+            Err(error) => (None, ProjectCatalog::default(), Some(error)),
+        };
         Self {
             files,
             index,
             opened: BTreeMap::new(),
             identities: BTreeMap::new(),
             linked: BTreeMap::new(),
+            catalog,
+            catalog_error,
+            manifest,
+            compilation: None,
         }
+    }
+
+    pub(crate) fn catalog(&self) -> &DescriptorCatalog {
+        self.catalog.descriptors()
+    }
+
+    pub(crate) fn catalog_input(&self) -> Option<&Path> {
+        self.catalog_error
+            .as_ref()
+            .map(|error| error.path.as_path())
+            .or_else(|| self.catalog.path())
+    }
+
+    pub(crate) fn mis_cased_input(&self) -> Option<&Path> {
+        let error = self.catalog_error.as_ref()?;
+        (error.code == "E601").then_some(error.path.as_path())
     }
 
     pub(crate) fn refresh(
@@ -92,6 +130,13 @@ impl Project {
         dirty: &BTreeSet<PathBuf>,
         initial: bool,
     ) -> (BTreeSet<AssetUri>, BTreeSet<AssetUri>) {
+        let package_changed = self.manifest.is_some()
+            && dirty
+                .iter()
+                .any(|path| self.files.is_compilation_input(path));
+        if package_changed {
+            self.compilation = None;
+        }
         let opened = overlays
             .iter()
             .filter_map(|(&path, &(uri, _))| Some((path, uri, self.files.logical(path)?)));
@@ -104,20 +149,6 @@ impl Project {
             .iter()
             .flat_map(|uri| self.index.affected_by(uri))
             .collect();
-        let fragments: BTreeSet<_> = opened
-            .clone()
-            .map(|(_, _, uri)| uri)
-            .filter(|uri| self.index.is_style_fragment(uri))
-            .collect();
-        let mut context_changes = BTreeSet::new();
-        if !fragments.is_empty() {
-            context_changes.extend(
-                self.index
-                    .dependency_closure(&affected)
-                    .intersection(&fragments)
-                    .cloned(),
-            );
-        }
         let mut seeds = dirty.clone();
         if initial {
             seeds.extend(self.files.workspace_sources());
@@ -125,15 +156,6 @@ impl Project {
         }
         self.refresh_index(overlays, seeds);
         affected.extend(dirty.iter().flat_map(|uri| self.index.affected_by(uri)));
-        if !fragments.is_empty() {
-            context_changes.extend(
-                self.index
-                    .dependency_closure(&affected)
-                    .intersection(&fragments)
-                    .cloned(),
-            );
-        }
-        affected.extend(context_changes);
         self.linked.retain(|uri, _| !affected.contains(uri));
         (affected, dirty)
     }
@@ -149,12 +171,13 @@ impl Project {
                 if let Some(path) = self.files.source_path(&uri) {
                     self.identities.insert(uri.clone(), path);
                 }
-                let source = self
+                let source = match self
                     .files
                     .overlay_path(&uri, |path| overlays.contains_key(path))
                     .and_then(|path| overlays.get(path.as_path()))
-                    .map(|(_, doc)| doc.source.with_uri(uri.as_str()))
-                    .or_else(|| {
+                {
+                    Some((_, doc)) => (!doc.desynced).then(|| doc.source.with_uri(uri.as_str())),
+                    None => (|| {
                         let AssetStatus::Ready { bytes, .. } = self.files.fetch(uri.as_str())
                         else {
                             return None;
@@ -162,9 +185,12 @@ impl Project {
                         std::str::from_utf8(bytes.as_ref())
                             .ok()
                             .map(|text| Source::new(uri.as_str(), text))
-                    });
+                    })(),
+                };
                 if let Some(source) = source {
-                    self.index.insert(uri.clone(), source);
+                    self.index.insert(uri.clone(), source, |from, path| {
+                        self.files.resolve_import(from, path)
+                    });
                 } else {
                     self.index.remove(&uri);
                 }
@@ -183,49 +209,20 @@ impl Project {
         entry: &AssetUri,
         source: &Source,
         overlays: &Overlays<'_>,
-        catalog: &DescriptorCatalog,
         manifest: Option<&EngineSchemaManifest>,
-    ) -> (Vec<Issue>, BTreeSet<AssetUri>) {
-        if self.index.is_style_fragment(entry) {
-            let contexts = self.index.importing_entries(entry);
-            if !contexts.is_empty() {
-                self.linked.remove(entry);
-                let mut issues = Vec::new();
-                let mut dependencies = BTreeSet::new();
-                for context in contexts {
-                    let Some(root) = self.index.source(&context).cloned() else {
-                        continue;
-                    };
-                    let (diagnostics, traced) =
-                        self.inspect_root(&context, &root, overlays, catalog, manifest, false);
-                    dependencies.extend(traced);
-                    issues.extend(
-                        diagnostics
-                            .into_iter()
-                            .filter(|issue| issue.diagnostic.uri == entry.as_str()),
-                    );
-                    if let Some(linked) = self.linked.get(&context).cloned() {
-                        self.linked.entry(entry.clone()).or_insert(linked);
-                    }
-                }
-                sort_issues(&mut issues);
-                return (issues, dependencies);
-            }
-        }
-        self.inspect_root(entry, source, overlays, catalog, manifest, true)
-    }
-
-    fn inspect_root(
-        &mut self,
-        entry: &AssetUri,
-        source: &Source,
-        overlays: &Overlays<'_>,
-        catalog: &DescriptorCatalog,
-        manifest: Option<&EngineSchemaManifest>,
-        standalone: bool,
     ) -> (Vec<Issue>, BTreeSet<AssetUri>) {
         self.linked.remove(entry);
         let mut diagnostics = Vec::new();
+        if let Some(error) = &self.catalog_error {
+            let mut issue = error.diagnostic(entry.as_str());
+            issue.message = format!("{}: {}", error.path.display(), issue.message);
+            diagnostics.push(Issue {
+                diagnostic: issue,
+                related: Vec::new(),
+            });
+            return (diagnostics, BTreeSet::new());
+        }
+        let catalog = self.catalog();
         let dependencies = self.index.dependencies(entry);
         let documents: Vec<_> = dependencies
             .iter()
@@ -236,22 +233,26 @@ impl Project {
             let Ok(uri) = self.files.package_roots().resolve(projection.index.uri()) else {
                 continue;
             };
-            let scope = self.index.scope(&uri, catalog);
+            let scope = self.index.scope(&uri, catalog, &self.files);
             let semantic = projection_diagnostics(projection, &documents, catalog, &scope);
             diagnostics.extend(semantic.into_iter().map(|mut semantic| Issue {
                 related: std::mem::take(&mut semantic.related),
                 diagnostic: semantic.into_diagnostic(),
             }));
+            diagnostics.extend(
+                deprecation_diagnostics(projection, &documents)
+                    .into_iter()
+                    .map(|diagnostic| Issue {
+                        diagnostic,
+                        related: Vec::new(),
+                    }),
+            );
             damaged |= !projection.index.parse().is_ok();
         }
+        if self.manifest.is_some() || !damaged && self.files.is_embedded(entry) {
+            return self.inspect_package(entry, diagnostics, overlays, manifest);
+        }
         if damaged {
-            // The recovered CST can still resolve uses of annotated declarations.
-            diagnostics.extend(self.index.recovered_deprecations(entry).into_iter().map(
-                |diagnostic| Issue {
-                    diagnostic,
-                    related: Vec::new(),
-                },
-            ));
             return (diagnostics, dependencies);
         }
         let mut provider = Tracking {
@@ -261,16 +262,10 @@ impl Project {
             identities: &mut self.identities,
             dependencies: BTreeSet::new(),
         };
-        let tags = standard_tags();
+        let tags = self.catalog.tags();
         let compiled = match load_blueprint(&mut provider, entry) {
             Ok(LoadOutcome::Ready(blueprint)) => {
-                let mut checks = if standalone {
-                    BlueprintChecks::with_library_palettes()
-                } else {
-                    BlueprintChecks::default()
-                };
-                let (module, mut diagnostics) = checks.check(&blueprint, &mut provider, &tags);
-                diagnostics.extend(checks.finish());
+                let (module, mut diagnostics) = check_blueprint(&blueprint, &mut provider, tags);
                 let module = module.filter(|module| {
                     if let Some(expected) = manifest
                         && let Err(message) = check_manifest(module, expected)
@@ -298,7 +293,7 @@ impl Project {
                 entry.as_str(),
                 "waiting for an imported asset",
             )],
-            Err(error) => check_error(&error, entry.as_str(), &tags),
+            Err(error) => check_error(&error, entry.as_str(), tags),
         };
         let compiler = distinct_compiler_diagnostics(
             diagnostics.iter().map(|item| &item.diagnostic),
@@ -319,6 +314,281 @@ impl Project {
 
     pub(crate) fn linked(&self, uri: &AssetUri) -> Option<&LinkedDocument> {
         self.linked.get(uri)
+    }
+
+    fn inspect_package(
+        &mut self,
+        entry: &AssetUri,
+        mut issues: Vec<Issue>,
+        overlays: &Overlays<'_>,
+        manifest: Option<&EngineSchemaManifest>,
+    ) -> (Vec<Issue>, BTreeSet<AssetUri>) {
+        let embedded;
+        let package = if self.manifest.is_some() {
+            if self.compilation.is_none() {
+                self.compilation = self.compile_package(overlays);
+            }
+            self.compilation.as_ref()
+        } else {
+            embedded = self
+                .files
+                .embedded_packages(Path::new("registry"))
+                .and_then(|assets| {
+                    assets.compile_entry(entry, |uri| self.overlay_bytes(uri, overlays))
+                });
+            match &embedded {
+                Ok(compilation) => compilation.as_ref(),
+                Err(message) => {
+                    issues.push(Issue {
+                        diagnostic: Diagnostic::unresolved(entry.as_str(), message),
+                        related: Vec::new(),
+                    });
+                    return (issues, BTreeSet::new());
+                }
+            }
+        };
+        let Some(package) = package else {
+            let issue = Diagnostic::unresolved(entry.as_str(), "cannot read Fret package");
+            issues.push(Issue {
+                diagnostic: issue,
+                related: Vec::new(),
+            });
+            return (issues, BTreeSet::new());
+        };
+        let dependencies = package
+            .sources
+            .values()
+            .filter_map(|source| AssetUri::new(source.uri()).ok())
+            .collect();
+        let imports = self.index.dependencies(entry);
+        let package_manifest = self
+            .manifest
+            .as_deref()
+            .and_then(|path| self.files.logical(path))
+            .or_else(|| {
+                AssetUri::new(&format!("{}/{MANIFEST_FILENAME}", entry.package_id()?)).ok()
+            });
+        let workspace_manifest = self
+            .files
+            .workspace_manifest
+            .as_deref()
+            .and_then(|path| self.files.logical(path));
+        let diagnostics = distinct_compiler_diagnostics(
+            issues.iter().map(|item| &item.diagnostic),
+            package
+                .diagnostics
+                .iter()
+                .filter(|issue| {
+                    issue.uri == entry.as_str()
+                        || package_manifest
+                            .as_ref()
+                            .is_some_and(|uri| uri.as_str() == issue.uri)
+                        || workspace_manifest
+                            .as_ref()
+                            .is_some_and(|uri| uri.as_str() == issue.uri)
+                        || self
+                            .files
+                            .package_roots()
+                            .resolve(&issue.uri)
+                            .is_ok_and(|uri| {
+                                imports.contains(&uri)
+                                    || self
+                                        .dependency_manifest_span(entry, &uri, &imports)
+                                        .is_some()
+                            })
+                })
+                .cloned()
+                .collect(),
+        );
+        issues.extend(diagnostics.into_iter().map(|mut diagnostic| {
+            let related = actions::decorate(&self.index, &mut diagnostic)
+                .into_iter()
+                .collect();
+            Issue {
+                diagnostic,
+                related,
+            }
+        }));
+        let checked = package.blueprint().and_then(|blueprint| {
+            blueprint
+                .map(|blueprint| blueprint.compile(self.catalog.tags()))
+                .transpose()
+        });
+        match checked {
+            Ok(Some(module)) => {
+                if let Some(expected) = manifest
+                    && let Err(message) = check_manifest(&module, expected)
+                {
+                    let mut diagnostic = Diagnostic::unresolved(entry.as_str(), message);
+                    diagnostic.code = "schema.manifest-mismatch";
+                    issues.push(Issue {
+                        diagnostic,
+                        related: Vec::new(),
+                    });
+                } else {
+                    let mut files = BTreeMap::<_, Vec<_>>::new();
+                    for (id, source) in package.source_file_ids() {
+                        if let Ok(uri) = AssetUri::new(source.uri()) {
+                            files.entry(uri).or_default().push(id);
+                        }
+                    }
+                    self.linked
+                        .insert(entry.clone(), LinkedDocument { module, files });
+                }
+            }
+            Ok(None) => {}
+            Err(error) => issues.extend(
+                check_error(&error, entry.as_str(), self.catalog.tags())
+                    .into_iter()
+                    .map(|diagnostic| Issue {
+                        diagnostic,
+                        related: Vec::new(),
+                    }),
+            ),
+        }
+        sort_issues(&mut issues);
+        (issues, dependencies)
+    }
+
+    pub(crate) fn dependency_manifest_span(
+        &self,
+        entry: &AssetUri,
+        manifest: &AssetUri,
+        imports: &BTreeSet<AssetUri>,
+    ) -> Option<ByteSpan> {
+        let path = self.files.disk_path(manifest)?;
+        if !path
+            .file_name()?
+            .to_str()?
+            .eq_ignore_ascii_case(MANIFEST_FILENAME)
+        {
+            return None;
+        }
+        let target = path.parent()?;
+        let mut packages = Vec::new();
+        for uri in imports {
+            let Some(document) = self.index.document(uri) else {
+                continue;
+            };
+            let outer_import = self.index.import_span(entry, uri).filter(|_| uri != entry);
+            packages.extend(document.imports().iter().filter_map(|import| {
+                let package = self.files.imported_package(uri, &import.path)?;
+                Some((package, outer_import.unwrap_or(import.span.bytes)))
+            }));
+        }
+        // A reachable package's manifest can fail compilation even when none of its sources
+        // are imported. Walk the resolved package edges in entry import order.
+        packages.sort_unstable_by_key(|(_, span)| span.start);
+        let mut visited = BTreeSet::new();
+        let mut pending = Vec::new();
+        for (package, span) in packages {
+            pending.push(package);
+            while let Some(package) = pending.pop() {
+                if package == target {
+                    return Some(span);
+                }
+                if visited.insert(package) {
+                    pending.extend(self.files.package_dependencies(package));
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn manifest_source(&self, logical: &AssetUri) -> Option<(Uri, Source)> {
+        let path = self.files.source_path(logical)?;
+        if !path
+            .file_name()?
+            .to_str()?
+            .eq_ignore_ascii_case(MANIFEST_FILENAME)
+        {
+            return None;
+        }
+        let text = read_text(&self.files.boundary, &path)?;
+        Some((
+            Uri::from_file_path(path)?,
+            Source::new(logical.as_str(), text),
+        ))
+    }
+
+    pub(crate) fn workspace_manifest_issues(&self) -> Option<(AssetUri, Uri, Source, Vec<Issue>)> {
+        let path = self.files.workspace_manifest.as_deref()?;
+        let logical = self.files.logical(path)?;
+        let (uri, source) = self.manifest_source(&logical)?;
+        let mut diagnostics: Vec<_> = self
+            .compilation
+            .iter()
+            .flat_map(|package| &package.diagnostics)
+            .filter(|issue| {
+                issue.uri == logical.as_str() && issue.version.as_deref() == Some(source.version())
+            })
+            .cloned()
+            .collect();
+        if let Some(error) = &self.catalog_error
+            && error.path == path
+        {
+            diagnostics.push(error.diagnostic(logical.as_str()));
+        }
+        let issues = diagnostics
+            .into_iter()
+            .map(|diagnostic| Issue {
+                diagnostic,
+                related: Vec::new(),
+            })
+            .collect();
+        Some((logical, uri, source, issues))
+    }
+
+    fn compile_package(&self, overlays: &Overlays<'_>) -> Option<ProjectCompilation> {
+        let package = self.manifest.as_deref()?.parent()?;
+        let boundary = &self.files.boundary;
+        let embedded = self.files.embedded_packages(package.parent()?).ok()?;
+        let eligible = |path: &Path| eligible_package_path(boundary, path);
+        let fs = ProjectFiles::new(
+            |path: &Path| {
+                if eligible(path) {
+                    if let Some((_, open)) = overlays.get(path) {
+                        return (!open.desynced).then(|| open.source.text().as_bytes().to_vec());
+                    }
+                    if let Ok(bytes) = read(boundary, path, 64 * 1024 * 1024) {
+                        return Some(bytes);
+                    }
+                }
+                self.overlay_bytes(embedded.uri(path)?, overlays)
+                    .or_else(|| embedded.read(path))
+            },
+            |path: &Path| {
+                let mut names = package_children(boundary, &embedded, path);
+                if eligible(path) {
+                    names.extend(
+                        overlays
+                            .keys()
+                            .filter(|file| file.parent() == Some(path))
+                            .filter_map(|file| Some(file.file_name()?.to_str()?.to_owned())),
+                    );
+                }
+                Some(names.into_iter().collect())
+            },
+            |path: &Path| package_path_escapes(boundary, &embedded, path),
+        );
+        compile_project(&self.catalog.package_files(&fs, package), package, |path| {
+            self.files
+                .logical(path)
+                .filter(|_| {
+                    embedded.uri(path).is_none()
+                        || eligible(path) && (path.is_file() || overlays.contains_key(path))
+                })
+                .or_else(|| embedded.uri(path).cloned())
+                .map_or_else(|| path.display().to_string(), |uri| uri.to_string())
+        })
+    }
+
+    fn overlay_bytes(&self, uri: &AssetUri, overlays: &Overlays<'_>) -> Option<Vec<u8>> {
+        let path = self
+            .files
+            .overlay_path(uri, |path| overlays.contains_key(path))?;
+        let (_, open) = overlays.get(path.as_path())?;
+        (!open.desynced).then(|| open.source.text().as_bytes().to_vec())
     }
 
     pub(crate) fn uri(&self, logical: &AssetUri) -> Option<Uri> {
@@ -420,12 +690,14 @@ impl AssetProvider for Tracking<'_, '_> {
                 let source = self
                     .files
                     .overlay_path(&uri, |path| self.overlays.contains_key(path))
-                    .and_then(|path| self.overlays.get(path.as_path()))
-                    .map(|(_, doc)| &doc.source);
+                    .and_then(|path| self.overlays.get(path.as_path()));
                 if let Some(path) = self.files.source_path(&uri) {
                     self.identities.entry(uri).or_insert(path);
                 }
-                source
+                if source.is_some_and(|(_, doc)| doc.desynced) {
+                    return AssetStatus::Pending;
+                }
+                source.map(|(_, doc)| &doc.source)
             };
             if let Some(source) = source {
                 return AssetStatus::Ready {
@@ -493,20 +765,32 @@ pub(crate) fn locate_file<'a>(
         .root()
         .filter(|root| raw.starts_with(root) && path.starts_with(root))
     {
-        root
+        root.to_owned()
     } else if let Some(root) = configured {
         if !path.starts_with(root) {
             return None;
         }
-        root.as_path()
+        project_root(path.parent()?, Some(root)).unwrap_or_else(|| root.to_owned())
     } else if let Some(root) = builtin.root().filter(|root| path.starts_with(root)) {
-        root
+        root.to_owned()
     } else {
         let parent = path.parent()?;
-        parent
-            .ancestors()
-            .find(|path| path.join(FRET_LOCK_FILE).is_file())
-            .unwrap_or(parent)
+        project_root(parent, None).unwrap_or_else(|| {
+            parent
+                .ancestors()
+                .find(|path| path.join(FRET_LOCK_FILE).is_file())
+                .unwrap_or(parent)
+                .to_owned()
+        })
     };
-    Some((root.to_owned(), path))
+    Some((root, path))
+}
+
+fn project_root(start: &Path, boundary: Option<&Path>) -> Option<PathBuf> {
+    let manifest = match project_manifest(start, boundary) {
+        Ok(manifest) => manifest?,
+        Err(error) if error.path.is_file() => error.path,
+        Err(_) => return None,
+    };
+    manifest.parent().map(Path::to_owned)
 }

@@ -1,3 +1,5 @@
+use crate::fixture::find_by_key;
+
 use fret_base::{
     BandInsert, BaseRuntime, CONTROL_TAGS, CollectionItem, ControlEvent, ControlInput, ScrollAlign,
     ScrollAnchor, SegmentTree, SizeModel, VirtualAxis, VirtualAxisError,
@@ -7,6 +9,111 @@ use fret_core::{
     PointerButton, PointerId, SeatId, UiTree, input::PointerCapture,
 };
 use fret_data::{DataStore, UiValue, VirtualRowPool, VirtualRowPoolError, parse_blueprint};
+
+#[test]
+fn a_million_bands_with_ten_measurements_keep_only_sparse_runs() {
+    const COUNT: usize = 1_000_000;
+    let mut axis = None;
+    let uniform = allocation_counter::measure(|| {
+        axis = VirtualAxis::new(10 * COUNT, 1, SizeModel::Uniform(32.0));
+    });
+    assert_eq!(uniform.bytes_total, 0);
+    assert_eq!(axis.take().unwrap().total_size(), 320_000_000.0);
+    let measured: [_; 10] = std::array::from_fn(|i| (1 + i * 99_991, (i + 1) as f64 * 0.125));
+    let storage = allocation_counter::measure(|| {
+        let mut sparse = VirtualAxis::new(COUNT, 1, SizeModel::Uniform(32.0)).unwrap();
+        for (row, extra) in measured {
+            assert_eq!(sparse.resize(row, 32.0 + extra), Some(extra));
+        }
+        axis = Some(sparse);
+    });
+    let mut axis = axis.unwrap();
+    assert!(storage.bytes_current < 4_096, "{storage:?}");
+    assert!(storage.bytes_total < 32_768, "{storage:?}");
+    let prefix = |row| {
+        row as f64 * 32.0
+            + measured
+                .iter()
+                .filter(|&&(index, _)| index < row)
+                .map(|&(_, extra)| extra)
+                .sum::<f64>()
+    };
+    for row in (0..COUNT).step_by(391).chain(
+        measured
+            .into_iter()
+            .flat_map(|(index, _)| [index - 1, index, index + 1]),
+    ) {
+        let offset = prefix(row);
+        assert_eq!(axis.prefix(row), offset);
+        assert_eq!(axis.lookup(offset), row);
+        assert_eq!(axis.lookup(prefix(row + 1) - 0.0625), row);
+    }
+    assert_eq!(axis.total_size(), prefix(COUNT));
+    assert_eq!(axis.lookup(prefix(COUNT)), COUNT);
+    for (row, extra) in measured {
+        assert_eq!(axis.resize(row, 32.0), Some(-extra));
+    }
+    assert_eq!(axis.total_size(), 32_000_000.0);
+    println!(
+        "one million bands, ten measured: {} bytes retained, {} bytes allocated",
+        storage.bytes_current, storage.bytes_total
+    );
+}
+
+#[test]
+fn rebasing_preserves_fractional_viewport_and_band_edges_past_thirty_two_million() {
+    let row = 1_000_001;
+    let axis = VirtualAxis::new(row + 1_000, 1, SizeModel::Uniform(32.125)).unwrap();
+    let edge = axis.prefix(row);
+    let scroll = edge + 0.0625;
+    assert!(edge > 32_000_000.0);
+    assert_eq!(axis.lookup(scroll), row);
+    assert_eq!(edge as f32, scroll as f32);
+    let (origin, local_scroll) = VirtualAxis::rebase_scroll(scroll);
+    assert_eq!(origin % 4_096.0, 0.0);
+    assert!((0.0..4_096.0).contains(&local_scroll));
+    assert_eq!(local_scroll - axis.local_prefix(row, origin), 0.0625);
+    assert_eq!(axis.local_prefix(row + 1, origin) - local_scroll, 32.0625);
+    assert_eq!(VirtualAxis::rebase_scroll(131_071.75), (0.0, 131_071.75));
+    assert_eq!(VirtualAxis::rebase_scroll(131_072.25), (131_072.0, 0.25));
+}
+
+#[test]
+fn branch_summaries_keep_a_representable_tail_after_a_large_band() {
+    let large = (1_u64 << 53) as f64;
+    let mut sizes = SegmentTree::new(vec![large, 1.0, 0.75, 1.0]).unwrap();
+    assert_eq!(sizes.total(), large + 2.0);
+    assert_eq!(sizes.lookup(large), 2);
+    assert_eq!(sizes.prefix(sizes.lookup(large)), large);
+    assert_eq!(sizes.lookup(large + 2.0), 4);
+    assert_eq!(sizes.resize(3, 2.0), Some(1.0));
+    assert_eq!(sizes.total(), large + 4.0);
+    assert_eq!(sizes.lookup(large + 2.0), 3);
+}
+
+#[test]
+fn dense_variable_bands_bulk_build_and_resize_single_runs_without_allocating() {
+    const COUNT: usize = 4097;
+    let mut sizes = None;
+    let builds = allocation_counter::measure(|| {
+        sizes = SegmentTree::new((0..COUNT).map(|index| 12.0 + (index % 2) as f64).collect());
+    });
+    let mut sizes = sizes.unwrap();
+    assert!(builds.count_total < (COUNT / 2) as u64, "{builds:?}");
+    assert_eq!(sizes.len(), COUNT);
+    assert_eq!(sizes.total(), 51_212.0);
+    assert_eq!(sizes.lookup(sizes.prefix(4096)), 4096);
+    let band = 2048;
+    let updates = allocation_counter::measure(|| {
+        for _ in 0..64 {
+            assert_eq!(sizes.resize(band, 14.0), Some(2.0));
+            assert_eq!(sizes.total(), 51_214.0);
+            assert_eq!(sizes.lookup(sizes.prefix(band + 1)), band + 1);
+            assert_eq!(sizes.resize(band, 12.0), Some(-2.0));
+        }
+    });
+    assert_eq!(updates.count_total, 0, "{updates:?}");
+}
 
 #[test]
 fn scrolls_to_bands_with_item_alignment_and_clamps_page_offsets() {
@@ -154,21 +261,16 @@ fn sticky_headers_use_one_valid_item_per_band_even_at_the_partial_tail() {
 fn templated_slots_reject_invalid_rebinds_and_keep_fixed_state_paths() {
     let module = parse_blueprint(
         r#"
-        @fret(1)
-
-        template Row {
-            state title: String = "empty"
-            state checked: Bool = false
-            box {
-                text {
-                    value: title
-                }
-                text_input {
-                    value <=> title
-                }
-            }
-        }
-    "#,
+@fret(1)
+export component Row() {
+    state title: String = "empty"
+    state checked: Bool = false
+    row {
+        text(title)
+        text_input(value <=> title)
+    }
+}
+"#,
     )
     .unwrap()
     .compile(&[])
@@ -238,7 +340,10 @@ fn templated_slots_reject_invalid_rebinds_and_keep_fixed_state_paths() {
     assert!(pool.validate_action(&tree, deferred).is_none());
     assert_eq!(store.get(checked), Some(&UiValue::Bool(false)));
     let label = tree.children(tree.children(old_root)[0])[0];
-    assert_eq!(tree.kind(label), Some(&NodeKind::Text("Row 3".into())));
+    assert_eq!(
+        tree.text_content(label).map(|text| text.as_str()),
+        Some("Row 3")
+    );
 
     let parked_token = pool.slot_token(&3).unwrap();
     assert!(parked_token.generation > old_token.generation);
@@ -284,7 +389,9 @@ fn pooled_list_focus_resolves_only_the_requested_key_and_pins_its_editor() {
             &mut store,
             parse_blueprint(
                 r#"@fret(1)
-template Spool { listbox &list { key: "list"; host_slot &rows @part(content) { key: "rows" } } }"#,
+export component Spool() {
+    listbox &list(key: "list") { host_slot &rows(key: "rows") as export part content }
+}"#,
             )
             .unwrap(),
             "Spool",
@@ -292,21 +399,18 @@ template Spool { listbox &list { key: "list"; host_slot &rows @part(content) { k
         )
         .unwrap();
     let surface = mount.root();
-    let owner = tree.find_by_key(surface, "list").unwrap();
+    let owner = find_by_key(&tree, &store, &mount, surface, "list").unwrap();
     let id = runtime.control(owner).unwrap();
     let module = parse_blueprint(
         r#"
-        @fret(1)
-
-        template Row {
-            state title: String = ""
-            box {
-                text_input &editor { key: "editor";
-                    value <=> title
-                }
-            }
-        }
-    "#,
+@fret(1)
+export component Row() {
+    state title: String = ""
+    row {
+        text_input &editor(key: "editor", value <=> title)
+    }
+}
+"#,
     )
     .unwrap()
     .compile(&[])
@@ -373,7 +477,14 @@ template Spool { listbox &list { key: "list"; host_slot &rows @part(content) { k
     assert_eq!(tree.focused(), Some(owner));
     assert_eq!(active(&tree), Some(row));
 
-    let editor = tree.find_by_key(row, "editor").unwrap();
+    let editor = find_by_key(
+        &tree,
+        &store,
+        pool.row_mount(&items[2].key).unwrap(),
+        row,
+        "editor",
+    )
+    .unwrap();
     assert!(tree.set_focus_in(surface, editor));
     assert!(tree.is_text_editing(editor));
     assert!(
@@ -458,7 +569,9 @@ fn pooled_list_pins_active_controller_edits_and_captured_descendants() {
             &mut store,
             parse_blueprint(
                 r#"@fret(1)
-template Main { listbox &list { key: "list"; host_slot &rows @part(content) { key: "rows" } } }"#,
+export component Main() {
+    listbox &list(key: "list") { host_slot &rows(key: "rows") as export part content }
+}"#,
             )
             .unwrap(),
             "Main",
@@ -467,21 +580,19 @@ template Main { listbox &list { key: "list"; host_slot &rows @part(content) { ke
         .unwrap();
     let surface = mount.root();
     let list = runtime
-        .control(tree.find_by_key(surface, "list").unwrap())
+        .control(find_by_key(&tree, &store, &mount, surface, "list").unwrap())
         .unwrap();
     let row = parse_blueprint(
         r#"
-        @fret(1)
-
-        template Row {
-            slider &slider { key: "slider";
-                default-value: 10
-                box @part(track)
-                box &thumb @part(thumb) { key: "thumb" }
-            }
-            box &gesture { key: "gesture" }
-        }
-        "#,
+@fret(1)
+export component Row() {
+    slider &slider(key: "slider", default_value: 10) {
+        row as export part track
+        row &thumb(key: "thumb") as export part thumb
+    }
+    row &gesture(key: "gesture")
+}
+"#,
     )
     .unwrap()
     .compile(CONTROL_TAGS)
@@ -506,9 +617,9 @@ template Main { listbox &list { key: "list"; host_slot &rows @part(content) { ke
     let [edit, captured, _] = items.map(|item| item.key);
     let edit_mount = pool.row_mount(&edit).unwrap();
     runtime.attach(&mut tree, &mut store, edit_mount).unwrap();
-    let slider = tree.find_by_key(edit_mount.root(), "slider").unwrap();
+    let slider = find_by_key(&tree, &store, edit_mount, edit_mount.root(), "slider").unwrap();
     let id = runtime.control(slider).unwrap();
-    let thumb = tree.find_by_key(slider, "thumb").unwrap();
+    let thumb = find_by_key(&tree, &store, edit_mount, slider, "thumb").unwrap();
     let input = |event| ControlInput {
         target: thumb,
         source: ChangeSource::Keyboard,
@@ -518,9 +629,14 @@ template Main { listbox &list { key: "list"; host_slot &rows @part(content) { ke
     let edit_key = runtime
         .handle(&mut tree, &mut store, surface, input(ControlEvent::Begin))
         .unwrap();
-    let target = tree
-        .find_by_key(pool.row_mount(&captured).unwrap().root(), "gesture")
-        .unwrap();
+    let target = find_by_key(
+        &tree,
+        &store,
+        pool.row_mount(&captured).unwrap(),
+        pool.row_mount(&captured).unwrap().root(),
+        "gesture",
+    )
+    .unwrap();
     let capture = PointerCapture {
         id: PointerId::Touch(7),
         button: PointerButton::Primary,
@@ -566,22 +682,14 @@ fn pooled_select_retires_pending_focus_when_the_popup_closes() {
             &mut store,
             parse_blueprint(
                 r#"
-                    @fret(1)
-
-                    template Picker {
-                        select &picker { key: "picker";
-                            width: 180px
-                            box &opener @part(trigger) { key: "opener";
-                                width: 100px
-                                height: 30px
-                            }
-                            host_slot &rows @part(content) {
-                                key: "rows"
-                                width: 100px
-                            }
-                        }
-                    }
-                    "#,
+@fret(1)
+export component Picker() {
+    select &picker(key: "picker", w: 180px) {
+        row &opener(key: "opener", w: 100px, h: 30px) as export part trigger
+        host_slot &rows(key: "rows", w: 100px) as export part content
+    }
+}
+"#,
             )
             .unwrap(),
             "Picker",
@@ -589,13 +697,15 @@ fn pooled_select_retires_pending_focus_when_the_popup_closes() {
         )
         .unwrap();
     let surface = mount.root();
-    let opener = tree.find_by_key(surface, "opener").unwrap();
+    let opener = find_by_key(&tree, &store, &mount, surface, "opener").unwrap();
     let id = runtime
-        .control(tree.find_by_key(surface, "picker").unwrap())
+        .control(find_by_key(&tree, &store, &mount, surface, "picker").unwrap())
         .unwrap();
     let template = parse_blueprint(
         r#"@fret(1)
-template Row { box { height: 24px } }"#,
+export component Row() {
+    row(h: 24px)
+}"#,
     )
     .unwrap()
     .compile(&[])
@@ -665,14 +775,10 @@ fn template_slots_fill_the_list_axis_and_keep_authored_main_sizes() {
     let module = parse_blueprint(
         r#"
 @fret(1)
-
-template Row {
+export component Row() {
     state width: Int = 20
     state height: Int = 16
-    box {
-        width: width
-        height: height
-    }
+    row(w: width * 1px, h: height * 1px)
 }
 "#,
     )

@@ -3,21 +3,22 @@ use std::{
     time::Instant,
 };
 
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+use dockspace::LayoutDirection;
 use dockspace::{
-    CloseOutcome, ClosePolicy, CloseResolution, CloseScope, DockDocument, DockLayout, DockNode,
-    DockPolicy, DockRoot, Dockspace, DragSource, DropZone, ExternalKey, ItemId, ItemKeyMap,
-    LayoutDirection, LogicalPoint, LogicalRect, LogicalSize, RootId, SurfaceId as DockSurfaceId,
+    CloseOutcome, ClosePolicy, CloseRequestId, CloseResolution, CloseScope, DockDocument,
+    DockLayout, DockNode, DockPolicy, DockRoot, Dockspace, DragSource, DropZone, ExternalKey,
+    ItemId, ItemKeyMap, LogicalPoint, LogicalRect, LogicalSize, RootId, SurfaceId as DockSurfaceId,
     TabDecl, TabKey, UnknownKeyPolicy,
 };
-use fret_core::{
-    PointerButton, PointerId,
-    input::InputDeviceId,
-    text::{ResolvedTextStyle, TextLayoutCache},
-};
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+use fret_core::text::ResolvedTextStyle;
+use fret_core::{PointerButton, PointerId, input::InputDeviceId, text::TextLayoutCache};
 use fret_dockspace::{
     DockChromeState, DockInputController, PaneCapture, PanePlacement, SolvedSurface, StaticMetrics,
-    TabLabelMeasurer, TabTextNodes,
 };
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+use fret_dockspace::{TabLabelMeasurer, TabTextNodes};
 use fret_render::{DrawList, SurfaceMapping};
 
 use super::{
@@ -28,7 +29,7 @@ use super::{
 #[path = "native_dock.rs"]
 pub(super) mod native_dock;
 
-pub(super) const DOCK_SURFACE: DockSurfaceId = DockSurfaceId::new(1);
+pub(super) const DOCK_SURFACE: DockSurfaceId = DockSurfaceId::const_new::<1>();
 pub(super) type DockContact = (InputDeviceId, PointerId);
 
 pub(super) struct DockPaneCapture {
@@ -64,8 +65,9 @@ impl DockPaneCapture {
 }
 
 pub(super) fn dock_metrics() -> StaticMetrics {
-    StaticMetrics::with_min_pane_size(
-        LogicalSize::new(96.0, 68.0).expect("valid minimum dock pane size"),
+    LogicalSize::new(96.0, 68.0).map_or_else(
+        |_| StaticMetrics::default(),
+        StaticMetrics::with_min_pane_size,
     )
 }
 
@@ -73,6 +75,7 @@ fn policy() -> DockPolicy {
     DockPolicy {
         allow_contained_floating: true,
         allow_multiview: true,
+        auto_hide_single_floating_tab_bar: false,
         close: ClosePolicy::Confirm,
         ..DockPolicy::default()
     }
@@ -98,18 +101,23 @@ pub(super) struct DockContainer {
     pub(super) dock: Dockspace,
     pub(super) chrome: DockChromeState,
     pub(super) input: DockInputController,
+    // Cancelling a dock manipulation must preserve another device's middle press.
+    pub(super) middle_input: DockInputController,
     pub(super) keys: Option<ItemKeyMap>,
     pub(super) bindings: HashMap<ItemId, SurfaceId>,
     items: HashMap<SurfaceId, ItemId>,
     pub(super) presented: Option<DockPresentation>,
+    pane_presentations: HashMap<ItemId, PanePresentation>,
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    presentation_epoch: u64,
     pub(super) list: DrawList,
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     pub(super) titles: TabTextNodes,
-    pub(super) epoch: u64,
     pub(super) swallowed_release: HashSet<DockContact>,
     pub(super) hovered: HashMap<DockContact, ItemId>,
     pub(super) captures: HashMap<DockContact, DockPaneCapture>,
     pub(super) dock_presses: HashSet<DockContact>,
-    pub(super) middle_presses: HashSet<DockContact>,
+    pub(super) middle_press: Option<DockContact>,
     pub(super) physical_presses: HashMap<DockContact, PhysicalPress>,
     pub(super) file_target: Option<(SurfaceId, [f32; 2])>,
     pub(super) scroll: super::driver::DockScroll,
@@ -128,6 +136,14 @@ pub(super) struct DockContainer {
 pub(super) struct DockPresentation {
     pub(super) surface: SolvedSurface,
     pub(super) mapping: SurfaceMapping,
+}
+
+struct PanePresentation {
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    placement: PanePlacement,
+    generation: u64,
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    last_seen: u64,
 }
 
 impl DockContainer {
@@ -156,18 +172,22 @@ impl DockContainer {
             dock,
             chrome: DockChromeState::new(),
             input: DockInputController::new(),
+            middle_input: DockInputController::new(),
             keys,
             bindings,
             items,
             presented: None,
+            pane_presentations: HashMap::new(),
+            #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+            presentation_epoch: 0,
             list: DrawList::new(),
+            #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
             titles: TabTextNodes::new(),
-            epoch: 0,
             swallowed_release: HashSet::new(),
             hovered: HashMap::new(),
             captures: HashMap::new(),
             dock_presses: HashSet::new(),
-            middle_presses: HashSet::new(),
+            middle_press: None,
             physical_presses: HashMap::new(),
             file_target: None,
             scroll: Default::default(),
@@ -188,6 +208,20 @@ impl DockContainer {
         self.input.has_active_gesture(&self.dock)
     }
 
+    pub(super) fn forget_middle_press(&mut self, contact: DockContact) -> bool {
+        self.middle_input
+            .pointer_leave_for(DOCK_SURFACE, contact.0, contact.1);
+        self.middle_press
+            .take_if(|owner| *owner == contact)
+            .is_some()
+    }
+
+    pub(super) fn has_pointer_capture(&self, contact: DockContact) -> bool {
+        self.captures.contains_key(&contact)
+            || self.dock_presses.contains(&contact)
+            || self.middle_press == Some(contact)
+    }
+
     pub(super) fn is_item_open(&self, item: ItemId) -> bool {
         self.dock.item_location(item).is_some()
     }
@@ -196,13 +230,6 @@ impl DockContainer {
         self.dock
             .item_location(item)
             .is_some_and(|location| location.surface == DOCK_SURFACE)
-    }
-
-    pub(super) fn item(&self, surface: SurfaceId) -> ItemId {
-        self.items
-            .get(&surface)
-            .copied()
-            .unwrap_or_else(|| ItemId::new(surface.0))
     }
 
     pub(super) fn surface(&self, item: ItemId) -> SurfaceId {
@@ -337,7 +364,7 @@ impl DockContainer {
         self.dock.item_location(item).map(|loc| loc.node)
     }
 
-    fn default_float_bounds(&self) -> LogicalRect {
+    fn default_float_bounds(&self) -> Result<LogicalRect, HostError> {
         let (w, h) = self
             .presented
             .as_ref()
@@ -350,8 +377,7 @@ impl DockContainer {
         let fh = (h * 0.55).clamp(160.0, h.max(160.0));
         let fx = ((w - fw) * 0.5).max(16.0);
         let fy = ((h - fh) * 0.5).max(16.0);
-        LogicalRect::new(fx, fy, fw, fh)
-            .unwrap_or_else(|_| LogicalRect::new(48.0, 48.0, 420.0, 300.0).expect("float rect"))
+        LogicalRect::new(fx, fy, fw, fh).map_err(|_| HostError::Dock)
     }
 
     pub(super) fn show(&mut self, surface: SurfaceId) -> Result<(), HostError> {
@@ -372,7 +398,10 @@ impl DockContainer {
                 .iter_mut()
                 .find(|s| s.id == DOCK_SURFACE)
                 .ok_or(HostError::Dock)?;
-            surf.main = Some(DockRoot::new(RootId::new(1), DockNode::tabs([item])));
+            surf.main = Some(DockRoot::new(
+                RootId::const_new::<1>(),
+                DockNode::tabs([item]),
+            ));
             self.dock.reset_layout(layout)?;
         }
         let _ = self.dock.activate_item(item);
@@ -404,7 +433,7 @@ impl DockContainer {
         } else {
             DragSource::Pane(loc.node)
         };
-        let bounds = self.default_float_bounds();
+        let bounds = self.default_float_bounds()?;
         self.dock.float_source(source, DOCK_SURFACE, bounds, None)?;
         self.pending_focus = Some(item);
         Ok(())
@@ -444,7 +473,10 @@ impl DockContainer {
                 .iter_mut()
                 .find(|s| s.id == DOCK_SURFACE)
                 .ok_or(HostError::Dock)?;
-            surf.main = Some(DockRoot::new(RootId::new(1), DockNode::tabs([item])));
+            surf.main = Some(DockRoot::new(
+                RootId::const_new::<1>(),
+                DockNode::tabs([item]),
+            ));
             self.dock.reset_layout(next)?;
         }
         let _ = self.dock.activate_item(item);
@@ -475,31 +507,22 @@ impl DockContainer {
         Ok(())
     }
 
-    pub(super) fn resolve_close(
-        &mut self,
-        plan: &dockspace::ClosePlan,
-        decision: CloseDecision,
-    ) -> Result<(), HostError> {
+    pub(super) fn resolve_close_plan(&mut self, request: CloseRequestId, decision: CloseDecision) {
         let decision = match decision {
             CloseDecision::Allow => dockspace::CloseDecision::Approve,
             CloseDecision::Cancel => dockspace::CloseDecision::Veto,
-            CloseDecision::Defer => return Ok(()),
+            CloseDecision::Defer => return,
         };
-        for entry in &plan.pending_items {
-            match self.dock.resolve_close(entry.token, decision) {
-                CloseResolution::Completed { closed_items, .. } => {
-                    for item in closed_items {
-                        self.closing.insert(self.surface(item));
-                    }
-                    break;
-                }
-                CloseResolution::Cancelled { .. } | CloseResolution::Stale => break,
-                CloseResolution::Waiting { .. } => {}
+        if let CloseResolution::Completed { closed_items, .. } =
+            self.dock.resolve_close_plan(request, decision)
+        {
+            for item in closed_items {
+                self.closing.insert(self.surface(item));
             }
         }
-        Ok(())
     }
 
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     pub(super) fn prepare(
         &mut self,
         app: &impl HostApp,
@@ -510,11 +533,11 @@ impl DockContainer {
         let bounds = LogicalRect::new(0.0, 0.0, f64::from(size[0]), f64::from(size[1]))
             .map_err(|_| HostError::Dock)?;
         let metrics = dock_metrics();
-        for surface in self.open_surfaces() {
-            self.titles.set_title(
-                self.item(surface),
-                app.pane_title(surface).unwrap_or("Pane"),
-            );
+        for item in self.dock.all_items() {
+            if self.is_primary_item(item) {
+                self.titles
+                    .set_title(item, app.pane_title(self.surface(item)).unwrap_or("Pane"));
+            }
         }
         let mut measurer =
             TabLabelMeasurer::new(text, &mut self.titles, chrome_text_style(), scale);
@@ -551,11 +574,53 @@ impl DockContainer {
         Ok(solved)
     }
 
-    pub(super) fn commit_presentation(&mut self, surface: SolvedSurface, mapping: SurfaceMapping) {
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub(super) fn commit_presentation(
+        &mut self,
+        surface: SolvedSurface,
+        mapping: SurfaceMapping,
+    ) -> Result<(), HostError> {
+        // Dock gestures use the bounds of the frame the user can interact with.
+        let layout = surface.layout();
+        self.dock.solve_frame(
+            layout.surface,
+            layout.bounds,
+            layout.direction,
+            &dock_metrics(),
+        )?;
+        self.presentation_epoch = self.presentation_epoch.wrapping_add(1);
+        let epoch = self.presentation_epoch;
+        let scale_changed = self
+            .presented
+            .as_ref()
+            .is_some_and(|frame| frame.mapping.scale() != mapping.scale());
+        for &placement in surface.panes() {
+            let pane = self
+                .pane_presentations
+                .entry(placement.item)
+                .or_insert(PanePresentation {
+                    placement,
+                    generation: epoch,
+                    last_seen: epoch,
+                });
+            if scale_changed || pane.placement != placement {
+                pane.placement = placement;
+                pane.generation = epoch;
+            }
+            pane.last_seen = epoch;
+        }
+        self.pane_presentations
+            .retain(|_, pane| pane.last_seen == epoch);
         self.presented = Some(DockPresentation { surface, mapping });
+        Ok(())
+    }
+
+    pub(super) fn pane_presentation(&self, pane: PanePlacement) -> Option<u64> {
+        Some(self.pane_presentations.get(&pane.item)?.generation)
     }
 }
 
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 pub(super) fn chrome_text_style() -> ResolvedTextStyle<'static> {
     static STYLE: std::sync::LazyLock<fret_core::text::TextStyle> =
         std::sync::LazyLock::new(Default::default);
@@ -666,11 +731,34 @@ impl HostSession {
         {
             return dock.open_surfaces();
         }
-        self.windows
-            .get(&id)
-            .into_iter()
-            .flat_map(|window| window.pending.or(window.active))
-            .collect()
+        let Some(window) = self.windows.get(&id).filter(|window| !window.retiring) else {
+            return Vec::new();
+        };
+        self.window_tabs(id, window.active, window.pending)
+    }
+
+    pub(super) fn window_tabs(
+        &self,
+        id: HostWindowId,
+        active: Option<SurfaceId>,
+        pending: Option<SurfaceId>,
+    ) -> Vec<SurfaceId> {
+        let retained = self.tab_owners.iter().filter_map(|(&surface, &owner)| {
+            (owner == id
+                && self.surfaces.contains_key(&surface)
+                && self.window_for_surface(surface).is_none_or(|presenting| {
+                    presenting == id
+                        || self
+                            .windows
+                            .get(&presenting)
+                            .is_some_and(|w| w.popup.is_some())
+                }))
+            .then_some(surface)
+        });
+        let mut surfaces: Vec<_> = active.into_iter().chain(pending).chain(retained).collect();
+        surfaces.sort_unstable();
+        surfaces.dedup();
+        surfaces
     }
 }
 
@@ -692,10 +780,30 @@ pub(super) enum DockChromeAction {
 pub(super) struct DockAccessibility {
     pub(super) active: bool,
     pub(super) next_scroll_update: Option<Instant>,
+    projection_dirty: bool,
+    modal_scope: DockModalScope,
     window_nodes: Vec<(accesskit::NodeId, accesskit::Node)>,
     focus: Option<(accesskit::NodeId, accesskit::TreeId)>,
     chrome_actions: HashMap<accesskit::NodeId, DockChromeAction>,
     pub(super) panes: HashMap<SurfaceId, PaneAccessibility>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum DockModalScope {
+    #[default]
+    Open,
+    Pane(SurfaceId),
+    Blocked,
+}
+
+impl DockModalScope {
+    pub(super) fn blocks(self, target: Option<SurfaceId>) -> bool {
+        match self {
+            Self::Open => false,
+            Self::Pane(allowed) => target != Some(allowed),
+            Self::Blocked => true,
+        }
+    }
 }
 
 fn dock_chrome_node_id(
@@ -756,8 +864,21 @@ impl DockAccessibility {
     pub(super) fn set_active(&mut self, active: bool) {
         *self = Self {
             active,
+            projection_dirty: active,
+            modal_scope: self.modal_scope,
             ..Default::default()
         };
+    }
+
+    pub(super) fn set_modal_scope(&mut self, scope: DockModalScope) -> bool {
+        let changed = self.active && self.modal_scope != scope;
+        self.modal_scope = scope;
+        self.projection_dirty |= changed;
+        changed
+    }
+
+    pub(super) fn needs_publish(&self) -> bool {
+        self.active && (self.projection_dirty || self.next_scroll_update.is_some())
     }
 
     pub(super) fn chrome_action(&self, node: accesskit::NodeId) -> Option<DockChromeAction> {
@@ -810,8 +931,10 @@ impl DockAccessibility {
             return;
         }
         let root_id = NodeId(u64::MAX);
+        let scope = self.modal_scope;
         let visible: HashSet<_> = panes.iter().map(|(surface, _)| *surface).collect();
-        self.panes.retain(|surface, _| visible.contains(surface));
+        self.panes
+            .retain(|surface, _| visible.contains(surface) && !scope.blocks(Some(*surface)));
         self.chrome_actions.clear();
         let mut nodes = Vec::new();
         let mut children = Vec::new();
@@ -824,7 +947,7 @@ impl DockAccessibility {
             surface: dock_surface,
             dock,
             bindings,
-        }) = chrome
+        }) = chrome.filter(|_| !scope.blocks(None))
         {
             for solved_tabs in dock_surface.layout().all_tabs() {
                 let Some(strip) = dock_surface.strip(solved_tabs.node) else {
@@ -923,6 +1046,9 @@ impl DockAccessibility {
             }
         }
         for &(surface, pane) in panes {
+            if scope.blocks(Some(surface)) {
+                continue;
+            }
             let Some((ui, _)) = surfaces.get_mut(&surface) else {
                 continue;
             };
@@ -1009,5 +1135,6 @@ impl DockAccessibility {
                 focus: focus.map_or(root_id, |(id, _)| id),
             });
         }
+        self.projection_dirty = false;
     }
 }

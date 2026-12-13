@@ -1,22 +1,88 @@
-//! Public asset provider and retained source reload coverage.
+//! Public asset provider coverage for binary mounts and retained source reloads.
 
-use fret_bevy::{BevyAssetProvider, BevyAssetUpdate};
-use fret_core::{NodeKind, NodeStyle, UiTree};
+use fret_bevy::{BevyAssetProvider, BevyAssetUpdate, BevyViewport};
+use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package};
+use fret_core::{
+    NodeKind, NodeStyle, UiTree,
+    layout::{LayoutPass, RootSizing, ViewportMetrics},
+    paint::{PaintCache, extract_draw_list},
+    text::{TextContent, TextLayoutCache},
+};
 use fret_data::{
     DataStore,
-    asset::{AssetBytes, LoadOutcome, load_blueprint},
+    asset::{AssetBytes, AssetStatus, LoadOutcome, load_blueprint, poll_asset},
     hot_reload::{LiveBlueprint, ReloadOutcome},
     patch::mount_blueprint,
+    runtime::{BundleMountOptions, FretBundle},
 };
+use fret_render::{Color, DrawCmd, DrawList};
+
+#[test]
+fn binary_asset_mounts_and_extracts_in_a_bevy_view() {
+    let mut package = MemoryPackageFs::new();
+    package.insert_text(
+        "fret.toml",
+        "[package]\nname = 'bevy_hud'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
+    );
+    package.insert_text(
+        "src/main.fret",
+        "@fret(1)\nexport component Main() { frame(w: 32dp, h: 24dp, bg: #ffffff) {} }\n",
+    );
+    let output = compile_package(&package, "", None, &CompileOptions::default());
+    let bytes = output
+        .fretb
+        .unwrap_or_else(|| panic!("{:#?}", output.diagnostics));
+
+    let mut assets = BevyAssetProvider::default();
+    let uri = assets
+        .publish(
+            "ui/main.fretb",
+            BevyAssetUpdate::Ready(AssetBytes::Shared(bytes.into())),
+        )
+        .unwrap();
+    let AssetStatus::Ready { bytes, .. } = poll_asset(&mut assets, &uri) else {
+        panic!("the compiled bundle is ready");
+    };
+
+    let options = BundleMountOptions::default();
+    let bundle = FretBundle::from_fretb(bytes.as_ref(), &options.profile).unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mount = bundle
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    let mapping = BevyViewport::new([64, 48], 2.0).mapping();
+    tree.layout(
+        LayoutPass::new(ViewportMetrics::from(mapping))
+            .for_root(mount.root(), RootSizing::Surface)
+            .with_mapping(mapping),
+    );
+    let mut draws = DrawList::new();
+    extract_draw_list(
+        &tree,
+        mount.root(),
+        &mut TextLayoutCache::default(),
+        &mut PaintCache::default(),
+        mapping.scale(),
+        &mut draws,
+    );
+    assert!(matches!(
+        draws.commands(),
+        [DrawCmd::SdfQuad { fill, .. }] if *fill == Color::WHITE
+    ));
+}
 
 #[test]
 fn asset_events_reload_an_import_without_remounting_the_tree() {
     const ENTRY: &[u8] = br#"@fret(1)
 import "./label.fret" as label
-template Main { text("HUD"); label::Label }
+export component Main() {
+    text("HUD")
+    label::Label()
+}
 "#;
-    const BEFORE: &[u8] = b"@fret(1)\nexport template Label { text(\"Before\") }\n";
-    const AFTER: &[u8] = b"@fret(1)\nexport template Label { text(\"After\") }\n";
+    const BEFORE: &[u8] = b"@fret(1)\nexport component Label() { text(\"Before\") }\n";
+    const AFTER: &[u8] = b"@fret(1)\nexport component Label() { text(\"After\") }\n";
     const LABEL: &str = "ui/label.fret";
 
     let mut assets = BevyAssetProvider::default();
@@ -46,7 +112,10 @@ template Main { text("HUD"); label::Label }
     let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
     tree.append_child(surface, root).unwrap();
     let label_node = tree.children(root)[1];
-    assert!(matches!(tree.kind(label_node), Some(NodeKind::Text(text)) if text == "Before"));
+    assert!(matches!(
+        tree.text_content(label_node),
+        Some(TextContent::Plain(text)) if text == "Before"
+    ));
 
     assets.publish(LABEL, BevyAssetUpdate::Pending).unwrap();
     assert_eq!(
@@ -54,12 +123,15 @@ template Main { text("HUD"); label::Label }
             .unwrap(),
         ReloadOutcome::Pending
     );
-    assert!(matches!(tree.kind(label_node), Some(NodeKind::Text(text)) if text == "Before"));
+    assert!(matches!(
+        tree.text_content(label_node),
+        Some(TextContent::Plain(text)) if text == "Before"
+    ));
 
     assets
         .publish(
             LABEL,
-            BevyAssetUpdate::Ready(AssetBytes::Static(b"@fret(1)\nexport template")),
+            BevyAssetUpdate::Ready(AssetBytes::Static(b"@fret(1)\nexport component")),
         )
         .unwrap();
     assert!(
@@ -67,7 +139,10 @@ template Main { text("HUD"); label::Label }
             .is_err()
     );
     assert!(live.banner_diagnostic().is_some());
-    assert!(matches!(tree.kind(label_node), Some(NodeKind::Text(text)) if text == "Before"));
+    assert!(matches!(
+        tree.text_content(label_node),
+        Some(TextContent::Plain(text)) if text == "Before"
+    ));
 
     let changed = assets
         .publish(LABEL, BevyAssetUpdate::Ready(AssetBytes::Static(AFTER)))
@@ -81,5 +156,8 @@ template Main { text("HUD"); label::Label }
     assert!(live.banner_diagnostic().is_none());
     assert_eq!(mount.root(), root);
     assert_eq!(tree.children(root)[1], label_node);
-    assert!(matches!(tree.kind(label_node), Some(NodeKind::Text(text)) if text == "After"));
+    assert!(matches!(
+        tree.text_content(label_node),
+        Some(TextContent::Plain(text)) if text == "After"
+    ));
 }

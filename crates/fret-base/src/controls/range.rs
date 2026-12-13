@@ -9,7 +9,7 @@ use fret_core::{
         ArenaCandidateId, CandidateState, ControlKeys, DragAxis, GestureCollector,
         GestureRegistration, GestureSpec, OwnerStamp, PointerLockCursor, SequencePhase,
     },
-    layout::{FlexDirection, Length, Position},
+    layout::{AxisSizing, ContainerTopology, Length, Position},
     semantics::{
         Orientation, SemanticActionRequest, SemanticsActions as A, SemanticsNumeric,
         SemanticsRole as Role,
@@ -48,8 +48,8 @@ const FILL: PartId = PartId("fill");
 const FIRST: PartId = PartId("first");
 const SECOND: PartId = PartId("second");
 const VIEWPORT: PartId = PartId("viewport");
-const AREA_TRACKS: [PartId; 2] = [PartId("horizontal-track"), PartId("vertical-track")];
-const AREA_THUMBS: [PartId; 2] = [PartId("horizontal-thumb"), PartId("vertical-thumb")];
+const AREA_TRACKS: [PartId; 2] = [PartId("horizontal_track"), PartId("vertical_track")];
+const AREA_THUMBS: [PartId; 2] = [PartId("horizontal_thumb"), PartId("vertical_thumb")];
 const AXES: [Orientation; 2] = [Orientation::Horizontal, Orientation::Vertical];
 
 const ORIENTATION: PropSpec =
@@ -115,6 +115,8 @@ pub(crate) const SLIDER: ControlSpec = ControlSpec {
         SLIDER_VALUE.value_properties()[1],
         PropSpec::new("min", PropType::Scalar),
         PropSpec::new("max", PropType::Scalar),
+        PropSpec::new("minimum", PropType::Scalar),
+        PropSpec::new("maximum", PropType::Scalar),
         STEP,
         PropSpec::new("large-step", PropType::Scalar),
         ORIENTATION,
@@ -552,6 +554,115 @@ struct Split {
     accepted: Option<(u32, f64)>,
     collapsed: bool,
     last_expanded: Option<f64>,
+    layout: Option<Box<SplitLayout>>,
+}
+
+#[derive(Debug)]
+struct SplitLayout {
+    axis: Orientation,
+    topology: Option<LayoutOverride<Option<ContainerTopology>>>,
+    handle: Option<OccupantId>,
+    panes: [Option<LayoutOverride<Option<AxisSizing>>>; 2],
+}
+
+#[derive(Debug)]
+struct LayoutOverride<T> {
+    occupant: OccupantId,
+    authored: T,
+    applied: T,
+}
+
+impl<T: Copy + PartialEq> LayoutOverride<T> {
+    fn apply(
+        active: &mut Option<Self>,
+        tree: &mut UiTree,
+        target: Option<NodeId>,
+        field: impl Fn(&mut fret_core::NodeStyle) -> &mut T,
+        next: T,
+    ) {
+        let occupant = target.and_then(|node| tree.occupant_id(node));
+        if active
+            .as_ref()
+            .is_some_and(|old| Some(old.occupant) != occupant)
+        {
+            Self::clear(active, tree, &field);
+        }
+        let Some(occupant) = occupant else {
+            return;
+        };
+        let Some(mut style) = tree.style(occupant.node) else {
+            return;
+        };
+        let current = *field(&mut style);
+        let authored = active
+            .as_ref()
+            .filter(|old| old.applied == current)
+            .map_or(current, |old| old.authored);
+        if current != next {
+            let _ = tree
+                .node_mut(occupant.node)
+                .and_then(|mut node| node.edit_style(|style| *field(style) = next));
+        }
+        *active = Some(Self {
+            occupant,
+            authored,
+            applied: next,
+        });
+    }
+
+    fn is_current(
+        &self,
+        tree: &UiTree,
+        field: impl Fn(&mut fret_core::NodeStyle) -> &mut T,
+    ) -> bool {
+        self.occupant.is_live_in(tree)
+            && tree
+                .style(self.occupant.node)
+                .is_some_and(|mut style| *field(&mut style) == self.applied)
+    }
+
+    fn clear(
+        active: &mut Option<Self>,
+        tree: &mut UiTree,
+        field: impl Fn(&mut fret_core::NodeStyle) -> &mut T,
+    ) {
+        if let Some(old) = active.take()
+            && old.occupant.is_live_in(tree)
+            && tree
+                .style(old.occupant.node)
+                .is_some_and(|mut style| *field(&mut style) == old.applied)
+        {
+            let _ = tree
+                .node_mut(old.occupant.node)
+                .and_then(|mut node| node.edit_style(|style| *field(style) = old.authored));
+        }
+    }
+}
+
+fn axis_field(axis: Orientation, style: &mut fret_core::NodeStyle) -> &mut Option<AxisSizing> {
+    match axis {
+        Orientation::Horizontal => &mut style.w,
+        Orientation::Vertical => &mut style.h,
+    }
+}
+
+impl SplitLayout {
+    fn is_current(&self, tree: &UiTree) -> bool {
+        self.topology
+            .as_ref()
+            .is_some_and(|topology| topology.is_current(tree, |style| &mut style.topology))
+            && self
+                .panes
+                .iter()
+                .flatten()
+                .all(|pane| pane.is_current(tree, |style| axis_field(self.axis, style)))
+    }
+
+    fn clear_panes(&mut self, tree: &mut UiTree) {
+        for pane in &mut self.panes {
+            LayoutOverride::clear(pane, tree, |style| axis_field(self.axis, style));
+        }
+    }
 }
 
 impl Split {
@@ -918,7 +1029,10 @@ impl Range {
     pub fn configure(&mut self, prop: impl Fn(&str) -> UiValue) {
         let number = |name| scalar(&prop(name));
         let step = number("step").filter(|value| *value > 0.0);
-        self.min_thumb = number("min-thumb-length").unwrap_or_default().max(0.0);
+        self.min_thumb =
+            crate::controls::drag_number::length_px_or_scalar(&prop("min-thumb-length"))
+                .unwrap_or_default()
+                .max(0.0);
         if matches!(self.model, Model::Bar(_) | Model::Area(_)) {
             let visibility = prop("visibility");
             if visibility.as_str().is_some() || self.overlay.is_some() {
@@ -945,8 +1059,9 @@ impl Range {
         self.step = match &mut self.model {
             Model::Slider(slider) => {
                 let previous = (slider.domain, slider.gap_steps, slider.collision);
-                let min = number("min").unwrap_or(0.0);
-                let max = number("max").unwrap_or(100.0).max(min);
+                let [min, max] = crate::controls::drag_number::numeric_bounds(&prop);
+                let min = min.unwrap_or(0.0);
+                let max = max.unwrap_or(100.0).max(min);
                 let max = if (max - min).is_finite() { max } else { min };
                 let step = step.unwrap_or_else(|| {
                     if max > min {
@@ -1042,47 +1157,51 @@ impl Range {
                 }
             }
             Model::Split(split) => {
-                let direction = match self.axis {
-                    Orientation::Horizontal => FlexDirection::Row,
-                    Orientation::Vertical => FlexDirection::Column,
-                };
-                if tree
-                    .style(root)
-                    .is_some_and(|style| style.flex_direction != direction)
-                {
-                    let _ = tree.node_mut(root).and_then(|mut node| {
-                        node.edit_style(|style| style.flex_direction = direction)
-                    });
-                }
-                if let Some(handle) = part(HANDLE)
-                    && tree
-                        .style(handle)
-                        .is_some_and(|style| style.flex_shrink != 0.0)
-                {
-                    let _ = tree
-                        .node_mut(handle)
-                        .and_then(|mut node| node.edit_style(|style| style.flex_shrink = 0.0));
-                }
                 split.backwards = horizontal_reversed(self.axis, is_rtl(tree, root));
                 let ratio = split.numeric(self.step, scalar(value).unwrap_or(0.5)).value;
                 let minima = split
                     .scaled_minima()
                     .map_or(split.minimum, |(_, minima)| minima);
+                let layout = split.layout.get_or_insert_with(|| {
+                    Box::new(SplitLayout {
+                        axis: self.axis,
+                        topology: None,
+                        handle: None,
+                        panes: [None, None],
+                    })
+                });
+                if layout.axis != self.axis {
+                    layout.clear_panes(tree);
+                    layout.axis = self.axis;
+                }
+                let topology = match self.axis {
+                    Orientation::Horizontal => ContainerTopology::Row,
+                    Orientation::Vertical => ContainerTopology::Col,
+                };
+                LayoutOverride::apply(
+                    &mut layout.topology,
+                    tree,
+                    Some(root),
+                    |style| &mut style.topology,
+                    Some(topology),
+                );
+                let handle = part(HANDLE).and_then(|node| tree.occupant_id(node));
+                if layout.handle != handle {
+                    clear_split_cursor(&mut layout.handle, tree);
+                    layout.handle = handle;
+                }
                 for (index, (pane, grow)) in [part(FIRST), part(SECOND)]
                     .into_iter()
                     .zip([ratio, 1.0 - ratio])
                     .enumerate()
                 {
-                    if let Some(pane) = pane {
-                        sync_pane(
-                            tree,
-                            pane,
-                            self.axis,
-                            grow as f32,
-                            minima[index],
-                            split.maximum[index],
-                        );
-                    }
+                    LayoutOverride::apply(
+                        &mut layout.panes[index],
+                        tree,
+                        pane,
+                        |style| axis_field(self.axis, style),
+                        Some(pane_sizing(grow, minima[index], split.maximum[index])),
+                    );
                 }
             }
             Model::Bar(bar) => {
@@ -1137,6 +1256,43 @@ impl Range {
                 }
             }
         }
+    }
+
+    pub(crate) fn clear_part_layout(&mut self, tree: &mut UiTree, part: PartId) {
+        if let Model::Split(split) = &mut self.model
+            && let Some(layout) = &mut split.layout
+        {
+            let axis = layout.axis;
+            let pane = match part {
+                FIRST => &mut layout.panes[0],
+                SECOND => &mut layout.panes[1],
+                HANDLE => return clear_split_cursor(&mut layout.handle, tree),
+                _ => return,
+            };
+            LayoutOverride::clear(pane, tree, |style| axis_field(axis, style));
+        }
+    }
+
+    pub(crate) fn clear_layout(&mut self, tree: &mut UiTree) {
+        if let Model::Split(split) = &mut self.model {
+            split.extent = None;
+            if let Some(mut layout) = split.layout.take() {
+                clear_split_cursor(&mut layout.handle, tree);
+                layout.clear_panes(tree);
+                LayoutOverride::clear(&mut layout.topology, tree, |style| &mut style.topology);
+            }
+        }
+    }
+
+    pub(crate) fn split_layout_stale(&self, tree: &UiTree) -> bool {
+        matches!(
+            &self.model,
+            Model::Split(split)
+                if split
+                    .layout
+                    .as_ref()
+                    .is_some_and(|layout| !layout.is_current(tree))
+        )
     }
 
     pub fn project(&self, projector: &ControlProjector, tree: &mut UiTree, control: &ControlState) {
@@ -1386,7 +1542,7 @@ impl Range {
             } else {
                 FocusMode::None
             };
-            set_focus_mode(tree, part, focus);
+            tree.set_control_focus_mode(part, Some(focus));
             tree.set_control_activation(part, focus != FocusMode::None);
             tree.set_control_keys(
                 part,
@@ -1877,14 +2033,6 @@ fn absolute(tree: &mut UiTree, node: NodeId) {
     }
 }
 
-fn set_focus_mode(tree: &mut UiTree, node: NodeId, focus: FocusMode) {
-    if tree.focus_mode(node) != focus {
-        let _ = tree
-            .node_mut(node)
-            .and_then(|mut node| node.edit_style(|style| style.focus_mode = focus));
-    }
-}
-
 fn resolve_length(length: Length, extent: f32) -> f32 {
     match length {
         Length::Px(value) => value,
@@ -1893,45 +2041,21 @@ fn resolve_length(length: Length, extent: f32) -> f32 {
     }
 }
 
-fn sync_pane(
-    tree: &mut UiTree,
-    node: NodeId,
-    axis: Orientation,
-    grow: f32,
-    minimum: f64,
-    maximum: Option<f64>,
-) {
-    let axis_fields = |style: &fret_core::NodeStyle| match axis {
-        Orientation::Horizontal => [style.min_width, style.max_width],
-        Orientation::Vertical => [style.min_height, style.max_height],
-    };
-    let minimum = Length::Px(minimum.min(f64::from(f32::MAX)) as f32);
-    let maximum = maximum.map_or(Length::Auto, |value| {
-        Length::Px(value.min(f64::from(f32::MAX)) as f32)
-    });
-    let zero = Length::Px(0.0);
-    let grow = grow * 2.0;
-    if tree.style(node).is_some_and(|style| {
-        style.flex_basis != zero
-            || style.flex_grow != grow
-            || axis_fields(&style) != [minimum, maximum]
-    }) {
-        let _ = tree.node_mut(node).and_then(|mut node| {
-            node.edit_style(|style| {
-                style.flex_basis = zero;
-                style.flex_grow = grow;
-                match axis {
-                    Orientation::Horizontal => {
-                        style.min_width = minimum;
-                        style.max_width = maximum;
-                    }
-                    Orientation::Vertical => {
-                        style.min_height = minimum;
-                        style.max_height = maximum;
-                    }
-                }
-            })
-        });
+fn pane_sizing(grow: f64, minimum: f64, maximum: Option<f64>) -> AxisSizing {
+    let pixels = |value: f64| Length::Px(value.min(f64::from(f32::MAX)) as f32);
+    AxisSizing::ClampFr {
+        min: pixels(minimum),
+        fr: (grow * 2.0) as f32,
+        max: maximum.map(pixels),
+    }
+}
+
+fn clear_split_cursor(handle: &mut Option<OccupantId>, tree: &mut UiTree) {
+    if let Some(handle) = handle.take()
+        && handle.is_live_in(tree)
+        && let Ok(mut node) = tree.node_mut(handle.node)
+    {
+        let _ = node.set_cursor(None);
     }
 }
 
@@ -1950,11 +2074,7 @@ fn area_track_bounds(
     let cross = AXES[1 - axis_index(axis)];
     let [start, extent] = segment(viewport, cross);
     let style = tree.style(bar)?;
-    let length = if cross == Orientation::Horizontal {
-        style.width
-    } else {
-        style.height
-    };
+    let length = authored_axis_length(&style, cross);
     let measured = tree.bounds(bar).map_or(0.0, |rect| segment(rect, cross)[1]);
     let thickness = match length {
         Length::Px(_) | Length::Percent(_) => resolve_length(length, extent),
@@ -1993,11 +2113,7 @@ fn place_thumb(
     if width <= 0.0
         && let Some(style) = tree.style(thumb)
     {
-        let authored = if cross == Orientation::Horizontal {
-            style.width
-        } else {
-            style.height
-        };
+        let authored = authored_axis_length(&style, cross);
         width = match authored {
             Length::Px(_) | Length::Percent(_) => resolve_length(authored, cross_extent),
             _ => cross_extent,
@@ -2012,6 +2128,19 @@ fn place_thumb(
     let start = start + (extent - length).max(0.0) * fraction as f32;
     set_bounds(tree, thumb, with_segment(rect, axis, start, length));
     Some(start + length * 0.5)
+}
+
+fn authored_axis_length(style: &fret_core::NodeStyle, axis: Orientation) -> Length {
+    let (slot, length) = match axis {
+        Orientation::Horizontal => (style.w, style.width),
+        Orientation::Vertical => (style.h, style.height),
+    };
+    match slot {
+        Some(AxisSizing::Fixed(length) | AxisSizing::Length(length)) => length,
+        Some(AxisSizing::Percent(percent)) => Length::Percent(percent),
+        Some(_) => Length::Auto,
+        None => length,
+    }
 }
 
 fn place_fill(
@@ -2118,12 +2247,15 @@ impl BaseRuntime {
             for id in ranges {
                 let control = &mut self.controls[id];
                 let root = control.root;
+                if tree.kind(root).is_none() {
+                    continue;
+                }
                 let handle = control.part(HANDLE);
                 if let Behavior::Range(range) = &mut control.behavior
                     && let Model::Split(split) = &mut range.model
                 {
                     // Before the first layout, Core's bounds contain default zero rectangles.
-                    split.extent = tree
+                    let extent = tree
                         .content_bounds(root)
                         .zip(handle.and_then(|handle| tree.bounds(handle)))
                         .map(|(container, handle)| {
@@ -2135,6 +2267,17 @@ impl BaseRuntime {
                                 (extent - segment(handle, range.axis)[1] - 2.0 * gap).max(0.0),
                             )
                         });
+                    let backwards = horizontal_reversed(range.axis, is_rtl(tree, root));
+                    if split.extent == extent
+                        && split.backwards == backwards
+                        && split
+                            .layout
+                            .as_ref()
+                            .is_some_and(|layout| layout.is_current(tree))
+                    {
+                        continue;
+                    }
+                    split.extent = extent;
                 }
                 self.project(tree, id);
             }

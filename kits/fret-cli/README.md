@@ -45,11 +45,28 @@ simple shader, and per-step work. The GPU backend measures uploads on a repeated
 `warmed_frame_allocs` reports `null` with status `unsupported` until allocator instrumentation is
 available. `preview --trace` and `stress --trace` include frame-level work in the report.
 
-Source commands resolve relative input paths under `--root`, or use the input file's directory by
-default. The nearest `fret-lock.json` supplies installed package directories. Imports resolve
-relative to the declaring file. Repeat `--package @org/pkg=<dir>` to
-mount a package directory explicitly. You can pass a package URI as the source file. `--builtin`
-adds the embedded App, Studio, and icon registries below filesystem mappings.
+Source commands use the nearest `fret.toml` and resolve its package dependencies and exports.
+Relative imports begin with `./` or `../` and resolve from the declaring module. `--root` sets
+the command's working directory. `fret-lock.json` and `--package @org/pkg=<dir>` provide asset
+locations for installed packages. Use `--builtin` to preview an embedded source URI such as
+`@fret_ui/stories/src/app/pin_input.fret`.
+
+### Custom controllers
+
+Export the host's `TagDescriptor` JSON and declare its path in the project's `fret.toml`.
+
+```toml
+[controls]
+catalog = "controls/editor.fret-controls.json"
+```
+
+The catalog path is literal and relative to the package directory. Use the `.fret-controls.json`
+suffix for editor watching. The authoring tools merge the file with the standard control
+catalog. Use `--catalog <path>` on a source command, `fret mcp`, or `fret-lsp` to override it while
+keeping the standard controls. A descriptor can be a single record or part of a catalog, with an
+optional digest to pin its canonical JSON. Malformed descriptors, repeated IDs, and names that
+resolve to the same runtime controller raise a catalog error. Preview uses descriptor-backed
+registrations for static structure and reports limits for behavior supplied by your host.
 
 ## Patch a workspace
 
@@ -59,21 +76,18 @@ Save this Native source as `hud.fret`.
 @fret(1)
 
 state selected: Bool = false
-template GameHud {
-    button &boost {
-        width: 160px
-        height: 36px
-        value: selected ? "Boost armed" : "Arm boost"
-        on click => set selected = !selected
+export component GameHud() {
+    row &boost(w: 160dp, h: 36dp, role: .button, a11y_label: selected ? "Boost armed" : "Arm boost") {
+        on press => set selected = !selected
     }
 }
 ```
 
 Run `fret patch hud.fret --format json` to get the current `baseline`. Save the following
-protocol 2 batch as `ops.json` and substitute the returned baseline for `<baseline>`.
+protocol 1 batch as `ops.json` and substitute the returned baseline for `<baseline>`.
 
 ```json
-{"protocol":2,"baseline":"<baseline>","ops":[{"op":"UpdateState","target":{"document":"hud.fret","owner":"$module","kind":"module"},"name":"selected","expect":{"presence":"present","declaration":"state selected: Bool = false"},"replacement":"state selected: Bool = true"}]}
+{"protocol":1,"baseline":"<baseline>","ops":[{"op":"UpdateState","target":{"document":"hud.fret","owner":"$module","kind":"module"},"name":"selected","expect":{"presence":"present","declaration":"state selected: Bool = false"},"replacement":"state selected: Bool = true"}]}
 ```
 
 ```sh
@@ -89,31 +103,31 @@ transient host values for both previews. `--preview-out` saves the candidate as 
 ## Get context, fix, and verify
 
 ```sh
-fret context-pack text_input select '$(space.md)' --format json
-fret context-pack --source ui/settings.fret Settings --format json
-fret fixes ui/settings.fret --format json
-fret apply-and-verify ui/settings.fret --edits fixes.json --format json
-fret stress ui/settings.fret --size 800x600 --format json
+fret context-pack text_input select '$app.space.md' --format json
+fret context-pack --source src/settings.fret Settings --format json
+fret fixes src/settings.fret --format json
+fret apply-and-verify src/settings.fret --edits fixes.json --format json
+fret stress src/settings.fret --size 800x600 --format json
 ```
 
 The context pack fits a 1,200-token estimate in both text and compact JSON. It includes grammar,
-contracts, and selected tag, template, or token information. `truncated` indicates omitted detail.
+contracts, and selected control, component, or token information. `truncated` indicates omitted detail.
 `fixes` reports byte-span edits, source versions, and confidence. To apply a fix, put its `uri`,
 `version`, and `edits` into a `{ "files": [...] }` batch. Combine nonoverlapping edits from the
 same source version in one file record and review edits whose confidence is `needs_review`.
 
-`apply-and-verify` also accepts the Protocol 2 batch through `--ops`. It compiles, lints, mounts,
+`apply-and-verify` also accepts the Protocol 1 batch through `--ops`. It compiles, lints, mounts,
 and runs CPU and oracle checks on an in-memory candidate before publishing the changed files.
 A failed check leaves every file unchanged. Use `--verify <entry.fret>` for additional entry
 files and `--data <mock.json>` when host values are required. Every edited source must be loaded
 by a verified entry. `stress` needs no fixture file. It supplies typed inputs to parameterized
-templates in memory and runs Empty, Dense, Overflow, RTL, 2× text, and High Contrast cases. The
+components in memory and runs Empty, Dense, Overflow, RTL, 2× text, and High Contrast cases. The
 report identifies any limits to synthesized data or preview coverage.
 
 ## Install a registry recipe
 
 ```sh
-fret add @fret-ui/app --mode import
+fret add @fret_ui/app --mode import
 fret add @example/controls --from ./recipes --mode copy --dest ui
 ```
 
@@ -122,8 +136,8 @@ Use a local manifest, a directory with `fret-registry.json`, an HTTPS manifest U
 The version-1 manifest contains a `recipes` array. Each recipe has a scoped package `id`,
 `version`, `license`, `.fret` `entry`, `files`, and optional `dependencies` and `required_kits`.
 Each file record has a package-relative `path`, source-relative `uri`, and lowercase `sha256`.
-Dependencies name a `recipe` in the catalog and its exact `version`. See the integration
-fixtures for a multi-package manifest. [Registry fixtures](tests/add.rs)
+Dependencies name a `recipe` in the catalog and its exact `version`. The integration
+fixtures include a multi-package manifest. [Registry fixtures](tests/suite/add.rs) · [Official registries](../../registries/README.md)
 
 The command verifies files and imports before publishing. Copy mode rewrites package references
 into editable sources under `ui/<org>/<pkg>` by default. Import mode installs packages under
@@ -132,10 +146,10 @@ records the source, dependency versions, checksums, and import mappings. Reruns 
 changes by default. Use `--force` to replace them explicitly.
 
 ```sh
-fret diff @fret-ui/app --format json
-fret upgrade @fret-ui/app --plan --from ./new-registry --format json
-fret upgrade @fret-ui/app --apply --from ./new-registry
-fret upgrade @fret-ui/app --rollback
+fret diff @fret_ui/app --format json
+fret upgrade @fret_ui/app --plan --from ./new-registry --format json
+fret upgrade @fret_ui/app --apply --from ./new-registry
+fret upgrade @fret_ui/app --rollback
 ```
 
 `diff` compares an Import-mode install with its pinned baseline. `upgrade` merges against the new
@@ -164,7 +178,7 @@ Send the following requests after substituting the source baseline as above.
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"docs","arguments":{"symbol":"tree_view"}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"check","arguments":{"path":"hud.fret","deny_warnings":true}}}
-{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"patch_sandbox","arguments":{"entry":"hud.fret","ops":{"protocol":2,"baseline":"<baseline>","ops":[{"op":"UpdateState","target":{"document":"hud.fret","owner":"$module","kind":"module"},"name":"selected","expect":{"presence":"present","declaration":"state selected: Bool = false"},"replacement":"state selected: Bool = true"}]}}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"patch_sandbox","arguments":{"entry":"hud.fret","ops":{"protocol":1,"baseline":"<baseline>","ops":[{"op":"UpdateState","target":{"document":"hud.fret","owner":"$module","kind":"module"},"name":"selected","expect":{"presence":"present","declaration":"state selected: Bool = false"},"replacement":"state selected: Bool = true"}]}}}}
 {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"preview_check","arguments":{"entry":"hud.fret"}}}
 {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"patch_sandbox","arguments":{"entry":"hud.fret","rollback":true}}}
 {"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"preview_check","arguments":{"entry":"hud.fret"}}}
@@ -185,7 +199,12 @@ canonical template and its reachable bindings. Omit it to describe the whole doc
 edition for identifier validation. For handle generation from `build.rs`, use
 the library. [fret-bindgen](../fret-bindgen/README.md)
 
-`fret tokens dtcg-to-fret` and `fret tokens fret-to-dtcg` convert between W3C DTCG 2025.10 JSON and Native `@tokens` blocks. Use `--theme` to select a named layer.
+`fret tokens dtcg-to-fret` and `fret tokens fret-to-dtcg` convert between W3C DTCG 2025.10 JSON and `@fret(1)` typed `tokens` blocks. Use `--theme` to select a named layer, including a theme re-exported by the entry. When imported schemas overlap, their declared aliases or names keep their token paths distinct. Asset references export as path strings. Fret-specific values without a portable DTCG equivalent, such as a partial `TextStyle`, export as authored source strings.
+
+`fret tokens import --from shadcn` and `fret tokens derive` emit `AppPalette`
+with `app_palette_light` and, when dark colors are present, `app_palette_dark`.
+These names let the generated themes coexist with the built-in App's `light`
+and `dark` themes.
 
 File-writing options accept `-o`, `--output`, and `--out`. For `add`, the output path is the lockfile.
 

@@ -8,7 +8,7 @@ use std::{
     io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, ExitStatus, Stdio},
-    sync::mpsc::{self, Receiver},
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
     thread,
     time::{Duration, Instant},
 };
@@ -19,7 +19,7 @@ use tower_lsp_server::ls_types::Uri;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Process {
-    child: Child,
+    child: Option<Child>,
     input: ChildStdin,
     output: Receiver<io::Result<Value>>,
 }
@@ -52,7 +52,7 @@ impl Process {
             }
         });
         Self {
-            child,
+            child: Some(child),
             input,
             output: receiver,
         }
@@ -79,23 +79,45 @@ impl Process {
     fn exit(&mut self) -> ExitStatus {
         self.send(json!({"jsonrpc": "2.0", "method": "exit"}));
         let deadline = Instant::now() + TIMEOUT;
+        let remaining = || {
+            deadline
+                .checked_duration_since(Instant::now())
+                .expect("fret-lsp did not exit with stdin still open")
+        };
+        // The reader disconnects at EOF. Keep ownership of the child until then so
+        // Drop can terminate it if the server keeps stdout open after `exit`.
         loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                return status;
+            match self.output.recv_timeout(remaining()) {
+                Ok(message) => {
+                    message.expect("invalid fret-lsp frame during exit");
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    panic!("fret-lsp did not exit with stdin still open")
+                }
             }
-            assert!(
-                Instant::now() < deadline,
-                "fret-lsp did not exit with stdin still open"
-            );
-            thread::sleep(Duration::from_millis(10));
         }
+
+        // EOF can precede process termination. Wait for the actual status within the
+        // same deadline and keep the separate stdin handle open during the wait.
+        let mut child = self.child.take().unwrap();
+        let (sender, status) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let _ = sender.send(child.wait());
+        });
+        status
+            .recv_timeout(remaining())
+            .expect("fret-lsp did not exit with stdin still open")
+            .unwrap()
     }
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -138,7 +160,7 @@ fn binary_runs_the_editor_stdio_lifecycle_without_arguments() {
     server.send(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
     server.send(
         json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {
-            "uri": uri, "languageId": "fret", "version": 1, "text": "@fret(1)\ntemplate  Main {box; }"
+            "uri": uri, "languageId": "fret", "version": 1, "text": "@fret(1)\nexport component  Main() {row(); }"
         }}}),
     );
     let diagnostics =
@@ -149,14 +171,14 @@ fn binary_runs_the_editor_stdio_lifecycle_without_arguments() {
     );
     server.send(
         json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover", "params": {
-            "textDocument": {"uri": uri}, "position": {"line": 1, "character": 17}
+            "textDocument": {"uri": uri}, "position": {"line": 1, "character": 27}
         }}),
     );
     assert!(
         server.expect(|message| message["id"] == 2)["result"]["contents"]["value"]
             .as_str()
             .unwrap()
-            .contains("box")
+            .contains("row")
     );
     server.send(
         json!({"jsonrpc": "2.0", "id": 3, "method": "textDocument/formatting", "params": {

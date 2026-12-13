@@ -83,18 +83,20 @@ fn concurrent_primary_drags_survive_scope_and_transfer_changes_independently() {
             parse_blueprint(
                 r#"
 @fret(1)
-template Main {
-    box {
-        width: 100%; height: 100%; gap: 8px;
-        toggle { key: "a"; box @part(trigger) { width: 45px; height: 30px; } }
-        toggle { key: "b"; box @part(trigger) { width: 45px; height: 30px; } }
-        drag_number {
-            key: "edit"; value <=> amount; relative: true;
-            box @part(handle) { key: "edit-handle"; width: 48px; height: 30px; }
-            text_input @part(input) { width: 48px; height: 30px; }
+extern amount: Number
+
+export component Main() {
+    row(w: .fill, h: .fill, gap: 8dp) {
+        toggle(key: "a") { frame(w: 45dp, h: 30dp) as part trigger }
+        toggle(key: "b") { frame(w: 45dp, h: 30dp) as part trigger }
+        drag_number(key: "edit", value <=> amount, relative: true) {
+            row {
+                frame(key: "edit-handle", w: 48dp, h: 30dp) as part handle
+                text_input(w: 48dp, h: 30dp) as part input
+            }
         }
-        box { key: "source-a"; width: 30px; height: 30px; }
-        box { key: "source-b"; width: 30px; height: 30px; }
+        frame(key: "source-a", w: 30dp, h: 30dp)
+        frame(key: "source-b", w: 30dp, h: 30dp)
     }
 }
 "#,
@@ -113,7 +115,8 @@ template Main {
             scale_factor: 1.0,
         },
         &mut TextLayoutCache::new(),
-    );
+    )
+    .unwrap();
     let [a, b, edit, edit_handle, source_a, source_b] =
         ["a", "b", "edit", "edit-handle", "source-a", "source-b"]
             .map(|key| ui.tree.find_by_key(root, key).unwrap());
@@ -461,7 +464,10 @@ fn native_mice_keep_independent_transfers_within_and_across_windows() {
     ]);
     for ((press, x), target) in presses.iter().copied().zip([25.0, 85.0]).zip(targets) {
         let point = [x, 15.0];
-        assert_eq!(mouse.detach_from(&mut surfaces, press), Some(window));
+        assert_eq!(
+            mouse.detach_from(&mut surfaces, press),
+            Some((window, start))
+        );
         assert!(mouse.attach_at(&mut surfaces, press, other, destination, point));
         let ui = &mut surfaces.get_mut(&destination).unwrap().0;
         let event = PointerPhase::Move([0.0; 2]).at(press.pointer, point);

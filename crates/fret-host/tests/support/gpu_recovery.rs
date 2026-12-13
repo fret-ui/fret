@@ -10,7 +10,11 @@ use fret_render::{Color, DrawList, Rect, TextureId, UiSurface, UvRect};
 use fret_wgpu::{PassTargetKey, TextureSamplerDesc, upload_srgb_sprite};
 
 use super::*;
-use crate::session::{HostConfig, HostedSurface, driver::Driver};
+use crate::session::{
+    HostConfig, HostedSurface,
+    driver::Driver,
+    native_backend_tests::gpu_pool::{GpuContext, isolated_gpu_with},
+};
 
 const TILE: TextureId = TextureId(19);
 const INK: [u8; 4] = [188, 0, 0, 255];
@@ -22,15 +26,21 @@ fn shared_device() -> Option<SharedGpuConfig> {
 }
 
 fn shared_device_with_limits(required_limits: wgpu::Limits) -> Option<SharedGpuConfig> {
-    let instance = wgpu::Instance::default();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-    let required_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features,
-        required_limits: required_limits.clone(),
-        ..Default::default()
-    }))
-    .unwrap();
+    let GpuContext {
+        instance,
+        adapter,
+        device,
+        queue,
+    } = isolated_gpu_with(
+        wgpu::InstanceDescriptor::new_without_display_handle(),
+        |adapter| wgpu::DeviceDescriptor {
+            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+            required_limits: required_limits.clone(),
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    let required_features = device.features();
     Some(SharedGpuConfig {
         instance,
         adapter,
@@ -553,7 +563,7 @@ fn host_owned_recovery_rebuilds_the_instance_and_device() {
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 #[test]
-#[ignore = "requires a native window system and a GPU adapter"]
+#[ignore = "requires a native desktop session and GPU"]
 fn live_windows_recreate_surfaces_and_can_open_during_device_loss() {
     use winit::application::ApplicationHandler;
     use winit::event_loop::{ActiveEventLoop, EventLoop, run_on_demand::EventLoopExtRunOnDemand};
@@ -658,10 +668,17 @@ fn live_windows_recreate_surfaces_and_can_open_during_device_loss() {
 
 #[test]
 fn injected_device_keeps_its_callbacks_and_destruction_is_quiet() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     let Some(config) = shared_device() else {
         return;
     };
     let errors = Arc::clone(&config.errors);
+    let woke = Arc::new(AtomicBool::new(false));
+    let woke_flag = Arc::clone(&woke);
+    errors.attach(Arc::new(move |_, _, _| {
+        woke_flag.store(true, Ordering::Release);
+    }));
     let observer = Arc::clone(&errors);
     let device = config.device.clone();
     let (tx, rx) = mpsc::channel();
@@ -677,8 +694,9 @@ fn injected_device_keeps_its_callbacks_and_destruction_is_quiet() {
         rx.recv_timeout(TIMEOUT).unwrap(),
         wgpu::DeviceLostReason::Destroyed
     );
-    assert!(!errors.is_lost());
+    assert!(errors.is_lost());
     assert!(errors.latest().is_none());
+    assert!(!woke.load(Ordering::Acquire));
 }
 
 #[test]

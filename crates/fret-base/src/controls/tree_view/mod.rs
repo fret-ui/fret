@@ -1,7 +1,7 @@
 mod drag_drop;
 mod input;
 mod model;
-mod pool_reload;
+pub(in crate::runtime) mod pool_reload;
 mod projection;
 mod rename;
 mod row_pool;
@@ -26,7 +26,7 @@ use fret_core::{
 use fret_data::{
     DataStore, SandboxTags, SlotToken, UiValue, ValueKind, VirtualRowPool, VirtualRowPoolError,
     patch::{CompiledModule, MountedBlueprint},
-    schema::{PartSpec, PropSpec, PropType},
+    schema::{PartSpec, PropSpec, PropType, PropertyCoercion, PropertyCoercionSpec},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -108,6 +108,14 @@ pub(crate) const TREE_VIEW: ControlSpec = ControlSpec {
     parked_input_keepalive: false,
     metadata: crate::spec::TagMetadata {
         template_ref_props: &["row-template"],
+        scalar_coercions: &[
+            PropertyCoercionSpec::new("row-height", "row-height", PropertyCoercion::LengthPxToF64),
+            PropertyCoercionSpec::new(
+                "indentation",
+                "indentation",
+                PropertyCoercion::LengthPxToF64,
+            ),
+        ],
         ..crate::spec::TagMetadata::EMPTY
     },
     properties: &[
@@ -120,6 +128,7 @@ pub(crate) const TREE_VIEW: ControlSpec = ControlSpec {
         PropSpec::new("selection-mode", PropType::Enum(&["single", "multiple"])),
         PropSpec::new("indentation", PropType::Scalar),
         PropSpec::new("drag-kind", PropType::Value(ValueKind::I64)),
+        PropSpec::new("external-drop-kind", PropType::Value(ValueKind::I64)),
         PropSpec::new("activate-on-click", PropType::Value(ValueKind::Bool)),
         PropSpec::new("swipe-toggle", PropType::Bool),
     ],
@@ -270,20 +279,30 @@ impl TreeViewSkin {
         if name.trim().is_empty() {
             return None;
         }
-        let template = resolve(name)?;
+        let template = match resolve(name) {
+            Some(template) => template,
+            None if module.is_entry_template(name) => name,
+            None => return None,
+        };
         let mut integer = |prop| property(prop).and_then(|value| value.as_i64());
         let capacity = integer("row-capacity")
             .map(|value| usize::try_from(value.max(1)).unwrap_or(usize::MAX));
         let overscan = usize::try_from(integer("row-overscan").unwrap_or(2).max(0))
             .unwrap_or(usize::MAX)
             .min(capacity.unwrap_or(Self::DEFAULT_ROW_BUDGET) - 1);
+        let external_drop_kinds = integer("external-drop-kind")
+            .and_then(|value| u32::try_from(value).ok())
+            .map(DragKindId)
+            .filter(|kind| !matches!(*kind, DragKindId::DOCK | DragKindId::EXTERNAL_FILES))
+            .into_iter()
+            .collect();
         Some(Self {
             module: Arc::clone(module),
             template: template.into(),
             capacity,
             overscan,
             drag_kind: None,
-            external_drop_kinds: SmallVec::new(),
+            external_drop_kinds,
         })
     }
 
@@ -494,7 +513,7 @@ impl TreeView {
         self.activate_on_click = prop("activate-on-click") == UiValue::Bool(true);
         self.swipe_toggle = prop("swipe-toggle") == UiValue::Bool(true);
         let height = row_height(Some(&prop("row-height")));
-        let indentation = scalar(&prop("indentation"))
+        let indentation = crate::controls::drag_number::length_px_or_scalar(&prop("indentation"))
             .map(|value| value as f32)
             .filter(|value| value.is_finite() && *value >= 0.0)
             .unwrap_or_default();

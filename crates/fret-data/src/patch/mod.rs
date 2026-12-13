@@ -1,31 +1,30 @@
-//! Compiles declarative UI and reconciles edits against the live tree.
-//!
-//! Style blocks accept `@transition(bg, 180ms, "ease-out")`. Define keyframes with
-//! `keyframes pulse { from { opacity: 0 }; to { opacity: 1 } }` and select them with `@animation`.
-
+//! Mounts declarative UI and reconciles edits against the live tree.
 mod admission;
 pub use admission::GpuAdmissionBudget;
 mod analysis;
 mod attachments;
 #[path = "../motion/choreography/mount.rs"]
 pub(crate) mod choreography;
-mod configuration;
+pub(crate) mod configuration;
 pub use attachments::DecoratorAttachment;
 pub(crate) use configuration::{FocusRequest, settle_focus};
 pub(crate) mod events;
 pub use events::EventRoute;
 mod expand;
 mod instances;
-mod keymap;
+pub(crate) mod keymap;
 mod manifest;
 mod parts;
-mod portable;
 mod portal;
 mod reconcile;
 mod row_pool;
 mod semantics;
 mod style;
-pub(crate) use style::valid_filter;
+pub(crate) use style::{
+    gpu::parse_color_matrix, text_effect::parse_str as parse_text_effect, valid_filter,
+};
+#[cfg(test)]
+pub(crate) mod test_support;
 mod text_config;
 mod theme_scope;
 mod validation;
@@ -35,50 +34,38 @@ pub use crate::handles::{LocalChannelPath, LocalPath, UntypedLocalPath};
 pub use crate::schema::canonical_property;
 pub(crate) use crate::schema::is_text_tag;
 pub use analysis::StaticAnalysis;
-#[cfg(feature = "source")]
-pub(crate) use expand::extract_manifest;
 pub use instances::InstanceId;
-pub use portable::{CompiledIr, DebugMap, FretbArchive, FretbError, FretbHost, FretbTemplate};
-pub(crate) use reconcile::MountChanges;
 #[cfg(feature = "hot-reload")]
 pub use reconcile::patch_blueprint;
 pub use reconcile::pool::{RowTemplateCandidate, RowTemplatePart};
-#[cfg(not(feature = "source"))]
-pub(crate) use reconcile::source_disabled::{mount_internal, patch_draft};
 pub use reconcile::{
-    CascadeDeclarationTrace, CascadePropertyTrace, ControllerAnchor, ControllerCandidate,
-    ControllerProjections, MountAdmission, MountPublication, MountedBlueprint,
-    ResidentMountCandidate, SubtreeBindings,
+    ControllerAnchor, ControllerCandidate, ControllerProjections, MountAdmission, MountPublication,
+    MountedBlueprint, ResidentMountCandidate, SubtreeBindings,
 };
-#[cfg(feature = "source")]
+pub(crate) use reconcile::{MountChanges, MountWorkspace};
 pub use reconcile::{mount_blueprint, mount_blueprint_with_tags};
-#[cfg(feature = "source")]
 pub(crate) use reconcile::{mount_internal, patch_draft};
 pub use row_pool::{
     GuardedRowAction, GuardedVirtualDrop, PreparedRowPoolMount, PreparedRowPoolReload,
     PreparedRowWindow, RowPoolTemplate, SlotId, SlotToken, VirtualRowPool, VirtualRowPoolError,
 };
 pub use row_pool::{VirtualFieldSource, VirtualWriteScope};
-pub use style::{CascadeTier, Selector};
 pub(crate) use style::{coerce_kind, valid_compositing_binding, valid_edge_length};
 pub use virtual_adapter::{
     VirtualAdapterError, VirtualAdapterSnapshot, VirtualAdapters, VirtualKeyLease, VirtualRowLease,
     VirtualRowSize,
 };
 
+pub(crate) use virtual_adapter::window::{AdmittedWindow, VirtualAdmission, WindowBudget};
 pub use virtual_adapter::window::{
     VirtualAxis, VirtualAxisSize, VirtualAxisWindow, VirtualCell, VirtualItemKey, VirtualKeyOracle,
     VirtualReadingAnchor, VirtualRegion, VirtualRevision, VirtualWindowItem, VirtualWindowSnapshot,
 };
 
-pub(crate) fn selector_variants(selector: &str) -> Option<Vec<(String, Option<String>)>> {
-    style::selector_variants(selector)
-}
-
 use std::{collections::BTreeMap, sync::Arc};
 
 use fret_core::text::TextEditConfig;
-use fret_core::{NodeId, NodeKind, OccupantId, PseudoState, WriteBinding};
+use fret_core::{NodeId, NodeKind, OccupantId, WriteBinding};
 use fret_core::{layout::Overflow, semantics::SemanticsNode};
 use rustc_hash::{FxHashMap, FxHashSet};
 #[cfg(feature = "hot-reload")]
@@ -86,7 +73,7 @@ use serde::Serialize;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
-use self::style::{StyleRules, Theme};
+use self::style::Theme;
 use crate::blueprint::{BlueprintEntry as Entry, SourceSpan as Span, UiBlueprint};
 use crate::expr::CompiledExpr as Expr;
 use crate::macros::{accessors, data_records};
@@ -143,12 +130,7 @@ impl DataStore {
             return ReadOnly;
         }
         let origin = self.origin(path);
-        let base = self.vector_projection(path).map_or(path, |(base, _)| base);
-        if let Some(host) = self
-            .row_projection(base)
-            .map(|_| self.row_source_path(base))
-            && (origin == Some(PathOrigin::Host) || self.registered_row_writer(base, host))
-        {
+        if let Some(host) = self.projected_host_source(path) {
             return ProjectedHostPath { local: path, host };
         }
         match origin {
@@ -224,10 +206,10 @@ data_records! {
         theme_declarations: FxHashMap<Span, SmolStr>, theme_references: FxHashMap<Span, Arc<[SmolStr]>>,
         sites: Option<instances::AuthoredSites>,
         keymaps: Vec<keymap::AuthoredKeyBinding>,
-        color_schemes: [Option<SmolStr>; 2], high_contrast: Option<SmolStr>, anchors: bool, style_anchors: bool,
+        color_schemes: [Option<SmolStr>; 2], high_contrast: Option<SmolStr>, anchors: bool,
         local: FxHashSet<SmolStr>, definitions: Vec<instances::Definition>,
         externs: FxHashMap<SmolStr, (Extern, Span)>, actions: FxHashSet<SmolStr>, custom_tags: Vec<CustomTagSpec>,
-        expressions: FxHashMap<(ExprMode, SmolStr, Span), Expr>, selector_attrs: Arc<FxHashSet<SmolStr>>, rtl_rules: bool,
+        expressions: FxHashMap<(ExprMode, SmolStr, Span), Expr>,
         path_kinds: FxHashMap<SmolStr, ValueKind>,
         extern_aliases: FxHashMap<(u32, SmolStr), SmolStr>,
         parts: parts::PublicParts,
@@ -235,11 +217,13 @@ data_records! {
         type_tables: Arc<crate::lowering::types::TypeGraph>,
         virtual_sites: virtual_adapter::VirtualSites,
         action_signatures: FxHashMap<SmolStr, crate::action_wire::ActionSignature>,
-        attached_styles: style::AttachedStyles,
         manifest: manifest::ManifestGraph,
-        portable_expressions: bool,
         choreography: choreography::Compiled,
         has_compositing: bool,
+        #[cfg(feature = "source")]
+        bundle: Option<crate::runtime::FretBundle>,
+        #[cfg(feature = "source")]
+        bundle_entries: std::collections::BTreeMap<SmolStr, Span>,
     }
     [] enum Template { Source(usize), Checking, Compiled(usize) }
     [Clone, Copy, PartialEq, Eq, Hash] enum ExprMode { Target, Value }
@@ -354,6 +338,7 @@ data_records! {
         record_types: Option<fn() -> Vec<crate::schema::TypeDescriptor>>,
         pub(crate) root_part: Option<(crate::schema::PartRole, &'static [&'static str])>,
         pub(crate) property_coercions: &'static [crate::schema::PropertyCoercionSpec],
+        pub(crate) scalar_coercions: &'static [crate::schema::PropertyCoercionSpec],
         pub(crate) port_domains: &'static [crate::schema::PortDomainSpec],
         pub(crate) template_ref_props: &'static [&'static str],
         pub(crate) virtual_source_policy: crate::schema::VirtualSourcePolicy,
@@ -407,10 +392,10 @@ data_records! {
         choreography_site: Option<choreography::Site>,
     }
     [] struct MountedNode {
-        identity: Identity, owner: Option<InstanceId>, tag: SmolStr, span: Span, props: Vec<Property>, rules: StyleRules,
+        identity: Identity, owner: Option<InstanceId>, tag: SmolStr, span: Span, props: Vec<Property>,
         input_role: Option<SmolStr>,
         focus_request: Option<Box<crate::store::EffectRead>>,
-        style: NodeStyleState, forced: Option<Box<(fret_core::OccupantId, PseudoState)>>,
+        style: NodeStyleState,
         active: Vec<Property>, effects: Option<Box<Effects>>,
         text_edit: Option<TextEditConfig>, text_selectable: bool, max_string_bytes: Option<usize>, writes: WriteBindings, host_container: bool,
         button_container: bool, presence: Option<PresenceProperties>,
@@ -418,10 +403,7 @@ data_records! {
     }
     [Clone, Copy, PartialEq, Eq] struct PresenceProperties { primary: &'static str, default: Option<&'static str>, }
     [Clone, Default, PartialEq] struct NodeStyleState {
-        pseudo: PseudoState, classes: SmallVec<[SmolStr; 2]>, class_bits: u64, attrs: SmallVec<[(SmolStr, UiValue); 2]>, rtl: bool,
-        theme: theme_scope::ThemeScope, selector_id: Option<SmolStr>, part: Option<SmolStr>, caller_class: Option<Arc<str>>,
-        endpoints: Option<Arc<[parts::Endpoint]>>,
-        facts: Option<Arc<FxHashMap<crate::lowering::types::FactId, UiValue>>>,
+        theme: theme_scope::ThemeScope, handle: Option<SmolStr>, part: Option<SmolStr>,
     }
     /// Configures instance-local state without mutating the compiled module.
     [Default] pub struct MountOptions {
@@ -533,6 +515,9 @@ pub struct MountAdmissionOptions {
     pub pinned_constants: Option<Arc<PinnedConstants>>,
     /// Optional compatibility policy for schema reads.
     pub schema_compat: Option<Arc<SchemaCompatPolicy>>,
+    /// Host material bindings for the compiled App.
+    #[cfg(feature = "source")]
+    pub materials: Vec<crate::runtime::BundleMaterialBinding>,
 }
 
 impl MountOptions {
@@ -544,7 +529,7 @@ impl MountOptions {
         MountAdmissionOptions {
             mount: self,
             pinned_constants: Some(pins.into()),
-            schema_compat: None,
+            ..Default::default()
         }
     }
 
@@ -555,8 +540,21 @@ impl MountOptions {
     ) -> MountAdmissionOptions {
         MountAdmissionOptions {
             mount: self,
-            pinned_constants: None,
             schema_compat: Some(policy.into()),
+            ..Default::default()
+        }
+    }
+
+    /// Supplies the host's reflected `@material` bindings for this mount.
+    #[cfg(feature = "source")]
+    pub fn with_materials(
+        self,
+        materials: Vec<crate::runtime::BundleMaterialBinding>,
+    ) -> MountAdmissionOptions {
+        MountAdmissionOptions {
+            mount: self,
+            materials,
+            ..Default::default()
         }
     }
 }
@@ -595,9 +593,7 @@ pub(crate) enum AdmittedRead {
 
 #[derive(Debug)]
 pub(crate) struct MountSchemaAdmission {
-    #[cfg(feature = "source")]
     pins: Option<Arc<PinnedConstants>>,
-    #[cfg(feature = "source")]
     schema: Option<Arc<SchemaCompatPolicy>>,
     pub(crate) reads: BTreeMap<SmolStr, AdmittedRead>,
     warnings: Vec<SchemaCompatWarning>,
@@ -664,6 +660,7 @@ impl TagSpec {
             && same_factory(self.authoring, other.authoring)
             && self.root_part == other.root_part
             && self.property_coercions == other.property_coercions
+            && self.scalar_coercions == other.scalar_coercions
             && self.port_domains == other.port_domains
             && self.template_ref_props == other.template_ref_props
             && self.virtual_source_policy == other.virtual_source_policy
@@ -694,6 +691,7 @@ impl TagSpec {
             record_types: None,
             root_part: None,
             property_coercions: &[],
+            scalar_coercions: &[],
             port_domains: &[],
             template_ref_props: &[],
             virtual_source_policy: crate::schema::VirtualSourcePolicy::Adapter,
@@ -727,7 +725,6 @@ impl TagSpec {
         self
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn qualify(mut self, package: &'static str) -> Self {
         self.package = Some(package);
         self
@@ -810,6 +807,15 @@ impl TagSpec {
         coercions: &'static [crate::schema::PropertyCoercionSpec],
     ) -> Self {
         self.property_coercions = coercions;
+        self
+    }
+
+    /// Registers same-name scalar coercions (e.g. `Length::Px` or `Number` for distances).
+    pub const fn with_scalar_coercions(
+        mut self,
+        coercions: &'static [crate::schema::PropertyCoercionSpec],
+    ) -> Self {
+        self.scalar_coercions = coercions;
         self
     }
 
@@ -1012,6 +1018,24 @@ impl TagSpec {
     pub const fn with_default_semantics(mut self, make: fn() -> SemanticsNode) -> Self {
         self.default_semantics = Some(make);
         self
+    }
+
+    pub(crate) fn bundle_defaults(
+        &self,
+        kind: &mut NodeKind,
+        style: &mut fret_core::NodeStyle,
+    ) -> Option<SemanticsNode> {
+        if let Some(make) = self.default_kind {
+            *kind = make();
+        }
+        if let Some(focusable) = self.default_focusable {
+            style.focus_mode = focusable.into();
+        }
+        if let Some([x, y]) = self.default_overflow {
+            style.overflow_x = x;
+            style.overflow_y = y;
+        }
+        self.default_semantics.map(|make| make())
     }
 }
 #[derive(Debug, Clone)]

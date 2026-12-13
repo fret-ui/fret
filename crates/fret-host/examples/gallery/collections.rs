@@ -1,4 +1,4 @@
-use fret_base::UiSurfaceRuntime;
+use fret_base::{RowKey, UiSurfaceRuntime};
 use fret_core::{
     InputEvent, InputResponse, NodeId, PathId, PseudoState, UiTree, UiValue, layout::Length,
     semantics::SemanticActionRequest, text::TextVerticalAlign,
@@ -26,6 +26,7 @@ const OLDER_EXPORTS: [(&str, &str, &str); 2] = [
 ];
 pub(super) const PREVIEWS: [(&str, &str); 2] =
     [("hero-preview", "HERO"), ("detail-preview", "DETAIL")];
+pub(super) const EXPORT_COLUMNS: [(u64, &str); 2] = [(1, "Export"), (2, "State")];
 
 #[derive(Default)]
 pub(super) struct GalleryCollections {
@@ -57,22 +58,24 @@ struct Palette {
 }
 
 impl Palette {
-    fn read(store: &DataStore, mount: &MountedBlueprint) -> Self {
-        let color = |name| {
-            let path = store.find_path(&mount.namespace().qualify(name));
-            match path.and_then(|path| store.get(path)) {
-                Some(UiValue::Color(color)) => *color,
-                _ => Color::TRANSPARENT,
-            }
+    fn read(tree: &UiTree, mount: &MountedBlueprint) -> Result<Self> {
+        let style = |name| {
+            mount
+                .named_node(name)
+                .and_then(|node| tree.style(node))
+                .ok_or_else(|| format!("missing collection style {name}"))
         };
-        Self {
-            row: color("$app::surface.raised"),
-            tile: color("$app::surface.elevated"),
-            selected: color("$app::accent.subtle"),
-            line: color("$app::border.subtle"),
-            focus: color("$app::border.focus"),
-            ink: color("$app::text.primary"),
-        }
+        let row = style("collection_row_style")?;
+        let tile = style("collection_tile_style")?;
+        let selected = style("collection_selected_style")?;
+        Ok(Self {
+            row: row.background,
+            tile: tile.background,
+            selected: selected.background,
+            line: row.border_color,
+            focus: selected.border_color,
+            ink: row.text_color,
+        })
     }
 }
 
@@ -80,10 +83,6 @@ impl GalleryCollections {
     pub(super) fn frame(&mut self, input: SurfaceFrameInput) {
         self.layout_pending |= self.input.is_none_or(|old| old.viewport != input.viewport);
         self.input = Some(input);
-    }
-
-    pub(super) fn frame_input(&self) -> Option<SurfaceFrameInput> {
-        self.input
     }
 
     pub(super) fn apply_delta(
@@ -162,7 +161,7 @@ impl GalleryCollections {
         self.page = page;
         let tree = &mut *runtime.frame.tree;
         let rtl = tree.root_direction() == fret_core::layout::Direction::Rtl;
-        let palette = Palette::read(runtime.frame.store, mount);
+        let palette = Palette::read(tree, mount)?;
         let viewport = |tree: &UiTree| {
             [table_id, grid_id].map(|id| {
                 tree.content_bounds(id)
@@ -186,6 +185,9 @@ impl GalleryCollections {
             && self.rtl == rtl
         {
             if let Some(table) = self.tables.get_mut(table_id) {
+                if let Some(window) = &self.table_window {
+                    table.sync_header_layout(tree, window)?;
+                }
                 table.settle_focus(tree);
             }
             if let Some(grid) = self.grids.get_mut(grid_id) {
@@ -209,6 +211,7 @@ impl GalleryCollections {
         } else {
             &OLDER_EXPORTS
         };
+        let [name_key, state_key] = EXPORT_COLUMNS.map(|(id, _)| RowKey::Uint(id).focus_key());
         if self.bound_page != Some(self.page) {
             table.table.set_rows(
                 exports
@@ -216,8 +219,10 @@ impl GalleryCollections {
                     .copied()
                     .map(|(id, name, status)| {
                         let mut row = Row::new(id);
-                        row.cells
-                            .extend([("name".into(), text(name)), ("status".into(), text(status))]);
+                        row.cells.extend([
+                            (name_key.as_str().into(), text(name)),
+                            (state_key.as_str().into(), text(status)),
+                        ]);
                         row
                     })
                     .collect(),
@@ -231,7 +236,7 @@ impl GalleryCollections {
             || self.rtl != rtl
         {
             let column_width = table_extent[0] * 0.5;
-            let mut columns = ["name", "status"];
+            let mut columns = [name_key.as_str(), state_key.as_str()];
             if rtl {
                 columns.reverse();
             }
@@ -256,7 +261,7 @@ impl GalleryCollections {
                 && let Some((_, name, status)) =
                     exports.iter().find(|(id, _, _)| *id == key.row.as_str())
             {
-                let caption = if key.column.as_str() == "name" {
+                let caption = if key.column.as_str() == name_key {
                     name
                 } else {
                     status

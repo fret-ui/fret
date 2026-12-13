@@ -89,6 +89,15 @@ fn records_fret_and_host_draws_in_sdr_and_hdr_msaa_passes() {
             bridge.view_target(&color, key, BevyViewport::new([SIZE[0] + 1, SIZE[1]], 2.0)),
             Err(RenderError::InvalidAttachmentExtent)
         ));
+        let wrong_format = if format == TextureFormat::Rgba16Float {
+            TextureFormat::Rgba8UnormSrgb
+        } else {
+            TextureFormat::Rgba16Float
+        };
+        assert!(matches!(
+            bridge.view_target(&color, key.with_color_format(wrong_format), viewport),
+            Err(RenderError::UnsupportedColorFormat(format)) if format == wrong_format
+        ));
 
         let mapping = target.mapping();
         let mut tree = UiTree::new();

@@ -1,0 +1,115 @@
+use winit::application::ApplicationHandler;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, EventLoop, run_on_demand::EventLoopExtRunOnDemand};
+
+#[cfg(target_os = "windows")]
+use self::dock::decorated_window_dock_bounds_start_inside_the_outer_frame;
+use self::dock::{
+    dock_tab_activation_routes_keys_to_the_last_presented_pane,
+    docked_middle_drag_keeps_its_pane_through_an_interleaved_primary_click,
+    dropped_dock_frame_keeps_pointer_and_accessibility_routes,
+};
+use self::modal::{
+    PopupFocusScenario, modal_sibling_retires_captured_touch_before_deferred_blur,
+    nested_native_modal_owns_the_window_family,
+};
+use self::pointer::{
+    confined_scrub_delivers_only_the_captured_mouse_motion,
+    raw_release_split_by_redraw_preserves_window_release_and_cancels_when_lost,
+};
+use super::super::super::Driver;
+use crate::session::HostEventProxy;
+
+mod dock;
+mod helpers;
+mod modal;
+mod pointer;
+
+// A winit process permits only one event loop. Run the scenarios in separate sessions.
+#[cfg_attr(any(target_os = "linux", target_os = "windows"), test)]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "windows"),
+    ignore = "requires a native desktop session"
+)]
+fn native_window_driver_regressions() {
+    struct Suite {
+        proxy: Option<HostEventProxy>,
+        focus: Option<PopupFocusScenario>,
+    }
+
+    impl ApplicationHandler for Suite {
+        fn can_create_surfaces(&mut self, events: &dyn ActiveEventLoop) {
+            let Some(proxy) = self.proxy.take() else {
+                return;
+            };
+            #[cfg(target_os = "windows")]
+            decorated_window_dock_bounds_start_inside_the_outer_frame(events);
+            confined_scrub_delivers_only_the_captured_mouse_motion(events, &proxy);
+            dropped_dock_frame_keeps_pointer_and_accessibility_routes(events, &proxy);
+            dock_tab_activation_routes_keys_to_the_last_presented_pane(events, &proxy);
+            docked_middle_drag_keeps_its_pane_through_an_interleaved_primary_click(events, &proxy);
+            modal_sibling_retires_captured_touch_before_deferred_blur(events, &proxy);
+            Driver::<()>::native_dock_escape(events, &proxy);
+            Driver::<()>::native_drag_across_panes(events, &proxy);
+            Driver::<()>::native_close_approval(events, &proxy);
+            Driver::<()>::native_modal_blocks_background_close(events, &proxy);
+            nested_native_modal_owns_the_window_family(events, &proxy);
+            Driver::<()>::native_undocked_close_ownership(events, &proxy);
+            Driver::<()>::native_h2_exit_and_retirement(events, &proxy);
+            Driver::<()>::native_h2_modal_transfer_and_background_restore(events, &proxy);
+            Driver::<()>::native_h2_cleanup_close_plans(events, &proxy);
+            Driver::<()>::native_h2_cleanup_reentrant_closes(events, &proxy);
+            Driver::<()>::native_h1_dock_input(events, &proxy);
+            Driver::<()>::native_dock_ime(events, &proxy);
+            Driver::<()>::native_popup_retry(events, &proxy);
+            raw_release_split_by_redraw_preserves_window_release_and_cancels_when_lost(
+                events, &proxy,
+            );
+            self.focus = Some(PopupFocusScenario::start(events, &proxy));
+        }
+
+        fn window_event(
+            &mut self,
+            events: &dyn ActiveEventLoop,
+            native: winit::window::WindowId,
+            event: WindowEvent,
+        ) {
+            if let Some(focus) = &mut self.focus {
+                focus.window_event(events, native, event);
+            }
+        }
+
+        fn about_to_wait(&mut self, events: &dyn ActiveEventLoop) {
+            if let Some(focus) = &mut self.focus
+                && focus.advance(events)
+            {
+                self.focus = None;
+                events.exit();
+            }
+        }
+    }
+
+    let mut builder = EventLoop::builder();
+    #[cfg(target_os = "linux")]
+    {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        builder.with_any_thread(true).with_x11();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        builder.with_any_thread(true);
+    }
+    let mut events = builder.build().unwrap();
+    let (proxy, _receiver) = HostEventProxy::channel(events.create_proxy());
+    let mut suite = Suite {
+        proxy: Some(proxy),
+        focus: None,
+    };
+    events.run_app_on_demand(&mut suite).unwrap();
+    assert!(suite.proxy.is_none() && suite.focus.is_none());
+}
+
+// Compile the scenarios on macOS too. AppKit requires an event loop on the process main thread.
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+const _: fn() = native_window_driver_regressions;

@@ -47,9 +47,12 @@ use fret_core::{
 };
 use fret_data::{
     BlueprintError, DataStore, PathId, UiBlueprint, UiValue, WriterAuthority,
+    frame::{EditSettlement, SettlementOutcome},
     patch::{
-        CompiledModule, InstanceId, MountDelta, MountOptions, MountedBlueprint, SubtreeBindings,
+        CompiledModule, DecoratorAttachment, EventRoute, InstanceId, MountDelta, MountOptions,
+        MountedBlueprint, SubtreeBindings, TagSpec,
     },
+    runtime::{BundleError, MountedBundle},
     store::StoreId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -58,10 +61,11 @@ use smallvec::SmallVec;
 use smol_str::SmolStr;
 
 use crate::{
-    CONTROL_TAGS, ControlId, ControlProjector, ControlReadView, ControlSpec, DraftPhase, EditKey,
-    PartBinding, PartDelta, PartId, PartOwner, PortDelta, RowKey, ValuePort, WriteIssue,
+    CONTROL_SPECS, CONTROL_TAGS, ControlId, ControlProjector, ControlReadView, ControlSpec,
+    DraftPhase, EditKey, PartBinding, PartDelta, PartId, PartOwner, PortDelta, RowKey, ValuePort,
+    WriteIssue,
     controls::Behavior,
-    mounted_parts::{boundary, mounted_spec, owned_children},
+    mounted_parts::{boundary, mounted_spec},
     registry::{self, INPUT},
 };
 
@@ -95,6 +99,7 @@ pub struct ControlState {
     mount_instance: Option<InstanceId>,
     value_state: PortValueState,
     pub(crate) parts: SmallVec<[PartBinding; 6]>,
+    self_part: Option<PartId>,
     behavior: Behavior,
     keys: FxHashMap<NodeId, SmolStr>,
     decorator_anchor: Option<NodeId>,
@@ -191,7 +196,7 @@ impl ControlState {
     pub fn issue(&self) -> Option<&WriteIssue> {
         self.issue.as_ref()
     }
-    /// Lists the indexed authored part bindings for this control.
+    /// Lists the indexed descendant part bindings for this control.
     pub fn parts(&self) -> &[PartBinding] {
         &self.parts
     }
@@ -207,12 +212,13 @@ impl ControlState {
             _ => self.keys.get(&node).map(SmolStr::as_str),
         }
     }
-    /// Returns the first node bound to the role, including an implicit decorator trigger.
+    /// Returns the first node bound to the role, falling back to the root or decorator trigger.
     pub fn part(&self, part: PartId) -> Option<NodeId> {
         self.parts
             .iter()
             .find(|binding| binding.owner.part == part)
             .map(|binding| binding.node)
+            .or_else(|| (self.self_part == Some(part)).then_some(self.root))
             .or_else(|| {
                 (part == crate::registry::TRIGGER)
                     .then_some(self.decorator_anchor)
@@ -263,9 +269,244 @@ impl ControlState {
 
 #[derive(Debug)]
 struct MountedControls {
-    module: Weak<CompiledModule>,
+    module: Option<Weak<CompiledModule>>,
     ids: FxHashSet<ControlId>,
     attached: FxHashSet<ControlId>,
+    delta: MountDelta,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ControlMount<'a> {
+    Source(&'a MountedBlueprint),
+    Bundle(&'a MountedBundle),
+}
+
+impl<'mount> ControlMount<'mount> {
+    fn root(self) -> NodeId {
+        match self {
+            Self::Source(mount) => mount.root(),
+            Self::Bundle(mount) => mount.root(),
+        }
+    }
+
+    fn root_instance(self) -> InstanceId {
+        match self {
+            Self::Source(mount) => mount.root_instance(),
+            Self::Bundle(mount) => mount.root_instance(),
+        }
+    }
+
+    pub(super) fn input_seat_role(self, node: NodeId) -> Option<&'mount str> {
+        match self {
+            Self::Source(mount) => mount.input_seat_role(node),
+            Self::Bundle(mount) => mount.input_role(node),
+        }
+    }
+
+    pub(super) fn input_scope_seat(
+        self,
+        tree: &UiTree,
+        store: &DataStore,
+        node: NodeId,
+    ) -> Option<SeatId> {
+        match self {
+            Self::Source(mount) => mount.input_scope_seat(tree, store, node),
+            Self::Bundle(mount) => mount.input_scope_seat(tree, node),
+        }
+    }
+
+    pub(crate) fn is_live_node(self, node: NodeId) -> bool {
+        match self {
+            Self::Source(mount) => mount.is_live_node(node),
+            Self::Bundle(mount) => mount.is_live_node(node),
+        }
+    }
+
+    pub(crate) fn wrapped_controller(self, node: NodeId) -> Option<&'mount str> {
+        match self {
+            Self::Source(mount) => mount.wrapped_controller(node),
+            Self::Bundle(mount) => mount.wrapped_controller(node),
+        }
+    }
+
+    fn spec(self, node: NodeId) -> Option<&'static ControlSpec> {
+        match self {
+            Self::Source(mount) => mounted_spec(mount, node),
+            Self::Bundle(mount) => {
+                let tag = mount.live_tag(node)?;
+                mount
+                    .registered_tags()
+                    .iter()
+                    .find(|spec| spec.tag == tag)?;
+                CONTROL_SPECS.iter().find(|spec| spec.tag == tag)
+            }
+        }
+    }
+
+    fn boundary(self, tree: &UiTree, node: NodeId) -> Option<NodeId> {
+        match self {
+            Self::Source(mount) => boundary(tree, mount, node),
+            Self::Bundle(mount) => std::iter::successors(tree.parent(node), |&id| tree.parent(id))
+                .take_while(|&id| mount.is_live_node(id))
+                .find(|&id| {
+                    mount.live_tag(id).is_some_and(|name| {
+                        mount
+                            .registered_tags()
+                            .iter()
+                            .any(|tag| tag.tag == name && tag.is_part_boundary())
+                    })
+                }),
+        }
+    }
+
+    fn children<'tree>(
+        self,
+        tree: &'tree UiTree,
+        node: NodeId,
+    ) -> impl Iterator<Item = NodeId> + 'tree
+    where
+        'mount: 'tree,
+    {
+        tree.children(node)
+            .iter()
+            .copied()
+            .filter(move |&child| self.is_live_node(child))
+    }
+
+    fn part(self, node: NodeId) -> Option<&'mount str> {
+        match self {
+            Self::Source(mount) => mount.is_live_node(node).then(|| mount.part(node)).flatten(),
+            Self::Bundle(mount) => mount.live_part(node),
+        }
+    }
+
+    fn self_part(self, node: NodeId) -> Option<&'mount str> {
+        match self {
+            Self::Source(mount) => mount.self_part(node),
+            Self::Bundle(mount) => mount.live_self_part(node),
+        }
+    }
+
+    pub(crate) fn active_prop(
+        self,
+        store: &DataStore,
+        node: NodeId,
+        prop: &str,
+    ) -> Option<UiValue> {
+        match self {
+            Self::Source(mount) => mount.active_prop(store, node, prop),
+            Self::Bundle(mount) => mount.active_property(store, node, prop).cloned(),
+        }
+    }
+
+    pub(crate) fn write_binding(self, node: NodeId, prop: &str) -> Option<fret_core::WriteBinding> {
+        match self {
+            Self::Source(mount) => mount.write_binding(node, prop),
+            Self::Bundle(mount) => mount.node_write_binding(node, prop),
+        }
+    }
+
+    pub(crate) fn has_authored_prop(self, store: &DataStore, node: NodeId, prop: &str) -> bool {
+        match self {
+            Self::Source(mount) => {
+                mount.property_source(node, prop).is_some()
+                    || mount.active_prop(store, node, prop).is_some()
+            }
+            Self::Bundle(mount) => {
+                mount.has_active_property(node, prop)
+                    || mount.active_property(store, node, prop).is_some()
+            }
+        }
+    }
+
+    pub(crate) fn set_subtree_bindings(
+        self,
+        store: &mut DataStore,
+        node: NodeId,
+        policy: fret_data::patch::SubtreeBindings,
+    ) {
+        match self {
+            Self::Source(mount) => mount.set_subtree_bindings(store, node, policy),
+            Self::Bundle(mount) => mount.set_subtree_bindings(store, node, policy),
+        };
+    }
+
+    pub(crate) fn event_route(
+        self,
+        tree: &UiTree,
+        node: NodeId,
+        event: &EventKind,
+    ) -> Option<EventRoute> {
+        match self {
+            Self::Source(mount) => mount.event_route(tree, node, event),
+            Self::Bundle(mount) => {
+                mount.is_live_node(node).then_some(())?;
+                tree.authored_handler(node, event).map(EventRoute::Authored)
+            }
+        }
+    }
+
+    pub(crate) fn request_route(
+        self,
+        tree: &UiTree,
+        store: &DataStore,
+        node: NodeId,
+        event: &EventKind,
+    ) -> Option<EventRoute> {
+        match self {
+            Self::Source(mount) => mount.request_route(tree, store, node, event),
+            Self::Bundle(mount) => {
+                mount.is_live_node(node).then_some(())?;
+                store
+                    .has_deliverable_event(tree, node, event)
+                    .then(|| tree.authored_handler(node, event).map(EventRoute::Authored))
+                    .flatten()
+            }
+        }
+    }
+
+    pub(crate) fn virtual_row_lease_for_node(
+        self,
+        tree: &UiTree,
+        node: NodeId,
+    ) -> Option<fret_data::patch::VirtualRowLease> {
+        match self {
+            Self::Source(mount) => mount.virtual_row_lease_for_node(tree, node),
+            Self::Bundle(_) => None,
+        }
+    }
+
+    pub(crate) fn virtual_item_key(
+        self,
+        tree: &UiTree,
+        node: NodeId,
+    ) -> Option<&'mount fret_data::patch::VirtualItemKey> {
+        match self {
+            Self::Source(mount) => mount.virtual_item_key(tree, node),
+            Self::Bundle(_) => None,
+        }
+    }
+
+    fn authored_cue(self, store: &DataStore, node: NodeId) -> Option<fret_core::input::CueSpec> {
+        match self {
+            Self::Source(mount) => mount.authored_cue(store, node),
+            Self::Bundle(mount) => mount.authored_cue(store, node),
+        }
+    }
+
+    fn decorators(self) -> &'mount [DecoratorAttachment] {
+        match self {
+            Self::Source(mount) => mount.decorator_attachments(),
+            Self::Bundle(mount) => mount.decorator_attachments(),
+        }
+    }
+
+    fn has_controller_output(self, node: NodeId, name: &str) -> bool {
+        match self {
+            Self::Source(mount) => mount.has_controller_output(node, name),
+            Self::Bundle(mount) => mount.has_controller_output(node, name),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,13 +521,19 @@ pub struct BaseRuntime {
     owner: Option<(TreeId, StoreId)>,
     seat_scopes: FxHashMap<InstanceId, input::SeatScopes>,
     owned_seat_scopes: FxHashMap<SeatId, OccupantId>,
+    seat_scope_candidates: FxHashMap<SeatId, OccupantId>,
     projector: Option<ControlProjector>,
     controls: SlotMap<ControlId, ControlState>,
     roots: FxHashMap<NodeId, ControlId>,
     mount_controls: FxHashMap<InstanceId, MountedControls>,
+    publication_deltas: SmallVec<[(InstanceId, MountDelta); 4]>,
     pending_value_outputs: FxHashMap<InstanceId, FxHashSet<ControlId>>,
+    value_output_work: Vec<ControlId>,
+    value_output_seen: FxHashSet<ControlId>,
+    affected_controls: Vec<ControlId>,
     owners: FxHashMap<NodeId, PartOwner>,
     decorators: FxHashMap<NodeId, SmallVec<[ControlId; 2]>>,
+    decorator_attachments: Vec<DecoratorAttachment>,
     frame: u64,
     last_frame_epoch: Option<(TreeId, u64)>,
     unassigned_row_sources: FxHashSet<PathId>,
@@ -300,15 +547,19 @@ pub struct BaseRuntime {
     timed: timers::TimedControls,
     spring_loads: FxHashMap<NodeId, ControlId>,
     paused_toasts: FxHashSet<ControlId>,
+    toast_grids: FxHashSet<ControlId>,
     autoplay_carousels: FxHashSet<ControlId>,
     indicators: FxHashSet<ControlId>,
     anchored_overlays: FxHashSet<ControlId>,
+    pub(crate) floating: crate::overlay::FloatingTree,
     tabs_count: usize,
     tabs_lifecycle: FxHashSet<ControlId>,
     tab_close_width_locks: FxHashMap<ControlId, InputDeviceId>,
     tab_close_presses: FxHashMap<(NodeId, PointerContact), tabs::MiddleTabPress>,
     radials: FxHashMap<PointerContact, ControlId>,
     radial_aims: FxHashMap<(NodeId, SeatId), SmallVec<[ControlId; 1]>>,
+    pub(crate) defer_typewriter_wakes: bool,
+    pub(crate) deferred_typewriter_wakes: SmallVec<[NodeId; 2]>,
     radial_triggers: FxHashMap<(SeatId, fret_core::input::GamepadAxis), menus::RadialTriggerPress>,
     picked_transfers: FxHashSet<ControlId>,
     menu_key_entries: FxHashMap<(NodeId, SeatId), menus::MenuKeyEntry>,
@@ -322,7 +573,9 @@ pub struct BaseRuntime {
     ranges: FxHashSet<ControlId>,
     tree_views: FxHashSet<ControlId>,
     menu_radio_groups: FxHashMap<menus::RadioGroupId, menus::RadioGroup>,
+    authored_read_only: FxHashSet<NodeId>,
     delta: BaseDelta,
+    authored_cues: FxHashMap<ControlId, (OccupantId, fret_core::CueTrigger)>,
 }
 
 impl BaseRuntime {
@@ -405,37 +658,308 @@ impl BaseRuntime {
                 "base controls require a live change-tracked mount in this tree and store",
             ));
         }
-        for descriptor in mount.module().custom_tags() {
-            if let Some(expected) = CONTROL_TAGS.iter().find(|tag| tag.tag == descriptor.tag)
-                && !descriptor.is_compatible_with(expected)
-            {
-                return Err(BlueprintError::new(
-                    Default::default(),
-                    format!(
-                        "conflicting built-in control descriptor for `{}`",
-                        descriptor.tag
-                    ),
-                ));
-            }
+        if let Some(tag) = conflicting_control_tag(mount.module().custom_tags()) {
+            return Err(BlueprintError::new(
+                Default::default(),
+                format!("conflicting built-in control descriptor for `{tag}`"),
+            ));
         }
-        self.owner = Some((tree.id(), store.id()));
         for source in self.unassigned_row_sources.drain() {
             store.register_transactional_row_source(mount, source);
         }
+        self.attach_controls(tree, store, ControlMount::Source(mount), mount.live_nodes());
+        mount.observe_pending_spawns(store);
+        Ok(())
+    }
+
+    /// Attaches the built-in controllers admitted by a live, verified App mount.
+    /// Enable property capture at mount time to retain authored properties on parts.
+    /// The mount's pending delta remains available to other consumers.
+    pub fn attach_bundle(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &MountedBundle,
+    ) -> Result<(), BundleError> {
+        self.check_bundle_owner(tree, store, mount)?;
+        if conflicting_control_tag(mount.registered_tags()).is_some() {
+            return Err(BundleError::Mount {
+                code: "E205",
+                message: "conflicting built-in control descriptor",
+            });
+        }
+        self.attach_controls(tree, store, ControlMount::Bundle(mount), mount.live_nodes());
+        mount.observe_pending_spawns();
+        self.sync_tabs_mount(ControlMount::Bundle(mount), store, false);
+        Ok(())
+    }
+
+    fn attach_controls(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: ControlMount<'_>,
+        nodes: impl Iterator<Item = NodeId>,
+    ) {
+        self.owner = Some((tree.id(), store.id()));
         self.projector
             .get_or_insert_with(|| ControlProjector::new(tree));
-        let mut spawned: Vec<_> = mount.live_nodes().collect();
-        spawned.sort_unstable();
-        self.reconcile(
+        self.reconcile_controls(
             tree,
             store,
             mount,
             &MountDelta {
-                spawned,
+                spawned: nodes.collect(),
                 ..Default::default()
             },
         );
+    }
+
+    /// Flushes verified bundle bindings and applies their controller delta.
+    pub fn flush_bundle(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBundle,
+    ) -> Result<(), BundleError> {
+        self.retire_bundle_if_root_lost(tree, store, mount)?;
+        if mount.root() == NodeId::default() {
+            return Ok(());
+        }
+        self.check_bundle_owner(tree, store, mount)?;
+        if let Some(pending) = self.pending_value_outputs.get(&mount.root_instance()) {
+            for &id in pending {
+                let Some(control) = self.controls.get(id) else {
+                    continue;
+                };
+                if let Some(port) = control.spec.value_port() {
+                    mount.publish_controller_output(
+                        store,
+                        control.root,
+                        port.name,
+                        control.accepted_value(),
+                    );
+                }
+            }
+        }
+        let instance = mount.root_instance();
+        let force_branch_scan = self.bundle_tabs_pending(store, mount);
+        let presence = mount.flush_with_controllers(
+            tree,
+            store,
+            force_branch_scan,
+            &|node, name| self.retained_controller_output(instance, node, name),
+            |store, candidate, edits| {
+                self.stage_tabs_candidate(
+                    store,
+                    instance,
+                    &candidate,
+                    candidate.bundle_parts(),
+                    edits,
+                );
+            },
+        )?;
+        self.finish_bundle_flush(tree, store, mount, &presence, &[]);
+        if mount.publish_resumed_bindings(tree, store)? {
+            self.sync_bundle_resumption(tree, store, mount);
+        }
         Ok(())
+    }
+
+    pub(super) fn finish_bundle_flush(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBundle,
+        presence: &[NodeId],
+        settlements: &[EditSettlement],
+    ) {
+        self.clear_pending_value_outputs(mount.root_instance());
+        self.sync_mount_closures(tree, store, ControlMount::Bundle(mount), presence);
+        self.reconcile_bundle(tree, store, mount);
+        self.settle_bundle_edits(tree, store, mount, settlements);
+        self.sync_tabs_mount(ControlMount::Bundle(mount), store, true);
+    }
+
+    fn sync_bundle_resumption(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBundle,
+    ) {
+        let presence = mount.take_presence_changes();
+        self.sync_mount_closures(tree, store, ControlMount::Bundle(mount), &presence);
+        self.reconcile_bundle(tree, store, mount);
+    }
+
+    fn bundle_tabs_pending(&self, store: &DataStore, mount: &MountedBundle) -> bool {
+        let instance = mount.root_instance();
+        let mut tabs_dirty = self.tabs_lifecycle.iter().any(|&id| {
+            self.control_owned_by(id, instance)
+                && matches!(&self.controls[id].behavior, Behavior::Tabs(tabs)
+                    if tabs.lifecycle == fret_core::behaviors::KeepLifecycle::Destroy)
+        });
+        if self.tabs_count != 0 && !tabs_dirty {
+            mount.visit_pending_control_bindings(
+                store,
+                |node, _| {
+                    self.mount_control(instance, node)
+                        .or_else(|| self.part_owner(node).map(|owner| owner.control))
+                        .is_some_and(|id| {
+                            self.control_owned_by(id, instance)
+                                && matches!(self.controls[id].behavior, Behavior::Tabs(_))
+                        })
+                },
+                |_| tabs_dirty = true,
+            );
+        }
+        tabs_dirty
+    }
+
+    /// Applies the binary mount's latest committed changes to the attached controllers.
+    pub fn reconcile_bundle(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBundle,
+    ) {
+        if self.owns(tree, store) && self.check_bundle_owner(tree, store, mount).is_ok() {
+            let delta = mount.take_delta();
+            self.reconcile_controls(tree, store, ControlMount::Bundle(mount), &delta);
+            self.floating.refresh(tree);
+            self.retire_stale_edits(tree);
+            self.settle_logical_focus(tree);
+        }
+    }
+
+    /// Applies locally published write receipts to the controllers of this bundle.
+    pub fn settle_bundle_edits(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &MountedBundle,
+        settlements: &[EditSettlement],
+    ) {
+        if !self.owns(tree, store) || self.check_bundle_owner(tree, store, mount).is_err() {
+            return;
+        }
+        for &EditSettlement {
+            tx,
+            occupant,
+            outcome,
+        } in settlements
+        {
+            if !mount.is_live_node(occupant.node) {
+                continue;
+            }
+            if self.settle_collection_open_request(tree, occupant, tx, outcome) {
+                let _ = store.take_edit_settlement_for(occupant, tx);
+                continue;
+            }
+            let Some(id) = self.mount_control(mount.root_instance(), occupant.node) else {
+                if self.settle_native_text_commit(tree, occupant, tx, outcome) {
+                    let _ = store.take_edit_settlement_for(occupant, tx);
+                }
+                continue;
+            };
+            let control = &self.controls[id];
+            let Some(draft) = control.draft.as_ref().filter(|draft| {
+                draft.key.tx == tx.0
+                    && draft.control_occupant == occupant
+                    && control.waiting_for_receipt()
+            }) else {
+                continue;
+            };
+            let _ = store.take_edit_settlement_for(occupant, tx);
+            let key = draft.key;
+            if matches!(outcome, SettlementOutcome::Retired)
+                || !draft.matches_nodes(tree, occupant.node)
+            {
+                self.cancel_edit(tree, id, true, ChangeReason::CaptureLost);
+                self.project(tree, id);
+                continue;
+            }
+            let outcome = match outcome {
+                SettlementOutcome::Applied { revision } => {
+                    let canonical = if let Some(property) = draft.readback_prop {
+                        mount.active_property(store, occupant.node, property)
+                    } else {
+                        control
+                            .port
+                            .read_path()
+                            .and_then(|path| store.public_value(path))
+                    };
+                    crate::WriteOutcome::Accepted {
+                        canonical: canonical
+                            .or_else(|| control.logical_draft())
+                            .cloned()
+                            .unwrap_or_default(),
+                        revision: control.port.revision(store).unwrap_or(revision),
+                    }
+                }
+                _ => crate::WriteOutcome::Rejected(crate::WriteRejection {
+                    code: "publication-write".into(),
+                    message: "The write did not settle in this publication".into(),
+                }),
+            };
+            self.acknowledge_write(tree, store, key, outcome);
+        }
+    }
+
+    /// Removes a verified App and retires the controllers attached to its nodes.
+    pub fn unmount_bundle(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: MountedBundle,
+    ) -> Result<(), BundleError> {
+        self.check_bundle_owner_identity(tree, store, &mount)?;
+        let instance = mount.root_instance();
+        for node in mount.live_nodes() {
+            self.authored_read_only.remove(&node);
+        }
+        mount.unmount(tree, store)?;
+        self.finish_bundle_retirement(tree, store, instance);
+        Ok(())
+    }
+
+    /// Releases a direct bundle and its controls once an enclosing subtree removes its root.
+    pub fn retire_bundle_if_root_lost(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBundle,
+    ) -> Result<bool, BundleError> {
+        self.check_bundle_owner_identity(tree, store, mount)?;
+        let retired = mount.retire_if_root_lost(tree, store)?;
+        if mount.root() == NodeId::default() {
+            self.reconcile_retired_bundle(tree, store, mount);
+        }
+        Ok(retired)
+    }
+
+    pub(super) fn reconcile_retired_bundle(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBundle,
+    ) {
+        for node in mount.take_delta().removed {
+            self.authored_read_only.remove(&node);
+        }
+        self.finish_bundle_retirement(tree, store, mount.root_instance());
+    }
+
+    fn finish_bundle_retirement(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        instance: InstanceId,
+    ) {
+        self.retire_seat_scopes(tree, instance);
+        let mut removed = SmallVec::new();
+        self.retire_mounted_controls(tree, store, instance, &mut removed);
+        self.publish_parts(removed, SmallVec::new());
     }
 
     /// Rejects an invalid source candidate before the retained tree or attachment is changed.
@@ -456,14 +980,12 @@ impl BaseRuntime {
         store: &mut DataStore,
         mount: &mut MountedBlueprint,
         blueprint: UiBlueprint,
-        mut receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
+        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
     ) -> Result<(), BlueprintError> {
         self.check_owner(tree, store)?;
         let mut publication = value_outputs::BasePublication::new(self);
         store.reload_mount_with(tree, mount, blueprint, &mut publication)?;
-        if let Some(delta) = publication.take_delta(mount) {
-            receive(tree, store, mount, &delta);
-        }
+        publication.finish_flush(tree, store, std::iter::once(&*mount), receive);
         Ok(())
     }
 
@@ -484,16 +1006,12 @@ impl BaseRuntime {
         tree: &mut UiTree,
         store: &mut DataStore,
         mount: &mut MountedBlueprint,
-        mut receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
+        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
     ) -> Result<(), BlueprintError> {
         self.check_owner(tree, store)?;
         let mut publication = value_outputs::BasePublication::new(self);
         store.publish_mounts_with(tree, [&mut *mount], None, false, &mut publication)?;
-        if let Some(delta) = publication.take_delta(mount)
-            && delta != MountDelta::default()
-        {
-            receive(tree, store, mount, &delta);
-        }
+        publication.finish_flush(tree, store, std::iter::once(&*mount), receive);
         Ok(())
     }
 
@@ -504,15 +1022,26 @@ impl BaseRuntime {
         mount: &MountedBlueprint,
         nodes: &[NodeId],
     ) {
+        self.sync_mount_closures(tree, store, ControlMount::Source(mount), nodes);
+    }
+
+    fn sync_mount_closures(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: ControlMount<'_>,
+        nodes: &[NodeId],
+    ) {
         for &node in nodes {
             let Some(id) = self.mount_control(mount.root_instance(), node) else {
                 continue;
             };
             let control = &self.controls[id];
-            if mount
-                .presence_value(store, node)
-                .and_then(|value| value.as_bool())
-                != Some(false)
+            let presence = match mount {
+                ControlMount::Source(mount) => mount.presence_value(store, node),
+                ControlMount::Bundle(mount) => mount.presence_value(store, node),
+            };
+            if presence.and_then(|value| value.as_bool()) != Some(false)
                 || !control
                     .part(registry::CONTENT)
                     .is_some_and(|content| tree.layers().contains(content))
@@ -521,7 +1050,7 @@ impl BaseRuntime {
             }
             match control.behavior {
                 Behavior::Layers(_) | Behavior::Menus(_) => {
-                    self.sync_port(tree, store, mount, id, false);
+                    self.sync_port(tree, store, mount, id, false, false);
                     self.project(tree, id);
                 }
                 Behavior::Collection(_) => self.begin_controlled_collection_exit(tree, id),
@@ -598,9 +1127,17 @@ impl BaseRuntime {
             .get(&node)
             .map_or(&[], |decorators| decorators.as_slice())
     }
+    /// Returns the active authored attachments between decorator and primary nodes.
+    pub fn decorator_attachments(&self) -> &[DecoratorAttachment] {
+        &self.decorator_attachments
+    }
     /// Returns the primary controller and part role indexed for the node.
     pub fn part_owner(&self, node: NodeId) -> Option<PartOwner> {
-        self.owners.get(&node).copied()
+        self.owners.get(&node).copied().or_else(|| {
+            let control = self.control(node)?;
+            let part = self.controls[control].self_part?;
+            Some(PartOwner { control, part })
+        })
     }
     /// Drains accumulated controller changes since the last drain.
     pub fn take_delta(&mut self) -> BaseDelta {
@@ -627,6 +1164,16 @@ impl BaseRuntime {
         if !self.owns(tree, store) || mount.tree_id() != tree.id() {
             return;
         }
+        self.reconcile_controls(tree, store, ControlMount::Source(mount), delta);
+    }
+
+    fn reconcile_controls(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: ControlMount<'_>,
+        delta: &MountDelta,
+    ) {
         let mut candidates: SmallVec<[_; 8]> = delta
             .spawned
             .iter()
@@ -635,15 +1182,19 @@ impl BaseRuntime {
             .filter(|&node| mount.is_live_node(node))
             .collect();
         let first_descendant = candidates.len();
-        let mut affected = SmallVec::<[ControlId; 8]>::new();
+        let mut affected = std::mem::take(&mut self.affected_controls);
         let mut parts_dirty = FxHashSet::default();
         let mut removed = SmallVec::<[PartBinding; 8]>::new();
         let mut added = SmallVec::<[PartBinding; 8]>::new();
         let instance = mount.root_instance();
         self.sync_seat_scopes(tree, store, mount, delta);
+        let source = match mount {
+            ControlMount::Source(source) => Some(source),
+            ControlMount::Bundle(_) => None,
+        };
         for &node in delta.removed.iter().chain(&delta.parts_changed) {
             if let Some(id) = self.mount_control(instance, node) {
-                let current = mounted_spec(mount, node);
+                let current = mount.spec(node);
                 if current.is_none_or(|spec| spec.kind != self.controls[id].spec.kind)
                     || tree.kind(node).is_none()
                 {
@@ -652,71 +1203,87 @@ impl BaseRuntime {
                         controls.attached.remove(&id);
                     }
                     self.retire(tree, store, id, &mut removed);
-                    candidates.extend(owned_children(tree, mount, node));
+                    candidates.extend(mount.children(tree, node));
                 }
             }
         }
         if mount.root() == NodeId::default() {
-            self.pending_value_outputs.remove(&instance);
+            self.retire_mounted_controls(tree, store, instance, &mut removed);
         }
-        if mount.root() == NodeId::default()
-            && let Some(controls) = self.mount_controls.remove(&instance)
+        let module = source.map(MountedBlueprint::module);
+        let mut module_changed = false;
+        if let Some(module) = module
+            && let Some(controls) = self.mount_controls.get_mut(&instance)
+            && controls.module.as_ref().map(Weak::as_ptr) != Some(Arc::as_ptr(module))
         {
-            // An observer may already have drained the mount's final delta.
-            let mut controls: SmallVec<[_; 8]> = controls.ids.into_iter().collect();
-            controls.sort_unstable();
-            for id in controls {
-                self.retire(tree, store, id, &mut removed);
-            }
-        }
-        if let Some(controls) = self.mount_controls.get_mut(&instance)
-            && controls.module.as_ptr() != Arc::as_ptr(mount.module())
-        {
-            controls.module = Arc::downgrade(mount.module());
-            affected.extend(
-                controls
-                    .ids
-                    .iter()
-                    .copied()
-                    .filter(|&id| matches!(self.controls[id].behavior, Behavior::TreeView(_))),
-            );
+            module_changed = true;
+            controls.module = Some(Arc::downgrade(module));
+            // Reload can rebind a contract while leaving its evaluated properties equal.
+            affected.extend(controls.ids.iter().copied());
         }
         for &node in &delta.parts_changed {
-            if self.control(node).is_none() && mounted_spec(mount, node).is_some() {
-                candidates.extend(owned_children(tree, mount, node));
+            if self.control(node).is_none() && mount.spec(node).is_some() {
+                candidates.extend(mount.children(tree, node));
             }
         }
         let mut index = first_descendant;
         while let Some(&node) = candidates.get(index) {
-            candidates.extend(owned_children(tree, mount, node));
+            candidates.extend(mount.children(tree, node));
             index += 1;
         }
         candidates.sort_unstable();
         candidates.dedup();
         for &node in &candidates {
-            if let Some(spec) = mounted_spec(mount, node).filter(|_| tree.kind(node).is_some()) {
+            if let Some(spec) = mount.spec(node).filter(|_| tree.kind(node).is_some()) {
+                let previous = self.mount_control(instance, node);
                 let id = self.ensure_control(node, spec, instance);
+                let self_part = mount
+                    .self_part(node)
+                    .and_then(|name| spec.parts.iter().find(|part| part.name == name))
+                    .map(|part| part.id());
+                if previous == Some(id) && self.controls[id].self_part != self_part {
+                    if !delta.sessions_reset.contains(&node) {
+                        self.retire_control_lifecycle(
+                            tree,
+                            store,
+                            id,
+                            LifecycleRetire::SessionReset,
+                        );
+                        tree.reset_interactive_state(node);
+                    }
+                    if let Some(projector) = &self.projector {
+                        projector.clear(tree, node);
+                    }
+                    tree.set_strict_pointer_tap(node, false);
+                }
+                self.controls[id].self_part = self_part;
                 self.mount_controls
                     .entry(instance)
                     .or_insert_with(|| MountedControls {
-                        module: Arc::downgrade(mount.module()),
+                        module: module.map(Arc::downgrade),
                         ids: FxHashSet::default(),
                         attached: FxHashSet::default(),
+                        delta: MountDelta::default(),
                     })
                     .ids
                     .insert(id);
+                self.value_output_work.reserve(self.controls.len());
+                self.value_output_seen.reserve(self.controls.len());
                 affected.push(id);
             }
         }
         for node in delta.removed.iter().copied().chain(candidates) {
-            self.delta.part_nodes_visited += 1;
-            let previous = self.part_owner(node);
+            let previous = self.owners.get(&node).copied();
             if previous.is_some_and(|owner| !self.control_owned_by(owner.control, instance)) {
                 continue;
             }
-            let part = mount.is_live_node(node).then(|| mount.part(node)).flatten();
+            let part = mount.part(node);
+            self.delta.part_nodes_visited += 1;
+            if part.is_none() && previous.is_none() {
+                continue;
+            }
             let next = part.and_then(|name| {
-                let control = self.mount_control(instance, boundary(tree, mount, node)?)?;
+                let control = self.mount_control(instance, mount.boundary(tree, node)?)?;
                 let part = self.controls[control]
                     .spec
                     .parts
@@ -729,7 +1296,8 @@ impl BaseRuntime {
                 continue;
             }
             if let Some(owner) = previous {
-                self.detach_part(tree, node, owner);
+                let exiting = !mount.is_live_node(node) && tree.is_exiting_snapshot(node);
+                self.detach_part(tree, node, owner, exiting);
                 parts_dirty.insert(owner.control);
                 removed.push(PartBinding { node, owner });
             }
@@ -751,9 +1319,26 @@ impl BaseRuntime {
         for &node in &delta.reordered {
             if let Some(id) = self
                 .mount_control(instance, node)
-                .or_else(|| self.mount_control(instance, boundary(tree, mount, node)?))
+                .or_else(|| self.mount_control(instance, mount.boundary(tree, node)?))
             {
                 parts_dirty.insert(id);
+            }
+        }
+        for node in &delta.removed {
+            self.authored_read_only.remove(node);
+        }
+        for &node in delta.spawned.iter().chain(&delta.props_changed) {
+            let read_only = mount
+                .active_prop(store, node, "read-only")
+                .and_then(|value| value.as_bool())
+                == Some(true);
+            let changed = if read_only {
+                self.authored_read_only.insert(node)
+            } else {
+                self.authored_read_only.remove(&node)
+            };
+            if changed {
+                tree.set_pseudo_state(node, PseudoState::READ_ONLY, read_only);
             }
         }
         for &node in delta.dirty_parents.iter().chain(&delta.spawned) {
@@ -825,13 +1410,25 @@ impl BaseRuntime {
         affected.extend(self.controls_with_readbacks.iter().copied().filter(|&id| {
             self.control_owned_by(id, instance) && self.controls[id].port.writes_locally(store)
         }));
-        if (!delta.props_changed.is_empty() || !delta.spawned.is_empty() || !parts_dirty.is_empty())
+        affected.extend(self.ranges.iter().copied().filter(|&id| {
+            self.control_owned_by(id, instance)
+                && matches!(
+                    &self.controls[id].behavior,
+                    Behavior::Range(range) if range.split_layout_stale(tree)
+                )
+        }));
+        if (!delta.props_changed.is_empty()
+            || !delta.spawned.is_empty()
+            || !delta.removed.is_empty()
+            || !delta.parts_changed.is_empty()
+            || !delta.sessions_reset.is_empty()
+            || !parts_dirty.is_empty())
             && self.mount_controls.get(&instance).is_some_and(|mounted| {
-                !mount.decorator_attachments().is_empty() || !mounted.attached.is_empty()
+                !mount.decorators().is_empty() || !mounted.attached.is_empty()
             })
         {
             let edges = mount
-                .decorator_attachments()
+                .decorators()
                 .iter()
                 .filter_map(|edge| {
                     let id = self.mount_control(instance, edge.decorator)?;
@@ -844,11 +1441,18 @@ impl BaseRuntime {
                                 .unwrap_or(primary.root)
                         })
                         .unwrap_or(edge.primary);
-                    tree.kind(node)
-                        .is_some()
-                        .then_some((id, (node, edge.route.clone())))
+                    tree.kind(node).is_some().then_some((id, (node, edge)))
                 })
                 .collect::<FxHashMap<_, _>>();
+            self.decorator_attachments.retain(|edge| {
+                self.roots
+                    .get(&edge.decorator)
+                    .is_some_and(|&id| self.controls[id].mount_instance != Some(instance))
+            });
+            self.decorator_attachments
+                .extend(edges.values().map(|(_, edge)| (*edge).clone()));
+            self.decorator_attachments
+                .sort_unstable_by_key(|edge| edge.decorator);
             if let Some(mounted) = self.mount_controls.get_mut(&instance) {
                 let mut changed: SmallVec<[ControlId; 8]> = mounted.attached.drain().collect();
                 mounted.attached.extend(edges.keys().copied());
@@ -860,7 +1464,7 @@ impl BaseRuntime {
                     let next = edges.get(&id);
                     let old = control.decorator_anchor;
                     let anchor = next.map(|(node, _)| *node);
-                    let route = next.and_then(|(_, route)| route.as_ref());
+                    let route = next.and_then(|(_, edge)| edge.route.as_ref());
                     if old == anchor && control.decorator_route.as_ref() == route {
                         continue;
                     }
@@ -905,11 +1509,37 @@ impl BaseRuntime {
         }
         affected.sort_unstable();
         affected.dedup();
-        for id in affected {
+        for id in affected.drain(..) {
             let Some(control) = self.controls.get_mut(id) else {
                 continue;
             };
             let root = control.root;
+            let cue_target = match control.spec.kind {
+                crate::ControlKind::Button | crate::ControlKind::HoldButton => Some((
+                    control.part(registry::TRIGGER).unwrap_or(root),
+                    fret_core::CueTrigger::Click,
+                )),
+                crate::ControlKind::Form => control
+                    .part(registry::TRIGGER)
+                    .map(|trigger| (trigger, fret_core::CueTrigger::Click)),
+                crate::ControlKind::RadialMenu => Some((root, fret_core::CueTrigger::ValueChange)),
+                _ => None,
+            };
+            if let Some((target, trigger)) = cue_target {
+                let next = tree
+                    .occupant_id(target)
+                    .zip(mount.authored_cue(store, root));
+                if let Some((old, old_trigger)) = self.authored_cues.remove(&id)
+                    && next.as_ref().is_none_or(|(target, _)| *target != old)
+                    && tree.kind(old.node).is_some()
+                {
+                    tree.set_cue(old.node, old_trigger, None);
+                }
+                if let Some((target, cue)) = next {
+                    tree.set_cue(target.node, trigger, Some(cue));
+                    self.authored_cues.insert(id, (target, trigger));
+                }
+            }
             control.has_value_output = control
                 .spec
                 .value_port()
@@ -935,12 +1565,45 @@ impl BaseRuntime {
                         }),
                 );
             }
+            let metadata = control.spec.metadata;
+            let coercions = metadata.coercions.iter().chain(metadata.scalar_coercions);
             control.behavior.configure(
-                |prop| mount.active_prop(store, root, prop).unwrap_or_default(),
+                |prop| {
+                    let active = |name| mount.active_prop(store, root, name);
+                    if let Some(coercion) = coercions.clone().find(|entry| entry.runtime == prop)
+                        && let Some(value) = active(coercion.property)
+                    {
+                        use fret_core::layout::Length;
+                        use fret_data::schema::PropertyCoercion;
+
+                        let value = match (coercion.conversion, value) {
+                            (PropertyCoercion::LengthPxToF64, UiValue::Length(Length::Px(px))) => {
+                                UiValue::F64(f64::from(px))
+                            }
+                            (_, value) => value,
+                        };
+                        return value;
+                    }
+                    active(prop).unwrap_or_default()
+                },
                 self.timed.now(tree),
             );
             if let Behavior::Tabs(tabs) = &mut control.behavior {
-                tabs.sync_parts(tree, root, mount, store, &control.parts);
+                let mut sync = |source: &MountedBlueprint| {
+                    tabs.sync_parts(tree, root, source, store, &control.parts)
+                };
+                match mount {
+                    ControlMount::Source(source) => sync(source),
+                    ControlMount::Bundle(bundle) => MountedBlueprint::with_bundle_control_inputs(
+                        tree,
+                        store,
+                        bundle,
+                        root,
+                        control.parts.iter().map(|part| part.node),
+                        &["closable", "dirty", "tab-index", "disabled"],
+                        sync,
+                    ),
+                }
                 self.tab_close_presses.retain(|_, press| {
                     press.control != id
                         || tabs.tabs.iter().any(|tab| {
@@ -975,13 +1638,28 @@ impl BaseRuntime {
                     self.ranges.insert(id);
                     self.sync_range_parts(tree, id);
                 }
-                Behavior::Collection(_) => self.configure_collection_parts(tree, store, mount, id),
-                Behavior::Layers(_) => self.configure_layer_parts(tree, store, mount, id),
-                Behavior::TreeView(_) => self.reconcile_tree_view(tree, store, mount, id),
                 Behavior::SlotTransfer(_) => slot_transfer::SlotTransfer::reconcile(control, tree),
                 _ => {}
             }
-            self.sync_port(tree, store, mount, id, delta.sessions_reset.contains(&root));
+            let session_reset = delta.sessions_reset.contains(&root);
+            match self.controls[id].behavior {
+                Behavior::Collection(_) => self.configure_collection_parts(tree, store, mount, id),
+                Behavior::Layers(_) => self.configure_layer_parts(tree, store, mount, id),
+                Behavior::TreeView(_) => {
+                    if let ControlMount::Source(source) = mount {
+                        self.reconcile_tree_view(tree, store, source, id);
+                    }
+                }
+                _ => {}
+            }
+            self.sync_port(
+                tree,
+                store,
+                mount,
+                id,
+                session_reset,
+                source.is_some() && !module_changed,
+            );
             self.settle_collection_reveals(tree, store, id);
             self.sync_menu_radio(tree, store, id, false);
             self.queue_value_output(id);
@@ -991,8 +1669,12 @@ impl BaseRuntime {
                 self.settle_unavailable_hover(tree, store, id);
             }
         }
+        if affected.capacity() > self.affected_controls.capacity() {
+            self.affected_controls = affected;
+        }
         self.sync_changed_tab_panels(tree, delta);
         self.resume_delegated_menu_closes(tree, store);
+        self.sync_open_menus(tree, Some(instance));
     }
 
     pub(crate) fn check_owner(
@@ -1007,6 +1689,30 @@ impl BaseRuntime {
             ));
         }
         Ok(())
+    }
+
+    fn check_bundle_owner(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        mount: &MountedBundle,
+    ) -> Result<(), BundleError> {
+        self.check_bundle_owner_identity(tree, store, mount)?;
+        mount.check_control_owner(tree, store)
+    }
+
+    fn check_bundle_owner_identity(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        mount: &MountedBundle,
+    ) -> Result<(), BundleError> {
+        self.check_owner(tree, store)
+            .map_err(|_| BundleError::Mount {
+                code: "E609",
+                message: "base runtime belongs to a different tree or store",
+            })?;
+        mount.check_owner_identity(tree, store)
     }
 
     fn owns(&self, tree: &UiTree, store: &DataStore) -> bool {
@@ -1038,6 +1744,7 @@ impl BaseRuntime {
                 mount_instance: Some(instance),
                 value_state: PortValueState::new(id),
                 parts: SmallVec::new(),
+                self_part: None,
                 behavior: Behavior::new(spec.kind),
                 keys: FxHashMap::default(),
                 decorator_anchor: None,
@@ -1052,7 +1759,7 @@ impl BaseRuntime {
         })
     }
 
-    fn detach_part(&mut self, tree: &mut UiTree, node: NodeId, owner: PartOwner) {
+    fn detach_part(&mut self, tree: &mut UiTree, node: NodeId, owner: PartOwner, exiting: bool) {
         if self.controls[owner.control]
             .draft
             .as_ref()
@@ -1079,10 +1786,12 @@ impl BaseRuntime {
             disclosure.keys.remove(&node);
         } else if let Behavior::SlotTransfer(transfer) = &mut control.behavior {
             transfer.keys.remove(&node);
+        } else if let Behavior::Range(range) = &mut control.behavior {
+            range.clear_part_layout(tree, owner.part);
         }
         self.owners.remove(&node);
         if let Some(projector) = &self.projector {
-            projector.clear(tree, node);
+            projector.clear_part(tree, node, exiting);
         }
     }
 
@@ -1118,7 +1827,7 @@ impl BaseRuntime {
                     if self.scrubs.get(&contact) == Some(&id) {
                         self.scrubs.remove(&contact);
                     }
-                    tree.cancel_gesture_candidate(press.gesture, press.candidate);
+                    press.cancel(tree);
                 }
                 true
             }
@@ -1130,7 +1839,8 @@ impl BaseRuntime {
                 self.retire_form(tree, id);
                 false
             }
-            Behavior::Range(_) => {
+            Behavior::Range(range) => {
+                range.clear_layout(tree);
                 if !reset {
                     self.ranges.remove(&id);
                 }
@@ -1150,12 +1860,12 @@ impl BaseRuntime {
                 spec.metadata.reset.is_some()
             }
             Behavior::Menus(_) => {
-                self.retire_menus(tree, id);
+                self.retire_menus(tree, id, mode);
                 if spec.kind == crate::ControlKind::RadialMenu {
                     self.radials.retain(|_, owner| *owner != id);
                 }
                 self.reconcile_menu_pointer_focus(tree);
-                true
+                false
             }
             Behavior::Layers(_) => {
                 self.retire_layers(tree, id);
@@ -1211,9 +1921,6 @@ impl BaseRuntime {
                 && let Some(pending) = self.pending_value_outputs.get_mut(&instance)
             {
                 pending.remove(&id);
-                if pending.is_empty() {
-                    self.pending_value_outputs.remove(&instance);
-                }
             }
         }
     }
@@ -1226,9 +1933,18 @@ impl BaseRuntime {
         removed: &mut SmallVec<[PartBinding; 8]>,
     ) {
         self.retire_control_lifecycle(tree, store, id, LifecycleRetire::Unmount);
+        if let Some((target, trigger)) = self.authored_cues.remove(&id)
+            && tree.kind(target.node).is_some()
+        {
+            tree.set_cue(target.node, trigger, None);
+        }
         self.picked_transfers.remove(&id);
         let control = self.controls.remove(id).expect("attached control");
         self.roots.remove(&control.root);
+        if control.decorator_anchor.is_some() {
+            self.decorator_attachments
+                .retain(|edge| edge.decorator != control.root);
+        }
         if let Some(node) = control.decorator_anchor
             && let Some(decorators) = self.decorators.get_mut(&node)
         {
@@ -1252,6 +1968,9 @@ impl BaseRuntime {
         if let Some(projector) = &self.projector {
             projector.clear(tree, control.root);
         }
+        if control.self_part.is_some() {
+            tree.set_strict_pointer_tap(control.root, false);
+        }
         for binding in control.parts {
             self.owners.remove(&binding.node);
             if matches!(control.behavior, Behavior::Tabs(_)) {
@@ -1261,6 +1980,23 @@ impl BaseRuntime {
                 projector.clear(tree, binding.node);
             }
             removed.push(binding);
+        }
+    }
+
+    fn retire_mounted_controls(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        instance: InstanceId,
+        removed: &mut SmallVec<[PartBinding; 8]>,
+    ) {
+        self.pending_value_outputs.remove(&instance);
+        if let Some(controls) = self.mount_controls.remove(&instance) {
+            let mut ids: SmallVec<[_; 8]> = controls.ids.into_iter().collect();
+            ids.sort_unstable();
+            for id in ids {
+                self.retire(tree, store, id, removed);
+            }
         }
     }
 
@@ -1298,12 +2034,14 @@ impl BaseRuntime {
         &mut self,
         tree: &UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: ControlMount<'_>,
         node: NodeId,
         owner: PartOwner,
     ) -> bool {
         let control = &mut self.controls[owner.control];
-        let value = mount.active_prop(store, node, "item-key");
+        let value = mount
+            .active_prop(store, node, "item-key")
+            .or_else(|| mount.active_prop(store, node, "key"));
         let typed_keys = match &mut control.behavior {
             Behavior::Tabs(tabs) => Some(&mut tabs.keys),
             Behavior::Choices(choices) => Some(&mut choices.keys),
@@ -1432,6 +2170,17 @@ impl BaseRuntime {
         frame: u64,
         elapsed: Duration,
     ) {
+        self.advance_with_motion_preference(tree, store, frame, elapsed, tree.reduced_motion());
+    }
+
+    pub(crate) fn advance_with_motion_preference(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        frame: u64,
+        elapsed: Duration,
+        reduced_motion: bool,
+    ) {
         if self.owner.is_none() {
             self.frame = self.frame.max(frame);
             return;
@@ -1445,8 +2194,7 @@ impl BaseRuntime {
         input_capture::InputCapture::advance(self, tree);
         slot_transfer::SlotTransfer::advance(self, tree);
         self.reconcile_number_step_holds(tree);
-        self.advance_menu_corridors(tree);
-        self.reconcile_pending_layer_hover(tree);
+        self.settle_floating_hover(tree, store);
         carousel::Carousel::refresh_timers(self, tree);
         let mut active: SmallVec<[_; 8]> = self.timed.iter().copied().collect();
         active.sort_unstable();
@@ -1467,8 +2215,15 @@ impl BaseRuntime {
                 Behavior::Layers(_) => self.advance_layers(tree, store, id, elapsed),
                 Behavior::Feedback(_) => self.advance_feedback(tree, store, id, elapsed),
                 Behavior::TreeView(_) => self.advance_tree_view(tree, store, id, elapsed),
-                Behavior::Carousel(_) | Behavior::Typewriter(_) => {
-                    self.advance_leaf(tree, store, id, elapsed);
+                // Candidate preferences can suppress autoplay while admission is pending.
+                // The live timer and its wake demand are updated when the preference commits.
+                Behavior::Carousel(_) if !reduced_motion => {
+                    carousel::Carousel::advance(self, tree, store, id);
+                }
+                // A preference change may complete the reveal. Wait for admission before
+                // changing the typewriter's progress or queueing its completion.
+                Behavior::Typewriter(_) if reduced_motion == tree.reduced_motion() => {
+                    typewriter::Typewriter::advance(self, tree, id);
                 }
                 _ => {}
             }
@@ -1547,6 +2302,13 @@ impl BaseRuntime {
             tx: tx.0,
         })
     }
+}
+
+fn conflicting_control_tag(tags: &[TagSpec]) -> Option<&'static str> {
+    tags.iter().find_map(|descriptor| {
+        let expected = CONTROL_TAGS.iter().find(|tag| tag.tag == descriptor.tag)?;
+        (!descriptor.is_compatible_with(expected)).then_some(descriptor.tag)
+    })
 }
 
 pub(crate) fn authored_order(
@@ -1673,4 +2435,340 @@ pub(crate) fn next_roving(
             wrap: true,
         },
     )
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+    use fret_core::{
+        InputEvent, KeyStroke, Modifiers,
+        layout::{LayoutPass, ViewportMetrics},
+    };
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    #[test]
+    fn managed_portal_reanchored_to_surface_is_independent_of_old_parent() {
+        use crate::overlay::{FloatingRequest, FloatingTree, layer};
+        use fret_core::{
+            NodeKind,
+            behaviors::{LayerKind, PortalClip, PortalModal, PortalSpec},
+        };
+
+        let mut tree = UiTree::new();
+        let surface = tree.spawn(NodeKind::Box, Default::default());
+        let outside = tree
+            .spawn_child(surface, NodeKind::Box, Default::default())
+            .unwrap();
+        let parent = tree
+            .spawn_child(surface, NodeKind::Box, Default::default())
+            .unwrap();
+        let inside = tree
+            .spawn_child(parent, NodeKind::Box, Default::default())
+            .unwrap();
+        let child = tree
+            .spawn_child(surface, NodeKind::Box, Default::default())
+            .unwrap();
+        let seat = tree.capture_presentation_seat(SeatId::PRIMARY);
+        let mut floating = FloatingTree::default();
+        floating
+            .present(
+                &mut tree,
+                FloatingRequest::new(surface, seat, layer(parent, LayerKind::Popover)),
+            )
+            .unwrap();
+        let host = tree
+            .capture_portal_host(surface, surface, PortalClip::Panel, PortalModal::Local)
+            .unwrap();
+        let declare = |tree: &mut UiTree, anchor| {
+            tree.publish_declarative_portal(
+                surface,
+                child,
+                true,
+                Some(PortalSpec {
+                    host,
+                    seat,
+                    anchor: tree.occupant_id(anchor),
+                    floating: None,
+                    kind: None,
+                    initial_focus: None,
+                    dismiss_on_escape: None,
+                    dismiss_on_backdrop: None,
+                    dismiss_on_blur: None,
+                    dismiss_on_wheel: None,
+                    command: None,
+                }),
+            );
+        };
+        declare(&mut tree, inside);
+        let old = floating
+            .present(
+                &mut tree,
+                FloatingRequest::new(surface, seat, layer(child, LayerKind::Popover)),
+            )
+            .unwrap();
+        assert_eq!(
+            tree.presentation_layer(old).unwrap().parent_layer,
+            Some(parent)
+        );
+        declare(&mut tree, outside);
+        floating.refresh(&mut tree);
+        let new = floating.opening(&tree, child).unwrap();
+        assert_ne!(old, new);
+        assert_eq!(tree.presentation_layer(new).unwrap().parent_layer, None);
+        assert!(floating.close(&mut tree, parent));
+        assert_eq!(floating.opening(&tree, child), Some(new));
+    }
+
+    #[test]
+    fn binary_attachment_observes_controls_removed_before_the_first_flush() {
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+extern readonly visible: Bool
+export component Main() {
+    col {
+        if visible {
+            toggle &toggle(value: false) {
+                frame &trigger(w: 20px, h: 20px) as export part trigger
+            }
+        }
+    }
+}
+"#,
+        )
+        .unwrap();
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let visible = store.path("visible");
+        assert!(store.set(visible, true.into()));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions {
+                    extern_paths: &[visible],
+                    tags: CONTROL_TAGS,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut runtime = BaseRuntime::default();
+        runtime
+            .attach_bundle(&mut tree, &mut store, &mount)
+            .unwrap();
+        let toggle = mount.named_node("toggle").unwrap();
+        let trigger = mount.named_node("trigger").unwrap();
+        let control = runtime.control(toggle).unwrap();
+        assert_eq!(runtime.part_owner(trigger).unwrap().control, control);
+
+        assert!(store.set(visible, false.into()));
+        runtime
+            .flush_bundle(&mut tree, &mut store, &mut mount)
+            .unwrap();
+        assert!(tree.kind(trigger).is_none());
+        assert!(runtime.state(control).is_none());
+        assert!(runtime.part_owner(trigger).is_none());
+    }
+
+    #[test]
+    fn binary_tabs_sync_navigation_and_root_changes_without_property_capture() {
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+extern readonly vertical: Bool
+export component Main() wraps headless::Tabs {
+    tabs &tabs(default_value: "a", orientation: vertical ? "vertical" : "horizontal") {
+        row as export part strip {
+            text &a("A", item_key: "a") as export part tab
+            text &b("B", item_key: "b") as export part tab
+        }
+        frame &panel_a(item_key: "a") as export part panel
+        frame &panel_b(item_key: "b") as export part panel
+    }
+}
+"#,
+        )
+        .unwrap();
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let vertical = store.path("vertical");
+        assert!(store.set(vertical, false.into()));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions {
+                    extern_paths: &[vertical],
+                    tags: CONTROL_TAGS,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut runtime = BaseRuntime::default();
+        runtime
+            .attach_bundle(&mut tree, &mut store, &mount)
+            .unwrap();
+        let root = mount.root();
+        let control = mount.named_node("tabs").unwrap();
+        let control_id = runtime.control(control).unwrap();
+        let a = mount.named_node("a").unwrap();
+        let b = mount.named_node("b").unwrap();
+        let panel_a = mount.named_node("panel_a").unwrap();
+        let panel_b = mount.named_node("panel_b").unwrap();
+        let Behavior::Tabs(tabs) = &runtime.controls[control_id].behavior else {
+            panic!("Tabs")
+        };
+        assert_eq!(tabs.tabs.len(), 2);
+        assert_eq!(tabs.active_panel(), Some(panel_a));
+        assert!(tree.pseudo_state(a).contains(PseudoState::SELECTED));
+        mount.take_delta();
+
+        assert!(store.set(vertical, true.into()));
+        runtime
+            .flush_bundle(&mut tree, &mut store, &mut mount)
+            .unwrap();
+        let Behavior::Tabs(tabs) = &runtime.controls[control_id].behavior else {
+            panic!("Tabs")
+        };
+        assert_eq!(tabs.orientation, Orientation::Vertical);
+        tree.layout(LayoutPass::new(ViewportMetrics::new([240.0, 160.0])));
+        assert!(tree.set_focus_in(root, a));
+        let response = runtime.dispatch(
+            &mut tree,
+            &mut store,
+            root,
+            InputEvent::KeyDown {
+                stroke: KeyStroke::logical(
+                    KeyCode::Arrow(NavDirection::Down),
+                    Modifiers::default(),
+                ),
+                repeat: false,
+            },
+            Default::default(),
+        );
+        assert!(response.consumed);
+        assert_eq!(tree.focused(), Some(b));
+        let Behavior::Tabs(tabs) = &runtime.controls[control_id].behavior else {
+            panic!("Tabs")
+        };
+        assert_eq!(tabs.active_panel(), Some(panel_b));
+        runtime
+            .flush_bundle(&mut tree, &mut store, &mut mount)
+            .unwrap();
+        let allocations = allocation_counter::measure(|| {
+            runtime
+                .flush_bundle(&mut tree, &mut store, &mut mount)
+                .unwrap()
+        });
+        assert_eq!(allocations.bytes_total, 0, "{allocations:?}");
+    }
+
+    #[test]
+    fn binary_destroy_tabs_settle_on_the_first_flush_and_switch_panels() {
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+export component Main() {
+    tabs &tabs(default_value: "a", keep_lifecycle: "destroy") {
+        row &a(item_key: "a") as export part tab
+        row &b(item_key: "b") as export part tab
+        row &panel_a(item_key: "a") as export part panel { text &body_a("A") }
+        row &panel_b(item_key: "b") as export part panel { text &body_b("B") }
+    }
+}
+"#,
+        )
+        .unwrap();
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions {
+                    tags: CONTROL_TAGS,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut base = BaseRuntime::default();
+        let panel_a = mount.named_node("panel_a").unwrap();
+        let panel_b = mount.named_node("panel_b").unwrap();
+        let first_body = tree.occupant_id(tree.children(panel_a)[0]).unwrap();
+        let dormant_body = tree.occupant_id(tree.children(panel_b)[0]).unwrap();
+        base.attach_bundle(&mut tree, &mut store, &mount).unwrap();
+        base.flush_bundle(&mut tree, &mut store, &mut mount)
+            .unwrap();
+        assert!(first_body.is_live_in(&tree));
+        assert!(!dormant_body.is_live_in(&tree));
+        assert!(tree.children(panel_b).is_empty());
+        tree.layout(LayoutPass::new(ViewportMetrics::new([240.0, 160.0])));
+        let root = mount.root();
+        let a = mount.named_node("a").unwrap();
+        let b = mount.named_node("b").unwrap();
+        assert!(tree.set_focus_in(root, a));
+        assert!(
+            base.dispatch(
+                &mut tree,
+                &mut store,
+                root,
+                InputEvent::KeyDown {
+                    stroke: KeyStroke::logical(
+                        KeyCode::Arrow(NavDirection::Right),
+                        Modifiers::default()
+                    ),
+                    repeat: false,
+                },
+                Default::default()
+            )
+            .consumed
+        );
+        assert_eq!(tree.focused(), Some(b));
+        base.flush_bundle(&mut tree, &mut store, &mut mount)
+            .unwrap();
+        assert!(!first_body.is_live_in(&tree));
+        assert!(tree.children(panel_a).is_empty());
+        assert_eq!(
+            tree.text_content(tree.children(panel_b)[0])
+                .unwrap()
+                .as_str(),
+            "B"
+        );
+        let allocations = allocation_counter::measure(|| {
+            base.flush_bundle(&mut tree, &mut store, &mut mount)
+                .unwrap()
+        });
+        assert_eq!(allocations.bytes_total, 0, "{allocations:?}");
+    }
+
+    #[test]
+    fn accordion_checks_evaluated_trigger_and_content_keys() {
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+extern readonly panel_key: String
+export component Main() wraps headless::Accordion {
+    accordion {
+        text("Section", item_key: "section") as export part trigger
+        frame(item_key: panel_key) as export part content
+    }
+}
+"#,
+        )
+        .unwrap();
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let panel_key = store.path("panel_key");
+        let options = BundleMountOptions {
+            extern_paths: &[panel_key],
+            tags: CONTROL_TAGS,
+            ..Default::default()
+        };
+        assert!(store.set(panel_key, "different".into()));
+        assert!(matches!(
+            bundle.mount("Main", &mut tree, &mut store, options),
+            Err(BundleError::ControlPart(_))
+        ));
+        assert!(store.set(panel_key, "section".into()));
+        assert!(bundle.mount("Main", &mut tree, &mut store, options).is_ok());
+    }
 }

@@ -1,9 +1,26 @@
-use super::*;
+use super::{
+    BLUE, FORMAT, GREEN, IDENTITY, RED, SIDE, SURFACE, TARGET, assert_no_upload, at, external,
+    headless_gpu, pipeline, projection, put, quad, read_layers, read_pixels, record_pixels,
+    record_pixels_from_scene, register_solid_material, render_pixels, solid_material,
+    spawn_bounded_child, texture, texture_desc,
+};
+use fret_core::layout::Length;
+use fret_core::paint::{PaintCache, extract_draw_list};
+use fret_core::text::{TextLayoutCache, TextStyle};
+use fret_core::{NodeKind, NodeStyle, UiTree};
 use fret_render::{
     BlendMode, ColorMatrix, Gradient, GradientColorSpace, GradientStop, Icon, IconPath, IconStyle,
     Isolation,
 };
+use fret_render::{
+    ClipShape, Color, Corners, DrawCmd, DrawList, MaterialId, QuadDecoration, Rect, TextureId,
+    UiSurface, font_resolver,
+};
 use fret_wgpu::BackdropSource;
+use fret_wgpu::{
+    BatchBreakReason, ColorTransfer, PassTargetKey, RenderError, UiPassState, WgpuUiRenderer,
+    ortho_projection,
+};
 
 fn group(list: &mut DrawList, opacity: f32, blend_mode: BlendMode, bounds: Rect) {
     list.push(DrawCmd::PushLayer {
@@ -24,30 +41,6 @@ fn blur(bounds: Rect, radius: f32, opacity: f32) -> DrawCmd {
     }
 }
 
-fn read_layers<T: Pod>(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    renderer: &WgpuUiRenderer,
-    state: &mut UiPassState,
-    target: PassTargetKey,
-) -> Vec<T> {
-    let mut encoder = device.create_command_encoder(&Default::default());
-    renderer
-        .prepare_layers(
-            state,
-            &mut encoder,
-            [SIDE; 2],
-            BackdropSource::Clear(wgpu::Color::TRANSPARENT),
-        )
-        .unwrap();
-    let readback = record_pixels(device, &mut encoder, target, None, |pass| {
-        renderer
-            .render_screen(state, &mut fret_wgpu::UiRenderPass::new(pass, [SIDE; 2]))
-            .unwrap();
-    });
-    read_pixels(device, queue.submit([encoder.finish()]), &readback)
-}
-
 fn close_pixel(actual: [u8; 4], expected: [u8; 4]) {
     assert!(
         actual
@@ -56,6 +49,31 @@ fn close_pixel(actual: [u8; 4], expected: [u8; 4]) {
             .all(|(a, b)| a.abs_diff(b) <= 2),
         "pixel {actual:?} differs from {expected:?}"
     );
+}
+
+#[test]
+fn backdrop_draw_calls_include_both_stages_at_every_sample_count_and_inside_layers() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let bounds = Rect::new(16.0, 16.0, 64.0, 64.0);
+    for target in [TARGET, TARGET.with_sample_count(4, &renderer).unwrap()] {
+        for isolated in [false, true] {
+            let mut list = DrawList::new();
+            if isolated {
+                group(&mut list, 1.0, BlendMode::SrcOver, bounds);
+            }
+            list.push(blur(bounds, 4.0, 1.0));
+            if isolated {
+                list.push(DrawCmd::PopLayer);
+            }
+            let stats = renderer
+                .prepare(&mut state, &queue, &list, target, SURFACE)
+                .unwrap();
+            assert_eq!(state.backdrop_count(), 1);
+            assert_eq!(stats.draw_calls, if isolated { 4 } else { 2 });
+        }
+    }
 }
 
 #[test]
@@ -1456,22 +1474,16 @@ fn hdr_white_scale_works_in_rgb10a2_and_optional_float32_targets() {
     assert!((value >> 10 & 1023).abs_diff(256) <= 1);
     assert_eq!(value >> 30, 3);
 
-    let adapter =
-        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();
     let target = PassTargetKey::new(wgpu::TextureFormat::Rgba32Float);
     let features = wgpu::Features::FLOAT32_BLENDABLE;
-    if !adapter.features().contains(features) {
+    let Some((adapter, device, queue)) = super::gpu_harness::isolated_gpu_with_features(features)
+    else {
         assert!(matches!(
             renderer.prepare(&mut state, &queue, &list, target, SURFACE),
             Err(RenderError::UnsupportedColorFormat(_))
         ));
         return;
-    }
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features: features,
-        ..Default::default()
-    }))
-    .unwrap();
+    };
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut state = renderer.create_pass_state();
     renderer
@@ -1681,4 +1693,383 @@ fn color_matrix_with_alpha_bias_stays_clipped_to_nodes_own_clip_path() {
     close_pixel(at(&pixels, 24, 24), [255, 255, 0, 255]);
     // Inside the bounding box but strictly outside the node's triangle clip-path: zero leak.
     assert_eq!(at(&pixels, 70, 70), [0, 0, 0, 0]);
+}
+
+#[test]
+fn enlarged_bucketed_layer_remains_opaque_at_its_content_edges() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let bounds = Rect::new(0.0, 0.0, 17.0, 17.0);
+    let mut list = DrawList::new();
+    list.push(DrawCmd::PushLayer {
+        opacity: 1.0,
+        blend_mode: fret_render::BlendMode::SrcOver,
+        bounds,
+        color_matrix: None,
+    });
+    list.push(quad(bounds, GREEN));
+    list.push(DrawCmd::PopLayer);
+    renderer
+        .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+        .unwrap();
+    let mut encoder = device.create_command_encoder(&Default::default());
+    renderer
+        .prepare_layers(
+            &mut state,
+            &mut encoder,
+            [SIDE; 2],
+            fret_wgpu::BackdropSource::Clear(wgpu::Color::TRANSPARENT),
+        )
+        .unwrap();
+    let _ = queue.submit([encoder.finish()]);
+    let camera = glam::Mat4::from_cols_array_2d(&projection())
+        * glam::Mat4::from_scale(glam::vec3(3.0, 3.0, 1.0));
+    let pixels = render_pixels(
+        &device,
+        &queue,
+        &renderer,
+        &state,
+        [camera.to_cols_array_2d()],
+        (TARGET, None),
+    );
+    assert_eq!(at(&pixels, 50, 25), [0, 255, 0, 255]);
+    assert_eq!(at(&pixels, 25, 50), [0, 255, 0, 255]);
+    assert_eq!(at(&pixels, 51, 51), [0; 4]);
+}
+
+#[test]
+fn clipped_ui_and_backdrop_layers_preserve_engine_scissor_and_blend_state() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let material = register_solid_material(
+        &device,
+        &mut renderer,
+        "@test/scissor-owner",
+        TARGET,
+        false,
+        true,
+    );
+    let mut state = renderer.create_pass_state();
+    let full = Rect::new(0.0, 0.0, SIDE as f32, SIDE as f32);
+    let mut list = DrawList::new();
+    list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+        4.0, 4.0, 20.0, 20.0,
+    ))));
+    solid_material(&mut list, material, full, GREEN, 1.0);
+    list.push(DrawCmd::PopClip);
+    let glass = Rect::new(30.0, 16.0, 8.0, 8.0);
+    list.push(DrawCmd::PushLayer {
+        opacity: 0.5,
+        blend_mode: fret_render::BlendMode::SrcOver,
+        bounds: glass,
+        color_matrix: None,
+    });
+    list.push(DrawCmd::BackdropBlur {
+        bounds: glass,
+        corners: Corners::default(),
+        radius: 4.0,
+        opacity: 1.0,
+        saturation: 1.0,
+    });
+    list.push(DrawCmd::PopLayer);
+    renderer
+        .prepare(
+            &mut state,
+            &queue,
+            &list,
+            TARGET,
+            UiSurface::ScreenOverlay {
+                width: full.width,
+                height: full.height,
+                scale_factor: 1.0,
+            },
+        )
+        .unwrap();
+    assert_eq!((state.layer_count(), state.backdrop_count()), (1, 1));
+
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            r"
+            @vertex fn vs_main(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {
+                let uv = vec2<f32>(f32((vertex << 1u) & 2u), f32(vertex & 2u));
+                return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
+            }
+            @fragment fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+                if position.y < 24.0 { discard; }
+                return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+            }
+        "
+            .into(),
+        ),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor::default());
+    let next = pipeline(
+        &device,
+        &layout,
+        &shader,
+        TARGET,
+        wgpu::PrimitiveTopology::TriangleList,
+        wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Constant,
+                ..wgpu::BlendComponent::REPLACE
+            },
+            alpha: wgpu::BlendComponent::REPLACE,
+        },
+    );
+    let mut encoder = device.create_command_encoder(&Default::default());
+    renderer
+        .prepare_layers_with_viewport(
+            &mut state,
+            &mut encoder,
+            [SIDE; 2],
+            [0.0, 0.0, SIDE as f32, SIDE as f32, 0.0, 1.0],
+            [16, 16, 32, 32],
+            fret_wgpu::BackdropSource::Clear(wgpu::Color::TRANSPARENT),
+        )
+        .unwrap();
+    let pixels = record_pixels(&device, &mut encoder, TARGET, None, |pass| {
+        pass.set_scissor_rect(16, 16, 32, 32);
+        pass.set_blend_constant(wgpu::Color {
+            r: 0.25,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        });
+        {
+            let mut ui =
+                fret_wgpu::UiRenderPass::new(pass, [SIDE; 2]).with_scissor([16, 16, 32, 32]);
+            renderer.render_screen(&state, &mut ui).unwrap();
+        }
+        pass.set_pipeline(&next);
+        pass.draw(0..3, 0..1);
+    });
+    let pixels = read_pixels(&device, queue.submit([encoder.finish()]), &pixels);
+    assert_eq!(at(&pixels, 20, 20), [0, 255, 0, 255]);
+    assert_eq!(at(&pixels, 8, 20), [0; 4]);
+    assert_eq!(at(&pixels, 40, 32), [64, 0, 0, 255]);
+    assert_eq!(at(&pixels, 64, 32), [0; 4]);
+}
+
+#[test]
+fn nonzero_origin_backdrop_uses_a_separate_target() {
+    use fret_wgpu::{BackdropSource, UiRenderPass};
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let size = [64, 64];
+    let origin = wgpu::Origin3d { x: 32, y: 24, z: 0 };
+    let viewport = [origin.x as f32, origin.y as f32, 64.0, 64.0, 0.0, 1.0];
+    let scissor = [origin.x, origin.y, size[0], size[1]];
+    let copy = wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+    let scene = texture(&device, SIDE, SIDE, FORMAT, copy);
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let row = [[red; SIDE as usize / 2], [blue; SIDE as usize / 2]].concat();
+    put(&queue, &scene, &row.repeat(SIDE as usize).concat());
+
+    let mut list = DrawList::new();
+    list.push(DrawCmd::BackdropBlur {
+        bounds: Rect::new(20.0, 16.0, 24.0, 32.0),
+        corners: Corners::default(),
+        radius: 6.0,
+        opacity: 1.0,
+        saturation: 1.0,
+    });
+    renderer
+        .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+        .unwrap();
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let source = BackdropSource::Copy(&scene);
+    assert!(matches!(
+        renderer.prepare_layers_with_viewport(
+            &mut state,
+            &mut encoder,
+            [SIDE; 2],
+            viewport,
+            scissor,
+            source
+        ),
+        Err(RenderError::UnsupportedBackdropViewport)
+    ));
+    renderer
+        .prepare_layers(&mut state, &mut encoder, [SIDE; 2], source)
+        .unwrap();
+    let rejected =
+        record_pixels_from_scene(&device, &mut encoder, TARGET, None, Some(&scene), |pass| {
+            assert!(matches!(
+                renderer.render_with_projection(
+                    &state,
+                    &mut UiRenderPass::new(pass, [SIDE; 2]),
+                    ortho_projection(64.0, 64.0)
+                ),
+                Err(RenderError::UnsupportedBackdropProjection)
+            ));
+            assert!(matches!(
+                renderer.render_screen(
+                    &state,
+                    &mut UiRenderPass::new(pass, [SIDE; 2]).with_scissor(scissor)
+                ),
+                Err(RenderError::BackdropScissorMismatch)
+            ));
+            pass.set_viewport(viewport[0], viewport[1], viewport[2], viewport[3], 0.0, 1.0);
+            pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
+            let mut pass = UiRenderPass::new(pass, [SIDE; 2])
+                .with_viewport(viewport)
+                .with_scissor(scissor);
+            assert!(matches!(
+                renderer.render_screen(&state, &mut pass),
+                Err(RenderError::UnsupportedBackdropViewport)
+            ));
+        });
+
+    let surface = UiSurface::Offscreen {
+        width: 64.0,
+        height: 64.0,
+        scale_factor: 1.0,
+    };
+    renderer
+        .prepare(&mut state, &queue, &list, TARGET, surface)
+        .unwrap();
+    let pane = texture(
+        &device,
+        size[0],
+        size[1],
+        FORMAT,
+        copy | wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    let scene_region = wgpu::TexelCopyTextureInfo {
+        origin,
+        ..scene.as_image_copy()
+    };
+    record_backdrop_pane(
+        &mut renderer,
+        &mut state,
+        &mut encoder,
+        scene_region,
+        &pane,
+        wgpu::LoadOp::Load,
+    );
+    let composited =
+        record_pixels_from_scene(&device, &mut encoder, TARGET, None, Some(&scene), |_| {});
+    let submission = queue.submit([encoder.finish()]);
+    let rejected = read_pixels(&device, submission.clone(), &rejected);
+    let composited = read_pixels(&device, submission, &composited);
+    assert_eq!(at(&rejected, 63, 56), red);
+    assert_eq!(at(&rejected, 64, 56), blue);
+    let [r, g, b, a] = at(&composited, 64, 56);
+    assert!((32..224).contains(&r) && (32..224).contains(&b));
+    assert_eq!((g, a), (0, 255));
+    assert_eq!(at(&composited, 40, 56), red);
+    assert_eq!(at(&composited, 88, 56), blue);
+    assert_eq!(at(&composited, 64, 23), blue);
+}
+
+fn record_backdrop_pane(
+    renderer: &mut WgpuUiRenderer,
+    state: &mut UiPassState,
+    encoder: &mut wgpu::CommandEncoder,
+    scene_region: wgpu::TexelCopyTextureInfo<'_>,
+    pane: &wgpu::Texture,
+    load: wgpu::LoadOp<wgpu::Color>,
+) {
+    use fret_wgpu::{BackdropSource, UiRenderPass};
+
+    encoder.copy_texture_to_texture(scene_region, pane.as_image_copy(), pane.size());
+    let size = [pane.width(), pane.height()];
+    renderer
+        .prepare_layers(state, encoder, size, BackdropSource::Copy(pane))
+        .unwrap();
+    let view = pane.create_view(&Default::default());
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    renderer
+        .render_screen(state, &mut UiRenderPass::new(&mut pass, size))
+        .unwrap();
+    drop(pass);
+    encoder.copy_texture_to_texture(pane.as_image_copy(), scene_region, pane.size());
+}
+
+#[test]
+fn backdrop_blur_clamps_at_the_sub_viewport_attachment_edge() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let [width, height] = [64, 64];
+    let origin = wgpu::Origin3d { x: 32, y: 24, z: 0 };
+    let copy = wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+    let scene = texture(&device, SIDE, SIDE, FORMAT, copy);
+    let pane = texture(
+        &device,
+        width,
+        height,
+        FORMAT,
+        copy | wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let mut scene_pixels = vec![red; (SIDE * SIDE) as usize];
+    for y in origin.y..origin.y + height {
+        let start = (y * SIDE + origin.x) as usize;
+        scene_pixels[start..start + width as usize].fill(blue);
+    }
+    put(&queue, &scene, bytemuck::cast_slice(&scene_pixels));
+
+    let mut list = DrawList::new();
+    list.push(DrawCmd::BackdropBlur {
+        bounds: Rect::new(0.0, 0.0, 24.0, 24.0),
+        corners: Corners::default(),
+        radius: 6.0,
+        opacity: 1.0,
+        saturation: 1.0,
+    });
+    let surface = UiSurface::Offscreen {
+        width: width as f32,
+        height: height as f32,
+        scale_factor: 1.0,
+    };
+    renderer
+        .prepare(&mut state, &queue, &list, TARGET, surface)
+        .unwrap();
+    assert_eq!(state.backdrop_count(), 1);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let scene_region = wgpu::TexelCopyTextureInfo {
+        origin,
+        ..scene.as_image_copy()
+    };
+    // Clear after capture so a transparent out-of-bounds sample cannot blend into the scene.
+    record_backdrop_pane(
+        &mut renderer,
+        &mut state,
+        &mut encoder,
+        scene_region,
+        &pane,
+        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+    );
+    let pixels =
+        record_pixels_from_scene(&device, &mut encoder, TARGET, None, Some(&scene), |_| {});
+    let pixels = read_pixels(&device, queue.submit([encoder.finish()]), &pixels);
+    for (x, y) in [(0, 0), (0, 12), (12, 0), (12, 12)] {
+        assert_eq!(
+            at(&pixels, origin.x + x, origin.y + y),
+            blue,
+            "glass pixel ({x}, {y})"
+        );
+    }
+    assert_eq!(at(&pixels, origin.x - 1, origin.y + 12), red);
+    assert_eq!(at(&pixels, origin.x + 12, origin.y - 1), red);
+    assert_eq!(at(&pixels, origin.x + 30, origin.y + 12), [0; 4]);
 }

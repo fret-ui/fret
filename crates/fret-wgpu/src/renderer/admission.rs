@@ -1,7 +1,7 @@
 use fret_render::{BlendMode, DrawCmd, DrawList};
 use std::num::NonZeroU32;
 
-use crate::atlas::{GlyphAtlas, GlyphAtlasBudget};
+use crate::atlas::{DEFAULT_MAX_EVICTIONS, GlyphAtlas, GlyphAtlasBudget};
 
 use super::layers::PixelRegion;
 use super::{
@@ -20,7 +20,7 @@ pub struct SandboxRenderQuota {
     pub max_filter_passes: u32,
     /// Residency budget for the mount's glyph atlas.
     pub glyph_atlas: GlyphAtlasBudget,
-    /// Maximum number of new glyph and icon rasters per preparation.
+    /// Maximum number of glyph and icon rasterization attempts per preparation.
     pub max_new_glyphs_per_frame: NonZeroU32,
     /// Maximum number of glyph atlas pages evicted or recycled per preparation.
     pub max_glyph_evictions_per_frame: u32,
@@ -54,7 +54,6 @@ impl SandboxPass {
         let mut public = renderer.empty_glyph_atlas();
         public.set_budget(quota.glyph_atlas);
         public.max_new_glyphs = quota.max_new_glyphs_per_frame.get();
-        public.max_evictions = quota.max_glyph_evictions_per_frame;
         public.max_page_extent = 512;
         public.append_pages = Some([None; 3]);
         Self {
@@ -86,6 +85,8 @@ pub struct GpuAdmissionLimits {
     pub max_attachment_dimension: u32,
     /// Maximum physical samples in one compositing attachment, in millions.
     pub max_attachment_megapixels: u32,
+    /// Maximum glyph page evictions or recycles per atlas in one preparation.
+    pub max_glyph_evictions_per_frame: u32,
 }
 
 impl Default for GpuAdmissionLimits {
@@ -99,6 +100,41 @@ impl Default for GpuAdmissionLimits {
             max_offscreen_megapixels: 64,
             max_attachment_dimension: 8192,
             max_attachment_megapixels: 24,
+            max_glyph_evictions_per_frame: DEFAULT_MAX_EVICTIONS,
+        }
+    }
+}
+
+impl GpuAdmissionLimits {
+    pub(super) fn glyph_evictions(self, sandbox: Option<SandboxRenderQuota>) -> u32 {
+        self.max_glyph_evictions_per_frame
+            .min(DEFAULT_MAX_EVICTIONS)
+            .min(sandbox.map_or(DEFAULT_MAX_EVICTIONS, |quota| {
+                quota.max_glyph_evictions_per_frame
+            }))
+    }
+}
+
+#[test]
+fn tightening_the_global_or_sandbox_limit_never_increases_atlas_evictions() {
+    for global in 0..=DEFAULT_MAX_EVICTIONS + 2 {
+        for restricted in 0..=DEFAULT_MAX_EVICTIONS + 2 {
+            let quota = SandboxRenderQuota {
+                max_glyph_evictions_per_frame: restricted,
+                ..Default::default()
+            };
+            let limits = GpuAdmissionLimits {
+                max_glyph_evictions_per_frame: global,
+                ..Default::default()
+            };
+            let actual = limits.glyph_evictions(Some(quota));
+            assert_eq!(actual, global.min(restricted).min(DEFAULT_MAX_EVICTIONS));
+            let tighter = GpuAdmissionLimits {
+                max_glyph_evictions_per_frame: global.saturating_sub(1),
+                ..limits
+            };
+            assert!(tighter.glyph_evictions(Some(quota)) <= actual);
+            assert!(actual <= limits.glyph_evictions(None));
         }
     }
 }
@@ -185,6 +221,14 @@ impl AttachmentBudget {
         self.samples = total;
         Ok(())
     }
+}
+
+pub(super) fn attachment_budget(pass: &PreparedPass) -> Result<AttachmentBudget, RenderError> {
+    let mut budget = AttachmentBudget::new(pass.signature.admission, pass.max_texture_dimension);
+    if pass.presentation_blit {
+        budget.reserve(pass.pixel_extent, 1)?;
+    }
+    Ok(budget)
 }
 
 /// Proves admission without extracting geometry when command and attachment upper bounds fit.
@@ -284,8 +328,8 @@ pub(super) fn needs_compositing_preflight(
         1 + 3 * layers + blurs * u64::from(u32::BITS + 2)
     };
     u32::try_from(copies).ok().is_none_or(|copies| {
-        AttachmentBudget::new(limits, limit)
-            .reserve(upper_extent, copies)
+        attachment_budget(pass)
+            .and_then(|mut budget| budget.reserve(upper_extent, copies))
             .is_err()
     })
 }
@@ -300,7 +344,7 @@ pub(super) fn admit_attachments(
         geometry.layers.active_count as u64,
         limits.max_isolated_layers,
     )?;
-    let mut budget = AttachmentBudget::new(limits, pass.max_texture_dimension);
+    let mut budget = attachment_budget(pass)?;
     let mut reads_root = false;
     for layer in &geometry.layers.draws {
         if let Some(extent) = layer.backing {

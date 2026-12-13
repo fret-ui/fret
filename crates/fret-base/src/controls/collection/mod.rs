@@ -11,8 +11,8 @@ use std::{iter::successors, ops::Range, sync::Arc};
 
 use fret_core::{
     ActionId, ChangeSource, CommandAvailability, EditPhase, EventKind, InputEvent, NodeId,
-    NodeKind, OccupantId, PseudoState as P, SeatId, SeatSelectionCursor, SelectionCore,
-    SelectionDelta, TransactionId, UiTree,
+    OccupantId, PseudoState as P, SeatId, SeatSelectionCursor, SelectionCore, SelectionDelta,
+    TransactionId, UiTree,
     behaviors::{Interaction, PlacementTarget, SelectionMode},
     input::{ControlKeys, KeyCode, NavDirection},
     semantics::{SemanticsFlags as F, SemanticsRole as Role},
@@ -50,17 +50,17 @@ use virtual_window::Row;
 
 pub(crate) const OPTION: PartId = PartId("option");
 pub(crate) const GROUP: PartId = PartId("group");
-const GROUP_LABEL: PartId = PartId("group-label");
+const GROUP_LABEL: PartId = PartId("group_label");
 const LOADING: PartId = PartId("loading");
-const OPTION_LABEL: PartId = PartId("option-label");
-const VALUE_LABEL: PartId = PartId("value-label");
+const OPTION_LABEL: PartId = PartId("option_label");
+const VALUE_LABEL: PartId = PartId("value_label");
 const RESULTS: PartId = PartId("results");
 const SHORTCUT: PartId = PartId("shortcut");
-const DISABLED_REASON: PartId = PartId("disabled-reason");
+const DISABLED_REASON: PartId = PartId("disabled_reason");
 const EMPTY: PartId = PartId("empty");
 const CLOSE: PartId = PartId("close");
 const CHIP: PartId = PartId("chip");
-const CHIP_REMOVE: PartId = PartId("chip-remove");
+const CHIP_REMOVE: PartId = PartId("chip_remove");
 const CREATE: &str = "create";
 
 const STATUS: &[&str] = &[
@@ -320,7 +320,7 @@ pub(crate) const COMMAND_PALETTE: ControlSpec = ControlSpec {
     kind: ControlKind::CommandPalette,
     sandbox_tag: SandboxTags::BOX,
     parts: &PALETTE_PARTS,
-    ports: &[VISIBILITY],
+    ports: &[VISIBILITY, action_port("select"), action_port("dismiss")],
     schema_parts: &schema_parts(PALETTE_PARTS),
     properties: PALETTE_PROPERTIES,
     focus_owner: Some(INPUT),
@@ -402,7 +402,7 @@ pub struct Collection {
     loading: bool,
     filter_locally: bool,
     close_on_select: bool,
-    chip_removals: FxHashMap<NodeId, RowKey>,
+    chip_keys: FxHashMap<NodeId, RowKey>,
     external: bool,
     authored_virtual: bool,
     items: Vec<OptionItem>,
@@ -444,6 +444,8 @@ pub struct Collection {
     open_request: Option<CollectionOpenRequest>,
     open_port: Option<ValuePort>,
     open_writer: WriterAuthority,
+    open_writer_generation: u32,
+    delegated_dismissal: Option<crate::overlay::PendingDismiss>,
     palette_dismiss: bool,
     palette_close: bool,
     wheel_remainder: f32,
@@ -478,7 +480,7 @@ impl Collection {
             loading: false,
             filter_locally: true,
             close_on_select: kind != ControlKind::Listbox,
-            chip_removals: FxHashMap::default(),
+            chip_keys: FxHashMap::default(),
             external: false,
             authored_virtual: false,
             items: Vec::new(),
@@ -520,6 +522,8 @@ impl Collection {
             open_request: None,
             open_port: None,
             open_writer: WriterAuthority::ReadOnly,
+            open_writer_generation: 0,
+            delegated_dismissal: None,
             palette_dismiss: false,
             palette_close: false,
             wheel_remainder: 0.0,
@@ -571,9 +575,11 @@ impl Collection {
         if self.popup() {
             self.authored_open = prop("open").as_bool();
         }
-        self.placement_gap = prop("placement-gap")
-            .as_f64()
-            .map_or(4.0, |gap| gap.max(0.0) as f32);
+        self.placement_gap =
+            crate::controls::drag_number::length_px_or_scalar(&prop("placement-gap"))
+                .map(|gap| gap as f32)
+                .filter(|gap| gap.is_finite())
+                .map_or(4.0, |gap| gap.max(0.0));
         if self.palette() {
             let query = prop("query").as_str().map(SmolStr::new);
             if query != self.bound_query {

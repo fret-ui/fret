@@ -1,7 +1,7 @@
 //! The node-local part of layout, presentation, and interaction eligibility.
 
 use crate::{
-    NodeId, PointerFilter, PseudoState, UiTree,
+    NodeId, PointerFilter, PseudoState, SeatId, UiTree,
     behaviors::{Interaction, LayerKind},
     layout::Display,
     semantics::SemanticsFlags as Flags,
@@ -11,6 +11,7 @@ use crate::{
 #[derive(Debug, Clone, Copy)]
 pub struct NodeEligibility {
     presentation: Flags,
+    aria_hidden: bool,
     pointer_filter: PointerFilter,
     exiting: bool,
     tooltip: bool,
@@ -31,6 +32,7 @@ impl NodeEligibility {
 
     pub(crate) fn is_interaction_branch(self) -> bool {
         self.is_painted()
+            && !self.aria_hidden
             && !self.exiting
             && !self.tooltip
             && (!self.is_disabled() || self.focus_when_disabled)
@@ -106,7 +108,10 @@ impl NodeEligibility {
 
     pub(crate) fn semantic_flags(self) -> Flags {
         let mut flags = self.presentation;
-        flags.set(Flags::HIDDEN, self.exiting || !self.is_painted());
+        flags.set(
+            Flags::HIDDEN,
+            self.exiting || self.aria_hidden || !self.is_painted(),
+        );
         flags
     }
 }
@@ -128,20 +133,30 @@ impl UiTree {
             .authored_semantics(id)
             .map_or(Flags::empty(), |node| node.flags);
         let style = self.styles.flags.get(id);
-        if style.is_none_or(|style| style.display == Display::None || style.aria_hidden())
+        if style.is_none_or(|style| style.display() == Display::None)
             || self.layers.is_closed(id)
+            || self.layers.is_placement_hidden(id)
+            || self.panel_parked_in_flow(id)
         {
             presentation.insert(Flags::HIDDEN);
         }
         let state = self.pseudo_state(id);
         presentation.set(Flags::DISABLED, state.contains(PseudoState::DISABLED));
         presentation.set(Flags::READ_ONLY, state.contains(PseudoState::READ_ONLY));
+        let pointer_filter =
+            match style.map_or(PointerFilter::IgnoreTree, |style| style.pointer_filter) {
+                PointerFilter::IgnoreSelf if self.control_hit_target(id) => PointerFilter::Pass,
+                filter => filter,
+            };
         NodeEligibility {
             presentation,
-            pointer_filter: style.map_or(PointerFilter::IgnoreTree, |style| style.pointer_filter),
-            exiting: state.contains(PseudoState::EXITING) || self.control_inert(id),
+            aria_hidden: style.is_some_and(|style| style.aria_hidden()),
+            pointer_filter,
+            exiting: state.contains(PseudoState::EXITING)
+                || self.is_exiting_snapshot(id)
+                || self.control_inert(id),
             focus_when_disabled: self.control_focus_when_disabled(id),
-            boxless: style.is_some_and(|style| style.display == Display::Contents),
+            boxless: style.is_some_and(|style| style.display() == Display::Contents),
             tooltip: self.layers.is_layer_root(id)
                 && self
                     .layers
@@ -151,8 +166,11 @@ impl UiTree {
     }
 
     pub(crate) fn is_text_selection_visible(&self, root: NodeId, id: NodeId) -> bool {
-        self.focused() == Some(id)
-            && self.selection_edit(id).is_some()
-            && self.can_interact_in(root, id, Interaction::Read)
+        self.visible_text_seat(root, id).is_some()
+    }
+
+    pub(crate) fn visible_text_seat(&self, root: NodeId, id: NodeId) -> Option<SeatId> {
+        self.text_selection_seat(root, id)
+            .filter(|&seat| self.can_interact_for_seat(root, seat, id, Interaction::Read))
     }
 }

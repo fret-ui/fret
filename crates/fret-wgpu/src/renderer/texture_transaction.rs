@@ -9,6 +9,8 @@ use super::{
     ExternalTextureDesc, FrameStats, InstanceUpload, PassTargetKey, RenderError,
     StagingUploadToken, TextureSlot, UiPassState, WgpuUiRenderer,
 };
+#[cfg(feature = "vello")]
+use super::{VelloRingRecording, registry::TextureRegistry};
 use crate::batch::BatchBreak;
 
 /// A scoped, atomic texture registry transaction for multi-texture swaps, hot reloads,
@@ -26,10 +28,16 @@ pub struct TextureTransaction<'a> {
     renderer: &'a mut WgpuUiRenderer,
     changes: Vec<TextureChange>,
     aborted: bool,
+    #[cfg(feature = "vello")]
+    ring_ids: Vec<TextureId>,
+    #[cfg(feature = "vello")]
+    ring_registry: Option<TextureRegistry>,
 }
 
+const MAX_TEXTURE_CHANGE_SCRATCH_CAP: usize = 64;
+
 #[derive(Debug)]
-struct TextureChange {
+pub(super) struct TextureChange {
     id: TextureId,
     original: Option<Arc<TextureSlot>>,
     candidate: Option<Arc<TextureSlot>>,
@@ -38,10 +46,15 @@ struct TextureChange {
 impl WgpuUiRenderer {
     /// Opens a scoped texture registry for staging and publishing a batch of changes.
     pub fn texture_transaction(&mut self) -> TextureTransaction<'_> {
+        let changes = std::mem::take(&mut self.texture_changes);
         TextureTransaction {
             renderer: self,
-            changes: Vec::new(),
+            changes,
             aborted: false,
+            #[cfg(feature = "vello")]
+            ring_ids: Vec::new(),
+            #[cfg(feature = "vello")]
+            ring_registry: None,
         }
     }
 }
@@ -74,6 +87,10 @@ impl TextureTransaction<'_> {
         if self.aborted {
             return Err(RenderError::TextureTransactionAborted);
         }
+        if let Err(error) = self.renderer.check_texture_mutation(id) {
+            self.abort();
+            return Err(error);
+        }
         let validated = if let Some(desc) = desc {
             match self.renderer.validate_external_texture(id, desc).await {
                 Ok(binding) => Some(binding),
@@ -85,17 +102,24 @@ impl TextureTransaction<'_> {
         } else {
             None
         };
-        let original = self.renderer.textures.remove(&id);
-        let change = if let Some(change) = self.changes.iter_mut().find(|change| change.id == id) {
-            change
-        } else {
-            self.changes.push(TextureChange {
-                id,
-                original,
-                candidate: None,
+        let original = self
+            .renderer
+            .textures
+            .edit(|entries| entries.slots.remove(&id));
+        let index = self
+            .changes
+            .iter()
+            .position(|change| change.id == id)
+            .unwrap_or_else(|| {
+                let index = self.changes.len();
+                self.changes.push(TextureChange {
+                    id,
+                    original,
+                    candidate: None,
+                });
+                index
             });
-            self.changes.last_mut().expect("just staged texture change")
-        };
+        let change = &mut self.changes[index];
         let previous = change.candidate.take();
         if let Some(candidate) = &previous {
             candidate.invalidate();
@@ -111,7 +135,9 @@ impl TextureTransaction<'_> {
                     |slot| slot.geometry_revision,
                 );
             let candidate = Arc::new(TextureSlot::staged(geometry_revision, flags, binding));
-            self.renderer.textures.insert(id, Arc::clone(&candidate));
+            self.renderer
+                .textures
+                .edit(|entries| entries.slots.insert(id, Arc::clone(&candidate)));
             change.candidate = Some(candidate);
         }
         Ok(())
@@ -122,17 +148,59 @@ impl TextureTransaction<'_> {
         if self.aborted {
             return Err(RenderError::TextureTransactionAborted);
         }
-        for change in self.changes.drain(..) {
-            if let Some(candidate) = change.candidate {
-                candidate.publish(change.original.as_deref());
+        // Defer dropping replaced bindings and old slots until all candidates are published
+        // so a panicking caller owner destructor cannot split batch atomicity.
+        let mut displaced = Vec::new();
+        for change in &self.changes {
+            if let Some(candidate) = &change.candidate
+                && let Some(old) = candidate.publish(change.original.as_deref())
+            {
+                displaced.push(old);
             }
         }
+        self.release_ring_ids();
+        self.changes.clear();
+        drop(displaced);
         Ok(())
     }
 
     /// Publishes the recorded bindings after submitting their producer commands.
     pub fn submitted(self, _submission: &wgpu::SubmissionIndex) -> Result<(), RenderError> {
         self.commit()
+    }
+
+    #[cfg(feature = "vello")]
+    pub(super) fn keep_ring_registry(&mut self) {
+        self.ring_registry = Some(self.renderer.textures.clone());
+    }
+
+    #[cfg(feature = "vello")]
+    pub(super) fn ring_renderer(
+        &mut self,
+        ids: impl Iterator<Item = TextureId>,
+    ) -> Result<VelloRingRecording<'_>, RenderError> {
+        self.renderer.textures.edit(|entries| {
+            for id in ids {
+                if !entries.ring_ids.insert(id) {
+                    return Err(RenderError::PendingTextureMutation(id));
+                }
+                self.ring_ids.push(id);
+            }
+            Ok(())
+        })?;
+        Ok(VelloRingRecording::new(self.renderer))
+    }
+
+    fn release_ring_ids(&mut self) {
+        #[cfg(feature = "vello")]
+        self.ring_registry
+            .as_mut()
+            .unwrap_or(&mut self.renderer.textures)
+            .edit(|entries| {
+                for id in self.ring_ids.drain(..) {
+                    entries.ring_ids.remove(&id);
+                }
+            });
     }
 
     /// Prepares a frame with the staged views available for sampling.
@@ -196,16 +264,34 @@ impl TextureTransaction<'_> {
     }
 
     fn rollback(&mut self) {
-        for change in self.changes.drain(..) {
-            if let Some(candidate) = change.candidate {
-                candidate.invalidate();
+        // Complete every candidate invalidation and registry restore before dropping any
+        // displaced bindings or slots so panicking owner destructors leave consistent state.
+        let mut displaced_bindings = Vec::new();
+        let mut displaced_slots = Vec::new();
+        let registry = &mut self.renderer.textures;
+        #[cfg(feature = "vello")]
+        let registry = self.ring_registry.as_mut().unwrap_or(registry);
+        registry.edit(|entries| {
+            for change in &mut self.changes {
+                if let Some(candidate) = &change.candidate
+                    && let Some(old) = candidate.invalidate()
+                {
+                    displaced_bindings.push(old);
+                }
+                let replaced = if let Some(original) = change.original.take() {
+                    entries.slots.insert(change.id, original)
+                } else {
+                    entries.slots.remove(&change.id)
+                };
+                if let Some(slot) = replaced {
+                    displaced_slots.push(slot);
+                }
             }
-            if let Some(original) = change.original {
-                self.renderer.textures.insert(change.id, original);
-            } else {
-                self.renderer.textures.remove(&change.id);
-            }
-        }
+        });
+        self.release_ring_ids();
+        self.changes.clear();
+        drop(displaced_slots);
+        drop(displaced_bindings);
     }
 }
 
@@ -220,12 +306,25 @@ impl Deref for TextureTransaction<'_> {
 impl Drop for TextureTransaction<'_> {
     fn drop(&mut self) {
         self.rollback();
+        #[cfg(feature = "vello")]
+        if self
+            .ring_registry
+            .as_ref()
+            .is_some_and(|registry| !registry.same_owner(&self.renderer.textures))
+        {
+            return;
+        }
+        if self.changes.is_empty() && self.changes.capacity() <= MAX_TEXTURE_CHANGE_SCRATCH_CAP {
+            self.renderer.texture_changes = std::mem::take(&mut self.changes);
+        }
     }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use fret_render::{AlphaMode, Color, ColorTransfer, Rect, UvRect};
+    use fret_render::{
+        AlphaMode, Color, ColorTransfer, Rect, TextureFit, TexturePaint, TextureSampling, UvRect,
+    };
 
     use super::*;
     use crate::renderer::{TextureSamplerDesc, noop_device};
@@ -303,6 +402,45 @@ mod tests {
     }
 
     #[test]
+    fn noop_validates_builtin_pipelines_and_packs_sampling_for_both_texture_kinds() {
+        let (mut renderer, device, queue) = renderer_for_prepare();
+        let id = TextureId(1);
+        renderer
+            .register_external_texture(
+                id,
+                linear_desc(sampleable_texture(&device, "per-draw sampling")),
+            )
+            .unwrap();
+        let mut state = renderer.create_pass_state();
+        let bounds = Rect::new(0.0, 0.0, 4.0, 4.0);
+        for sampling in [TextureSampling::Linear, TextureSampling::Nearest] {
+            let mut list = DrawList::new();
+            let paint = TexturePaint {
+                sampling,
+                ..TexturePaint::default()
+            };
+            list.push_fitted_sprite(
+                bounds,
+                id,
+                UvRect::FULL,
+                Color::WHITE,
+                paint,
+                TextureFit::ScaleDown,
+            );
+            list.push_external_texture_paint(bounds, id, UvRect::FULL, Color::WHITE, paint);
+            let stats = renderer
+                .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+                .unwrap();
+            assert_eq!((stats.sprite_instances, stats.external_textures), (1, 1));
+            let words = &state.frame_buffers.uploads.instances.words;
+            let expected = 1 | ((sampling as u32) << 11);
+            assert_eq!(words.len(), 8);
+            assert_eq!(words[3][1], expected | (3 << 3));
+            assert_eq!(words[7][1], expected);
+        }
+    }
+
+    #[test]
     fn async_transaction_commits_and_rolls_back_atomically_without_vello() {
         let (adapter, device, _) = noop_device();
         let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
@@ -312,7 +450,9 @@ mod tests {
         renderer
             .register_external_texture(id_a, linear_desc(sampleable_texture(&device, "a-v1")))
             .unwrap();
-        let original_revision = renderer.textures[&id_a].geometry_revision;
+        let revision =
+            |renderer: &WgpuUiRenderer| renderer.textures.get(&id_a).unwrap().geometry_revision;
+        let original_revision = revision(&renderer);
 
         // Failed multi-texture reload must roll back earlier staged texture atomically.
         pollster::block_on(async {
@@ -330,11 +470,8 @@ mod tests {
                 Err(RenderError::TextureTransactionAborted)
             ));
         });
-        assert_eq!(
-            renderer.textures[&id_a].geometry_revision,
-            original_revision
-        );
-        assert!(!renderer.textures.contains_key(&id_b));
+        assert_eq!(revision(&renderer), original_revision);
+        assert!(renderer.textures.get(&id_b).is_none());
 
         // Dropping an uncommitted transaction rolls back additions and evictions.
         pollster::block_on(async {
@@ -344,11 +481,8 @@ mod tests {
                 .await
                 .unwrap();
         });
-        assert_eq!(
-            renderer.textures[&id_a].geometry_revision,
-            original_revision
-        );
-        assert!(!renderer.textures.contains_key(&id_b));
+        assert_eq!(revision(&renderer), original_revision);
+        assert!(renderer.textures.get(&id_b).is_none());
 
         // Successful multi-texture async commit publishes all changes atomically.
         pollster::block_on(async {
@@ -361,11 +495,8 @@ mod tests {
                 .unwrap();
             tx.commit().unwrap();
         });
-        assert_eq!(
-            renderer.textures[&id_a].geometry_revision,
-            original_revision
-        );
-        assert!(renderer.textures.contains_key(&id_b));
+        assert_eq!(revision(&renderer), original_revision);
+        assert!(renderer.textures.get(&id_b).is_some());
     }
 
     #[test]

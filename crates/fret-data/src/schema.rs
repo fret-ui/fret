@@ -1,6 +1,10 @@
 //! Canonical descriptors shared by the compiler, authored widgets, and schema consumers.
 
-use fret_core::{PseudoState, behaviors::MaterialParam, semantics::SemanticsRole};
+use fret_core::{
+    PseudoState,
+    behaviors::MaterialParam,
+    semantics::{SemanticsNode, SemanticsRole},
+};
 
 pub(crate) mod canonical_json;
 mod descriptor;
@@ -509,6 +513,13 @@ pub enum ControlAttachErrorKind {
     },
     /// The part is outside its required containment boundary.
     Misplaced(PartPlacement),
+    /// A keyed part has no counterpart with the same logical key.
+    UnmatchedKey {
+        /// Part that requires a matching counterpart.
+        part: &'static str,
+    },
+    /// The same logical key was assigned to multiple instances of a part.
+    DuplicateKey,
     /// Two controllers claim the same projection or primary authority.
     ProjectionConflict {
         /// Tag of the other controller claiming the target.
@@ -522,6 +533,13 @@ impl std::fmt::Display for ControlAttachError {
             tag, part, kind, ..
         } = *self;
         match kind {
+            ControlAttachErrorKind::DuplicateKey => {
+                write!(output, "`{tag}` has a duplicate key on part `{part}`")
+            }
+            ControlAttachErrorKind::UnmatchedKey { part: source } => write!(
+                output,
+                "`{tag}` part `{source}` has an unmatched key (expected part `{part}`)",
+            ),
             ControlAttachErrorKind::ProjectionConflict { controller } => {
                 write!(
                     output,
@@ -730,6 +748,7 @@ pub const BUILTIN_TAGS: &[TagSpec] = &[
         }]),
     TagSpec::new("button", &[])
         .with_root_part(PartRole::Primary, &["context"])
+        .with_default_semantics(|| SemanticsNode::new(SemanticsRole::Button))
         .with_sandbox_tag(SandboxTags::TEXT),
     TagSpec::new("text", &[])
         .with_sandbox_tag(SandboxTags::TEXT)
@@ -921,11 +940,6 @@ pub fn property_aliases<'a>(
     ]
     .into_iter()
     .filter(move |&alias| alias != canonical && canonical_property(tag, alias) == canonical)
-}
-
-/// Attribute predicates on a style selector, including variant selectors such as `[variant='outline']`.
-pub fn selector_variants(selector: &str) -> Option<Vec<(String, Option<String>)>> {
-    crate::patch::selector_variants(selector)
 }
 
 pub(crate) fn replacement_for(name: &str) -> Option<&'static str> {

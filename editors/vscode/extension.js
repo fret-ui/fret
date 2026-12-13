@@ -22,10 +22,18 @@ async function start() {
         args: config.get("args", []),
         transport: TransportKind.stdio,
     };
-    client = new LanguageClient("fret-lsp", "Fret Language Server", serverOptions, {
+    const starting = new LanguageClient("fret-lsp", "Fret Language Server", serverOptions, {
         documentSelector: [{ scheme: "file", language: "fret" }],
     });
-    await client.start();
+    client = starting;
+    try {
+        await starting.start();
+    } catch (error) {
+        if (client === starting) {
+            client = undefined;
+        }
+        throw error;
+    }
 }
 
 async function deactivate() {

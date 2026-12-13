@@ -2,7 +2,48 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 use fret_canvas::{CanvasCmd, Painter2D, Stroke, flatten_arc, flatten_cubic};
 use fret_render::{ClipShape, Color, DrawCmd, DrawList, Homography2d, MaterialId, Rect};
-use swash::zeno::{Mask, Transform};
+use zeno::{Mask, Transform};
+
+#[test]
+fn reused_union_scratch_preserves_complete_triangle_order() {
+    let mut painter = Painter2D::new();
+    let points = [[0.0, 0.0], [0.0, 0.0], [10.0, 8.0], [2.0, 8.0], [12.0, 0.0]];
+    let first = CanvasCmd::Polyline {
+        points: points.to_vec(),
+        stroke_width: 2.0,
+        color: Color::WHITE,
+        closed: true,
+    };
+    let second = CanvasCmd::Polyline {
+        points: vec![[32.0, 0.0], [8.0, 8.0], [14.0, 4.0]],
+        stroke_width: 3.0,
+        color: Color::BLACK,
+        closed: false,
+    };
+    let tessellate = |commands: &[CanvasCmd]| {
+        let mut painter = Painter2D::new();
+        let mut triangles = Vec::new();
+        for command in commands {
+            painter.push(command.clone());
+        }
+        painter.tessellate(0.25, &mut triangles);
+        triangles
+    };
+    let expected = [
+        tessellate(std::slice::from_ref(&first)),
+        tessellate(std::slice::from_ref(&second)),
+    ]
+    .concat();
+    assert!(expected.len() > 2);
+    painter.push(first);
+    painter.push(second);
+    let mut output = Vec::new();
+    for _ in 0..5 {
+        output.clear();
+        painter.tessellate(0.25, &mut output);
+        assert_eq!(output, expected);
+    }
+}
 
 #[test]
 fn flattening_adapts_to_tolerance_and_preserves_endpoints() {
@@ -211,6 +252,46 @@ fn mask_path(list: &DrawList, color: Color) -> &str {
     };
     assert_eq!(path.style, fret_render::IconStyle::Fill);
     &path.data
+}
+
+#[test]
+fn densely_crossing_stroke_falls_back_to_one_bounded_mask() {
+    let points: Vec<_> = (0u16..256)
+        .flat_map(|step| {
+            let fraction = f32::from(step) / 255.0;
+            [
+                [1.0, 1.0 + 7.0 * fraction.powi(2)],
+                [14.0, 14.0 - 8.0 * fraction],
+            ]
+        })
+        .collect();
+    let count = points.len();
+    let tint = Color::WHITE.modulate_alpha(0.5);
+    let mut painter = Painter2D::new();
+    painter.push(CanvasCmd::Polyline {
+        points,
+        stroke_width: 1.0,
+        color: tint,
+        closed: false,
+    });
+    let mut mesh = Vec::new();
+    painter.tessellate(0.25, &mut mesh);
+    assert!(
+        mesh.is_empty(),
+        "an exhausted union must not emit a partial mesh"
+    );
+
+    let mut list = DrawList::new();
+    painter.emit_draw_list(&mut list, 0.25);
+    let path = mask_path(&list, tint);
+    assert!(mask_paths(path).len() <= 2 * count);
+    let coverage = mask_pixels(path, [0.0; 2]);
+    assert_eq!(coverage[7][7], 255);
+    assert_eq!(coverage[15][0], 0);
+    let icon = list.icons()[0].id();
+    list.clear();
+    painter.emit_draw_list(&mut list, 0.25);
+    assert_eq!(list.icons()[0].id(), icon);
 }
 
 fn mask_pixels(path: &str, offset: [f32; 2]) -> [[u8; 16]; 16] {

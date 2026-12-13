@@ -3,6 +3,7 @@ members = [
     "crates/fret-a11y",
     "crates/fret-base",
     "crates/fret-canvas",
+    "crates/fret-compiler",
     "crates/fret-core",
     "crates/fret-cpu",
     "crates/fret-data",
@@ -10,6 +11,7 @@ members = [
     "crates/fret-driver",
     "crates/fret-host",
     "crates/fret-inspector",
+    "crates/fret-loader",
     "crates/fret-render",
     "crates/fret-syntax",
     "crates/fret-wgpu",
@@ -18,7 +20,7 @@ exclude = ["benches/fret-bench", "fuzz", "kits"]
 resolver = "2"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 authors = ["Mingzhen Zhuang <superfrankie621@gmail.com>"]
@@ -44,94 +46,77 @@ png = "0.18"
 pollster = "1"
 rustc-hash = "2"
 serde = { version = "1", features = ["derive", "rc"] }
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
 slotmap = "1"
 smallvec = "1"
 smol_str = "0.3"
-swash = { version = "0.2", default-features = false, features = ["std"] }
 taffy = { version = "0.16", default-features = false, features = ["std", "flexbox", "grid", "calc"] }
 thiserror = "2"
+toml = "1.2"
 ttf-noto-sans = "0.1"
 wgpu = "30.0.2"
 winit = "0.31.0-beta.4"
+zeno = "0.3"
 
-fret-syntax = { version = "0.2.0", path = "crates/fret-syntax" }
-fret-render = { version = "0.2.0", path = "crates/fret-render" }
-fret-core = { version = "0.2.0", path = "crates/fret-core" }
-fret-cpu = { version = "0.2.0", path = "crates/fret-cpu" }
-fret-data = { version = "0.2.0", path = "crates/fret-data" }
-fret-base = { version = "0.2.0", path = "crates/fret-base" }
-fret-canvas = { version = "0.2.0", path = "crates/fret-canvas" }
-fret-inspector = { version = "0.2.0", path = "crates/fret-inspector" }
-fret-devtools = { version = "0.2.0", path = "crates/fret-devtools" }
-fret-driver = { version = "0.2.0", path = "crates/fret-driver", default-features = false }
-fret-wgpu = { version = "0.2.0", path = "crates/fret-wgpu" }
-fret-a11y = { version = "0.2.0", path = "crates/fret-a11y" }
+fret-syntax = { version = "0.1.0", path = "crates/fret-syntax" }
+fret-loader = { version = "0.1.0", path = "crates/fret-loader" }
+fret-compiler = { version = "0.1.0", path = "crates/fret-compiler" }
+fret-render = { version = "0.1.0", path = "crates/fret-render" }
+fret-core = { version = "0.1.0", path = "crates/fret-core" }
+fret-cpu = { version = "0.1.0", path = "crates/fret-cpu" }
+fret-data = { version = "0.1.0", path = "crates/fret-data" }
+fret-base = { version = "0.1.0", path = "crates/fret-base" }
+fret-canvas = { version = "0.1.0", path = "crates/fret-canvas" }
+fret-inspector = { version = "0.1.0", path = "crates/fret-inspector" }
+fret-devtools = { version = "0.1.0", path = "crates/fret-devtools" }
+fret-driver = { version = "0.1.0", path = "crates/fret-driver", default-features = false }
+fret-wgpu = { version = "0.1.0", path = "crates/fret-wgpu" }
+fret-a11y = { version = "0.1.0", path = "crates/fret-a11y" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = 0
 
 [profile.dev.package.taffy]
 opt-level = 3
 
-[profile.dev.package.parley]
-opt-level = 2
-
-[profile.dev.package.parley_engine]
-opt-level = 2
-
-[profile.dev.package.harfrust]
-opt-level = 2
-
-[profile.dev.package.skrifa]
-opt-level = 2
-
-[profile.dev.package.fontique]
-opt-level = 2
-
-[profile.dev.package.swash]
-opt-level = 2
-
-[profile.dev.package.zeno]
-opt-level = 2
-
-[profile.dev.package.read-fonts]
-opt-level = 2
-
-[profile.dev.package.png]
-opt-level = 2
-
-[profile.dev.package.flate2]
-opt-level = 2
-
-[profile.dev.package.miniz_oxide]
-opt-level = 2
-
-[profile.dev.package.slotmap]
-opt-level = 2
-
-[profile.dev.package.smallvec]
-opt-level = 2
-
-[profile.dev.package.smol_str]
-opt-level = 2
-
-[profile.dev.package.rustc-hash]
-opt-level = 2
-
-[profile.dev.package.hashbrown]
-opt-level = 2
-
-[profile.dev.package.serde_json]
-opt-level = 2
-
-[profile.dev.package.icu_normalizer]
-opt-level = 2
-
-[profile.dev.package.icu_segmenter]
-opt-level = 2
-
+# Keep the compiler/loader pipeline fast (pure-Rust BLAKE3, CST lowering, typechecking, .fretb verification)
+# and align core crate opt-levels across root and kits/Cargo.toml so shared CARGO_TARGET_DIR builds reuse artifacts.
 [profile.dev.package.fret-syntax]
+opt-level = 1
+
+[profile.dev.package.fret-loader]
+opt-level = 2
+
+[profile.dev.package.fret-compiler]
+opt-level = 2
+
+[profile.dev.package.fret-render]
+opt-level = 1
+
+[profile.dev.package.fret-core]
 opt-level = 1
 
 [profile.dev.package.fret-cpu]
 opt-level = 1
 
-[profile.test.package.tiny-skia]
-opt-level = 2
+[profile.dev.package.fret-data]
+opt-level = 1
+
+[profile.dev.package.fret-base]
+opt-level = 1
+
+[profile.dev.package.fret-canvas]
+opt-level = 1
+
+[profile.dev.package.fret-a11y]
+opt-level = 1
+
+[profile.dev.package.fret-inspector]
+opt-level = 1
+
+[profile.dev.package.fret-devtools]
+opt-level = 1

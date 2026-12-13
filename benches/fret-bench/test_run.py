@@ -1,11 +1,13 @@
 import contextlib
 import io
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run
 
 
@@ -65,7 +67,7 @@ class ReleaseBenchmarks(unittest.TestCase):
             "environment": dict(samples=samples, warmup=16, captured_utc="test", machine="test",
                                 cpu="test", platform="test", os_build="test", rustc="test",
                                 host="test", base_head="test"),
-            "versions": {framework: "0.2.0"},
+            "versions": {framework: "0.1.0"},
             "frameworks": {framework: dict(cases=[result["id"] for result in results],
                                            workloads=list(results), stripped_bytes=1,
                                            sha256="test", build=None)},
@@ -207,7 +209,7 @@ class ReleaseBenchmarks(unittest.TestCase):
             result.setdefault("gpu_max", None)
         data = self.archive(samples=3, warmup=5)
         data["environment"].update(platform="test", cpu="test", rustc="test", jobs=4)
-        data["versions"] = {"fret": "0.2.0"}
+        data["versions"] = {"fret": "0.1.0"}
         data["frameworks"]["fret"]["build"] = None
         self.assertIn("3 samples and 5 warmup frames", run.markdown(self.replay(data)))
 

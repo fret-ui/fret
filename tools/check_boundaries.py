@@ -19,10 +19,28 @@ import sys
 import tempfile
 import tomllib
 from bisect import bisect_right
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+LEGACY_SOURCE_ROOTS = (
+    "crates", "kits", "ffi", "bridges", "docs", "tools", "registries", "examples",
+    "site", "benches", "editors", "fuzz", ".agents",
+)
+V1_DSL_ROOTS = (
+    "registries",
+    "examples",
+    "site/demos",
+    "kits/fret-ui-assets/assets",
+    "crates/fret-host/src/session",
+    "crates/fret-host/examples",
+    "tools/packaged_smoke",
+)
+TAFFY_SCAN_ROOTS = (
+    "crates", "kits", "ffi", "bridges", "benches", "examples", "site/wasm-demos", "fuzz",
+)
+SOURCE_SKIP_DIRS = {".git", "dist", "node_modules", "pkg", "repo-ref", "target"}
 
 # Match Cargo's terminal transport diagnostics, including causes from curl and Git.
 CARGO_NETWORK_ERROR = re.compile(
@@ -60,10 +78,12 @@ class CargoQueries:
 
 ALLOWED_INTERNAL_DEPS: dict[str, set[str]] = {
     "fret-syntax": set(),
+    "fret-loader": set(),
+    "fret-compiler": {"fret-loader", "fret-syntax"},
     "fret-render": set(),
     "fret-core": {"fret-render"},
     "fret-cpu": {"fret-render"},
-    "fret-data": {"fret-core", "fret-render", "fret-syntax"},
+    "fret-data": {"fret-core", "fret-render", "fret-loader", "fret-syntax", "fret-compiler"},
     "fret-base": {"fret-core", "fret-data", "fret-render"},
     "fret-canvas": {"fret-render", "fret-core"},
     "fret-inspector": {"fret-base", "fret-canvas", "fret-core", "fret-data", "fret-render"},
@@ -108,7 +128,7 @@ KIT_DEPS: dict[str, set[str]] = {
     },
     "fret-timeline": {"fret-base", "fret-canvas", "fret-core", "fret-data", "fret-render"},
     "fret-tooling": {
-        "fret-base", "fret-core", "fret-data", "fret-datetime", "fret-devtools", "fret-grid",
+        "fret-base", "fret-compiler", "fret-core", "fret-data", "fret-datetime", "fret-devtools", "fret-grid",
         "fret-inspector", "fret-render", "fret-syntax", "fret-table",
     },
     "fret-ui-assets": {"fret-base", "fret-data", "fret-syntax"},
@@ -123,6 +143,8 @@ HOST_DEPS = {
 
 HOSTLESS_RUNTIME = {
     "fret-syntax",
+    "fret-loader",
+    "fret-compiler",
     "fret-render", "fret-core", "fret-cpu", "fret-data", "fret-dockspace", "fret-base", "fret-canvas",
     "fret-inspector", "fret-devtools", "fret-datetime", "fret-fluent", "fret-game", "fret-graph",
     "fret-grid", "fret-table", "fret-timeline",
@@ -132,6 +154,8 @@ RUNTIME_SOURCE_CRATES = HOSTLESS_RUNTIME | {"fret-driver", "fret-wgpu"}
 DRIVER_FORBIDDEN_FAMILIES = {"winit", "accesskit"}
 
 FORBIDDEN_EXTERNAL_DEPS: dict[str, set[str]] = {
+    "fret-loader": {"wgpu", "winit", "accesskit", "taffy", "parley"} | PROC_MACRO_DEPS,
+    "fret-compiler": {"wgpu", "winit", "accesskit", "taffy", "parley"} | PROC_MACRO_DEPS,
     "fret-render": {"wgpu", "winit", "accesskit", "taffy", "parley"} | PROC_MACRO_DEPS,
     "fret-core": {"wgpu", "winit", "accesskit"} | PROC_MACRO_DEPS,
     "fret-cpu": {"wgpu", "winit", "accesskit", "taffy", "parley"} | PROC_MACRO_DEPS,
@@ -148,6 +172,8 @@ FORBIDDEN_EXTERNAL_DEPS: dict[str, set[str]] = {
 
 ALLOWED_EXTERNAL_DEPS = {
     "fret-syntax": set(),
+    "fret-loader": set(),
+    "fret-compiler": {"rustc-hash", "serde", "toml"},
     "fret-a11y": {"accesskit"},
     "fret-base": {"bitflags", "rustc-hash", "slotmap", "smallvec", "smol_str", "unicode-segmentation"},
     "fret-bindgen": {"syn", "quote", "thiserror"},
@@ -157,14 +183,14 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-driver": {"pollster", "raw-window-handle", "thiserror", "web-time", "wgpu"},
     "fret-graph": {"jellyflow", "rustc-hash", "smallvec", "smol_str", "thiserror"},
     "fret-lsp": {"dunce", "serde_json", "tempfile", "tokio", "tower-lsp-server"},
-    "fret-tooling": {"serde", "serde_json", "sha2", "thiserror"},
+    "fret-tooling": {"serde", "serde_json", "sha2", "thiserror", "toml"},
     "fret-wgpu": {"bytemuck", "etagere", "rustc-hash", "swash", "thiserror", "vello_gpu", "wgpu"},
 }
 
 DOCKSPACE_OWNERS = {Path("crates/fret-host/Cargo.toml"), Path("kits/fret-dockspace/Cargo.toml")}
 BANNED_PACKAGES = {"chrono", "fret-dock"}
 MINIMAL_ROOTS = {
-    "fret-syntax", "fret-core", "fret-data", "fret-base", "fret-render", "fret-cpu",
+    "fret-syntax", "fret-loader", "fret-core", "fret-data", "fret-base", "fret-render", "fret-cpu",
     "fret-dockspace", "fret-datetime", "fret-game", "fret-graph", "fret-timeline",
 }
 CI_TARGETS = (
@@ -269,6 +295,7 @@ def production_cfg(tokens: list[str]) -> bool | None:
 
 def scan_runtime_file(
     path: Path, source: str, files: set[Path],
+    extra_rule: Callable[[list[str], int], str | None] | None = None,
 ) -> tuple[list[tuple[int, str]], list[tuple[Path, bool]]]:
     violations: list[tuple[int, str]] = []
     # Record every external module edge, including test-only edges, so a file
@@ -344,6 +371,8 @@ def scan_runtime_file(
             if not test_only:
                 token = tokens[index]
                 suffix = tokens[index + 1:index + 3]
+                if extra_rule is not None and (api := extra_rule(tokens, index)):
+                    violations.append((lexed[index][1], api))
                 if token in {"Instant", "SystemTime"} and suffix == ["::", "now"]:
                     violations.append((lexed[index][1], f"{token}::now"))
                 if token in {"std", "tokio"} and suffix == ["::", "fs"]:
@@ -366,8 +395,16 @@ def scan_runtime_file(
 def check_runtime_sources(sources: dict[Path, str], errors: list[str]) -> None:
     if not any(RUNTIME_API.search(source) for source in sources.values()):
         return
+    for path, line, api in production_runtime_violations(sources):
+        report_path = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else path
+        errors.append(f"{report_path}:{line}: {api} is forbidden in hostless runtime source; inject time and assets")
+
+
+def production_runtime_violations(
+    sources: dict[Path, str], extra_rule: Callable[[list[str], int], str | None] | None = None,
+) -> Iterator[tuple[Path, int, str]]:
     files = set(sources)
-    scans = {path: scan_runtime_file(path, source, files) for path, source in sources.items()}
+    scans = {path: scan_runtime_file(path, source, files, extra_rule) for path, source in sources.items()}
     referenced = {target for _, modules in scans.values() for target, _ in modules}
     pending = list(files - referenced)
     production = set(pending)
@@ -378,9 +415,32 @@ def check_runtime_sources(sources: dict[Path, str], errors: list[str]) -> None:
                 production.add(target)
                 pending.append(target)
     for path in sorted(production):
-        report_path = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else path
         for line, api in scans[path][0]:
-            errors.append(f"{report_path}:{line}: {api} is forbidden in hostless runtime source; inject time and assets")
+            yield path, line, api
+
+
+RAW_PRESENTATION_METHODS = {
+    "open_layer", "open_layer_for_seat", "open_layer_with_command_context",
+    "open_portal_overlay", "open_portal_overlay_for_seat", "open_presentation",
+    "replace_presentation",
+}
+
+
+def raw_presentation_call(tokens: list[str], index: int) -> str | None:
+    if tokens[index:index + 4] == ["Layer", "::", "new", "("]:
+        return "Layer::new"
+    token = tokens[index]
+    if (token in RAW_PRESENTATION_METHODS and index > 0
+            and tokens[index - 1] in {".", "::"} and tokens[index + 1:index + 2] == ["("]):
+        return token
+    return None
+
+
+def check_base_floating(sources: dict[Path, str], errors: list[str]) -> None:
+    controls = ROOT / "crates" / "fret-base" / "src" / "controls"
+    for path, line, api in production_runtime_violations(sources, raw_presentation_call):
+        if path.is_relative_to(controls) and api in RAW_PRESENTATION_METHODS | {"Layer::new"}:
+            errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: {api}; use BaseRuntime's floating subsystem")
 
 
 def read_manifest(path: Path) -> dict:
@@ -477,7 +537,7 @@ def check_workspace(cargo: CargoQueries, manifest: str, allowed: dict[str, set[s
         dependencies = {
             dep["name"]
             for dep in pkg["dependencies"]
-            if dep.get("kind") != "dev" or name in {"fret-driver", "fret-syntax"}
+            if dep.get("kind") != "dev" or name in {"fret-driver", "fret-syntax", "fret-loader"}
         }
         internal_deps = {dep for dep in dependencies if dep.startswith("fret-")}
         disallowed_internal = sorted(internal_deps - allowed.get(name, set()))
@@ -724,9 +784,28 @@ def self_test() -> int:
     if len(hygiene_errors) != 2:
         print(f"base seat hygiene self-test expected 2 findings, got {hygiene_errors}", file=sys.stderr)
         failed = True
+    taffy_errors: list[str] = []
+    check_taffy_encapsulation(
+        {"workspace": {"dependencies": {"taffy": {"version": ">=0.16, =0.16.1", "default-features": True, "features": ["taffy_tree"]}}}},
+        {
+            ROOT / "crates" / "fret-core" / "src" / "layout.rs": (
+                "// pub use taffy::style::Direction;\n"
+                "pub use taffy::{Direction, Layout};\n"
+            ),
+            ROOT / "crates" / "fret-data" / "src" / "bad.rs": (
+                "#[cfg(test)]\nmod tests { fn ok() {} }\n"
+                "fn taffy() {}\n"
+                "fn f() { let _ = taffy::style::Direction::Ltr; }\n"
+            ),
+        },
+        taffy_errors,
+    )
+    if len(taffy_errors) != 5:
+        print(f"taffy encapsulation self-test expected 5 findings, got {taffy_errors}", file=sys.stderr)
+        failed = True
     if failed:
         return 1
-    print(f"Hostless runtime source self-test passed ({len(cases) + 3} cases).")
+    print(f"Hostless runtime source self-test passed ({len(cases) + 4} cases).")
     return 0
 
 
@@ -755,6 +834,312 @@ def check_base_seat_hygiene(sources: dict[Path, str], errors: list[str]) -> None
                 errors.append(f"{report_path}:{line}: {message}")
 
 
+def _taffy_version_has_exact_pin(version: str) -> bool:
+    return any(part.strip().startswith("=") for part in version.split(","))
+
+
+def _iter_taffy_dep_specs(manifest: dict):
+    """Yield every dependency spec targeting `taffy` across normal, dev, build, and target tables."""
+    dep_sections = [
+        ("dependencies", manifest.get("dependencies")),
+        ("dev-dependencies", manifest.get("dev-dependencies")),
+        ("build-dependencies", manifest.get("build-dependencies")),
+    ]
+    targets = manifest.get("target")
+    if isinstance(targets, dict):
+        for cfg_key, table in targets.items():
+            if isinstance(table, dict):
+                for section_name in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    dep_sections.append((f"target.{cfg_key}.{section_name}", table.get(section_name)))
+    for section_label, section in dep_sections:
+        if not isinstance(section, dict):
+            continue
+        for dep_key, spec in section.items():
+            pkg = spec.get("package", dep_key) if isinstance(spec, dict) else dep_key
+            if pkg == "taffy":
+                yield section_label, dep_key, spec
+
+
+def _scan_taffy_production_violations(source: str, is_fret_core: bool) -> list[tuple[int, str]]:
+    """Token-aware, cfg(test)-aware scan for taffy leakage without comment/string false positives."""
+    if "taffy" not in source:
+        return []
+    lexed = list(rust_tokens(source))
+    tokens = [token for token, _ in lexed]
+    groups = rust_groups(tokens)
+    violations: list[tuple[int, str]] = []
+
+    def attributes(index: int, marker: list[str]) -> tuple[int, bool]:
+        test_only = False
+        while tokens[index:index + len(marker)] == marker:
+            bracket = index + len(marker) - 1
+            end = groups.get(bracket)
+            if end is None:
+                break
+            attr = tokens[bracket + 1:end]
+            test_only |= attr == ["test"] or (
+                attr[:2] == ["cfg", "("] and production_cfg(attr[2:-1]) is False
+            )
+            index = end + 1
+        return index, test_only
+
+    def skip_item(index: int, end: int) -> int:
+        # Only `use`, `static`, `let`, `extern crate`, and value `const` are semicolon-terminated
+        # even if they contain braces; `extern "C" fn ... {}` and `extern "C" { ... }` end at `}`.
+        semicolon_item = (
+            tokens[index] in {"use", "static", "let"}
+            or (tokens[index] == "extern" and tokens[index + 1:index + 2] == ["crate"])
+            or (tokens[index] == "const" and tokens[index + 1:index + 2] not in (["fn"], ["unsafe"]))
+        )
+        while index < end and tokens[index] not in {";", ","}:
+            if index in groups:
+                if tokens[index] == "{" and not semicolon_item:
+                    return groups[index] + 1
+                index = groups[index]
+            index += 1
+        return index + 1
+
+    def scan(start: int, end: int, test_only: bool = False) -> None:
+        index, inner_test = attributes(start, ["#", "!", "["])
+        test_only |= inner_test
+        while index < end:
+            index, item_test = attributes(index, ["#", "["])
+            if index >= end:
+                break
+            head = index
+            vis_is_pub = False
+            if tokens[head] == "pub":
+                vis_is_pub = True
+                head += 1
+                if tokens[head:head + 1] == ["("]:
+                    # pub(crate) / pub(super) / pub(in ...) are not public API exports.
+                    vis_is_pub = False
+                    head = groups[head] + 1
+            if head + 2 < end and tokens[head] == "mod" and tokens[head + 2] == "{" and (head + 2) in groups:
+                scan(head + 3, groups[head + 2], test_only or item_test)
+                index = groups[head + 2] + 1
+                continue
+            if item_test:
+                index = skip_item(head, end)
+                continue
+            if test_only:
+                index += 1
+                continue
+            if is_fret_core:
+                if vis_is_pub and head < end and tokens[head] == "use":
+                    semi = head + 1
+                    while semi < end and tokens[semi] != ";":
+                        semi = groups.get(semi, semi) + 1
+                    use_tokens = tokens[head + 1:semi]
+                    if "taffy" in use_tokens:
+                        msg = (
+                            "do not re-export taffy::style::Direction; use fret_core::Direction"
+                            if "Direction" in use_tokens
+                            else "do not publicly re-export taffy items from fret-core"
+                        )
+                        violations.append((lexed[index][1], msg))
+                    index = min(semi + 1, end)
+                    continue
+            else:
+                if head < end and tokens[head] == "use":
+                    semi = head + 1
+                    while semi < end and tokens[semi] != ";":
+                        semi = groups.get(semi, semi) + 1
+                    use_tokens = tokens[head + 1:semi]
+                    if "taffy" in use_tokens:
+                        violations.append((
+                            lexed[index][1],
+                            "taffy must remain encapsulated inside crates/fret-core",
+                        ))
+                        return
+                    index = min(semi + 1, end)
+                    continue
+                token = tokens[index]
+                next_tok = tokens[index + 1] if index + 1 < end else ""
+                prev_tok = tokens[index - 1] if index > 0 else ""
+                if token == "taffy" and (next_tok == "::" or prev_tok == "crate"):
+                    violations.append((
+                        lexed[index][1],
+                        "taffy must remain encapsulated inside crates/fret-core",
+                    ))
+                    return
+            index += 1
+
+    scan(0, len(tokens))
+    if not violations:
+        return []
+    newlines = [match.start() for match in re.finditer("\n", source)]
+    return [(bisect_right(newlines, offset) + 1, msg) for offset, msg in violations]
+
+
+def check_taffy_encapsulation(
+    root_manifest: dict,
+    sources: dict[Path, str],
+    errors: list[str],
+    core_manifest: dict | None = None,
+    other_manifests: dict[str, dict] | None = None,
+) -> None:
+    """Ratchet: keep taffy encapsulated inside fret-core with no '=' exact pin, no unused features, and zero external taffy:: leakage."""
+    taffy_dep = root_manifest.get("workspace", {}).get("dependencies", {}).get("taffy")
+    if isinstance(taffy_dep, str):
+        errors.append(
+            "Cargo.toml: taffy must be declared as a table with default-features = false (shorthand enables default features)"
+        )
+        version = taffy_dep
+    elif isinstance(taffy_dep, dict):
+        version = taffy_dep.get("version", "")
+        if taffy_dep.get("default-features", True):
+            errors.append("Cargo.toml: taffy must set default-features = false")
+        forbidden_features = sorted(set(taffy_dep.get("features", [])) & {"taffy_tree", "block_layout"})
+        if forbidden_features:
+            errors.append(f"Cargo.toml: taffy must exclude unused features {forbidden_features}")
+    else:
+        version = ""
+    if not version or _taffy_version_has_exact_pin(version):
+        errors.append(
+            f"Cargo.toml: taffy must use a normal semver requirement (not an exact '=' pin), got {version!r}"
+        )
+
+    if core_manifest is not None:
+        for section, dep_key, spec in _iter_taffy_dep_specs(core_manifest):
+            if isinstance(spec, str):
+                errors.append(
+                    f"crates/fret-core/Cargo.toml ({section}.{dep_key}): taffy must inherit workspace or set default-features = false"
+                )
+                if _taffy_version_has_exact_pin(spec):
+                    errors.append(
+                        f"crates/fret-core/Cargo.toml ({section}.{dep_key}): taffy must not use an exact '=' pin, got {spec!r}"
+                    )
+            elif isinstance(spec, dict):
+                if not spec.get("workspace", False) and spec.get("default-features", True):
+                    errors.append(
+                        f"crates/fret-core/Cargo.toml ({section}.{dep_key}): taffy must set default-features = false"
+                    )
+                if spec.get("workspace", False) and spec.get("default-features") is True:
+                    errors.append(
+                        f"crates/fret-core/Cargo.toml ({section}.{dep_key}): taffy must not re-enable default-features"
+                    )
+                core_ver = spec.get("version", "")
+                if core_ver and _taffy_version_has_exact_pin(core_ver):
+                    errors.append(
+                        f"crates/fret-core/Cargo.toml ({section}.{dep_key}): taffy must not use an exact '=' pin, got {core_ver!r}"
+                    )
+                core_forbidden = sorted(set(spec.get("features", [])) & {"taffy_tree", "block_layout"})
+                if core_forbidden:
+                    errors.append(
+                        f"crates/fret-core/Cargo.toml ({section}.{dep_key}): taffy must exclude unused features {core_forbidden}"
+                    )
+
+    if other_manifests is not None:
+        for rel_path, manifest in sorted(other_manifests.items()):
+            for section, dep_key, _ in _iter_taffy_dep_specs(manifest):
+                if section.endswith("dev-dependencies"):
+                    continue
+                errors.append(
+                    f"{rel_path} ({section}.{dep_key}): direct taffy dependency is allowed only inside crates/fret-core"
+                )
+
+    core_dir = (ROOT / "crates" / "fret-core").resolve()
+    for path in sorted(sources):
+        source = sources[path]
+        if "taffy" not in source:
+            continue
+        report_path = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else str(path)
+        for line, message in _scan_taffy_production_violations(source, path.resolve().is_relative_to(core_dir)):
+            errors.append(f"{report_path}:{line}: {message}")
+
+
+def walk_source_roots(roots: tuple[str, ...]) -> Iterator[Path]:
+    for root in roots:
+        for dirpath, dirnames, filenames in os.walk(ROOT / root):
+            dirnames[:] = [name for name in dirnames if name not in SOURCE_SKIP_DIRS]
+            for filename in filenames:
+                yield Path(dirpath) / filename
+
+
+def check_taffy_workspace(errors: list[str]) -> None:
+    core_manifest = ROOT / "crates" / "fret-core" / "Cargo.toml"
+    sources, other_manifests = {}, {}
+    for path in walk_source_roots(TAFFY_SCAN_ROOTS):
+        if path.suffix == ".rs":
+            sources[path] = path.read_text(encoding="utf-8")
+        elif path.name == "Cargo.toml" and path != core_manifest:
+            other_manifests[path.relative_to(ROOT).as_posix()] = read_manifest(path)
+    check_taffy_encapsulation(
+        read_manifest(ROOT / "Cargo.toml"), sources, errors,
+        core_manifest=read_manifest(core_manifest), other_manifests=other_manifests,
+    )
+
+
+FORBIDDEN_LEGACY_MARKERS: tuple[tuple[str, str], ...] = (
+    ("FRETB" + "1", "retired binary container magic"),
+    ("FRETB" + "2", "retired binary container magic"),
+    ("FRET" + "SYM", "retired binary symbol section magic"),
+    ("Route " + "\u03a9", "retired internal design codename"),
+    ("omega" + "-spec", "retired internal spec filename"),
+)
+
+
+LEGACY_SCAN_SUFFIXES = {
+    ".c", ".cpp", ".fret", ".h", ".hpp", ".html", ".js", ".json", ".md", ".mjs",
+    ".py", ".rs", ".scm", ".sh", ".toml", ".ts",
+}
+LEGACY_DSL_MARKER = re.compile(
+    r"\btemplate[ \t]+|@fret-ui/|\bstyle[ \t]*\(|\blayer[ \t]+base\b|@style-facts\b|\$\("
+)
+RUST_STRING_START = re.compile(r'(?:[bc]?r#*|[bc])?"')
+SCRIPT_STRING = re.compile(r"""`(?:\\[\s\S]|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""")
+
+
+def collect_legacy_sources() -> dict[Path, str]:
+    excluded = {
+        (ROOT / "tools" / "check_boundaries.py").resolve(),
+        (ROOT / "tools" / "test_check_boundaries.py").resolve(),
+    }
+    return {
+        path: path.read_text(encoding="utf-8", errors="ignore")
+        for path in walk_source_roots(LEGACY_SOURCE_ROOTS)
+        if path.suffix in LEGACY_SCAN_SUFFIXES and path.resolve() not in excluded
+    }
+
+
+def check_no_legacy_artifacts(sources: dict[Path, str], errors: list[str]) -> None:
+    """Ratchet: forbid retired pre-v1 container magics and internal codenames from re-entering the repo."""
+    for path in sorted(sources):
+        report_path = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else str(path)
+        for lineno, line in enumerate(sources[path].splitlines(), 1):
+            for marker, reason in FORBIDDEN_LEGACY_MARKERS:
+                if marker in line:
+                    errors.append(f"{report_path}:{lineno}: forbidden legacy marker {marker!r} ({reason})")
+
+
+def check_no_legacy_dsl(sources: dict[Path, str], errors: list[str]) -> None:
+    """Keep shipped Fret modules, manifests, and embedded sources on the v1 syntax."""
+    roots = tuple(ROOT / directory for directory in V1_DSL_ROOTS)
+    for path, source in sorted(sources.items()):
+        if not any(path.is_relative_to(root) for root in roots):
+            continue
+        if not LEGACY_DSL_MARKER.search(source):
+            continue
+        if path.suffix == ".rs":
+            fragments = (
+                (token, offset + (2 if source.startswith("r#", offset) else 0))
+                for token, offset in rust_tokens(source)
+                if RUST_STRING_START.match(source, offset)
+            )
+        elif path.suffix == ".fret" or path.name == "fret.toml":
+            fragments = ((source, 0),)
+        elif path.suffix in {".js", ".mjs", ".ts"}:
+            fragments = ((match[0], match.start()) for match in SCRIPT_STRING.finditer(source))
+        else:
+            continue
+        for fragment, offset in fragments:
+            for match in LEGACY_DSL_MARKER.finditer(fragment):
+                line = source.count("\n", 0, offset + match.start()) + 1
+                marker = match[0].rstrip()
+                errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: forbidden v0 DSL marker {marker!r}. Use @fret(1) syntax.")
+
+
 def main() -> int:
     cargo = CargoQueries()
     errors: list[str] = []
@@ -767,9 +1152,11 @@ def main() -> int:
             {
                 "fret-fuzz": {
                     "fret-a11y",
+                    "fret-compiler",
                     "fret-core",
                     "fret-cpu",
                     "fret-data",
+                    "fret-loader",
                     "fret-render",
                     "fret-syntax",
                     "fret-test",
@@ -787,7 +1174,13 @@ def main() -> int:
     host = ROOT / "crates" / "fret-host" / "src"
     check_host_sources({path: path.read_text(encoding="utf-8") for path in host.rglob("*.rs")}, errors)
     base = ROOT / "crates" / "fret-base" / "src"
-    check_base_seat_hygiene({path: path.read_text(encoding="utf-8") for path in base.rglob("*.rs")}, errors)
+    base_sources = {path: path.read_text(encoding="utf-8") for path in base.rglob("*.rs")}
+    check_base_seat_hygiene(base_sources, errors)
+    check_base_floating(base_sources, errors)
+    check_taffy_workspace(errors)
+    legacy_sources = collect_legacy_sources()
+    check_no_legacy_artifacts(legacy_sources, errors)
+    check_no_legacy_dsl(legacy_sources, errors)
 
     # Enforce explicit allowlisted built-in WGSL manifest in fret-wgpu (ADR-0002 / ADR-0022)
     wgpu_root = ROOT / "crates" / "fret-wgpu"

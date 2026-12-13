@@ -4,17 +4,17 @@ use fret_data::{
     ActionWireEnvelope, ValueKind,
     schema::{Members, Type, TypeGraph, TypeId},
 };
-use fret_syntax::{SyntaxKind as K, SyntaxNode};
-use fret_tooling::semantic::DocumentIndex;
+use fret_syntax::ast::{self, AstNode, TypeExpr};
+use fret_tooling::semantic::{DocumentIndex, ReferenceKind, SymbolSite};
 use serde_json::{Value, json};
 
 use crate::{
     index::Index,
     project::LinkedDocument,
-    syntax::{bytes, child, name, spelling},
+    syntax::{bytes, path, spelling},
 };
 
-use super::{Field, Payload, Signature, underlying_type};
+use super::{Field, Payload, Signature, reference, underlying_type};
 
 impl Signature<'_> {
     pub(crate) fn wire_documentation(
@@ -30,28 +30,23 @@ impl Signature<'_> {
         let (variant, shape, example) = match &self.payload {
             Payload::Absent => ("NoPayload", r#""absent""#.to_owned(), Some(json!("absent"))),
             Payload::Value(node) => {
-                let value = if let Some(codec) = &self.codec {
-                    match codec.as_str() {
-                        "length-text" => Some(json!("180px")),
-                        "logical-px" | "registered-material-id" => Some(json!(0)),
-                        "filter-text" => Some(json!("none")),
-                        _ => None,
-                    }
-                } else if let Some((graph, id)) = ty {
+                let value = if let Some((graph, id)) = ty {
                     linked_value(graph, id, &mut budget)
                 } else {
                     draft_value(node, &mut budget)
                 };
                 (
                     "Payload(value)",
-                    format!(r#"{{"value": <{}>}}"#, spelling(node).0),
+                    format!(r#"{{"value": <{}>}}"#, spelling(node.syntax()).0),
                     value.map(|value| json!({"value": value})),
                 )
             }
             Payload::Fields(fields) => {
                 let shape = fields
                     .iter()
-                    .map(|field| format!("{}: <{}>", json!(field.name), spelling(&field.ty).0))
+                    .map(|field| {
+                        format!("{}: <{}>", json!(field.name), spelling(field.ty.syntax()).0)
+                    })
                     .collect::<Vec<_>>()
                     .join(", ");
                 let values = if let Some((graph, id)) = ty {
@@ -74,7 +69,7 @@ impl Signature<'_> {
         };
         let example =
             example.map(|payload| format!(r#"{{"action":{action},"payload":{payload}}}"#));
-        let qualifier = if linked.is_some() { "" } else { "Declared " };
+        let qualifier = if ty.is_some() { "" } else { "Declared " };
         let mut doc = format!("{qualifier}`ActionWireEnvelope` · `{variant}`\n\n");
         if let Some(example) = example.filter(|json| {
             linked.is_none_or(|linked| {
@@ -100,23 +95,15 @@ impl Signature<'_> {
             }
             Payload::Value(_) => {}
         }
-        if let Some(codec) = &self.codec {
-            let _ = write!(
-                doc,
-                "\n\n`@codec({})` supplies the wire representation.",
-                json!(codec)
-            );
-        } else if let Some((graph, id)) = ty {
+        if let Some((graph, id)) = ty {
             WireNotes::linked(graph, id).append(&mut doc);
         } else {
             let mut notes = WireNotes::default();
             match &self.payload {
                 Payload::Absent => {}
-                Payload::Value(node) => notes.authored(index, self.document, node, 0),
+                Payload::Value(node) => notes.authored(index, self.document, std::iter::once(node)),
                 Payload::Fields(fields) => {
-                    for field in fields {
-                        notes.authored(index, self.document, &field.ty, 0);
-                    }
+                    notes.authored(index, self.document, fields.iter().map(|field| &field.ty))
                 }
             }
             notes.append(&mut doc);
@@ -141,7 +128,7 @@ impl Signature<'_> {
             WireNotes::linked(graph, *ty).append(&mut doc);
         } else {
             let mut notes = WireNotes::default();
-            notes.authored(index, self.document, &field.ty, 0);
+            notes.authored(index, self.document, std::iter::once(&field.ty));
             notes.append(&mut doc);
         }
         doc
@@ -151,7 +138,7 @@ impl Signature<'_> {
         &self,
         index: &Index,
         linked: Option<&LinkedDocument>,
-        ty: &SyntaxNode,
+        ty: &TypeExpr,
     ) -> bool {
         self.linked_type(linked).map_or_else(
             || self.permits_null(index, ty),
@@ -194,7 +181,12 @@ fn linked_value(graph: &TypeGraph, id: TypeId, budget: &mut usize) -> Option<Val
         Type::RowKey => unsigned(),
         Type::Auto | Type::Size | Type::TrackSize => json!("auto"),
         Type::List(ty) => Value::Array(value(*ty, budget).into_iter().collect()),
-        Type::Map(ty) => map_value(value(*ty, budget)),
+        Type::Tuple(items) => Value::Array(
+            items
+                .iter()
+                .map(|&ty| value(ty, budget))
+                .collect::<Option<_>>()?,
+        ),
         Type::PayloadFields(fields) | Type::Record(fields) => Value::Object(
             fields
                 .iter()
@@ -231,7 +223,7 @@ fn linked_value(graph: &TypeGraph, id: TypeId, budget: &mut usize) -> Option<Val
 fn authored_value(
     index: &Index,
     document: &DocumentIndex,
-    ty: &SyntaxNode,
+    ty: &TypeExpr,
     budget: &mut usize,
 ) -> Option<Value> {
     *budget = budget.checked_sub(1)?;
@@ -239,22 +231,69 @@ fn authored_value(
     if nullable {
         return Some(Value::Null);
     }
-    let kind = name(&ty)?;
+    if let Some(tuple) = ty.tuple() {
+        return Some(Value::Array(
+            tuple
+                .elements()
+                .map(|ty| authored_value(index, document, &ty, budget))
+                .collect::<Option<_>>()?,
+        ));
+    }
+    let name = ty.name()?;
+    let kind = path(&name);
     Some(match kind.as_str() {
         "Bool" => json!(true),
-        "Int" | "I64" | "Material" => json!(0),
-        "Number" => json!(0.0),
-        "u64" | "U64" | "UInt" | "RowKey" => unsigned(),
-        "Null" | "Value" | "Any" => Value::Null,
+        "Int" => json!(0),
+        "Number" | "Ratio" => json!(0.0),
+        "u64" | "RowKey" => unsigned(),
         "String" => json!("text"),
         "Length" | "Size" | "TrackSize" => json!("180px"),
-        "List" | "Map" => {
-            let item = child(&ty, K::TypeExpr)
-                .and_then(|item| authored_value(index, document, &item, budget));
-            if kind == "Map" {
-                map_value(item)
+        "List" => {
+            let item = ty.arguments()?.types().next()?;
+            Value::Array(
+                authored_value(index, document, &item, budget)
+                    .into_iter()
+                    .collect(),
+            )
+        }
+        _ if ty.arguments().is_none() => {
+            let site = nominal(index, document, &name)?;
+            let declaration = site.syntax()?;
+            if let Some(enumeration) = ast::Enum::cast(declaration.clone()) {
+                let case = enumeration.cases().next()?;
+                let label = path(&case.name()?);
+                let Some(payload) = case.payload() else {
+                    return Some(json!(label));
+                };
+                let value = if let Some(ty) = payload.positional() {
+                    authored_value(index, site.index, &ty, budget)?
+                } else {
+                    let fields = payload
+                        .fields()
+                        .map(|field| {
+                            let key = field.key()?.identifier()?.text().to_owned();
+                            let value =
+                                authored_value(index, site.index, &field.type_expr()?, budget)?;
+                            Some((key, value))
+                        })
+                        .collect::<Option<serde_json::Map<_, _>>>()?;
+                    json!({"fields": fields})
+                };
+                json!({(label): value})
             } else {
-                Value::Array(item.into_iter().collect())
+                let record = ast::Struct::cast(declaration)?;
+                Value::Object(
+                    record
+                        .fields()
+                        .filter(|field| field.default_value().is_none())
+                        .map(|field| {
+                            let key = field.key()?.identifier()?.text().to_owned();
+                            let value =
+                                authored_value(index, site.index, &field.type_expr()?, budget)?;
+                            Some((key, value))
+                        })
+                        .collect::<Option<_>>()?,
+                )
             }
         }
         _ => return None,
@@ -265,16 +304,24 @@ fn unsigned() -> Value {
     json!({"$u64": "18446744073709551615"})
 }
 
-fn map_value(item: Option<Value>) -> Value {
-    item.map_or_else(|| json!({}), |item| json!({"$u64": item}))
+fn nominal<'a>(
+    index: &'a Index,
+    document: &'a DocumentIndex,
+    name: &ast::Name,
+) -> Option<SymbolSite<'a>> {
+    let reference = reference(document, name, ReferenceKind::Type)?;
+    index
+        .resolve_reference(document, reference)
+        .map(|(site, _)| site)
 }
 
 #[derive(Default)]
 struct WireNotes {
     unsigned: bool,
     signed: bool,
-    map: bool,
     enumeration: bool,
+    length: bool,
+    size: bool,
 }
 
 impl WireNotes {
@@ -291,16 +338,15 @@ impl WireNotes {
                     notes.unsigned |=
                         matches!(kind, ValueKind::U64 | ValueKind::List | ValueKind::Object);
                     notes.signed |= *kind == ValueKind::I64;
+                    notes.length |= *kind == ValueKind::Length;
                 }
+                Some(Type::Size) => notes.size = true,
                 Some(Type::Value | Type::RowKey) => {
                     notes.unsigned = true;
                     notes.signed = true;
                 }
                 Some(Type::Nullable(ty) | Type::List(ty)) => pending.push(*ty),
-                Some(Type::Map(ty)) => {
-                    notes.map = true;
-                    pending.push(*ty);
-                }
+                Some(Type::Tuple(items)) => pending.extend(items.iter().copied()),
                 Some(Type::PayloadFields(fields) | Type::Record(fields)) => {
                     pending.extend(fields.iter().map(|(_, ty)| *ty))
                 }
@@ -325,25 +371,81 @@ impl WireNotes {
         notes
     }
 
-    fn authored(&mut self, index: &Index, document: &DocumentIndex, ty: &SyntaxNode, depth: usize) {
-        if depth >= 32 {
-            return;
-        }
-        let (document, ty, _) = underlying_type(index, document, ty.clone());
-        match name(&ty).as_deref() {
-            Some("u64" | "U64" | "UInt") => self.unsigned = true,
-            Some("Int" | "I64" | "Material") => self.signed = true,
-            Some("RowKey" | "Value" | "Any") => {
-                self.unsigned = true;
-                self.signed = true;
+    fn authored<'a>(
+        &mut self,
+        index: &Index,
+        document: &DocumentIndex,
+        types: impl Iterator<Item = &'a TypeExpr>,
+    ) {
+        const MAX_TYPES: usize = 256;
+        let mut budget = MAX_TYPES;
+        let mut enqueue = |pending: &mut Vec<_>, document, ty| {
+            budget = budget.checked_sub(1)?;
+            pending.push((document, ty));
+            Some(())
+        };
+        let mut pending = Vec::new();
+        for ty in types {
+            if enqueue(&mut pending, document, ty.clone()).is_none() {
+                break;
             }
-            Some(kind @ ("Map" | "List")) => {
-                self.map |= kind == "Map";
-                if let Some(item) = child(&ty, K::TypeExpr) {
-                    self.authored(index, document, &item, depth + 1);
+        }
+        let mut seen = HashSet::new();
+        let mut nominals = HashSet::new();
+        while let Some((document, ty)) = pending.pop() {
+            let (document, ty, _) = underlying_type(index, document, ty);
+            if !seen.insert((document.uri(), ty.syntax().range())) {
+                continue;
+            }
+            if let Some(tuple) = ty.tuple() {
+                for item in tuple.elements() {
+                    if enqueue(&mut pending, document, item).is_none() {
+                        break;
+                    }
+                }
+                continue;
+            }
+            let Some(name) = ty.name() else { continue };
+            match path(&name).as_str() {
+                "u64" | "RowKey" => self.unsigned = true,
+                "Int" => self.signed = true,
+                "Length" | "NonPercentLength" => self.length = true,
+                "Size" => self.size = true,
+                "List" => {
+                    if let Some(item) = ty.arguments().and_then(|args| args.types().next()) {
+                        enqueue(&mut pending, document, item);
+                    }
+                }
+                _ => {
+                    let Some(site) = nominal(index, document, &name) else {
+                        continue;
+                    };
+                    if !nominals.insert((site.index.uri(), site.id)) {
+                        continue;
+                    }
+                    let Some(declaration) = site.syntax() else {
+                        continue;
+                    };
+                    if let Some(enumeration) = ast::Enum::cast(declaration.clone()) {
+                        self.enumeration = true;
+                        for payload in enumeration.cases().filter_map(|case| case.payload()) {
+                            let mut types = payload
+                                .positional()
+                                .into_iter()
+                                .chain(payload.fields().filter_map(|field| field.type_expr()));
+                            if types.any(|ty| enqueue(&mut pending, site.index, ty).is_none()) {
+                                break;
+                            }
+                        }
+                    } else if let Some(record) = ast::Struct::cast(declaration) {
+                        for ty in record.fields().filter_map(|field| field.type_expr()) {
+                            if enqueue(&mut pending, site.index, ty).is_none() {
+                                break;
+                            }
+                        }
+                    }
                 }
             }
-            _ => {}
         }
     }
 
@@ -358,11 +460,14 @@ impl WireNotes {
         if self.signed {
             doc.push_str("\n\n`Int` uses an exact signed decimal JSON number. Web and WASM hosts need lossless parsing for integers outside `[-9007199254740991, 9007199254740991]`.");
         }
-        if self.map {
-            doc.push_str("\n\n`Map<T>` is a JSON object. A `$u64` map key names an ordinary entry whose value follows `T`.");
-        }
         if self.enumeration {
             doc.push_str("\n\nAn enum case uses `\"Case\"`, `{\"Case\":value}` or `{\"Case\":{\"fields\":{…}}}` according to its declaration.");
+        }
+        if self.length || self.size {
+            doc.push_str("\n\nPortable lengths use finite `px`, `dp`, `rem`, `%`, `vw`, `vh`, `vmin` or `vmax`. The wire normalizes `dp` to logical `px` and accepts numbers that fit exactly in an `f32` as logical pixels.");
+        }
+        if self.size {
+            doc.push_str("\n\nHost action `Size` values are portable lengths or `\"auto\"` (`.auto` in Fret). Layout and local events also support `.fit`, `.fill`, fractions, `flex_fit(...)`, `clamp(...)`, `.split_lead` and `.unbounded`.");
         }
     }
 }

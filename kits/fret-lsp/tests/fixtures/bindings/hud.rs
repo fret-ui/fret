@@ -6,3 +6,8 @@ impl Paths {
 pub enum Action {
     Cast,
 }
+
+pub struct Entries;
+impl Entries {
+    pub const HUD: &str = "Hud";
+}

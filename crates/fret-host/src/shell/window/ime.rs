@@ -1,10 +1,11 @@
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+use fret_core::SurfaceMapping;
 use fret_core::{
-    ChangeSource, ImePurpose, ImeQuery, InputEvent, KeyCode, NodeId, OccupantId, SeatId,
-    SurfaceMapping, TreeId, Utf16Range, behaviors::Interaction, semantics::SemanticsFlags,
-    text::DocRevision,
+    ChangeSource, ImePurpose, ImeQuery, InputEvent, KeyCode, NodeId, OccupantId, SeatId, TreeId,
+    Utf16Range, behaviors::Interaction, semantics::SemanticsFlags, text::DocRevision,
 };
 use winit::event::Ime;
 
@@ -24,6 +25,7 @@ pub(in crate::session) enum ImeUpdate {
     Enable([f64; 4]),
     Disable,
     CursorArea([f64; 4]),
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     Surrounding {
         text: String,
         cursor: usize,
@@ -81,6 +83,7 @@ struct SurroundingSnapshot {
 }
 
 impl SurroundingSnapshot {
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     fn new(stamp: ImeSessionStamp, ui: &HostedSurface) -> Option<Self> {
         let node = stamp.occupant.node;
         // The core editor owns the marked range through its commit or cancellation.
@@ -101,6 +104,7 @@ impl SurroundingSnapshot {
         })
     }
 
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     fn update(&self, ui: &HostedSurface) -> Option<ImeUpdate> {
         let draft = ui.tree.text_edit(self.stamp.occupant.node)?.draft();
         let anchor = if self.caret == self.selection.start {
@@ -251,6 +255,7 @@ pub(super) struct ImeCache {
 }
 
 impl ImeCache {
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     fn sync_target(
         &mut self,
         target: Option<ImeTarget>,
@@ -271,6 +276,7 @@ impl ImeCache {
         self.sync_for_window(query, mapping, send);
     }
 
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     fn sync_for_window(
         &mut self,
         query: Option<ImeQuery>,
@@ -336,6 +342,7 @@ impl ImeCache {
         }
     }
 
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     fn publish_surrounding(
         &mut self,
         surface: SurfaceId,
@@ -479,6 +486,7 @@ impl ImeCache {
         true
     }
 
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     fn settle_target(
         &mut self,
         active: Option<(SurfaceId, &HostedSurface)>,
@@ -590,7 +598,8 @@ mod ime_session_tests {
         ui.layout(
             SurfaceCoordinates::new([240, 80], 1.0, 1.0).surface(),
             &mut text,
-        );
+        )
+        .unwrap();
         (ui, text, editors)
     }
 
@@ -1007,6 +1016,7 @@ impl NativeWindow {
         changed
     }
 
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
     pub(in crate::session) fn settle_ime(
         &mut self,
         mut ui: Option<&mut HostedSurface>,

@@ -13,7 +13,7 @@ use slotmap::Key;
 use smallvec::SmallVec;
 
 use super::{
-    BaseRuntime,
+    BaseRuntime, ControlMount,
     menus::{RadioEdit, RadioEditState, RadioGroupEdit},
 };
 use crate::{
@@ -21,7 +21,7 @@ use crate::{
     LocalSlotId, MountedParts, PortDelta, PortKind, PortMode, ValuePort, WriteIssue, WriteOutcome,
     WriteRejection,
     controls::Behavior,
-    port::{ReadPort, WriteRoute},
+    port::WriteRoute,
     registry::INPUT,
     write::{Draft, DraftMode},
 };
@@ -296,10 +296,7 @@ impl PortTransaction<'_> {
             writer: None,
             address_revision: None,
             readback_prop: match self.control.port {
-                ValuePort::AuthoredControlled {
-                    read: ReadPort::Binding(_),
-                    ..
-                } => self.property,
+                ValuePort::AuthoredControlled { .. } => self.property,
                 _ => None,
             },
             submitted_frame: 0,
@@ -367,9 +364,14 @@ impl PortTransaction<'_> {
         let route = self.control.port.route_for(writer)?;
         if draft.writer.is_none() {
             draft.writer = Some(writer);
-            if let WriterAuthority::MountedLocalPath(path) = writer {
+            if let WriterAuthority::MountedLocalPath(path)
+            | WriterAuthority::ProjectedHostPath { local: path, .. } = writer
+            {
                 draft.address_revision = store.revision(path);
             }
+        }
+        if !draft.projected_address_is_current(store) {
+            return None;
         }
         Some(route)
     }
@@ -755,7 +757,14 @@ impl ControlledPort {
         }
         self.parts_generation = parts.binding_generation();
         let fallback = (changed || !self.state.local_edited).then(|| self.fallback.clone());
-        let value = authored_read(&port, mount, store, self.root, self.spec, fallback);
+        let value = authored_read(
+            &port,
+            ControlMount::Source(mount),
+            store,
+            self.root,
+            self.spec,
+            fallback,
+        );
         let revision = port.revision(store);
         self.state.rebind(port, changed, secret);
         let Some(value) = value else {
@@ -1138,7 +1147,7 @@ impl ControlledPort {
 
 fn authored_read(
     port: &ValuePort,
-    mount: &MountedBlueprint,
+    mount: ControlMount<'_>,
     store: &DataStore,
     root: NodeId,
     spec: ControlPortSpec,
@@ -1191,10 +1200,13 @@ impl BaseRuntime {
                 if control.mount_instance != Some(mount.root_instance())
                     || !control.waiting_for_receipt()
                     || !control.value_state.awaits_receipt(tx)
+                    || settlements.iter().any(|receipt| {
+                        receipt.tx == tx && receipt.occupant == draft.control_occupant
+                    })
                 {
                     return None;
                 }
-                store.take_edit_settlement_for(draft.control_occupant, tx)
+                store.edit_settlement_for(draft.control_occupant, tx)
             })
             .collect();
         for EditSettlement {
@@ -1204,11 +1216,14 @@ impl BaseRuntime {
         } in settlements.iter().copied().chain(cached)
         {
             if self.settle_collection_open_request(tree, occupant, tx, outcome) {
+                let _ = store.take_edit_settlement_for(occupant, tx);
                 continue;
             }
             let Some(id) = self.mount_control(mount.root_instance(), occupant.node) else {
-                if mount.is_live_node(occupant.node) {
-                    self.settle_native_text_commit(tree, occupant, tx, outcome);
+                if mount.is_live_node(occupant.node)
+                    && self.settle_native_text_commit(tree, occupant, tx, outcome)
+                {
+                    let _ = store.take_edit_settlement_for(occupant, tx);
                 }
                 continue;
             };
@@ -1221,6 +1236,7 @@ impl BaseRuntime {
             }) else {
                 continue;
             };
+            let _ = store.take_edit_settlement_for(occupant, tx);
             let key = draft.key;
             if !draft.matches_nodes(tree, occupant.node) {
                 self.settle_range_focus(tree, key, SettlementOutcome::Retired);
@@ -1276,9 +1292,10 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        mount: ControlMount<'_>,
         id: ControlId,
         session_reset: bool,
+        same_module: bool,
     ) {
         let Some(spec) = self.controls[id].spec.value_port() else {
             return;
@@ -1294,11 +1311,34 @@ impl BaseRuntime {
         let next = if unbound_field {
             ValuePort::Local(LocalSlotId(id))
         } else {
-            ValuePort::resolve_live(tree, store, mount, root, id, spec)
+            ValuePort::resolve_live_mount(tree, store, mount, root, id, spec)
         };
         let initial = !control.initialized;
         let port_changed = control.port != next;
-        let changed = initial || port_changed || editor_changed || session_reset;
+        // Structural publication can renew the handler generation while the original
+        // request is already with the host. Keep its receipt tied to the live occupants.
+        let keeps_receipt = port_changed
+            && same_module
+            && !editor_changed
+            && !session_reset
+            && matches!(
+                (&control.port, &next),
+                (
+                    ValuePort::AuthoredControlled { read, request, .. },
+                    ValuePort::AuthoredControlled { read: next_read, request: next_request, .. },
+                ) if read == next_read && request == next_request
+            )
+            && control.draft.as_ref().is_some_and(|draft| {
+                control.awaits_receipt(TransactionId(draft.key.tx))
+                    && draft.matches_nodes(tree, root)
+                    && !tree
+                        .queued_authored_input()
+                        .0
+                        .iter()
+                        .any(|(_, request)| request.tx.0 == draft.key.tx)
+            });
+        let rebound = port_changed && !keeps_receipt;
+        let changed = initial || rebound || editor_changed || session_reset;
         if port_changed && !initial {
             let previous = &control.port;
             let delta = if previous.mode() == next.mode() {
@@ -1318,7 +1358,7 @@ impl BaseRuntime {
             };
             self.delta.ports.push(delta);
         }
-        if (port_changed || editor_changed) && !initial && !session_reset {
+        if (rebound || editor_changed) && !initial && !session_reset {
             self.cancel(tree, id, true);
         }
         let revision = next.revision(store);
@@ -1344,6 +1384,15 @@ impl BaseRuntime {
         let Some(value) = value else {
             self.normalize_edited_pin_input(id);
             return;
+        };
+        // An unset or invalid external value does not replace a switch's accepted state.
+        let value = if control.spec.kind == ControlKind::Switch && !control.accepts_value(&value) {
+            if !initial {
+                return;
+            }
+            control.behavior.default_value()
+        } else {
+            value
         };
         let value = self.normalize_pin_input_value(id, value);
         match self.controlled_port(id).expect("attached control").observe(
@@ -1818,6 +1867,7 @@ impl BaseRuntime {
                                     Deferred(WriteRoute::LocalPath(path)) => {
                                         draft.address_revision == store.revision(path)
                                     }
+                                    Deferred(_) => draft.projected_address_is_current(store),
                                     _ => true,
                                 }
                         })
@@ -2340,7 +2390,7 @@ impl BaseRuntime {
         local.sort_unstable();
         for id in local {
             self.controls[id].initialized = false;
-            self.sync_port(tree, store, mount, id, false);
+            self.sync_port(tree, store, ControlMount::Source(mount), id, false, true);
             self.project(tree, id);
         }
         Ok(())
@@ -2449,7 +2499,7 @@ impl BaseRuntime {
         if let Some(scrub) = &draft.scrub {
             self.scrubs
                 .remove(&(scrub.press.device, scrub.press.pointer));
-            tree.cancel_gesture_candidate(scrub.press.gesture, scrub.press.candidate);
+            scrub.press.cancel(tree);
         }
         if let Some(input) = control.part(INPUT) {
             let _ = tree.cancel_text_editing(input);

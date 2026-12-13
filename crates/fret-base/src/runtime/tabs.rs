@@ -19,7 +19,7 @@ use fret_data::{
 };
 use smallvec::SmallVec;
 
-use super::{BaseRuntime, RoutedInput, within};
+use super::{BaseRuntime, ControlMount, RoutedInput, within};
 use crate::{
     ControlId, ControlState, DraftPhase, EditKey, EditOrigin, EditProposal, ReadPort, RowKey,
     ValuePort,
@@ -243,6 +243,16 @@ impl BaseRuntime {
                 let control = &mut self.controls[owner.control];
                 let strip = control.part(STRIP).unwrap_or(control.root);
                 if let Behavior::Tabs(tabs) = &mut control.behavior {
+                    if let Some(header) = tabs
+                        .tabs
+                        .iter()
+                        .find(|tab| tab.close == Some(target))
+                        .map(|tab| tab.header)
+                    {
+                        let _ = input
+                            .tree
+                            .navigate_focus_for_seat(input.surface, seat, header);
+                    }
                     tabs.lock_remaining_widths(input.tree, strip, target, pointer, point);
                     if tabs.close_widths.is_some() {
                         self.tab_close_width_locks
@@ -308,9 +318,13 @@ impl BaseRuntime {
             && let Some(key) = input.key()
             && let Some(next) = tabs.navigate(input.tree, input.surface, seat, target, &key)
         {
-            if input
-                .tree
-                .navigate_focus_for_seat(input.surface, seat, next)
+            if tabs
+                .tabs
+                .iter()
+                .any(|tab| tab.header == next && tab.navigable)
+                && input
+                    .tree
+                    .navigate_focus_for_seat(input.surface, seat, next)
                 && input.tree.focused_for_seat(seat) == Some(next)
             {
                 if let Behavior::Tabs(tabs) = &mut self.controls[owner.control].behavior {
@@ -944,18 +958,18 @@ impl BaseRuntime {
         self.project(tree, id);
     }
 
-    pub(super) fn stage_tabs_candidate(
+    pub(super) fn stage_tabs_candidate<'candidate>(
         &self,
-        tree: &UiTree,
         store: &mut DataStore,
-        mount: &MountedBlueprint,
+        instance: fret_data::patch::InstanceId,
         candidate: &ControllerCandidate<'_>,
+        parts: impl Iterator<Item = ControllerCandidate<'candidate>>,
         edits: &mut ControllerProjections<'_>,
     ) {
         let previous = candidate.previous();
         if let Some(owner) = previous.and_then(|node| self.part_owner(node))
             && owner.part == PANEL
-            && self.control_owned_by(owner.control, mount.root_instance())
+            && self.control_owned_by(owner.control, instance)
             && matches!(&self.controls[owner.control].behavior, Behavior::Tabs(tabs)
                 if tabs.lifecycle == KeepLifecycle::Destroy)
         {
@@ -965,7 +979,7 @@ impl BaseRuntime {
             return;
         }
         let control = previous
-            .and_then(|node| self.mount_control(mount.root_instance(), node))
+            .and_then(|node| self.mount_control(instance, node))
             .and_then(|id| self.controls.get(id))
             .filter(|control| control.spec.kind == crate::ControlKind::Tabs);
         let tabs = control.and_then(|control| match &control.behavior {
@@ -981,7 +995,7 @@ impl BaseRuntime {
         }
         let mut panels = SmallVec::<[_; 4]>::new();
         let mut headers = SmallVec::<[(RowKey, bool); 4]>::new();
-        for part in candidate.owned_parts(tree, mount) {
+        for part in parts {
             if part.is_part(PANEL.0) {
                 panels.push(part);
             } else if destroy
@@ -1048,19 +1062,27 @@ impl BaseRuntime {
         }
     }
 
-    pub(super) fn sync_tabs_mount(&mut self, mount: &MountedBlueprint, store: &mut DataStore) {
+    pub(super) fn sync_tabs_mount(
+        &mut self,
+        mount: ControlMount<'_>,
+        store: &mut DataStore,
+        structure_published: bool,
+    ) {
         let mut pending = std::mem::take(&mut self.tabs_lifecycle);
         pending.retain(|&id| {
             let Some(control) = self.controls.get_mut(id) else {
                 return false;
             };
-            if !mount.is_live_node(control.root) {
+            if control.mount_instance != Some(mount.root_instance()) {
                 return true;
             }
             let root = control.root;
             let trigger = control.part(TRIGGER);
             if let Behavior::Choices(choices) = &mut control.behavior {
-                choices.sync_press_binding(mount, store, root, trigger);
+                choices.sync_press_binding(
+                    mount.active_prop(store, root, "arg"),
+                    trigger.and_then(|node| mount.active_prop(store, node, "arg")),
+                );
                 return false;
             }
             let Behavior::Tabs(tabs) = &control.behavior else {
@@ -1080,7 +1102,7 @@ impl BaseRuntime {
                 };
                 mount.set_subtree_bindings(store, panel.node, bindings);
             }
-            false
+            !structure_published && tabs.lifecycle == KeepLifecycle::Destroy
         });
         self.tabs_lifecycle = pending;
     }
@@ -1141,20 +1163,14 @@ impl BaseRuntime {
             return;
         }
         self.sync_range_layout(tree);
+        self.sync_toast_grid_layout(tree);
         self.sync_choice_credentials(tree);
         self.reconcile_number_step_holds(tree);
         self.sync_tree_view_focus(tree);
         self.sync_accessibility_tab_focus(tree);
         self.sync_tooltip_truncation(tree, text);
+        self.floating.refresh(tree);
         self.sync_overlay_anchors(tree, None);
-    }
-
-    pub(crate) fn sync_control_hover_after_layout(&mut self, tree: &mut UiTree) {
-        if self.owner.is_none_or(|owner| owner.0 != tree.id()) {
-            return;
-        }
-        self.reconcile_menu_pointer_focus(tree);
-        self.sync_paused_toasts(tree);
         let locked: SmallVec<[_; 4]> = self.tab_close_width_locks.keys().copied().collect();
         for id in locked {
             if matches!(&self.controls[id].behavior, Behavior::Tabs(tabs)
@@ -1165,42 +1181,17 @@ impl BaseRuntime {
                 self.release_tab_close_widths(tree, id);
             }
         }
-        let indicators: smallvec::SmallVec<[_; 4]> = self.indicators.iter().copied().collect();
-        for id in indicators {
-            self.sync_indicator(tree, id);
+        for &id in &self.indicators {
+            sync_indicator(&mut self.controls, &mut self.timed, tree, id);
         }
     }
 
-    fn sync_indicator(&mut self, tree: &mut UiTree, id: ControlId) {
-        let control = &mut self.controls[id];
-        let Some(node) = control.part(INDICATOR) else {
+    pub(crate) fn sync_control_hover_after_layout(&mut self, tree: &mut UiTree) {
+        if tree.pointer_hover_is_deferred() || self.owner.is_none_or(|owner| owner.0 != tree.id()) {
             return;
-        };
-        let Behavior::Tabs(tabs) = &mut control.behavior else {
-            return;
-        };
-        let header = tabs.selected_tab().map(|tab| tab.header);
-        let valid = header
-            .and_then(|header| {
-                tabs.indicator
-                    .sync_target(tree, node, header, tabs.orientation)
-            })
-            .is_some();
-        tree.set_control_hidden(node, !valid);
-        if !valid {
-            tabs.indicator.clear(tree);
         }
-        if tabs.indicator.moving() {
-            if !self
-                .timed
-                .schedule_motion(tree, id, node, WakeReason::Animation)
-            {
-                tabs.indicator.settle();
-            }
-        } else {
-            self.timed.remove(&id);
-        }
-        tabs.indicator.apply_paint(tree, node);
+        self.reconcile_menu_pointer_focus(tree);
+        self.sync_paused_toasts(tree);
     }
 
     pub(super) fn advance_tabs(&mut self, tree: &mut UiTree, id: ControlId, elapsed: Duration) {
@@ -1226,6 +1217,40 @@ impl BaseRuntime {
             self.timed.remove(&id);
         }
     }
+}
+
+fn sync_indicator(
+    controls: &mut slotmap::SlotMap<ControlId, ControlState>,
+    timed: &mut super::timers::TimedControls,
+    tree: &mut UiTree,
+    id: ControlId,
+) {
+    let control = &mut controls[id];
+    let Some(node) = control.part(INDICATOR) else {
+        return;
+    };
+    let Behavior::Tabs(tabs) = &mut control.behavior else {
+        return;
+    };
+    let header = tabs.selected_tab().map(|tab| tab.header);
+    let valid = header
+        .and_then(|header| {
+            tabs.indicator
+                .sync_target(tree, node, header, tabs.orientation)
+        })
+        .is_some();
+    tree.set_control_hidden(node, !valid);
+    if !valid {
+        tabs.indicator.clear(tree);
+    }
+    if tabs.indicator.moving() {
+        if !timed.schedule_motion(tree, id, node, WakeReason::Animation) {
+            tabs.indicator.settle();
+        }
+    } else {
+        timed.remove(&id);
+    }
+    tabs.indicator.apply_paint(tree, node);
 }
 
 fn candidate_tab_key(store: &mut DataStore, part: &ControllerCandidate<'_>) -> Option<RowKey> {

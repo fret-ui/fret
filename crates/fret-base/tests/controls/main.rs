@@ -3,8 +3,10 @@
 #[path = "../support/common.rs"]
 mod common;
 
+mod bundle_parity_and_coercions;
 mod choices_form;
 mod combobox_multi;
+mod controller_mount_matrix;
 mod desktop_ergonomics;
 mod disclosure_menu;
 mod external_timeline_scrubber;
@@ -16,7 +18,9 @@ mod family5_disclosure_choices;
 mod family6_virtual_collections;
 mod feedback;
 mod field_validation;
+mod fixture;
 mod gesture_heap;
+mod hud_cues;
 mod ime_bidi_controls;
 mod menu_chain_corridor;
 mod menu_trigger_activation;

@@ -1,0 +1,114 @@
+@fret(1)
+import { GameTokens, GameViewportTokens, HudActionSkin, HudProgress } from "@fret_ui/game"
+
+keyframes hold_fill { from { scale_x: 0.0 } to { scale_x: 1.0 } }
+
+keyframes show_confirm { from { opacity: 1.0 } to { opacity: 1.0 } }
+
+/// Pass progress and readiness to present a host-owned hold.
+export component HoldAction(
+    label: String = "Hold to Confirm",
+    hold_ms: Int = 600,
+    decay_rate: Number = 1.5,
+    hold_key: String? = null,
+    progress: Number? = null,
+    ready: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) wraps headless::HoldButton {
+    event press()
+    state confirmations: Int = 0
+    let prompt = ready ? "Confirm again" : label
+    let duration = max(1, hold_ms) * 1ms
+
+    col &hold(
+        w: clamp(120dp * $GameViewportTokens.scale, .fit, .unbounded),
+        hold_ms: hold_ms,
+        decay_rate: decay_rate,
+        hold_key: hold_key,
+        gap: $GameTokens.space_xs,
+        a11y_label: label,
+        ...root,
+    ) as export part root: Skin<Paint, Typography, Motion> {
+        on press => {
+            if progress == null && !ready {
+                set confirmations = confirmations + 1
+            }
+            emit self::press()
+        }
+        row &trigger(
+            skin: HudActionSkin,
+            w: clamp(120dp * $GameViewportTokens.scale, .fit, .unbounded),
+            align_x: .center,
+            align_y: .center,
+            role: .button,
+            selected: ready,
+            a11y_label: ready ? f"{prompt}. {label}" : label,
+        ) as export part trigger: Skin<Paint, Typography, Motion> {
+            stack(w: .fit, h: .fit, a11y: .decorative, hit: .none) {
+                text(
+                    prompt,
+                    truncate: true,
+                    text_align: .center,
+                    font_weight: 600,
+                    selectable: false,
+                )
+                if progress == null && !ready {
+                    text(
+                        "Confirmed",
+                        w: .fill,
+                        h: .fill,
+                        bg: $GameTokens.panel,
+                        opacity: 0.0,
+                        truncate: true,
+                        text_align: .center,
+                        font_weight: 600,
+                        selectable: false,
+                    )
+                        @animation(
+                            frames: show_confirm,
+                            duration: 500ms,
+                            track: "hold_confirm",
+                            restart: confirmations,
+                            reduced_motion: .keep,
+                        )
+                }
+            }
+        }
+        if progress != null || ready {
+            HudProgress(
+                label: label,
+                progress: progress ?? 1.0,
+                ink: $GameTokens.accent,
+                h: 4dp * $GameViewportTokens.scale,
+            ) as export part progress = track: Skin<Paint>
+        } else {
+            stack(
+                w: .fill,
+                h: 4dp * $GameViewportTokens.scale,
+                bg: $GameTokens.track,
+                overflow: .clip,
+                a11y: .decorative,
+                hit: .none,
+            ) as export part progress: Skin<Paint> {
+                frame(
+                    w: .fill,
+                    h: .fill,
+                    bg: $GameTokens.accent,
+                    transform: { scale_x: 0.0, pivot: (0.0, 0.5) },
+                ) @visual_from(&trigger, .active) {
+                    when .rtl { transform: { pivot: (1.0, 0.5) } }
+                    when .active && $env.prefers_reduced_motion { transform: { scale_x: 1.0 } }
+                    when .active && !$env.prefers_reduced_motion {
+                        @animation(
+                            frames: hold_fill,
+                            duration: duration,
+                            curve: .linear,
+                            track: "hold_progress",
+                            fill: .forwards,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

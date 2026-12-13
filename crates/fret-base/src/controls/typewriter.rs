@@ -6,10 +6,11 @@
 use std::time::Duration;
 
 use fret_core::{
-    ChangeSource, InputEvent, NodeKind, PseudoState as P, SeatId, UiTree, WakeReason,
+    ChangeSource, InputEvent, PseudoState as P, SeatId, UiTree, WakeReason,
     behaviors::Interaction,
     input::{KeyCode, PointerButton},
     semantics::{LiveRegion, SemanticsRole as R},
+    text::TextContent,
 };
 use fret_data::{
     UiValue,
@@ -193,8 +194,8 @@ impl Typewriter {
         };
         if self.has_text_prop {
             let matches_text = matches!(
-                tree.kind(text_node),
-                Some(NodeKind::Text(current)) if current.as_str() == self.text.as_str()
+                tree.text_content(text_node),
+                Some(TextContent::Plain(current)) if current == self.text.as_str()
             );
             if !matches_text {
                 let _ = tree.set_text_authoritative(text_node, self.text.clone());
@@ -247,6 +248,7 @@ impl Typewriter {
             projector.project(tree, &SPEC, text_node, Some(TEXT), text_proj);
         }
         if let Some(advance) = control.part(ADVANCE) {
+            tree.set_control_focus_mode(advance, Some(fret_core::FocusMode::All));
             tree.set_control_activation(advance, true);
             let surface = tree.interaction_root(control.root);
             let interactive = tree.can_interact_for_seat(
@@ -397,6 +399,21 @@ impl Typewriter {
         Self::sync_deadline(runtime, tree, id);
     }
 
+    pub(crate) fn refresh_timers(runtime: &mut BaseRuntime, tree: &mut UiTree) {
+        let active: smallvec::SmallVec<[_; 8]> = runtime
+            .controls
+            .iter()
+            .filter_map(|(id, control)| {
+                matches!(control.behavior, Behavior::Typewriter(_))
+                    .then_some(id)
+                    .filter(|_| tree.interaction_mount_live(control.root))
+            })
+            .collect();
+        for id in active {
+            runtime.project(tree, id);
+        }
+    }
+
     fn sync_deadline(runtime: &mut BaseRuntime, tree: &UiTree, id: ControlId) {
         let Some(control) = runtime.controls.get_mut(id) else {
             return;
@@ -431,6 +448,7 @@ impl Typewriter {
             return;
         };
         if tw.effective_reduced_motion(tree) {
+            Self::sync_timer(runtime, tree, id);
             runtime.project(tree, id);
             return;
         }
@@ -456,23 +474,36 @@ impl Typewriter {
     }
 
     fn emit_programmatic_complete(
-        runtime: &BaseRuntime,
+        runtime: &mut BaseRuntime,
         tree: &mut UiTree,
         id: ControlId,
         root: fret_core::NodeId,
     ) {
-        let _ = runtime.emit_control_action(
-            tree,
-            id,
-            EditOrigin {
-                target: root,
-                surface: tree.interaction_root(root),
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Programmatic,
-            },
-            "complete",
-            None,
-        );
+        let surface = tree.interaction_root(root);
+        if runtime
+            .emit_control_action(
+                tree,
+                id,
+                EditOrigin {
+                    target: root,
+                    surface,
+                    seat: SeatId::PRIMARY,
+                    source: ChangeSource::Programmatic,
+                },
+                "complete",
+                None,
+            )
+            .is_some()
+        {
+            let had_request = tree.has_anim_frame_request_for(root);
+            tree.request_anim_frame(root);
+            if runtime.defer_typewriter_wakes
+                && !had_request
+                && !runtime.deferred_typewriter_wakes.contains(&root)
+            {
+                runtime.deferred_typewriter_wakes.push(root);
+            }
+        }
     }
 }
 

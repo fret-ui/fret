@@ -33,13 +33,20 @@ impl UiTree {
             return None;
         }
         if raw & SEMANTICS_GENERATION_BIT == 0 {
-            return self.occupants.node_for_semantics_id(raw);
+            return self
+                .occupants
+                .node_for_semantics_id(raw)
+                .filter(|&id| !self.is_exiting_snapshot(id));
         }
         // Recover either slotmap generation that shares these low 63 bits.
         [raw, raw | (1 << 63)]
             .into_iter()
             .map(|id| NodeId::from(KeyData::from_ffi(id)))
-            .find(|&id| self.kind(id).is_some() && self.semantics_id(id) == raw)
+            .find(|&id| {
+                self.kind(id).is_some()
+                    && self.semantics_id(id) == raw
+                    && !self.is_exiting_snapshot(id)
+            })
     }
 
     /// Revokes a retained subtree's external semantic IDs without replacing its occupants.
@@ -62,7 +69,7 @@ impl UiTree {
     /// Returns the root's new epoch when the root is live.
     pub fn retire_occupant(&mut self, root: NodeId) -> Option<OccupantEpoch> {
         self.kind(root)?;
-        self.close_layers_in(root, None);
+        self.close_layers_in(root);
         self.invalidate_command_scope(root);
         self.cancel_key_chord_in_route(root);
         self.break_click_sequence_in(root);
@@ -98,6 +105,9 @@ impl UiTree {
     }
 
     fn retire_node_occupant(&mut self, node: NodeId) -> OccupantEpoch {
+        if self.has_explicit_exit_snapshot(node) {
+            self.cancel_exit(node);
+        }
         let old_epoch = self.occupants.epoch(node);
         let old_occupant = OccupantId {
             tree: self.id(),
@@ -105,6 +115,11 @@ impl UiTree {
             epoch: old_epoch,
         };
         let new_epoch = self.occupants.advance(node);
+        self.forget_declarative_portal(node);
+        if self.parked_panels.remove(node).is_some() {
+            self.invalidate_paint_order();
+            self.mark_subtree_paint(node);
+        }
         self.observe_occupant_retired(old_occupant);
         self.wake_registry.retire_owner(node);
         self.cancel_gestures_for_occupant(old_occupant);
@@ -118,6 +133,7 @@ impl UiTree {
         self.retire_motion_occupant(new_occupant);
         self.retire_sprite_atlas(new_occupant);
         self.retire_flip_occupant(node);
+        self.set_control_width_fraction(node, None);
         self.set_paint_transform(node, None);
         self.clear_reveal_start_extents(node);
         self.retire_anim_frame_request(node);

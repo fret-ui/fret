@@ -1,6 +1,7 @@
 use fret_core::{
     PointerId,
     input::{CueTrigger, Modifiers, PointerButton},
+    text::TextContent,
 };
 
 use crate::{controls::pointer_lease::PointerLease, virtual_axis::VirtualRange};
@@ -119,7 +120,7 @@ impl BaseRuntime {
             .part_owner(target)
             .is_some_and(|part| part.part == CHIP_REMOVE)
         {
-            let key = collection.chip_removals.get(&target)?.to_value();
+            let key = collection.chip_keys.get(&target)?.to_value();
             return self.remove_combobox_key(tree, store, id, origin, &key);
         }
         let click = |tree: &mut UiTree| {
@@ -513,18 +514,6 @@ impl BaseRuntime {
                 }
             }
         }
-        let source = input.source();
-        if !input.cleanup_only {
-            self.settle_collection_popups(
-                input.tree,
-                input.surface,
-                seat,
-                source,
-                super::popup::CollectionFocusSettle::Transition {
-                    before: input.before,
-                },
-            );
-        }
         if self.route_select_press(input) {
             return true;
         }
@@ -690,11 +679,22 @@ impl BaseRuntime {
             && collection.inline_input_value.is_empty()
             && matches!(input.event, InputEvent::KeyDown { stroke, repeat: false }
                 if stroke.key == KeyCode::Backspace && stroke.modifiers.without_locks() == Modifiers::default())
-            && matches!(input.tree.kind(target), Some(NodeKind::Text(text)) if text.is_empty())
+            && matches!(input.tree.text_content(target), Some(TextContent::Plain(text)) if text.is_empty())
             && let Some(key) = self.controls[id]
                 .accepted_value()
                 .as_list()
-                .and_then(|keys| keys.last())
+                .and_then(|keys| {
+                    keys.iter().rev().find(|value| {
+                        !collection.parts.authored_chips
+                            || RowKey::from_value(value).is_some_and(|key| {
+                                collection.chip_keys.iter().any(|(&node, chip)| {
+                                    *chip == key
+                                        && input.tree.is_painted(node)
+                                        && !input.tree.is_exiting_snapshot(node)
+                                })
+                            })
+                    })
+                })
                 .cloned()
         {
             return self
@@ -706,7 +706,7 @@ impl BaseRuntime {
                         target,
                         surface: input.surface,
                         seat,
-                        source,
+                        source: input.source(),
                     },
                     &key,
                 )

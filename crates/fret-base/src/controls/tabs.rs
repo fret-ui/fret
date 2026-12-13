@@ -1,11 +1,13 @@
+use fret_core::behaviors::PanelPresence;
+
 use std::time::Duration;
 
 use fret_core::{
     ChangeReason, CollectionTopology, EditPhase, FocusMode, ItemEligibility, NodeId, NodeStyle,
-    OccupantId, PointerFilter, PointerId, PseudoState, SelectionCore, SelectionDelta, UiTree,
+    OccupantId, PointerId, PseudoState, SelectionCore, SelectionDelta, UiTree,
     behaviors::{FocusScope, KeepLifecycle, LogicalFocusRow, SelectionMode, SpringState},
     input::ControlKeys,
-    layout::{Display, Length, Position},
+    layout::{AxisSizing, Display, Length},
     semantics::{Orientation, SemanticsFlags, SemanticsRole as Role},
 };
 use fret_data::{
@@ -22,7 +24,7 @@ use smol_str::SmolStr;
 use crate::{
     ControlKind, ControlPartSpec, ControlPortSpec, ControlProjector, ControlReadView, ControlSpec,
     ControlState, EditKey, EditProposal, EffectOp, PartBinding, PartCardinality as Count, PortKind,
-    RowKey, StepOutput, ValuePort,
+    RowKey, StepOutput, ValuePort, WriteIssue,
     pending_intent::DeferredActivations,
     projector::{Projection, activatable, activation},
     registry::{
@@ -31,7 +33,7 @@ use crate::{
 };
 
 const VALUE: ControlPortSpec = ControlPortSpec::value(PortKind::Value);
-pub(crate) const DIRTY_INDICATOR: crate::PartId = crate::PartId("dirty-indicator");
+pub(crate) const DIRTY_INDICATOR: crate::PartId = crate::PartId("dirty_indicator");
 const PARTS: [ControlPartSpec; 6] = [
     ControlPartSpec::new(STRIP.0, Count::ZeroOrOne),
     ControlPartSpec::new(TAB.0, Count::OneOrMore),
@@ -194,8 +196,14 @@ impl TabCloseWidths {
 struct LockedTabWidth {
     owner: OccupantId,
     key: RowKey,
-    written: [Length; 2],
-    authored: [Length; 2],
+    size: Length,
+    authored: TabWidth,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TabWidth {
+    Slot(AxisSizing),
+    Limits([Length; 2]),
 }
 
 impl LockedTabWidth {
@@ -207,28 +215,55 @@ impl LockedTabWidth {
         let Some(style) = tree.style(node) else {
             return;
         };
-        let current = width_limits(&style, orientation);
-        for (index, value) in current.into_iter().enumerate() {
-            if value != self.written[index] {
-                self.authored[index] = value;
+        let current = TabWidth::read(&style, orientation);
+        let written = match current {
+            TabWidth::Slot(_) => TabWidth::Slot(AxisSizing::Fixed(self.size)),
+            TabWidth::Limits(_) => TabWidth::Limits([self.size; 2]),
+        };
+        self.authored = match (current, self.authored) {
+            (TabWidth::Limits(current), TabWidth::Limits(authored)) => {
+                TabWidth::Limits(std::array::from_fn(|index| {
+                    if current[index] == self.size {
+                        authored[index]
+                    } else {
+                        current[index]
+                    }
+                }))
             }
-        }
-        let next = if locked { self.written } else { self.authored };
+            (current, _) if current != written => current,
+            (_, authored) => authored,
+        };
+        let next = if locked { written } else { self.authored };
         if current != next
             && let Ok(mut header) = tree.node_mut(node)
         {
-            let _ = header.edit_style(|style| match orientation {
-                Orientation::Horizontal => [style.min_width, style.max_width] = next,
-                Orientation::Vertical => [style.min_height, style.max_height] = next,
-            });
+            let _ = header.edit_style(|style| next.write(style, orientation));
         }
     }
 }
 
-fn width_limits(style: &NodeStyle, orientation: Orientation) -> [Length; 2] {
-    match orientation {
-        Orientation::Horizontal => [style.min_width, style.max_width],
-        Orientation::Vertical => [style.min_height, style.max_height],
+impl TabWidth {
+    fn read(style: &NodeStyle, orientation: Orientation) -> Self {
+        let (slot, limits) = match orientation {
+            Orientation::Horizontal => (style.w, [style.min_width, style.max_width]),
+            Orientation::Vertical => (style.h, [style.min_height, style.max_height]),
+        };
+        slot.map_or(Self::Limits(limits), Self::Slot)
+    }
+
+    fn write(self, style: &mut NodeStyle, orientation: Orientation) {
+        match (orientation, self) {
+            (Orientation::Horizontal, Self::Slot(size)) => style.w = Some(size),
+            (Orientation::Vertical, Self::Slot(size)) => style.h = Some(size),
+            (Orientation::Horizontal, Self::Limits(limits)) => {
+                style.w = None;
+                [style.min_width, style.max_width] = limits;
+            }
+            (Orientation::Vertical, Self::Limits(limits)) => {
+                style.h = None;
+                [style.min_height, style.max_height] = limits;
+            }
+        }
     }
 }
 
@@ -284,6 +319,7 @@ pub(crate) struct Tab {
     pub close: Option<NodeId>,
     pub closable: bool,
     pub dirty: bool,
+    pub navigable: bool,
     disabled: bool,
 }
 
@@ -313,7 +349,7 @@ pub(crate) fn step(
             continue;
         }
         let mut result = StepOutput::default();
-        if navigate {
+        if navigate && tab.navigable {
             result.effects.push(EffectOp::Focus(header));
             result.changes = Some(header);
         }
@@ -399,8 +435,8 @@ impl Tabs {
                 let mut header = LockedTabWidth {
                     owner,
                     key: tab.row_key.clone(),
-                    written: [Length::Px(size); 2],
-                    authored: width_limits(&style, orientation),
+                    size: Length::Px(size),
+                    authored: TabWidth::read(&style, orientation),
                 };
                 header.apply(tree, orientation, true);
                 widths.headers.push(header);
@@ -523,6 +559,10 @@ impl Tabs {
                         closable,
                         dirty: mount.active_prop(store, part.node, "dirty")
                             == Some(UiValue::Bool(true)),
+                        navigable: mount
+                            .active_prop(store, part.node, "tab-index")
+                            .and_then(|value| value.as_i64())
+                            .is_none_or(|index| index >= 0),
                         disabled: mount.active_prop(store, part.node, "disabled")
                             == Some(UiValue::Bool(true))
                             || tree.authored_semantics(part.node).is_some_and(|semantics| {
@@ -698,7 +738,12 @@ impl Tabs {
 
         let accepted = self.selected_key();
         let value = control.controlled_value();
-        let displayed = RowKey::from_value(value.draft.unwrap_or(value.accepted));
+        // A rejected receipt reopens the draft for retry. The header shows a
+        // pending selection again once the retry is submitted.
+        let preview = value
+            .draft
+            .filter(|_| !matches!(control.issue(), Some(WriteIssue::Rejected(_))));
+        let displayed = RowKey::from_value(preview.unwrap_or(value.accepted));
         let selected = self.selected_tab();
         if let Some(scope) = strip {
             // Core records focus within a roving scope from its member list. Keep the
@@ -760,6 +805,7 @@ impl Tabs {
             }
             if let Some(close) = tab.close {
                 activation(tree, close, FocusMode::Accessibility, ControlKeys::DELETE);
+                tree.set_control_pointer_focus(close, Some(tab.header));
                 let mut projection = Projection::default();
                 projection.attr("data-closable", if tab.closable { "true" } else { "false" });
                 projection.attr("data-dirty", if tab.dirty { "true" } else { "false" });
@@ -821,7 +867,18 @@ impl Tabs {
                 projection.semantics.labelled_by = Some(self.tabs[index].header);
             }
             projector.project(tree, control.spec, part.node, Some(PANEL), projection);
-            tree.set_control_hidden(part.node, !active);
+            if let Some(owner) = tree.occupant_id(part.node) {
+                tree.set_panel_presence(
+                    owner,
+                    if active {
+                        PanelPresence::InFlowReveal
+                    } else {
+                        PanelPresence::Park {
+                            reserve_layout: false,
+                        }
+                    },
+                );
+            }
             if active && !was_active {
                 sync_panel_focus(tree, part.node);
             } else if !active && was_active {
@@ -956,6 +1013,9 @@ pub(crate) fn clear_part_focus(tree: &mut UiTree, node: NodeId, part: crate::Par
     if matches!(part, TAB | PANEL | CLOSE) {
         tree.clear_logical_focus_item(node);
     }
+    if part == CLOSE {
+        tree.set_control_pointer_focus(node, None);
+    }
 }
 
 pub(crate) fn sync_panel_focus(tree: &mut UiTree, panel: NodeId) {
@@ -991,7 +1051,8 @@ pub(crate) struct Indicator {
     transformed: bool,
     axis: usize,
     forward: bool,
-    applied: Option<IndicatorStyle>,
+    revealed: bool,
+    marker: Option<OccupantId>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1001,79 +1062,23 @@ struct IndicatorAnchor {
     projected: [f32; 2],
 }
 
-#[derive(Debug)]
-struct IndicatorStyle {
-    owner: OccupantId,
-    axis: usize,
-    authored: IndicatorFields,
-    written: IndicatorFields,
-}
-
-type IndicatorFields = [Option<Length>; 5];
-
-fn indicator_fields(style: &fret_core::NodeStyle, axis: usize) -> IndicatorFields {
-    if axis == 0 {
-        [
-            style.inset.left,
-            style.inset.right,
-            Some(style.width),
-            Some(style.inset.start),
-            Some(style.inset.end),
-        ]
-    } else {
-        [
-            Some(style.inset.top),
-            Some(style.inset.bottom),
-            Some(style.height),
-            None,
-            None,
-        ]
-    }
-}
-
-fn set_indicator_fields(style: &mut fret_core::NodeStyle, axis: usize, fields: IndicatorFields) {
-    let [first, second, size, inline_start, inline_end] = fields;
-    if axis == 0 {
-        style.inset.left = first;
-        style.inset.right = second;
-        style.width = size.unwrap_or(Length::Auto);
-        style.inset.start = inline_start.unwrap_or(Length::Auto);
-        style.inset.end = inline_end.unwrap_or(Length::Auto);
-    } else {
-        style.inset.top = first.unwrap_or(Length::Auto);
-        style.inset.bottom = second.unwrap_or(Length::Auto);
-        style.height = size.unwrap_or(Length::Auto);
-    }
-}
-
-fn authored_fields(style: &fret_core::NodeStyle, previous: &IndicatorStyle) -> IndicatorFields {
-    let current = indicator_fields(style, previous.axis);
-    std::array::from_fn(|i| {
-        if current[i] == previous.written[i] {
-            previous.authored[i]
-        } else {
-            current[i]
-        }
-    })
-}
-
 impl Indicator {
     pub fn valid(&self, tree: &UiTree, node: NodeId) -> bool {
         self.edges.is_some()
             && self
-                .applied
-                .as_ref()
-                .is_some_and(|style| style.owner.node == node && style.owner.is_live_in(tree))
+                .marker
+                .is_some_and(|marker| marker.node == node && marker.is_live_in(tree))
     }
 
     pub fn clear(&mut self, tree: &mut UiTree) {
-        if let Some(style) = &self.applied
-            && style.owner.is_live_in(tree)
+        if let Some(marker) = self.marker.take()
+            && marker.is_live_in(tree)
         {
-            tree.set_paint_transform(style.owner.node, None);
+            tree.set_paint_transform(marker.node, None);
         }
         self.edges = None;
         self.anchor = None;
+        self.revealed = false;
     }
 
     pub fn sync_target(
@@ -1084,17 +1089,14 @@ impl Indicator {
         orientation: Orientation,
     ) -> Option<()> {
         let owner = tree.occupant_id(node)?;
-        if self
-            .applied
-            .as_ref()
-            .is_some_and(|style| style.owner != owner)
-        {
+        if self.marker != Some(owner) {
             self.clear(tree);
-            self.applied = None;
         }
+        self.marker = Some(owner);
         let axis = usize::from(orientation == Orientation::Vertical);
         let header_id = tree.occupant_id(header)?;
         let (layout, target) = self.target_edges(tree, node, header, axis)?;
+        let same_header = self.anchor.is_some_and(|anchor| anchor.header == header_id);
         let anchor_changed = self.axis != axis
             || self
                 .anchor
@@ -1107,8 +1109,10 @@ impl Indicator {
             });
         }
         let moving = self.moving();
+        let painted = tree.is_painted(node);
         if let Some(edges) = &mut self.edges
             && self.axis == axis
+            && (self.revealed || !same_header)
         {
             if edges
                 .iter()
@@ -1131,11 +1135,12 @@ impl Indicator {
         } else {
             self.edges = Some(target.map(|to| SpringState::new(to, to)));
         }
+        self.revealed = painted;
         self.axis = axis;
         if self.duration.is_zero() || tree.reduced_motion() {
             self.settle();
         }
-        self.apply_layout(tree, owner, self.anchor?.projected);
+        self.position_marker(tree, node)?;
         Some(())
     }
 
@@ -1184,57 +1189,20 @@ impl Indicator {
         ))
     }
 
-    fn apply_layout(&mut self, tree: &mut UiTree, owner: OccupantId, [start, end]: [f32; 2]) {
-        let node = owner.node;
-        let axis = self.axis;
-        let horizontal = (axis == 0).then_some(Length::Auto);
-        let written = [
-            Some(Length::Px(start)),
-            Some(Length::Auto),
-            Some(Length::Px(end - start)),
-            horizontal,
-            horizontal,
-        ];
-        let Some(style) = tree.style(node) else {
-            return;
-        };
-        if self
-            .applied
-            .as_ref()
-            .is_some_and(|old| old.axis == axis && old.written == written)
-            && indicator_fields(&style, axis) == written
-            && style.position == Position::Absolute
-            && style.pointer_filter == PointerFilter::IgnoreTree
-            && tree.focus_mode(node) == FocusMode::None
-        {
-            return;
+    fn position_marker(&self, tree: &mut UiTree, node: NodeId) -> Option<()> {
+        let parent = tree.layout_box_model(tree.parent(node)?)?;
+        let [start, end] = self.anchor?.projected;
+        let mut rect = tree.bounds(node)?;
+        // The marker uses caller-managed geometry. Its anchor changes with the selection
+        // and layout, while the springs below change only the paint transform.
+        if self.axis == 0 {
+            rect.x = parent.padding.x + start;
+            rect.width = end - start;
+        } else {
+            rect.y = parent.padding.y + start;
+            rect.height = end - start;
         }
-        let previous = self.applied.take();
-        let authored = previous
-            .as_ref()
-            .filter(|old| old.axis == axis)
-            .map_or_else(
-                || indicator_fields(&style, axis),
-                |old| authored_fields(&style, old),
-            );
-        if let Ok(mut marker) = tree.node_mut(node) {
-            let _ = marker.edit_style(|style| {
-                style.position = Position::Absolute;
-                style.pointer_filter = PointerFilter::IgnoreTree;
-                style.focus_mode = FocusMode::None;
-                if let Some(old) = previous.as_ref().filter(|old| old.axis != axis) {
-                    let restored = authored_fields(style, old);
-                    set_indicator_fields(style, old.axis, restored);
-                }
-                set_indicator_fields(style, axis, written);
-            });
-        }
-        self.applied = Some(IndicatorStyle {
-            owner,
-            axis,
-            authored,
-            written,
-        });
+        tree.node_mut(node).ok()?.set_bounds(rect).ok()
     }
 
     pub fn advance(&mut self, elapsed: Duration) {

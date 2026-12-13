@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use fret_core::{
-    ChangeReason, EditMode, EditPhase, FocusMode, FocusOnPointer, NodeId, NodeKind, PointerId,
-    PseudoState, SeatId, UiTree,
+    ChangeReason, EditMode, EditPhase, FocusMode, FocusOnPointer, NodeId, PointerId, PseudoState,
+    SeatId, UiTree,
     behaviors::Interaction,
     input::{ArenaCandidateId, ControlKeys, GestureId, Modifiers, PointerButton, PointerCapture},
     layout::Length,
@@ -10,6 +10,7 @@ use fret_core::{
         SemanticActionRequest, SemanticsActions, SemanticsNumeric, SemanticsProperties,
         SemanticsRole as Role,
     },
+    text::TextContent,
 };
 use fret_data::{
     SandboxTags, UiValue, ValueKind,
@@ -58,6 +59,8 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
         VALUE.value_properties()[1],
         PropSpec::new("min", PropType::Scalar),
         PropSpec::new("max", PropType::Scalar),
+        PropSpec::new("minimum", PropType::Scalar),
+        PropSpec::new("maximum", PropType::Scalar),
         PropSpec::new("step", PropType::Scalar),
         PropSpec::new("drag-speed", PropType::Scalar),
         PropSpec::new("integer", PropType::Bool),
@@ -129,6 +132,20 @@ pub(crate) struct Pressed {
     pub target: NodeId,
     pub gesture: GestureId,
     pub candidate: ArenaCandidateId,
+    pub capture_token: Option<fret_core::TransactionId>,
+}
+
+impl Pressed {
+    pub fn cancel(self, tree: &mut UiTree) {
+        if self.capture_token.is_some()
+            && tree.controller_capture_token_for_device(self.device, self.pointer)
+                == self.capture_token
+            && tree.release_pointer_capture_for_device(self.device, self.pointer, self.target)
+        {
+            return;
+        }
+        tree.cancel_gesture_candidate(self.gesture, self.candidate);
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -351,6 +368,20 @@ pub(crate) fn scalar(value: &UiValue) -> Option<f64> {
         .filter(|value| value.is_finite())
 }
 
+pub(crate) fn length_px_or_scalar(value: &UiValue) -> Option<f64> {
+    match *value {
+        UiValue::Length(Length::Px(px)) => Some(f64::from(px)).filter(|value| value.is_finite()),
+        _ => scalar(value),
+    }
+}
+
+// The v1 compiler types `min` and `max` as lengths. Controls use numeric bounds.
+pub(crate) fn numeric_bounds(prop: &impl Fn(&str) -> UiValue) -> [Option<f64>; 2] {
+    [("minimum", "min"), ("maximum", "max")].map(|(name, alias)| {
+        length_px_or_scalar(&prop(name)).or_else(|| length_px_or_scalar(&prop(alias)))
+    })
+}
+
 impl DragNumber {
     pub fn configure(&mut self, prop: impl Fn(&str) -> UiValue) {
         let pressed = self.pressed;
@@ -360,8 +391,9 @@ impl DragNumber {
 
     pub fn from_props(prop: impl Fn(&str) -> UiValue) -> Self {
         let wrap_around = prop("wrap-around") == UiValue::Bool(true);
-        let min = scalar(&prop("min")).unwrap_or(if wrap_around { 0.0 } else { -f64::MAX });
-        let max = scalar(&prop("max"))
+        let [min, max] = numeric_bounds(&prop);
+        let min = min.unwrap_or(if wrap_around { 0.0 } else { -f64::MAX });
+        let max = max
             .unwrap_or(if wrap_around { 360.0 } else { f64::MAX })
             .max(min);
         let soft_min = scalar(&prop("soft-min")).unwrap_or(min).clamp(min, max);
@@ -877,16 +909,15 @@ impl DragNumber {
                 .map_or(0.0, |value| {
                     (value.clamp(self.min, self.max) - self.min) / (self.max - self.min)
                 });
-            let _ = tree.node_mut(fill).and_then(|mut node| {
-                node.edit_style(|style| style.width = Length::Percent((fraction * 100.0) as f32))
-            });
+            tree.set_control_width_fraction(fill, Some(fraction as f32));
         }
         if let Some(feedback) = control.part(NUMBER_FEEDBACK) {
             let text = match &control.issue {
                 Some(crate::WriteIssue::Rejected(issue)) => issue.message.as_str(),
                 _ => "",
             };
-            if !matches!(tree.kind(feedback), Some(NodeKind::Text(current)) if current == text) {
+            if !matches!(tree.text_content(feedback), Some(TextContent::Plain(current)) if current == text)
+            {
                 let _ = tree
                     .node_mut(feedback)
                     .and_then(|mut node| node.set_text(text));
@@ -963,7 +994,8 @@ impl DragNumber {
                     .preview_draft()
                     .and_then(|draft| draft.text.clone())
                     .unwrap_or_else(|| self.label(control.displayed_value()));
-                if !matches!(tree.kind(input), Some(NodeKind::Text(current)) if *current == text) {
+                if !matches!(tree.text_content(input), Some(TextContent::Plain(current)) if current == text)
+                {
                     let _ = tree
                         .node_mut(input)
                         .and_then(|mut node| node.set_text(text));
@@ -973,7 +1005,7 @@ impl DragNumber {
     }
 
     fn ensure_editor(&self, tree: &mut UiTree, input: NodeId) {
-        if !matches!(tree.kind(input), Some(NodeKind::Text(_))) {
+        if !matches!(tree.text_content(input), Some(TextContent::Plain(_))) {
             let _ = tree.node_mut(input).and_then(|mut node| node.set_text(""));
         }
         if tree
@@ -1139,8 +1171,8 @@ pub(crate) fn committed_text(
         .filter(|edit| edit.is_editing())
         .map(|edit| edit.draft().into())
         .or_else(|| draft.and_then(|draft| draft.text.clone()))
-        .or_else(|| match tree.kind(node) {
-            Some(NodeKind::Text(text)) => Some(text.clone()),
+        .or_else(|| match tree.text_content(node) {
+            Some(TextContent::Plain(text)) => Some(text.into()),
             _ => None,
         })
 }

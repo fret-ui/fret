@@ -1,11 +1,11 @@
-use std::{collections::BTreeMap, ptr, time::Duration};
+use std::{collections::BTreeSet, ptr, time::Duration};
 
 use fret_base::{
     BaseRuntime, CONTROL_TAGS, EditKey, UiSurfaceRuntime, WriteOutcome, WriteRejection,
 };
 use fret_core::{
-    ChangeReason, FrameClockSample, InputEvent, NodeEligibility, NodeId, NodeKind, NodeStyle,
-    OccupantId, UiAction, UiTree,
+    ChangeReason, Direction, FrameClockSample, InputEvent, NodeEligibility, NodeId, NodeKind,
+    NodeStyle, OccupantId, UiAction, UiTree,
     input::DispatchOptions,
     layout::ViewportMetrics,
     paint::PaintCache,
@@ -13,10 +13,14 @@ use fret_core::{
     text::TextLayoutCache,
 };
 use fret_data::{
-    DataStore, MountId, SandboxPolicy,
+    DataStore, PathId, SurfaceEnvironment,
     frame::{PublishedAction, PublishedBatch, SettlementOutcome, SurfaceFrame, SurfaceFrameInput},
-    patch::{FretbHost, MountOptions, MountedBlueprint, VirtualAdapters, VirtualWindowSnapshot},
-    schema::EngineSchemaManifest,
+    patch::VirtualAdapters,
+    runtime::{BundleError, BundleMountOptions, FretBundle, MountedBundle},
+};
+use fret_loader::{
+    DOMAIN_HOSTABI, EXTERN_FLAG_CONTAINS_SECRET, EXTERN_FLAG_IS_OUTER_SECRET, MountProfile,
+    SectionKind, blake3_64, blake3_128_domain,
 };
 use fret_render::DrawList;
 
@@ -43,13 +47,26 @@ pub(crate) struct Session {
     size: SurfaceSize,
     clock: FrameClockSample,
     rows: FretVirtualSource,
-    staged_rows: BTreeMap<String, VirtualWindowSnapshot>,
+    staged_rows: VirtualAdapters,
     max_rows: u32,
     pub(crate) max_asset: usize,
     active: Buffer<Lease>,
     pending: Buffer<Lease>,
     a11y: A11yStream,
     suspended: bool,
+}
+
+pub(crate) struct AppAsset<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) entry: &'a str,
+    pub(crate) host_schema_hash: [u8; 16],
+    pub(crate) externs: &'a [&'a str],
+    pub(crate) actions: &'a [&'a str],
+}
+
+struct App {
+    mount: MountedBundle,
+    extern_paths: Vec<PathId>,
 }
 
 #[derive(Clone, Copy)]
@@ -139,46 +156,59 @@ impl SurfaceSize {
         )
         .with_clock(clock)
     }
+
+    fn environment(self) -> SurfaceEnvironment {
+        SurfaceEnvironment::new(ViewportMetrics::new(self.logical), self.scale, self.scale)
+    }
 }
 
 struct Ui {
     tree: UiTree,
     store: DataStore,
     controls: BaseRuntime,
-    mount: Option<MountedBlueprint>,
+    app: Option<App>,
     root: NodeId,
     text: TextLayoutCache,
     paint: PaintCache,
     list: DrawList,
     announcements: A11yAnnouncementCursor,
+    pending_bundle_batch: Option<PendingBundleBatch>,
+}
+
+struct PendingBundleBatch {
+    batch: PublishedBatch,
+    stage: BatchStage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BatchStage {
+    Projection,
+    Settlement,
+    Delivery,
 }
 
 impl Ui {
-    fn new() -> Self {
+    fn new(direction: Direction) -> Self {
         let mut tree = UiTree::new();
+        tree.set_root_language(direction, None);
         let root = tree.spawn(NodeKind::Box, NodeStyle::default());
         let announcements = tree.subscribe_a11y_announcements(root);
         Self {
             tree,
             store: DataStore::new(),
             controls: BaseRuntime::default(),
-            mount: None,
+            app: None,
             root,
             text: TextLayoutCache::new(),
             paint: PaintCache::new(),
             list: DrawList::new(),
             announcements,
+            pending_bundle_batch: None,
         }
     }
 
-    fn publish(
-        &mut self,
-        size: SurfaceSize,
-        clock: FrameClockSample,
-        paint: bool,
-    ) -> FretResult<PublishedBatch> {
-        let metrics = size.metrics(self.root, clock);
-        let mut runtime = UiSurfaceRuntime::new(
+    fn surface_runtime(&mut self) -> UiSurfaceRuntime<'_> {
+        UiSurfaceRuntime::new(
             SurfaceFrame {
                 tree: &mut self.tree,
                 store: &mut self.store,
@@ -187,29 +217,90 @@ impl Ui {
                 draw_list: &mut self.list,
             },
             &mut self.controls,
-        );
-        runtime.set_frame_metrics(metrics);
-        if paint {
-            runtime.frame.tree.admit_anim_frame_requests(self.root);
-            runtime.advance(
-                Duration::try_from_secs_f32(clock.dt_seconds)
-                    .map_err(|_| FRET_ERR_INVALID_ARGUMENT)?,
-            );
+        )
+    }
+
+    fn publish(
+        &mut self,
+        size: SurfaceSize,
+        clock: FrameClockSample,
+        paint: bool,
+    ) -> FretResult<()> {
+        let root = self.root;
+        let metrics = size.metrics(root, clock);
+        metrics.publish_metrics(&self.tree, &mut self.store);
+        if let Some(app) = &mut self.app {
+            app.mount.set_surface_environment(size.environment());
         }
-        let published = runtime
-            .publish(self.mount.iter_mut(), |_, _, _, _| {})
-            .map_err(|_| FRET_ERR_REJECTED)?;
+        self.flush_bundle()?;
+        let elapsed =
+            Duration::try_from_secs_f32(clock.dt_seconds).map_err(|_| FRET_ERR_INVALID_ARGUMENT)?;
+        let revision = self.store.value_revision();
+        let publish = self.pending_bundle_batch.is_none();
+        let published = {
+            let mut runtime = self.surface_runtime();
+            runtime.set_frame_metrics(metrics);
+            if paint {
+                runtime.frame.tree.admit_anim_frame_requests(root);
+                runtime.advance(elapsed);
+            }
+            publish
+                .then(|| runtime.publish([], |_, _, _, _| {}))
+                .transpose()
+                .map_err(|_| FRET_ERR_REJECTED)?
+        };
+        if let Some(batch) = published {
+            // Publication committed local writes and drained the actions. Retain the batch
+            // across projection and delivery failures.
+            self.pending_bundle_batch = Some(PendingBundleBatch {
+                batch,
+                stage: BatchStage::Projection,
+            });
+            if self.store.value_revision() != revision {
+                self.flush_bundle()?;
+            }
+        }
+        let pending = self.pending_bundle_batch.as_mut().expect("published batch");
+        if pending.stage == BatchStage::Projection {
+            // On retry, the flush at the start of this call projected the committed writes.
+            pending.stage = BatchStage::Settlement;
+        }
+        if pending.stage == BatchStage::Settlement {
+            if let Some(app) = &self.app {
+                self.controls.settle_bundle_edits(
+                    &mut self.tree,
+                    &mut self.store,
+                    &app.mount,
+                    &pending.batch.settlements,
+                );
+            }
+            pending.stage = BatchStage::Delivery;
+        }
+        let mut runtime = self.surface_runtime();
         if paint {
-            let _ = runtime.finish_with_context(
-                metrics,
-                (),
-                |(), input, tree, text| input.layout(tree, text),
-                |()| None,
-            );
+            runtime
+                .finish_with_context(
+                    metrics,
+                    (),
+                    |(), input, tree, text| input.layout(tree, text),
+                    |()| None,
+                )
+                .map_err(|_| FRET_ERR_REJECTED)?;
         } else {
-            runtime.layout_for_input(metrics, SurfaceFrameInput::layout);
+            runtime
+                .layout_for_input(metrics, SurfaceFrameInput::layout)
+                .map_err(|_| FRET_ERR_REJECTED)?;
         }
-        Ok(published)
+        Ok(())
+    }
+
+    fn flush_bundle(&mut self) -> FretResult<()> {
+        if let Some(app) = &mut self.app {
+            self.controls
+                .flush_bundle(&mut self.tree, &mut self.store, &mut app.mount)
+                .map_err(|_| FRET_ERR_REJECTED)?;
+        }
+        Ok(())
     }
 
     fn dispatch(&mut self, event: InputEvent) -> bool {
@@ -238,6 +329,11 @@ impl Session {
         {
             return Err(FRET_ERR_INVALID_ARGUMENT);
         }
+        let direction = match desc.direction {
+            FRET_DIRECTION_LTR => Direction::Ltr,
+            FRET_DIRECTION_RTL => Direction::Rtl,
+            _ => return Err(FRET_ERR_INVALID_ARGUMENT),
+        };
         Ok(Self {
             ingress: Owned::new(FretTelemetryIngress::default(), allocator)?,
             symbols: Symbols::new(allocator),
@@ -246,7 +342,7 @@ impl Session {
                 reserve(desc.action_capacity, 64),
                 reserve(desc.action_str_capacity, 4096),
             )?,
-            ui: Ui::new(),
+            ui: Ui::new(direction),
             exposures: Buffer::new(allocator),
             bindings: TelemetryBindings::default(),
             packet: PacketBuilder::new(allocator),
@@ -257,7 +353,7 @@ impl Session {
                 monotonic_ns: 0,
             },
             rows: desc.rows,
-            staged_rows: BTreeMap::new(),
+            staged_rows: VirtualAdapters::default(),
             max_rows: if limits.max_virtual_rows == 0 {
                 DEFAULT_WINDOW_ROWS
             } else {
@@ -274,48 +370,58 @@ impl Session {
         })
     }
 
-    pub(crate) fn load(
-        &mut self,
-        bytes: &[u8],
-        manifest: &str,
-        template: &str,
-        namespace: &str,
-    ) -> FretResult<()> {
-        if self.ui.mount.is_some() {
+    pub(crate) fn load(&mut self, asset: AppAsset<'_>) -> FretResult<()> {
+        if self.ui.app.is_some() {
             return Err(FRET_ERR_BUSY);
         }
-        if bytes.len() > self.max_asset || manifest.len() > self.max_asset {
-            return Err(FRET_ERR_CAPACITY);
+        let AppAsset {
+            bytes,
+            entry,
+            host_schema_hash,
+            externs,
+            actions,
+        } = asset;
+        let profile = MountProfile {
+            max_app_bundle_bytes: self.max_asset as u32,
+            ..MountProfile::default()
+        };
+        let bundle = FretBundle::from_fretb(bytes, &profile).map_err(|_| FRET_ERR_ASSET)?;
+        let host_bus = bundle
+            .section(SectionKind::HostBusBindings)
+            .ok_or(FRET_ERR_ASSET)?;
+        if bundle.header().binding_hash != host_schema_hash
+            || blake3_128_domain(DOMAIN_HOSTABI, &[], host_bus) != host_schema_hash
+        {
+            return Err(FRET_ERR_ASSET);
         }
-        let manifest = EngineSchemaManifest::from_json(manifest).map_err(|_| FRET_ERR_ASSET)?;
-        let namespace = (!namespace.is_empty()).then(|| MountId(namespace.into()));
-        let policy = namespace
-            .as_ref()
-            .map_or_else(SandboxPolicy::trusted, |id| {
-                SandboxPolicy::for_mount(id.clone())
-            });
-        let program = FretbHost::new(&manifest, CONTROL_TAGS)
-            .and_then(|host| host.load_fretb(bytes, &policy, namespace.as_ref()))
-            .map_err(|_| FRET_ERR_ASSET)?;
-        let mut adapters = VirtualAdapters::default();
-        for (id, snapshot) in &self.staged_rows {
-            adapters
-                .insert(id.as_str(), snapshot.clone())
-                .map_err(virtual_adapter_status)?;
-        }
-        let mut mount = program
+        let bus = bundle.host_bus().ok_or(FRET_ERR_ASSET)?;
+        let public_externs: BTreeSet<_> = (0..bus.header.extern_count as usize)
+            .filter_map(|index| bus.extern_slot(index))
+            .filter(|desc| {
+                desc.flags & (EXTERN_FLAG_IS_OUTER_SECRET | EXTERN_FLAG_CONTAINS_SECRET) == 0
+            })
+            .map(|desc| desc.key_hash)
+            .collect();
+        let mut extern_paths: Vec<_> = externs
+            .iter()
+            .filter(|name| public_externs.contains(&blake3_64(name.as_bytes())))
+            .map(|name| self.ui.store.path(name))
+            .collect();
+        extern_paths.sort_unstable();
+        extern_paths.dedup();
+        let mount = bundle
             .mount(
+                if entry.is_empty() { "Main" } else { entry },
                 &mut self.ui.tree,
                 &mut self.ui.store,
-                if template.is_empty() {
-                    "Main"
-                } else {
-                    template
-                },
-                MountOptions {
-                    namespace,
-                    track_changes: true,
-                    virtual_adapters: Some(adapters),
+                BundleMountOptions {
+                    extern_paths: &extern_paths,
+                    actions,
+                    tags: CONTROL_TAGS,
+                    host_schema_hash: Some(host_schema_hash),
+                    environment: Some(self.size.environment()),
+                    virtual_adapters: Some(&self.staged_rows),
+                    profile,
                     ..Default::default()
                 },
             )
@@ -323,36 +429,37 @@ impl Session {
         if self
             .ui
             .controls
-            .attach(&mut self.ui.tree, &mut self.ui.store, &mount)
+            .attach_bundle(&mut self.ui.tree, &mut self.ui.store, &mount)
             .is_err()
         {
-            self.ui
-                .controls
-                .unmount(&mut self.ui.tree, &mut self.ui.store, &mut mount);
+            let _ = mount.unmount(&mut self.ui.tree, &mut self.ui.store);
             return Err(FRET_ERR_ASSET);
         }
-        let _ = mount.take_delta(&mut self.ui.store);
         let root = mount.root();
         self.ui.announcements = self.ui.tree.subscribe_a11y_announcements(root);
         let _ = self.ui.tree.remove_subtree(self.ui.root);
         self.ui.root = root;
-        self.ui.mount = Some(mount);
-        self.staged_rows.clear();
+        self.ui.app = Some(App {
+            mount,
+            extern_paths,
+        });
+        self.staged_rows = VirtualAdapters::default();
         Ok(())
     }
 
     pub(crate) fn unload(&mut self) -> FretResult<()> {
-        if self.ui.mount.is_none() {
+        if self.ui.app.is_none() {
             return Err(FRET_ERR_NOT_FOUND);
         }
         self.cancel(FRET_CANCEL_HOST)?;
-        if let Some(mut mount) = self.ui.mount.take() {
-            self.ui
-                .controls
-                .unmount(&mut self.ui.tree, &mut self.ui.store, &mut mount);
-        }
+        let app = self.ui.app.take().ok_or(FRET_ERR_NOT_FOUND)?;
+        self.ui
+            .controls
+            .unmount_bundle(&mut self.ui.tree, &mut self.ui.store, app.mount)
+            .map_err(|_| FRET_ERR_REJECTED)?;
         self.ui.root = self.ui.tree.spawn(NodeKind::Box, NodeStyle::default());
         self.ui.announcements = self.ui.tree.subscribe_a11y_announcements(self.ui.root);
+        self.ui.pending_bundle_batch = None;
         self.exposures.clear();
         self.bindings = TelemetryBindings::default();
         self.tick_telemetry();
@@ -373,7 +480,18 @@ impl Session {
         if tape.len() > self.max_asset {
             return Err(FRET_ERR_CAPACITY);
         }
-        apply_patch(tape, &self.symbols, &mut self.ui.store, &mut self.actions)
+        let extern_paths = self
+            .ui
+            .app
+            .as_ref()
+            .map_or(&[][..], |app| &app.extern_paths);
+        apply_patch(
+            tape,
+            &self.symbols,
+            &mut self.ui.store,
+            extern_paths,
+            &mut self.actions,
+        )
     }
 
     pub(crate) fn render(&mut self, desc: FretFrameDesc) -> FretResult<FretRenderPacket> {
@@ -399,10 +517,7 @@ impl Session {
         self.size = size;
         self.clock = clock;
         self.tick_telemetry();
-        let published = self.ui.publish(size, clock, true)?;
-        if !self.suspended {
-            self.record(published)?;
-        }
+        self.publish(true)?;
         self.packet
             .prepare(&self.ui.list, &self.ui.text, size.logical, size.scale)
     }
@@ -412,18 +527,16 @@ impl Session {
             return Err(FRET_ERR_BUSY);
         }
         self.tick_telemetry();
-        let previous = self.ui.publish(self.size, self.clock, false)?;
-        self.record(previous)?;
+        self.publish(false)?;
         let consumed = self.ui.dispatch(event);
-        let current = self.ui.publish(self.size, self.clock, false)?;
-        self.record(current)?;
+        self.publish(false)?;
         Ok(consumed)
     }
 
     pub(crate) fn resume(&mut self) -> FretResult<()> {
         if self.suspended {
             // Drain abandoned controller effects before accepting new input.
-            self.ui.publish(self.size, self.clock, false)?;
+            self.publish(false)?;
             self.ui.dispatch(InputEvent::WindowFocus(true));
             self.suspended = false;
         }
@@ -445,21 +558,15 @@ impl Session {
                 .checked_add(lease.name(&self.ui.store).len())
                 .ok_or(FRET_ERR_CAPACITY)
         })?;
-        self.actions.prepare_append(self.active.len())?;
-        self.actions.reserve_strings(bytes)?;
+        self.actions.prepare_append(self.active.len(), bytes)?;
         // Terminate every published Begin in its original order. The controller's later
         // publication may omit a Cancel if a node vanished, or may carry duplicate Cancels.
         for lease in self.active.iter().copied() {
-            let pod = cancel_pod(&self.ui.store, &mut self.actions, lease, reason)?;
-            self.actions.actions.push(pod)?;
+            let pod = cancel_pod(&self.ui.store, &mut self.actions.strings(), lease, reason);
+            self.actions.actions.push_reserved(pod);
         }
         self.active.clear();
         self.pending.clear();
-        if let Some(mount) = &self.ui.mount {
-            self.ui
-                .controls
-                .cancel_mount_edits(&mut self.ui.tree, mount);
-        }
         if let Some(node) = self.ui.tree.focused() {
             self.ui.tree.cancel_node_edits(node);
         }
@@ -506,8 +613,7 @@ impl Session {
                 0,
             )
         };
-        self.actions.prepare_append(1)?;
-        self.actions.reserve_strings(message.len())?;
+        self.actions.prepare_append(1, message.len())?;
         if !self
             .ui
             .controls
@@ -516,8 +622,12 @@ impl Session {
             return Err(FRET_ERR_STALE_HANDLE);
         }
         remove_leases(&mut self.pending, |other| other.matches(lease));
-        let name = self.actions.write(message.as_bytes())?;
-        self.actions.actions.push(FretActionPod {
+        let name = self
+            .actions
+            .strings()
+            .write(message.as_bytes())
+            .expect("reserved settlement message");
+        self.actions.actions.push_reserved(FretActionPod {
             kind: FRET_ACTION_SETTLEMENT,
             tx: transaction,
             source_identity: lease.source_identity,
@@ -525,11 +635,25 @@ impl Session {
             status: if accepted { FRET_OK } else { FRET_ERR_REJECTED },
             name,
             ..Default::default()
-        })
+        });
+        Ok(())
     }
 
     pub(crate) fn locate(&self, key: &str) -> Option<NodeId> {
-        self.ui.tree.find_by_key(self.ui.root, key)
+        self.ui
+            .app
+            .as_ref()?
+            .mount
+            .named_node(key)
+            .filter(|&node| {
+                self.ui.tree.kind(node).is_some() && !self.ui.tree.is_exiting_snapshot(node)
+            })
+            .or_else(|| {
+                self.ui
+                    .tree
+                    .find_by_key(self.ui.root, key)
+                    .filter(|&node| !self.ui.tree.is_exiting_snapshot(node))
+            })
     }
 
     pub(crate) fn hit(&mut self, point: [f32; 2]) -> Option<NodeId> {
@@ -542,6 +666,9 @@ impl Session {
         node: NodeId,
         issue: impl FnOnce() -> FretResult<u32>,
     ) -> FretResult<FretNodeHandle> {
+        if self.ui.tree.is_exiting_snapshot(node) {
+            return Err(FRET_ERR_STALE_HANDLE);
+        }
         let occupant = self
             .ui
             .tree
@@ -584,7 +711,9 @@ impl Session {
         self.exposures
             .get(index)
             .filter(|entry| {
-                generation == entry.generation && entry.occupant.is_live_in(&self.ui.tree)
+                generation == entry.generation
+                    && entry.occupant.is_live_in(&self.ui.tree)
+                    && !self.ui.tree.is_exiting_snapshot(entry.occupant.node)
             })
             .map(|entry| entry.occupant)
             .ok_or(FRET_ERR_STALE_HANDLE)
@@ -657,36 +786,73 @@ impl Session {
         // SAFETY: The ABI caller supplies readable descriptor bytes and provider callbacks
         // and state that remain live throughout the session and its retained snapshots.
         let (id, snapshot) = unsafe { build_virtual_window(self.rows, desc, self.max_rows)? };
-        if let Some(mount) = &mut self.ui.mount {
-            return mount
-                .set_virtual_adapter(id, snapshot)
+        let Some(app) = &mut self.ui.app else {
+            return self
+                .staged_rows
+                .insert(id, snapshot)
                 .map_err(virtual_adapter_status);
-        }
-        if let Some(previous) = self.staged_rows.get(&id) {
-            let old = previous.revision();
-            let new = snapshot.revision();
-            if new.generation < old.generation
-                || (new.generation == old.generation && new.revision <= old.revision)
-            {
-                return Err(FRET_ERR_STALE_HANDLE);
-            }
-        }
-        self.staged_rows.insert(id, snapshot);
+        };
+        app.mount
+            .set_virtual_adapter(&mut self.ui.tree, &mut self.ui.store, &id, snapshot)
+            .map_err(|error| match error {
+                BundleError::VirtualAdapter(error) => virtual_adapter_status(error),
+                _ => FRET_ERR_ASSET,
+            })?;
+        self.ui
+            .controls
+            .reconcile_bundle(&mut self.ui.tree, &mut self.ui.store, &mut app.mount);
         Ok(())
     }
 
-    fn record(&mut self, batch: PublishedBatch) -> FretResult<()> {
-        self.actions
-            .prepare_append(batch.actions.len() + batch.settlements.len())?;
-        self.active.reserve(batch.actions.len())?;
-        self.pending.reserve(batch.actions.len())?;
-        for item in batch.actions {
-            if !item.is_deliverable_in(&self.ui.tree) {
-                continue;
-            }
-            self.record_action(&item)?;
+    fn publish(&mut self, paint: bool) -> FretResult<()> {
+        self.ui.publish(self.size, self.clock, paint)?;
+        if self.suspended {
+            // Cancellation closed the host leases. Drain the abandoned controller effects.
+            self.ui.pending_bundle_batch = None;
+            Ok(())
+        } else {
+            self.record()
         }
-        for receipt in batch.settlements {
+    }
+
+    fn record(&mut self) -> FretResult<()> {
+        let ui = &self.ui;
+        let pending = ui.pending_bundle_batch.as_ref().expect("published batch");
+        debug_assert!(pending.stage == BatchStage::Delivery);
+        let batch = &pending.batch;
+        let deliverable = || {
+            batch
+                .actions
+                .iter()
+                .filter(|item| item.is_deliverable_in(&ui.tree))
+        };
+        let mut strings = ActionStrings::Measure(0);
+        let mut count = batch.settlements.len();
+        let mut begins = 0;
+        let mut commits = 0;
+        for item in deliverable() {
+            let (pod, lease) = encode_action(ui, item, &mut strings)?;
+            count += 1;
+            match pod.phase {
+                FRET_PHASE_BEGIN => begins += 1,
+                FRET_PHASE_COMMIT if lease.is_some_and(|lease| lease.key.is_some()) => commits += 1,
+                _ => {}
+            }
+        }
+        self.active.reserve(begins)?;
+        self.pending.reserve(commits)?;
+        self.actions.prepare_append(count, strings.len())?;
+
+        // Both passes read the same tree and store. All writes fit the reserved storage.
+        for item in deliverable() {
+            let (mut pod, lease) = encode_action(ui, item, &mut self.actions.strings())
+                .expect("action encoding was validated before reserving");
+            if let Some(lease) = lease {
+                Self::record_lease(&mut self.active, &mut self.pending, &mut pod, lease);
+            }
+            self.actions.actions.push_reserved(pod);
+        }
+        for receipt in &batch.settlements {
             remove_leases(&mut self.pending, |lease| {
                 lease.tx == receipt.tx.0 && lease.source == receipt.occupant.node
             });
@@ -696,142 +862,152 @@ impl Session {
                 SettlementOutcome::Superseded => (FRET_ERR_BUSY, 0),
                 SettlementOutcome::Retired => (FRET_ERR_STALE_HANDLE, 0),
             };
-            self.actions.actions.push(FretActionPod {
+            self.actions.actions.push_reserved(FretActionPod {
                 kind: FRET_ACTION_SETTLEMENT,
                 tx: receipt.tx.0,
                 source_identity: self.ui.tree.semantics_id(receipt.occupant.node),
                 revision,
                 status,
                 ..Default::default()
-            })?;
+            });
         }
+        self.ui.pending_bundle_batch = None;
         Ok(())
     }
 
-    fn record_action(&mut self, item: &PublishedAction) -> FretResult<()> {
-        let (source, seat, tx, source_kind) = match item.action {
-            UiAction::Trigger {
-                source,
-                seat,
-                tx,
-                source_kind,
-                ..
+    fn record_lease(
+        active: &mut Buffer<Lease>,
+        pending: &mut Buffer<Lease>,
+        pod: &mut FretActionPod,
+        lease: Lease,
+    ) {
+        match pod.phase {
+            FRET_PHASE_BEGIN if !active.iter().any(|other| other.matches(lease)) => {
+                active.push_reserved(lease);
             }
-            | UiAction::SetPath {
-                source,
-                seat,
-                tx,
-                source_kind,
-                ..
-            } => (source, seat, tx, source_kind),
-            _ => {
-                return self.actions.actions.push(FretActionPod {
+            FRET_PHASE_COMMIT | FRET_PHASE_CANCEL => {
+                let cancel = pod.phase == FRET_PHASE_CANCEL;
+                let comparison = |other: Lease| {
+                    other.matches(lease)
+                        || (cancel
+                            && other.tx == lease.tx
+                            && other.kind == lease.kind
+                            && other.source == lease.source
+                            && other.action == lease.action
+                            && other.path == lease.path
+                            && other.channel == lease.channel)
+                };
+                if cancel
+                    && let Some(begin) = active.iter().copied().find(|lease| comparison(*lease))
+                {
+                    pod.source_identity = begin.source_identity;
+                }
+                remove_leases(active, comparison);
+                remove_leases(pending, comparison);
+                if !cancel && lease.key.is_some() {
+                    pending.push_reserved(lease);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn encode_action(
+    ui: &Ui,
+    item: &PublishedAction,
+    tape: &mut ActionStrings<'_>,
+) -> FretResult<(FretActionPod, Option<Lease>)> {
+    let (source, seat, tx, source_kind) = match item.action {
+        UiAction::Trigger {
+            source,
+            seat,
+            tx,
+            source_kind,
+            ..
+        }
+        | UiAction::SetPath {
+            source,
+            seat,
+            tx,
+            source_kind,
+            ..
+        } => (source, seat, tx, source_kind),
+        _ => {
+            return Ok((
+                FretActionPod {
                     kind: FRET_ACTION_OTHER,
                     status: FRET_ERR_UNSUPPORTED,
                     ..Default::default()
-                });
-            }
-        };
-        let mut pod = FretActionPod {
-            tx: item.edit.as_ref().map_or(tx, |edit| edit.tx).0,
-            source_identity: self.ui.tree.semantics_id(source),
-            seat: seat.0,
-            source_kind: source_code(source_kind),
-            ..Default::default()
-        };
-        let mut action_id = None;
-        let mut path_id = None;
-        match &item.action {
-            UiAction::Trigger {
-                action,
-                payload,
-                point,
-                ..
-            } => {
-                pod.kind = FRET_ACTION_TRIGGER;
-                action_id = Some(*action);
-                let name = self
-                    .ui
-                    .store
-                    .action_interner()
-                    .resolve(*action)
-                    .unwrap_or_default();
-                pod.name = self.actions.write(name.as_bytes())?;
-                if let Some(payload) = payload {
-                    pod.payload = self.actions.value(payload)?;
-                }
-                if let Some(point) = point {
-                    pod.flags |= 1;
-                    pod.point_bits = point.map(f32::to_bits);
-                }
-                if let Some(edit) = &item.edit {
-                    self.actions
-                        .edit(&mut pod, edit.phase, edit.reason, &edit.mode)?;
-                }
-            }
-            UiAction::SetPath {
-                path,
-                mode,
-                phase,
-                reason,
-                channel,
-                ..
-            } => {
-                pod.kind = FRET_ACTION_EDIT;
-                pod.channel = channel.map_or(0, |channel| channel.index() as u32 + 1);
-                path_id = Some(*path);
-                let name = self.ui.store.resolve_path(*path).unwrap_or_default();
-                pod.name = self.actions.write(name.as_bytes())?;
-                self.actions.edit(&mut pod, *phase, *reason, mode)?;
-            }
-            _ => unreachable!(),
+                },
+                None,
+            ));
         }
-        if pod.phase != 0 {
-            let lease = Lease {
-                tx: pod.tx,
-                source_identity: pod.source_identity,
-                source,
-                kind: pod.kind,
-                mode: pod.mode,
-                seat: pod.seat,
-                source_kind: pod.source_kind,
-                channel: pod.channel,
-                action: action_id,
-                path: path_id,
-                key: self.ui.controls.edit_key_for_action(&item.action),
-            };
-            match pod.phase {
-                FRET_PHASE_BEGIN if !self.active.iter().any(|other| other.matches(lease)) => {
-                    self.active.push(lease)?
-                }
-                FRET_PHASE_COMMIT | FRET_PHASE_CANCEL => {
-                    let comparison = |other: Lease| {
-                        other.matches(lease)
-                            || (pod.phase == FRET_PHASE_CANCEL
-                                && other.tx == lease.tx
-                                && other.kind == lease.kind
-                                && other.source == lease.source
-                                && other.action == lease.action
-                                && other.path == lease.path
-                                && other.channel == lease.channel)
-                    };
-                    if pod.phase == FRET_PHASE_CANCEL
-                        && let Some(begin) =
-                            self.active.iter().copied().find(|lease| comparison(*lease))
-                    {
-                        pod.source_identity = begin.source_identity;
-                    }
-                    remove_leases(&mut self.active, comparison);
-                    remove_leases(&mut self.pending, comparison);
-                    if pod.phase == FRET_PHASE_COMMIT && lease.key.is_some() {
-                        self.pending.push(lease)?;
-                    }
-                }
-                _ => {}
+    };
+    let mut pod = FretActionPod {
+        tx: item.edit.as_ref().map_or(tx, |edit| edit.tx).0,
+        source_identity: ui.tree.semantics_id(source),
+        seat: seat.0,
+        source_kind: source_code(source_kind),
+        ..Default::default()
+    };
+    let (action, path) = match &item.action {
+        UiAction::Trigger {
+            action,
+            payload,
+            point,
+            ..
+        } => {
+            pod.kind = FRET_ACTION_TRIGGER;
+            let name = ui
+                .store
+                .action_interner()
+                .resolve(*action)
+                .unwrap_or_default();
+            pod.name = tape.write(name.as_bytes())?;
+            if let Some(payload) = payload {
+                pod.payload = tape.value(payload)?;
             }
+            if let Some(point) = point {
+                pod.flags |= 1;
+                pod.point_bits = point.map(f32::to_bits);
+            }
+            if let Some(edit) = &item.edit {
+                tape.edit(&mut pod, edit.phase, edit.reason, &edit.mode)?;
+            }
+            (Some(*action), None)
         }
-        self.actions.actions.push(pod)
-    }
+        UiAction::SetPath {
+            path,
+            mode,
+            phase,
+            reason,
+            channel,
+            ..
+        } => {
+            pod.kind = FRET_ACTION_EDIT;
+            pod.channel = channel.map_or(0, |channel| channel.index() as u32 + 1);
+            let name = ui.store.resolve_path(*path).unwrap_or_default();
+            pod.name = tape.write(name.as_bytes())?;
+            tape.edit(&mut pod, *phase, *reason, mode)?;
+            (None, Some(*path))
+        }
+        _ => unreachable!(),
+    };
+    let lease = (pod.phase != 0).then(|| Lease {
+        tx: pod.tx,
+        source_identity: pod.source_identity,
+        source,
+        kind: pod.kind,
+        mode: pod.mode,
+        seat: pod.seat,
+        source_kind: pod.source_kind,
+        channel: pod.channel,
+        action,
+        path,
+        key: ui.controls.edit_key_for_action(&item.action),
+    });
+    Ok((pod, lease))
 }
 
 fn remove_leases(active: &mut Buffer<Lease>, remove: impl Fn(Lease) -> bool) {
@@ -848,11 +1024,11 @@ fn remove_leases(active: &mut Buffer<Lease>, remove: impl Fn(Lease) -> bool) {
 
 fn cancel_pod(
     store: &DataStore,
-    tape: &mut ActionTape,
+    tape: &mut ActionStrings<'_>,
     lease: Lease,
     reason: u32,
-) -> FretResult<FretActionPod> {
-    Ok(FretActionPod {
+) -> FretActionPod {
+    FretActionPod {
         kind: lease.kind,
         phase: FRET_PHASE_CANCEL,
         mode: lease.mode,
@@ -861,7 +1037,9 @@ fn cancel_pod(
         seat: lease.seat,
         tx: lease.tx,
         source_identity: lease.source_identity,
-        name: tape.write(lease.name(store).as_bytes())?,
+        name: tape
+            .write(lease.name(store).as_bytes())
+            .expect("reserved cancellation name"),
         edit: match lease.mode {
             FRET_EDIT_RELATIVE => scalar(0.0),
             FRET_EDIT_RATIO => scalar(1.0),
@@ -873,7 +1051,7 @@ fn cancel_pod(
         source_kind: lease.source_kind,
         channel: lease.channel,
         ..Default::default()
-    })
+    }
 }
 
 pub(crate) fn handle_id(generation: u32, index: usize) -> u64 {
@@ -966,5 +1144,80 @@ impl A11yStream {
             reserved: 0,
             text: FretBytes::of(&self.text[start..]),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package};
+    use fret_core::{ChangeSource, EventKind, UiValue, layout::Length};
+
+    use super::*;
+
+    #[test]
+    fn frame_publication_uses_current_surface_metrics_and_flushes_the_local_write() {
+        let mut files = MemoryPackageFs::new();
+        files.insert_text(
+            "fret.toml",
+            "[package]\nname = 'test'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
+        );
+        files.insert_text(
+            "src/main.fret",
+            r#"@fret(1)
+action measured(Length)
+export component Main() {
+    state width: Length = 1dp
+    col {
+        button &probe(w: 25dp, h: 25dp) {
+            on click => {
+                set width = $view.w
+                emit measured(width)
+            }
+        }
+        row &observed(w: width, h: 10dp)
+    }
+}
+"#,
+        );
+        let output = compile_package(&files, "", None, &CompileOptions::default());
+        let mut session = Session::new(
+            Allocator::default(),
+            FretSessionDesc::default(),
+            FretSessionLimits::default(),
+        )
+        .unwrap();
+        session
+            .load(AppAsset {
+                bytes: &output
+                    .fretb
+                    .unwrap_or_else(|| panic!("{:?}", output.diagnostics)),
+                entry: "Main",
+                host_schema_hash: output.abi_snapshot.unwrap().host_schema_hash,
+                externs: &[],
+                actions: &["measured"],
+            })
+            .unwrap();
+        let ui = &mut session.ui;
+        let mount = &ui.app.as_ref().unwrap().mount;
+        let probe = mount.named_node("probe").unwrap();
+        let observed = mount.named_node("observed").unwrap();
+        assert!(
+            ui.tree
+                .trigger(probe, &EventKind::Click, ChangeSource::Programmatic)
+        );
+        let size = session.size.changed([320.0, 200.0, 1.0]).unwrap();
+        ui.publish(size, session.clock, true).unwrap();
+        let published = &ui.pending_bundle_batch.as_ref().unwrap().batch;
+        let [action] = published.actions.as_slice() else {
+            panic!("{:?}", published.actions)
+        };
+        assert!(matches!(
+            action.action,
+            UiAction::Trigger {
+                payload: Some(UiValue::Length(Length::Px(320.0))),
+                ..
+            }
+        ));
+        assert_eq!(ui.tree.content_bounds(observed).unwrap().width, 320.0);
     }
 }

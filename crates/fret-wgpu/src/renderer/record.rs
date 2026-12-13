@@ -1,17 +1,22 @@
 //! Record prepared batches into an externally owned pass.
 
-use std::sync::{Arc, PoisonError};
+use std::{
+    any::Any,
+    fmt,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use fret_render::{BlendMode, ColorTransfer, Homography2d, Rect};
+use rustc_hash::FxHashSet;
 
+use super::indexed_paint::IndexedPaint;
 use super::layers::RecordTarget;
 use super::snap::screen_plane;
 use super::uniforms::Globals;
 use super::{
-    BatchKey, BatchResources, Bounds, IDENTITY, Matrix, PassTargetKey, Pipeline, RenderError,
-    UiPassState, WgpuUiRenderer, mul, ortho_projection,
+    BatchKey, BatchResources, Bounds, IDENTITY, Matrix, PassTargetKey, Pipeline, PreparedPass,
+    RenderError, UiPassState, WgpuUiRenderer, mul, ortho_projection,
 };
-use crate::atlas::GlyphPins;
 
 /// Geometry and effective scissor for a caller draw at a render-slot command.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -22,6 +27,10 @@ pub struct RenderSlotCall {
     pub bounds: Rect,
     /// Physical `[x, y, width, height]` already set on the pass. For shaped clips this is coarse.
     pub scissor_px: [u32; 4],
+    /// Attachment state the slot's pipeline must match, including during backdrop replay.
+    pub target: PassTargetKey,
+    /// Whether this invocation is sampling the slot for the backdrop rather than presenting it.
+    pub backdrop_prefix: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -88,6 +97,9 @@ impl RenderSlotEntry {
 type RenderSlotCallback<'callback, 'encoder> =
     dyn FnMut(RenderSlotCall, &mut wgpu::RenderPass<'encoder>) + 'callback;
 
+pub(super) type CaptureSlots<'a> =
+    dyn for<'pass> FnMut(RenderSlotCall, &mut wgpu::RenderPass<'pass>) + 'a;
+
 /// Records one or more surfaces into a caller-owned pass and retains their resources together.
 /// Keep one wrapper alive for the whole pass. Rebind engine draw state after dropping it.
 #[derive(Debug)]
@@ -103,51 +115,126 @@ pub struct UiRenderPass<'pass, 'encoder> {
     completed_fences: Option<Arc<std::sync::atomic::AtomicUsize>>,
 }
 
+type ResourcePin = Arc<dyn Any + Send + Sync>;
+
+// The largest tier leaves room for frame resources alongside 1,024 texture owners.
+const PIN_CAPACITY_TIERS: [usize; 4] = [16, 128, 512, 1280];
+const MAX_POOLED_PIN_BUFFERS_PER_TIER: usize = 16;
+
 #[derive(Debug, Default)]
-struct PassResources {
-    uniforms: PassPins<()>,
-    glyphs: PassPins<GlyphPins>,
-    textures: PassPins<dyn std::any::Any + Send + Sync>,
-}
+pub(super) struct PassPinPool(Mutex<[Vec<OverflowPins>; PIN_CAPACITY_TIERS.len()]>);
 
-#[derive(Debug)]
-struct PassPins<T: ?Sized> {
-    first: Option<Arc<T>>,
-    additional: Vec<Arc<T>>,
-}
+impl PassPinPool {
+    fn acquire(&self, tier: usize) -> OverflowPins {
+        let available = self.0.lock().unwrap_or_else(PoisonError::into_inner)[tier..]
+            .iter_mut()
+            .find_map(Vec::pop);
+        available.unwrap_or_else(|| OverflowPins {
+            pins: Vec::with_capacity(PIN_CAPACITY_TIERS[tier]),
+            identities: FxHashSet::with_capacity_and_hasher(
+                PIN_CAPACITY_TIERS[tier],
+                Default::default(),
+            ),
+        })
+    }
 
-impl<T: ?Sized> Default for PassPins<T> {
-    fn default() -> Self {
-        Self {
-            first: None,
-            additional: Vec::new(),
+    fn recycle(&self, mut buffer: OverflowPins) {
+        let Some(tier) = PIN_CAPACITY_TIERS
+            .iter()
+            .position(|&capacity| capacity == buffer.pins.capacity())
+        else {
+            return;
+        };
+        // Release caller-owned resources before locking the pool.
+        buffer.pins.clear();
+        buffer.identities.clear();
+        let mut tiers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if tiers[tier].len() < MAX_POOLED_PIN_BUFFERS_PER_TIER {
+            tiers[tier].push(buffer);
         }
     }
 }
 
-impl<T: ?Sized> PassPins<T> {
+struct OverflowPins {
+    pins: Vec<ResourcePin>,
+    identities: FxHashSet<usize>,
+}
+
+impl fmt::Debug for OverflowPins {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OverflowPins")
+            .field("len", &self.pins.len())
+            .field("capacity", &self.pins.capacity())
+            .finish()
+    }
+}
+
+impl OverflowPins {
+    fn retain(&mut self, resource: ResourcePin, pool: &PassPinPool) {
+        // The live pin keeps this address valid. Ignore trait-object metadata as Arc::ptr_eq does.
+        let identity = Arc::as_ptr(&resource).cast::<()>().addr();
+        if self.pins.len() == self.pins.capacity()
+            && let Some(tier) = PIN_CAPACITY_TIERS
+                .iter()
+                .position(|&capacity| capacity > self.pins.len())
+        {
+            if self.identities.contains(&identity) {
+                return;
+            }
+            let mut larger = pool.acquire(tier);
+            larger.pins.append(&mut self.pins);
+            larger.identities.extend(self.identities.drain());
+            pool.recycle(std::mem::replace(self, larger));
+        }
+        if self.identities.insert(identity) {
+            self.pins.push(resource);
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct PassResources {
+    inline: [Option<ResourcePin>; 3],
+    overflow: Option<(Arc<PassPinPool>, OverflowPins)>,
+}
+
+impl PassResources {
     #[cfg(test)]
     fn len(&self) -> usize {
-        usize::from(self.first.is_some()) + self.additional.len()
+        self.inline.iter().flatten().count()
+            + self
+                .overflow
+                .as_ref()
+                .map_or(0, |(_, buffer)| buffer.pins.len())
     }
 
     fn is_empty(&self) -> bool {
-        self.first.is_none()
+        self.inline[0].is_none()
     }
 
-    fn retain(&mut self, resource: Arc<T>) {
-        match &self.first {
-            None => self.first = Some(resource),
-            Some(first)
-                if !Arc::ptr_eq(first, &resource)
-                    && !self
-                        .additional
-                        .iter()
-                        .any(|item| Arc::ptr_eq(item, &resource)) =>
-            {
-                self.additional.push(resource);
+    fn retain(&mut self, resource: ResourcePin, pool: &Arc<PassPinPool>) {
+        // A surface with one uniform range, glyph set, and texture needs no pooled storage.
+        for slot in &mut self.inline {
+            match slot {
+                Some(pin) if Arc::ptr_eq(pin, &resource) => return,
+                Some(_) => (),
+                None => {
+                    *slot = Some(resource);
+                    return;
+                }
             }
-            Some(_) => {}
+        }
+        let (pool, buffer) = self
+            .overflow
+            .get_or_insert_with(|| (Arc::clone(pool), pool.acquire(0)));
+        buffer.retain(resource, pool);
+    }
+}
+
+impl Drop for PassResources {
+    fn drop(&mut self) {
+        if let Some((pool, buffer)) = self.overflow.take() {
+            pool.recycle(buffer);
         }
     }
 }
@@ -203,10 +290,7 @@ impl<'pass, 'encoder> UiRenderPass<'pass, 'encoder> {
 impl Drop for UiRenderPass<'_, '_> {
     fn drop(&mut self) {
         let retained = std::mem::take(&mut self.retained);
-        if !retained.uniforms.is_empty()
-            || !retained.glyphs.is_empty()
-            || !retained.textures.is_empty()
-        {
+        if !retained.is_empty() {
             #[cfg(test)]
             let completed = self.completed_fences.take();
             self.pass.on_submitted_work_done(move || {
@@ -303,8 +387,8 @@ impl WgpuUiRenderer {
     /// Records a screen overlay or offscreen surface, invoking the callback at each visible slot.
     /// The callback sets its own pipeline, bindings, and any draw buffers. Fret restores the
     /// caller's dynamic state and rebinds its own draw state before continuing. Slots do not
-    /// participate in isolated layers. Root backdrop capture replays Fret batches without
-    /// invoking the callbacks or capturing their draws.
+    /// participate in isolated layers. To include slots in root backdrop captures, also supply
+    /// a callback to [`Self::prepare_layers_with_slots`].
     pub fn render_screen_with_slots<'encoder>(
         &self,
         state: &UiPassState,
@@ -399,31 +483,99 @@ impl WgpuUiRenderer {
         self.record_batches_with_slots(state, pass, target, 0..state.resources.len(), callback)
     }
 
-    pub(super) fn record_batches(
+    pub(super) fn stage_default_views(
         &self,
         state: &UiPassState,
-        recording: &mut UiRenderPass<'_, '_>,
-        target: RecordTarget,
-        batches: std::ops::Range<usize>,
+        upload: &mut impl FnMut(&wgpu::Buffer, u64, &[u8]) -> Result<(), RenderError>,
     ) -> Result<(), RenderError> {
-        self.record_batches_with_slots(state, recording, target, batches, None)
+        let Some(frame) = &state.prepared else {
+            return Ok(());
+        };
+        let mut uniforms = state
+            .uniforms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        uniforms.begin_views();
+        let result = (|| {
+            let mut stage = |target, viewport| {
+                uniforms.stage_view(
+                    &self.device,
+                    (&self.frame_layout, &state.frame_buffers),
+                    self.globals(state, frame, target, viewport),
+                    &mut *upload,
+                )
+            };
+            if !frame.signature.world_space && !state.resources.is_empty() {
+                let viewport = full_viewport(frame.pixel_extent);
+                let projection =
+                    screen_projection(frame.signature.logical_size, frame.signature.target);
+                let mut target = RecordTarget::root(state, frame, frame.pixel_extent, projection);
+                stage(target, viewport)?;
+                if state
+                    .backdrop
+                    .as_ref()
+                    .is_some_and(|backdrop| backdrop.reads_root())
+                {
+                    target.key = target.key.backdrop_prefix();
+                    stage(target, viewport)?;
+                }
+            }
+            if let Some(key) = self.isolated_layer_target() {
+                for layer in &state.geometry.layers.draws {
+                    if let Some(pixels) = layer.pixels {
+                        stage(
+                            RecordTarget::layer(key, pixels, frame.signature.scale),
+                            full_viewport(pixels.size),
+                        )?;
+                    }
+                }
+            }
+            Ok(())
+        })();
+        uniforms.finish_views();
+        if result.is_err() {
+            uniforms.discard_pending_views();
+        }
+        result
     }
 
-    fn record_batches_with_slots<'encoder>(
+    pub(super) fn stage_root_view(
         &self,
         state: &UiPassState,
-        recording: &mut UiRenderPass<'_, 'encoder>,
-        target: RecordTarget,
-        batches: std::ops::Range<usize>,
-        mut callback: Option<&mut RenderSlotCallback<'_, 'encoder>>,
+        size: [u32; 2],
+        viewport: [f32; 6],
+        projection: Option<Matrix>,
+        upload: &mut impl FnMut(&wgpu::Buffer, u64, &[u8]) -> Result<(), RenderError>,
     ) -> Result<(), RenderError> {
-        if batches.is_empty() {
+        let Some(frame) = &state.prepared else {
             return Ok(());
-        }
-        let pass = &mut *recording.pass;
-        let retained = &mut recording.retained;
-        let viewport = recording.viewport;
-        let frame = state.prepared.as_ref().expect("prepared draw batches");
+        };
+        self.validate_attachment_size(size)?;
+        let projection = match projection {
+            Some(matrix) => matrix,
+            None if frame.signature.world_space => return Err(RenderError::ProjectionRequired),
+            None => screen_projection(frame.signature.logical_size, frame.signature.target),
+        };
+        let target = RecordTarget::root(state, frame, size, projection);
+        state
+            .uniforms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .stage_extra_view(
+                &self.device,
+                (&self.frame_layout, &state.frame_buffers),
+                self.globals(state, frame, target, viewport),
+                upload,
+            )
+    }
+
+    pub(super) fn globals(
+        &self,
+        state: &UiPassState,
+        frame: &PreparedPass,
+        target: RecordTarget,
+        viewport: [f32; 6],
+    ) -> Globals {
         // Isolated attachments are linear, but their glyph coverage must match the root blend.
         let root_blends_in_srgb = state.target_encoding == ColorTransfer::Srgb
             && !frame.signature.target.color_format().is_srgb();
@@ -440,7 +592,7 @@ impl WgpuUiRenderer {
                         .into_iter()
                         .zip(frame.viewport_size)
                         .all(|(actual, expected)| (actual - expected).abs() < 0.001)));
-        let globals = Globals {
+        Globals {
             view_proj: target.view_proj,
             local_transform: IDENTITY,
             viewport_size: frame.viewport_size,
@@ -459,7 +611,28 @@ impl WgpuUiRenderer {
             gamma_ratios: self.gamma.gamma_ratios,
             glyph_contrast: self.gamma.contrast,
             reserved: [0; 3],
-        };
+        }
+    }
+
+    pub(super) fn record_batches_with_slots<'encoder>(
+        &self,
+        state: &UiPassState,
+        recording: &mut UiRenderPass<'_, 'encoder>,
+        target: RecordTarget,
+        batches: std::ops::Range<usize>,
+        mut callback: Option<&mut RenderSlotCallback<'_, 'encoder>>,
+    ) -> Result<(), RenderError> {
+        if batches.is_empty() {
+            return Ok(());
+        }
+        let pass = &mut *recording.pass;
+        let retained = &mut recording.retained;
+        let viewport = recording.viewport;
+        let frame = state
+            .prepared
+            .as_ref()
+            .ok_or(RenderError::LayersNotPrepared)?;
+        let globals = self.globals(state, frame, target, viewport);
         let mut uniforms = None;
         let mut active_transform = None;
         let mut active_pipeline = None;
@@ -492,6 +665,8 @@ impl WgpuUiRenderer {
                         id: entry.id,
                         bounds: entry.bounds,
                         scissor_px: scissor,
+                        target: target.key,
+                        backdrop_prefix: target.backdrop_prefix,
                     },
                     pass,
                 );
@@ -562,16 +737,20 @@ impl WgpuUiRenderer {
                 recording.scissor
             };
             if uniforms.is_none() {
-                let range = state
+                let mut storage = state
                     .uniforms
                     .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .acquire(
-                        (&self.device, &frame.queue),
+                    .unwrap_or_else(PoisonError::into_inner);
+                let range = if let Some(queue) = &frame.queue {
+                    storage.acquire(
+                        (&self.device, queue),
                         (&self.frame_layout, &state.frame_buffers),
                         globals,
-                    )?;
-                retained.uniforms.retain(Arc::clone(&range.pin));
+                    )?
+                } else {
+                    storage.ready_view(globals)?
+                };
+                retained.retain(range.pin.clone(), &self.pass_pin_pool);
                 uniforms = Some(range);
             }
             if active_scissor != scissor {
@@ -586,13 +765,20 @@ impl WgpuUiRenderer {
             }
             if active_pipeline != Some(pipeline) {
                 let pipelines = pipelines.expect("pipelines for a drawable batch");
+                let indexed = match pipeline {
+                    Pipeline::GradientQuad => Some(IndexedPaint::Gradient),
+                    Pipeline::BgImage(_) => Some(IndexedPaint::BgImage),
+                    _ => None,
+                };
                 match resources {
                     BatchResources::Quad => {
-                        pass.set_pipeline(if pipeline == Pipeline::SimpleQuad {
-                            &pipelines.simple_quad
-                        } else {
-                            &pipelines.quad
-                        })
+                        pass.set_pipeline(match pipeline {
+                            Pipeline::SimpleQuad => &pipelines.simple_quad,
+                            Pipeline::GradientQuad => {
+                                pipelines.paint(self, target.key, IndexedPaint::Gradient)
+                            }
+                            _ => &pipelines.quad,
+                        });
                     }
                     BatchResources::Sprite(id) | BatchResources::External(id) => {
                         let binding = state.revisions.textures[id]
@@ -601,17 +787,19 @@ impl WgpuUiRenderer {
                             .expect("prepared texture binding")
                             .current_binding()?;
                         if let Some(owner) = binding.owner {
-                            retained.textures.retain(owner);
+                            retained.retain(owner, &self.pass_pin_pool);
                         }
                         pass.set_bind_group(1, &binding.group, &[]);
-                        pass.set_pipeline(if matches!(resources, BatchResources::Sprite(_)) {
-                            &pipelines.sprite
-                        } else {
-                            &pipelines.external
+                        pass.set_pipeline(match pipeline {
+                            Pipeline::Sprite(_) => &pipelines.sprite,
+                            Pipeline::BgImage(_) => {
+                                pipelines.paint(self, target.key, IndexedPaint::BgImage)
+                            }
+                            _ => &pipelines.external,
                         });
                     }
                     BatchResources::Glyph { binding, distance } => {
-                        retained.glyphs.retain(Arc::clone(&state.glyph_pins));
+                        retained.retain(state.glyph_pins.clone(), &self.pass_pin_pool);
                         let pipeline = if *distance {
                             pipelines.distance_glyph.get_or_init(|| {
                                 self.shaders
@@ -636,7 +824,7 @@ impl WgpuUiRenderer {
                             layer_blend = Some(blend);
                             let backdrop = state.backdrop.as_ref().expect("backdrop state");
                             let binding = backdrop.binding(*index);
-                            retained.uniforms.retain(Arc::clone(&binding.pin));
+                            retained.retain(binding.pin.clone(), &self.pass_pin_pool);
                             pass.set_bind_group(1, &binding.group, &[]);
                         }
                     }
@@ -692,6 +880,13 @@ impl WgpuUiRenderer {
                         }
                     }
                     BatchResources::Inactive | BatchResources::RenderSlot(_) => continue,
+                }
+                if let Some(indexed) = indexed {
+                    let buffers = state
+                        .paint_buffers
+                        .as_ref()
+                        .expect("prepared indexed paint");
+                    pass.set_bind_group(indexed.group(), buffers.binding(indexed), &[]);
                 }
                 active_pipeline = Some(pipeline);
             }
@@ -784,6 +979,85 @@ mod tests {
     use crate::{ExternalTextureDesc, TextureSamplerDesc};
 
     #[test]
+    fn recorded_passes_recycle_pins_after_they_are_released() {
+        // Allow for uniform and glyph pins alongside 1,024 distinct texture owners.
+        let pins: Vec<_> = (0..1026).map(|_| Arc::new(())).collect();
+        let pool = Arc::new(PassPinPool::default());
+        let record = |count: usize| {
+            let mut retained = PassResources::default();
+            assert!(retained.is_empty());
+            let pins = &pins[..count];
+            for pin in pins.iter().chain(pins.iter().rev()) {
+                retained.retain(pin.clone(), &pool);
+            }
+            assert_eq!(retained.len(), count);
+            retained
+        };
+        let frame = |first: usize, second: usize| {
+            let a = record(first);
+            let b = record(second);
+            let shared = first.min(second);
+            let largest = first.max(second);
+            assert!(pins[..shared].iter().all(|pin| Arc::strong_count(pin) == 3));
+            assert!(
+                pins[shared..largest]
+                    .iter()
+                    .all(|pin| Arc::strong_count(pin) == 2)
+            );
+            drop(a);
+            assert!(pins[..second].iter().all(|pin| Arc::strong_count(pin) == 2));
+            assert!(pins[second..].iter().all(|pin| Arc::strong_count(pin) == 1));
+            drop(b);
+            assert!(pins.iter().all(|pin| Arc::strong_count(pin) == 1));
+        };
+        let inline = allocation_counter::measure(|| drop(record(3)));
+        assert_eq!(inline.count_total, 0, "{inline:?}");
+        let sizes = [(128, pins.len()), (pins.len(), 128), (256, 512)];
+        for (first, second) in sizes {
+            frame(first, second);
+        }
+        let allocations = allocation_counter::measure(|| {
+            for _ in 0..32 {
+                for (first, second) in sizes {
+                    frame(first, second);
+                }
+            }
+        });
+        assert_eq!(allocations.count_total, 0, "{allocations:?}");
+    }
+
+    #[test]
+    fn pass_pin_pool_caps_each_tier_and_drops_oversized_buffers() {
+        let pool = Arc::new(PassPinPool::default());
+        let mut oversized = PassResources::default();
+        let count = PIN_CAPACITY_TIERS.last().unwrap() + 8;
+        for _ in 0..count {
+            oversized.retain(Arc::new(()), &pool);
+        }
+        assert_eq!(oversized.len(), count);
+        drop(oversized);
+        assert!(pool.0.lock().unwrap().last().unwrap().is_empty());
+
+        for (tier, capacity) in PIN_CAPACITY_TIERS.into_iter().enumerate() {
+            let tier_pool = PassPinPool::default();
+            let burst: Vec<_> = (0..(MAX_POOLED_PIN_BUFFERS_PER_TIER + 1))
+                .map(|_| tier_pool.acquire(tier))
+                .collect();
+            for buffer in burst {
+                tier_pool.recycle(buffer);
+            }
+            let tiers = tier_pool.0.lock().unwrap();
+            let buffers = &tiers[tier];
+            assert_eq!(buffers.len(), MAX_POOLED_PIN_BUFFERS_PER_TIER);
+            for buffer in buffers {
+                assert_eq!(buffer.pins.capacity(), capacity);
+                assert!(buffer.pins.is_empty());
+                assert!(buffer.identities.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn one_completion_fence_releases_all_draws_in_the_native_pass() {
         let instance = wgpu::Instance::default();
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
@@ -814,24 +1088,29 @@ mod tests {
         let input = texture(wgpu::TextureUsages::TEXTURE_BINDING);
         let output =
             texture(wgpu::TextureUsages::RENDER_ATTACHMENT).create_view(&Default::default());
-        let owner = Arc::new(());
-        let lease = Arc::downgrade(&owner);
-        let id = TextureId(1);
-        renderer
-            .register_external_texture(
-                id,
-                ExternalTextureDesc::from_texture(
-                    input,
-                    ColorTransfer::Linear,
-                    AlphaMode::Straight,
-                    TextureSamplerDesc::LINEAR,
+        let ids = [1, 2, 3, 4].map(TextureId);
+        let leases = ids.map(|id| {
+            let owner = Arc::new(());
+            let lease = Arc::downgrade(&owner);
+            renderer
+                .register_external_texture(
+                    id,
+                    ExternalTextureDesc::from_texture(
+                        input.clone(),
+                        ColorTransfer::Linear,
+                        AlphaMode::Straight,
+                        TextureSamplerDesc::LINEAR,
+                    )
+                    .with_owner(owner),
                 )
-                .with_owner(owner),
-            )
-            .unwrap();
+                .unwrap();
+            lease
+        });
         let bounds = Rect::new(4.0, 4.0, 32.0, 32.0);
         let mut list = DrawList::new();
-        list.push_external_texture(bounds, id, UvRect::FULL, Color::WHITE, Default::default());
+        for id in ids {
+            list.push_external_texture(bounds, id, UvRect::FULL, Color::WHITE, Default::default());
+        }
         list.push_icon(
             &Icon::new([IconPath::new("M2 2H22V22H2Z", IconStyle::Fill)]),
             bounds,
@@ -873,13 +1152,13 @@ mod tests {
             renderer
                 .render_with_projection(&state, &mut ui, projection)
                 .unwrap();
-            assert_eq!(ui.retained.uniforms.len(), 2);
-            assert_eq!(ui.retained.glyphs.len(), 1);
-            assert_eq!(ui.retained.textures.len(), 1);
+            assert_eq!(ui.retained.len(), 7);
         }
-        assert!(renderer.unregister_external_texture(id));
+        for id in ids {
+            assert!(renderer.unregister_external_texture(id));
+        }
         drop(state);
-        assert_eq!(lease.strong_count(), 1);
+        assert!(leases.iter().all(|lease| lease.strong_count() == 1));
         assert_eq!(completed.load(Ordering::Relaxed), 0);
         let submit = queue.submit([encoder.finish()]);
         device
@@ -889,6 +1168,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!(completed.load(Ordering::Relaxed), 1);
-        assert_eq!(lease.strong_count(), 0);
+        assert!(leases.iter().all(|lease| lease.strong_count() == 0));
     }
 }

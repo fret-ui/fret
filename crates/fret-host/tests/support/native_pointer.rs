@@ -39,25 +39,11 @@ fn number_surface() -> (HostedSurface, NodeId, SurfaceCoordinates) {
                 r#"
     @fret(1)
 
-    template Surface {
-        box {
-            flex-direction: "column"
-            drag_number {
-                default-value: 4.0
-                min: 0
-                max: 100
-                drag-speed: 1
-                width: 60px
-                height: 30px
-                box &handle @part(handle) {
-                    key: "handle"
-                    width: 30px
-                    height: 30px
-                }
-                text_input @part(input) {
-                    width: 30px
-                    height: 30px
-                }
+    export component Surface() {
+        drag_number(default_value: 4.0, min: 0, max: 100, drag_speed: 1, w: 60dp, h: 30dp) {
+            row {
+                frame &handle(key: "handle", w: 30dp, h: 30dp) as part handle
+                text_input(w: 30dp, h: 30dp) as part input
             }
         }
     }
@@ -74,7 +60,7 @@ fn number_surface() -> (HostedSurface, NodeId, SurfaceCoordinates) {
     let mut text = TextLayoutCache::new();
     text.register_font_bytes(ttf_noto_sans::REGULAR);
     let coordinates = SurfaceCoordinates::new([200, 200], 2.0, 1.0);
-    ui.layout(coordinates.surface(), &mut text);
+    ui.layout(coordinates.surface(), &mut text).unwrap();
     (ui, number, coordinates)
 }
 
@@ -257,7 +243,8 @@ fn resized_surface_measures_custom_height_before_routing_pointer_input() {
         frame_input(root, old.surface(), 0.0),
         &mut text,
         &mut app,
-    );
+    )
+    .unwrap();
     assert_eq!(ui.tree.bounds(button).unwrap().height, 25.0);
     let point = [90.0, 35.0];
     assert_eq!(ui.tree.hit_test(root, [point[0], point[1]]), None);

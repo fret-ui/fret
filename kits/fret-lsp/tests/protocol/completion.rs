@@ -1,0 +1,441 @@
+#[tokio::test]
+async fn completions_resolve_partial_documents_and_context() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::write(
+        root.join("shared.fret"),
+        "@fret(1)\ncomponent Private() { row() }\nexport component Card() { row() }\n",
+    )
+    .unwrap();
+    let uri = uri(&root.join("main.fret"));
+    let start = concat!(
+        "@fret(1)\nimport \"./shared.fret\" as ui\n",
+        "state ready: Bool = true\n",
+        "computed chosen: Bool = ready\n",
+        "export component Main(title: String = \"Hello\") {\n",
+    );
+    let mut lsp = Session::new(root).await;
+    lsp.open(&uri, 1, &format!("{start}    row()\n}}\n")).await;
+    for (index, (input, expected, excluded)) in [
+        ("    se|", "select", "state"),
+        ("    text_|", "text_input", "select"),
+        ("    text_input(placeh|: \"Hint\")", "placeholder", "path"),
+        (
+            "    row(gap: 2dp, align_|: .center)",
+            "align_x",
+            "placeholder",
+        ),
+        ("    ui::Ca|", "ui::Card", "ui::Private"),
+        ("    text(f\"{rea|}\")", "ready", "chosen"),
+        ("    text(f\"{cho|}\")", "chosen", "ready"),
+        ("    text(f\"{ti|}\")", "title", "ready"),
+        ("    row @ani|", "@animation", "@exit"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let marked = format!("{start}{input}\n}}\n");
+        let cursor = marked.find('|').unwrap();
+        let text = marked.replacen('|', "", 1);
+        lsp.replace_text(&uri, index as i32 + 2, &text).await;
+        let result = lsp
+            .request_at("textDocument/completion", &uri, &text, cursor)
+            .await;
+        let items = result.as_array().unwrap();
+        let selected = items
+            .iter()
+            .find(|item| item["label"] == expected)
+            .unwrap_or_else(|| panic!("missing {expected} for {input}: {result}"));
+        assert_eq!(selected["textEdit"]["newText"], expected);
+        assert!(
+            !items.iter().any(|item| item["label"] == excluded),
+            "{input}: {result}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn selective_import_completion_uses_the_target_exports_through_diamond_reexports() {
+    let (_directory, root) = temp_workspace();
+    let leaf = r#"@fret(1)
+/// Enter or leave the panel.
+/// Use this animation on the root.
+export keyframes pulse @deprecated(note: "Use appear", since: "2.0") { to { opacity: 1 } }
+keyframes private { to { opacity: 0 } }
+"#;
+    let branch = "@fret(1)\nexport import { pulse as reveal } from \"./motion.fret\"\n";
+    let barrel = "@fret(1)\nexport import \"./left.fret\"\nexport import \"./right.fret\"\n";
+    let source = r#"@fret(1)
+import { reveal } from "./barrel.fret"
+export component Main() { row @animation(track: "base", frames: reveal, duration: 80ms, curve: .linear) }
+"#;
+    for (file, text) in [
+        ("motion.fret", leaf),
+        ("left.fret", branch),
+        ("right.fret", branch),
+        ("barrel.fret", barrel),
+        ("main.fret", source),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+    }
+    let main_uri = uri(&root.join("main.fret"));
+    let leaf_uri = uri(&root.join("motion.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&main_uri, 1, source).await;
+    let diagnostics = lsp.diagnostics(&main_uri, Some(1)).await;
+    assert!(
+        diagnostics.iter().all(|item| item["severity"] == 2),
+        "{diagnostics:?}"
+    );
+    let declaration = leaf.find("pulse").unwrap();
+    for (offset, _) in source.match_indices("reveal") {
+        let definition = lsp
+            .request_at("textDocument/definition", &main_uri, source, offset)
+            .await;
+        assert_eq!(
+            definition,
+            json!([{"uri": leaf_uri, "range": {"start": position(leaf, declaration), "end": position(leaf, declaration + "pulse".len())}}])
+        );
+    }
+
+    for (version, prefix, label, target) in [
+        (2, "pu", "pulse", "./motion.fret"),
+        (3, "re", "reveal", "./barrel.fret"),
+    ] {
+        let partial = source.replace(
+            "{ reveal } from \"./barrel.fret\"",
+            &format!("{{ {prefix} }} from \"{target}\""),
+        );
+        lsp.replace_text(&main_uri, version, &partial).await;
+        lsp.diagnostics(&main_uri, Some(version)).await;
+        let offset = partial.find("{ ").unwrap() + 2;
+        let choices = lsp
+            .request_at(
+                "textDocument/completion",
+                &main_uri,
+                &partial,
+                offset + prefix.len(),
+            )
+            .await;
+        let [item] = choices.as_array().unwrap().as_slice() else {
+            panic!("{choices}")
+        };
+        assert_eq!(item["label"], label);
+        assert_eq!(item["tags"], json!([1]));
+        assert_eq!(
+            item["documentation"],
+            json!({"kind": "markdown", "value": "**Deprecated** since 2.0\n\nUse appear\n\nEnter or leave the panel.\nUse this animation on the root."})
+        );
+        assert_eq!(
+            item["textEdit"],
+            json!({"newText": label, "range": {"start": position(&partial, offset), "end": position(&partial, offset + prefix.len())}})
+        );
+    }
+}
+
+#[tokio::test]
+async fn completion_keeps_names_in_their_language_context() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("types.fret"),
+        r#"@fret(1)
+export enum Outcome { Idle, Failed(String) }
+export struct Request { label: String = "Default"; count: u64 }
+export tokens Metrics { space { small: Length = 8px } }
+tokens Private { hidden: Length = 5px }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("barrel.fret"),
+        "@fret(1)\nexport import \"./types.fret\" as types\n",
+    )
+    .unwrap();
+    let uri = uri(&root.path().join("complete.fret"));
+    let declarations = r#"@fret(1)
+import "./barrel.fret" as ui
+context editing: Bool = false
+skin CardSkin(quiet: Bool = false) { opacity: 0.5 }
+export component Card(label: String = "Label", inout optional: String = "Optional", inout! writer: String) {
+    event activated(String)
+    col {
+        text(label) as export part caption: Skin<Typography>
+        slot footer { text(writer) }
+    }
+}
+"#;
+    let mut lsp = Session::new(root.path()).await;
+    lsp.open(&uri, 1, declarations).await;
+    for (version, (input, label, replacement, absent)) in [
+        (
+            "state status: ui::types::Outcome = ui::types::Outcome::|",
+            "ui::types::Outcome::Failed",
+            "ui::types::Outcome::Failed()",
+            "Card",
+        ),
+        (
+            "state request: ui::types::Request = { co| }",
+            "count",
+            "count: ",
+            "Card",
+        ),
+        (
+            "component App() { row(w: $ui::types::Metrics.space.|) }",
+            "ui::types::Metrics.space.small",
+            "ui::types::Metrics.space.small",
+            "ui::types::Private.hidden",
+        ),
+        (
+            "component App() { provide ed|: true; row() }",
+            "editing",
+            "editing",
+            "Card",
+        ),
+        (
+            "component App() { Card(wr|) }",
+            "writer",
+            "writer <=> ",
+            "w",
+        ),
+        (
+            "component App() { Card(la|) }",
+            "label",
+            "label: ",
+            "layout",
+        ),
+        (
+            "component App() { Card(opt|) }",
+            "optional",
+            "optional <=>? ",
+            "opacity",
+        ),
+        (
+            "component App() wraps headless::| { row() as part root }",
+            "headless::Button",
+            "headless::Button",
+            "headless::Row",
+        ),
+        (
+            "component App() { row(skin: CardSkin(qu|)) }",
+            "quiet",
+            "quiet: ",
+            "Card",
+        ),
+        (
+            "skin Composed { ...CardSkin(qu|) }",
+            "quiet",
+            "quiet: ",
+            "Card",
+        ),
+        (
+            "component App() { Card { on act| => emit self::activate() } }",
+            "activated",
+            "activated",
+            "action",
+        ),
+        (
+            "component App() { Card { fill fo| { row() } } }",
+            "footer",
+            "footer",
+            "focus",
+        ),
+        (
+            "@mod override Card { part ca| { font_size: 12dp } }",
+            "caption",
+            "caption",
+            "Card",
+        ),
+        (
+            "component App() { Card { override part ca| { font_size: 12dp } } }",
+            "caption",
+            "caption",
+            "Card",
+        ),
+        ("component App() { ro| }", "row", "row", "col"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let marked = format!("{declarations}{input}\n");
+        let byte = marked.find('|').unwrap();
+        let source = marked.replacen('|', "", 1);
+        let version = version as i32 + 2;
+        lsp.replace_text(&uri, version, &source).await;
+        lsp.diagnostics(&uri, Some(version)).await;
+        let result = lsp
+            .request_at("textDocument/completion", &uri, &source, byte)
+            .await;
+        let items = result.as_array().unwrap();
+        let selected = items
+            .iter()
+            .find(|item| item["label"] == label)
+            .unwrap_or_else(|| panic!("{input}: {result}"));
+        assert_eq!(selected["textEdit"]["newText"], replacement, "{input}");
+        assert!(
+            !items.iter().any(|item| item["label"] == absent),
+            "{input}: {result}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn completion_respects_v1_query_theme_and_fill_positions() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = uri(&directory.path().join("complete.fret"));
+    let declarations = r#"@fret(1)
+tokens Palette { ink: Color = #fff }
+theme light for Palette { ink = #000 }
+state use_light: Bool = true
+state width: Length = 10dp
+state offset: Length = 3dp
+state padding: Length = 2dp
+component Card() { row { slot footer(label: "label", count: 3) } }
+"#;
+    let mut lsp = Session::new(directory.path()).await;
+    lsp.open(&file, 1, declarations).await;
+    for (version, (marked, label, inserted, prefix)) in [
+        ("row(w: -off|)", "offset", "offset", "off"),
+        ("row(w: width-pad|)", "padding", "padding", "pad"),
+        ("row(w: $|)", "view.w", "view.w", ""),
+        (
+            "row(w: $view.safe_|)",
+            "view.safe_start",
+            "view.safe_start",
+            "view.safe_",
+        ),
+        (
+            "row(w: $env.keyboard_|)",
+            "env.keyboard_inset_bottom",
+            "env.keyboard_inset_bottom",
+            "env.keyboard_",
+        ),
+        ("row() @theme(apply: Pal|)", "Palette", "Palette", "Pal"),
+        (
+            "row() @theme(apply: use_l| ? light : Palette)",
+            "use_light",
+            "use_light",
+            "use_l",
+        ),
+        (
+            "row() @theme(apply: use_light ? Pal| : light)",
+            "Palette",
+            "Palette",
+            "Pal",
+        ),
+        (
+            "row() @theme(apply: match use_l| { true => light; false => Palette })",
+            "use_light",
+            "use_light",
+            "use_l",
+        ),
+        (
+            "row() @theme(apply: match use_light { true => Pal|; false => light })",
+            "Palette",
+            "Palette",
+            "Pal",
+        ),
+        ("Card { fill footer(|) { row() } }", "label", "label: ", ""),
+        ("Card { fill footer(|", "label", "label: ", ""),
+        (
+            "Card { fill footer(label: x, |) { row() } }",
+            "count",
+            "count: ",
+            "",
+        ),
+        (
+            "Card { fill footer(la|) { row() } }",
+            "label",
+            "label: ",
+            "la",
+        ),
+        (
+            "Card { fill footer(label: _, co|: _) { row() } }",
+            "count",
+            "count",
+            "co",
+        ),
+        (
+            "Card { fill footer(label: _, count: _, rel|) { slot forwarded } }",
+            "relay",
+            "relay: true",
+            "rel",
+        ),
+        (
+            "Card { fill footer(label: _, count: _, relay: tr|) { slot forwarded } }",
+            "true",
+            "true",
+            "tr",
+        ),
+        (
+            "Card { fill footer(label: _, count: _, relay: |) { slot forwarded } }",
+            "true",
+            "true",
+            "",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = format!("{declarations}component App() {{ {marked} }}\n");
+        let cursor = source.find('|').unwrap();
+        let source = source.replacen('|', "", 1);
+        lsp.replace_text(&file, version as i32 + 2, &source).await;
+        let items = lsp
+            .request_at("textDocument/completion", &file, &source, cursor)
+            .await;
+        let item = items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["label"] == label)
+            .unwrap_or_else(|| panic!("{marked}: {items}"));
+        assert_eq!(item["textEdit"]["newText"], inserted, "{marked}");
+        assert_eq!(
+            item["textEdit"]["range"]["start"],
+            position(&source, cursor - prefix.len()),
+            "{marked}"
+        );
+        assert_eq!(
+            item["textEdit"]["range"]["end"],
+            position(&source, cursor),
+            "{marked}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unclosed_fill_completes_remaining_named_arguments_after_trivia() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = uri(&directory.path().join("fill.fret"));
+    let unfinished = "@fret(1)\ncomponent Card() { row { slot footer(label: \"label\", count: 3) } }\ncomponent App() { Card { fill footer(label: x,";
+    let mut lsp = Session::new(directory.path()).await;
+    lsp.open(&file, 1, unfinished).await;
+    for (index, suffix) in ["", " ", "\n    ", " /* fields */\n    "]
+        .into_iter()
+        .enumerate()
+    {
+        let source = format!("{unfinished}{suffix}");
+        lsp.replace_text(&file, index as i32 + 2, &source).await;
+        let cursor = source.len();
+        let items = lsp
+            .request_at("textDocument/completion", &file, &source, cursor)
+            .await;
+        let items = items.as_array().unwrap();
+        assert_eq!(items.len(), 2, "{suffix:?}");
+        for (item, (label, text)) in items
+            .iter()
+            .zip([("count", "count: "), ("relay", "relay: true")])
+        {
+            assert_eq!(item["label"], label, "{suffix:?}");
+            assert_eq!(item["textEdit"]["newText"], text, "{suffix:?}");
+            assert_eq!(
+                item["textEdit"]["range"],
+                json!({
+                    "start": position(&source, cursor),
+                    "end": position(&source, cursor),
+                }),
+                "{suffix:?}"
+            );
+        }
+    }
+}

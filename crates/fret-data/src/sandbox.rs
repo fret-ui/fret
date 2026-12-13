@@ -5,7 +5,6 @@ use crate::{
     PathPrivacy, PropExpr, SourceSpan as Span, SymbolKind, UiBlueprint, UiValue,
     asset::{AssetUri, PackageRoots, binding_uri, valid_scheme},
     blueprint::{SourceSpanWire, invalid, namespace_segment},
-    expr::validate_expression_fragment,
     macros::{accessors, data_records},
     patch::{
         CompiledModule, CustomTagSpec, MountOptions, MountedBlueprint, canonical_property, is_flow,
@@ -84,7 +83,7 @@ data_records! {
     /// An action the host can dispatch after obtaining any required confirmation.
     [Clone, Default] pub struct ActionPermission { pub confirmation: Option<SmolStr>, }
     /// Capabilities apply to a single mount.
-    [Clone, Default] pub struct SandboxPolicy {
+    [Clone, Default, PartialEq] pub struct SandboxPolicy {
         pub limits: SandboxLimits, pub allowed_tags: SandboxTags, parse_limits: ParseLimits, allowed_namespaces: FxHashSet<MountId>,
         /// Required when the candidate needs offscreen attachments. The host must
         /// re-admit before presenting outside these bounds.
@@ -123,7 +122,7 @@ data_records! {
     }
     /// An editable source snapshot. A successful batch advances it to the new mounted source.
     [Clone] pub struct BlueprintDraft { source: Arc<UiBlueprint>, }
-    [Clone] pub(crate) struct Sandbox { pub policy: Arc<SandboxPolicy>, pub namespace: MountId, }
+    [Clone, PartialEq] pub(crate) struct Sandbox { pub policy: Arc<SandboxPolicy>, pub namespace: MountId, }
 }
 pub(crate) type Checked<T> = Result<T, ValidationIssue>;
 
@@ -256,7 +255,7 @@ impl BitOr for SandboxTags {
     accessors! { fn bitor(self, rhs: Self) -> Self = Self(self.0 | rhs.0); }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Grants<T = ()> {
     exact: FxHashMap<SmolStr, T>,
     prefixes: FxHashMap<SmolStr, T>,
@@ -647,6 +646,153 @@ impl MountedBlueprint {
 }
 
 impl Sandbox {
+    pub(crate) fn for_bundle(
+        previous: Option<&Self>,
+        policy: Option<&SandboxPolicy>,
+        namespace: Option<&MountId>,
+    ) -> Checked<Option<Self>> {
+        if let Some(previous) = previous {
+            if namespace.is_some_and(|namespace| namespace != &previous.namespace) {
+                return Err(issue(
+                    ValidationKind::Namespace,
+                    Span::default(),
+                    "a restricted mount cannot change namespace",
+                ));
+            }
+            return policy
+                .filter(|policy| *policy != previous.policy.as_ref())
+                .map_or_else(
+                    || Ok(Some(previous.clone())),
+                    |policy| previous.tightened(policy).map(Some),
+                );
+        }
+        policy.map_or(Ok(None), |policy| Self::new(policy, namespace))
+    }
+
+    pub(crate) fn check_limit(&self, kind: SandboxLimit, count: usize) -> Checked<()> {
+        self.policy.limits.check(kind, count, Span::default())
+    }
+
+    pub(crate) fn check_value(&self, value: &UiValue) -> Checked<()> {
+        let mut pending = smallvec::SmallVec::<[&UiValue; 8]>::from_slice(&[value]);
+        while let Some(value) = pending.pop() {
+            match value {
+                UiValue::Str(text) => self.check_limit(SandboxLimit::StringBytes, text.len())?,
+                UiValue::List(values) => {
+                    self.check_limit(SandboxLimit::ForItems, values.len())?;
+                    pending.extend(values.iter());
+                }
+                UiValue::Object(fields) => {
+                    for (key, value) in fields.iter() {
+                        self.check_limit(SandboxLimit::StringBytes, key.len())?;
+                        pending.push(value);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_bundle_tag(&self, tags: &[CustomTagSpec], tag: &str) -> Checked<()> {
+        let builtin = match tag {
+            "stack" | "frame" | "flow" | "divider" | "hud_layer" | "scroll" => {
+                Some(SandboxTags::BOX)
+            }
+            "TextInput" | "TextArea" | "rich" => Some(SandboxTags::TEXT),
+            "image" => Some(SandboxTags::SPRITE),
+            "canvas" | "render_slot" => Some(SandboxTags::NONE),
+            _ => builtin_tag(tag).map(|spec| spec.sandbox_tag),
+        };
+        let custom = crate::schema::registered_tag(tags, tag).map(|spec| spec.sandbox_tag);
+        if (builtin.is_some() || custom.is_some())
+            && builtin
+                .into_iter()
+                .chain(custom)
+                .all(|tag| self.policy.allowed_tags.contains(tag))
+        {
+            return Ok(());
+        }
+        Err(issue(
+            ValidationKind::Tag,
+            Span::default(),
+            format!("tag `{tag}` is not allowed"),
+        ))
+    }
+
+    pub(crate) fn bound_bundle_gpu(
+        &self,
+        mut demand: crate::patch::GpuAdmissionBudget,
+        blur: f32,
+        drag_preview: bool,
+    ) -> Checked<crate::patch::GpuAdmissionBudget> {
+        let span = Span::default();
+        if demand.isolated_layers != 0 || demand.backdrop_blurs != 0 {
+            let bounds = self
+                .policy
+                .gpu_surface
+                .filter(|bounds| {
+                    !bounds.attachment_extent.contains(&0)
+                        && bounds.max_scale.is_finite()
+                        && bounds.max_scale > 0.0
+                })
+                .ok_or_else(bundle_gpu_bounds)?;
+            let radius = (f64::from(blur) * f64::from(bounds.max_scale)).ceil();
+            if !radius.is_finite() || radius >= u64::MAX as f64 {
+                return Err(bundle_gpu_bounds());
+            }
+            demand.blur_radius = radius as u64;
+            let [width, height] = bounds.attachment_extent.map(u64::from);
+            let attachments = 1 + demand.isolated_layers * 3 + demand.backdrop_blurs * 9;
+            demand.offscreen_samples = (width * height)
+                .checked_mul(u64::from(bounds.max_samples_per_pixel.get()))
+                .and_then(|samples| samples.checked_mul(attachments))
+                .ok_or_else(bundle_gpu_bounds)?;
+        }
+        if drag_preview {
+            demand = demand.combine(demand, span)?;
+        }
+        demand.check(self.policy.limits.gpu, span)?;
+        Ok(demand)
+    }
+
+    pub(crate) fn check_bundle_surface(
+        &self,
+        demand: crate::patch::GpuAdmissionBudget,
+        tree: &UiTree,
+        surface: Option<fret_core::NodeId>,
+        environment: Option<crate::SurfaceEnvironment>,
+    ) -> Checked<()> {
+        if demand.offscreen_samples == 0 {
+            return Ok(());
+        }
+        let bounds = self.policy.gpu_surface.ok_or_else(bundle_gpu_bounds)?;
+        let check = |size: [f32; 2], scale: f32| {
+            (scale.is_finite()
+                && scale > 0.0
+                && scale <= bounds.max_scale
+                && size
+                    .into_iter()
+                    .zip(bounds.attachment_extent)
+                    .all(|(value, limit)| {
+                        let physical = (f64::from(value) * f64::from(scale)).ceil();
+                        physical.is_finite() && physical >= 0.0 && physical <= f64::from(limit)
+                    }))
+            .then_some(())
+            .ok_or_else(bundle_gpu_bounds)
+        };
+        if let Some(environment) = environment {
+            check(environment.viewport.size, environment.scale)?;
+        }
+        if let Some(mapping) =
+            surface.and_then(|surface| tree.surface_mapping(tree.interaction_root(surface)))
+        {
+            let (width, height) = mapping.render_surface().logical_size();
+            check([width, height], mapping.scale())?;
+        }
+        Ok(())
+    }
+
     fn tightened(&self, policy: &SandboxPolicy) -> Checked<Self> {
         if policy.trusted {
             return Ok(self.clone());
@@ -728,6 +874,66 @@ impl Sandbox {
         };
         pub(crate) fn validate_module(&self, module: &CompiledModule, store: &DataStore, template: &str) -> Checked<()> = {
             let source = module.documents();
+            #[cfg(feature = "source")]
+            if let Some(bundle) = module.bundle() {
+                let Some(bus) = bundle.host_bus() else {
+                    return Err(issue(
+                        ValidationKind::ReadPath,
+                        Span::default(),
+                        "compiled bundle is missing host bus bindings",
+                    ));
+                };
+                let extern_decls: std::collections::BTreeMap<u64, (&str, Span)> = source
+                    .declarations("extern")
+                    .filter_map(|node| {
+                        let name = node.name().ok()?;
+                        Some((fret_loader::blake3_64(name.as_bytes()), (name, node.span)))
+                    })
+                    .collect();
+                for index in 0..bus.header.extern_count as usize {
+                    let Some(desc) = bus.extern_slot(index) else {
+                        return Err(issue(
+                            ValidationKind::ReadPath,
+                            Span::default(),
+                            "invalid compiled extern descriptor",
+                        ));
+                    };
+                    let Some(&(name, span)) = extern_decls.get(&desc.key_hash) else {
+                        return Err(issue(
+                            ValidationKind::ReadPath,
+                            Span::default(),
+                            "compiled bundle extern is missing from source declarations",
+                        ));
+                    };
+                    let writable = desc.flags & fret_loader::EXTERN_FLAG_READONLY == 0;
+                    self.access(store, name, PathOrigin::Host, writable, span)?;
+                }
+                let action_decls: std::collections::BTreeMap<u64, (&str, Span)> = source
+                    .declarations("action")
+                    .filter_map(|node| {
+                        let name = node.name().ok()?;
+                        Some((fret_loader::blake3_64(name.as_bytes()), (name, node.span)))
+                    })
+                    .collect();
+                for index in 0..bus.header.action_count as usize {
+                    let Some(desc) = bus.action(index) else {
+                        return Err(issue(
+                            ValidationKind::Action,
+                            Span::default(),
+                            "invalid compiled action descriptor",
+                        ));
+                    };
+                    let Some(&(name, span)) = action_decls.get(&desc.key_hash) else {
+                        return Err(issue(
+                            ValidationKind::Action,
+                            Span::default(),
+                            "compiled bundle action is missing from source declarations",
+                        ));
+                    };
+                    self.action(name, span)?;
+                }
+                return Ok(());
+            }
             for node in source.declarations("extern") {
                 self.access(store, node.name()?, PathOrigin::Host, false, node.span)?;
             }
@@ -751,6 +957,14 @@ impl Sandbox {
             Ok(())
         };
     }
+}
+
+pub(crate) fn bundle_gpu_bounds() -> ValidationIssue {
+    issue(
+        ValidationKind::GpuBoundsUnproved,
+        Span::default(),
+        "bundle GPU effects require finite radius, surface extent, scale, and sample bounds",
+    )
 }
 
 pub(crate) fn intersect_parse_limits(left: ParseLimits, right: ParseLimits) -> ParseLimits {
@@ -1111,7 +1325,12 @@ impl BlueprintDraft {
                     None => Sandbox::new(policy, Some(mounted.namespace()))?,
                 };
                 let mut ops = ops.into_iter().enumerate().peekable();
-                if ops.peek().is_none() { return Ok(()); }
+                if ops.peek().is_none() {
+                    if sandbox.as_ref() != mounted.sandbox() {
+                        patch_draft(tree, store, mounted, self.source.clone(), sandbox, &FxHashSet::default())?;
+                    }
+                    return Ok(());
+                }
                 let mut candidate = self.source.as_ref().clone();
                 let mut writes = FxHashSet::default();
                 let parse_limits = sandbox.as_ref().map_or_else(
@@ -1138,7 +1357,7 @@ fn edit(
     source: &mut UiBlueprint,
     op: PatchOp,
     writes: &mut FxHashSet<SmolStr>,
-    parse_limits: ParseLimits,
+    _parse_limits: ParseLimits,
 ) -> Checked<()> {
     match op {
         PatchOp::UpsertNode { parent, node } => {
@@ -1181,20 +1400,12 @@ fn edit(
             let (&index, parents) = path.split_last().expect("node address");
             children(&mut source.declarations, parents).remove(index);
         }
-        PatchOp::UpsertStyle { mut style } => {
-            if style.tag != "style" {
-                return Err(invalid(style.span, "expected a style declaration").into());
-            }
-            let selector = style.name()?;
-            let index = source.declarations.iter().rposition(|old| {
-                old.tag == "style"
-                    && old.name().ok() == Some(selector)
-                    && (source.dependencies.is_empty() || old.span.file_id == style.span.file_id)
-            });
-            if let Some(index) = index {
-                style.span.file_id = source.declarations[index].span.file_id;
-            }
-            put(&mut source.declarations, index, style);
+        PatchOp::UpsertStyle { style } => {
+            return Err(invalid(
+                style.span,
+                "Style edits require recompiling the source document",
+            )
+            .into());
         }
         PatchOp::SetLocalState { path, value } => {
             writes.insert(path.clone());
@@ -1202,12 +1413,7 @@ fn edit(
         }
         PatchOp::SetComputed { path, expression } => {
             writes.remove(&path);
-            let value = {
-                validate_expression_fragment(&expression, parse_limits)
-                    .map_err(|error| invalid(Span::default(), error.to_string()))?;
-                PropExpr::Expression(expression)
-            };
-            definition(source, &path, "computed", value)?;
+            definition(source, &path, "computed", PropExpr::Expression(expression))?;
         }
     }
     Ok(())

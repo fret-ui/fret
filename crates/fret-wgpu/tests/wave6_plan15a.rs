@@ -1,8 +1,11 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+#[path = "support/gpu_harness.rs"]
+pub mod gpu_harness;
+
+use skrifa::MetadataProvider;
 use std::{
     num::NonZeroU32,
-    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -19,6 +22,11 @@ use fret_wgpu::{
     atlas::GlyphAtlasBudget,
 };
 use wgpu::{TextureFormat, TextureUsages as Usage};
+
+use gpu_harness::{
+    GpuContext, copy_pixels, headless_gpu_or_noop, isolated_gpu_or_noop, read_pixels, texture,
+    wait_for_submission, write_texture,
+};
 
 const SDR: TextureFormat = TextureFormat::Rgba8Unorm;
 const HDR: TextureFormat = TextureFormat::Rgba16Float;
@@ -39,22 +47,10 @@ struct Gpu {
 
 impl Gpu {
     fn new() -> Self {
-        let adapter =
-            pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))
-                .unwrap_or_else(|error| {
-                    eprintln!(
-                        "GPU unavailable ({error}); running resource and command validation on NOOP"
-                    );
-                    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-                    desc.backends = wgpu::Backends::NOOP;
-                    desc.backend_options.noop = wgpu::NoopBackendOptions::enabled();
-                    pollster::block_on(
-                        wgpu::Instance::new(desc).request_adapter(&Default::default()),
-                    )
-                    .expect("NOOP adapter")
-                });
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        Self::from_context(headless_gpu_or_noop())
+    }
+
+    fn from_context((adapter, device, queue): GpuContext) -> Self {
         Self {
             renderer: WgpuUiRenderer::new(&device, &adapter).unwrap(),
             device,
@@ -69,20 +65,7 @@ impl Gpu {
         format: TextureFormat,
         usage: Usage,
     ) -> wgpu::Texture {
-        self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Plan 15a fixture"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage,
-            view_formats: &[],
-        })
+        texture(&self.device, width, height, format, usage)
     }
 
     fn encoder(&self) -> wgpu::CommandEncoder {
@@ -90,16 +73,7 @@ impl Gpu {
     }
 
     fn write<T: bytemuck::Pod>(&self, texture: &wgpu::Texture, data: &[T]) {
-        self.queue.write_texture(
-            texture.as_image_copy(),
-            bytemuck::cast_slice(data),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(texture.width() * std::mem::size_of::<T>() as u32),
-                rows_per_image: None,
-            },
-            texture.size(),
-        );
+        write_texture(&self.queue, texture, bytemuck::cast_slice(data));
     }
 
     fn record(
@@ -148,60 +122,20 @@ impl Gpu {
         mut encoder: wgpu::CommandEncoder,
         output: &wgpu::Texture,
     ) -> (wgpu::SubmissionIndex, Option<Vec<T>>) {
-        let row = output.width() * std::mem::size_of::<T>() as u32;
-        let stride =
-            row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let readback = self.pixels.then(|| {
             assert_eq!(
                 output.format().block_copy_size(None),
                 Some(std::mem::size_of::<T>() as u32)
             );
-            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Plan 15a pixels"),
-                size: u64::from(stride) * u64::from(output.height()),
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            encoder.copy_texture_to_buffer(
-                output.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(stride),
-                        rows_per_image: None,
-                    },
-                },
-                output.size(),
-            );
-            buffer
+            copy_pixels(&self.device, &mut encoder, output)
         });
         let submission = self.queue.submit([encoder.finish()]);
-        let (send, recv) = mpsc::sync_channel(1);
-        if let Some(buffer) = &readback {
-            buffer.map_async(wgpu::MapMode::Read, .., move |result| {
-                send.send(result).unwrap()
-            });
-        }
-        self.device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission.clone()),
-                timeout: Some(Duration::from_secs(10)),
-            })
-            .unwrap();
-        let pixels = readback.map(|buffer| {
-            recv.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
-            buffer
-                .get_mapped_range(..)
-                .unwrap()
-                .chunks_exact(stride as usize)
-                .flat_map(|bytes| {
-                    bytemuck::cast_slice::<u8, T>(&bytes[..row as usize])
-                        .iter()
-                        .copied()
-                })
-                .collect()
-        });
+        let pixels = if let Some(readback) = readback {
+            Some(read_pixels(&self.device, submission.clone(), &readback))
+        } else {
+            wait_for_submission(&self.device, submission.clone());
+            None
+        };
         (submission, pixels)
     }
 }
@@ -488,7 +422,7 @@ fn static_viewport_redraw_and_replacement_keep_ui_geometry() {
 
 #[test]
 fn static_quad_layer_skips_a_real_pass_after_submit_confirmation() {
-    let mut gpu = Gpu::new();
+    let mut gpu = Gpu::from_context(isolated_gpu_or_noop());
     let mut state = gpu.renderer.create_pass_state();
     let mut list = DrawList::new();
     let rect = Rect::new(8.0, 8.0, 32.0, 32.0);
@@ -498,8 +432,8 @@ fn static_quad_layer_skips_a_real_pass_after_submit_confirmation() {
     let output = color_target(&gpu, SIZE, SDR);
     let mut reference = None;
     let mut resident = 0;
-    for frame in 0..6 {
-        if frame == 4 {
+    for frame in 0..7 {
+        if frame == 5 {
             let DrawCmd::SdfQuad { fill, .. } = &mut list.commands_mut()[1] else {
                 unreachable!()
             };
@@ -509,7 +443,7 @@ fn static_quad_layer_skips_a_real_pass_after_submit_confirmation() {
             .renderer
             .prepare(&mut state, &gpu.queue, &list, TARGET, surface(SIZE))
             .unwrap();
-        if frame != 0 && frame != 4 {
+        if frame != 0 && frame != 5 {
             no_upload(stats);
         }
         let mut encoder = gpu.encoder();
@@ -538,13 +472,29 @@ fn static_quad_layer_skips_a_real_pass_after_submit_confirmation() {
         let stats = prepass.state().last_stats();
         assert_eq!(
             stats.layer_pass_count,
-            if frame == 3 || frame == 5 { 0 } else { 1 }
+            if frame == 4 || frame == 6 { 0 } else { 1 }
         );
         assert_eq!(stats.peak_offscreen_attachment_bytes, resident);
         assert_eq!((stats.filter_pass_count, stats.backdrop_copy_bytes), (0, 0));
         if frame == 1 {
             drop(prepass);
             drop(encoder);
+            continue;
+        }
+        if frame == 2 {
+            let source = gpu.texture([1, 1], SDR, Usage::COPY_SRC);
+            let dest = gpu.texture([1, 1], SDR, Usage::COPY_DST);
+            encoder.copy_texture_to_texture(
+                source.as_image_copy(),
+                dest.as_image_copy(),
+                source.size(),
+            );
+            source.destroy();
+            assert!(
+                pollster::block_on(fret_wgpu::submit_checked(&gpu.device, &gpu.queue, encoder))
+                    .is_err()
+            );
+            prepass.abort();
             continue;
         }
         gpu.record(
@@ -556,7 +506,7 @@ fn static_quad_layer_skips_a_real_pass_after_submit_confirmation() {
         );
         let (submission, pixels) = gpu.submit::<[u8; 4]>(encoder, &output);
         prepass.submitted(&submission);
-        if frame <= 3 {
+        if frame <= 4 {
             assert_eq!(pixels, reference);
         } else if let Some(pixels) = pixels {
             assert_eq!(pixels[(SIZE[0] * 12 + 12) as usize], [0, 0, 255, 255]);
@@ -779,10 +729,12 @@ fn transformed_glyph_reuses_a_distance_field_and_obeys_reverse_z() {
     let mut list = DrawList::new();
     let font_data = ttf_noto_sans::REGULAR;
     let fonts = font_resolver(|_| Some(font(font_data)));
-    let id = swash::FontRef::from_index(font_data, 0)
+    let id = skrifa::FontRef::from_index(font_data, 0)
         .unwrap()
         .charmap()
-        .map('A');
+        .map('A')
+        .unwrap_or_default()
+        .to_u32() as u16;
     for (step, scale) in [1.0, 1.25, 1.75].into_iter().enumerate() {
         list.clear();
         list.push_transform(
@@ -868,17 +820,24 @@ fn rare_cjk_scroll_defers_new_rasters_without_evicting_host_glyphs() {
     quota.max_glyph_evictions_per_frame = 1;
     let mut restricted = gpu.renderer.create_sandbox_pass_state(quota);
     let mut host_list = DrawList::new();
-    let cjk = swash::FontRef::from_index(CJK, 0).unwrap().charmap();
-    let emoji = swash::FontRef::from_index(EMOJI, 0)
+    let cjk = skrifa::FontRef::from_index(CJK, 0).unwrap().charmap();
+    let emoji = skrifa::FontRef::from_index(EMOJI, 0)
         .unwrap()
         .charmap()
-        .map('😀');
+        .map('😀')
+        .unwrap_or_default()
+        .to_u32() as u16;
     let fonts = font_resolver(|id| match id {
         0 => Some(font(CJK)),
         1 => Some(font(EMOJI)),
         _ => None,
     });
-    let common = glyph(0, cjk.map('中'), 23, [8.0, 30.0]);
+    let common = glyph(
+        0,
+        cjk.map('中').unwrap_or_default().to_u32() as u16,
+        23,
+        [8.0, 30.0],
+    );
     let host_scope = FontScope::new(next_font_namespace(), 0);
     host_list.set_font_scope(host_scope);
     assert_eq!(
@@ -922,7 +881,7 @@ fn rare_cjk_scroll_defers_new_rasters_without_evicting_host_glyphs() {
                 let ch = char::from_u32(0x5120 + (frame * 8 + 10 - index) as u32).unwrap();
                 glyph(
                     0,
-                    cjk.map(ch),
+                    cjk.map(ch).unwrap_or_default().to_u32() as u16,
                     70,
                     [(index % 4 * 88 + 6) as f32, (index / 4 * 88 + 74) as f32],
                 )
@@ -1006,12 +965,14 @@ fn static_text_finishes_after_a_clipped_cold_bitmap_uses_the_first_raster() {
         .set_max_new_glyphs_per_frame(NonZeroU32::new(1).unwrap());
     let mut state = gpu.renderer.create_pass_state();
     let mut list = DrawList::new();
-    let emoji = swash::FontRef::from_index(EMOJI, 0)
+    let emoji = skrifa::FontRef::from_index(EMOJI, 0)
         .unwrap()
         .charmap()
-        .map('😀');
+        .map('😀')
+        .unwrap_or_default()
+        .to_u32() as u16;
     let ahem = font_test_data::AHEM;
-    let chars = swash::FontRef::from_index(ahem, 0).unwrap().charmap();
+    let chars = skrifa::FontRef::from_index(ahem, 0).unwrap().charmap();
     let fonts = font_resolver(|id| match id {
         0 => Some(font(EMOJI)),
         1 => Some(font(ahem)),
@@ -1021,8 +982,18 @@ fn static_text_finishes_after_a_clipped_cold_bitmap_uses_the_first_raster() {
     list.push_glyph_run(&[cold_bitmap], Color::WHITE);
     list.push_glyph_run(
         &[
-            glyph(1, chars.map('A'), 24, [8.0, 48.0]),
-            glyph(1, chars.map('B'), 24, [48.0, 48.0]),
+            glyph(
+                1,
+                chars.map('A').unwrap_or_default().to_u32() as u16,
+                24,
+                [8.0, 48.0],
+            ),
+            glyph(
+                1,
+                chars.map('B').unwrap_or_default().to_u32() as u16,
+                24,
+                [48.0, 48.0],
+            ),
         ],
         Color::WHITE,
     );
@@ -1081,10 +1052,12 @@ fn rotation_keeps_color_glyphs_at_their_projected_raster_density() {
     let mut gpu = Gpu::new();
     let mut state = gpu.renderer.create_pass_state();
     let output = color_target(&gpu, SIZE, SDR);
-    let emoji = swash::FontRef::from_index(EMOJI, 0)
+    let emoji = skrifa::FontRef::from_index(EMOJI, 0)
         .unwrap()
         .charmap()
-        .map('😀');
+        .map('😀')
+        .unwrap_or_default()
+        .to_u32() as u16;
     // The COLR v0 base glyph has eight palette layers.
     for (face, glyph_id) in [(font_test_data::COLRV0V1, 168), (EMOJI, emoji)] {
         let glyph = glyph(0, glyph_id, 128, [4.0, 86.0]);
@@ -1211,10 +1184,12 @@ fn batched_per_glyph_modulation_renders_distinct_colors_in_one_draw_cmd() {
     let mut list = DrawList::new();
     let font_data = font_test_data::AHEM;
     let fonts = font_resolver(|_| Some(font(font_data)));
-    let id = swash::FontRef::from_index(font_data, 0)
+    let id = skrifa::FontRef::from_index(font_data, 0)
         .unwrap()
         .charmap()
-        .map('A');
+        .map('A')
+        .unwrap_or_default()
+        .to_u32() as u16;
     let glyphs = [
         glyph(0, id, 24, [8.0, 48.0]),
         glyph(0, id, 24, [48.0, 48.0]),
@@ -1282,10 +1257,12 @@ fn transparent_text_never_resolves_its_font_when_other_text_is_modulated() {
     let mut state = gpu.renderer.create_pass_state();
     let mut list = DrawList::new();
     let data = font_test_data::AHEM;
-    let id = swash::FontRef::from_index(data, 0)
+    let id = skrifa::FontRef::from_index(data, 0)
         .unwrap()
         .charmap()
-        .map('A');
+        .map('A')
+        .unwrap_or_default()
+        .to_u32() as u16;
     let missing_lookups = std::cell::Cell::new(0);
     let fonts = font_resolver(|id| {
         if id == 0 {

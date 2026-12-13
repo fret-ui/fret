@@ -30,22 +30,26 @@ use fret_base::{BaseRuntime, ControlInputSnapshot};
 use fret_canvas::{Painter2D, Stroke};
 use fret_core::{
     InputDeviceId, InputEvent, InputResponse, KeyCode, NodeId, OccupantId, PathId, PointerButton,
-    PointerId, PseudoState, SurfaceOrigin, TreeError, TreeId, UiAction, UiTree,
+    PointerId, PseudoState, SeatId, SurfaceOrigin, TreeError, TreeId, UiAction, UiTree,
+    semantics::{SemanticActionRequest, SemanticsActions},
 };
 use fret_data::{
-    BlueprintError, DataStore, GuardedRowAction, UiValue, VirtualRowPoolError,
-    patch::MountedBlueprint, store::StoreId,
+    BlueprintError, DataStore, UiValue, VirtualRowPoolError, patch::MountedBlueprint,
+    store::StoreId,
 };
 use fret_render::Rect;
 use thiserror::Error;
 
-pub use elements::ElementRow;
+pub use elements::{ElementRow, GuardedElementAction};
 pub use events::{
     ActionKind, EventFilter, EventRecord, EventTap, EventTrace, InputKind, RouteKind, RouteTrace,
 };
 pub use observe::{FrameCounters, Invalidation};
 pub use overlays::{BatchTrace, OverlayDescriptor, OverlayKind, OverlayToggles};
-pub use perf::{FrameTiming, PerfHistory, StageTiming, TimingDevice, TimingSeries, TimingStage};
+pub use perf::{
+    FastPathAttribution, FrameTiming, LatencyHistogram, PerfHistory, RendererPrepareFallback,
+    StageTiming, TimingDevice, TimingSeries, TimingStage,
+};
 pub use skin::{DevToolsParts, DevToolsSkin};
 pub use why_not::{
     InputDiagnostic, LayoutBlame, LayoutIssue, NodeDependencyTrace, ReactiveBinding, ReactiveEdge,
@@ -85,7 +89,7 @@ const PREVIEW_BITS: PseudoState = PseudoState::HOVERED
 pub enum DevToolsView {
     #[default]
     Elements,
-    Cascade,
+    Style,
     Store,
     /// Host event history and the core input Why-Not inspector.
     Events,
@@ -95,7 +99,7 @@ pub enum DevToolsView {
 impl DevToolsView {
     pub const ALL: [Self; 5] = [
         Self::Elements,
-        Self::Cascade,
+        Self::Style,
         Self::Store,
         Self::Events,
         Self::Perf,
@@ -104,7 +108,7 @@ impl DevToolsView {
     pub fn name(self) -> &'static str {
         match self {
             Self::Elements => "elements",
-            Self::Cascade => "cascade",
+            Self::Style => "style",
             Self::Store => "store",
             Self::Events => "events",
             Self::Perf => "perf",
@@ -155,7 +159,7 @@ pub enum DevToolsError {
     DuplicatePart(&'static str),
     #[error("skin view panes must occupy separate subtrees")]
     NestedPane,
-    #[error("skin part `element-rows` must be a scrollable host slot")]
+    #[error("skin part `element_rows` must be a host slot directly inside a vertical scroll_view")]
     ElementsHostSlot,
     #[error("skin has no compatible local state named `{0}`")]
     InvalidPort(&'static str),
@@ -197,8 +201,8 @@ impl fmt::Debug for DevTools {
 impl Default for DevTools {
     fn default() -> Self {
         Self::new(
-            NonZeroUsize::new(512).unwrap(),
-            NonZeroUsize::new(240).unwrap(),
+            NonZeroUsize::MIN.saturating_add(511),
+            NonZeroUsize::MIN.saturating_add(239),
         )
     }
 }
@@ -270,11 +274,11 @@ impl DevTools {
         session.check_owner(tree, store)?;
         let (mut panel, mut rows) = mount_skin(tree, store, session.panel_parent, skin)?;
         if let Err(error) = session.clear_preview(tree, store, mounts) {
-            rows.unmount(tree, store)?;
+            rows.unmount(tree, store);
             panel.unmount(tree, store);
             return Err(error);
         }
-        session.rows.unmount(tree, store)?;
+        session.rows.unmount(tree, store);
         session.panel.unmount(tree, store);
         panel.set_view(tree, store, session.view);
         tree.set_control_hidden(panel.mount.root(), session.picking);
@@ -299,10 +303,11 @@ impl DevTools {
         };
         session.check_owner(tree, store)?;
         session.clear_preview(tree, store, mounts)?;
+        session.inspect_selected_style(tree, store, mounts, None)?;
         session.events.routing_trace = None;
         session.sample = None;
         session.observer.restore(tree);
-        session.rows.unmount(tree, store)?;
+        session.rows.unmount(tree, store);
         session.panel.unmount(tree, store);
         self.session = None;
         Ok(true)
@@ -474,6 +479,38 @@ impl DevTools {
         Ok(())
     }
 
+    /// Routes an accessibility request to the panel's controls or authored activation handler.
+    pub fn route_semantic(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        seat: SeatId,
+        request: SemanticActionRequest,
+    ) -> Result<bool, DevToolsError> {
+        let Some(session) = &mut self.session else {
+            return Ok(false);
+        };
+        session.check_owner(tree, store)?;
+        if request.semantics_id != tree.semantics_id(request.target)
+            || !std::iter::successors(Some(request.target), |&node| tree.parent(node))
+                .any(|node| node == session.panel.mount.root())
+        {
+            return Ok(false);
+        }
+        let result = session.panel.controls.dispatch_semantic_detailed(
+            tree,
+            store,
+            session.surface,
+            seat,
+            request,
+        );
+        let activated = request.action == SemanticsActions::ACTIVATE
+            && !result.consumed_activate
+            && tree.activate_semantic(session.surface, request.target);
+        session.sync_panel_view(tree, store);
+        Ok(result.handled || result.consumed_activate || activated)
+    }
+
     pub fn selected(&self) -> Option<NodeId> {
         Some(self.session.as_ref()?.observed()?.selected?.node)
     }
@@ -486,6 +523,21 @@ impl DevTools {
 
     pub fn element_row_root(&self, node: NodeId) -> Option<NodeId> {
         self.session.as_ref()?.rows.row_root(node)
+    }
+
+    /// Finds an authored handle in the current panel skin.
+    pub fn panel_node(&self, handle: &str) -> Option<NodeId> {
+        self.session.as_ref()?.panel.mount.named_node(handle)
+    }
+
+    /// Resolves a public state path in the mounted panel.
+    pub fn panel_state_path(&self, name: &str) -> Option<PathId> {
+        self.session.as_ref()?.panel.mount.state_path(None, name)
+    }
+
+    /// Finds an authored handle in the resident row for a subject node.
+    pub fn element_row_node(&self, node: NodeId, handle: &str) -> Option<NodeId> {
+        self.session.as_ref()?.rows.row_node(node, handle)
     }
 
     pub fn resident_element_slots(&self) -> usize {
@@ -629,7 +681,7 @@ impl DevTools {
         Ok(controls.hard_reset_mount_state(tree, store, mount)?)
     }
 
-    /// Previews enabled selector bits and preserves the actual focus and input state.
+    /// Forces visual predicates while preserving focus and input state.
     pub fn force_pseudo(
         &mut self,
         tree: &mut UiTree,
@@ -659,6 +711,13 @@ impl DevTools {
             && !session.picking
         {
             session.overlays.set_batches(batches);
+        }
+    }
+
+    /// Clears the published batch overlay when the presentation path changes.
+    pub fn clear_batches(&mut self) {
+        if let Some(session) = &mut self.session {
+            session.overlays.set_batches(std::iter::empty());
         }
     }
 
@@ -717,7 +776,7 @@ impl DevTools {
                     TimingDevice::Cpu => skin::CPU_COLOR,
                     TimingDevice::Gpu => skin::GPU_COLOR,
                 };
-                let Some(color) = session.panel.tint(store, tint) else {
+                let Some(color) = session.panel.tint(tree, store, tint) else {
                     return false;
                 };
                 let band = Rect::new(rect.x, rect.y + index as f32 * height, rect.width, height);
@@ -761,7 +820,7 @@ impl DevTools {
         tree.flush_observer_invalidations();
         let model = match session.view {
             DevToolsView::Elements => session.project_elements(tree, store, mounts)?,
-            DevToolsView::Cascade => session.project_cascade(tree, store, mounts),
+            DevToolsView::Style => session.project_style(tree, store, mounts),
             DevToolsView::Store => session.project_store(store, tree),
             DevToolsView::Events => {
                 session.update_input_trace(tree);
@@ -788,7 +847,7 @@ impl DevTools {
         tree: &UiTree,
         store: &DataStore,
         action: UiAction,
-    ) -> Option<GuardedRowAction> {
+    ) -> Option<GuardedElementAction> {
         self.session
             .as_ref()?
             .rows
@@ -800,7 +859,7 @@ impl DevTools {
         tree: &mut UiTree,
         store: &mut DataStore,
         mounts: &mut [&mut MountedBlueprint],
-        action: GuardedRowAction,
+        action: GuardedElementAction,
     ) -> Result<DevToolsAction, DevToolsError> {
         let action = self
             .session
@@ -953,7 +1012,6 @@ struct Preview {
     owner: OccupantId,
     mount: NodeId,
     mask: PseudoState,
-    applied: PseudoState,
 }
 
 impl Session {
@@ -1058,11 +1116,30 @@ impl Session {
         let previous = self.selected_occupant();
         if previous != occupant {
             self.clear_preview(tree, store, mounts)?;
+            self.inspect_selected_style(tree, store, mounts, node)?;
             if !self.picking {
                 self.elements.select(previous, occupant);
             }
             if let Some(mut observed) = self.observed() {
                 observed.selected = occupant;
+            }
+        }
+        Ok(())
+    }
+
+    fn inspect_selected_style(
+        &self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mounts: &mut [&mut MountedBlueprint],
+        next: Option<NodeId>,
+    ) -> Result<(), DevToolsError> {
+        let previous = self.selected_occupant().map(|id| id.node);
+        let owner = tree.id();
+        for mount in mounts.iter_mut().filter(|mount| mount.tree_id() == owner) {
+            let selected = next.filter(|&node| mount.is_live_node(node));
+            if selected.is_some() || previous.is_some_and(|node| mount.is_live_node(node)) {
+                mount.inspect_style(tree, store, selected)?;
             }
         }
         Ok(())
@@ -1155,8 +1232,7 @@ impl Session {
             .iter_mut()
             .find(|mount| mount.tree_id() == self.tree && mount.is_live_node(node))
             .ok_or(DevToolsError::MissingSubjectMount)?;
-        let applied = tree.pseudo_state(node) | mask;
-        if !mount.force_pseudo(tree, store, node, Some(applied)) {
+        if !mount.force_pseudo(tree, store, node, Some(mask))? {
             return Err(DevToolsError::MissingSubjectMount);
         }
         if let Some(mut observed) = self.observed() {
@@ -1164,7 +1240,6 @@ impl Session {
                 owner,
                 mount: mount.root(),
                 mask,
-                applied,
             });
         }
         Ok(())
@@ -1186,12 +1261,11 @@ impl Session {
         store: &mut DataStore,
         mounts: &mut [&mut MountedBlueprint],
     ) -> Result<(), DevToolsError> {
-        if let Some(preview) = self.preview() {
-            if !preview.owner.is_live_in(tree) {
-                self.clear_preview(tree, store, mounts)?;
-            } else if tree.pseudo_state(preview.owner.node) | preview.mask != preview.applied {
-                self.force_pseudo(tree, store, mounts, preview.mask)?;
-            }
+        if self
+            .preview()
+            .is_some_and(|preview| !preview.owner.is_live_in(tree))
+        {
+            self.clear_preview(tree, store, mounts)?;
         }
         Ok(())
     }
@@ -1209,7 +1283,7 @@ impl Session {
                 .iter_mut()
                 .find(|mount| mount.tree_id() == self.tree && mount.root() == preview.mount)
                 .ok_or(DevToolsError::MissingSubjectMount)?;
-            if !mount.force_pseudo(tree, store, preview.owner.node, None) {
+            if !mount.force_pseudo(tree, store, preview.owner.node, None)? {
                 return Err(DevToolsError::MissingSubjectMount);
             }
         }
@@ -1281,7 +1355,8 @@ fn mount_skin(
     skin: &DevToolsSkin,
 ) -> Result<(Panel, ElementRows), DevToolsError> {
     let mut panel = Panel::mount(tree, store, parent, skin)?;
-    match ElementRows::mount(tree, store, panel.parts.element_rows, skin) {
+    let viewport = panel.parts.element_viewport(tree)?;
+    match ElementRows::mount(tree, store, viewport, panel.parts.element_rows, skin) {
         Ok(rows) => Ok((panel, rows)),
         Err(error) => {
             panel.unmount(tree, store);
@@ -1309,20 +1384,28 @@ mod tests {
     };
     use fret_data::parse_blueprint;
 
+    const ACCESSIBLE_PANEL: &str = include_str!("../tests/fixtures/accessible_panel.fret");
+
     #[test]
-    fn studio_tabs_switch_the_live_session_for_keyboard_pointer_and_semantic_activation() {
-        let source = format!(
-            "{}\n{}",
-            include_str!("../../../registries/fret-ui-studio/themes/dark.fret"),
-            include_str!("../../../registries/fret-ui-studio/components/devtools.fret")
-                .strip_prefix("@fret(1)")
-                .unwrap()
+    fn tabs_switch_the_live_session_for_keyboard_pointer_and_semantic_activation() {
+        let source = ACCESSIBLE_PANEL.replace(
+            "col as part elements {",
+            r#"tabs(w: 1fr, h: 26dp, value <=> view) {
+                row(w: 1fr, h: 26dp) as part strip {
+                    frame &elements_tab(w: 40dp, h: 26dp, item_key: "elements") as part tab
+                    frame &style_tab(w: 40dp, h: 26dp, item_key: "style") as part tab
+                    frame &store_tab(w: 40dp, h: 26dp, item_key: "store") as part tab
+                    frame &events_tab(w: 40dp, h: 26dp, item_key: "events") as part tab
+                    frame &perf_tab(w: 40dp, h: 26dp, item_key: "perf") as part tab
+                }
+            }
+            col as part elements {"#,
         );
         let module = parse_blueprint(&source)
             .unwrap()
             .compile(&[DevToolsParts::TAGS, fret_base::CONTROL_TAGS].concat())
             .unwrap();
-        let skin = DevToolsSkin::new(module, "DevTools", "DevToolsElement", 20.0, 4);
+        let skin = DevToolsSkin::new(module, "Panel", "Row", 20.0, 4);
         let mut tree = UiTree::new();
         let mut store = DataStore::new();
         let surface = tree.spawn(NodeKind::Box, Default::default());
@@ -1330,10 +1413,13 @@ mod tests {
         tools
             .open(&mut tree, &mut store, surface, surface, &skin)
             .unwrap();
-        let panel = tools.root().unwrap();
-        let tab = |tree: &UiTree, view: DevToolsView| {
-            tree.find_by_key(panel, &format!("devtools-tab-{}", view.name()))
-                .unwrap()
+        let tabs = DevToolsView::ALL
+            .map(|view| tools.panel_node(&format!("{}_tab", view.name())).unwrap());
+        let tab = |view| {
+            tabs[DevToolsView::ALL
+                .iter()
+                .position(|&item| item == view)
+                .unwrap()]
         };
         for frame in 1..=2 {
             tools.perf_tap().unwrap().record(FrameTiming {
@@ -1380,7 +1466,7 @@ mod tests {
             for view in DevToolsView::ALL {
                 let active = view == expected;
                 assert_eq!(
-                    tree.semantic_flags(tab(tree, view))
+                    tree.semantic_flags(tab(view))
                         .contains(SemanticsFlags::SELECTED),
                     active
                 );
@@ -1404,10 +1490,10 @@ mod tests {
         };
 
         assert_view(&mut tools, &mut tree, &mut store, DevToolsView::Elements);
-        let elements = tab(&tree, DevToolsView::Elements);
+        let elements = tab(DevToolsView::Elements);
         assert!(tree.set_focus_in(surface, elements));
         for (key, expected) in [
-            (KeyCode::Arrow(NavDirection::Right), DevToolsView::Cascade),
+            (KeyCode::Arrow(NavDirection::Right), DevToolsView::Style),
             (KeyCode::Arrow(NavDirection::Right), DevToolsView::Store),
             (KeyCode::Arrow(NavDirection::Right), DevToolsView::Events),
             (KeyCode::End, DevToolsView::Perf),
@@ -1421,11 +1507,11 @@ mod tests {
                     repeat: false,
                 },
             );
-            assert_eq!(tree.focused(), Some(tab(&tree, expected)));
+            assert_eq!(tree.focused(), Some(tab(expected)));
             assert_view(&mut tools, &mut tree, &mut store, expected);
         }
 
-        let events = tab(&tree, DevToolsView::Events);
+        let events = tab(DevToolsView::Events);
         let bounds = tree.visual_bounds(events).unwrap();
         let point = [
             bounds.x + bounds.width / 2.0,
@@ -1444,64 +1530,29 @@ mod tests {
         }
         assert_view(&mut tools, &mut tree, &mut store, DevToolsView::Events);
 
-        let perf = tab(&tree, DevToolsView::Perf);
+        let perf = tab(DevToolsView::Perf);
         assert!(tree.semantic_action_allowed(surface, perf, SemanticsActions::ACTIVATE));
-        assert!(tree.activate_semantic(surface, perf));
+        let request = SemanticActionRequest {
+            target: perf,
+            action: SemanticsActions::ACTIVATE,
+            semantics_id: tree.semantics_id(perf),
+            numeric: None,
+        };
+        assert!(
+            tools
+                .route_semantic(&mut tree, &mut store, SeatId::PRIMARY, request)
+                .unwrap()
+        );
         assert_view(&mut tools, &mut tree, &mut store, DevToolsView::Perf);
     }
 
     #[test]
     fn numeric_details_churn_does_not_invalidate_the_inspected_hierarchy() {
-        let source = r#"
-            @fret(1)
-
-            template Panel {
-                state view: String = "elements"
-                state elements: Value = null
-                state element_query: String = ""
-                state cascade: Value = null
-                state store_model: Value = null
-                state store_query: String = ""
-                state store_draft: String = ""
-                state events: Value = null
-                state perf: Value = null
-                devtools_panel {
-                    box @part(elements) {
-                        host_slot &rows @part(element-rows) {
-                            key: "rows"
-                            scroll-axis: "vertical"
-                            width: 180px
-                            height: 80px
-                        }
-                        box @part(accessibility-details) {
-                            if (elements.accessibility.numeric != null) {
-                                box &numeric { key: "numeric" }
-                            }
-                        }
-                    }
-                    box @part(cascade)
-                    box @part(store)
-                    box @part(events)
-                    box @part(perf) {
-                        box @part(perf-plot)
-                    }
-                }
-            }
-            template Row {
-                state label: String = ""
-                state depth: Int = 0
-                state branch: Bool = false
-                state expanded: Bool = false
-                state selected: Bool = false
-                devtools_element {
-                    height: 20px
-                    text @part(item) {
-                        value: label
-                    }
-                }
-            }
-        "#;
-        let module = parse_blueprint(source)
+        let source = ACCESSIBLE_PANEL.replace(
+            r#"text(elements?.accessibility?.role ?? "")"#,
+            r#"if elements?.accessibility?.numeric != null { frame &numeric }"#,
+        );
+        let module = parse_blueprint(&source)
             .unwrap()
             .compile(DevToolsParts::TAGS)
             .unwrap();
@@ -1530,7 +1581,6 @@ mod tests {
         tools
             .open(&mut tree, &mut store, surface, surface, &skin)
             .unwrap();
-        let panel = tools.root().unwrap();
         let revision = |tools: &DevTools| {
             tools
                 .session
@@ -1547,7 +1597,12 @@ mod tests {
                 .select(&mut tree, &mut store, &mut [], Some(selected))
                 .unwrap();
             tools.sync(&mut tree, &mut store, &mut []).unwrap();
-            assert_eq!(tree.find_by_key(panel, "numeric").is_some(), numeric);
+            assert_eq!(
+                tools
+                    .panel_node("numeric")
+                    .is_some_and(|node| tree.is_available(node)),
+                numeric
+            );
             tools.sync(&mut tree, &mut store, &mut []).unwrap();
             assert_eq!(revision(&tools), baseline);
         }

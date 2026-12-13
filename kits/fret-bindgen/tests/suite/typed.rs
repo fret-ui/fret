@@ -1,25 +1,32 @@
-use fret_bindgen::{Error, Options, generate};
-use fret_core::{ChangeSource, EventKind, UiTree, layout::Length};
+use fret_bindgen::{BindingPayload, Error, Options, generate};
+use fret_core::{ChangeSource, EventKind, UiAction, UiTree, layout::Length};
 use fret_data::{
-    ActionWireEnvelope, ActionWireError, DataStore, MountId, SandboxPolicy, UiValue,
-    parse_blueprint,
-    patch::{FretbHost, mount_blueprint},
+    ActionWireEnvelope, ActionWireError, ActionWirePayload, DataStore, UiValue, parse_blueprint,
+    patch::MountOptions,
+    runtime::BundleMountOptions,
     schema::{EngineRegistryPins, EngineSchemaManifest},
 };
+use fret_render::Color;
 
-use generated::{Action, Bindings, Locals, Report, Status};
+use super::support;
 
 mod generated {
     include!("../fixtures/typed.rs");
 }
 
-use super::support;
+use generated::{
+    Action, Bindings, Measurement, PlayerStats, Report, Status, ViewModel, ViewModelSyncError,
+};
+
+type NarrowRatio = f32;
 
 const SOURCE: &str = include_str!("../fixtures/typed.fret");
 
 fn engine_schema() -> EngineSchemaManifest {
-    let compiled = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
-    compiled
+    parse_blueprint(SOURCE)
+        .unwrap()
+        .compile(&[])
+        .unwrap()
         .engine_schema_manifest(
             1,
             EngineRegistryPins {
@@ -39,7 +46,6 @@ fn report(status: Status) -> Report {
         status,
         note: None,
         aliases: vec![Some("one".into()), None],
-        known: Some(None),
     }
 }
 
@@ -49,401 +55,867 @@ fn generated_fixture_compiles_and_pins_the_descriptor_schema() {
     let manifest = engine_schema();
     let mut options = Options {
         engine_schema: Some(manifest.clone()),
+        path_types: [
+            ("hud.alpha".into(), "super::NarrowRatio".into()),
+            ("hud.scale".into(), "::core::primitive::f32".into()),
+            ("hud.optional_alpha".into(), "super::NarrowRatio".into()),
+            ("hud.optional_scale".into(), "::core::primitive::f32".into()),
+        ]
+        .into(),
         ..Options::default()
     };
-    support::assert_fixture("typed.rs", &generate(&blueprint, &options).unwrap());
+    let bindings = generate(&blueprint, &options).unwrap();
+    support::assert_fixture("typed.rs", &bindings);
     assert_eq!(generated::ENGINE_SCHEMA_DIGEST, manifest.digest());
     options.engine_schema.as_mut().unwrap().general_properties = "0".repeat(64);
     assert!(matches!(
         generate(&blueprint, &options),
-        Err(Error::EngineSchemaMismatch { .. }),
+        Err(Error::EngineSchemaMismatch { .. })
     ));
 }
 
 #[test]
-fn typed_actions_match_the_dynamic_action_wire() {
-    let module = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
-    for (action, json) in [
-        (Action::Pause, r#"{"action":"pause","payload":"absent"}"#),
-        (
-            Action::CastSkill(u64::MAX),
-            r#"{"action":"hud.cast","payload":{"value":{"$u64":"18446744073709551615"}}}"#,
-        ),
-        (
-            Action::SetNote(None),
-            r#"{"action":"editor.note","payload":{"value":null}}"#,
-        ),
-        (
-            Action::SetNote(Some("set".into())),
-            r#"{"action":"editor.note","payload":{"value":"set"}}"#,
-        ),
-        (
-            Action::Update(report(Status::Ready)),
-            r#"{"action":"hud.update","payload":{"value":{"aliases":["one",null],"known":null,"note":null,"sequence":{"$u64":"18446744073709551615"},"status":"Ready"}}}"#,
-        ),
-        (
-            Action::Update(report(Status::Failed(u64::MAX))),
-            r#"{"action":"hud.update","payload":{"value":{"aliases":["one",null],"known":null,"note":null,"sequence":{"$u64":"18446744073709551615"},"status":{"Failed":{"$u64":"18446744073709551615"}}}}}"#,
-        ),
-    ] {
+fn typed_actions_preserve_absent_nullable_ordinal_and_named_payloads() {
+    let fixtures = [
+        Action::Pause,
+        Action::HudCast(u64::MAX),
+        Action::EditorNote(None),
+        Action::EditorNote(Some("note".into())),
+        Action::HudUpdate(report(Status::Ready)),
+        Action::HudUpdate(report(Status::Failed(u64::MAX))),
+        Action::HudUpdate(report(Status::Note(None))),
+        Action::HudRename {
+            gen_: 3,
+            name: "new".into(),
+        },
+    ];
+    for action in fixtures {
         let envelope = action.clone().into_envelope().unwrap();
-        assert_eq!(envelope.to_json().unwrap(), json);
+        let json = envelope.to_json().unwrap();
         assert_eq!(
-            Action::from_envelope(&ActionWireEnvelope::from_json(json).unwrap()).unwrap(),
+            Action::from_envelope(&ActionWireEnvelope::from_json(&json).unwrap()).unwrap(),
             action
         );
-        assert_eq!(Action::from_json(json, &module).unwrap(), action);
-        assert_eq!(Action::from_js_safe_json(json, &module).unwrap(), action);
+        assert_eq!(Action::from_json(&json).unwrap(), action);
+        assert_eq!(Action::from_js_safe_json(&json).unwrap(), action);
     }
+    assert_eq!(
+        Action::Pause.into_envelope().unwrap().payload,
+        ActionWirePayload::NoPayload
+    );
+    assert_eq!(
+        Action::EditorNote(None).into_envelope().unwrap().payload,
+        ActionWirePayload::Payload(UiValue::Null)
+    );
+    assert!(
+        matches!(Action::HudRename { gen_: 0, name: "".into() }.into_envelope().unwrap().payload, ActionWirePayload::Fields(fields) if fields.contains_key("gen"))
+    );
+    let json =
+        r#"{"action":"hud.rename","payload":{"fields":{"gen":9007199254740992,"name":"hi"}}}"#;
+    assert!(Action::from_json(json).is_ok());
+    assert!(matches!(
+        Action::from_js_safe_json(json),
+        Err(ActionWireError::UnsafeJsInteger)
+    ));
+}
 
-    for json in [
-        r#"{"action":"pause","payload":{"value":null}}"#,
-        r#"{"action":"editor.note","payload":"absent"}"#,
-        r#"{"action":"editor.note","payload":{"value":17}}"#,
-        r#"{"action":"hud.cast","payload":{"value":17}}"#,
-        r#"{"action":"hud.update","payload":{"value":{"aliases":[],"note":null,"sequence":{"$u64":"1"},"status":{"Ready":null}}}}"#,
-        r#"{"action":"hud.update","payload":{"value":{"aliases":[],"note":null,"sequence":{"$u64":"1"},"status":"Ready","extra":null}}}"#,
+#[test]
+fn typed_decode_rejects_bad_payloads_and_unknown_actions() {
+    for (name, value) in [
+        ("pause", UiValue::Null),
+        ("hud.cast", UiValue::I64(-1)),
+        ("hud.update", UiValue::List([UiValue::Null].into())),
+        ("editor.note", UiValue::I64(0)),
+        (
+            "hud.rename",
+            UiValue::List([UiValue::I64(0), "wrong wrapper".into()].into()),
+        ),
     ] {
-        let envelope = ActionWireEnvelope::from_json(json).unwrap();
+        let envelope = ActionWireEnvelope {
+            action: name.to_owned(),
+            payload: ActionWirePayload::Payload(value),
+        };
         assert!(matches!(
             Action::from_envelope(&envelope),
             Err(ActionWireError::InvalidValue)
         ));
     }
-    assert!(
-        ActionWireEnvelope::from_json(r#"{"action":"hud.cast","payload":{"value":{"$u64":"01"}}}"#)
-            .is_err()
-    );
-    assert!(
-        ActionWireEnvelope::from_json(
-            r#"{"action":"hud.cast","payload":{"value":{"$u64":"1","$u64":"2"}}}"#
-        )
-        .is_err()
-    );
-    assert_eq!(Status::from_ui_value(&UiValue::from("Failed")), None);
-    assert_eq!(
-        Status::from_ui_value(&Status::Note(None).into_ui_value().unwrap()),
-        Some(Status::Note(None))
-    );
-    let mut absent = report(Status::Ready);
-    absent.known = None;
-    let dynamic = absent.clone().into_ui_value().unwrap();
-    assert!(!dynamic.as_object().unwrap().contains_key("known"));
-    assert_eq!(Report::from_ui_value(&dynamic), Some(absent));
+    let envelope = ActionWireEnvelope {
+        action: "unknown".into(),
+        payload: ActionWirePayload::NoPayload,
+    };
+    assert!(matches!(
+        Action::from_envelope(&envelope),
+        Err(ActionWireError::UnknownAction)
+    ));
+    assert!(Status::from_ui_value(&UiValue::U64(99)).is_none());
 }
 
 #[test]
-fn bindings_verify_the_linked_contract_before_interning() {
-    let compile = |source: &str| parse_blueprint(source).unwrap().compile(&[]).unwrap();
-    let module = compile(SOURCE);
-    let options = Options {
-        engine_schema: Some(engine_schema()),
-        ..Options::default()
-    };
-    let manifest = generate(&parse_blueprint(SOURCE).unwrap(), &options)
-        .unwrap()
-        .manifest;
-    assert_eq!(manifest.schema_hash, generated::SCHEMA_HASH);
-    assert_eq!(module.host_schema_hash(), generated::SCHEMA_HASH);
-
-    let namespace = MountId("checked".into());
-    let mut store = DataStore::new();
-    let initial_actions = store.action_interner().checkpoint();
-    for drift in [
-        SOURCE.replace("cast_skill(u64)", "cast_skill(Int)"),
-        SOURCE.replace("Failed(u64)", "Failed(String)"),
-        SOURCE.replace("extern report:", "extern readonly report:"),
-    ] {
-        assert_ne!(drift, SOURCE);
-        let changed = compile(&drift);
-        let rejection = Bindings::bind(&changed, &mut store, &namespace).unwrap_err();
-        assert_eq!(rejection.expected, generated::SCHEMA_HASH);
-        assert_eq!(rejection.actual, changed.host_schema_hash());
-        assert_eq!(store.action_interner().checkpoint(), initial_actions);
-        assert_eq!(store.find_path("hud.report"), None);
+fn actions_use_the_named_wire_shapes_and_accept_runtime_payloads() {
+    let module = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
+    let cases = [
+        (Measurement::Idle, r#""Idle""#),
+        (
+            Measurement::Track(Length::Rem(1.25)),
+            r#"{"Track":"1.25rem"}"#,
+        ),
+        (
+            Measurement::Area {
+                width: Length::Auto,
+                id: u64::MAX,
+            },
+            r#"{"Area":{"fields":{"id":{"$u64":"18446744073709551615"},"width":"auto"}}}"#,
+        ),
+    ];
+    for (value, wire) in cases {
+        let expected = Action::HudMeasurement(value.clone());
+        let json = format!(r#"{{"action":"hud.measurement","payload":{{"value":{wire}}}}}"#);
+        let envelope = expected.clone().into_envelope().unwrap();
+        assert_eq!(envelope.to_json().unwrap(), json);
+        assert_eq!(Action::from_json(&json).unwrap(), expected);
+        assert_eq!(Action::from_js_safe_json(&json).unwrap(), expected);
+        let decoded = ActionWireEnvelope::from_json_with_schema(&json, &module).unwrap();
+        assert_eq!(Action::from_envelope(&decoded).unwrap(), expected);
+        let runtime = ActionWireEnvelope {
+            action: "hud.measurement".into(),
+            payload: ActionWirePayload::Payload(value.into_ui_value().unwrap()),
+        };
+        assert_eq!(Action::from_envelope(&runtime).unwrap(), expected);
     }
 
-    let visual_edit = SOURCE.replace("button(\"Update\")", "button(\"Send report\")");
-    assert_ne!(visual_edit, SOURCE);
-    Bindings::bind(&compile(&visual_edit), &mut store, &namespace).unwrap();
-    assert!(store.action_interner().checkpoint() > initial_actions);
-    assert!(store.find_path("hud.report").is_some());
-}
-
-#[test]
-fn source_and_fretb_share_a_host_schema_fingerprint() {
-    let source = r#"@fret(1)
-struct Packet<T> { value: T }
-extern readonly report: Packet<List<Int>> = "hud.report"
-action update(value: Packet<Map<u64?>>)
-action ping()
-template Main { box }
-"#;
-    let manifest = engine_schema();
-    let program = parse_blueprint(source).unwrap().compile(&[]).unwrap();
-    let (ir, _) = program.compiled_ir().unwrap();
-    let archive = ir.to_fretb(&manifest, &[]).unwrap();
-    let loaded = FretbHost::new(&manifest, &[])
-        .unwrap()
-        .load_fretb(&archive, &SandboxPolicy::trusted(), None)
-        .unwrap();
-    assert_eq!(program.host_schema_hash(), loaded.host_schema_hash());
-    let wire = r#"{"action":"update","payload":{"fields":{"value":{"value":{"$u64":{"$u64":"18446744073709551615"}}}}}}"#;
+    let stats = PlayerStats {
+        measure: Measurement::Track(Length::Px(9.5)),
+        sizes: vec![Some(Length::Percent(25.0)), None],
+    };
+    let expected = Action::HudLayout {
+        stats: stats.clone(),
+        size: Length::Auto,
+        offset: Length::Px(12.5),
+    };
+    let from_json = r#"{"action":"hud.layout","payload":{"fields":{"offset":12.5,"size":"auto","stats":{"measure":{"Track":"9.5px"},"sizes":["25%",null]}}}}"#;
+    let wire = r#"{"action":"hud.layout","payload":{"fields":{"offset":"12.5px","size":"auto","stats":{"measure":{"Track":"9.5px"},"sizes":["25%",null]}}}}"#;
+    assert_eq!(Action::from_json(from_json).unwrap(), expected);
+    let envelope = expected.clone().into_envelope().unwrap();
+    assert_eq!(envelope.to_json().unwrap(), wire);
+    let checked = ActionWireEnvelope::from_json_with_schema(wire, &module).unwrap();
+    assert_eq!(Action::from_envelope(&checked).unwrap(), expected);
+    assert_eq!(Action::from_json(wire).unwrap(), expected);
     assert_eq!(
-        ActionWireEnvelope::from_json_with_schema(wire, &program).unwrap(),
-        ActionWireEnvelope::from_json_with_schema(wire, &loaded).unwrap(),
+        PlayerStats::from_ui_value(&stats.clone().into_ui_value().unwrap()),
+        Some(stats)
     );
+    let ordinal_list = r#"{"action":"hud.layout","payload":{"fields":{"offset":12.5,"size":"auto","stats":[[{"$u64":"1"},"9.5px"],["25%",null]]}}}"#;
+    assert_eq!(Action::from_json(ordinal_list).unwrap(), expected);
+    for invalid in [
+        wire.replace("12.5px", "auto"),
+        from_json.replace("12.5", "16777217"),
+        wire.replace("Track", "Unknown"),
+        wire.replace("\"sizes\"", "\"extra\""),
+    ] {
+        assert!(
+            matches!(
+                Action::from_json(&invalid),
+                Err(ActionWireError::InvalidValue)
+            ),
+            "{invalid}"
+        );
+    }
+    assert!(Action::from_json(r#"{"action":"hud.measurement","payload":{"value":{"Area":{"width":"auto","id":{"$u64":"0"}}}}}"#).is_err());
 }
 
 #[test]
-fn view_model_publishes_linked_records_and_explicit_null() {
+fn live_bundle_emits_portable_size_payloads_through_both_wire_paths() {
     let module = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
-    let mut store = DataStore::new();
-    let mut tree = UiTree::new();
-    let _mount = module
-        .mount(&mut tree, &mut store, "Main", Default::default())
+    let bundle = support::bundle(&module);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let bindings = Bindings::bind(&bundle, &mut store).unwrap();
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                actions: generated::HOST_ACTION_NAMES,
+                extern_paths: &bindings.paths.extern_paths(),
+                host_schema_hash: Some(generated::HOST_SCHEMA_HASH),
+                ..Default::default()
+            },
+        )
         .unwrap();
-    let mut model = generated::ViewModel::bind(&module, &mut store).unwrap();
-    let report = report(Status::Failed(u64::MAX));
-    model.set_hud_report(report.clone());
-    model.set_hud_pending(None);
-    assert_eq!(model.sync_to_store(&mut store), Ok(1));
-    let bindings = Bindings::bind(&module, &mut store, &MountId("verify".into())).unwrap();
-    assert_eq!(bindings.paths.hud_report.get(&store), Some(report.clone()));
-    assert_eq!(
-        store
-            .inspect_path(bindings.paths.hud_pending.id())
+
+    for (handle, expected) in [
+        ("resize_auto", Some(Length::Auto)),
+        ("resize_pixels", Some(Length::Px(24.0))),
+        ("resize_fit", None),
+    ] {
+        let node = mount.named_node(handle).unwrap();
+        assert!(tree.trigger(node, &EventKind::Click, ChangeSource::Programmatic));
+        let batch = store
+            .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+            .unwrap();
+        let mut actions = batch.into_actions();
+        let Some(length) = expected else {
+            assert!(actions.next().is_none(), "{handle}");
+            continue;
+        };
+        let event = actions.next().unwrap();
+        assert!(actions.next().is_none(), "{handle}");
+        let UiAction::Trigger {
+            action, payload, ..
+        } = &event
+        else {
+            panic!("expected an authored resize action");
+        };
+        assert_eq!(*payload, Some(UiValue::Length(length)));
+        let expected = Action::Resize(length);
+        assert_eq!(bindings.decode_action(&event), Some(expected.clone()));
+
+        let schema_envelope = ActionWireEnvelope::from_action_with_schema(
+            store.action_interner(),
+            *action,
+            payload.clone(),
+            &module,
+        )
+        .unwrap();
+        let schema_json = schema_envelope.to_json_with_schema(&module).unwrap();
+        let binding_json = bindings
+            .action_envelope(&store, &event)
             .unwrap()
-            .value,
-        fret_data::store::InspectedValue::Public(&UiValue::Null),
-    );
-    model.set_hud_report(report);
-    model.set_hud_pending(None);
-    assert_eq!(model.sync_to_store(&mut store), Ok(0));
+            .unwrap()
+            .to_json()
+            .unwrap();
+        assert_eq!(schema_json, binding_json);
+        assert_eq!(Action::from_json(&schema_json).unwrap(), expected);
+        assert_eq!(
+            ActionWireEnvelope::from_json_with_schema(&binding_json, &module).unwrap(),
+            schema_envelope
+        );
+    }
 }
 
 #[test]
-fn explicit_codecs_round_trip_runtime_actions_through_the_wire() {
-    let namespace = MountId("codec".into());
-    let mut store = DataStore::new();
-    let bindings = Bindings::intern(&mut store, &namespace);
-    let mut tree = UiTree::new();
-    let mount = mount_blueprint(
-        &mut tree,
-        &mut store,
-        parse_blueprint(SOURCE).unwrap(),
-        "CodecActions",
-        Some(namespace),
-    )
-    .unwrap();
-    let button = tree.find_by_key(mount.root(), "codec-encode").unwrap();
-    assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Programmatic));
-    let events = store.drain_actions(&mut tree);
+fn nested_schema_and_bindgen_emit_identical_json() {
+    let module = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
+    let bundle = support::bundle(&module);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let bindings = Bindings::bind(&bundle, &mut store).unwrap();
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                actions: generated::HOST_ACTION_NAMES,
+                extern_paths: &bindings.paths.extern_paths(),
+                host_schema_hash: Some(generated::HOST_SCHEMA_HASH),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(tree.trigger(
+        mount.named_node("layout").unwrap(),
+        &EventKind::Click,
+        ChangeSource::Programmatic
+    ));
+    let events = store
+        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+        .unwrap()
+        .into_actions()
+        .collect::<Vec<_>>();
     let expected = [
         (
-            Action::SetLength(Some(Length::Percent(37.5))),
-            r#"{"action":"codec.length","payload":{"value":"37.5%"}}"#,
+            Action::HudLayout {
+                stats: PlayerStats {
+                    measure: Measurement::Track(Length::Px(24.0)),
+                    sizes: vec![
+                        Some(Length::Px(24.0)),
+                        Some(Length::Auto),
+                        None,
+                        Some(Length::Percent(50.0)),
+                    ],
+                },
+                size: Length::Auto,
+                offset: Length::Rem(2.0),
+            },
+            r#"{"action":"hud.layout","payload":{"fields":{"offset":"2rem","size":"auto","stats":{"measure":{"Track":"24px"},"sizes":["24px","auto",null,"50%"]}}}}"#,
         ),
         (
-            Action::SetPx(Length::Px(12.5)),
-            r#"{"action":"codec.px","payload":{"value":1.25e1}}"#,
+            Action::HudMeasurement(Measurement::Area {
+                width: Length::Percent(50.0),
+                id: 1,
+            }),
+            r#"{"action":"hud.measurement","payload":{"value":{"Area":{"fields":{"id":{"$u64":"1"},"width":"50%"}}}}}"#,
         ),
         (
-            Action::SetFilter("saturate(125%)".into()),
-            r#"{"action":"codec.filter","payload":{"value":"saturate(125%)"}}"#,
+            Action::HudMeasurement(Measurement::Offset(None)),
+            r#"{"action":"hud.measurement","payload":{"value":{"Offset":null}}}"#,
         ),
         (
-            Action::SetMaterial(i64::from(u32::MAX)),
-            r#"{"action":"codec.material","payload":{"value":4294967295}}"#,
+            Action::HudMeasurement(Measurement::Idle),
+            r#"{"action":"hud.measurement","payload":{"value":"Idle"}}"#,
         ),
         (
-            Action::SetLength(None),
-            r#"{"action":"codec.length","payload":{"value":null}}"#,
+            Action::Pair((Length::Auto, Length::Px(24.0))),
+            r#"{"action":"pair","payload":{"value":["auto","24px"]}}"#,
         ),
     ];
     assert_eq!(events.len(), expected.len());
     for (event, (typed, json)) in events.iter().zip(expected) {
-        assert_eq!(bindings.decode_action(event), Some(typed.clone()));
-        let envelope = typed.clone().into_envelope().unwrap();
-        assert_eq!(
-            bindings.action_envelope(&store, event).unwrap(),
-            Some(envelope.clone())
-        );
-        assert_eq!(envelope.to_json().unwrap(), json);
-        assert_eq!(
-            Action::from_envelope(&ActionWireEnvelope::from_json(json).unwrap()).unwrap(),
-            typed
-        );
-    }
-
-    let path = store.find_path("host.length").unwrap();
-    assert!(store.set(path, UiValue::Length(Length::Percent(50.0))));
-    let button = tree.find_by_key(mount.root(), "codec-reject").unwrap();
-    assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Programmatic));
-    assert!(store.drain_actions(&mut tree).is_empty());
-    for action in [
-        Action::SetPx(Length::Percent(50.0)),
-        Action::SetFilter("saturate(-1)".into()),
-        Action::SetMaterial(i64::from(u32::MAX) + 1),
-    ] {
-        assert!(matches!(
-            action.into_envelope(),
-            Err(ActionWireError::InvalidValue)
-        ));
-    }
-
-    for json in [
-        r#"{"action":"codec.length","payload":"absent"}"#,
-        r#"{"action":"codec.length","payload":{"value":"2s"}}"#,
-        r#"{"action":"codec.px","payload":{"value":null}}"#,
-        r#"{"action":"codec.px","payload":{"value":"12.5px"}}"#,
-        r#"{"action":"codec.filter","payload":{"value":"saturate(-1)"}}"#,
-        r#"{"action":"codec.material","payload":{"value":4294967296}}"#,
-    ] {
-        let envelope = ActionWireEnvelope::from_json(json).unwrap();
-        assert!(matches!(
-            Action::from_envelope(&envelope),
-            Err(ActionWireError::InvalidValue)
-        ));
-    }
-    let unsigned = ActionWireEnvelope::from_json(
-        r#"{"action":"codec.material","payload":{"value":{"$u64":"4294967295"}}}"#,
-    )
-    .unwrap();
-    assert_eq!(
-        Action::from_envelope(&unsigned).unwrap(),
-        Action::SetMaterial(i64::from(u32::MAX))
-    );
-}
-
-#[test]
-fn typed_bindings_follow_the_live_path_and_action_contract() {
-    let namespace = MountId("typed".into());
-    let mut store = DataStore::new();
-    let bindings = Bindings::intern(&mut store, &namespace);
-    let expected = report(Status::Failed(u64::MAX));
-    assert!(bindings.paths.hud_report.set(&mut store, expected.clone()));
-    assert_eq!(
-        bindings.paths.hud_report.get(&store),
-        Some(expected.clone())
-    );
-    assert!(store.set(bindings.paths.hud_pending.id(), UiValue::I64(1)));
-    assert_eq!(bindings.paths.hud_pending.get(&store), None);
-    assert!(store.set(bindings.paths.hud_pending.id(), UiValue::Null));
-    assert_eq!(bindings.paths.hud_pending.get(&store), Some(None));
-
-    let mut tree = UiTree::new();
-    let mount = mount_blueprint(
-        &mut tree,
-        &mut store,
-        parse_blueprint(SOURCE).unwrap(),
-        "Main",
-        Some(namespace),
-    )
-    .unwrap();
-    let button = tree.children(mount.root())[0];
-    let root = mount.root_instance();
-    assert_eq!(
-        Locals::SNAPSHOT.get(&mount, &store, root),
-        Some(Status::Ready)
-    );
-    assert!(Locals::SNAPSHOT.set(&mount, &mut store, root, Status::Failed(u64::MAX)));
-    assert_eq!(
-        Locals::SNAPSHOT.get(&mount, &store, root),
-        Some(Status::Failed(u64::MAX))
-    );
-    assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Programmatic));
-    let events = store.drain_actions(&mut tree);
-    assert_eq!(events.len(), 1);
-    let typed = Action::Update(expected);
-    assert_eq!(bindings.decode_action(&events[0]), Some(typed.clone()));
-    assert_eq!(
-        bindings.action_envelope(&store, &events[0]).unwrap(),
-        Some(typed.into_envelope().unwrap())
-    );
-}
-
-#[test]
-fn imported_nominal_types_keep_their_linked_projection_identity() {
-    use fret_bindgen::generate_with_provider;
-    use fret_data::asset::{AssetBytes, AssetUri, MemoryAssetProvider, PackageRoots};
-
-    let mut provider = MemoryAssetProvider::new(PackageRoots::new());
-    for (uri, source) in [
-        (
-            "root.fret",
-            "@fret(1)\nimport \"left.fret\" as left\nimport \"right.fret\" as right\naction route(left::Mode)\naction select(right::Mode)\n",
-        ),
-        (
-            "left.fret",
-            "@fret(1)\nexport enum Mode { Idle, Active(u64) }\n",
-        ),
-        (
-            "right.fret",
-            "@fret(1)\nexport struct Mode { id: String? }\n",
-        ),
-    ] {
-        provider
-            .insert(uri, AssetBytes::Static(source.as_bytes()))
+        let UiAction::Trigger {
+            action, payload, ..
+        } = event
+        else {
+            panic!("expected a host action, got {event:?}");
+        };
+        let schema = ActionWireEnvelope::from_action_with_schema(
+            store.action_interner(),
+            *action,
+            payload.clone(),
+            &module,
+        )
+        .unwrap();
+        let schema_json = schema.to_json_with_schema(&module).unwrap();
+        let binding_json = bindings
+            .action_envelope(&store, event)
+            .unwrap()
+            .unwrap()
+            .to_json()
             .unwrap();
+        assert_eq!(schema_json, binding_json);
+        assert_eq!(schema_json, json);
+        assert_eq!(bindings.decode_action(event), Some(typed.clone()));
+        let decoded = ActionWireEnvelope::from_json_with_schema(&schema_json, &module).unwrap();
+        assert_eq!(Action::from_envelope(&decoded).unwrap(), typed);
+        assert_eq!(decoded.to_json_with_schema(&module).unwrap(), binding_json);
     }
-    let bindings = generate_with_provider(
-        &mut provider,
-        &AssetUri::new("root.fret").unwrap(),
-        &Options::default(),
-    )
-    .unwrap()
-    .unwrap();
-    assert!(bindings.code.contains("pub enum LeftMode"));
-    assert!(bindings.code.contains("pub struct RightMode"));
-    assert!(bindings.code.contains("Route(LeftMode)"));
-    assert!(bindings.code.contains("Select(RightMode)"));
-    assert_eq!(bindings.manifest.types["left::Mode"], "LeftMode");
-    assert_eq!(bindings.manifest.types["right::Mode"], "RightMode");
-}
 
-#[test]
-fn abi_signatures_follow_generated_types_and_ignore_presentational_changes() {
-    use fret_bindgen::abi_signatures;
-
-    let compile = |source: &str| parse_blueprint(source).unwrap().compile(&[]).unwrap();
-    let options = Options::default();
-    let original = abi_signatures(&compile(SOURCE), &options).unwrap();
-    let visual = SOURCE.replace("button(\"Update\")", "button(\"Send report\")");
+    let ordinal =
+        r#"{"action":"hud.measurement","payload":{"value":[{"$u64":"2"},["50%",{"$u64":"1"}]]}}"#;
+    let schema = ActionWireEnvelope::from_json_with_schema(ordinal, &module).unwrap();
+    let binding = Action::from_json(ordinal).unwrap();
+    assert_eq!(Action::from_envelope(&schema).unwrap(), binding);
     assert_eq!(
-        abi_signatures(&compile(&visual), &options).unwrap(),
-        original
+        schema.to_json_with_schema(&module).unwrap(),
+        binding.into_envelope().unwrap().to_json().unwrap()
     );
-
-    let nominal = SOURCE.replace("Failed(u64)", "Failed(String)");
-    let nominal = abi_signatures(&compile(&nominal), &options).unwrap();
-    assert_ne!(nominal["type:Status"], original["type:Status"]);
-    assert_eq!(nominal["action:hud.update"], original["action:hud.update"]);
-
-    let action = SOURCE.replace("cast_skill(u64)", "cast_skill(Int)");
-    let action = abi_signatures(&compile(&action), &options).unwrap();
-    assert_ne!(action["action:hud.cast"], original["action:hud.cast"]);
-    assert_eq!(action["type:Status"], original["type:Status"]);
 }
 
 #[test]
-fn abi_signatures_include_explicit_wire_contracts() {
-    let source = r#"@fret(1)
-extern readonly width: Length = "hud.width" @codec("logical-px")
-action resize(Length) = "hud.resize" @codec("logical-px")
-export template Main {
-    box(width: width) {}
+fn direct_runtime_lengths_and_sizes_canonicalize_like_bindgen() {
+    fn record<const N: usize>(fields: [(&str, UiValue); N]) -> UiValue {
+        UiValue::from(std::collections::BTreeMap::from(
+            fields.map(|(name, value)| (name.into(), value)),
+        ))
+    }
+
+    let module = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
+    let bundle = support::bundle(&module);
+    let mut store = DataStore::new();
+    Bindings::bind(&bundle, &mut store).unwrap();
+    let actions = store.action_interner();
+    let pixels = Length::Px(24.0);
+    for raw in [UiValue::I64(24), UiValue::from("24dp")] {
+        for (name, value, expected) in [
+            ("resize", raw.clone(), Action::Resize(pixels)),
+            (
+                "optional_length",
+                raw.clone(),
+                Action::OptionalLength(Some(pixels)),
+            ),
+            (
+                "hud.layout",
+                record([
+                    ("size", raw.clone()),
+                    ("offset", raw.clone()),
+                    (
+                        "stats",
+                        record([
+                            ("measure", record([("Track", raw.clone())])),
+                            ("sizes", UiValue::from(vec![raw.clone(), UiValue::Null])),
+                        ]),
+                    ),
+                ]),
+                Action::HudLayout {
+                    size: pixels,
+                    offset: pixels,
+                    stats: PlayerStats {
+                        measure: Measurement::Track(pixels),
+                        sizes: vec![Some(pixels), None],
+                    },
+                },
+            ),
+            (
+                "pair",
+                UiValue::from(vec![raw.clone(), raw.clone()]),
+                Action::Pair((pixels, pixels)),
+            ),
+        ] {
+            let envelope = ActionWireEnvelope::from_action_with_schema(
+                actions,
+                actions.lookup(name).unwrap(),
+                Some(value),
+                &module,
+            )
+            .unwrap();
+            assert_eq!(Action::from_envelope(&envelope).unwrap(), expected);
+            assert_eq!(
+                envelope.to_json_with_schema(&module).unwrap(),
+                expected.into_envelope().unwrap().to_json().unwrap(),
+                "{name}: {raw:?}",
+            );
+        }
+    }
 }
-"#;
-    let signatures = |source: &str| {
-        let module = parse_blueprint(source).unwrap().compile(&[]).unwrap();
-        fret_bindgen::abi_signatures(&module, &Options::default()).unwrap()
+
+#[test]
+fn length_and_size_json_have_the_same_domain_in_schema_and_generated_bindings() {
+    let module = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
+    let check = |json: &str, expected: Option<Action>| {
+        let schema = ActionWireEnvelope::from_json_with_schema(json, &module);
+        let value = ActionWireEnvelope::from_json(json).unwrap();
+        assert_eq!(Action::from_json(json).ok(), expected, "{json}");
+        assert_eq!(Action::from_envelope(&value).ok(), expected, "{json}");
+        assert_eq!(schema.is_ok(), expected.is_some(), "{json}: {schema:?}");
+        if let Some(expected) = expected {
+            let schema = schema.unwrap();
+            assert_eq!(Action::from_envelope(&schema).unwrap(), expected);
+            let schema_json = schema.to_json_with_schema(&module).unwrap();
+            let binding_json = expected.clone().into_envelope().unwrap().to_json().unwrap();
+            assert_eq!(schema_json, binding_json);
+            assert_eq!(Action::from_json(&schema_json).unwrap(), expected);
+            let decoded =
+                ActionWireEnvelope::from_json_with_schema(&binding_json, &module).unwrap();
+            assert_eq!(Action::from_envelope(&decoded).unwrap(), expected);
+        }
     };
-    let baseline = signatures(source);
-    let candidate = signatures(&source.replace("logical-px", "length-text"));
-    assert!(baseline["action:hud.resize"].contains("logical-px"));
-    assert!(candidate["action:hud.resize"].contains("length-text"));
-    let path = r#"path:"hud.width":None"#;
-    assert!(baseline[path].contains("logical-px"));
-    assert!(candidate[path].contains("length-text"));
+    for (literal, length, size) in [
+        (r#""24px""#, Some(Length::Px(24.0)), Some(Length::Px(24.0))),
+        (r#""24dp""#, Some(Length::Px(24.0)), Some(Length::Px(24.0))),
+        (r#""2rem""#, Some(Length::Rem(2.0)), Some(Length::Rem(2.0))),
+        (r#""3vw""#, Some(Length::Vw(3.0)), Some(Length::Vw(3.0))),
+        (r#""4vh""#, Some(Length::Vh(4.0)), Some(Length::Vh(4.0))),
+        (
+            r#""5vmin""#,
+            Some(Length::Vmin(5.0)),
+            Some(Length::Vmin(5.0)),
+        ),
+        (
+            r#""6vmax""#,
+            Some(Length::Vmax(6.0)),
+            Some(Length::Vmax(6.0)),
+        ),
+        (
+            r#""25%""#,
+            Some(Length::Percent(25.0)),
+            Some(Length::Percent(25.0)),
+        ),
+        ("12.5", Some(Length::Px(12.5)), Some(Length::Px(12.5))),
+        (r#""auto""#, None, Some(Length::Auto)),
+        ("null", None, None),
+        (r#""min-content""#, None, None),
+        (r#""max-content""#, None, None),
+        (r#""safe-top+2""#, None, None),
+        (r#""calc(25% + 12px)""#, None, None),
+        (r#"".fit""#, None, None),
+        (r#""1fr""#, None, None),
+        (r#""flex_fit(1)""#, None, None),
+        (r#""clamp(12px, 25%, 60px)""#, None, None),
+        ("16777217", None, None),
+    ] {
+        let nullable_length = if literal == "null" {
+            Some(None)
+        } else {
+            length.map(Some)
+        };
+        let nullable_size = if literal == "null" {
+            Some(None)
+        } else {
+            size.map(Some)
+        };
+        check(
+            &format!(r#"{{"action":"resize","payload":{{"value":{literal}}}}}"#),
+            size.map(Action::Resize),
+        );
+        check(
+            &format!(r#"{{"action":"optional_length","payload":{{"value":{literal}}}}}"#),
+            nullable_length.map(Action::OptionalLength),
+        );
+        for (stats, expected) in [
+            (
+                format!(r#"{{"measure":{{"Offset":{literal}}},"sizes":["auto",null]}}"#),
+                nullable_length.map(|offset| PlayerStats {
+                    measure: Measurement::Offset(offset),
+                    sizes: vec![Some(Length::Auto), None],
+                }),
+            ),
+            (
+                format!(r#"[[{{"$u64":"3"}},"24px"],[{literal},"25%"]]"#),
+                nullable_size.map(|size| PlayerStats {
+                    measure: Measurement::Offset(Some(Length::Px(24.0))),
+                    sizes: vec![size, Some(Length::Percent(25.0))],
+                }),
+            ),
+        ] {
+            check(
+                &format!(
+                    r#"{{"action":"hud.layout","payload":{{"fields":{{"stats":{stats},"size":"auto","offset":0}}}}}}"#
+                ),
+                expected.map(|stats| Action::HudLayout {
+                    stats,
+                    size: Length::Auto,
+                    offset: Length::Px(0.0),
+                }),
+            );
+        }
+    }
+    for length in [
+        Length::MinContent,
+        Length::MaxContent,
+        Length::SafeInset(fret_core::layout::SafeEdge::Top, 2.0),
+    ] {
+        assert!(Action::Resize(length).into_envelope().is_err());
+        assert!(
+            Action::OptionalLength(Some(length))
+                .into_envelope()
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn color_actions_keep_runtime_values_and_reject_json_envelopes() {
+    let module = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
+    let bundle = support::bundle(&module);
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let bindings = Bindings::bind(&bundle, &mut store).unwrap();
+    let mut mount = module
+        .mount(&mut tree, &mut store, "Main", MountOptions::default())
+        .unwrap();
+    let color = Color::from_linear(0.25, 0.5, 0.75, 1.0);
+    let style = generated::Clone {
+        copy: generated::Copy { active: true },
+    };
+    let style_value = style.clone().into_ui_value().unwrap();
+    assert_eq!(
+        generated::Clone::from_ui_value(&style_value),
+        Some(style.clone())
+    );
+    let mut cases = vec![
+        (
+            bindings.actions.choose,
+            UiValue::Color(color),
+            Action::Choose(color),
+        ),
+        (
+            bindings.actions.tint,
+            UiValue::List([style_value, UiValue::Color(color)].into()),
+            Action::Tint { style, color },
+        ),
+    ];
+    for paint in [
+        generated::Paint::Flat(color),
+        generated::Paint::Layer(generated::Some { color }),
+        generated::Paint::Stack {
+            colors: vec![None, Some(color)],
+        },
+    ] {
+        let payload = generated::Option { paint: Some(paint) };
+        let value = payload.clone().into_ui_value().unwrap();
+        assert_eq!(
+            generated::Option::from_ui_value(&value),
+            Some(payload.clone())
+        );
+        cases.push((bindings.actions.paint, value, Action::Paint(payload)));
+    }
+    for (id, payload, action) in cases {
+        tree.emit_trigger(
+            mount.root(),
+            id,
+            Some(payload),
+            ChangeSource::Programmatic,
+            Default::default(),
+        );
+        let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
+        let mut events = batch.into_actions();
+        let event = events.next().unwrap();
+        assert!(events.next().is_none());
+        assert_eq!(bindings.decode_action(&event), Some(action.clone()));
+        assert!(matches!(
+            bindings.action_envelope(&store, &event),
+            Err(ActionWireError::InvalidValue)
+        ));
+        let envelope = action.into_envelope();
+        assert!(matches!(&envelope, Err(ActionWireError::InvalidValue)));
+        assert!(matches!(
+            envelope.and_then(|value| value.to_json()),
+            Err(ActionWireError::InvalidValue)
+        ));
+    }
+    for paint in [None, Some(generated::Paint::Stack { colors: vec![None] })] {
+        let action = Action::Paint(generated::Option { paint });
+        let json = action.clone().into_envelope().unwrap().to_json().unwrap();
+        assert_eq!(Action::from_json(&json).unwrap(), action);
+    }
+}
+
+#[test]
+fn view_model_resyncs_external_writes_and_validates_top_level_ratios() {
+    let module = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
+    let bundle = support::bundle(&module);
+    let mut store = DataStore::new();
+    let bindings = Bindings::bind(&bundle, &mut store).unwrap();
+    let mut model = ViewModel::bind(&bundle, &mut store).unwrap();
+    let alpha = bindings.paths.hud_alpha;
+    let scale = bindings.paths.hud_scale;
+    assert!(!alpha.set(&mut store, 1.01));
+    let below_zero: NarrowRatio = -0.01;
+    assert!(!alpha.set(&mut store, below_zero));
+    assert!(!scale.set(&mut store, -0.1));
+    assert!(!scale.set(&mut store, f32::INFINITY));
+    model.set_hud_alpha(1.01);
+    assert_eq!(
+        model.sync_to_store(&mut store),
+        Err(ViewModelSyncError::Rejected(alpha.id()))
+    );
+    model.set_hud_alpha(0.25);
+    model.set_hud_scale(1.5);
+    assert_eq!(model.sync_to_store(&mut store), Ok(2));
+    assert_eq!(alpha.get(&store), Some(0.25));
+    assert_eq!(scale.get(&store), Some(1.5));
+
+    assert!(alpha.set(&mut store, 0.75));
+    model.set_hud_scale(2.0);
+    assert_eq!(
+        model.sync_from_store(&DataStore::new()),
+        Err(ViewModelSyncError::WrongStore)
+    );
+    model.sync_from_store(&store).unwrap();
+    model.set_hud_alpha(0.25);
+    assert_eq!(model.sync_to_store(&mut store), Ok(2));
+    assert_eq!(alpha.get(&store), Some(0.25));
+    assert_eq!(scale.get(&store), Some(2.0));
+
+    assert!(alpha.set(&mut store, 0.75));
+    model.set_hud_scale(1.25);
+    model.invalidate();
+    model.set_hud_alpha(0.25);
+    assert_eq!(model.sync_to_store(&mut store), Ok(2));
+    assert_eq!(alpha.get(&store), Some(0.25));
+    assert_eq!(scale.get(&store), Some(1.25));
+}
+
+#[test]
+fn ratio_overrides_keep_the_authored_domain_before_and_after_mount() {
+    let module = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
+    let bundle = support::bundle(&module);
+    let mut store = DataStore::new();
+    let mut tree = UiTree::new();
+    let bindings = Bindings::bind(&bundle, &mut store).unwrap();
+    let (alpha, scale) = (bindings.paths.hud_alpha, bindings.paths.hud_scale);
+    // An unchecked store write can round to 1.0 in f32. Validate before narrowing.
+    assert!(store.set(alpha.id(), UiValue::F64(1.0_f64.next_up())));
+    assert!(store.set(scale.id(), UiValue::F64(-0.01)));
+    assert_eq!(alpha.get(&store), None);
+    assert_eq!(scale.get(&store), None);
+    {
+        let mut writer = bindings.paths.writer(&mut store);
+        assert_eq!(writer.get_hud_alpha(), None);
+        assert_eq!(writer.get_hud_scale(), None);
+        assert!(writer.set_hud_alpha(0.5_f32));
+        assert!(writer.set_hud_scale(2.0_f32));
+    }
+    let mut model = ViewModel::bind(&bundle, &mut store).unwrap();
+    let mut mount = None;
+    for mounted in [false, true] {
+        if mounted {
+            mount = Some(
+                module
+                    .mount(&mut tree, &mut store, "Main", MountOptions::default())
+                    .unwrap(),
+            );
+        }
+        {
+            let mut writer = bindings.paths.writer(&mut store);
+            assert!(!writer.set_hud_alpha(1.25));
+            assert!(!writer.set_hud_scale(f32::NAN));
+            assert_eq!(writer.get_hud_alpha(), Some(0.5));
+            assert_eq!(writer.get_hud_scale(), Some(2.0));
+        }
+        model.sync_from_store(&store).unwrap();
+        model.set_hud_scale(-0.25);
+        assert_eq!(
+            model.sync_to_store(&mut store),
+            Err(ViewModelSyncError::Rejected(scale.id()))
+        );
+        model.set_hud_scale(3.5);
+        assert_eq!(model.sync_to_store(&mut store), Ok(1));
+        assert_eq!(scale.get(&store), Some(3.5));
+        assert!(scale.set(&mut store, 2.0));
+        assert_eq!(alpha.get(&store), Some(0.5));
+    }
+    let _ = mount.unwrap().unmount(&mut tree, &mut store);
+}
+
+#[test]
+fn nullable_ratio_overrides_validate_values_and_round_trip_null() {
+    let module = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
+    let bundle = support::bundle(&module);
+    let mut store = DataStore::new();
+    let mut tree = UiTree::new();
+    let bindings = Bindings::bind(&bundle, &mut store).unwrap();
+    let alpha = bindings.paths.hud_optional_alpha;
+    let scale = bindings.paths.hud_optional_scale;
+    assert!(store.set(alpha.id(), UiValue::F64(1.0_f64.next_up())));
+    assert!(store.set(scale.id(), UiValue::F64(-0.5)));
+    assert_eq!(alpha.get(&store), None);
+    assert_eq!(scale.get(&store), None);
+
+    let mut model = ViewModel::bind(&bundle, &mut store).unwrap();
+    let mut mount = None;
+    for mounted in [false, true] {
+        if mounted {
+            mount = Some(
+                module
+                    .mount(&mut tree, &mut store, "Main", MountOptions::default())
+                    .unwrap(),
+            );
+        }
+        {
+            let mut writer = bindings.paths.writer(&mut store);
+            assert!(writer.set_hud_optional_alpha(Some(0.5)));
+            assert!(writer.set_hud_optional_scale(Some(1.25)));
+            assert!(!writer.set_hud_optional_alpha(Some(1.25)));
+            assert!(!writer.set_hud_optional_scale(Some(-0.5)));
+            assert_eq!(writer.get_hud_optional_alpha(), Some(Some(0.5)));
+            assert_eq!(writer.get_hud_optional_scale(), Some(Some(1.25)));
+            assert!(writer.set_hud_optional_alpha(None));
+            assert!(writer.set_hud_optional_scale(None));
+            assert_eq!(writer.get_hud_optional_alpha(), Some(None));
+            assert_eq!(writer.get_hud_optional_scale(), Some(None));
+        }
+
+        model.sync_from_store(&store).unwrap();
+        model.set_hud_optional_alpha(Some(1.25));
+        assert_eq!(
+            model.sync_to_store(&mut store),
+            Err(ViewModelSyncError::Rejected(alpha.id()))
+        );
+        model.set_hud_optional_alpha(None);
+        model.set_hud_optional_scale(Some(-0.5));
+        assert_eq!(
+            model.sync_to_store(&mut store),
+            Err(ViewModelSyncError::Rejected(scale.id()))
+        );
+        assert_eq!(alpha.get(&store), Some(None));
+        assert_eq!(scale.get(&store), Some(None));
+
+        model.set_hud_optional_alpha(Some(0.75));
+        model.set_hud_optional_scale(Some(2.0));
+        assert_eq!(model.sync_to_store(&mut store), Ok(2));
+        assert_eq!(alpha.get(&store), Some(Some(0.75)));
+        assert_eq!(scale.get(&store), Some(Some(2.0)));
+        model.set_hud_optional_alpha(None);
+        model.set_hud_optional_scale(None);
+        assert_eq!(model.sync_to_store(&mut store), Ok(2));
+        assert_eq!(alpha.get(&store), Some(None));
+        assert_eq!(scale.get(&store), Some(None));
+    }
+    let _ = mount.unwrap().unmount(&mut tree, &mut store);
+}
+
+#[test]
+fn schema_mismatch_is_rejected_before_interning_and_source_matches_binary() {
+    let source = parse_blueprint(SOURCE).unwrap();
+    let generated = generate(&source, &Options::default()).unwrap();
+    let module = source.compile(&[]).unwrap();
+    let bundle = support::bundle(&module);
+    assert_eq!(generated.manifest.schema_hash, bundle.header().binding_hash);
+    assert!(
+        matches!(generated.manifest.actions["hud.rename"], BindingPayload::NamedFields(ref fields) if fields[0].name == "gen")
+    );
+    Bindings::verify_schema(&bundle).unwrap();
+
+    let changed = SOURCE.replace("action cast_skill(u64)", "action cast_skill(Int)");
+    let changed = support::bundle(&parse_blueprint(&changed).unwrap().compile(&[]).unwrap());
+    let mut store = DataStore::new();
+    let error = Bindings::bind(&changed, &mut store).unwrap_err();
+    assert_eq!(error.expected, generated::HOST_SCHEMA_HASH);
+    assert_eq!(error.actual, changed.header().binding_hash);
+    assert!(store.find_path("report").is_none());
+}
+
+#[test]
+fn extern_size_accepts_max_content_through_accessors_and_the_view_model() {
+    let module = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
+    let bundle = support::bundle(&module);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let bindings = Bindings::bind(&bundle, &mut store).unwrap();
+    let mut model = ViewModel::bind(&bundle, &mut store).unwrap();
+    let mut writer = bindings.paths.writer(&mut store);
+    assert!(writer.set_hud_width(Length::MaxContent));
+    assert_eq!(writer.get_hud_width(), Some(Length::MaxContent));
+    assert!(writer.set_hud_width(Length::Px(12.0)));
+    model.set_hud_width(Length::MaxContent);
+    assert_eq!(model.sync_to_store(&mut store), Ok(1));
+    assert_eq!(
+        store.get_typed(bindings.paths.hud_width),
+        Some(Length::MaxContent)
+    );
+    let mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                actions: generated::HOST_ACTION_NAMES,
+                extern_paths: &bindings.paths.extern_paths(),
+                host_schema_hash: Some(generated::HOST_SCHEMA_HASH),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let sizing = |name| tree.style(mount.named_node(name).unwrap()).unwrap().w;
+    assert_eq!(sizing("model_width"), sizing("fit_width"));
+    assert!(sizing("model_width").is_some());
+    assert!(Action::Resize(Length::MaxContent).into_envelope().is_err());
+}
+
+#[test]
+fn typed_view_model_and_live_action_use_the_same_record_codec() {
+    let module = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
+    let bundle = support::bundle(&module);
+    let mut store = DataStore::new();
+    let mut tree = UiTree::new();
+    let bindings = Bindings::bind(&bundle, &mut store).unwrap();
+    let mut model = ViewModel::bind(&bundle, &mut store).unwrap();
+    let report = report(Status::Failed(42));
+    model.set_report(report.clone());
+    model.set_hud_pending(None);
+    assert_eq!(model.sync_to_store(&mut store), Ok(1));
+    assert_eq!(bindings.paths.report.get(&store), Some(report.clone()));
+    let mut mount = module
+        .mount(&mut tree, &mut store, "Main", MountOptions::default())
+        .unwrap();
+    let node = mount.named_node("update").unwrap();
+    assert!(tree.trigger(node, &EventKind::Click, ChangeSource::Programmatic));
+    let events: Vec<_> = store
+        .publish_frame(&mut tree, [&mut mount])
+        .unwrap()
+        .into_actions()
+        .collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        bindings.decode_action(&events[0]),
+        Some(Action::HudUpdate(report.clone()))
+    );
+    let envelope = bindings
+        .action_envelope(&store, &events[0])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        Action::from_envelope(&envelope).unwrap(),
+        Action::HudUpdate(report)
+    );
 }

@@ -1,26 +1,36 @@
-use fret_base::{TreeRow, TreeViewSkin};
+use fret_base::TreeRow;
 use fret_core::{InputEvent, KeyCode, NavDirection, PseudoState};
 
 use super::Scene;
 
 const TREE: &str = r#"@fret(1)
-template Main {
+state describe_outline: Bool = true
+skin EntrySkin {
+    when .selected && .focused { opacity: 0.875 }
+    when .selected && !.focused { opacity: 0.5 }
+}
+export component Main() {
     col {
-        tree_view { key: "outline"; row-height: 24; default-value: "a"; flex-direction: "column"
-            scroll_view { scroll-axis: "vertical"; width: 160px; height: 80px
-                host_slot @part(content) { key: "rows" }
+        tree_view(key: "outline", row_height: 24, row_template: "Entry", row_capacity: 4, default_value: "a") {
+            when describe_outline {
+                a11y_description: "File outline"
+                described_by: &heading
             }
-            button { key: "inside"; width: 120px; height: 24px }
+            scroll_view(w: 160px, h: 80px, axis: .y) {
+                host_slot(key: "rows") as export part content
+            }
+            button(key: "inside", w: 120px, h: 24px)
         }
-        button { key: "outside"; width: 120px; height: 24px }
+        button(key: "outside", w: 120px, h: 24px)
+        text &heading("Files")
     }
 }
-template Entry {
+export component Entry() {
     state row_key: String = ""
     state label: String = ""
-    box @part(item) { width: 160px; height: 24px
-        text { text: label }
-        button { key: "extra"; width: 40px; height: 24px }
+    row(w: 160px, h: 24px, skin: EntrySkin) as export part item {
+        text(label)
+        button(key: "extra", w: 40px, h: 24px)
     }
 }
 "#;
@@ -29,11 +39,6 @@ template Entry {
 fn tree_view_rows_project_tree_focus_for_root_and_live_descendants() {
     let mut scene = Scene::new(TREE, &[]);
     let id = scene.control("outline");
-    let skin = TreeViewSkin::new(scene.mount.module().clone(), "Entry", 4);
-    scene
-        .base
-        .set_tree_view_skin(&mut scene.tree, &mut scene.store, &scene.mount, id, skin)
-        .unwrap();
     scene
         .base
         .set_tree_view_rows(
@@ -84,8 +89,22 @@ fn tree_view_rows_project_tree_focus_for_root_and_live_descendants() {
     assert!(scene.tree.set_focus_in(scene.mount.root(), extra));
     scene.layout();
     attr(&scene, Some("true"));
+    let selected = rows
+        .into_iter()
+        .find(|&row| scene.tree.pseudo_state(row).contains(PseudoState::SELECTED))
+        .unwrap();
+    assert_eq!(scene.tree.style(selected).unwrap().opacity, 0.875);
+    assert!(
+        !scene
+            .tree
+            .pseudo_state(selected)
+            .contains(PseudoState::FOCUSED)
+    );
     scene.click("outside");
+    scene.flush();
     attr(&scene, None);
+    assert_eq!(scene.tree.focused(), Some(scene.node("outside")));
+    assert_eq!(scene.tree.style(selected).unwrap().opacity, 0.5);
 
     scene.focus("outline");
     scene.layout();
@@ -94,4 +113,49 @@ fn tree_view_rows_project_tree_focus_for_root_and_live_descendants() {
     attr(&scene, None);
     scene.send(InputEvent::WindowFocus(true));
     attr(&scene, Some("true"));
+
+    let heading = scene.mount.named_node("heading").unwrap();
+    let description = scene.mount.state_path(None, "describe_outline").unwrap();
+    let assert_semantics = |scene: &Scene, text, described_by| {
+        let semantics = scene.tree.semantic_node(root).unwrap();
+        assert_eq!(semantics.description.as_deref(), text);
+        assert_eq!(semantics.described_by, described_by);
+        assert_eq!(semantics.active_descendant, Some(rows[1]));
+    };
+    assert_semantics(&scene, Some("File outline"), Some(heading));
+    assert!(scene.store.set(description, false.into()));
+    scene.flush();
+    assert_semantics(&scene, None, None);
+    scene
+        .base
+        .reload(
+            &mut scene.tree,
+            &mut scene.store,
+            &mut scene.mount,
+            fret_data::parse_blueprint(
+                &TREE
+                    .replace("File outline", "Project outline")
+                    .replace("text(label)", "text(label, opacity: 0.75)"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    scene.layout();
+    assert_eq!(scene.node("outline"), root);
+    assert_eq!(scene.control("outline"), id);
+    assert_eq!(scene.tree.focused(), Some(root));
+    let view = scene.base.tree_view(id).unwrap();
+    assert_eq!(
+        [view.row_node("a").unwrap(), view.row_node("b").unwrap()],
+        rows
+    );
+    assert_eq!(
+        scene.mount.state_path(None, "describe_outline"),
+        Some(description)
+    );
+    attr(&scene, Some("true"));
+    assert_semantics(&scene, None, None);
+    assert!(scene.store.set(description, true.into()));
+    scene.flush();
+    assert_semantics(&scene, Some("Project outline"), Some(heading));
 }

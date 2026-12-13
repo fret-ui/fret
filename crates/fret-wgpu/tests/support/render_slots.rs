@@ -1,16 +1,380 @@
+use super::gpu_harness::{capture_parity_artifacts, channel_deltas};
 use fret_core::{
     NodeKind, NodeStyle, UiTree,
+    behaviors::{Curve, MotionProperty, TransitionSpec},
     paint::{PaintCache, extract_draw_list},
     text::TextLayoutCache,
 };
-use fret_render::{DrawList, Isolation, Rect};
-use fret_wgpu::{RenderError, RenderSlotCall, UiRenderPass, WgpuUiRenderer};
+use fret_render::{ClipShape, DrawCmd, DrawList, Isolation, Rect, SnapMode, font_resolver};
+use fret_wgpu::{
+    BackdropSource, FrameRingUpload, RenderError, RenderSlotCall, StagingRing, UiRenderPass,
+    WgpuUiRenderer,
+};
 use wgpu::util::DeviceExt;
 
 use super::{
     BLUE, GREEN, RED, SIDE, SURFACE, TARGET, at, headless_gpu, pipeline, projection, quad,
     read_pixels, record_pixels, spawn_bounded_child,
 };
+
+#[test]
+fn glide_keeps_the_only_inline_slot_of_a_translucent_container_in_the_root_pass() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|style| style.opacity = 0.5),
+    );
+    let bounds = Rect::new(0.0, 0.0, 64.0, 64.0);
+    tree.node_mut(root).unwrap().set_bounds(bounds).unwrap();
+    spawn_bounded_child(
+        &mut tree,
+        root,
+        NodeKind::RenderSlot { id: 8 },
+        bounds,
+        NodeStyle::default(),
+    );
+    assert!(tree.set_screen_pixel_grid(root, 1.0, [0.0; 2]));
+    tree.set_transitions(
+        root,
+        &[(
+            MotionProperty::TranslateX,
+            TransitionSpec {
+                duration: 1.0,
+                curve: Curve::Linear,
+            },
+        )],
+    );
+    assert!(
+        tree.node_mut(root)
+            .unwrap()
+            .apply_property("translate-x", &1.0_f64.into())
+    );
+    assert!(tree.tick_animations(0.5));
+    let mut list = DrawList::new();
+    extract_draw_list(
+        &tree,
+        root,
+        &mut TextLayoutCache::new(),
+        &mut PaintCache::new(),
+        1.0,
+        &mut list,
+    );
+    assert!(list.commands().iter().any(|cmd| matches!(*cmd, DrawCmd::PushTransform(id) if list.transform_snap(id) == Some(SnapMode::Preserve))));
+    assert!(
+        list.commands()
+            .iter()
+            .any(|cmd| matches!(*cmd, DrawCmd::RenderSlot { id: 8, .. }))
+    );
+    assert!(
+        !list
+            .commands()
+            .iter()
+            .any(|cmd| matches!(*cmd, DrawCmd::PushLayer { .. }))
+    );
+    let stats = renderer
+        .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+        .unwrap();
+    assert_eq!(stats.layer_pass_count, 0);
+}
+
+#[test]
+fn backdrop_replays_only_the_slot_prefix_and_preserves_scissor_and_scene_source() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut ring = StagingRing::new(&device);
+    let target = TARGET.with_depth_format(wgpu::TextureFormat::Depth32Float);
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            r"
+            @vertex fn vs_main(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {
+                let uv = vec2<f32>(f32((vertex << 1u) & 2u), f32(vertex & 2u));
+                return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
+            }
+            @fragment fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+                return vec4<f32>(f32(u32(position.x) % 4u < 2u), 0.0, 0.0, 1.0);
+            }
+        "
+            .into(),
+        ),
+    });
+    let layout = device.create_pipeline_layout(&Default::default());
+    let [screen, prefix] = [target, target.backdrop_prefix()].map(|key| {
+        pipeline(
+            &device,
+            &layout,
+            &shader,
+            key,
+            wgpu::PrimitiveTopology::TriangleList,
+            wgpu::BlendState::REPLACE,
+        )
+    });
+    let mut list = DrawList::new();
+    let full = Rect::new(0.0, 0.0, SIDE as f32, SIDE as f32);
+    list.push(DrawCmd::PushClip(ClipShape::new(
+        Rect::new(8.0, 12.0, 72.0, 104.0),
+        Default::default(),
+    )));
+    list.push(DrawCmd::RenderSlot {
+        id: 1,
+        bounds: full,
+    });
+    list.push(DrawCmd::PopClip);
+    list.push(DrawCmd::BackdropBlur {
+        bounds: Rect::new(8.0, 32.0, 104.0, 64.0),
+        corners: Default::default(),
+        radius: 8.0,
+        opacity: 1.0,
+        saturation: 1.0,
+    });
+    list.push(DrawCmd::RenderSlot {
+        id: 2,
+        bounds: Rect::new(96.0, 100.0, 16.0, 16.0),
+    });
+    let viewport = [0.0, 0.0, SIDE as f32, SIDE as f32, 0.0, 1.0];
+    let scissor = [24, 4, 100, 120];
+
+    let scene = super::texture(
+        &device,
+        SIDE,
+        SIDE,
+        target.color_format(),
+        wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+    );
+    let seed = [0, 0, 255, 255].repeat((SIDE * SIDE) as usize);
+    super::put(&queue, &scene, &seed);
+    let mut upload = device.create_command_encoder(&Default::default());
+    ring.begin_frame().unwrap();
+    let token = renderer
+        .prepare_with_ring(
+            &mut state,
+            &list,
+            target,
+            SURFACE,
+            &font_resolver(|_| None),
+            FrameRingUpload {
+                encoder: &mut upload,
+                ring: &mut ring,
+            },
+        )
+        .unwrap();
+    ring.finish(&mut upload).unwrap();
+    token.submitted(&queue.submit([upload.finish()]));
+
+    let mut captured = Vec::new();
+    let mut draw_slot = |slot: RenderSlotCall, pass: &mut wgpu::RenderPass<'_>| {
+        captured.push(slot);
+        pass.set_pipeline(if slot.backdrop_prefix {
+            &prefix
+        } else {
+            &screen
+        });
+        pass.draw(0..3, 0..1);
+    };
+    for (scene, abandon) in [(Some(&scene), true), (Some(&scene), false), (None, false)] {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let source = scene.map_or(
+            BackdropSource::Clear(wgpu::Color::TRANSPARENT),
+            BackdropSource::Copy,
+        );
+        ring.begin_frame().unwrap();
+        let prepass = renderer
+            .prepare_layers_with_ring_and_slots(
+                &mut state,
+                FrameRingUpload {
+                    encoder: &mut encoder,
+                    ring: &mut ring,
+                },
+                [SIDE; 2],
+                (viewport, scissor),
+                source,
+                &mut draw_slot,
+            )
+            .unwrap();
+        if abandon {
+            drop(prepass);
+            drop(encoder);
+            ring.abort_frame();
+            continue;
+        }
+        let readback =
+            super::record_pixels_from_scene(&device, &mut encoder, target, None, scene, |pass| {
+                renderer
+                    .render_screen_with_slots(
+                        prepass.state(),
+                        &mut UiRenderPass::new(pass, [SIDE; 2]).with_scissor(scissor),
+                        &mut draw_slot,
+                    )
+                    .unwrap();
+            });
+        ring.finish(&mut encoder).unwrap();
+        let submission = queue.submit([encoder.finish()]);
+        prepass.submitted(&submission);
+        let pixels: Vec<[u8; 4]> = read_pixels(&device, submission, &readback);
+        let backdrop = if scene.is_some() {
+            [0, 0, 255, 255]
+        } else {
+            [0; 4]
+        };
+        assert_eq!(at(&pixels, 20, 64), backdrop);
+        assert_eq!(at(&pixels, 104, 64), backdrop);
+        assert_eq!(at(&pixels, 48, 25), [255, 0, 0, 255]);
+        assert_eq!(at(&pixels, 50, 25), [0, 0, 0, 255]);
+        for column in 48..52 {
+            let [red, green, blue, alpha] = at(&pixels, column, 64);
+            assert!(
+                (118..=137).contains(&red),
+                "blurred stripe at {column}: {red}"
+            );
+            assert_eq!([green, blue, alpha], [0, 0, 255]);
+        }
+        let edge_blue = at(&pixels, 78, 64)[2];
+        if scene.is_some() {
+            assert!(
+                (10..=230).contains(&edge_blue),
+                "copy source did not contribute to blur: {edge_blue}"
+            );
+        } else {
+            assert_eq!(edge_blue, 0);
+        }
+        let name = if scene.is_some() {
+            "slot-backdrop-copy.png"
+        } else {
+            "slot-backdrop-clear.png"
+        };
+        super::gpu_harness::capture_artifact(name, [SIDE; 2], &pixels);
+    }
+    assert_eq!(
+        captured
+            .iter()
+            .map(|slot| (slot.id, slot.backdrop_prefix))
+            .collect::<Vec<_>>(),
+        [
+            (1, true),
+            (1, true),
+            (1, false),
+            (2, false),
+            (1, true),
+            (1, false),
+            (2, false)
+        ]
+    );
+    for call in &captured {
+        assert_eq!(
+            call.target,
+            if call.backdrop_prefix {
+                target.backdrop_prefix()
+            } else {
+                target
+            }
+        );
+        if call.id == 1 {
+            assert_eq!(call.scissor_px, [24, 12, 56, 104]);
+        }
+    }
+}
+
+#[test]
+fn backdrop_preserves_live_slot_color_on_single_and_multi_sample_targets() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            r"
+            @vertex fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+                let corner = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+                return vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
+            }
+            @fragment fn fs_main() -> @location(0) vec4<f32> {
+                return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+            }
+        "
+            .into(),
+        ),
+    });
+    let layout = device.create_pipeline_layout(&Default::default());
+    let mut list = DrawList::new();
+    list.push(quad(Rect::new(0.0, 0.0, SIDE as f32, SIDE as f32), BLUE));
+    list.push(DrawCmd::RenderSlot {
+        id: 7,
+        bounds: Rect::new(16.0, 16.0, 64.0, 64.0),
+    });
+    list.push(DrawCmd::BackdropBlur {
+        bounds: Rect::new(32.0, 32.0, 64.0, 64.0),
+        corners: Default::default(),
+        radius: 8.0,
+        opacity: 0.1,
+        saturation: 1.0,
+    });
+    let [single, multi] = [1, 4].map(|samples| {
+        let target = TARGET.with_sample_count(samples, &renderer).unwrap();
+        let slot = pipeline(
+            &device,
+            &layout,
+            &shader,
+            target,
+            wgpu::PrimitiveTopology::TriangleList,
+            wgpu::BlendState::REPLACE,
+        );
+        renderer
+            .prepare(&mut state, &queue, &list, target, SURFACE)
+            .unwrap();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        renderer
+            .prepare_layers(
+                &mut state,
+                &mut encoder,
+                [SIDE; 2],
+                BackdropSource::Clear(wgpu::Color::TRANSPARENT),
+            )
+            .unwrap();
+        let readback = record_pixels(&device, &mut encoder, target, None, |pass| {
+            renderer
+                .render_screen_with_slots(
+                    &state,
+                    &mut UiRenderPass::new(pass, [SIDE; 2]),
+                    |call, pass| {
+                        assert_eq!(call.id, 7);
+                        assert!(!call.backdrop_prefix);
+                        pass.set_pipeline(&slot);
+                        pass.draw(0..3, 0..1);
+                    },
+                )
+                .unwrap();
+        });
+        read_pixels::<[u8; 4]>(&device, queue.submit([encoder.finish()]), &readback)
+    });
+    for pixels in [&single, &multi] {
+        assert_eq!(at(pixels, 24, 48), [255, 0, 0, 255]);
+        assert_eq!(at(pixels, 88, 48), [0, 0, 255, 255]);
+        assert!(
+            at(pixels, 48, 48)
+                .into_iter()
+                .zip([230, 0, 26, 255])
+                .all(|(actual, expected)| actual.abs_diff(expected) <= 1)
+        );
+    }
+    assert!(
+        single
+            .iter()
+            .zip(&multi)
+            .all(|(a, b)| (0..4).all(|i| a[i].abs_diff(b[i]) <= 1))
+    );
+    if std::env::var_os("FRET_GOLDEN_ARTIFACT_DIR").is_some() {
+        let diff: Vec<_> = single
+            .iter()
+            .zip(&multi)
+            .map(|(a, b)| channel_deltas(*a, *b))
+            .collect();
+        capture_parity_artifacts([SIDE; 2], "live-slot-backdrop", &single, &multi, &diff);
+    }
+}
 
 #[test]
 fn render_slots_interleave_scene_draws_and_restore_ui_and_caller_state() {
@@ -274,16 +638,7 @@ fn world_space_primitives_rotated_into_yz_plane_survive_camera_projection() {
     use fret_render::{DrawCmd, TextureId, UvRect};
     use fret_wgpu::{AlphaMode, ColorTransfer, ExternalTextureDesc, TextureSamplerDesc};
 
-    let adapter =
-        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))
-            .unwrap_or_else(|_| {
-                let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-                desc.backends = wgpu::Backends::NOOP;
-                desc.backend_options.noop = wgpu::NoopBackendOptions::enabled();
-                pollster::block_on(wgpu::Instance::new(desc).request_adapter(&Default::default()))
-                    .unwrap()
-            });
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let (adapter, device, queue) = super::gpu_harness::headless_gpu_or_noop();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut state = renderer.create_pass_state();
     let mut list = DrawList::new();
@@ -295,12 +650,7 @@ fn world_space_primitives_rotated_into_yz_plane_survive_camera_projection() {
         wgpu::TextureFormat::Rgba8Unorm,
         wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
     );
-    queue.write_texture(
-        texture.as_image_copy(),
-        &[255; 4],
-        Default::default(),
-        texture.size(),
-    );
+    super::put(&queue, &texture, &[255; 4]);
     let id = TextureId(1);
     renderer
         .register_external_texture(

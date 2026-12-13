@@ -6,44 +6,62 @@ export struct Report {
     status: Status
     note: String?
     aliases: List<String?>
-    known: String? = null
 }
+export enum Measurement { Idle, Track(Length), Area(width: Size, id: u64), Offset(Length?) }
+export struct PlayerStats {
+    measure: Measurement
+    sizes: List<Size?>
+}
+export struct Some { color: Color }
+export enum Paint { Flat(Color), Layer(Some), Stack(colors: List<Color?>) }
+export struct Option { paint: Paint? }
+export struct Copy { active: Bool }
+export struct Clone { copy: Copy }
 
-extern report: Report = "hud.report"
+extern report: Report
 extern readonly pending: Status? = "hud.pending"
+extern stats: PlayerStats = "hud.player"
+extern width: Size = "hud.width"
+extern base_alpha: Ratio = "hud.alpha"
+extern base_scale: RatioScale = "hud.scale"
+extern alpha: Ratio? = "hud.optional_alpha"
+extern scale: RatioScale? = "hud.optional_scale"
 action pause()
 action cast_skill(u64) = "hud.cast"
 action set_note(String?) = "editor.note"
 action update(Report) = "hud.update"
+action rename(gen: Int, name: String) = "hud.rename"
+action measurement(Measurement) = "hud.measurement"
+action layout(stats: PlayerStats, size: Size, offset: Length) = "hud.layout"
+action resize(Size)
+action pair((Size, Length))
+action optional_length(Length?)
+action choose(Color)
+action paint(Option)
+action tint(style: Clone, color: Color)
 
-extern readonly logical_length: Length = "host.length"
-action set_length(Length?) = "codec.length" @codec("length-text")
-action set_px(Length) = "codec.px" @codec("logical-px")
-action set_filter(String) = "codec.filter" @codec("filter-text")
-action set_material(Int) = "codec.material" @codec("registered-material-id")
+export component Main() {
+    state fit: Size = .fit
 
-export template Main {
-    state snapshot: Status = Status::Ready
-    button("Update") {
+    row &update(w: 80dp, h: 24dp) {
         on click => emit update(report)
     }
-}
-
-export template CodecActions {
-    col {
-        button("Encode") {
-            key: "codec-encode"
-            on click => {
-                emit set_length(37.5%);
-                emit set_px(12.5px);
-                emit set_filter("saturate(125%)");
-                emit set_material(4294967295);
-                emit set_length(null);
-            }
-        }
-        button("Reject") {
-            key: "codec-reject"
-            on click => emit set_px(logical_length)
+    frame &resize_auto { on click => emit resize(.auto) }
+    frame &resize_pixels { on click => emit resize(24px) }
+    frame &resize_fit { on click => emit resize(fit) }
+    frame &model_width(w: width)
+    frame &fit_width(w: .fit)
+    frame &layout {
+        on click => {
+            emit layout(
+                stats: { measure: .Track(24px), sizes: [24px, .auto, null, 50%] },
+                size: .auto,
+                offset: 2rem,
+            )
+            emit measurement(.Area(width: 50%, id: 1u64))
+            emit measurement(.Offset(null))
+            emit measurement(.Idle)
+            emit pair((.auto, 24dp))
         }
     }
 }

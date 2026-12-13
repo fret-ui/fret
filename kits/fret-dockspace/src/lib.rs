@@ -1,4 +1,4 @@
-//! Bridges `dockspace` v0.3.0 and `dockspace_chrome` to retained Fret panes.
+//! Bridges `dockspace` and `dockspace_chrome` to retained Fret panes.
 //!
 //! The caller owns frame time, pane runtimes, rendering, and native window lifecycle.
 #![forbid(unsafe_code)]

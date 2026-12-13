@@ -13,20 +13,30 @@ mod batch;
 mod readback;
 pub mod renderer;
 mod sprite;
+pub mod staging;
+mod submission;
 #[cfg(feature = "vello")]
 pub mod vello_layer;
 
 pub use batch::BatchBreak;
 pub use fret_render::{AlphaMode, BatchBreakCounts, BatchBreakReason, ColorTransfer};
-pub use readback::{ReadbackError, Rgba8Readback};
+pub use readback::{AsyncReadbackQueue, ReadbackError, ReadbackTicket, Rgba8Readback};
+#[cfg(feature = "vello")]
+pub use renderer::VelloRingRecording;
 pub use renderer::{
     BackdropCapabilities, BackdropSource, ExternalTextureDesc, FrameStats, GammaParams,
     GpuAdmissionLimits, GpuAdmissionResource, LayerPrepass, MaterialDesc, PassTargetKey,
-    RenderError, RenderSlotCall, RendererCapabilities, SandboxRenderQuota, StagingUploadToken,
-    TextureLease, TextureSamplerDesc, TextureTransaction, UiPassState, UiRenderPass,
-    WgpuUiRenderer, ortho_projection,
+    PrepareFallbackReason, PrepareReuseOutcome, RenderError, RenderSlotCall, RendererCapabilities,
+    SandboxRenderQuota, SdrPresentationAlpha, StagedRecording, StagingUploadToken, TextureLease,
+    TextureSamplerDesc, TextureTransaction, UiPassState, UiRenderPass, WgpuUiRenderer,
+    ortho_projection,
 };
 pub use sprite::{SpriteUploadError, upload_srgb_sprite};
+pub use staging::{
+    DEFAULT_STAGING_CHUNK_SIZE, FrameRingUpload, STAGING_TEXTURE_ROW_ALIGNMENT, StagingError,
+    StagingRing,
+};
+pub use submission::submit_checked;
 #[cfg(feature = "vello")]
 pub use vello_layer::{
     VelloLayerError, VelloLayerFormat, VelloLayerId, VelloLayerOptions, VelloLayerRenderer,

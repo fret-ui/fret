@@ -12,20 +12,22 @@ documentation = "https://docs.rs/fret-data"
 keywords = ["ui", "declarative", "data-binding"]
 categories = ["gui", "game-development"]
 description = "Declarative .fret asset compiler, PathId reactive DataStore, CompiledExpr, and UiSchema reflection bridge."
-exclude = ["/tests/"]
+exclude = ["/tests/", "/src/**/tests.rs"]
 
 [lints]
 workspace = true
 
 [features]
 default = ["source", "hot-reload"]
-source = ["dep:fret-syntax"]
+source = ["dep:fret-syntax", "dep:fret-compiler"]
 hot-reload = ["source"]
 atlas = ["dep:serde_json"]
 complex-scripts = ["fret-core/complex-scripts"]
 
 [dependencies]
 fret-core = { workspace = true }
+fret-compiler = { workspace = true, optional = true }
+fret-loader = { workspace = true }
 fret-render = { workspace = true }
 fret-syntax = { workspace = true, optional = true }
 rustc-hash = { workspace = true }

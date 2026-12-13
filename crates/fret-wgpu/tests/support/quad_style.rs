@@ -1,3 +1,4 @@
+use super::gpu_harness::{capture_parity_artifacts, channel_deltas};
 use fret_render::{
     Affine2d, BackgroundClip, BorderStyle, BorderWidths, BoxShadow, ClipShape, Color, Corners,
     DrawCmd, DrawList, Gradient, GradientColorSpace, GradientStop, QuadDecoration, QuadPaint, Rect,
@@ -6,9 +7,265 @@ use fret_render::{
 use fret_wgpu::{WgpuUiRenderer, ortho_projection};
 
 use super::{
-    BLUE, FORMAT, GREEN, RED, SIDE, SURFACE, TARGET, assert_no_upload, at, headless_gpu,
-    projection, put, render_pixels, sprite, texture, texture_desc,
+    BLUE, FORMAT, GREEN, RED, SIDE, SURFACE, TARGET, add_shadow, assert_no_upload, at,
+    headless_gpu, projection, put, quad, render_pixels, sprite, texture, texture_desc,
 };
+
+#[test]
+fn preserved_styled_quad_edges_match_cpu_at_quarter_pixel_offsets() {
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+    use fret_render::{DamageRegion, SnapMode, font_resolver};
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut cpu = CpuUiRenderer::new();
+    let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
+    for dpi in [1.0_f32, 1.5] {
+        let logical = SIDE as f32 / dpi;
+        let surface = UiSurface::Offscreen {
+            width: logical,
+            height: logical,
+            scale_factor: dpi,
+        };
+        let mut list = DrawList::new();
+        // Composite onto black so the readbacks have the same alpha representation.
+        list.push_quad(
+            Rect::new(0.0, 0.0, logical, logical),
+            Color::BLACK,
+            BorderWidths::default(),
+            1.0,
+            QuadPaint::default(),
+        );
+        list.push_transform_with_snap(super::IDENTITY, SnapMode::Preserve);
+        for (row, offset) in [0.25, 0.5, 0.75].into_iter().enumerate() {
+            list.push_quad(
+                Rect::new(
+                    (16.0 + offset) / dpi,
+                    (16.0 + row as f32 * 32.0 + offset) / dpi,
+                    24.0 / dpi,
+                    24.0 / dpi,
+                ),
+                GREEN,
+                BorderWidths::all(2.0 / dpi),
+                1.0,
+                QuadPaint {
+                    border_color: RED,
+                    corners: Corners::all(4.0 / dpi),
+                    ..Default::default()
+                },
+            );
+        }
+        list.push(DrawCmd::PopTransform);
+        renderer
+            .prepare(&mut state, &queue, &list, target, surface)
+            .unwrap();
+        let gpu = render_pixels(
+            &device,
+            &queue,
+            &renderer,
+            &state,
+            [ortho_projection(logical, logical)],
+            (target, None),
+        );
+        let mut software = vec![[0_u8; 4]; gpu.len()];
+        cpu.render(
+            &list,
+            CpuTarget {
+                pixels: software.as_flattened_mut(),
+                width: SIDE,
+                height: SIDE,
+                stride: SIDE as usize * 4,
+                format: CpuPixelFormat::Rgba8Srgb,
+                scale_factor: dpi,
+            },
+            DamageRegion::FULL,
+            &font_resolver(|_| None),
+        )
+        .unwrap();
+        for (row, left, right) in [(0, 225, 137), (1, 188, 188), (2, 137, 225)] {
+            let y = 28 + row * 32;
+            assert!(
+                at(&gpu, 16, y)[0].abs_diff(left) <= 1,
+                "{dpi}× row {row} left edge"
+            );
+            assert!(
+                at(&gpu, 40, y)[0].abs_diff(right) <= 1,
+                "{dpi}× row {row} right edge"
+            );
+        }
+        let diff: Vec<_> = gpu
+            .iter()
+            .zip(&software)
+            .map(|(a, b)| channel_deltas(*a, *b))
+            .collect();
+        capture_parity_artifacts(
+            [SIDE; 2],
+            &format!("preserved-quad-{dpi}"),
+            &gpu,
+            &software,
+            &diff,
+        );
+        assert!(
+            diff.iter().flatten().all(|&channel| channel <= 2),
+            "{dpi}× maximum pixel delta {:?}",
+            diff.iter().flatten().max()
+        );
+    }
+}
+
+#[test]
+fn subpixel_gradient_and_inner_shadow_outsets_match_cpu() {
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+    use fret_render::{
+        DamageRegion, GradientRomTemplate, PaintInkRef, PaintTemplateId, PaintThemeContextId,
+        SnapMode, font_resolver,
+    };
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut cpu = CpuUiRenderer::new();
+    let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
+    for dpi in [1.0_f32, 1.5] {
+        let logical = SIDE as f32 / dpi;
+        let surface = UiSurface::Offscreen {
+            width: logical,
+            height: logical,
+            scale_factor: dpi,
+        };
+        let mut list = DrawList::new();
+        list.push(super::quad(
+            Rect::new(0.0, 0.0, logical, logical),
+            Color::BLACK,
+        ));
+        list.push_transform_with_snap(super::IDENTITY, SnapMode::Preserve);
+        let rect = |y| Rect::new(16.25 / dpi, y / dpi, 24.0 / dpi, 24.0 / dpi);
+        let gradient = Gradient::Linear {
+            angle: std::f32::consts::FRAC_PI_2,
+            stops: [
+                GradientStop {
+                    offset: 0.0,
+                    color: RED,
+                },
+                GradientStop {
+                    offset: 1.0,
+                    color: GREEN.modulate_alpha(0.5),
+                },
+            ]
+            .into_iter()
+            .collect(),
+            color_space: GradientColorSpace::Linear,
+        };
+        let decorated = list.push_decoration(&QuadDecoration {
+            gradient: Some(gradient),
+            ..Default::default()
+        });
+        list.push_quad(
+            rect(8.0),
+            Color::TRANSPARENT,
+            Default::default(),
+            1.0,
+            QuadPaint {
+                decoration: Some(decorated),
+                ..Default::default()
+            },
+        );
+        let row = list
+            .paint_payloads_mut()
+            .resolve_gradient(
+                PaintTemplateId(0),
+                PaintThemeContextId(0),
+                &GradientRomTemplate {
+                    kind: 0,
+                    flags: 1,
+                    stop_count: 2,
+                    angle_or_from_rad: std::f32::consts::FRAC_PI_2,
+                    center: [0.5; 2],
+                    stops_ink: std::array::from_fn(|i| PaintInkRef(i as u32)),
+                    stops_pos: [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                },
+                |_, ink| {
+                    if ink.0 == 0 {
+                        [1.0, 0.0, 0.0, 1.0]
+                    } else {
+                        [0.0, 1.0, 0.0, 0.5]
+                    }
+                },
+            )
+            .unwrap();
+        list.push_gradient_quad(rect(44.0), row, Default::default(), 1.0, Default::default());
+        let inset = list.push_decoration(&QuadDecoration {
+            shadows: [BoxShadow {
+                offset: [-3.0 / dpi, 0.0],
+                color: GREEN,
+                inset: true,
+                ..Default::default()
+            }]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        });
+        list.push_quad(
+            rect(80.0),
+            RED,
+            Default::default(),
+            1.0,
+            QuadPaint {
+                decoration: Some(inset),
+                ..Default::default()
+            },
+        );
+        list.push(DrawCmd::PopTransform);
+        renderer
+            .prepare(&mut state, &queue, &list, target, surface)
+            .unwrap();
+        let gpu = render_pixels(
+            &device,
+            &queue,
+            &renderer,
+            &state,
+            [ortho_projection(logical, logical)],
+            (target, None),
+        );
+        let mut software = vec![[0_u8; 4]; gpu.len()];
+        cpu.render(
+            &list,
+            CpuTarget {
+                pixels: software.as_flattened_mut(),
+                width: SIDE,
+                height: SIDE,
+                stride: SIDE as usize * 4,
+                format: CpuPixelFormat::Rgba8Srgb,
+                scale_factor: dpi,
+            },
+            DamageRegion::FULL,
+            &font_resolver(|_| None),
+        )
+        .unwrap();
+        let diff: Vec<_> = gpu
+            .iter()
+            .zip(&software)
+            .map(|(a, b)| channel_deltas(*a, *b))
+            .collect();
+        capture_parity_artifacts(
+            [SIDE; 2],
+            &format!("subpixel-paint-{dpi}"),
+            &gpu,
+            &software,
+            &diff,
+        );
+        for y in [20, 56, 92] {
+            let pixel = at(&gpu, 40, y);
+            assert!(pixel[0] > 16 || pixel[1] > 16, "{dpi}× row {y}: {pixel:?}");
+        }
+        assert!(
+            diff.iter().flatten().all(|&channel| channel <= 2),
+            "{dpi}× maximum pixel delta {:?}",
+            diff.iter().flatten().max()
+        );
+    }
+}
 
 #[test]
 fn stacked_outer_shadows_and_one_logical_pixel_inset_bevels_are_sharp_at_each_dpi() {
@@ -667,4 +924,64 @@ fn assert_pixel_near(pixels: &[[u8; 4]], x: u32, y: u32, expected: [u8; 4]) {
             .all(|(actual, target)| actual.abs_diff(target) <= 1),
         "pixel ({x}, {y}) was {actual:?}, expected {expected:?}"
     );
+}
+
+#[test]
+fn invalid_quad_bounds_and_shadow_parameters_do_not_corrupt_the_frame() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut list = DrawList::new();
+    for bounds in [
+        Rect::new(f32::NAN, 0.0, 127.0, 127.0),
+        Rect::new(0.0, f32::NAN, 127.0, 127.0),
+        Rect::new(0.0, 0.0, f32::NAN, 127.0),
+        Rect::new(0.0, 0.0, 127.0, f32::NAN),
+    ] {
+        list.push(quad(bounds, RED));
+    }
+    let shadow = |list: &mut DrawList, x, y, blur, opacity, fill| {
+        let decoration = add_shadow(list, blur, false);
+        list.push_quad(
+            Rect::new(x, y, 20.0, 20.0),
+            fill,
+            fret_render::BorderWidths::default(),
+            opacity,
+            fret_render::QuadPaint {
+                border_color: Color::TRANSPARENT,
+                corners: Corners::all(2.0),
+                decoration: Some(decoration),
+            },
+        )
+    };
+    for (x, blur) in [
+        (12.0, f32::NAN),
+        (44.0, f32::INFINITY),
+        (76.0, f32::NEG_INFINITY),
+    ] {
+        shadow(&mut list, x, 12.0, blur, 1.0, BLUE);
+    }
+    for (x, opacity) in [(12.0, 1.0), (44.0, 4.0), (76.0, -1.0), (104.0, f32::NAN)] {
+        shadow(&mut list, x, 68.0, 3.0, opacity, Color::TRANSPARENT);
+    }
+    let stats = renderer
+        .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+        .unwrap();
+    assert_eq!(stats.quad_instances, 7);
+    let pixels = render_pixels(
+        &device,
+        &queue,
+        &renderer,
+        &state,
+        [projection()],
+        (TARGET, None),
+    );
+    for x in [12, 44, 76] {
+        assert_eq!(at(&pixels, x + 10, 22), [0, 0, 255, 255]);
+        assert_eq!(at(&pixels, x - 2, 22), [0; 4]);
+    }
+    assert!((110..=128).contains(&at(&pixels, 22, 78)[3]));
+    assert_eq!(at(&pixels, 54, 78), at(&pixels, 22, 78));
+    assert_eq!(at(&pixels, 86, 78), [0; 4]);
+    assert_eq!(at(&pixels, 114, 78), [0; 4]);
 }

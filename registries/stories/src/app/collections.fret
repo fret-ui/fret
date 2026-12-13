@@ -1,0 +1,21 @@
+// fret-story {"schema": 1, "title": "Exports and preview assets", "symbols": ["Toolbar", "Button", "Card", "CardFrame", "DataTable", "Pagination", "DataGrid", "EmptyState"], "viewport": [1220, 860], "fixture": "app.collections"}
+@fret(1)
+@story("app.collections")
+
+import { CollectionsPage } from "./support/collections_page/index.fret"
+
+import { AppTokens } from "./support/gallery_palette/index.fret"
+
+export import "./support/themes/index.fret"
+
+export component Story() {
+    col(
+        w: 100%,
+        h: clamp(100vh, .fit, .unbounded),
+        bg: $AppTokens.surface.base,
+        color: $AppTokens.text.primary,
+        text_style: $AppTokens.font.body,
+    ) {
+        CollectionsPage()
+    }
+}

@@ -2,12 +2,14 @@ use std::{collections::BTreeMap, fmt::Write, sync::Arc};
 
 use fret_core::layout::{Length, SafeEdge};
 use rustc_hash::FxHashMap;
+use smol_str::SmolStr;
 
 use crate::{
     ActionId, ActionInterner, UiValue, ValueKind,
     blueprint::{Parsed, invalid},
     lowering::types::{LinkedType, Members, Type, TypeGraph, TypeId},
     patch::CompiledModule,
+    runtime::is_portable_length,
     schema::{
         MAX_NAMED_PAYLOAD_FIELDS,
         canonical_json::{JsonValue, canonical_u64, parse_json, quote},
@@ -58,19 +60,7 @@ impl WireCodec {
             }
             Self::LengthText => match value {
                 UiValue::Str(text) if crate::expr::valid_calc_length(text) => value.clone(),
-                UiValue::Str(text) => {
-                    if let Some(length) = value.length() {
-                        UiValue::Length(length)
-                    } else {
-                        let length = crate::blueprint::literal_string(text)??;
-                        if !matches!(length, UiValue::Length(_)) {
-                            return None;
-                        }
-                        length
-                    }
-                }
-                UiValue::Length(_) => value.clone(),
-                _ => return None,
+                _ => UiValue::Length(length_literal(value)?),
             },
             Self::LogicalPx => {
                 let length = value.length()?;
@@ -93,6 +83,9 @@ impl WireCodec {
         match value {
             UiValue::Null => Some(UiValue::Null),
             UiValue::Length(Length::Calc(_)) => None,
+            UiValue::Length(_) | UiValue::Str(_) if self == Self::LengthText => {
+                ActionWireEnvelope::decode_length_payload(value, true).map(UiValue::Length)
+            }
             _ => self.decode(value),
         }
     }
@@ -100,11 +93,8 @@ impl WireCodec {
     fn encode_action(self, value: UiValue) -> Option<UiValue> {
         match (self, value) {
             (_, UiValue::Null) => Some(UiValue::Null),
-            (Self::LengthText, UiValue::Length(length)) => length_text(length).map(UiValue::from),
-            (Self::LengthText, value @ UiValue::Str(_))
-                if value.as_str().is_some_and(crate::expr::valid_calc_length) =>
-            {
-                Some(value)
+            (Self::LengthText, UiValue::Length(length)) if is_portable_length(length, true) => {
+                length_text(length).map(UiValue::from)
             }
             (Self::LogicalPx, UiValue::Length(Length::Px(px))) if px.is_finite() => {
                 Some(UiValue::F64(f64::from(px)))
@@ -117,6 +107,16 @@ impl WireCodec {
             (Self::FilterText, value) => self.decode(&value),
             _ => None,
         }
+    }
+}
+
+fn length_literal(value: &UiValue) -> Option<Length> {
+    match value {
+        UiValue::Length(_) => value.length(),
+        UiValue::Str(text) => value
+            .length()
+            .or_else(|| crate::blueprint::literal_string(text)??.as_length()),
+        _ => None,
     }
 }
 
@@ -285,6 +285,7 @@ fn named_payload_is_wire_representable(ty: &LinkedType) -> bool {
                 pending.extend(fields.iter().map(|(_, ty)| *ty));
             }
             Some(Type::List(item) | Type::Map(item) | Type::Consensus(item)) => pending.push(*item),
+            Some(Type::Tuple(items)) => pending.extend(items.iter().copied()),
             Some(Type::Nominal(_)) => match ty.graph.nominal_type(id).map(|(_, members)| members) {
                 Some(Members::Struct(fields)) => {
                     pending.extend(fields.iter().map(|(_, ty, _)| *ty))
@@ -328,10 +329,15 @@ impl<'a> ActionWireSchema<'a> {
             .find(|node| node.name().ok() == Some(action))
             .ok_or(ActionWireError::UnknownAction)?;
         let graph = module.type_graph();
+        let payload = graph.declaration_type(declaration.span);
+        #[cfg(feature = "source")]
+        if let Some(descriptor) = module.action_descriptor(action)
+            && (descriptor.flags != 0 || (descriptor.payload_layout_hash != 0 && payload.is_none()))
+        {
+            return Err(ActionWireError::InvalidValue);
+        }
         Ok(Self {
-            payload: graph
-                .declaration_type(declaration.span)
-                .map(|id| ValueSchema::new(graph, id)),
+            payload: payload.map(|id| ValueSchema::new(graph, id)),
             codec: declaration.text("@codec").and_then(WireCodec::named),
         })
     }
@@ -389,7 +395,7 @@ impl<'a> ValueSchema<'a> {
     }
 
     fn accepts(self, value: &UiValue) -> bool {
-        self.graph.accepts(self.id, value, 0)
+        self.graph.accepts_action(self.id, value)
     }
 
     fn is_named_fields(self) -> bool {
@@ -405,14 +411,65 @@ impl<'a> ValueSchema<'a> {
                     | Type::RowKey
                     | Type::Scalar(_, ValueKind::U64 | ValueKind::Object | ValueKind::List)
             )
+        ) || matches!(
+            self.graph.nominal_type(self.graph.nonnull(self.id)),
+            Some((_, Members::Enum(_)))
         )
     }
 
-    fn item(self) -> Option<Self> {
-        let Type::List(id) = self.ty()? else {
+    fn item(self, index: usize, tag: Option<usize>) -> Option<Self> {
+        let id = match self.ty()? {
+            Type::List(id) => *id,
+            Type::Tuple(items) => *items.get(index)?,
+            Type::PayloadFields(fields) => fields.get(index)?.1,
+            Type::Nominal(_) => match self.graph.nominal_type(self.graph.nonnull(self.id))?.1 {
+                Members::Struct(fields) => fields.get(index)?.1,
+                Members::Enum(cases) if index == 1 => cases.get(tag?)?.1?,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some(Self::new(self.graph, id))
+    }
+
+    fn name_ordinals(self, value: &UiValue) -> Option<UiValue> {
+        let nominal = self.graph.nominal_type(self.graph.nonnull(self.id));
+        if let Some((_, Members::Enum(cases))) = nominal {
+            let (tag, payload) = match value {
+                UiValue::U64(tag) => (*tag, None),
+                UiValue::List(values) => {
+                    let [UiValue::U64(tag), payload] = values.as_ref() else {
+                        return None;
+                    };
+                    (*tag, Some(payload))
+                }
+                _ => return None,
+            };
+            let (name, ty) = cases.get(usize::try_from(tag).ok()?)?;
+            return match (ty, payload) {
+                (None, None) => Some(UiValue::from(name.as_str())),
+                (Some(ty), Some(payload)) => {
+                    let mut payload = payload.clone();
+                    if Self::new(self.graph, *ty).is_named_fields() {
+                        payload = UiValue::from(BTreeMap::from([("fields".into(), payload)]));
+                    }
+                    Some(UiValue::from(BTreeMap::from([(name.clone(), payload)])))
+                }
+                _ => None,
+            };
+        }
+        let UiValue::List(values) = value else {
             return None;
         };
-        Some(Self { id: *id, ..self })
+        match (self.ty(), nominal) {
+            (_, Some((_, Members::Struct(fields)))) => {
+                Some(name_fields(fields.iter().map(|(name, ..)| name), values))
+            }
+            (Some(Type::PayloadFields(fields)), _) => {
+                Some(name_fields(fields.iter().map(|(name, _)| name), values))
+            }
+            _ => None,
+        }
     }
 
     fn object<'value>(self, text: impl FnOnce(&str) -> Option<&'value str>) -> Self {
@@ -455,6 +512,15 @@ impl<'a> ValueSchema<'a> {
     }
 }
 
+fn name_fields<'a>(names: impl Iterator<Item = &'a SmolStr>, values: &[UiValue]) -> UiValue {
+    UiValue::from(
+        names
+            .cloned()
+            .zip(values.iter().cloned())
+            .collect::<UiObject>(),
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActionWireEnvelope {
     pub action: String,
@@ -476,10 +542,24 @@ pub enum ActionWireError {
 }
 
 impl CompiledModule {
+    /// Looks up the compiler's ABI descriptor for a named host action.
+    #[cfg(feature = "source")]
+    pub fn action_descriptor(&self, name: &str) -> Option<fret_loader::ActionDesc> {
+        let bus = self.bundle()?.host_bus()?;
+        let hash = fret_loader::blake3_64(name.as_bytes());
+        (0..bus.header.action_count as usize)
+            .find_map(|index| bus.action(index).filter(|action| action.key_hash == hash))
+    }
+
     /// Fingerprints the linked `extern` and `action` wire contracts for host bindings.
     /// Includes nested types, write authority, privacy and codecs. Source spans,
     /// declaration order, and presentation do not participate.
     pub fn host_schema_hash(&self) -> u64 {
+        #[cfg(feature = "source")]
+        if let Some(bundle) = self.bundle() {
+            let hash = bundle.header().binding_hash;
+            return u64::from_le_bytes(hash[..8].try_into().expect("eight hash bytes"));
+        }
         let declarations = ["extern", "action"]
             .into_iter()
             .flat_map(|tag| self.documents().declarations(tag))
@@ -584,6 +664,13 @@ impl TypeHashes<'_> {
                 self.add_type(&mut hash, *inner);
                 hash
             }
+            Type::Tuple(items) => {
+                let mut hash = SchemaHash::tagged("tuple");
+                for &item in items {
+                    self.add_type(&mut hash, Some(item));
+                }
+                hash
+            }
             Type::Union(labels) => {
                 let mut hash = SchemaHash::tagged("union");
                 for label in labels {
@@ -647,6 +734,29 @@ impl TypeHashes<'_> {
 }
 
 impl ActionWireEnvelope {
+    /// Reads a portable action length or the length and `auto` subset of `Size`.
+    /// Supports finite `px`, `dp`, `rem`, `%`, `vw`, `vh`, `vmin` and `vmax`.
+    /// `dp` uses the wire's unit density and is normalized to logical `px`.
+    pub fn decode_length_payload(value: &UiValue, allow_auto: bool) -> Option<Length> {
+        let length = match value {
+            UiValue::Str(text) => match text.strip_suffix("dp") {
+                Some(dp) => Length::Px(dp.parse().ok()?),
+                None => length_literal(value)?,
+            },
+            UiValue::Length(length) => *length,
+            UiValue::I64(value) => {
+                let px = *value as f32;
+                (px as i128 == i128::from(*value)).then_some(Length::Px(px))?
+            }
+            UiValue::F64(value) => {
+                let px = *value as f32;
+                (f64::from(px) == *value).then_some(Length::Px(px))?
+            }
+            _ => return None,
+        };
+        is_portable_length(length, allow_auto).then_some(length)
+    }
+
     /// Normalizes a wire or runtime payload using the action's linked codec name.
     /// An explicit null is preserved for the caller's linked type to validate.
     pub fn decode_payload_with_codec(codec: &str, value: &UiValue) -> Option<UiValue> {
@@ -793,6 +903,7 @@ impl ActionWireEnvelope {
     }
 
     /// Validates and encodes an envelope using the module's declared host action signature.
+    /// Emits named JSON for linked structs and enum variants, including ordinal runtime values.
     /// Supply the wire representation for payloads with a registered codec.
     /// Named arguments require the [`ActionWirePayload::Fields`] variant.
     pub fn to_json_with_schema(&self, module: &CompiledModule) -> Result<String, ActionWireError> {
@@ -938,14 +1049,19 @@ fn decode_value(
     schema: Option<ValueSchema<'_>>,
 ) -> Result<UiValue, ActionWireError> {
     match schema.and_then(ValueSchema::ty) {
-        Some(Type::Size | Type::Scalar(_, ValueKind::Length)) => return decode_length(value),
+        Some(ty @ (Type::Size | Type::Scalar(_, ValueKind::Length))) => {
+            return decode_length(value, *ty == Type::Size);
+        }
         Some(Type::TrackSize) => {
-            if let JsonValue::String(text) = &value
-                && crate::expr::valid_track_text(text)
-            {
-                return Ok(UiValue::from(text.as_str()));
+            if let JsonValue::String(text) = &value {
+                if crate::expr::valid_track_text(text) {
+                    return Ok(UiValue::from(text.as_str()));
+                }
+                return length_literal(&UiValue::from(text.as_str()))
+                    .map(UiValue::Length)
+                    .ok_or(ActionWireError::InvalidValue);
             }
-            return decode_length(value);
+            return decode_length(value, true);
         }
         _ => {}
     }
@@ -956,11 +1072,22 @@ fn decode_value(
         JsonValue::Number(value) => UiValue::F64(value),
         JsonValue::String(value) => UiValue::from(value.as_str()),
         JsonValue::Array(values) => {
-            let item = schema.and_then(ValueSchema::item);
+            let tag = values.first().and_then(|value| {
+                let JsonValue::Object(fields) = value else {
+                    return None;
+                };
+                let JsonValue::String(tag) = fields.get("$u64")? else {
+                    return None;
+                };
+                usize::try_from(canonical_u64(tag)?).ok()
+            });
             UiValue::List(
                 values
                     .into_iter()
-                    .map(|value| decode_value(value, item))
+                    .enumerate()
+                    .map(|(index, value)| {
+                        decode_value(value, schema.and_then(|schema| schema.item(index, tag)))
+                    })
                     .collect::<Result<_, _>>()?,
             )
         }
@@ -997,25 +1124,15 @@ fn decode_value(
     })
 }
 
-fn decode_length(value: JsonValue) -> Result<UiValue, ActionWireError> {
-    let length = match value {
+fn decode_length(value: JsonValue, allow_auto: bool) -> Result<UiValue, ActionWireError> {
+    let value = match value {
         JsonValue::Null => return Ok(UiValue::Null),
-        JsonValue::String(text) => {
-            return WireCodec::LengthText
-                .decode_action(&UiValue::from(text.as_str()))
-                .ok_or(ActionWireError::InvalidValue);
-        }
-        JsonValue::Integer(value) => {
-            let px = value as f32;
-            (px as i128 == i128::from(value)).then_some(Length::Px(px))
-        }
-        JsonValue::Number(value) => {
-            let px = value as f32;
-            (px.is_finite() && f64::from(px) == value).then_some(Length::Px(px))
-        }
-        _ => None,
+        JsonValue::String(text) => UiValue::from(text.as_str()),
+        JsonValue::Integer(value) => UiValue::I64(value),
+        JsonValue::Number(value) => UiValue::F64(value),
+        _ => return Err(ActionWireError::InvalidValue),
     };
-    length
+    ActionWireEnvelope::decode_length_payload(&value, allow_auto)
         .map(UiValue::Length)
         .ok_or(ActionWireError::InvalidValue)
 }
@@ -1029,6 +1146,19 @@ fn encode_value(
 ) -> Result<(), ActionWireError> {
     if depth >= MAX_WIRE_DEPTH {
         return Err(ActionWireError::InvalidValue);
+    }
+    if *value != UiValue::Null
+        && let Some(ty @ (Type::Size | Type::Scalar(_, ValueKind::Length))) =
+            schema.and_then(ValueSchema::ty)
+    {
+        let text = ActionWireEnvelope::decode_length_payload(value, *ty == Type::Size)
+            .and_then(length_text)
+            .ok_or(ActionWireError::InvalidValue)?;
+        quote(&text, output);
+        return Ok(());
+    }
+    if let Some(named) = schema.and_then(|schema| schema.name_ordinals(value)) {
+        return encode_value(&named, schema, output, depth, js_safe);
     }
     match value {
         UiValue::Null => output.push_str("null"),
@@ -1045,22 +1175,24 @@ fn encode_value(
         }
         UiValue::Str(value) => quote(value, output),
         UiValue::Length(length)
-            if matches!(
-                schema.and_then(ValueSchema::ty),
-                Some(Type::Size | Type::TrackSize | Type::Scalar(_, ValueKind::Length))
-            ) =>
+            if matches!(schema.and_then(ValueSchema::ty), Some(Type::TrackSize)) =>
         {
             let text = length_text(*length).ok_or(ActionWireError::InvalidValue)?;
             quote(&text, output);
         }
         UiValue::List(values) => {
-            let item = schema.and_then(ValueSchema::item);
             output.push('[');
             for (index, value) in values.iter().enumerate() {
                 if index != 0 {
                     output.push(',');
                 }
-                encode_value(value, item, output, depth + 1, js_safe)?;
+                encode_value(
+                    value,
+                    schema.and_then(|schema| schema.item(index, None)),
+                    output,
+                    depth + 1,
+                    js_safe,
+                )?;
             }
             output.push(']');
         }
@@ -1101,12 +1233,17 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::patch::test_support::{BlueprintFixture, arg, node, prop};
 
-    fn module(declarations: &str) -> Arc<CompiledModule> {
-        crate::parse_blueprint(&format!("@fret(1)\n{declarations}\ntemplate Main {{}}"))
-            .unwrap()
-            .compile(&[])
-            .unwrap()
+    fn module(types: Vec<crate::BlueprintNode>, actions: &[(&str, &str)]) -> Arc<CompiledModule> {
+        let fixture = BlueprintFixture::default();
+        let mut declarations = types;
+        declarations.extend(
+            actions
+                .iter()
+                .map(|&(name, ty)| fixture.typed(node("action", [arg(name)], []), ty)),
+        );
+        fixture.finish(declarations).compile(&[]).unwrap()
     }
 
     fn object<const N: usize>(fields: [(&str, UiValue); N]) -> UiValue {
@@ -1152,8 +1289,8 @@ mod tests {
     #[test]
     fn typed_maps_keep_business_keys_even_when_the_object_looks_like_an_unsigned_tag() {
         let module = module(
-            r#"action text_map(Map<String>) = "host.text"
-action int_map(Map<Int>) = "host.int""#,
+            vec![],
+            &[("host.text", "Map<String>"), ("host.int", "Map<Int>")],
         );
         for (action, payload, json) in [
             (
@@ -1211,10 +1348,20 @@ action int_map(Map<Int>) = "host.int""#,
 
     #[test]
     fn linked_wire_schema_reaches_maps_inside_records_lists_and_enum_payloads() {
+        let member = |name, ty| node("@member", [arg(name), prop("@type", ty)], []);
         let module = module(
-            "export struct Data { counts: Map<u64?>; metadata: Map<Value>; }\n\
-             export enum Update { Delta(List<Data>) }\n\
-             action update(Update)",
+            vec![
+                node(
+                    "@struct",
+                    [arg("Data")],
+                    [
+                        member("counts", "Map<u64?>"),
+                        member("metadata", "Map<Value>"),
+                    ],
+                ),
+                node("@enum", [arg("Update")], [member("Delta", "List<Data>")]),
+            ],
+            &[("update", "Update")],
         );
         let json = r#"{"action":"update","payload":{"value":{"Delta":[{"counts":{"$u64":{"$u64":"18446744073709551615"},"missing":null},"metadata":{"$u64":"01","dynamic":{"$u64":"0"}}}]}}}"#;
         let envelope = ActionWireEnvelope::from_json_with_schema(json, &module).unwrap();
@@ -1242,7 +1389,7 @@ action int_map(Map<Int>) = "host.int""#,
 
     #[test]
     fn only_canonical_unsigned_wrappers_are_valid_in_dynamic_and_unsigned_positions() {
-        let module = module("action dynamic(Value)\naction unsigned(u64?)");
+        let module = module(vec![], &[("dynamic", "Value"), ("unsigned", "u64?")]);
         for wrapped in [
             r#"{"$u64":"01"}"#,
             r#"{"$u64":"+1"}"#,
@@ -1312,8 +1459,6 @@ action int_map(Map<Int>) = "host.int""#,
     fn length_text_round_trips_every_portable_length_variant() {
         for (length, text) in [
             (Length::Auto, "auto"),
-            (Length::MinContent, "min-content"),
-            (Length::MaxContent, "max-content"),
             (Length::Px(10.25), "10.25px"),
             (Length::Percent(37.5), "37.5%"),
             (Length::Vw(3.0), "3vw"),
@@ -1321,8 +1466,6 @@ action int_map(Map<Int>) = "host.int""#,
             (Length::Vmin(3.0), "3vmin"),
             (Length::Vmax(3.0), "3vmax"),
             (Length::Rem(3.0), "3rem"),
-            (Length::SafeInset(SafeEdge::Top, 0.0), "safe-top+0"),
-            (Length::SafeInset(SafeEdge::InlineEnd, -0.5), "safe-end-0.5"),
         ] {
             let logical = UiValue::Length(length);
             let encoded =
@@ -1340,5 +1483,52 @@ action int_map(Map<Int>) = "host.int""#,
             )
             .is_none(),
         );
+        for (length, text) in [
+            (Length::MinContent, "min-content"),
+            (Length::MaxContent, "max-content"),
+            (Length::SafeInset(SafeEdge::Top, 0.0), "safe-top+0"),
+            (
+                Length::SafeInset(fret_core::layout::SafeEdge::Top, 2.0),
+                "safe-top+2",
+            ),
+            (
+                Length::SafeInset(fret_core::layout::SafeEdge::InlineEnd, -0.5),
+                "safe-end-0.5",
+            ),
+        ] {
+            let logical = UiValue::Length(length);
+            assert!(
+                ActionWireEnvelope::encode_payload_with_codec("length-text", logical.clone())
+                    .is_none()
+            );
+            assert!(
+                ActionWireEnvelope::decode_payload_with_codec("length-text", &logical).is_none()
+            );
+            assert!(
+                ActionWireEnvelope::decode_payload_with_codec("length-text", &UiValue::from(text))
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn layout_calculations_are_rejected_in_both_action_length_domains() {
+        const CALC: &str = "calc(25% + 12px)";
+        let mut style = fret_core::NodeStyle::default();
+        let length = style.calc_length(CALC).unwrap();
+        assert!(matches!(length, Length::Calc(_)));
+        let module = module(vec![], &[("length", "Length"), ("size", "Size")]);
+        for (action, allow_auto) in [("length", false), ("size", true)] {
+            let json = format!(r#"{{"action":"{action}","payload":{{"value":"{CALC}"}}}}"#);
+            assert!(ActionWireEnvelope::from_json_with_schema(&json, &module).is_err());
+            for value in [UiValue::from(CALC), UiValue::Length(length)] {
+                assert!(ActionWireEnvelope::decode_length_payload(&value, allow_auto).is_none());
+                let envelope = ActionWireEnvelope {
+                    action: action.into(),
+                    payload: ActionWirePayload::Payload(value),
+                };
+                assert!(envelope.to_json_with_schema(&module).is_err());
+            }
+        }
     }
 }

@@ -587,6 +587,15 @@ impl CompiledModule {
                 format!("unknown template `{template}`"),
             ));
         }
+        #[cfg(feature = "source")]
+        if self.bundle.is_some() {
+            let mut manifest = self.document_manifest();
+            let span = self.bundle_entries[template];
+            manifest
+                .templates
+                .retain(|entry| entry.name == template && entry.span == span);
+            return Ok(manifest);
+        }
         let root = self
             .templates
             .get(template)
@@ -598,6 +607,26 @@ impl CompiledModule {
 
     #[cfg(feature = "source")]
     pub(super) fn document_manifest(&self) -> BlueprintManifest {
+        if self.bundle.is_some() {
+            let mut manifest =
+                crate::blueprint::source_compile::document_capabilities(&self.source);
+            for (name, &span) in &self.bundle_entries {
+                if !manifest
+                    .templates
+                    .iter()
+                    .any(|entry| entry.name == *name && entry.span == span)
+                {
+                    manifest.templates.push(crate::blueprint::ManifestEntry {
+                        name: name.clone(),
+                        span,
+                        channel: None,
+                        instance_local: false,
+                        local_declaration: None,
+                    });
+                }
+            }
+            return manifest;
+        }
         let root = self.templates.get("Main").and_then(Template::index);
         self.describe(
             0..self.manifest.bodies.len(),
@@ -607,6 +636,10 @@ impl CompiledModule {
 
     /// Describes every compiled template, its default invocation, and all global declarations.
     pub fn manifest_all(&self) -> Result<BlueprintManifest, crate::BlueprintError> {
+        #[cfg(feature = "source")]
+        if self.bundle.is_some() {
+            return Ok(self.document_manifest());
+        }
         Ok(self.describe(0..self.manifest.bodies.len(), ManifestScope::Document))
     }
 

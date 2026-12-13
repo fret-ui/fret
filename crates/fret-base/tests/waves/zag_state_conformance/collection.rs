@@ -10,39 +10,37 @@ use super::Scene;
 
 fn mount(kind: &str, properties: &str, selected: Option<&str>) -> Scene {
     let opener = if kind == "select" {
-        "button @part(trigger)"
+        r#"button(key: "opener", w: 200px, h: 24px) as export part trigger"#
     } else {
-        "text_input @part(input)"
+        r#"text_input(key: "opener", w: 200px, h: 24px) as export part input"#
     };
     let source = format!(
         r#"@fret(1)
 extern selected: String?
 extern shown: Bool
 extern disable_birch: Bool
-template Main {{
+export component Main() {{
     col {{
-        {kind} {{
-            key: "collection"; width: 200px
-            value <=> selected
-            {properties}
-            {opener} {{ key: "opener"; width: 200px; height: 24px }}
-            col @part(content) {{
-                text("Disabled first") @part(option) {{ key: "first"; disabled: true; height: 24px }}
-                text("Aster") @part(option) {{ key: "aster"; height: 24px }}
-                text("Birch") @part(option) {{ key: "birch"; disabled: disable_birch; height: 24px }}
-                text("Cedar") @part(option) {{ key: "cedar"; height: 24px }}
-                text("Disabled last") @part(option) {{ key: "last"; disabled: true; height: 24px }}
+        {kind}(key: "collection", w: 200px, value <=> selected, {properties}) {{
+            {opener}
+            col as export part content {{
+                text("Disabled first", key: "first", disabled: true, h: 24px) as export part option
+                text("Aster", key: "aster", h: 24px) as export part option
+                text("Birch", key: "birch", disabled: disable_birch, h: 24px) as export part option
+                text("Cedar", key: "cedar", h: 24px) as export part option
+                text("Disabled last", key: "last", disabled: true, h: 24px) as export part option
             }}
         }}
-        button("Outside") {{ key: "outside"; width: 200px; height: 24px }}
+        button(key: "outside", value: "Outside", w: 200px, h: 24px)
     }}
 }}
 "#
     );
-    let mut values = vec![("shown", false.into()), ("disable_birch", false.into())];
-    if let Some(selected) = selected {
-        values.push(("selected", selected.into()));
-    }
+    let values = [
+        ("shown", false.into()),
+        ("disable_birch", false.into()),
+        ("selected", selected.map_or(UiValue::Null, UiValue::from)),
+    ];
     let mut scene = Scene::new(&source, &values);
     focus(&mut scene, "opener");
     advance(&mut scene, 1);
@@ -415,7 +413,7 @@ fn select_and_combobox_preserve_selection_when_the_selected_option_is_disabled()
 
 #[test]
 fn select_close_on_select_false_keeps_the_popup_open_through_selection_receipts() {
-    let mut scene = mount("select", "close-on-select: false", Some("aster"));
+    let mut scene = mount("select", "close_on_select: false", Some("aster"));
     press(&mut scene, KeyCode::Enter);
     assert_active(&scene, Some("aster"));
     press(&mut scene, KeyCode::Enter);
@@ -507,15 +505,15 @@ fn autocomplete_enter_and_confirm_keep_an_unedited_numeric_key() {
     for gamepad in [false, true] {
         let mut scene = Scene::new(
             r#"@fret(1)
-            extern selected: Value
-            template Main {
-                autocomplete { key: "collection"; value <=> selected
-                    text_input @part(input) { key: "opener"; width: 160px; height: 24px }
-                    col @part(content) {
-                        text("Cypress") @part(option) { item-key: 42; height: 24px }
-                    }
-                }
-            }
+extern selected: Int
+export component Main() {
+    autocomplete(key: "collection", value <=> selected) {
+        text_input(key: "opener", w: 160px, h: 24px) as export part input
+        col as export part content {
+            text("Cypress", item_key: 42, h: 24px) as export part option
+        }
+    }
+}
         "#,
             &[("selected", 42.into())],
         );
@@ -580,33 +578,34 @@ fn select_enter_and_confirm_commit_the_enabled_projected_highlight() {
 #[test]
 fn select_outside_press_swallows_first_click_and_respects_host_veto() {
     let build = |controlled: bool| {
-        let open_prop = if controlled { "open <=> shown" } else { "" };
+        let open_prop = if controlled { "open <=> shown," } else { "" };
         let source = format!(
             r#"@fret(1)
 extern selected: String?
 extern shown: Bool
-extern samples: Float
-template Main {{
-    row {{
-        gap: 16px
-        select {{
-            key: "collection"; width: 120px
-            value <=> selected
-            {open_prop}
-            button @part(trigger) {{ key: "opener"; width: 120px; height: 24px }}
-            col @part(content) {{
-                key: "popup"
-                text("Aster") @part(option) {{ key: "aster"; height: 24px }}
-                text("Birch") @part(option) {{ key: "birch"; height: 24px }}
-            }}
+extern samples: Number
+component Dropdown() wraps headless::Select {{
+    col(key: "collection", w: 120px, value <=> selected, {open_prop}) {{
+        row(key: "opener", w: 120px, h: 24px) as export part trigger {{
+            text("Choose", selectable: false)
         }}
-        drag_number {{
-            key: "samples_field"; width: 120px; height: 24px
-            value <=> samples; step: 1
-            text_input @part(input) {{ key: "samples_input"; width: 64px; height: 24px }}
-            button("+") @part(increase) {{ key: "samples_plus"; width: 32px; height: 24px }}
+        col(key: "popup", w: 120px) as export part content {{
+            text("Aster", item_key: "aster", h: 24px, selectable: false) as export part option
+            text("Birch", item_key: "birch", h: 24px, selectable: false) as export part option
         }}
-        button("Outside") {{ key: "outside"; width: 80px; height: 24px }}
+    }}
+}}
+component Samples() wraps headless::DragNumber {{
+    row(w: 120px, h: 24px, value <=> samples, step: 1) {{
+        text_input(w: 64px, h: 24px) as export part input
+        row(key: "samples_plus", w: 32px, h: 24px) as export part increase {{ text("+", selectable: false) }}
+    }}
+}}
+export component Main() {{
+    row(gap: 16px) {{
+        Dropdown
+        Samples
+        button(key: "outside", w: 80px, h: 24px) {{ text("Outside") }}
     }}
 }}
 "#
@@ -753,8 +752,38 @@ template Main {{
 
 #[test]
 fn managed_overlay_click_through_policies_match_control_roles() {
-    for kind in ["select", "combobox", "autocomplete"] {
-        let mut scene = mount(kind, "", Some("aster"));
+    for (kind, trigger) in [
+        (
+            "Select",
+            r#"row &opener(w: 100px, h: 24px) as export part trigger { text("Open", selectable: false) }"#,
+        ),
+        (
+            "Combobox",
+            "text_input &opener(w: 100px, h: 24px) as export part input",
+        ),
+        (
+            "Autocomplete",
+            "text_input &opener(w: 100px, h: 24px) as export part input",
+        ),
+    ] {
+        let source = r#"@fret(1)
+export component Main() wraps headless::KIND {
+    col {
+        TRIGGER
+        col(w: 100px) as export part content {
+            text("Aster", item_key: "aster", h: 24px, selectable: false) as export part option
+        }
+    }
+}
+"#
+        .replace("KIND", kind)
+        .replace("TRIGGER", trigger);
+        let mut scene = Scene::new(&source, &[]);
+        assert!(scene.tree.set_focus_in(
+            scene.mount.root(),
+            scene.mount.named_node("opener").unwrap()
+        ));
+        advance(&mut scene, 1);
         press(&mut scene, KeyCode::Arrow(NavDirection::Down));
         let layers: Vec<_> = scene
             .tree
@@ -775,11 +804,12 @@ fn managed_overlay_click_through_policies_match_control_roles() {
     let mut popover = Scene::new(
         r#"@fret(1)
 extern shown: Bool
-template Main {
-    popover {
-        key: "pop"; open <=> shown
-        button("Open") @part(trigger) { key: "trigger"; width: 100px; height: 24px }
-        col @part(content) { key: "content"; text("Body") }
+export component Main() wraps headless::Popover {
+    col(open <=> shown) {
+        row &opener(w: 100px, h: 24px) as export part trigger { text("Open", selectable: false) }
+        col(w: 100px) as export part content {
+            text("Body")
+        }
     }
 }
 "#,

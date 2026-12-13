@@ -1,0 +1,83 @@
+use super::*;
+use crate::{BlueprintEntry, PropExpr};
+use fret_core::NodeId;
+
+#[derive(Debug)]
+pub(super) struct Declaration {
+    name: &'static str,
+    entries: Arc<[BlueprintEntry]>,
+}
+
+impl Projection {
+    pub(super) fn record_declaration(
+        &mut self,
+        owner: &Owner,
+        track: &MotionTrack,
+        index: usize,
+        input: &Inputs<'_>,
+        node: &Retained,
+        tree: &mut vm::Scratch<'_>,
+    ) {
+        let name = if track.transition() {
+            "transition"
+        } else {
+            "animation"
+        };
+        let (bundle, _) = input.image();
+        let entries: SmallVec<[_; 8]> = owner
+            .directive_bindings(index)
+            .filter(|binding| {
+                binding.taint == TAINT_PUBLIC
+                    && bundle
+                        .dag(binding.dag)
+                        .is_some_and(|dag| dag.sources().next().is_none())
+            })
+            .filter_map(|binding| {
+                let (_, key) = bundle.string(binding.name)?.split_once(':')?;
+                let value = if name == "transition" && key == "prop" {
+                    UiValue::from(AnimProp::from_dot_hash(track.key)?.as_str())
+                } else {
+                    vm::evaluate_in_with(bundle, binding.dag, input, tree, |result, tree| {
+                        result.value().to_owned_value(tree, false).ok()
+                    })
+                    .ok()
+                    .flatten()?
+                };
+                Some(BlueprintEntry {
+                    name: (!key.is_empty()).then(|| key.into()),
+                    value: PropExpr::Literal(value),
+                    annotation: None,
+                    span: Default::default(),
+                })
+            })
+            .collect();
+        let entries =
+            node.motion
+                .as_ref()
+                .and_then(|previous| {
+                    previous.declarations.iter().find(|item| {
+                        item.name == name && item.entries.as_ref() == entries.as_slice()
+                    })
+                })
+                .map_or_else(
+                    || Arc::from(entries.into_vec()),
+                    |item| Arc::clone(&item.entries),
+                );
+        self.declarations.push(Declaration { name, entries });
+    }
+}
+
+impl super::super::MountedBundle {
+    pub(crate) fn style_declarations<'a>(
+        &'a self,
+        node: NodeId,
+        name: &'a str,
+    ) -> impl Iterator<Item = &'a [BlueprintEntry]> + 'a {
+        let name = name.strip_prefix('@').unwrap_or(name);
+        self.live_node_index(node)
+            .and_then(|index| self.nodes[index].motion.as_deref())
+            .into_iter()
+            .flat_map(|motion| &motion.declarations)
+            .filter_map(move |item| (item.name == name).then_some(item.entries.as_ref()))
+    }
+}

@@ -1,3 +1,5 @@
+use fret_core::behaviors::PanelPresence;
+
 use std::{collections::hash_map::Entry, time::Duration};
 
 use fret_core::{
@@ -141,9 +143,20 @@ struct FrozenSize {
     size: Length,
     original: [Length; 4],
     grow: f32,
+    slot: Option<fret_core::layout::AxisSizing>,
 }
 
 impl FrozenSize {
+    fn slot(
+        axis: Orientation,
+        style: &mut NodeStyle,
+    ) -> &mut Option<fret_core::layout::AxisSizing> {
+        match axis {
+            Orientation::Horizontal => &mut style.w,
+            Orientation::Vertical => &mut style.h,
+        }
+    }
+
     fn fields(axis: Orientation, style: &mut NodeStyle) -> [&mut Length; 4] {
         if axis == Orientation::Vertical {
             [
@@ -163,6 +176,14 @@ impl FrozenSize {
     }
 
     fn apply(&mut self, style: &mut NodeStyle, first: bool) {
+        let imposed = fret_core::layout::AxisSizing::Fixed(self.size);
+        let slot = Self::slot(self.axis, style);
+        if first || *slot != Some(imposed) {
+            self.slot = *slot;
+            if slot.is_some() {
+                *slot = Some(imposed);
+            }
+        }
         for (index, field) in Self::fields(self.axis, style).into_iter().enumerate() {
             let imposed = if index == 3 { Length::Auto } else { self.size };
             if first || *field != imposed {
@@ -176,6 +197,10 @@ impl FrozenSize {
     }
 
     fn restore(self, style: &mut NodeStyle) {
+        let slot = Self::slot(self.axis, style);
+        if *slot == Some(fret_core::layout::AxisSizing::Fixed(self.size)) {
+            *slot = self.slot;
+        }
         for (index, field) in Self::fields(self.axis, style).into_iter().enumerate() {
             let imposed = if index == 3 { Length::Auto } else { self.size };
             if *field == imposed {
@@ -261,6 +286,7 @@ impl Reveal {
             size: Length::Px(visible / factor),
             original: [Length::Auto; 4],
             grow: 0.0,
+            slot: None,
         };
         if let Ok(mut slot) = tree.node_mut(node) {
             let _ = slot.edit_style(|style| frozen.apply(style, true));
@@ -277,7 +303,21 @@ impl Reveal {
         let axis_index = usize::from(axis == Orientation::Vertical);
         tree.set_reveal_start_extent(node, axis_index, self.open_from.map(|(_, extent)| extent));
         tree.set_reveal_start_extent(node, 1 - axis_index, None);
-        tree.set_control_hidden(node, !self.open && !moving);
+        if let Some(owner) = tree
+            .occupant_id(node)
+            .filter(|owner| owner.epoch == self.occupant)
+        {
+            tree.set_panel_presence(
+                owner,
+                if self.open || moving {
+                    PanelPresence::InFlowReveal
+                } else {
+                    PanelPresence::Park {
+                        reserve_layout: false,
+                    }
+                },
+            );
+        }
         if let Ok(mut slot) = tree.node_mut(node) {
             if self
                 .frozen

@@ -1,15 +1,24 @@
 mod accessibility;
 
-use std::{collections::HashMap, fmt};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt,
+};
 
 use fret_base::BaseRuntime;
 use fret_core::{NodeId, NodeKind, UiTree, text::TextLayoutCache};
-use fret_data::{DataStore, UiBlueprint, patch::MountedBlueprint};
-use fret_render::{Color, Rect};
+use fret_data::{DataStore, UiBlueprint, patch::MountedBlueprint, runtime::FretBundle};
+use fret_render::{Color, DrawList, Rect};
+use fret_tooling::catalog::ProjectCatalog;
 use fret_tooling::oracle::{
     LayoutInput, LayoutIssueKind, LayoutPolicy, LayoutPosition, LayoutSource, OracleVerdict,
-    TextContrastInput, inspect_layout, inspect_layout_in_viewport, inspect_text_contrast,
+    TextContrastInput, TextContrastPaint, inspect_layout_with_file_uris, inspect_text_contrast,
     public_key,
+};
+use fret_tooling::syntax::{
+    BuiltinDirective,
+    ast::{self, AstNode as _},
+    decode_string_literal,
 };
 use serde::Serialize;
 
@@ -52,6 +61,10 @@ pub(super) struct LayoutNode {
 
 pub(super) struct LayoutFixture<'a> {
     pub blueprint: &'a UiBlueprint,
+    pub catalog: &'a ProjectCatalog,
+    pub file_uris: &'a BTreeMap<u32, &'a str>,
+    pub draw: &'a DrawList,
+    pub bundle: Option<&'a FretBundle>,
     pub root_font_size: f32,
     pub text_scale: f32,
     pub audit_bounds: Option<Rect>,
@@ -78,16 +91,20 @@ pub(super) fn collect_layout(
         root: mounted.root(),
         source: Some(source),
         text,
-        root_font_size: fixture.root_font_size,
-        scale_factor: report.fixture.scale,
         text_scale: fixture.text_scale,
         policy: LayoutPolicy::Preview,
     };
-    let inspection = match fixture.audit_bounds {
-        Some(bounds) => inspect_layout_in_viewport(layout, bounds),
-        None => inspect_layout(layout),
-    };
+    let inspection = inspect_layout_with_file_uris(layout, fixture.audit_bounds, fixture.file_uris);
     let contrast = fixture.audit_bounds.map(|viewport| {
+        let paint = TextContrastPaint::capture(
+            tree,
+            mounted.root(),
+            text,
+            fixture.draw,
+            report.fixture.scale,
+            viewport,
+            Color::TRANSPARENT,
+        );
         inspection
             .nodes
             .iter()
@@ -96,8 +113,9 @@ pub(super) fn collect_layout(
                     tree,
                     node: node.node,
                     source: Some(source),
+                    file_uris: fixture.file_uris,
                     viewport,
-                    backdrop: Color::TRANSPARENT,
+                    paint: &paint,
                     root_font_size: fixture.root_font_size,
                     high_contrast: fixture.high_contrast,
                 })
@@ -105,6 +123,10 @@ pub(super) fn collect_layout(
             .collect::<Vec<_>>()
     });
     report.phases.layout = Status::Passed;
+    let resources = Resources {
+        bundle: fixture.bundle,
+        materials: authored_materials(fixture.blueprint),
+    };
     let mut locations = HashMap::new();
     let mut paths = HashMap::new();
     for inspected in inspection.nodes {
@@ -138,7 +160,17 @@ pub(super) fn collect_layout(
             key: public_key(tree, node).map(str::to_owned),
             rect: inspected.bounds,
         };
-        host_limits(report, tree, store, mounted, base, node, &location);
+        host_limits(
+            report,
+            tree,
+            store,
+            mounted,
+            base,
+            fixture.catalog,
+            &resources,
+            node,
+            &location,
+        );
         report.layout.insert(
             location.path.clone(),
             LayoutNode {
@@ -188,12 +220,46 @@ pub(super) fn collect_layout(
     locations
 }
 
+struct Resources<'a> {
+    bundle: Option<&'a FretBundle>,
+    materials: HashMap<(u32, usize), String>,
+}
+
+fn authored_materials(blueprint: &UiBlueprint) -> HashMap<(u32, usize), String> {
+    let mut materials = HashMap::new();
+    for (file, snapshot) in blueprint.source_snapshots.iter().enumerate() {
+        let Some(module) = std::str::from_utf8(snapshot.bytes())
+            .ok()
+            .and_then(super::source_module)
+        else {
+            continue;
+        };
+        for node in module.syntax().descendants().filter_map(ast::Node::cast) {
+            let material = node.directives().find_map(|directive| {
+                (directive.builtin()? == BuiltinDirective::Material).then_some(())?;
+                let name = directive.payload()?.arguments().next()?.value()?;
+                decode_string_literal(name.syntax().text())
+            });
+            if let Some(material) = material {
+                materials.insert(
+                    (file as u32, node.syntax().range().start as usize),
+                    material,
+                );
+            }
+        }
+    }
+    materials
+}
+
+#[allow(clippy::too_many_arguments)]
 fn host_limits(
     report: &mut PreviewReport,
     tree: &UiTree,
     store: &DataStore,
     mounted: &MountedBlueprint,
     base: &BaseRuntime,
+    catalog: &ProjectCatalog,
+    resources: &Resources<'_>,
     node: NodeId,
     location: &NodeLocation,
 ) {
@@ -206,17 +272,36 @@ fn host_limits(
                 .unwrap_or(tag);
             report.limit(RUNTIME_PHASES, "host_slot", name, Some(location.clone()));
         }
-        if base.control(node).is_none()
-            && mounted
+        if base.control(node).is_none() {
+            let controller = if mounted
                 .module()
                 .custom_tags()
                 .iter()
                 .any(|spec| spec.tag == tag)
-        {
-            report.limit(RUNTIME_PHASES, "controller", tag, Some(location.clone()));
+            {
+                Some(tag)
+            } else {
+                mounted
+                    .wrapped_controller(node)
+                    .and_then(|name| catalog.controller_key_for(name))
+                    .or_else(|| catalog.tag_controller_key(tag))
+            };
+            if let Some(controller) = controller {
+                report.limit(
+                    RUNTIME_PHASES,
+                    "controller",
+                    controller,
+                    Some(location.clone()),
+                );
+            }
         }
     }
-    match tree.kind(node) {
+    let asset_path = authored_texture_path(resources, mounted, store, node);
+    if let Some(path) = asset_path {
+        report.limit(PIXEL_PHASE, "texture", path, Some(location.clone()));
+    }
+    let kind = tree.kind(node);
+    match kind {
         Some(NodeKind::RenderSlot { id }) => report.limit(
             PIXEL_PHASE,
             "render_slot",
@@ -229,36 +314,56 @@ fn host_limits(
             material.0.to_string(),
             Some(location.clone()),
         ),
-        Some(NodeKind::Sprite { texture, .. }) => {
-            texture_limit(report, tree, store, mounted, node, location, Some(*texture))
+        Some(NodeKind::Sprite { texture, .. }) if asset_path.is_none() => {
+            texture_limit(report, tree, node, location, Some(*texture));
         }
         Some(NodeKind::Viewport { texture, .. }) => {
-            texture_limit(report, tree, store, mounted, node, location, *texture)
+            texture_limit(report, tree, node, location, *texture);
+        }
+        Some(NodeKind::Box) => {
+            if let Some(span) = mounted.source_span(node)
+                && let Some(material) = resources.materials.get(&(span.file_id, span.start))
+            {
+                report.limit(PIXEL_PHASE, "material", material, Some(location.clone()));
+            }
         }
         _ => {}
     }
 }
 
+fn authored_texture_path<'a>(
+    resources: &Resources<'a>,
+    mounted: &MountedBlueprint,
+    store: &DataStore,
+    node: NodeId,
+) -> Option<&'a str> {
+    let bundle = resources.bundle?;
+    let properties: &[&str] = match mounted.tag(node)? {
+        "image" => &["src", "image"],
+        "icon" => &["icon"],
+        _ => return None,
+    };
+    let id = properties
+        .iter()
+        .find_map(|name| mounted.active_prop(store, node, name)?.as_u64())?;
+    bundle.string(bundle.asset(u32::try_from(id).ok()?)?.path_id)
+}
+
 fn texture_limit(
     report: &mut PreviewReport,
     tree: &UiTree,
-    store: &DataStore,
-    mounted: &MountedBlueprint,
     node: NodeId,
     location: &NodeLocation,
     texture: Option<fret_render::TextureId>,
 ) {
     let resource = tree.texture_resource(node);
     let texture = resource.map_or(texture, |resource| resource.effective_texture(texture));
-    let name = mounted
-        .asset_uri(store, node, "texture")
-        .map(str::to_owned)
-        .or_else(|| {
-            texture
-                .filter(|texture| texture.0 != 0)
-                .map(|texture| texture.0.to_string())
-        });
-    if let Some(name) = name {
-        report.limit(PIXEL_PHASE, "texture", name, Some(location.clone()));
+    if let Some(texture) = texture.filter(|texture| texture.0 != 0) {
+        report.limit(
+            PIXEL_PHASE,
+            "texture",
+            texture.0.to_string(),
+            Some(location.clone()),
+        );
     }
 }

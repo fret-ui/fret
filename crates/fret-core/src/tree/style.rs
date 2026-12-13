@@ -2,12 +2,13 @@
 
 use bitflags::bitflags;
 use fret_render::{
-    BlendMode, BorderWidths, ClipPolygon, Color, Corners, Isolation, MAX_CLIP_POLYGON_VERTICES,
-    QuadDecoration, Rect,
+    BlendMode, BorderColors, BorderWidths, ClipPolygon, Color, Corners, Isolation,
+    MAX_CLIP_POLYGON_VERTICES, QuadDecoration, Rect, TextureSampling,
 };
 use slotmap::SparseSecondaryMap;
 
 use crate::input::TouchAction;
+use crate::layout::SizingSlots;
 use crate::layout::{
     AlignContent, AlignItems, AlignSelf, CalcId, CalcLengths, Direction, Display, EdgeInsets,
     FlexDirection, FlexWrap, GridAutoFlow, GridPlacement, GridTrack, InlineEdgePrecedence,
@@ -15,10 +16,11 @@ use crate::layout::{
     OverflowAnchor, OverscrollBehavior, Position, ScrollMode, TrackSize, parse_auto_tracks,
     parse_grid_placement, parse_grid_tracks,
 };
+use crate::runtime::{AxisSizing, ContainerTopology, DisplayMode, LayoutAxis};
 
 use super::{
     CursorIcon, DenseColumn, Dirty, FocusMode, NodeId, NodeMap, PAINT_A11Y, PAINT_HIT,
-    PointerFilter, STYLE_LAYOUT, UiTree, UiValue, release_column, update, update_sparse,
+    PointerFilter, STYLE_LAYOUT, TreeError, UiTree, UiValue, release_column, update, update_sparse,
 };
 
 mod decoration;
@@ -118,7 +120,7 @@ macro_rules! store_cold {
 macro_rules! style_columns {
     ($value:ident, $length:ident;
      flags { $($(#[$bdoc:meta])* $bfield:ident: $bit:ident [$bdirty:expr] => $bname:literal $(|| $bderived:ident)?,)+ }
-     dense { $($column:ident: $row:ident as $storage:ident $([ $bits:ident ])? {
+     dense { $($column:ident: $row:ident as $storage:ident $([ $bits:ident $qdisplay:ident ])? {
         $($(#[$doc:meta])* $field:ident: $ty:ty [$dirty:expr] = $default:expr
             $(=> $name:pat => $read:expr)?,)+
      })+ }
@@ -132,6 +134,10 @@ macro_rules! style_columns {
         pub struct NodeStyle {
             /// Authored focus admission policy. A control may override it while mounted.
             pub focus_mode: FocusMode,
+            /// Single-slot width. `None` uses the legacy fields or the topology's automatic default.
+            pub w: Option<AxisSizing>,
+            /// Single-slot height. `None` uses the legacy fields or the topology's automatic default.
+            pub h: Option<AxisSizing>,
             $($(#[$bdoc])* pub $bfield: bool,)+
             $($($(#[$doc])* pub $field: $ty,)+)+
             $($(#[$sdoc])* pub $sfield: $sty,)+
@@ -153,6 +159,8 @@ macro_rules! style_columns {
             fn default() -> Self {
                 Self {
                     focus_mode: FocusMode::None,
+                    w: None,
+                    h: None,
                     $($bfield: false,)+
                     $($($field: $default,)+)+
                     $($sfield: $sdefault,)+
@@ -169,7 +177,7 @@ macro_rules! style_columns {
 
         $(
             #[derive(Debug, Clone, Copy)]
-            pub(crate) struct $row { $($bits: NodeBits,)? $(pub(crate) $field: $ty,)+ }
+            pub(crate) struct $row { $($bits: NodeBits, $qdisplay: Option<DisplayMode>,)? $(pub(crate) $field: $ty,)+ }
         )+
 
         impl NodeFlags {
@@ -178,7 +186,7 @@ macro_rules! style_columns {
             })+
         }
 
-        #[allow(non_camel_case_types)]
+        #[expect(non_camel_case_types, reason = "Each generated variant matches its column name")]
         #[derive(Clone, Copy)]
         #[repr(u8)]
         enum Cold { $($scolumn,)+ $($ocolumn,)+ grid, calcs, cursors }
@@ -187,6 +195,9 @@ macro_rules! style_columns {
         pub(crate) struct StyleColumns {
             $(pub(crate) $column: $storage<$row>,)+
             presence_bits: DenseColumn<u64>,
+            pub(crate) sizing: SizingSlots,
+            pub(crate) control_widths: Column<f32>,
+            nodes_with_topology_or_sizing: usize,
             $(pub(crate) $scolumn: Column<$sty>,)+
             $(pub(crate) $ocolumn: Column<$oty>,)+
             pub(crate) grid: Column<GridStyle>,
@@ -291,19 +302,26 @@ macro_rules! style_columns {
                 $(release_column(record, concat!("styles.", stringify!($scolumn)), self.$scolumn);)+
                 $(release_column(record, concat!("styles.", stringify!($ocolumn)), self.$ocolumn);)+
                 release_column(record, "styles.presence_bits", self.presence_bits);
+                self.sizing.release_heap_columns(record);
+                release_column(record, "styles.control_widths", self.control_widths);
                 release_column(record, "styles.grid", self.grid);
                 release_column(record, "styles.calcs", self.calcs);
                 release_column(record, "styles.cursors", self.cursors);
             }
 
             pub(crate) fn box_clip_path(&self, id: NodeId) -> Option<&ClipPath> {
-                (self.flags[id].display != Display::Contents)
+                (self.flags[id].display() != Display::Contents)
                     .then(|| self.clip_path(id))
                     .flatten()
             }
 
+            pub(crate) fn has_topology_or_axis_sizing(&self) -> bool {
+                self.nodes_with_topology_or_sizing != 0 || !self.control_widths.is_empty()
+            }
+
             pub(super) fn insert(&mut self, id: NodeId, style: NodeStyle) {
-                $(self.$column.insert(id, $row { $($bits: NodeBits::empty(),)? $($field: style.$field,)+ });)+
+                self.nodes_with_topology_or_sizing += usize::from(style.topology.is_some() || style.w.is_some() || style.h.is_some());
+                $(self.$column.insert(id, $row { $($bits: NodeBits::empty(), $qdisplay: None,)? $($field: style.$field,)+ });)+
                 self.presence_bits.insert(id, 0);
                 self.write_bits(id, &style);
                 self.write_cold(id, style);
@@ -316,6 +334,9 @@ macro_rules! style_columns {
                 if Cold::grid.present(bits) { self.grid.remove(id); }
                 if Cold::calcs.present(bits) { self.calcs.remove(id); }
                 if Cold::cursors.present(bits) { self.cursors.remove(id); }
+                self.nodes_with_topology_or_sizing -= usize::from(self.flags[id].topology.is_some() || self.sizing.get(id) != [None; 2]);
+                self.sizing.set(id, [None; 2]);
+                self.control_widths.remove(id);
                 self.flags.remove(id);
             }
 
@@ -323,7 +344,10 @@ macro_rules! style_columns {
                 self.flags.get(id)?;
                 $(let $column = &self.$column[id];)+
                 let grid = self.grid_style(id);
+                let [w, h] = self.sizing.get(id);
                 Some(NodeStyle {
+                    w,
+                    h,
                     focus_mode: self.flags[id].focus_mode(),
                     $($bfield: self.flags[id].bits.contains(NodeBits::$bit),)+
                     $($($field: $column.$field,)+)+
@@ -339,6 +363,8 @@ macro_rules! style_columns {
             }
 
             pub(super) fn replace(&mut self, id: NodeId, style: NodeStyle) -> Dirty {
+                self.nodes_with_topology_or_sizing += usize::from(style.topology.is_some() || style.w.is_some() || style.h.is_some());
+                self.nodes_with_topology_or_sizing -= usize::from(self.flags[id].topology.is_some() || self.sizing.get(id) != [None; 2]);
                 let mut flags = self.write_bits(id, &style);
                 $(let current = &mut self.$column[id];
                     $(if update(&mut current.$field, style.$field) { flags |= $dirty; })+
@@ -360,6 +386,7 @@ macro_rules! style_columns {
             fn write_cold(&mut self, id: NodeId, style: NodeStyle) -> Dirty {
                 let mut flags = Dirty::empty();
                 let style = style.normalized();
+                if self.sizing.set(id, [style.w, style.h]) { flags |= STYLE_LAYOUT; }
                 $(if store_cold!(self, id, $scolumn, (style.$sfield != $sdefault).then_some(style.$sfield)) { flags |= $sdirty; })+
                 $(if store_cold!(self, id, $ocolumn, style.$ofield) { flags |= $odirty; })+
                 self.flags[id].bits.set(NodeBits::SCROLL_DISABLED, style.scroll_mode == ScrollMode::Never);
@@ -618,10 +645,14 @@ style_columns! {
         stop_scroll: STOP_SCROLL [Dirty::HIT] => "stop-scroll",
     }
     dense {
-      flags: NodeFlags as NodeMap [bits] {
+      flags: NodeFlags as NodeMap [bits query_display] {
         /// Determines whether the node generates a box and how it lays out children.
         display: Display [Dirty::ALL] = Display::default() => "display" =>
             parse_enum!(v, Display, "none" => None, "flex" => Flex, "grid" => Grid, "contents" => Contents),
+        /// Explicit container topology. When omitted, existing flex and grid styles retain their behavior.
+        topology: Option<ContainerTopology> [STYLE_LAYOUT] = None,
+        /// Box generation independently of the selected topology.
+        display_mode: DisplayMode [Dirty::ALL] = DisplayMode::Auto,
         /// Clipping and scrolling policy along the horizontal axis.
         overflow_x: Overflow [Dirty::ALL] = Overflow::Visible => "overflow-x" => read_overflow(v)?,
         /// Clipping and scrolling policy along the vertical axis.
@@ -670,6 +701,8 @@ style_columns! {
         flex_direction: FlexDirection [STYLE_LAYOUT] = FlexDirection::default() => "flex-direction" =>
             parse_enum!(v, FlexDirection, "row" => Row, "column" => Column,
                 "row-reverse" => RowReverse, "column-reverse" => ColumnReverse),
+        /// Main axis of a wrapping `Flow` container.
+        flow_axis: LayoutAxis [STYLE_LAYOUT] = LayoutAxis::X,
         /// Share of extra main-axis space the flex item can take.
         flex_grow: f32 [STYLE_LAYOUT] = 0.0 => "flex-grow" => v.pixel_scalar()?,
         /// Weight for contracting the flex item when main-axis space is short.
@@ -731,6 +764,21 @@ style_columns! {
         border_width_overrides in border_widths: [Option<f32>; 4] [STYLE_LAYOUT] = [None; 4],
         /// Logical border widths, in start and end order.
         border_inline_widths in border_inline_widths: [Option<f32>; 2] [STYLE_LAYOUT] = [None; 2],
+        /// Physical border color overrides, in left, right, top, bottom order.
+        border_color_overrides in border_colors: [Option<Color>; 4] [Dirty::PAINT] = [None; 4],
+        /// Logical border color overrides, in start and end order.
+        border_inline_colors in border_inline_colors: [Option<Color>; 2] [Dirty::PAINT] = [None; 2],
+        /// Filtering override for sprite and viewport textures.
+        texture_sampling in texture_samplings: TextureSampling [Dirty::PAINT] = TextureSampling::Linear => "sampling" =>
+            parse_enum!(v, TextureSampling, "linear" => Linear, "nearest" => Nearest),
+        /// Allows pixel alignment or preserves fractional edges throughout the painted subtree.
+        pixel_snap in pixel_snaps: Option<bool> [Dirty::PAINT] = None => "pixel-snap" =>
+            match (v, v.as_str()) {
+                (UiValue::Bool(value), _) => Some(*value),
+                (_, Some("auto")) => None,
+                (_, Some("none")) => Some(false),
+                _ => return None,
+            },
         /// Logical corner radii, in top-start, top-end, bottom-end, bottom-start order.
         logical_corners in logical_corners: [Option<f32>; 4] [PAINT_HIT] = [None; 4],
         /// Cascade precedence mask (per top/bottom row) where physical corner radii beat logical ones.
@@ -741,8 +789,10 @@ style_columns! {
         padding in padding: EdgeInsets [STYLE_LAYOUT] = EdgeInsets::ZERO,
         /// Space outside the border box.
         margin in margin: EdgeInsets [STYLE_LAYOUT] = EdgeInsets::ZERO,
-        /// Cascade precedence for the horizontal edges of padding, margin, inset, and border, respectively.
+        /// Cascade precedence for the horizontal edges of padding, margin, inset, and border width, respectively.
         inline_edge_precedence in edge_precedence: [InlineEdgePrecedence; 4] [STYLE_LAYOUT] = [InlineEdgePrecedence::default(); 4],
+        /// Independent cascade precedence for horizontal border color overrides (start/end vs left/right).
+        border_color_edge_precedence in border_color_precedence: InlineEdgePrecedence [Dirty::PAINT] = InlineEdgePrecedence::default(),
         /// Expands the node's pointer target in local coordinates without affecting layout or paint.
         hit_slop in hit_slops: EdgeInsets [Dirty::HIT] = EdgeInsets::ZERO => "hit-slop" => EdgeInsets::all(read_length()?),
         /// Insets the scroll target region used when revealing content.
@@ -753,6 +803,10 @@ style_columns! {
         backdrop_blur in backdrop_blurs: f32 [Dirty::PAINT] = 0.0 => "backdrop-blur" => v.pixel_scalar()?,
     }
     optional {
+        /// Relative offset along the effective stack or frame parent's inline axis.
+        offset_x in offsets_x: Length [STYLE_LAYOUT] => "offset-x" => read_length(),
+        /// Relative offset along the effective stack or frame parent's block axis.
+        offset_y in offsets_y: Length [STYLE_LAYOUT] => "offset-y" => read_length(),
         /// Row start and end placement in the parent grid.
         grid_row in grid_rows: Line<GridPlacement<String>> [STYLE_LAYOUT] => "grid-row" => read_grid_placement(v)?,
         /// Column start and end placement in the parent grid.
@@ -785,7 +839,29 @@ style_columns! {
     }
 }
 
+fn effective_display(
+    legacy: Display,
+    mode: DisplayMode,
+    topology: Option<ContainerTopology>,
+) -> Display {
+    match (legacy, mode, topology) {
+        (Display::None, _, _) | (_, DisplayMode::None, _) => Display::None,
+        (_, DisplayMode::Contents, _) => Display::Contents,
+        (
+            _,
+            DisplayMode::Auto,
+            Some(ContainerTopology::Grid | ContainerTopology::Stack | ContainerTopology::Frame),
+        ) => Display::Grid,
+        (_, DisplayMode::Auto, Some(_)) => Display::Flex,
+        (legacy, DisplayMode::Auto, None) => legacy,
+    }
+}
+
 impl NodeStyle {
+    fn effective_display(&self) -> Display {
+        effective_display(self.display, self.display_mode, self.topology)
+    }
+
     /// Configures a style value before attaching it to a node.
     pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
         edit(&mut self);
@@ -794,7 +870,7 @@ impl NodeStyle {
 
     /// Reports whether explicit clipping, reveal, or overflow clips inline descendants.
     pub fn clips_children(&self) -> bool {
-        self.display != Display::Contents
+        self.effective_display() != Display::Contents
             && (self.reveal_width.is_some()
                 || self.reveal_height.is_some()
                 || clip_axes(self.clip_children, [self.overflow_x, self.overflow_y])
@@ -803,7 +879,7 @@ impl NodeStyle {
 
     /// Reports whether this style admits routed scrolling on either axis.
     pub fn scrolls(&self) -> bool {
-        self.display != Display::Contents
+        self.effective_display() != Display::Contents
             && self.scroll_mode != ScrollMode::Never
             && [self.overflow_x, self.overflow_y]
                 .iter()
@@ -830,6 +906,18 @@ impl NodeStyle {
 }
 
 impl NodeFlags {
+    pub(crate) fn display(self) -> Display {
+        self.display_for_query(self.query_display)
+    }
+
+    pub(crate) fn display_for_query(self, query: Option<DisplayMode>) -> Display {
+        effective_display(
+            self.display,
+            query.unwrap_or(self.display_mode),
+            self.topology,
+        )
+    }
+
     pub(crate) fn aria_hidden(self) -> bool {
         self.bits.contains(NodeBits::ARIA_HIDDEN)
     }
@@ -871,7 +959,7 @@ impl NodeFlags {
     }
 
     pub(crate) fn clip_axes(self) -> [bool; 2] {
-        if self.display == Display::Contents {
+        if self.display() == Display::Contents {
             return [false; 2];
         }
         clip_axes(self.clip_children(), [self.overflow_x, self.overflow_y])
@@ -884,7 +972,7 @@ impl NodeFlags {
     pub(crate) fn scroll_axes(self) -> [bool; 2] {
         [self.overflow_x, self.overflow_y].map(|overflow| {
             matches!(overflow, Overflow::Scroll | Overflow::Auto)
-                && self.display != Display::Contents
+                && self.display() != Display::Contents
                 && !self.bits.contains(NodeBits::SCROLL_DISABLED)
         })
     }
@@ -892,7 +980,7 @@ impl NodeFlags {
     pub(crate) fn auto_scroll_axes(self) -> [bool; 2] {
         [self.overflow_x, self.overflow_y].map(|overflow| {
             overflow == Overflow::Auto
-                && self.display != Display::Contents
+                && self.display() != Display::Contents
                 && !self.bits.contains(NodeBits::SCROLL_DISABLED)
         })
     }
@@ -903,6 +991,26 @@ fn clip_axes(clip: bool, overflow: [Overflow; 2]) -> [bool; 2] {
 }
 
 impl UiTree {
+    /// Returns the node's texture filtering policy, defaulting to the registered sampler.
+    pub fn texture_sampling(&self, id: NodeId) -> TextureSampling {
+        self.styles
+            .texture_sampling(id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_texture_sampling(
+        &mut self,
+        id: NodeId,
+        sampling: TextureSampling,
+    ) -> Result<(), TreeError> {
+        self.kind(id).ok_or(TreeError::MissingNode)?;
+        if self.styles.set_texture_sampling(id, sampling) {
+            self.mark_dirty(id, Dirty::PAINT);
+        }
+        Ok(())
+    }
+
     /// Whether the retained overflow and reveal settings clip the node's children.
     pub fn node_clips_children(&self, id: NodeId) -> bool {
         self.clip_axes(id).contains(&true)
@@ -936,6 +1044,8 @@ impl UiTree {
 #[derive(PartialEq)]
 pub(super) struct StyleKeys {
     pub(super) order: (Display, i32, [bool; 2]),
+    pub(super) focus_mode: FocusMode,
+    pub(super) foreground: Color,
     pub(super) hit: (
         PointerFilter,
         Corners,
@@ -946,6 +1056,10 @@ pub(super) struct StyleKeys {
 }
 
 impl StyleColumns {
+    pub(crate) fn set_query_display(&mut self, id: NodeId, display: Option<DisplayMode>) -> bool {
+        update(&mut self.flags[id].query_display, display)
+    }
+
     fn get_cold<'a, T>(&self, bit: Cold, column: &'a Column<T>, id: NodeId) -> Option<&'a T> {
         bit.present(*self.presence_bits.get(id)?)
             .then(|| column.get(id))
@@ -1000,7 +1114,9 @@ impl StyleColumns {
     pub(super) fn keys(&self, id: NodeId, direction: Direction) -> StyleKeys {
         let flags = self.flags[id];
         StyleKeys {
-            order: (flags.display, flags.z_index, self.clip_axes(id)),
+            order: (flags.display(), flags.z_index, self.clip_axes(id)),
+            focus_mode: flags.focus_mode(),
+            foreground: self.visual[id].text_color,
             hit: (
                 flags.pointer_filter,
                 self.resolved_corners(id, direction),
@@ -1058,6 +1174,58 @@ impl StyleColumns {
             .unwrap_or_else(|| self.layout_border(id, direction))
     }
 
+    pub(crate) fn has_border_color_overrides(&self, id: NodeId) -> bool {
+        self.border_color_overrides(id).is_some() || self.border_inline_colors(id).is_some()
+    }
+
+    pub(crate) fn resolved_border_colors(
+        &self,
+        id: NodeId,
+        direction: Direction,
+    ) -> Option<BorderColors> {
+        let physical = self.border_color_overrides(id);
+        let inline = self.border_inline_colors(id);
+        if physical.is_none() && inline.is_none() {
+            return self
+                .decoration(id)
+                .and_then(|decoration| decoration.border_colors);
+        }
+        let mut colors = physical.copied().unwrap_or_default();
+        if let Some(&inline) = inline {
+            let precedence = self
+                .border_color_edge_precedence(id)
+                .copied()
+                .unwrap_or_default();
+            precedence.resolve_overrides(&mut colors, inline, direction);
+        }
+        let [left, right, top, bottom] =
+            colors.map(|color| color.unwrap_or(self.visual[id].border_color));
+        Some(BorderColors {
+            left,
+            right,
+            top,
+            bottom,
+        })
+    }
+
+    pub(crate) fn border_edge_precedence(&self, id: NodeId) -> InlineEdgePrecedence {
+        self.inline_edge_precedence(id)
+            .map_or_else(InlineEdgePrecedence::default, |orders| orders[3])
+    }
+
+    pub(crate) fn preserves_pixel_edges(&self, id: NodeId) -> bool {
+        self.pixel_snap(id) == Some(&Some(false))
+    }
+
+    fn set_texture_sampling(&mut self, id: NodeId, sampling: TextureSampling) -> bool {
+        store_cold!(
+            self,
+            id,
+            texture_samplings,
+            (sampling != TextureSampling::Linear).then_some(sampling)
+        )
+    }
+
     pub(crate) fn resolved_corners(&self, id: NodeId, direction: Direction) -> Corners {
         let corners = self.visual[id].corners;
         let Some(&logical) = self.logical_corners(id) else {
@@ -1106,7 +1274,7 @@ impl StyleColumns {
 
     pub(crate) fn clip_axes(&self, id: NodeId) -> [bool; 2] {
         let flags = self.flags[id];
-        if flags.display == Display::Contents {
+        if flags.display() == Display::Contents {
             return [false; 2];
         }
         let [x, y] = flags.clip_axes();
@@ -1142,9 +1310,21 @@ impl StyleColumns {
             ] {
                 add(length);
             }
-            for length in [&self.flex_bases, &self.row_gaps, &self.column_gaps]
+            self.sizing
+                .get(id)
                 .into_iter()
-                .filter_map(|map| map.get(id))
+                .flatten()
+                .flat_map(AxisSizing::lengths)
+                .for_each(&mut add);
+            for length in [
+                &self.offsets_x,
+                &self.offsets_y,
+                &self.flex_bases,
+                &self.row_gaps,
+                &self.column_gaps,
+            ]
+            .into_iter()
+            .filter_map(|map| map.get(id))
             {
                 add(*length);
             }
@@ -1347,7 +1527,7 @@ fn read_cursor(value: &UiValue) -> Option<Option<CursorIcon>> {
     if *value == UiValue::Null || value.as_str() == Some("auto") {
         return Some(None);
     }
-    Some(Some(CursorIcon::from_css_name(value.as_str()?)?))
+    Some(Some(CursorIcon::from_name(value.as_str()?)?))
 }
 
 enum LayoutEdge {

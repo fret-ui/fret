@@ -15,23 +15,21 @@ extern locked: Bool
 extern replace_button: Bool
 extern remote_count: Number?
 state local_count: Number = 2.0
-template Main {
+export component Main() {
     col {
-        drag_number { key: "number"; min: 0; max: 5; step: 1
-            read-only: locked; disabled: blocked
-            @VALUE@
+        drag_number(key: "number", min: 0, max: 5, step: 1, read_only: locked, disabled: blocked, @VALUE@) {
             row {
-                button @part(decrease) { key: "decrease"; width: 30px; height: 30px }
-                text_input @part(input) { width: 130px; height: 30px }
+                button(key: "decrease", w: 30px, h: 30px) as export part decrease
+                text_input(w: 130px, h: 30px) as export part input
                 if (!replace_button) {
-                    button @part(increase) { key: "increase"; width: 30px; height: 30px }
+                    button(key: "increase", w: 30px, h: 30px) as export part increase
                 }
                 if (replace_button) {
-                    button @part(increase) { key: "replacement"; width: 30px; height: 30px }
+                    button(key: "replacement", w: 30px, h: 30px) as export part increase
                 }
             }
         }
-        button { key: "outside"; width: 100px; height: 30px }
+        button(key: "outside", w: 100px, h: 30px)
     }
 }
 "#;
@@ -43,6 +41,7 @@ fn number_scene(value: &str) -> Scene {
             ("blocked", false.into()),
             ("locked", false.into()),
             ("replace_button", false.into()),
+            ("remote_count", UiValue::Null),
         ],
     )
 }
@@ -81,25 +80,85 @@ fn assert_parked(scene: &Scene, ms: u64) {
 }
 
 #[test]
+fn drag_number_fill_survives_authored_style_publication() {
+    use fret_base::UiSurfaceRuntime;
+    use fret_core::{layout::ViewportMetrics, paint::PaintCache, text::TextLayoutCache};
+    use fret_data::frame::{SurfaceFrame, SurfaceFrameInput};
+    use fret_render::{Color, DrawList};
+
+    let mut scene = Scene::new(
+        r##"@fret(1)
+tokens Palette { fill: Color = #000000 }
+theme contrast for Palette { fill = #ffffff }
+extern high_contrast: Bool
+extern amount: Number
+export component Main() {
+    drag_number(value <=> amount, min: 0, max: 100)
+        @theme(apply: high_contrast ? contrast : Palette) {
+        stack(w: 120px, h: 30px) {
+            frame(key: "fill", h: 2px, anchor: .bottom_start, bg: $Palette.fill) as part fill {}
+            text_input(w: .fill) as part input
+        }
+    }
+}
+"##,
+        &[("high_contrast", false.into()), ("amount", 100.0.into())],
+    );
+    let fill = scene.node("fill");
+    let contrast = scene.store.path("high_contrast");
+    let amount = scene.store.path("amount");
+    let (mut text, mut paint_cache, mut draw_list) =
+        (TextLayoutCache::new(), PaintCache::new(), DrawList::new());
+    let input = SurfaceFrameInput::new(
+        scene.mount.root(),
+        ViewportMetrics::new([320.0, 240.0]),
+        1.0,
+        0.0,
+    );
+    for (width, color) in [
+        (120.0, Color::BLACK),
+        (120.0, Color::WHITE),
+        (30.0, Color::WHITE),
+    ] {
+        UiSurfaceRuntime::new(
+            SurfaceFrame {
+                tree: &mut scene.tree,
+                store: &mut scene.store,
+                text: &mut text,
+                paint_cache: &mut paint_cache,
+                draw_list: &mut draw_list,
+            },
+            &mut scene.base,
+        )
+        .step(input, [&mut scene.mount])
+        .unwrap();
+        assert_eq!(scene.node("fill"), fill);
+        assert_eq!(scene.tree.bounds(fill).unwrap().width, width);
+        assert_eq!(scene.tree.style(fill).unwrap().background, color);
+        if color == Color::BLACK {
+            assert!(scene.store.set(contrast, true.into()));
+        } else if width == 120.0 {
+            assert!(scene.store.set(amount, 25.0.into()));
+        }
+    }
+}
+
+#[test]
 fn drag_number_ctrl_arrows_snap_and_each_key_commits_once() {
-    let source = NUMBER
-        .replace("@VALUE@", "value <=> remote_count; snap-step: 5")
-        .replace("max: 5", "max: 30")
-        .replace("@part(input) {", "@part(input) { key: \"editor\";");
+    let source = r#"@fret(1)
+extern remote_count: Number
+export component Main() wraps headless::DragNumber {
+    row(value <=> remote_count, soft_min: 0, soft_max: 30, step: 1, snap_step: 5) {
+        text_input(key: "editor", w: 130px, h: 30px) as export part input
+    }
+}
+"#;
     for (direction, ctrl, expected) in [
         (NavDirection::Up, false, 13.4),
         (NavDirection::Up, true, 15.0),
         (NavDirection::Down, true, 10.0),
     ] {
-        let mut scene = Scene::new(
-            &source,
-            &[
-                ("blocked", false.into()),
-                ("locked", false.into()),
-                ("replace_button", false.into()),
-                ("remote_count", 12.4.into()),
-            ],
-        );
+        let mut scene = Scene::new(source, &[("remote_count", 12.4.into())]);
         let editor = scene.node("editor");
         let path = scene.store.path("remote_count");
         assert!(scene.tree.set_focus_in(scene.mount.root(), editor));
@@ -129,7 +188,7 @@ fn drag_number_ctrl_arrows_snap_and_each_key_commits_once() {
 fn number_buttons_step_on_down_and_quick_release_adds_no_step() {
     for pointer in [PointerId::Mouse, PointerId::Touch(1)] {
         for (button, next) in [("increase", 3.0), ("decrease", 1.0)] {
-            let mut scene = number_scene("default-value: 2.0");
+            let mut scene = number_scene("default_value: 2.0");
             scene.sample_time(100);
             let point = scene.center(button);
             assert!(
@@ -161,7 +220,7 @@ fn held_number_buttons_repeat_until_either_boundary() {
         ("increase", "2.0", [3.0, 4.0, 5.0]),
         ("decrease", "3.0", [2.0, 1.0, 0.0]),
     ] {
-        let mut scene = number_scene(&format!("default-value: {start}"));
+        let mut scene = number_scene(&format!("default_value: {start}"));
         scene.sample_time(0);
         down(&mut scene, button);
         assert_eq!(value(&scene), expected[0]);
@@ -200,7 +259,7 @@ fn number_repeat_cancels_on_exit_cancel_and_availability_changes() {
         "replace_button",
         "blur",
     ] {
-        let mut scene = number_scene("default-value: 2.0");
+        let mut scene = number_scene("default_value: 2.0");
         scene.sample_time(0);
         down(&mut scene, "increase");
         scene.sample_time(30);
@@ -278,7 +337,7 @@ fn number_repeat_survives_local_path_settlement_and_clock_rebase() {
 #[test]
 fn mixed_number_press_submits_one_relative_step_and_host_receipts_leave_no_lease() {
     for (button, delta, accept) in [("increase", 1.0, false), ("decrease", -1.0, true)] {
-        let mut scene = number_scene("value <=> remote_count; allow-empty: true");
+        let mut scene = number_scene("value <=> remote_count, allow_empty: true");
         scene.sample_time(0);
         down(&mut scene, button);
         let edit = scene.state("number").edit_key().unwrap();

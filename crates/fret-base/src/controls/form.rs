@@ -2,19 +2,20 @@ use std::{borrow::Cow, fmt, ops::Range, sync::Arc};
 
 use fret_core::{
     ChangeReason, ChangeSource, CommitPolicy, EditMode, EditPhase, EventKind, FocusMode,
-    InputEvent, InputResponse, KeyCode, NodeId, NodeKind, OccupantId, PseudoState as P, SeatId,
+    InputEvent, InputResponse, KeyCode, NodeId, OccupantId, PseudoState as P, SeatId,
     TransactionId, UiAction, UiTree, WriteBinding,
     behaviors::{InputRoutePolicy, Interaction},
     input::{
         ClipboardRequest, ControlKeys, EditReceiptDependency, InputRoutingVerdict, InputSample,
     },
     semantics::{ControlSemantics, SemanticsFlags, SemanticsProperties, SemanticsRole as Role},
+    text::TextContent,
     text::TextEditState,
 };
 use fret_data::{
     DataStore, PathId, SandboxTags, UiValue, WriterAuthority,
     frame::SettlementOutcome,
-    patch::{EventRoute, MountedBlueprint},
+    patch::EventRoute,
     schema::{PropSpec, PropType},
     store::SecretFieldAttrGrant,
 };
@@ -37,7 +38,7 @@ const SUBMIT: &str = "submit";
 const COMPLETE: &str = "complete";
 const LABEL: PartId = PartId("label");
 const ERROR: PartId = PartId("error");
-const ERROR_TEXT: PartId = PartId("error-text");
+const ERROR_TEXT: PartId = PartId("error_text");
 const SLOT: PartId = PartId("slot");
 const STATUS: &[&str] = &[
     "data-dirty",
@@ -492,7 +493,7 @@ fn pin_byte_at_utf16(text: &str, index: usize) -> usize {
 }
 
 fn set_pin_text(tree: &mut UiTree, node: NodeId, value: &str) {
-    if matches!(tree.kind(node), Some(NodeKind::Text(current)) if current != value) {
+    if matches!(tree.text_content(node), Some(TextContent::Plain(current)) if current != value) {
         let _ = tree.set_text_authoritative(node, value);
     }
 }
@@ -503,7 +504,7 @@ fn pin_slot_text(tree: &UiTree, slot: NodeId, input: Option<NodeId>) -> Option<N
         if Some(node) == input {
             continue;
         }
-        if matches!(tree.kind(node), Some(NodeKind::Text(_)))
+        if matches!(tree.text_content(node), Some(TextContent::Plain(_)))
             && tree
                 .text_edit(node)
                 .and_then(|edit| edit.config())
@@ -940,7 +941,7 @@ impl FormBehavior {
         }
         let feedback = issue.map_or("", |issue| issue.message.as_str());
         if let Some(error) = control.part(ERROR_TEXT).or(error)
-            && matches!(tree.kind(error), Some(NodeKind::Text(text)) if text != feedback)
+            && matches!(tree.text_content(error), Some(TextContent::Plain(text)) if text != feedback)
         {
             let _ = tree
                 .node_mut(error)
@@ -1293,7 +1294,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: crate::runtime::ControlMount<'_>,
         id: ControlId,
     ) -> bool {
         match self.controls[id].spec.kind {
@@ -1339,11 +1340,11 @@ impl BaseRuntime {
         let next = editor.filter(|&node| {
             target.is_some_and(|target| target.control.is_none() && !target.delegated)
                 && !tree.semantic_flags(node).contains(SemanticsFlags::SECRET)
-                && mount.property_source(node, "value").is_none()
+                && !mount.has_authored_prop(store, node, "value")
                 && mount.write_binding(node, "value").is_none()
                 && ["value", "default-value"]
                     .into_iter()
-                    .any(|prop| mount.property_source(control.root, prop).is_some())
+                    .any(|prop| mount.has_authored_prop(store, control.root, prop))
         });
         let changed = std::mem::replace(&mut field.text_port, next) != next;
         if changed {
@@ -1375,7 +1376,7 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mount: &MountedBlueprint,
+        mount: crate::runtime::ControlMount<'_>,
         id: ControlId,
     ) -> bool {
         let control = &mut self.controls[id];
@@ -1421,7 +1422,8 @@ impl BaseRuntime {
             });
             if pin.private_editor
                 && (changed || !initialized)
-                && mount.property_source(input, "value").is_none()
+                && !mount.has_authored_prop(store, input, "value")
+                && mount.write_binding(input, "value").is_none()
                 && let Some(value) = mount
                     .active_prop(store, root, "value")
                     .or_else(|| mount.active_prop(store, root, "default-value"))
@@ -1650,7 +1652,7 @@ impl BaseRuntime {
                             control.displayed_value().as_str().unwrap_or_default()
                         };
                         if (!composing || replaced)
-                            && matches!(tree.kind(input), Some(NodeKind::Text(current)) if current != text || composing)
+                            && matches!(tree.text_content(input), Some(TextContent::Plain(current)) if current != text || composing)
                         {
                             let _ = tree
                                 .node_mut(input)
@@ -2172,12 +2174,12 @@ impl BaseRuntime {
             field.pending_submit.clear();
         }
         field.pending_submit.prune_stale(tree);
+        let value_changed = value
+            .as_ref()
+            .zip(field.previous.as_ref())
+            .is_some_and(|(value, before)| value != before);
         if let Some(value) = value {
-            let changed = field
-                .previous
-                .as_ref()
-                .is_some_and(|before| *before != value);
-            if changed
+            if value_changed
                 && edited
                 && field
                     .pending_submit
@@ -2193,8 +2195,8 @@ impl BaseRuntime {
             {
                 field.invalidate_validation();
             }
-            field.edited |= changed && (edited || nested_edit);
-            if field.baseline.is_none() || changed && !field.edited {
+            field.edited |= value_changed && (edited || nested_edit);
+            if field.baseline.is_none() || value_changed && !field.edited {
                 if matches!(value, FieldValue::Secret { .. }) {
                     tree.mark_secret_baseline(editor);
                 }
@@ -2235,7 +2237,10 @@ impl BaseRuntime {
             if tree
                 .authored_semantics(target.owner)
                 .is_none_or(|semantics| {
-                    semantics.label.is_none() && semantics.labelled_by_targets().next().is_none()
+                    semantics.labelled_by_targets().next().is_none()
+                        && (semantics.label.is_none()
+                            || semantics.label.as_ref()
+                                == authored.and_then(|field| field.label.as_ref()))
                 })
             {
                 labelled_by.extend(
@@ -2279,6 +2284,14 @@ impl BaseRuntime {
             let control = &self.controls[id];
             if let Behavior::Form(behavior) = &control.behavior {
                 behavior.project_with_input(projector, tree, control, input_projection);
+            }
+        } else if private
+            && value_changed
+            && let Some(projector) = &self.projector
+        {
+            // A disclosure describes one revision, even when the next draft has the same status.
+            for attribute in ["data-filled", "data-dirty"] {
+                tree.set_state_attr(root, projector.channel(), attribute, None);
             }
         }
         if let Some(previous) = previous_target

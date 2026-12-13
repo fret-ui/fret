@@ -3,8 +3,8 @@
 use std::sync::PoisonError;
 
 use fret_render::{
-    Color, DrawCmd, DrawList, FontSource, GlyphRunSource, Icon, PositionedGlyph, Rect, TextureId,
-    UvRect,
+    Color, DrawCmd, DrawList, FontSource, GlyphRunSource, GradientPayloadIndex, Icon,
+    PositionedGlyph, QuadPaintId, Rect, TextureId, UvRect,
 };
 
 use super::instances::{
@@ -27,9 +27,12 @@ pub(super) type GlyphCollection<'a> = (
     &'a mut GlyphInkCache,
 );
 use crate::TextureSamplerDesc;
-use crate::atlas::{GlyphAtlas, GlyphAtlasBudget, GlyphInkCache, GlyphPagePin};
+use crate::atlas::{GlyphAtlas, GlyphAtlasBudget, GlyphInkCache, GlyphPagePin, IconRasterSource};
 
-fn quad_pipeline(effects: [f32; 4]) -> Pipeline {
+pub(super) fn quad_pipeline(effects: [f32; 4], gradient: Option<GradientPayloadIndex>) -> Pipeline {
+    if gradient.is_some() {
+        return Pipeline::GradientQuad;
+    }
     // Use the flag from the same packing routine that sets it on plain quads.
     let simple = quad_style::plain_quad_style(1.0)[1].to_bits();
     if effects[1].to_bits() & simple != 0 {
@@ -37,6 +40,22 @@ fn quad_pipeline(effects: [f32; 4]) -> Pipeline {
     } else {
         Pipeline::Quad
     }
+}
+
+pub(super) fn quad_gradient(
+    list: &DrawList,
+    paint: Option<QuadPaintId>,
+) -> Result<Option<GradientPayloadIndex>, RenderError> {
+    let gradient = paint.and_then(|id| list.quad_gradient(id));
+    if let Some(index) = gradient
+        && list
+            .paint_payloads()
+            .and_then(|rows| rows.gradient(index))
+            .is_none()
+    {
+        return Err(RenderError::InvalidDrawPayload);
+    }
+    Ok(gradient)
 }
 
 fn opaque_quad_cover(
@@ -100,6 +119,24 @@ impl WgpuUiRenderer {
         let (width, height) = pass.signature.logical_size;
         let scale = pass.signature.scale;
         let limits = pass.signature.admission;
+        if !list.icons().is_empty()
+            && let Some((_, sandbox, ink)) = &mut glyph_collection
+        {
+            let atlas = sandbox
+                .as_ref()
+                .map_or(&self.atlas, |sandbox| &sandbox.public);
+            atlas.begin_icon_frame(
+                &self.device,
+                &mut ink.icons,
+                Some(IconRasterSource {
+                    draw_list: pass.signature.draw_list,
+                    logical_size: (width, height),
+                    scale,
+                    world_space: pass.signature.world_space,
+                    pixel_extent: pass.pixel_extent,
+                }),
+            );
+        }
         let mut stats = FrameStats::default();
         geometry.batcher.begin();
         geometry.instances.clear();
@@ -126,10 +163,21 @@ impl WgpuUiRenderer {
         let world_space = pass.signature.world_space;
         let depthless = pass.signature.target.depth_format().is_none();
         let screen_scale = (!world_space).then_some(scale);
-        let mut raster = glyph_raster(scale, IDENTITY, world_space);
+        let scope_raster = |matrix| {
+            let mut raster = glyph_raster(scale, matrix, world_space);
+            raster.offset =
+                std::array::from_fn(|axis| raster.offset[axis] + list.pixel_origin()[axis]);
+            raster
+        };
+        let mut raster = scope_raster(IDENTITY);
         let mut distance = glyph_distance(IDENTITY, world_space);
-        let scope_snap = |matrix| screen_scale.and_then(|scale| screen_snap(scale, matrix));
-        let mut snap = scope_snap(IDENTITY);
+        let mut snap_mode = fret_render::SnapMode::Pixel;
+        let scope_snap = |matrix, mode| {
+            screen_scale
+                .filter(|_| mode == fret_render::SnapMode::Pixel)
+                .and_then(|scale| screen_snap(scale, matrix, list.pixel_origin()))
+        };
+        let mut snap = scope_snap(IDENTITY, snap_mode);
         for cmd in list.commands() {
             geometry.check_sandbox_flux(pass)?;
             let hidden = geometry.layers.is_hidden();
@@ -176,6 +224,7 @@ impl WgpuUiRenderer {
                             }));
                         continue;
                     }
+                    let gradient = quad_gradient(list, paint)?;
                     let paint = paint
                         .map(|id| {
                             list.quad_paint(id)
@@ -185,7 +234,10 @@ impl WgpuUiRenderer {
                         .transpose()?
                         .unwrap_or_default();
                     let decoration = if let Some(id) = paint.decoration {
-                        let data = list.decoration(id).ok_or(RenderError::InvalidDecoration)?;
+                        let mut data = list.decoration(id).ok_or(RenderError::InvalidDecoration)?;
+                        if gradient.is_some() {
+                            data.gradient = None;
+                        }
                         let ring_visible = data.ring_width > 0.0
                             && data.ring_color.a > 0.0
                             && geometry
@@ -201,10 +253,13 @@ impl WgpuUiRenderer {
                         paint.corners,
                         opacity,
                         decoration,
-                        snap,
-                        projected,
+                        quad_style::QuadRasterStyle {
+                            snap,
+                            projected,
+                            indexed_gradient: gradient.is_some(),
+                        },
                     );
-                    let mut key = BatchKey::quad(quad_pipeline(style.effects), transform);
+                    let mut key = BatchKey::quad(quad_pipeline(style.effects, gradient), transform);
                     key.opaque_cover =
                         opaque_quad_cover(key, fill, style.effects[2], clip, depthless);
                     let cull_clip = if style.has_ring() { surface_clip } else { clip };
@@ -248,7 +303,7 @@ impl WgpuUiRenderer {
                             });
                             QuadInstance {
                                 bounds,
-                                fill: fill.to_array(),
+                                fill: QuadInstance::fill_word(fill, gradient),
                                 effects: style.effects,
                                 meta: [clip, contour, decoration, 0],
                             }
@@ -319,8 +374,24 @@ impl WgpuUiRenderer {
                         bounds = snap.rect(bounds);
                     }
                     let sprite = matches!(cmd, DrawCmd::Sprite { .. });
+                    let background = if sprite {
+                        paint.and_then(|id| list.texture_bg_image(id))
+                    } else {
+                        None
+                    };
+                    if let Some(background) = background
+                        && list
+                            .paint_payloads()
+                            .and_then(|rows| rows.bg_image(background.index))
+                            .is_none()
+                    {
+                        return Err(RenderError::InvalidDrawPayload);
+                    }
                     let mut flags = self.texture_flags(texture, revisions)?;
-                    if sprite && let Some(fit) = paint.and_then(|id| list.texture_fit(id)) {
+                    if sprite
+                        && background.is_none()
+                        && let Some(fit) = paint.and_then(|id| list.texture_fit(id))
+                    {
                         flags |= (fit as u32) << 3;
                     }
                     let paint = paint
@@ -331,6 +402,8 @@ impl WgpuUiRenderer {
                         })
                         .transpose()?
                         .unwrap_or_default();
+                    flags |=
+                        u32::from(paint.sampling == fret_render::TextureSampling::Nearest) << 11;
                     let clip = geometry.texture_clip(
                         clip,
                         bounds,
@@ -339,7 +412,9 @@ impl WgpuUiRenderer {
                         screen_scale,
                         limits.max_clip_paths,
                     )?;
-                    let pipeline = if sprite {
+                    let pipeline = if background.is_some() {
+                        Pipeline::BgImage(texture.0)
+                    } else if sprite {
                         Pipeline::Sprite(texture.0)
                     } else {
                         Pipeline::External(texture.0)
@@ -350,7 +425,9 @@ impl WgpuUiRenderer {
                         clip,
                         |geometry, clip| {
                             let image = ImageInstance::new(bounds, tint, uv, clip, flags);
-                            if sprite {
+                            if let Some(background) = background {
+                                image.with_bg_image(background)
+                            } else if sprite {
                                 image.with_sprite_paint(paint, &mut geometry.instances)
                             } else {
                                 image
@@ -433,6 +510,10 @@ impl WgpuUiRenderer {
                     };
                     match source {
                         GlyphSource::Text(glyphs, private) => {
+                            let eviction_limit = pass
+                                .signature
+                                .admission
+                                .glyph_evictions(pass.signature.sandbox);
                             let (public_atlas, private_atlas, restricted) =
                                 if let Some(sandbox) = sandbox {
                                     (&mut sandbox.public, &mut sandbox.private, true)
@@ -440,9 +521,10 @@ impl WgpuUiRenderer {
                                     (&mut self.atlas, &mut self.private_atlas, false)
                                 };
                             let atlas = if private {
-                                private_atlas
+                                let atlas = private_atlas
                                     .get_or_insert_with(|| {
-                                        let linear = &self.samplers[&TextureSamplerDesc::LINEAR];
+                                        let linear =
+                                            &self.samplers[&TextureSamplerDesc::LINEAR].sampler;
                                         let mut atlas = GlyphAtlas::new(
                                             &self.textures_layout,
                                             &self.sdf_layout,
@@ -457,14 +539,17 @@ impl WgpuUiRenderer {
                                             },
                                         });
                                         if restricted {
-                                            atlas.max_evictions = 0;
                                             atlas.max_new_glyphs = 16;
                                         }
                                         atlas.begin_frame();
                                         Box::new(atlas)
                                     })
-                                    .as_mut()
+                                    .as_mut();
+                                atlas.max_evictions =
+                                    super::prepare::private_eviction_limit(pass.signature);
+                                atlas
                             } else {
+                                public_atlas.max_evictions = eviction_limit;
                                 public_atlas
                             };
                             let modulations = list.glyph_modulations(raw_source);
@@ -492,7 +577,7 @@ impl WgpuUiRenderer {
                                 let tile = atlas.tile(
                                     &self.device,
                                     (font_scope, glyph, stroke_width),
-                                    (raster, distance),
+                                    (raster, distance, snap_mode),
                                     fonts,
                                     (pins, ink),
                                     |bounds| {
@@ -507,14 +592,20 @@ impl WgpuUiRenderer {
                             let icon_bounds =
                                 icon_raster_bounds(icon.fit_rect(bounds), snap, raster);
                             let mut clipped = None;
-                            let atlas = sandbox
-                                .as_mut()
-                                .map_or(&mut self.atlas, |sandbox| &mut sandbox.public);
+                            let eviction_limit = pass
+                                .signature
+                                .admission
+                                .glyph_evictions(pass.signature.sandbox);
+                            let atlas = match sandbox {
+                                Some(sandbox) => &mut sandbox.public,
+                                None => &mut self.atlas,
+                            };
+                            atlas.max_evictions = eviction_limit;
                             let tile = atlas.icon_tile(
                                 &self.device,
                                 icon,
                                 icon_bounds,
-                                pins,
+                                (pins, &mut ink.icons),
                                 |bounds| {
                                     clipped = clipped_bounds(geometry, bounds);
                                     clipped.is_some()
@@ -631,13 +722,22 @@ impl WgpuUiRenderer {
                 }
                 DrawCmd::PushTransform(id) => {
                     let local = list.transform(id).ok_or(RenderError::InvalidDrawPayload)?;
-                    geometry.transform_stack.push(transform);
-                    if !hidden && *local != IDENTITY {
-                        let world = mul(geometry.transforms[transform], *local);
-                        transform = geometry.intern_transform(world);
-                        raster = glyph_raster(scale, world, world_space);
+                    let mode = list
+                        .transform_snap(id)
+                        .ok_or(RenderError::InvalidDrawPayload)?;
+                    geometry.transform_stack.push((transform, snap_mode));
+                    if !hidden {
+                        let world = if *local == IDENTITY {
+                            geometry.transforms[transform]
+                        } else {
+                            let world = mul(geometry.transforms[transform], *local);
+                            transform = geometry.intern_transform(world);
+                            world
+                        };
+                        snap_mode = snap_mode.inherit(mode);
+                        raster = scope_raster(world);
                         distance = glyph_distance(world, world_space);
-                        snap = scope_snap(world);
+                        snap = scope_snap(world, snap_mode);
                     }
                 }
                 DrawCmd::PopTransform => {
@@ -648,15 +748,15 @@ impl WgpuUiRenderer {
                     {
                         return Err(RenderError::UnbalancedDrawList);
                     }
-                    transform = geometry
+                    (transform, snap_mode) = geometry
                         .transform_stack
                         .pop()
                         .ok_or(RenderError::UnbalancedDrawList)?;
                     if !hidden {
                         let world = geometry.transforms[transform];
-                        raster = glyph_raster(scale, world, world_space);
+                        raster = scope_raster(world);
                         distance = glyph_distance(world, world_space);
-                        snap = scope_snap(world);
+                        snap = scope_snap(world, snap_mode);
                     }
                 }
                 DrawCmd::PushLayer {
@@ -926,6 +1026,80 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn whole_prepare_hit_keeps_a_recently_used_page_ahead_of_a_colder_page() {
+        use fret_render::UiSurface;
+
+        let (adapter, device, queue) = super::super::noop_device();
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let target = super::super::PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+        renderer
+            .pipelines
+            .insert(target, renderer.shaders.pipelines(&device, target));
+        renderer.atlas.max_page_extent = 32;
+        renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
+            max_pages: 2,
+            max_bytes: 2 * 32 * 32,
+        });
+        let surface = UiSurface::Offscreen {
+            width: 64.0,
+            height: 64.0,
+            scale_factor: 1.0,
+        };
+        let list = || {
+            let icon = Icon::new([fret_render::IconPath::new(
+                "M0 0H24V24H0Z",
+                fret_render::IconStyle::Fill,
+            )]);
+            let mut list = DrawList::new();
+            list.push_icon(&icon, Rect::new(0.0, 0.0, 30.0, 30.0), Color::WHITE);
+            list
+        };
+        let hot = list();
+        let cold = list();
+        let incoming = list();
+        let mut hot_pass = renderer.create_pass_state();
+        let mut cold_pass = renderer.create_pass_state();
+        let prepare = |renderer: &mut WgpuUiRenderer, state: &mut crate::UiPassState, list| {
+            renderer
+                .prepare(state, &queue, list, target, surface)
+                .unwrap()
+        };
+        assert_eq!(
+            prepare(&mut renderer, &mut hot_pass, &hot).atlas_rasterizations,
+            1
+        );
+        assert_eq!(
+            prepare(&mut renderer, &mut cold_pass, &cold).atlas_rasterizations,
+            1
+        );
+        assert_eq!(
+            prepare(&mut renderer, &mut hot_pass, &hot).instance_upload_bytes,
+            0
+        );
+        assert_eq!(
+            hot_pass.prepare_reuse_outcome(),
+            Some(super::super::PrepareReuseOutcome::Hit)
+        );
+        hot_pass.clear_glyph_pins();
+        cold_pass.clear_glyph_pins();
+
+        let mut probe = renderer.create_pass_state();
+        assert_eq!(
+            prepare(&mut renderer, &mut probe, &incoming).glyph_evictions,
+            1
+        );
+        assert_eq!(
+            prepare(&mut renderer, &mut probe, &hot).atlas_rasterizations,
+            0
+        );
+        assert_eq!(
+            prepare(&mut renderer, &mut probe, &cold).atlas_rasterizations,
+            1
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn simple_and_decorated_quads_sort_together_and_keep_overlap_order() {
         use fret_render::{Corners, QuadPaint, UiSurface};
 
@@ -1004,10 +1178,13 @@ mod tests {
                 skew_degrees: None,
             })
         });
-        let space = swash::FontRef::from_index(font, 0)
+        use skrifa::MetadataProvider;
+        let space = skrifa::FontRef::from_index(font, 0)
             .unwrap()
             .charmap()
-            .map(' ');
+            .map(' ')
+            .unwrap_or_default()
+            .to_u32() as u16;
         let mut list = DrawList::new();
         list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
             0.0, 0.0, 32.0, 24.0,
@@ -1099,7 +1276,8 @@ mod tests {
             scale_factor: 1.0,
         };
         let data = font_test_data::AHEM;
-        let font = swash::FontRef::from_index(data, 0).unwrap();
+        use skrifa::MetadataProvider;
+        let font = skrifa::FontRef::from_index(data, 0).unwrap();
         let mut pinned = renderer.create_pass_state();
         let mut work = renderer.create_pass_state();
         let fonts = font_resolver(|_| {
@@ -1120,7 +1298,7 @@ mod tests {
                 &[PositionedGlyph {
                     key: GlyphKey {
                         font_id: 0,
-                        glyph_id: font.charmap().map(glyph),
+                        glyph_id: font.charmap().map(glyph).unwrap_or_default().to_u32() as u16,
                         size_px_q4: size * 16,
                     },
                     x: 8.0,

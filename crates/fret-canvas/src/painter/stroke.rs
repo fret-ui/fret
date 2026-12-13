@@ -1,21 +1,155 @@
+use std::collections::HashSet;
+
+use fret_render::{Icon, IconMaskIdentity, IconPath, IconStyle};
+
 use super::{
     Point, Stroke,
-    geometry::{Segment, turn},
+    geometry::{Segment, point_bounds, turn},
+    write_contour,
 };
 
-pub(super) fn joined_triangles(points: &[Point], stroke: Stroke, closed: bool) -> Vec<[Point; 3]> {
-    let mut segments = points
-        .windows(2)
-        .map(|pair| Segment::new(pair[0], pair[1], stroke))
-        .collect::<Vec<_>>();
-    if closed {
-        segments.push(Segment::new(points[points.len() - 1], points[0], stroke));
+const MAX_UNION_WORK: usize = 1_048_576;
+const MAX_UNION_EVENTS: usize = 65_536;
+const MAX_UNION_TRIANGLES: usize = 65_536;
+// Each contour has at most four edges. Zeno accumulates signed 24.8 coverage and
+// area in i32, so bound the total contribution before combining the masks.
+const MASK_CONTOURS_PER_PATH: usize = 1024;
+
+#[derive(Debug, Default)]
+pub(super) struct StrokeUnion {
+    segments: Vec<Option<Segment>>,
+    edges: Vec<Edge>,
+    events: Vec<f64>,
+    active: Vec<Edge>,
+    triangles: Vec<[Point; 3]>,
+}
+
+impl StrokeUnion {
+    pub(super) fn trim_idle(&mut self) {
+        trim(&mut self.segments, 128);
+        trim(&mut self.edges, 256);
+        trim(&mut self.events, 512);
+        trim(&mut self.active, 256);
+        trim(&mut self.triangles, 512);
     }
 
-    let mut edges = Vec::new();
-    for segment in segments.iter().flatten() {
-        add_contour(&mut edges, segment.corners);
+    pub(super) fn joined_triangles(
+        &mut self,
+        points: &[Point],
+        stroke: Stroke,
+        closed: bool,
+    ) -> Option<&[[Point; 3]]> {
+        let Self {
+            segments,
+            edges,
+            events,
+            active,
+            triangles,
+        } = self;
+        segments.clear();
+        edges.clear();
+        segments.extend(
+            points
+                .windows(2)
+                .map(|pair| Segment::new(pair[0], pair[1], stroke)),
+        );
+        if closed {
+            segments.push(Segment::new(points[points.len() - 1], points[0], stroke));
+        }
+
+        for segment in segments.iter().flatten() {
+            add_contour(edges, &segment.corners);
+        }
+        visit_joins(segments, points, closed, |contour| {
+            add_contour(edges, contour)
+        });
+        tessellate_union(edges, events, active, triangles)?;
+        Some(triangles)
     }
+
+    /// Builds a mask from bounded nonzero fills when the stroke union exceeds its budget.
+    pub(super) fn fallback_mask(
+        &self,
+        points: &[Point],
+        closed: bool,
+        previous: Option<IconMaskIdentity>,
+    ) -> Option<Icon> {
+        let bounds = point_bounds(self.segments.iter().flatten().flat_map(|s| s.corners))?;
+        let mut seen = HashSet::new();
+        let mut paths = Vec::new();
+        let mut data = String::new();
+        let mut write = |contour: &[Point]| {
+            // The contours are convex. Their vertex sets also identify reversed segments.
+            let mut key = [[u32::MAX; 2]; 4];
+            for (vertex, point) in key.iter_mut().zip(contour) {
+                *vertex = point.map(|value| if value == 0.0 { 0 } else { value.to_bits() });
+            }
+            key.sort_unstable();
+            if seen.insert(key) {
+                write_contour(&mut data, contour);
+                if seen.len() == MASK_CONTOURS_PER_PATH {
+                    paths.push(IconPath::new(std::mem::take(&mut data), IconStyle::Fill));
+                    seen.clear();
+                }
+            }
+        };
+
+        // Adjacent fills must share a path to accumulate coverage at a subpixel edge.
+        // Collapse straight runs before dividing the contours into bounded paths.
+        let count = self.segments.len();
+        let continues = |index: usize| {
+            let previous = (index + count - 1) % count;
+            self.segments[previous].is_some()
+                && self.segments[index].is_some()
+                && continues_straight(
+                    points[previous],
+                    points[index],
+                    points[(index + 1) % points.len()],
+                )
+        };
+        let first = if closed && continues(0) {
+            (1..count).find(|&index| !continues(index)).unwrap_or(0)
+        } else {
+            0
+        };
+        let mut run: Option<[Point; 4]> = None;
+        for offset in 0..count {
+            let index = (first + offset) % count;
+            let segment = self.segments[index];
+            if let (Some(corners), Some(segment)) = (&mut run, segment)
+                && continues(index)
+            {
+                corners[1] = segment.corners[1];
+                corners[2] = segment.corners[2];
+            } else {
+                if let Some(corners) = run {
+                    write(&corners);
+                }
+                run = segment.map(|segment| segment.corners);
+            }
+        }
+        if let Some(corners) = run {
+            write(&corners);
+        }
+        visit_joins(&self.segments, points, closed, write);
+        if !data.is_empty() {
+            paths.push(IconPath::new(data, IconStyle::Fill));
+        }
+        Some(Icon::new_with_mask_identity(paths, bounds, previous))
+    }
+}
+
+fn continues_straight(start: Point, joint: Point, end: Point) -> bool {
+    let axis = usize::from(start[0] == joint[0]);
+    turn(start, joint, end) == 0.0 && (joint[axis] > start[axis]) == (end[axis] > joint[axis])
+}
+
+fn visit_joins(
+    segments: &[Option<Segment>],
+    points: &[Point],
+    closed: bool,
+    mut visit: impl FnMut(&[Point]),
+) {
     for index in 0..segments.len() {
         let next = (index + 1) % segments.len();
         if next == 0 && !closed {
@@ -25,25 +159,23 @@ pub(super) fn joined_triangles(points: &[Point], stroke: Stroke, closed: bool) -
             continue;
         };
         let joint = points[next];
-        let previous = points[index];
-        let following = points[(next + 1) % points.len()];
-        let direction = turn(previous, joint, following);
+        let direction = turn(points[index], joint, points[(next + 1) % points.len()]);
         if direction > 0.0 {
-            add_contour(
-                &mut edges,
-                [joint, incoming.corners[1], outgoing.corners[0]],
-            );
+            visit(&[joint, incoming.corners[1], outgoing.corners[0]]);
         } else if direction < 0.0 {
-            add_contour(
-                &mut edges,
-                [joint, outgoing.corners[3], incoming.corners[2]],
-            );
+            visit(&[joint, outgoing.corners[3], incoming.corners[2]]);
         }
     }
-    tessellate_union(edges)
 }
 
-#[derive(Clone, Copy)]
+fn trim<Item>(scratch: &mut Vec<Item>, retained: usize) {
+    scratch.clear();
+    if scratch.capacity() > retained * 4 {
+        scratch.shrink_to(retained);
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 struct Edge {
     left: [f64; 2],
     right: [f64; 2],
@@ -72,8 +204,8 @@ impl Edge {
     }
 }
 
-fn add_contour<const SIZE: usize>(edges: &mut Vec<Edge>, points: [Point; SIZE]) {
-    for (from, to) in points.into_iter().zip(points.into_iter().cycle().skip(1)) {
+fn add_contour(edges: &mut Vec<Edge>, points: &[Point]) {
+    for (&from, &to) in points.iter().zip(points.iter().cycle().skip(1)) {
         if from[0] < to[0] {
             edges.push(Edge {
                 left: from.map(f64::from),
@@ -92,30 +224,49 @@ fn add_contour<const SIZE: usize>(edges: &mut Vec<Edge>, points: [Point; SIZE]) 
 
 /// Partitions the nonzero-winding union into disjoint trapezoids. Edge order is fixed
 /// inside each slab bounded by vertices or intersections.
-fn tessellate_union(mut edges: Vec<Edge>) -> Vec<[Point; 3]> {
+fn tessellate_union(
+    edges: &mut [Edge],
+    events: &mut Vec<f64>,
+    active: &mut Vec<Edge>,
+    triangles: &mut Vec<[Point; 3]>,
+) -> Option<()> {
+    events.clear();
+    active.clear();
+    triangles.clear();
+    if edges.len() > MAX_UNION_EVENTS / 2 {
+        return None;
+    }
     edges.sort_unstable_by(|first, second| first.left[0].total_cmp(&second.left[0]));
-    let mut events = Vec::with_capacity(edges.len() * 2);
+    let mut remaining_work = MAX_UNION_WORK;
     for (index, &edge) in edges.iter().enumerate() {
         events.extend([edge.left[0], edge.right[0]]);
-        events.extend(
-            edges[index + 1..]
-                .iter()
-                .take_while(|other| other.left[0] < edge.right[0])
-                .filter_map(|&other| edge.crossing(other)),
-        );
+        for &other in edges[index + 1..]
+            .iter()
+            .take_while(|other| other.left[0] < edge.right[0])
+        {
+            remaining_work = remaining_work.checked_sub(1)?;
+            if let Some(crossing) = edge.crossing(other) {
+                events.push(crossing);
+            }
+        }
+        if events.len() > MAX_UNION_EVENTS {
+            return None;
+        }
     }
     events.sort_unstable_by(f64::total_cmp);
     events.dedup();
 
-    let mut triangles = Vec::new();
-    let mut active: Vec<Edge> = Vec::new();
-    let mut remaining = edges.into_iter().peekable();
+    let mut remaining = edges.iter().copied().peekable();
     for pair in events.windows(2) {
         let (left, right) = (pair[0], pair[1]);
         active.retain(|edge| edge.right[0] > left);
         while let Some(edge) = remaining.next_if(|edge| edge.left[0] <= left) {
             active.push(edge);
         }
+        // Charge for both the active-edge scan and the size of its sort.
+        let count = active.len();
+        let sort_steps = count.checked_ilog2().unwrap_or(0) as usize;
+        remaining_work = remaining_work.checked_sub(count * (1 + sort_steps))?;
         let middle = left.midpoint(right);
         active.sort_unstable_by(|first, second| {
             first
@@ -125,7 +276,7 @@ fn tessellate_union(mut edges: Vec<Edge>) -> Vec<[Point; 3]> {
         });
         let mut winding = 0;
         let mut top = None;
-        for &edge in &active {
+        for &edge in active.iter() {
             let previous = winding;
             winding += edge.winding;
             if previous == 0 && winding != 0 {
@@ -133,11 +284,14 @@ fn tessellate_union(mut edges: Vec<Edge>) -> Vec<[Point; 3]> {
             } else if winding == 0
                 && let Some(top) = top.take()
             {
-                append_trapezoid(&mut triangles, left, right, top, edge);
+                append_trapezoid(triangles, left, right, top, edge);
+                if triangles.len() > MAX_UNION_TRIANGLES {
+                    return None;
+                }
             }
         }
     }
-    triangles
+    Some(())
 }
 
 fn append_trapezoid(
@@ -157,6 +311,63 @@ fn append_trapezoid(
     for triangle in [[first, second, third], [first, third, fourth]] {
         if turn(triangle[0], triangle[1], triangle[2]) > 0.0 {
             triangles.push(triangle);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{CanvasCmd, Painter2D};
+    use super::*;
+    use fret_render::Color;
+
+    fn capacities(scratch: &StrokeUnion) -> [usize; 5] {
+        [
+            scratch.segments.capacity(),
+            scratch.edges.capacity(),
+            scratch.events.capacity(),
+            scratch.active.capacity(),
+            scratch.triangles.capacity(),
+        ]
+    }
+
+    #[test]
+    fn painter_clear_trims_high_water_scratch_without_regrowing_for_ordinary_strokes() {
+        let mut painter = Painter2D::new();
+        let command = CanvasCmd::CubicBezier {
+            p0: [0.0, 0.0],
+            p1: [12.0, 5.0],
+            p2: [3.0, 11.0],
+            p3: [9.0, -1.0],
+            stroke_width: 2.0,
+            color: Color::WHITE,
+        };
+        painter.push(command.clone());
+        let mut expected = Vec::new();
+        painter.tessellate(0.25, &mut expected);
+        assert!(!expected.is_empty());
+
+        let scratch = &mut painter.stroke.get_mut().unwrap().polyline.union;
+        scratch.segments.reserve(8192);
+        scratch.edges.reserve(8192);
+        scratch.events.reserve(8192);
+        scratch.active.reserve(8192);
+        scratch.triangles.reserve(8192);
+        painter.clear();
+        let warmed = capacities(&painter.stroke.get_mut().unwrap().polyline.union);
+        assert_eq!(warmed, [128, 256, 512, 256, 512]);
+        let mut triangles = Vec::with_capacity(expected.len());
+        for _ in 0..8 {
+            painter.push(command.clone());
+            painter.tessellate(0.25, &mut triangles);
+            assert_eq!(triangles, expected);
+            painter.clear();
+            triangles.clear();
+            assert_eq!(
+                capacities(&painter.stroke.get_mut().unwrap().polyline.union),
+                warmed
+            );
+            assert_eq!(triangles.capacity(), expected.len());
         }
     }
 }

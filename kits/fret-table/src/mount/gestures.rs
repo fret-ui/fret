@@ -125,7 +125,7 @@ impl MountedTable {
         let mut probes = self
             .header_targets
             .iter()
-            .find(|(_, key)| *key == column)
+            .find(|(_, target)| *target == column)
             .map_or_else(Vec::new, |(&header, _)| text_probes(tree, header));
         let mut template = None;
         let mut seen = std::collections::HashSet::new();
@@ -353,9 +353,10 @@ impl MountedTable {
             return false;
         }
         match &gesture.kind {
-            GestureKind::Column(column) => {
-                self.header_targets.get(&gesture.owner.node) == Some(column)
-            }
+            GestureKind::Column(column) => self
+                .header_targets
+                .get(&gesture.owner.node)
+                .is_some_and(|target| target == column),
             GestureKind::Marquee(_) => within(tree, gesture.owner.node, self.root),
         }
     }

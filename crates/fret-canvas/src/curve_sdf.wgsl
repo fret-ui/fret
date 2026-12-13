@@ -9,6 +9,7 @@
 const CURVE_ERROR: f32 = 0.04811252243;
 const CURVE_TOLERANCE: f32 = 0.03125;
 const CURVE_MAX_PIECES: f32 = 64.0;
+const CURVE_NO_CAP_FACE: u32 = 2u;
 
 struct CurvePoints {
     start: vec2<f32>,
@@ -44,7 +45,9 @@ fn curve_extrema(coefficients: vec4<f32>) -> vec2<f32> {
     return clamp(vec2<f32>(min(first, second), max(first, second)), vec2<f32>(0.0), vec2<f32>(1.0));
 }
 
-fn curve_quadratic_distance(start: vec2<f32>, control: vec2<f32>, end: vec2<f32>) -> f32 {
+fn curve_quadratic_interior_distance(
+    start: vec2<f32>, control: vec2<f32>, end: vec2<f32>, excluded_ends: vec2<bool>,
+) -> f32 {
     let linear = 2.0 * (control - start);
     let quadratic = (end - control) - (control - start);
     let extent = max(abs(start), max(abs(linear), abs(quadratic)));
@@ -60,13 +63,14 @@ fn curve_quadratic_distance(start: vec2<f32>, control: vec2<f32>, end: vec2<f32>
     );
     let extrema = curve_extrema(coefficients);
     let cuts = vec4<f32>(0.0, extrema, 1.0);
-    let finish = end / scale;
-    var best = min(dot(origin, origin), dot(finish, finish));
+    let end_stationary = 2.0 * dot(end / scale, (end - control) / scale);
+    var best = 3.402823e38;
     for (var interval = 0u; interval < 3u; interval += 1u) {
         var low = cuts[interval];
         var high = cuts[interval + 1u];
-        if low >= high || curve_stationary(coefficients, low) > 0.0
-            || curve_stationary(coefficients, high) < 0.0 {
+        if low >= high || (excluded_ends.x && low == 0.0) || (excluded_ends.y && high == 1.0)
+            || curve_stationary(coefficients, low) >= 0.0
+            || select(curve_stationary(coefficients, high), end_stationary, high == 1.0) <= 0.0 {
             continue;
         }
         // Between consecutive extrema the stationarity polynomial is monotonic.
@@ -81,9 +85,9 @@ fn curve_quadratic_distance(start: vec2<f32>, control: vec2<f32>, end: vec2<f32>
         }
         let fraction = (low + high) * 0.5;
         let nearest = origin + fraction * (normalized_linear + fraction * normalized_quadratic);
-        best = min(best, dot(nearest, nearest));
+        best = min(best, length(nearest) * scale);
     }
-    return sqrt(best) * scale;
+    return best;
 }
 
 fn curve_tangent(endpoint: vec2<f32>, near: vec2<f32>, far: vec2<f32>, other: vec2<f32>) -> vec2<f32> {
@@ -99,47 +103,114 @@ fn curve_tangent(endpoint: vec2<f32>, near: vec2<f32>, far: vec2<f32>, other: ve
     return normalize(tangent / extent);
 }
 
-fn curve_cap(distance: f32, endpoint: vec2<f32>, tangent: vec2<f32>, radius: f32, cap: u32) -> f32 {
-    if all(tangent == vec2<f32>(0.0)) { return distance; }
+fn curve_cap(endpoint: vec2<f32>, tangent: vec2<f32>, radius: f32, extension: f32) -> f32 {
+    if all(tangent == vec2<f32>(0.0)) { return length(endpoint) - radius; }
     let outside = dot(endpoint, tangent);
-    if outside <= 0.0 {
-        return max(distance, outside - select(0.0, radius, cap == 2u));
-    }
     let across = abs(dot(endpoint, vec2<f32>(tangent.y, -tangent.x))) - radius;
-    let far = outside - select(0.0, radius, cap == 2u);
+    if outside < 0.0 { return length(vec2<f32>(-outside, max(across, 0.0))); }
+    let far = outside - extension;
     return length(max(vec2<f32>(far, across), vec2<f32>(0.0))) + min(max(far, across), 0.0);
 }
 
-fn curve_distance(points: CurvePoints, radius: f32, cap: u32, scale: f32) -> f32 {
-    let third_difference = (points.end - points.start) + 3.0 * (points.first - points.second);
-    let estimate = pow(CURVE_ERROR * length(third_difference) * scale / CURVE_TOLERANCE, 1.0 / 3.0);
-    let pieces = u32(clamp(ceil(estimate), 1.0, CURVE_MAX_PIECES));
+fn curve_interior_distance(points: CurvePoints, pieces: u32, radius: f32, limit: f32,
+                           constraints: array<vec2<f32>, 2>, min_handle: f32, cap_face: u32) -> f32 {
     let spacing = 1.0 / f32(pieces);
-    var best = 3.402823e38;
+    var best = limit;
     var start = points.start;
+    var incoming = 0.0;
     for (var piece = 0u; piece < pieces; piece += 1u) {
-        let end = curve_eval(points, f32(piece + 1u) * spacing);
+        let end = select(curve_eval(points, f32(piece + 1u) * spacing), points.end, piece + 1u == pieces);
         let mid = curve_eval(points, (f32(piece) + 0.5) * spacing);
-        let control = 2.0 * mid - mix(start, end, 0.5);
+        var control = 2.0 * mid - mix(start, end, 0.5);
+        if piece == 0u && any(constraints[0u] != vec2<f32>(0.0)) {
+            let tangent = constraints[0u];
+            control = start + tangent * max(dot(control - start, tangent), min_handle);
+        }
+        if piece + 1u == pieces && any(constraints[1u] != vec2<f32>(0.0)) {
+            let tangent = constraints[1u];
+            control = end + tangent * max(dot(control - end, tangent), min_handle);
+        }
         let lower = min(min(start, control), end);
         let upper = max(max(start, control), end);
-        if cap == 0u && length(max(max(lower, -upper), vec2<f32>(0.0))) - radius > best {
-            start = end;
+        if length(max(max(lower, -upper), vec2<f32>(0.0))) - radius <= best {
+            // A subdivision point must minimize distance from both sides of the seam.
+            if piece != 0u && incoming <= 0.0 && dot(start, control - start) >= 0.0 {
+                best = min(best, length(start) - radius);
+            }
+            let excluded_ends = vec2<bool>(piece == 0u && cap_face == 0u,
+                piece + 1u == pieces && cap_face == 1u);
+            best = min(best, curve_quadratic_interior_distance(start, control, end, excluded_ends) - radius);
+        }
+        incoming = dot(end, end - control);
+        start = end;
+    }
+    return best;
+}
+
+fn curve_at_query(points: CurvePoints, query: vec2<f32>) -> CurvePoints {
+    return CurvePoints(points.start - query, points.first - query, points.second - query, points.end - query);
+}
+
+fn curve_distance(original: CurvePoints, query: vec2<f32>, radius: f32, cap: u32, scale: f32) -> f32 {
+    let chord = original.end - original.start;
+    let chord_squared = dot(chord, chord);
+    let first = original.first - original.start;
+    let second = original.second - original.start;
+    let extension = select(0.0, radius, cap == 2u);
+    if chord_squared > 0.0 && first.x * chord.y == first.y * chord.x
+        && second.x * chord.y == second.y * chord.x {
+        let a = dot(first, chord) / chord_squared;
+        let b = dot(second, chord) / chord_squared;
+        // The quadratic derivative stays nonnegative, so the geometry is a segment.
+        if a >= 0.0 && b <= 1.0 && b - a >= -sqrt(a * (1.0 - b)) {
+            let axis = chord * inverseSqrt(chord_squared);
+            let start = original.start - query;
+            let far = max(dot(start, axis), -dot(original.end - query, axis));
+            let across = abs(dot(start, vec2<f32>(axis.y, -axis.x)));
+            if cap == 0u { return length(vec2<f32>(max(far, 0.0), across)) - radius; }
+            let edge = vec2<f32>(far - extension, across - radius);
+            return length(max(edge, vec2<f32>(0.0))) + min(max(edge.x, edge.y), 0.0);
+        }
+    }
+    let points = curve_at_query(original, query);
+    let endpoints = array(points.start, points.end);
+    var tangents = array(vec2<f32>(0.0), vec2<f32>(0.0));
+    if cap != 0u {
+        tangents[0u] = curve_tangent(original.start, original.first, original.second, original.end);
+        tangents[1u] = curve_tangent(original.end, original.second, original.first, original.start);
+    }
+    let constraints = array(
+        select(vec2<f32>(0.0), tangents[0u], all(original.start == original.first)),
+        select(vec2<f32>(0.0), tangents[1u], all(original.end == original.second)));
+    let constrained = any(constraints[0u] != vec2<f32>(0.0)) || any(constraints[1u] != vec2<f32>(0.0));
+    let error = CURVE_ERROR + select(0.0, 0.140625, constrained);
+    let third_difference = length(chord + 3.0 * (original.first - original.second));
+    let estimate = pow(error * third_difference * scale / CURVE_TOLERANCE, 1.0 / 3.0);
+    let pieces = u32(clamp(ceil(estimate), 1.0, CURVE_MAX_PIECES));
+    let count = f32(pieces);
+    let min_handle = third_difference / (32.0 * count * count * count);
+    let endpoint_distance = min(curve_cap(points.start, tangents[0u], radius, extension),
+        curve_cap(points.end, tangents[1u], radius, extension));
+    var best = curve_interior_distance(points, pieces, radius, endpoint_distance,
+        constraints, min_handle, CURVE_NO_CAP_FACE);
+
+    // The finite cap face limits inward AA only where another part of the stroke leaves it exposed.
+    for (var index = 0u; index < 2u; index += 1u) {
+        let tangent = tangents[index];
+        let endpoint = endpoints[index];
+        let plane = dot(endpoint, tangent) - extension;
+        let across = abs(dot(endpoint, vec2<f32>(tangent.y, -tangent.x)));
+        if all(tangent == vec2<f32>(0.0)) || plane > 0.0 || plane <= best || across > radius {
             continue;
         }
-        var distance = curve_quadratic_distance(start, control, end) - radius;
-        if cap != 0u {
-            if piece == 0u {
-                distance = curve_cap(distance, points.start,
-                    curve_tangent(points.start, points.first, points.second, points.end), radius, cap);
-            }
-            if piece + 1u == pieces {
-                distance = curve_cap(distance, points.end,
-                    curve_tangent(points.end, points.second, points.first, points.start), radius, cap);
-            }
+        let shift = tangent * plane;
+        let other = 1u - index;
+        let other_distance = curve_cap(endpoints[other] - shift, tangents[other], radius, extension);
+        if other_distance >= 0.0
+            && curve_interior_distance(curve_at_query(points, shift), pieces, radius, 0.0,
+                constraints, min_handle, index) >= 0.0 {
+            best = plane;
         }
-        best = min(best, distance);
-        start = end;
     }
     return best;
 }
@@ -187,8 +258,7 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     let first_pair = fret_material_payload_vec4(item, 0u);
     let second_pair = fret_material_payload_vec4(item, 1u);
     let stroke = item.payload[2u];
-    let points = CurvePoints(first_pair.xy - input.point, first_pair.zw - input.point,
-        second_pair.xy - input.point, second_pair.zw - input.point);
+    let points = CurvePoints(first_pair.xy, first_pair.zw, second_pair.xy, second_pair.zw);
     let dx = dpdx(input.point);
     let dy = dpdy(input.point);
     // The largest singular value of the inverse local-to-pixel transform bounds the AA fringe.
@@ -202,9 +272,9 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     let cap = stroke.y;
     var distance: f32;
     if cap == 3u {
-        distance = curve_join_distance(points);
+        distance = curve_join_distance(curve_at_query(points, input.point));
     } else {
-        distance = curve_distance(points, bitcast<f32>(stroke.x), cap, pixel / area);
+        distance = curve_distance(points, input.point, bitcast<f32>(stroke.x), cap, pixel / area);
     }
     let gradient = length(vec2<f32>(dpdx(distance), dpdy(distance)));
     let min_pixel = min(pixel, max(area / pixel, 1e-5));

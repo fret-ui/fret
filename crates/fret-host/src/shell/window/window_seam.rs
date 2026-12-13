@@ -22,6 +22,7 @@ use crate::records;
 pub(super) mod tests;
 
 // Winit's constructor accepts lengths strictly below its advertised limit.
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 pub(super) const IME_SURROUNDING_MAX_BYTES: usize = ImeSurroundingText::MAX_TEXT_BYTES - 1;
 
 /// The native input and window operations required by a hosted surface.
@@ -30,6 +31,10 @@ pub(in crate::session) trait PlatformWindowSeam {
     type EventLoop: ?Sized;
 
     fn coordinates(&self, zoom: f64) -> SurfaceCoordinates;
+    /// Backing pixels per desktop unit for this window's position and client geometry.
+    fn desktop_scale(&self) -> f64 {
+        1.0
+    }
     fn pointer_event(&self, event: &Self::Event) -> Option<PlatformPointer>;
     fn file_drag_event(
         &self,
@@ -83,6 +88,14 @@ impl PlatformWindowSeam for dyn Window + '_ {
         SurfaceCoordinates::new([size.width, size.height], self.scale_factor(), zoom)
     }
 
+    fn desktop_scale(&self) -> f64 {
+        if cfg!(target_os = "macos") {
+            self.scale_factor()
+        } else {
+            1.0
+        }
+    }
+
     fn pointer_event(&self, event: &Self::Event) -> Option<PlatformPointer> {
         PlatformPointer::from_winit(event)
     }
@@ -102,6 +115,12 @@ impl PlatformWindowSeam for dyn Window + '_ {
     }
 
     fn focused(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        if let Some(hwnd) = win32_handle(self) {
+            // An owned popup can receive keyboard focus without the non-client
+            // activation message that winit uses to mark it focused.
+            return winsafe::HWND::GetFocus().is_some_and(|focused| focused.ptr() as isize == hwnd);
+        }
         self.has_focus()
     }
 
@@ -173,6 +192,7 @@ impl PlatformWindowSeam for dyn Window + '_ {
             }
             ImeUpdate::Disable => ImeRequest::Disable,
             ImeUpdate::CursorArea(rect) => ImeRequest::Update(area(rect)),
+            #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
             ImeUpdate::Surrounding {
                 text,
                 cursor,
@@ -200,25 +220,44 @@ pub(in crate::session) fn surface_origin(window: &dyn Window) -> Option<Physical
 
 #[cfg(target_os = "windows")]
 pub(in crate::session) fn surface_origin(window: &dyn Window) -> Option<PhysicalPosition<i32>> {
+    // Winit beta.4 returns the GetClientRect origin, which omits the title bar and frame.
+    let point = win32_window(window)?
+        .ClientToScreen(winsafe::POINT::default())
+        .ok()?;
+    Some(PhysicalPosition::new(point.x, point.y))
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn focus_on_window_thread(window: &dyn Window) {
+    if let Some(hwnd) = win32_window(window) {
+        let _ = hwnd.SetForegroundWindow();
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn win32_handle(window: &dyn Window) -> Option<isize> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use winsafe::{EnumThreadWindows, GetCurrentThreadId, POINT};
 
     let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
         return None;
     };
-    // Winit beta.4 returns the GetClientRect origin, which omits the title bar and frame.
-    let mut origin = None;
+    Some(handle.hwnd.get())
+}
+
+#[cfg(target_os = "windows")]
+fn win32_window(window: &dyn Window) -> Option<winsafe::HWND> {
+    use winsafe::{EnumThreadWindows, GetCurrentThreadId};
+
+    let handle = win32_handle(window)?;
+    let mut found = None;
     let _ = EnumThreadWindows(GetCurrentThreadId(), |hwnd| {
-        if hwnd.ptr() as isize != handle.hwnd.get() {
+        if hwnd.ptr() as isize != handle {
             return true;
         }
-        origin = hwnd
-            .ClientToScreen(POINT::default())
-            .ok()
-            .map(|point| PhysicalPosition::new(point.x, point.y));
+        found = Some(hwnd);
         false
     });
-    origin
+    found
 }
 
 pub(in crate::session) fn wait_until(

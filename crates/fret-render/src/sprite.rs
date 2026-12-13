@@ -2,9 +2,13 @@
 
 use std::f32::consts::TAU;
 
-use crate::{Rect, TextureFit, TexturePaint, UvRect};
+use crate::{
+    GpuBgImagePayload, Rect, TextureFit, TexturePaint, TextureSampling, UvRect,
+    clamp_nine_slice_insets,
+};
 
 const SLICE_EPSILON: f32 = 0.00001;
+const FIT_EDGE_EPSILON: f32 = 0.000001;
 
 /// How an axis of the middle slice fits its destination extent.
 #[repr(u8)]
@@ -93,7 +97,7 @@ pub fn map_sprite_local_to_uv(
     paint: TexturePaint,
     mirror_rtl: bool,
 ) -> Option<[f32; 2]> {
-    let mut size = [bounds.width, bounds.height];
+    let size = [bounds.width, bounds.height];
     let offset = [point[0] - bounds.x, point[1] - bounds.y];
     if atlas_size
         .into_iter()
@@ -119,29 +123,7 @@ pub fn map_sprite_local_to_uv(
     if !image_size.into_iter().all(f32::is_finite) {
         return None;
     }
-    let mut unit: [f32; 2] = std::array::from_fn(|axis| offset[axis] / size[axis]);
-    if fit != TextureFit::Fill && image_size.into_iter().all(|value| value > 0.0) {
-        let ratio_x = size[0] / image_size[0];
-        let ratio_y = size[1] / image_size[1];
-        let scale = if fit == TextureFit::Contain {
-            ratio_x.min(ratio_y)
-        } else {
-            ratio_x.max(ratio_y)
-        };
-        let fitted = image_size.map(|extent| extent * scale);
-        if fitted
-            .into_iter()
-            .any(|value| !value.is_finite() || value <= 0.0)
-        {
-            return None;
-        }
-        unit = std::array::from_fn(|axis| 0.5 + (unit[axis] - 0.5) * size[axis] / fitted[axis]);
-        if fit == TextureFit::Contain && unit.into_iter().any(|value| !(0.0..1.0).contains(&value))
-        {
-            return None;
-        }
-        size = fitted;
-    }
+    let (mut unit, size) = fit_image(offset, size, image_size, fit)?;
 
     if paint.radial_fill.is_some_and(|fill| !fill.contains(unit)) {
         return None;
@@ -175,14 +157,62 @@ pub fn map_sprite_local_to_uv(
         unit = sliced.map(|(unit, _)| unit);
     }
 
-    let start = [uv.u0, uv.v0];
-    let end = [uv.u1, uv.v1];
-    let sample = std::array::from_fn(|axis| {
-        let (start, end, unit) = (start[axis], end[axis], unit[axis]);
-        let coord = start * (1.0 - unit) + end * unit;
-        atlas_coord(coord, start.min(end), start.max(end), atlas_size[axis])
-    });
+    let coord = uv.interpolate(unit);
+    let sample = match paint.sampling {
+        TextureSampling::Linear => linear_region_uv(coord, uv, atlas_size),
+        TextureSampling::Nearest => nearest_region_uv(coord, uv, atlas_size),
+    };
     sample.into_iter().all(f32::is_finite).then_some(sample)
+}
+
+impl UvRect {
+    /// Interpolates a normalized destination point with the same weights as the GPU.
+    /// Constant axes retain their exact coordinate, even at a texel boundary.
+    #[must_use]
+    pub fn interpolate(self, [u, v]: [f32; 2]) -> [f32; 2] {
+        let mix = |start: f32, end, unit| {
+            if start == end {
+                start
+            } else {
+                start.mul_add(1.0 - unit, end * unit)
+            }
+        };
+        [mix(self.u0, self.u1, u), mix(self.v0, self.v1, v)]
+    }
+}
+
+/// Insets partial atlas axes by half a texel for linear filtering at the supplied mip extent.
+/// Full and tiled axes leave addressing to the sampler.
+#[must_use]
+pub fn linear_region_uv(coord: [f32; 2], uv: UvRect, size: [f32; 2]) -> [f32; 2] {
+    [
+        atlas_coord(coord[0], uv.u0.min(uv.u1), uv.u0.max(uv.u1), size[0]),
+        atlas_coord(coord[1], uv.v0.min(uv.v1), uv.v0.max(uv.v1), size[1]),
+    ]
+}
+
+/// Limits nearest sampling to occupied texels on partial atlas axes.
+/// Pass a finite coordinate, its UV rectangle, and the positive view extent in texels.
+/// The result keeps tiled and full axes available to the registered address mode.
+#[must_use]
+pub fn nearest_region_uv(coord: [f32; 2], uv: UvRect, size: [f32; 2]) -> [f32; 2] {
+    [
+        nearest_region_axis(coord[0], uv.u0, uv.u1, size[0]),
+        nearest_region_axis(coord[1], uv.v0, uv.v1, size[1]),
+    ]
+}
+
+fn nearest_region_axis(coord: f32, a: f32, b: f32, size: f32) -> f32 {
+    let (lo, hi) = (a.min(b), a.max(b));
+    if lo >= 0.0 && hi <= 1.0 && hi - lo < 1.0 && size >= 1.0 {
+        let first = (lo * size).floor().clamp(0.0, size - 1.0);
+        let last = ((hi * size).ceil() - 1.0).clamp(first, size - 1.0);
+        let pixel = (coord * size).floor();
+        if pixel < first || pixel > last {
+            return (pixel.clamp(first, last) + 0.5) / size;
+        }
+    }
+    coord
 }
 
 fn slice_axis(
@@ -204,6 +234,18 @@ fn slice_axis(
     } else {
         ([0.0; 2], [0.0; 2])
     };
+    slice_axis_with_insets(unit, dst_size, src_size, dst, src, scale, mode)
+}
+
+fn slice_axis_with_insets(
+    unit: f32,
+    dst_size: f32,
+    src_size: f32,
+    dst: [f32; 2],
+    src: [f32; 2],
+    scale: f32,
+    mode: AxisStretchMode,
+) -> (f32, bool) {
     let point = unit * dst_size;
     if point < dst[0] && dst[0] > 0.0 {
         return (point / dst[0] * src[0], false);
@@ -229,6 +271,110 @@ fn slice_axis(
     let inset = 0.5_f32.min(src_center * 0.5);
     let texel = ((phase - phase.floor()) * src_center).clamp(inset, src_center - inset);
     (src[0] + texel, true)
+}
+
+fn fit_image(
+    point: [f32; 2],
+    size: [f32; 2],
+    image: [f32; 2],
+    fit: TextureFit,
+) -> Option<([f32; 2], [f32; 2])> {
+    if fit == TextureFit::Fill || image.into_iter().any(|extent| extent == 0.0) {
+        return Some((std::array::from_fn(|axis| point[axis] / size[axis]), size));
+    }
+    let [x, y] = [size[0] / image[0], size[1] / image[1]];
+    let contain = x.min(y);
+    let scale = match fit {
+        TextureFit::Contain => contain,
+        TextureFit::Cover => x.max(y),
+        TextureFit::ScaleDown => contain.min(1.0),
+        TextureFit::Fill => 1.0,
+    };
+    let fitted = image.map(|extent| extent * scale);
+    if fitted
+        .into_iter()
+        .any(|extent| !extent.is_finite() || extent <= 0.0)
+    {
+        return None;
+    }
+    let start = std::array::from_fn::<_, 2, _>(|axis| (size[axis] - fitted[axis]) * 0.5);
+    if fit != TextureFit::Cover {
+        for axis in 0..2 {
+            let low = start[axis].max(0.0);
+            let high = (start[axis] + fitted[axis]).min(size[axis]);
+            // Bias both sides toward the included leading edge in destination pixels.
+            let epsilon = (FIT_EDGE_EPSILON * size[axis]).min(fitted[axis] * 0.25);
+            if point[axis] < low - epsilon || point[axis] >= high - epsilon {
+                return None;
+            }
+        }
+    }
+    let unit =
+        std::array::from_fn(|axis| ((point[axis] - start[axis]) / fitted[axis]).clamp(0.0, 1.0));
+    Some((unit, fitted))
+}
+
+/// Maps a point in the background box to a themed image's UV. Image fit is centered.
+/// Repeated axes tile at natural texel size between the fitted borders.
+#[must_use]
+pub fn map_bg_image_local_to_uv(
+    point: [f32; 2],
+    bounds: Rect,
+    texture_size: [f32; 2],
+    payload: &GpuBgImagePayload,
+    rtl: bool,
+) -> Option<[f32; 2]> {
+    let size = [bounds.width, bounds.height];
+    let offset = [point[0] - bounds.x, point[1] - bounds.y];
+    if size
+        .into_iter()
+        .chain(texture_size)
+        .any(|value| !value.is_finite() || value <= 0.0)
+        || !offset
+            .into_iter()
+            .zip(size)
+            .all(|(value, extent)| (0.0..=extent).contains(&value))
+    {
+        return None;
+    }
+    let fit = match payload.modes_packed & 0xff {
+        1 => TextureFit::Contain,
+        2 => TextureFit::Cover,
+        3 => TextureFit::ScaleDown,
+        _ => TextureFit::Fill,
+    };
+    let (unit, size) = fit_image(offset, size, texture_size, fit)?;
+
+    let mut insets = payload.slice_insets;
+    if rtl {
+        insets.swap(2, 3);
+    }
+    let repeat = (payload.modes_packed >> 8) & 3;
+    if insets == [0.0; 4] && repeat == 0 {
+        return Some(unit);
+    }
+    let [top, bottom, left, right] = clamp_nine_slice_insets(insets, size[0], size[1]);
+    let dst = [[left, right], [top, bottom]];
+    let [top, bottom, left, right] =
+        clamp_nine_slice_insets(insets, texture_size[0], texture_size[1]);
+    let src = [[left, right], [top, bottom]];
+    Some(std::array::from_fn(|axis| {
+        let mode = if repeat & (1 << axis) != 0 {
+            AxisStretchMode::Tile
+        } else {
+            AxisStretchMode::Stretch
+        };
+        let (texel, _) = slice_axis_with_insets(
+            unit[axis],
+            size[axis],
+            texture_size[axis],
+            dst[axis],
+            src[axis],
+            1.0,
+            mode,
+        );
+        texel / texture_size[axis].max(SLICE_EPSILON)
+    }))
 }
 
 fn atlas_coord(coord: f32, lo: f32, hi: f32, size: f32) -> f32 {
@@ -382,6 +528,90 @@ mod tests {
             ),
             [0.25 + (2.0 + 10.0 / 28.0 * 4.0) / 16.0, 0.375],
         );
+    }
+
+    #[test]
+    fn scale_down_keeps_small_regions_at_natural_size_and_contains_large_ones() {
+        let bounds = Rect::new(10.0, 20.0, 8.0, 8.0);
+        let uv = UvRect {
+            u0: 0.25,
+            v0: 0.25,
+            u1: 0.75,
+            v1: 0.75,
+        };
+        let fit = TextureFit::ScaleDown;
+        for (atlas, expected) in [
+            ([8.0, 4.0], Rect::new(12.0, 23.0, 4.0, 2.0)),
+            ([32.0, 16.0], Rect::new(10.0, 22.0, 8.0, 4.0)),
+        ] {
+            assert_eq!(
+                fit.fit_rect(bounds, atlas.map(|extent| extent / 2.0)),
+                expected
+            );
+            let map = |point| {
+                map_sprite_local_to_uv(
+                    point,
+                    bounds,
+                    uv,
+                    fit,
+                    atlas,
+                    TexturePaint::default(),
+                    false,
+                )
+            };
+            assert_eq!(map([14.0, expected.y - 0.25]), None);
+            assert_eq!(map([14.0, expected.y + expected.height]), None);
+            assert_eq!(map([expected.x + expected.width, 24.0]), None);
+            assert_uv(map([14.0, expected.y]), [0.5, 0.25 + 0.5 / atlas[1]]);
+            assert_uv(map([14.0, 24.0]), [0.5, 0.5]);
+        }
+    }
+
+    #[test]
+    fn fitted_sprite_and_background_share_half_open_pixel_center_edges() {
+        for (width, height, dpi, source_width, scale_down, contain) in [
+            (10, 1, 1.0, 1.0, 4..5, 4..5),
+            (11, 1, 1.0, 2.0, 4..6, 4..6),
+            (11, 1, 1.0, 1.0, 5..6, 5..6),
+            (10, 1, 1.0, 2.0, 4..6, 4..6),
+            (16, 3, 1.5, 1.0, 7..9, 6..9),
+            (13, 3, 1.5, 2.0, 5..8, 3..9),
+        ] {
+            let bounds = Rect::new(0.0, 0.0, width as f32 / dpi, height as f32 / dpi);
+            let source = [source_width, 1.0];
+            for (fit, visible) in [
+                (TextureFit::ScaleDown, scale_down),
+                (TextureFit::Contain, contain),
+            ] {
+                let background = GpuBgImagePayload {
+                    asset_id: 0,
+                    modes_packed: fit as u32,
+                    reserved: [0; 2],
+                    tint_rgba: [1.0; 4],
+                    slice_insets: [0.0; 4],
+                };
+                for x in 0..width {
+                    let point = [(x as f32 + 0.5) / dpi, height as f32 * 0.5 / dpi];
+                    let sprite = map_sprite_local_to_uv(
+                        point,
+                        bounds,
+                        UvRect::FULL,
+                        fit,
+                        source,
+                        TexturePaint::default(),
+                        false,
+                    );
+                    let background =
+                        map_bg_image_local_to_uv(point, bounds, source, &background, false);
+                    assert_eq!(
+                        sprite.is_some(),
+                        visible.contains(&x),
+                        "{fit:?}, {width}x{height} at {dpi}, column {x}"
+                    );
+                    assert_eq!(sprite, background);
+                }
+            }
+        }
     }
 
     #[test]
@@ -693,5 +923,38 @@ mod tests {
         assert!(!map(0.0));
         assert!(map(10.0));
         assert!(!map(10.01));
+    }
+
+    #[test]
+    fn nearest_reversed_sub_atlas_leading_edge_hits_its_occupied_texel() {
+        let mask = AlphaHitMask::from_alpha8(4, 1, &[0, 0, 255, 0], 128).unwrap();
+        let map = |point, uv, fit| {
+            map_sprite_local_to_uv(
+                point,
+                Rect::new(0.0, 0.0, 3.0, 1.0),
+                uv,
+                fit,
+                [4.0, 1.0],
+                TexturePaint {
+                    sampling: TextureSampling::Nearest,
+                    ..Default::default()
+                },
+                false,
+            )
+            .map(|uv| mask.hit_uv(uv))
+        };
+        let reversed = UvRect {
+            u0: 0.75,
+            u1: 0.25,
+            ..UvRect::FULL
+        };
+        assert_eq!(map([0.5, 0.5], reversed, TextureFit::ScaleDown), Some(true));
+        assert_eq!(map([2.5, 0.5], reversed, TextureFit::ScaleDown), None);
+        let constant = UvRect {
+            u0: 0.5,
+            u1: 0.5,
+            ..UvRect::FULL
+        };
+        assert_eq!(map([0.5, 0.5], constant, TextureFit::Fill), Some(true));
     }
 }

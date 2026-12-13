@@ -8,6 +8,30 @@ use super::*;
 use crate::{CONTROL_TAGS, WriteOutcome};
 
 #[test]
+fn radial_angle_is_in_radians_and_distance_is_in_pixels() {
+    use std::f64::consts::FRAC_PI_2;
+
+    let mut menu = Menus::new(ControlKind::RadialMenu);
+    for angle in [
+        UiValue::F64(FRAC_PI_2),
+        UiValue::I64(90),
+        UiValue::I64(-270),
+        UiValue::U64(450),
+    ] {
+        menu.configure(|name| match name {
+            "start-angle" => angle.clone(),
+            "deadzone" => UiValue::Length(fret_core::layout::Length::Px(16.0)),
+            "drag-through" => UiValue::Bool(true),
+            "confirm-radius" => UiValue::Length(fret_core::layout::Length::Px(64.0)),
+            _ => UiValue::Null,
+        });
+        assert_eq!(menu.start_angle, std::f32::consts::FRAC_PI_2);
+        assert_eq!(menu.deadzone, 16.0);
+        assert_eq!(menu.confirm_radius, Some(64.0));
+    }
+}
+
+#[test]
 fn radio_loser_settles_through_its_writer_authority() {
     let module = parse_blueprint(
         r#"
@@ -16,27 +40,17 @@ fn radio_loser_settles_through_its_writer_authority() {
             extern host_checked: Bool = "host_checked"
             extern next_checked: Bool = "next_checked"
             extern initial_rows: List<Row> = "initial_rows"
-            template Main {
-                state rows: List<Row> = initial_rows
+            state rows: List<Row> = initial_rows
+            export component Main() {
                 state mounted_checked: Bool = false
                 menu {
-                    box @part(trigger) { key: "trigger"; width: 100px; height: 32px }
-                    col @part(content) {
-                        menu_item_radio &host @part(entry) {
-                            key: "host"; value <=> host_checked; height: 24px
-                        }
-                        for row in (rows) key (row.id) {
-                            menu_item_radio &projected @part(entry) {
-                                key: "projected"; value <=> row.checked; height: 24px
-                            }
-                        }
-                        menu_item_radio &local @part(entry) { key: "local"; height: 24px }
-                        menu_item_radio &next @part(entry) {
-                            key: "next"; value <=> next_checked; height: 24px
-                        }
-                        menu_item_radio &mounted @part(entry) {
-                            key: "mounted"; value <=> mounted_checked; height: 24px
-                        }
+                    frame &trigger(w: 100px, h: 32px) as export part trigger
+                    col as export part content {
+                        menu_item_radio &host(value <=> host_checked, h: 24px) as export part entry
+                        menu_item_radio &projected(key: "projected", value <=> rows[0].checked, h: 24px) as export part entry
+                        menu_item_radio &local(h: 24px) as export part entry
+                        menu_item_radio &next(value <=> next_checked, h: 24px) as export part entry
+                        menu_item_radio &mounted(value <=> mounted_checked, h: 24px) as export part entry
                     }
                 }
             }
@@ -45,16 +59,8 @@ fn radio_loser_settles_through_its_writer_authority() {
     .unwrap()
     .compile(CONTROL_TAGS)
     .unwrap();
-    let row_model = |checked| {
-        let row = UiValue::Object(Arc::new(
-            [
-                ("id".into(), UiValue::I64(1)),
-                ("checked".into(), UiValue::Bool(checked)),
-            ]
-            .into_iter()
-            .collect(),
-        ));
-        UiValue::List([row].into())
+    let row_model = |checked: bool| {
+        UiValue::List([UiValue::List([1_i64.into(), checked.into()].into())].into())
     };
 
     for (loser_name, winner_name, transactional, compatible) in [
@@ -87,14 +93,26 @@ fn radio_loser_settles_through_its_writer_authority() {
             )
             .unwrap();
         let surface = mount.root();
-        let rows = mount.local_path(mount.root_instance(), "rows").unwrap();
+        let rows = mount.state_path(None, "rows").unwrap();
         let mut base = BaseRuntime::default();
         if transactional {
             assert!(store.register_transactional_row_source(&mount, rows));
         }
         base.attach(&mut tree, &mut store, &mount).unwrap();
-        let [trigger, loser, winner] = ["trigger", loser_name, winner_name]
-            .map(|name| tree.find_by_key(surface, name).unwrap());
+        let [trigger, loser, winner] = ["trigger", loser_name, winner_name].map(|name| {
+            mount
+                .named_node(name)
+                .or_else(|| {
+                    mount.live_nodes().find(|&node| {
+                        mount
+                            .active_prop(&store, node, "key")
+                            .as_ref()
+                            .and_then(UiValue::as_str)
+                            == Some(name)
+                    })
+                })
+                .unwrap()
+        });
         let loser_id = base.control(loser).unwrap();
         let winner_id = base.control(winner).unwrap();
         let occupant = tree.occupant_id(loser).unwrap();
@@ -158,6 +176,7 @@ fn radio_loser_settles_through_its_writer_authority() {
                     )
             }));
             base.flush(&mut tree, &mut store, &mut mount).unwrap();
+            let rows = mount.state_path(None, "rows").unwrap();
             assert_eq!(store.get(rows), Some(&row_model(false)));
         } else {
             let writer = if projected {
@@ -248,12 +267,17 @@ fn radio_loser_settles_through_its_writer_authority() {
                 assert!(store.set(next, UiValue::Bool(true)));
             }
         }
-        assert!(matches!(base.take_delta().ports.as_slice(), [
+        let ports = base.take_delta().ports;
+        assert!(
+            matches!(ports.as_slice(), [
                 PortDelta::ValueChanged { control: cleared, current: UiValue::Bool(false), .. },
                 PortDelta::ValueChanged { control: selected, current: UiValue::Bool(true), .. },
-            ] if (*cleared, *selected) == (loser_id, winner_id)));
+            ] if (*cleared, *selected) == (loser_id, winner_id)),
+            "{loser_name} → {winner_name} (transactional: {transactional}): {ports:?}"
+        );
 
         base.flush(&mut tree, &mut store, &mut mount).unwrap();
+        let path = mount.write_binding(loser, "value").unwrap().path;
         assert_eq!(store.get(path), Some(&UiValue::Bool(false)));
         assert!(!tree.pseudo_state(loser).contains(P::CHECKED));
         assert!(tree.pseudo_state(winner).contains(P::CHECKED));
@@ -275,43 +299,31 @@ fn menu_bar_respects_horizontal_axis_disabled_home_end_and_seat_typeahead_space(
         r#"
             @fret(1)
             action pick(String)
-            template Main {
-                menu_bar &bar {
-                    key: "bar"
-                    flex-direction: "row"
-                    menu &disabled_first @part(entry) {
-                        disabled: true
-                        box @part(trigger) { key: "disabled_first"; width: 60px; height: 28px; aria-label: "Alpha" }
-                        col @part(content) {
-                            menu_item @part(entry) { key: "a1"; height: 24px; aria-label: "One" }
+            export component Main() {
+                menu_bar &bar(key: "bar") {
+                    menu &disabled_first(disabled: true) as export part entry {
+                        frame(key: "disabled_first", w: 60px, h: 28px, a11y_label: "Alpha") as export part trigger
+                        col as export part content {
+                            menu_item(key: "a1", h: 24px, a11y_label: "One") as export part entry
                         }
                     }
-                    menu_item &direct_a @part(entry) {
-                        key: "direct_a"
-                        width: 60px
-                        height: 28px
-                        aria-label: "Direct One"
+                    menu_item &direct_a(key: "direct_a", w: 60px, h: 28px, a11y_label: "Direct One") as export part entry {
                         on select => emit pick("direct_a")
                     }
-                    menu &file @part(entry) {
-                        box @part(trigger) { key: "file"; width: 60px; height: 28px; aria-label: "File" }
-                        col @part(content) {
-                            menu_item @part(entry) { key: "save_all"; height: 24px; aria-label: "Save All" }
-                            menu_item @part(entry) { key: "save_as"; height: 24px; aria-label: "Save As" }
+                    menu &file as export part entry {
+                        frame &file_trigger(w: 60px, h: 28px, a11y_label: "File") as export part trigger
+                        col as export part content {
+                            menu_item(key: "save_all", h: 24px, a11y_label: "Save All") as export part entry
+                            menu_item(key: "save_as", h: 24px, a11y_label: "Save As") as export part entry
                         }
                     }
-                    menu_item &direct_b @part(entry) {
-                        key: "direct_b"
-                        width: 60px
-                        height: 28px
-                        aria-label: "Direct Two"
+                    menu_item &direct_b(key: "direct_b", w: 60px, h: 28px, a11y_label: "Direct Two") as export part entry {
                         on select => emit pick("direct_b")
                     }
-                    menu &disabled_last @part(entry) {
-                        disabled: true
-                        box @part(trigger) { key: "disabled_last"; width: 60px; height: 28px; aria-label: "Omega" }
-                        col @part(content) {
-                            menu_item @part(entry) { key: "z1"; height: 24px; aria-label: "Last" }
+                    menu &disabled_last(disabled: true) as export part entry {
+                        frame(key: "disabled_last", w: 60px, h: 28px, a11y_label: "Omega") as export part trigger
+                        col as export part content {
+                            menu_item(key: "z1", h: 24px, a11y_label: "Last") as export part entry
                         }
                     }
                 }
@@ -342,7 +354,7 @@ fn menu_bar_respects_horizontal_axis_disabled_home_end_and_seat_typeahead_space(
     base.sync_layout(&mut tree);
 
     let [direct_a, file, direct_b] =
-        ["direct_a", "file", "direct_b"].map(|name| tree.find_by_key(surface, name).unwrap());
+        ["direct_a", "file_trigger", "direct_b"].map(|name| mount.named_node(name).unwrap());
 
     // 1. Direct non-trigger items inside a horizontal menu_bar must ignore ArrowUp/ArrowDown.
     assert!(tree.set_focus_for_seat(surface, SeatId::PRIMARY, direct_a));

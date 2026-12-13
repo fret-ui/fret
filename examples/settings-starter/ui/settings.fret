@@ -1,55 +1,42 @@
 @fret(1)
-
 extern settings_show_details: Bool = "settings.show_details"
-style (.details-switch) {
+
+skin DetailsSwitch(checked: Bool) {
+    w: clamp(0dp, 248dp, 100%)
+    h: clamp(44px, .fit, 100%)
+    pad: 8px
+    align_y: .center
     bg: #32465b
-    radius: 8
+    radius: 8dp
+    when checked { bg: #245d51 }
+    when .focus_visible { outline: { color: #a1d4ff, width: 1px, offset: 2dp } }
 }
-style (.details-switch:checked) {
-    bg: #245d51
-}
-style (.details-switch:focus-visible) {
-    ring-color: #a1d4ff
-    ring-width: 2
-    ring-offset: 2
-}
-template Settings {
-    col &settings_page {
-        width: 100%
-        height: 100%
-        padding: 28px
-        gap: 14px
-        bg: #151f2c
-        text &settings_heading {
-            key: "settings-heading"
-            value: "Settings"
-            height: 38px
-            font-size: 26px
-            color: #f2f6fa
-        }
-        switch &details {
-            value <=> settings_show_details
-            box &details_toggle @part(trigger) {
-                key: "details-toggle"
-                class: "details-switch"
-                width: 248px
-                height: 44px
-                padding: 12px
-                aria-label: "Show connection details"
-                text {
-                    value: "Show connection details"
-                    font-size: 15px
-                    color: #f2f6fa
-                    pointer-filter: "ignore-tree"
-                }
+
+export component Settings() {
+    col &settings_page(
+        w: 100vw,
+        h: 100vh,
+        pad: 12px,
+        gap: 6px,
+        align_x: .stretch,
+        bg: #151f2c,
+        color: #f2f6fa,
+    ) {
+        text &settings_heading("Settings", key: "settings-heading", font_size: 1.375rem)
+        switch &details(value <=> settings_show_details) {
+            row &details_toggle(
+                key: "details-toggle",
+                skin: DetailsSwitch(checked: settings_show_details),
+                a11y_label: "Show details",
+            ) as export part trigger: Skin<Paint, Typography> {
+                text("Show details", font_size: 0.9375rem, selectable: false, hit: .none)
             }
         }
-        text &details_status {
-            key: "details-status"
-            value: settings_show_details == true ? "Connection: online" : "Connection details are hidden"
-            height: 24px
-            font-size: 15px
-            color: #becbd9
-        }
+        text &details_status(
+            settings_show_details ? "Connection: online" : "Details are hidden",
+            key: "details-status",
+            font_size: 0.9375rem,
+            color: #becbd9,
+        )
     }
 }

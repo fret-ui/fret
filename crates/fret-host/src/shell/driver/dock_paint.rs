@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use dockspace::{
-    DropZone, LogicalRect, NodeId, SolvedEdgeDock, SolvedFloating, SolvedOverlay, SolvedSplitter,
-    SolvedTabs, SurfaceId, TabMemberInfo,
+    DropZone, LayoutDirection, LogicalRect, NodeId, SolvedEdgeDock, SolvedFloating, SolvedOverlay,
+    SolvedSplitter, SolvedTabs, SurfaceId, TabGapIndicator, TabMemberInfo,
 };
 use fret_core::text::TextLayoutCache;
 use fret_dockspace::dockspace_chrome::SolvedTabStrip;
@@ -115,6 +115,7 @@ pub(super) struct Painter<'a, F> {
     pub(super) text: &'a mut TextLayoutCache,
     pub(super) titles: &'a mut TabTextNodes,
     pub(super) strips: &'a BTreeMap<NodeId, SolvedTabStrip>,
+    pub(super) floating: &'a [SolvedFloating],
     pub(super) scale: f32,
     pub(super) palette: DockPalette,
     pub(super) pane: F,
@@ -146,6 +147,33 @@ fn scale_alpha(color: Color, factor: f32) -> Color {
         color.b,
         (color.a * factor).clamp(0.0, 1.0),
     )
+}
+
+fn tab_gap_marker(strip: &SolvedTabStrip, index: usize) -> Option<LogicalRect> {
+    let viewport = strip.viewport;
+    let leading = |bounds: LogicalRect| match strip.direction {
+        LayoutDirection::Ltr => bounds.x(),
+        LayoutDirection::Rtl => bounds.max().x(),
+    };
+    let trailing = |bounds: LogicalRect| match strip.direction {
+        LayoutDirection::Ltr => bounds.max().x(),
+        LayoutDirection::Rtl => bounds.x(),
+    };
+    let edge = strip
+        .tabs
+        .iter()
+        .find(|tab| tab.ordinal >= index)
+        .map(|tab| leading(tab.visible_bounds))
+        .or_else(|| strip.tabs.last().map(|tab| trailing(tab.visible_bounds)))
+        .unwrap_or_else(|| leading(viewport));
+    let width = 2.0_f64.min(viewport.width());
+    let height = viewport.height() - 4.0;
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let end = (viewport.max().x() - width).max(viewport.x());
+    let x = (edge - width * 0.5).clamp(viewport.x(), end);
+    LogicalRect::new(x, viewport.y() + 2.0, width, height).ok()
 }
 
 const GUIDE_CUE_INSET: f32 = 5.0;
@@ -230,6 +258,53 @@ impl<F> Painter<'_, F> {
                 decoration: None,
             },
         );
+    }
+
+    fn paint_drop_target(&mut self, overlay: &SolvedOverlay) {
+        let clip = overlay.target_floating.and_then(|target| {
+            self.floating
+                .iter()
+                .find(|frame| frame.id == target)
+                .map(|frame| frame.clip_bounds)
+        });
+        if let Some(clip) = clip {
+            self.list
+                .push(DrawCmd::PushClip(ClipShape::rect(rect(clip))));
+        }
+        for preview in [overlay.drop_preview, overlay.floating_preview]
+            .into_iter()
+            .flatten()
+        {
+            self.fill_preview(preview);
+        }
+        if let Some(TabGapIndicator {
+            tabs_node, index, ..
+        }) = overlay.tab_gap
+            && let Some(strip) = self.strips.get(&tabs_node)
+            && let Some(marker) = tab_gap_marker(strip, index)
+        {
+            self.fill(marker, self.palette.preview_border);
+        }
+        if let Some(dwell) = overlay.hovered_tab_dwell
+            && let Some(strip) = self.strips.get(&dwell.tabs_node)
+            && let Some(tab) = strip.tabs.iter().find(|tab| tab.key == dwell.tab)
+        {
+            let bounds = tab.full_bounds;
+            let width = bounds.width() * f64::from(dwell.progress);
+            let height = 2.0_f64.min(bounds.height());
+            let x = match strip.direction {
+                LayoutDirection::Ltr => bounds.x(),
+                LayoutDirection::Rtl => bounds.max().x() - width,
+            };
+            if let Ok(progress) = LogicalRect::new(x, bounds.max().y() - height, width, height)
+                && let Some(visible) = progress.intersect(tab.visible_bounds)
+            {
+                self.fill(visible, self.palette.preview_border);
+            }
+        }
+        if clip.is_some() {
+            self.list.push(DrawCmd::PopClip);
+        }
     }
 
     fn paint_drop_guide_button(
@@ -410,8 +485,10 @@ where
             if tab.selected {
                 self.fill(tab.visible_bounds, palette.selected);
             }
-            if let Some(member) = tabs.members.iter().find(|m| m.key == tab.key) {
-                self.label(member, tab.text_bounds, tab.text_bounds);
+            if tab.text_bounds.width() > 0.0
+                && let Some(member) = tabs.members.iter().find(|m| m.key == tab.key)
+            {
+                self.label(member, tab.text_layout_bounds, tab.text_bounds);
             }
             if let Some(close) = tab.close_bounds {
                 self.control(close, &CLOSE);
@@ -450,44 +527,15 @@ where
         _surface: SurfaceId,
         overlay: &SolvedOverlay,
     ) -> Result<(), HostError> {
-        if let Some(preview) = overlay.drop_preview {
-            self.fill_preview(preview);
-        }
-        if let Some(floating) = overlay.floating_preview {
-            self.fill_preview(floating);
-        }
-        if let Some(gap) = overlay.tab_gap {
-            let marker_x = self
-                .strips
-                .get(&gap.tabs_node)
-                .and_then(|strip| {
-                    strip
-                        .tabs
-                        .iter()
-                        .find(|tab| tab.ordinal == gap.index)
-                        .map(|tab| tab.visible_bounds.x())
-                        .or_else(|| strip.tabs.last().map(|tab| tab.visible_bounds.max().x()))
-                })
-                .unwrap_or_else(|| gap.header_bounds.x());
-            let clamped_x = marker_x.clamp(
-                gap.header_bounds.x(),
-                (gap.header_bounds.max().x() - 2.0).max(gap.header_bounds.x()),
-            );
-            if let Ok(bar) = LogicalRect::new(
-                clamped_x,
-                gap.header_bounds.y() + 2.0,
-                2.0,
-                (gap.header_bounds.height() - 4.0).max(2.0),
-            ) {
-                self.fill(bar, self.palette.preview_border);
-            }
+        if overlay.drop_allowed {
+            self.paint_drop_target(overlay);
         }
         for cluster in &overlay.guide_clusters {
             for button in &cluster.buttons {
                 self.paint_drop_guide_button(
                     button.zone,
                     button.bounds,
-                    button.active,
+                    button.active && overlay.drop_allowed,
                     button.enabled,
                 );
             }
@@ -630,6 +678,7 @@ pub(super) fn compose_pane(
                                 shadows: view.shadows.iter().copied().collect(),
                                 gradient: view.gradient.map(own_gradient),
                                 border_style: view.border_style,
+                                border_colors: view.border_colors,
                                 background_clip: view.background_clip,
                             })
                         });
@@ -782,6 +831,98 @@ pub(super) fn compose_pane(
     Ok(())
 }
 
+#[cfg(test)]
+#[test]
+fn dock_overlay_marks_only_legal_gaps_and_clips_dwell_to_the_floating_strip() {
+    use dockspace::{
+        DockLayout, DockNode, DockPolicy, DockRoot, DockSurface, Dockspace, FloatingId, ItemId,
+        LogicalPoint, RootId, TabDwellIndicator,
+    };
+    use fret_dockspace::{DockChromeState, StaticMetrics};
+
+    let surface = SurfaceId::const_new::<1>();
+    let floating = FloatingId::const_new::<1>();
+    let [main, first, second] = [1, 2, 3].map(|id| ItemId::try_new(id).unwrap());
+    let layout = DockLayout::new([DockSurface::new(
+        surface,
+        DockRoot::new(RootId::const_new::<1>(), DockNode::pane(main)),
+    )
+    .with_floating(dockspace::FloatingSpec::new(
+        floating,
+        DockRoot::new(RootId::const_new::<2>(), DockNode::tabs([first, second])),
+        LogicalRect::new(50.0, 30.0, 250.0, 140.0).unwrap(),
+    ))])
+    .unwrap();
+    let mut dock = Dockspace::from_layout(layout, DockPolicy::default()).unwrap();
+    let mut text = TextLayoutCache::new();
+    let mut titles = TabTextNodes::new();
+    let solved = DockChromeState::new()
+        .solve_frame(
+            &mut dock,
+            surface,
+            LogicalRect::new(0.0, 0.0, 280.0, 180.0).unwrap(),
+            LayoutDirection::Rtl,
+            &StaticMetrics::default(),
+            &mut TabLabelMeasurer::new(&mut text, &mut titles, chrome_text_style(), 1.0),
+        )
+        .unwrap();
+    let frame = &solved.layout().contained[0];
+    let tabs_node = frame.tree.tabs[0].node;
+    let strip = solved.strip(tabs_node).unwrap();
+    let tab = strip.tabs.iter().find(|tab| !tab.selected).unwrap();
+    let point = LogicalPoint::new(
+        tab.visible_bounds.max().x() - 4.0,
+        tab.visible_bounds.center().y(),
+    )
+    .unwrap();
+    let slot = solved.tab_drop_slot_at(point).unwrap();
+    assert_eq!(slot.index, tab.ordinal);
+    let mut overlay = SolvedOverlay {
+        tab_gap: Some(TabGapIndicator {
+            tabs_node,
+            index: slot.index,
+            header_bounds: strip.header_bounds,
+        }),
+        target_floating: Some(floating),
+        hovered_tab_dwell: Some(TabDwellIndicator {
+            tabs_node,
+            tab: tab.key,
+            progress: 0.5,
+        }),
+        drop_allowed: false,
+        ..SolvedOverlay::default()
+    };
+    let mut list = DrawList::new();
+    let mut painter = Painter {
+        list: &mut list,
+        text: &mut text,
+        titles: &mut titles,
+        strips: solved.strips(),
+        floating: &solved.layout().contained,
+        scale: 1.0,
+        palette: DockPalette::dark(),
+        pane: |_: PanePlacement, _: &mut DrawList, _: &mut TextLayoutCache| Ok(()),
+    };
+    painter.paint_overlay(surface, &overlay).unwrap();
+    assert!(painter.list.commands().is_empty());
+
+    overlay.drop_allowed = true;
+    painter.paint_overlay(surface, &overlay).unwrap();
+    let [
+        DrawCmd::PushClip(clip),
+        DrawCmd::SdfQuad { bounds: gap, .. },
+        DrawCmd::SdfQuad { bounds: dwell, .. },
+        DrawCmd::PopClip,
+    ] = painter.list.commands()
+    else {
+        panic!("expected a clipped gap and dwell indicator");
+    };
+    assert_eq!(*clip, ClipShape::rect(rect(frame.clip_bounds)));
+    assert_eq!(gap.x + gap.width * 0.5, tab.visible_bounds.max().x() as f32);
+    assert_eq!(dwell.width, (tab.full_bounds.width() * 0.5) as f32);
+    assert_eq!(dwell.x + dwell.width, tab.visible_bounds.max().x() as f32);
+}
+
 #[cfg(all(test, feature = "backend-cpu"))]
 #[test]
 fn dock_composition_uses_the_content_origin_and_clip_at_native_scale() {
@@ -791,8 +932,8 @@ fn dock_composition_uses_the_content_origin_and_clip_at_native_scale() {
     use fret_dockspace::{DockChromeState, StaticMetrics};
     use fret_render::DamageRegion;
 
-    let surface = SurfaceId::new(1);
-    let [scene, console, preview] = [1, 2, 3].map(ItemId::new);
+    let surface = SurfaceId::const_new::<1>();
+    let [scene, console, preview] = [1, 2, 3].map(|id| ItemId::try_new(id).unwrap());
     let layout = DockLayout::single(
         DockNode::equal_split(
             Axis::Horizontal,
@@ -861,6 +1002,7 @@ fn dock_composition_uses_the_content_origin_and_clip_at_native_scale() {
                 text: &mut text,
                 titles: &mut titles,
                 strips: solved.strips(),
+                floating: &solved.layout().contained,
                 scale: mapping.scale(),
                 palette: DockPalette::dark(),
                 pane: |pane: PanePlacement, list: &mut DrawList, _: &mut TextLayoutCache| {
@@ -996,6 +1138,7 @@ fn drop_guide_renders_five_way_directional_cues_in_dark_and_light() {
             text: &mut text,
             titles: &mut titles,
             strips: &strips,
+            floating: &[],
             scale: 1.0,
             palette,
             pane: |_: PanePlacement, _: &mut DrawList, _: &mut TextLayoutCache| {

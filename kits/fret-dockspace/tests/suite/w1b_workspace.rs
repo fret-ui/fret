@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use fret_core::{
-    layout::Direction,
+    Direction,
     text::{TextLayoutCache, TextStyle},
 };
 use fret_dockspace::{
@@ -13,17 +13,17 @@ use fret_dockspace::{
     },
 };
 
-const SURFACE: SurfaceId = SurfaceId::new(1);
-const INSPECTOR: ItemId = ItemId::new(1);
-const OUTLINER: ItemId = ItemId::new(2);
-const VIEWPORT: ItemId = ItemId::new(3);
-const TIMELINE: ItemId = ItemId::new(4);
+const SURFACE: SurfaceId = SurfaceId::const_new::<1>();
+const INSPECTOR: ItemId = ItemId::const_new::<1>();
+const OUTLINER: ItemId = ItemId::const_new::<2>();
+const VIEWPORT: ItemId = ItemId::const_new::<3>();
+const TIMELINE: ItemId = ItemId::const_new::<4>();
 
 fn make_studio_dock() -> Dockspace {
     let layout = DockLayout::new([DockSurface::new(
         SURFACE,
         DockRoot::new(
-            RootId::new(1),
+            RootId::const_new::<1>(),
             DockNode::split(
                 Axis::Horizontal,
                 [
@@ -71,7 +71,7 @@ fn tab_spring_load_switches_unselected_tab_after_dwell_and_fires_once() {
     let layout = DockLayout::new([DockSurface::new(
         SURFACE,
         DockRoot::new(
-            RootId::new(1),
+            RootId::const_new::<1>(),
             DockNode::tabs([INSPECTOR, OUTLINER, VIEWPORT]),
         ),
     )])
@@ -166,7 +166,7 @@ fn workspace_manager_uses_native_zoom_and_switches_named_presets() {
         "FocusViewport",
         DockLayout::new([DockSurface::new(
             SURFACE,
-            DockRoot::new(RootId::new(1), DockNode::pane(VIEWPORT)),
+            DockRoot::new(RootId::const_new::<1>(), DockNode::pane(VIEWPORT)),
         )])
         .unwrap(),
     );
@@ -190,7 +190,10 @@ fn workspace_manager_uses_native_zoom_and_switches_named_presets() {
 fn unavailable_zoom_does_not_reveal_or_activate_a_hidden_tab() {
     let layout = DockLayout::new([DockSurface::new(
         SURFACE,
-        DockRoot::new(RootId::new(1), DockNode::tabs([INSPECTOR, OUTLINER])),
+        DockRoot::new(
+            RootId::const_new::<1>(),
+            DockNode::tabs([INSPECTOR, OUTLINER]),
+        ),
     )])
     .unwrap();
     let mut dock = Dockspace::from_layout(
@@ -221,12 +224,12 @@ fn unavailable_zoom_does_not_reveal_or_activate_a_hidden_tab() {
 #[test]
 fn toggle_maximize_rejects_cross_surface_or_unknown_surface_without_affecting_existing_zoom() {
     let surface_a = SURFACE;
-    let surface_b = SurfaceId::new(2);
+    let surface_b = SurfaceId::const_new::<2>();
     let layout = DockLayout::new([
         DockSurface::new(
             surface_a,
             DockRoot::new(
-                RootId::new(1),
+                RootId::const_new::<1>(),
                 DockNode::split(
                     Axis::Horizontal,
                     [
@@ -239,7 +242,7 @@ fn toggle_maximize_rejects_cross_surface_or_unknown_surface_without_affecting_ex
         ),
         DockSurface::new(
             surface_b,
-            DockRoot::new(RootId::new(2), DockNode::pane(VIEWPORT)),
+            DockRoot::new(RootId::const_new::<2>(), DockNode::pane(VIEWPORT)),
         ),
     ])
     .unwrap();
@@ -256,7 +259,7 @@ fn toggle_maximize_rejects_cross_surface_or_unknown_surface_without_affecting_ex
 
     assert_eq!(
         workspace
-            .toggle_maximize(&mut dock, SurfaceId::new(99), INSPECTOR)
+            .toggle_maximize(&mut dock, SurfaceId::const_new::<99>(), INSPECTOR)
             .unwrap(),
         None
     );
@@ -287,7 +290,7 @@ fn tab_at_and_spring_load_respect_contained_floating_occlusion() {
     let base_layout = DockLayout::new([DockSurface::new(
         SURFACE,
         DockRoot::new(
-            RootId::new(1),
+            RootId::const_new::<1>(),
             DockNode::tabs([INSPECTOR, OUTLINER, VIEWPORT]),
         ),
     )])
@@ -319,13 +322,13 @@ fn tab_at_and_spring_load_respect_contained_floating_occlusion() {
     let occluded_layout = DockLayout::new([DockSurface::new(
         SURFACE,
         DockRoot::new(
-            RootId::new(1),
+            RootId::const_new::<1>(),
             DockNode::tabs([INSPECTOR, OUTLINER, VIEWPORT]),
         ),
     )
     .with_floating(FloatingSpec::new(
-        FloatingId::new(1),
-        DockRoot::new(RootId::new(2), DockNode::pane(TIMELINE)),
+        FloatingId::const_new::<1>(),
+        DockRoot::new(RootId::const_new::<2>(), DockNode::pane(TIMELINE)),
         cover,
     ))])
     .unwrap();
@@ -377,7 +380,7 @@ fn toggle_maximize_unzooms_when_surface_is_root_zoomed() {
 
     let mut dock = make_studio_dock();
     let mut workspace = WorkspaceManager::new();
-    let root_id = RootId::new(1);
+    let root_id = RootId::const_new::<1>();
     dock.zoom(SURFACE, ZoomTarget::Root(root_id)).unwrap();
     assert!(WorkspaceManager::is_maximized(&dock, SURFACE, VIEWPORT));
 

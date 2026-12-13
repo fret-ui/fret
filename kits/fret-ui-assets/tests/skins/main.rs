@@ -2,6 +2,8 @@ mod common;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "../fixtures/cpu_preview.rs"]
 mod cpu_preview;
+#[path = "../fixtures/craft_harness.rs"]
+pub mod craft_harness;
 #[cfg(not(target_arch = "wasm32"))]
 mod datetime_skins;
 #[cfg(not(target_arch = "wasm32"))]
@@ -30,3 +32,6 @@ mod wave22_rem_icons;
 mod wave4b_text_tabs_skins;
 mod wave5b_value_skins;
 mod wave6b_data_studio_skins;
+
+#[path = "../fixtures/packages.rs"]
+pub mod package_fixtures;

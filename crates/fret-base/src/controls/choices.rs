@@ -15,7 +15,6 @@ use fret_core::{
 use fret_data::{
     DataStore, SandboxTags, UiValue,
     frame::SettlementOutcome,
-    patch::MountedBlueprint,
     schema::{PartId, PartPlacement, PropSpec, PropType},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -114,7 +113,12 @@ pub(crate) const BUTTON: ControlSpec = ControlSpec {
     parts: &BUTTON_PARTS,
     ports: &[action_port(PRESS)],
     schema_parts: &schema_parts(BUTTON_PARTS),
-    properties: &[LOADING],
+    properties: &[
+        LOADING,
+        PropSpec::new("arg", PropType::Any),
+        PropSpec::new("cue-asset", PropType::Asset),
+        PropSpec::new("cue-haptic", PropType::Text),
+    ],
     projections: &[
         project(None, Role::Button, P::empty(), BUTTON_STATUS),
         project(Some(TRIGGER), Role::Button, P::empty(), BUTTON_STATUS),
@@ -134,6 +138,9 @@ pub(crate) const HOLD_BUTTON: ControlSpec = ControlSpec {
     schema_parts: &schema_parts(HOLD_PARTS),
     properties: &[
         LOADING,
+        PropSpec::new("arg", PropType::Any),
+        PropSpec::new("cue-asset", PropType::Asset),
+        PropSpec::new("cue-haptic", PropType::Text),
         PropSpec::new("hold-ms", PropType::Scalar),
         PropSpec::new("cancel-threshold", PropType::Scalar),
         PropSpec::new("decay-rate", PropType::Scalar),
@@ -267,11 +274,13 @@ pub(crate) const TOGGLE_GROUP: ControlSpec = ControlSpec {
     ..RADIO_GROUP
 };
 
+const TOOLBAR_PARTS: [ControlPartSpec; 1] = [ControlPartSpec::new(ITEM.0, Count::ZeroOrMore)];
+
 pub(crate) const TOOLBAR: ControlSpec = ControlSpec {
     tag: "toolbar",
     kind: ControlKind::Toolbar,
-    parts: &ITEM_PARTS,
-    schema_parts: &schema_parts(ITEM_PARTS),
+    parts: &TOOLBAR_PARTS,
+    schema_parts: &schema_parts(TOOLBAR_PARTS),
     ports: &[],
     properties: &[ORIENTATION],
     projections: &[project(None, Role::Toolbar, P::empty(), GROUP_STATUS)],
@@ -700,13 +709,9 @@ impl Choices {
 
     pub(crate) fn sync_press_binding(
         &mut self,
-        mount: &MountedBlueprint,
-        store: &DataStore,
-        root: NodeId,
-        trigger: Option<NodeId>,
+        root_arg: Option<UiValue>,
+        trigger_arg: Option<UiValue>,
     ) {
-        let root_arg = mount.active_prop(store, root, "arg");
-        let trigger_arg = trigger.and_then(|node| mount.active_prop(store, node, "arg"));
         if self.press_binding.root_arg != root_arg || self.press_binding.trigger_arg != trigger_arg
         {
             self.press_binding.root_arg = root_arg;
@@ -955,11 +960,12 @@ impl Choices {
             };
             root.attr("data-duplicate-item-key", label);
         }
-        let standalone = self.kind == ControlKind::Button && control.part(TRIGGER).is_none();
-        if !standalone && self.kind != ControlKind::Button {
+        let trigger = control.part(TRIGGER);
+        let standalone = self.kind == ControlKind::Button && trigger.is_none();
+        if self.kind != ControlKind::Button && trigger != Some(control.root) {
             projector.project(tree, control.spec, control.root, None, root);
         }
-        if let Some(trigger) = control.part(TRIGGER).or(standalone.then_some(control.root)) {
+        if let Some(trigger) = trigger.or(standalone.then_some(control.root)) {
             activation(tree, trigger, FocusMode::All, self.activation_keys());
             if matches!(
                 self.kind,
