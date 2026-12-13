@@ -9,7 +9,7 @@ use std::{
 use allocation_counter::measure;
 use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package};
 use fret_core::{
-    InputEvent, NodeId, NodeKind, PseudoState, UiTree,
+    ChangeSource, EventKind, InputEvent, NodeId, NodeKind, PseudoState, UiTree,
     layout::{AxisSizing, EdgeInsets, LayoutPass, Length, ViewportMetrics},
 };
 use fret_data::{
@@ -115,6 +115,457 @@ export component Main() { col {
         "10,000-node flush mean {:?}, 2 evaluations, 0 B",
         elapsed / 64
     );
+}
+
+#[test]
+fn skinned_hover_publication_has_no_rebuilds_or_allocations() {
+    let source = hud(
+        1_200,
+        r##"
+skin HoverBorder {
+    border_color: #000000
+    when .hover { border_color: #ffffff }
+}
+export component Main() { col {
+    button &target(skin: HoverBorder)
+"##,
+    );
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let app = parse_blueprint(&source).unwrap().compile(&[]).unwrap();
+    let mut mount = app
+        .mount(&mut tree, &mut store, "Main", MountOptions::default())
+        .unwrap();
+    let target = mount.named_node("target").unwrap();
+    let count = tree.len();
+    assert!(count > 1_000);
+    for hovered in [true, false, true, false] {
+        tree.set_pseudo_state(target, PseudoState::HOVERED, hovered);
+        store.publish_frame(&mut tree, [&mut mount]).unwrap();
+        tree.clear_dirty();
+    }
+    for hovered in [true, false].into_iter().cycle().take(32) {
+        tree.set_pseudo_state(target, PseudoState::HOVERED, hovered);
+        let info = measure(|| {
+            store.publish_frame(&mut tree, [&mut mount]).unwrap();
+        });
+        assert_eq!(info.bytes_total, 0, "{info:?}");
+        assert_eq!(tree.len(), count);
+        assert_eq!(mount.named_node("target"), Some(target));
+        assert_eq!(
+            tree.style(target).unwrap().border_color,
+            if hovered { Color::WHITE } else { Color::BLACK }
+        );
+        tree.clear_dirty();
+    }
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let image = FretBundle::compile_single_module(&source).unwrap();
+    let mut mount = image
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let target = mount.named_node("target").unwrap();
+    let generation = mount.structure_generation();
+    for hovered in [true, false, true, false] {
+        tree.set_pseudo_state(target, PseudoState::HOVERED, hovered);
+        store
+            .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+            .unwrap();
+        tree.clear_dirty();
+    }
+    for hovered in [true, false].into_iter().cycle().take(32) {
+        tree.set_pseudo_state(target, PseudoState::HOVERED, hovered);
+        let info = measure(|| {
+            store
+                .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+                .unwrap();
+        });
+        assert_eq!(info.bytes_total, 0, "{info:?}");
+        assert_eq!(mount.last_flush_node_count(), 1);
+        assert_eq!(mount.structure_generation(), generation);
+        assert_eq!(
+            tree.style(target).unwrap().border_color,
+            if hovered { Color::WHITE } else { Color::BLACK }
+        );
+        tree.clear_dirty();
+    }
+}
+
+#[test]
+fn structural_edits_publish_only_the_selected_anchors() {
+    let source = hud(
+        1_200,
+        r#"
+extern readonly open: Bool
+extern readonly alternate: Bool
+extern readonly rows: List<u64>
+export component Main() { col &panel {
+    text &before("before")
+    if open { text &label("open") }
+    match alternate {
+        true => { text &alternate_label("alternate") }
+        false => {}
+    }
+    for row in rows key row { text(f"{row}") }
+    text &after("after")
+"#,
+    );
+    let bundle = FretBundle::compile_single_module(&source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let open = store.path("open");
+    let alternate = store.path("alternate");
+    let rows = store.path("rows");
+    let items = |values: &[u64]| {
+        values
+            .iter()
+            .copied()
+            .map(UiValue::U64)
+            .collect::<Vec<_>>()
+            .into()
+    };
+    assert!(store.set(open, false.into()));
+    assert!(store.set(alternate, false.into()));
+    assert!(store.set(rows, items(&[1, 2])));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[open, alternate, rows],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let [panel, before, after] =
+        ["panel", "before", "after"].map(|name| mount.named_node(name).unwrap());
+    let [one, two] = [tree.children(panel)[1], tree.children(panel)[2]];
+    let one_occupant = tree.occupant_id(one);
+    let after_occupant = tree.occupant_id(after);
+
+    assert!(store.set(rows, items(&[2, 3, 1])));
+    store
+        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+        .unwrap();
+    let three = tree.children(panel)[2];
+    assert_eq!(tree.children(panel)[..5], [before, two, three, one, after]);
+    assert_eq!(mount.last_flush_node_count(), 3);
+    assert_eq!(text(&tree, three), "3");
+    assert_eq!(tree.occupant_id(one), one_occupant);
+
+    assert!(store.set(open, true.into()));
+    assert!(store.set(alternate, true.into()));
+    store
+        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+        .unwrap();
+    let [label, alternate_label] =
+        ["label", "alternate_label"].map(|name| mount.named_node(name).unwrap());
+    assert_eq!(
+        tree.children(panel)[..7],
+        [before, label, alternate_label, two, three, one, after]
+    );
+    assert_eq!(mount.last_flush_node_count(), 2);
+
+    assert!(store.set(open, false.into()));
+    assert!(store.set(rows, items(&[1])));
+    store
+        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+        .unwrap();
+    assert_eq!(
+        tree.children(panel)[..4],
+        [before, alternate_label, one, after]
+    );
+    for removed in [label, two, three] {
+        assert!(tree.kind(removed).is_none());
+    }
+    assert_eq!(tree.occupant_id(after), after_occupant);
+    assert_eq!(tree.occupant_id(one), one_occupant);
+    assert_eq!(mount.last_flush_node_count(), 1);
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(mount.last_flush_node_count(), 0);
+}
+
+#[test]
+fn nested_branch_refreshes_only_its_row_in_a_component() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly selected: u64
+extern readonly rows: List<u64>
+component Rows(needle: u64) {
+    col &table {
+        for row in rows key row {
+            col {
+                text(f"{row}")
+                if row == needle { text(f"selected {row}") }
+            }
+        }
+    }
+}
+export component Main() { Rows &table(needle: selected) }
+"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let selected = store.path("selected");
+    let rows = store.path("rows");
+    let items = |end| (1..=end).map(UiValue::U64).collect::<Vec<_>>().into();
+    assert!(store.set(selected, UiValue::U64(0)));
+    assert!(store.set(rows, items(200)));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[selected, rows],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let table = mount.named_node("table").unwrap();
+    let [first, second] = [tree.children(table)[0], tree.children(table)[1]];
+    let original_text = tree.children(first)[0];
+
+    assert!(store.set(selected, UiValue::U64(1)));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let selection = tree.children(first)[1];
+    assert_eq!(text(&tree, selection), "selected 1");
+    assert_eq!(mount.last_flush_node_count(), 1);
+
+    assert!(store.set(rows, items(201)));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.children(table).len(), 201);
+    assert_eq!(tree.children(first), &[original_text, selection]);
+
+    assert!(store.set(selected, UiValue::U64(2)));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.children(first), &[original_text]);
+    assert_eq!(text(&tree, tree.children(second)[1]), "selected 2");
+    assert_eq!(mount.last_flush_node_count(), 1);
+}
+
+#[test]
+fn scoped_loop_keeps_component_state_and_rebinds_event_frames() {
+    let source = hud(
+        1_200,
+        r#"
+extern readonly rows: List<Int>
+extern readonly caption: String
+component Counter(start: Int) {
+    state count: Int = start
+    row {
+        text(f"{count}")
+        button { on click => set count = count + 1 }
+    }
+}
+export component Main() { col &panel {
+    for id in rows key id { Counter(start: id) }
+    Counter &sibling(start: 10)
+    text &caption(caption)
+"#,
+    );
+    let bundle = FretBundle::compile_single_module(&source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let rows = store.path("rows");
+    let caption = store.path("caption");
+    let items = |values: &[i64]| {
+        values
+            .iter()
+            .copied()
+            .map(UiValue::I64)
+            .collect::<Vec<_>>()
+            .into()
+    };
+    assert!(store.set(rows, items(&[1, 2])));
+    assert!(store.set(caption, "before".into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[rows, caption],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let panel = mount.named_node("panel").unwrap();
+    let sibling = mount.named_node("sibling").unwrap();
+    let caption_text = mount.named_node("caption").unwrap();
+    let counter = tree.children(panel)[0];
+    let sibling_nodes = tree.children(sibling).to_owned();
+    let counter_nodes = tree.children(counter).to_owned();
+    for nodes in [&counter_nodes, &sibling_nodes] {
+        assert!(tree.trigger(nodes[1], &EventKind::Click, ChangeSource::Mouse));
+    }
+    store
+        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+        .unwrap();
+    assert_eq!(text(&tree, counter_nodes[0]), "2");
+    assert_eq!(text(&tree, sibling_nodes[0]), "11");
+
+    assert!(store.set(rows, items(&[3, 1, 4])));
+    assert!(store.set(caption, "after".into()));
+    store
+        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+        .unwrap();
+    assert_eq!(tree.children(panel)[1], counter);
+    assert_eq!(tree.children(panel)[3], sibling);
+    assert_eq!(mount.last_flush_node_count(), 10);
+    assert_eq!(text(&tree, caption_text), "after");
+    assert_eq!(text(&tree, counter_nodes[0]), "2");
+    assert_eq!(text(&tree, sibling_nodes[0]), "11");
+    for nodes in [&counter_nodes, &sibling_nodes] {
+        assert!(tree.trigger(nodes[1], &EventKind::Click, ChangeSource::Mouse));
+    }
+    store
+        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+        .unwrap();
+    assert_eq!(text(&tree, counter_nodes[0]), "3");
+    assert_eq!(text(&tree, sibling_nodes[0]), "12");
+}
+
+#[test]
+fn scoped_expansion_preserves_unrelated_container_queries() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly open: Bool
+export component Main() { col {
+    if open {
+        col &local_host(w: 120px, h: 50px) @container(axis: .inline) {
+            frame &local_reader(w: 20px, h: 20px) { when container.w > 100px { w: 44px } }
+        }
+    }
+    col &retained_host(w: 120px, h: 50px) @container(axis: .inline) {
+        frame &retained_reader(w: 20px, h: 20px) { when container.w > 100px { w: 55px } }
+    }
+}}
+"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let open = store.path("open");
+    assert!(store.set(open, false.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[open],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let retained = mount.named_node("retained_reader").unwrap();
+    let viewport = ViewportMetrics::new([240.0, 160.0]);
+    tree.layout(LayoutPass::new(viewport));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.bounds(retained).unwrap().width, 55.0);
+
+    assert!(store.set(open, true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(mount.last_flush_node_count(), 2);
+    let local = mount.named_node("local_reader").unwrap();
+    tree.layout(LayoutPass::new(viewport));
+    assert_eq!(tree.bounds(local).unwrap().width, 44.0);
+    assert_eq!(tree.bounds(retained).unwrap().width, 55.0);
+
+    assert!(store.set(open, false.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(tree.kind(local).is_none());
+    assert_eq!(mount.named_node("retained_reader"), Some(retained));
+    assert_eq!(mount.last_flush_node_count(), 0);
+}
+
+#[test]
+fn scoped_expansion_keeps_an_unrelated_portal_open() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly detail: Bool
+extern readonly popup_open: Bool
+export component Main() {
+    if detail { frame &detail_panel }
+    stack &host(w: 120px, h: 80px) @portal_host(space: .local, clip: .panel, modal: .surface) {
+        frame &popup(w: 20px, h: 20px, layer: .popover, open: popup_open) @portal(to: &host)
+    }
+}
+"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let [detail, popup_open] = ["detail", "popup_open"].map(|name| store.path(name));
+    assert!(store.set(detail, false.into()));
+    assert!(store.set(popup_open, true.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[detail, popup_open],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let popup = mount.named_node("popup").unwrap();
+    let opening = tree.opening_id(popup).unwrap();
+
+    assert!(store.set(detail, true.into()));
+    store
+        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+        .unwrap();
+    assert_eq!(mount.last_flush_node_count(), 1);
+    assert_eq!(tree.opening_id(popup), Some(opening));
+
+    assert!(store.set(popup_open, false.into()));
+    store
+        .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+        .unwrap();
+    assert!(tree.opening_id(popup).is_none());
+    assert!(mount.named_node("detail_panel").is_some());
+}
+
+#[test]
+fn resize_does_not_dirty_pure_arithmetic_readers() {
+    let mut source = String::from(
+        r#"@fret(1)
+extern readonly count: Int
+export component Main() { col {
+    text &counter(f"{(count + 1) * (count + 2) * (count + 3)}")
+    frame &viewport(w: 50vw)
+"#,
+    );
+    for _ in 0..1_200 {
+        source.push_str("text(f\"{(count + 1) * (count + 2) * (count + 3)}\")\n");
+    }
+    source.push_str("}}\n");
+    let bundle = FretBundle::compile_single_module(&source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let count = store.path("count");
+    assert!(store.set(count, UiValue::I64(1)));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[count],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let counter = mount.named_node("counter").unwrap();
+    let viewport = mount.named_node("viewport").unwrap();
+    mount.set_surface_environment(SurfaceEnvironment::new(
+        ViewportMetrics::new([800.0, 600.0]),
+        96.0,
+        1.0,
+    ));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(mount.last_flush_node_count(), 1);
+    assert_eq!(text(&tree, counter), "24");
+    tree.layout(LayoutPass::new(ViewportMetrics::new([800.0, 600.0])));
+    assert_eq!(tree.bounds(viewport).unwrap().width, 400.0);
 }
 
 #[test]
@@ -322,6 +773,7 @@ export component Right() {
             .with_direction(Direction::Rtl),
     );
     right.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(right.last_flush_node_count(), 2);
     assert_eq!(text(&tree, right.named_node("orientation").unwrap()), "rtl");
     assert!(right.named_node("right").is_some());
 }

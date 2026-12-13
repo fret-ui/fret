@@ -1207,7 +1207,13 @@ impl Timeline {
                 ))
             .then(|| direction.progress(0.0, 0.0))
         } else if self.elapsed >= animation.total() {
-            Some(direction.progress(animation.iteration_count() - 1.0, 1.0))
+            let count = animation.iteration_count();
+            let fraction = count.fract();
+            if fraction == 0.0 {
+                Some(direction.progress(count - 1.0, 1.0))
+            } else {
+                Some(direction.progress(count.floor(), fraction as f32))
+            }
         } else {
             let time = animation.normalized_time(self.elapsed);
             let iteration = time.floor();

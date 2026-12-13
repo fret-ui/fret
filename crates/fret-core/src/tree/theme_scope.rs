@@ -828,17 +828,7 @@ impl UiTree {
             return false;
         }
         let fallback = old.map_or_else(
-            || {
-                let row = &self.styles.layout[id];
-                match property {
-                    ThemeLayoutProperty::Width => row.width,
-                    ThemeLayoutProperty::Height => row.height,
-                    ThemeLayoutProperty::MinWidth => row.min_width,
-                    ThemeLayoutProperty::MinHeight => row.min_height,
-                    ThemeLayoutProperty::MaxWidth => row.max_width,
-                    ThemeLayoutProperty::MaxHeight => row.max_height,
-                }
-            },
+            || self.styles.rust_axis_lengths(id)[index % 2][index / 2],
             |(_, length)| length,
         );
         if let Some(token) = token {

@@ -176,6 +176,7 @@ impl PaintDamage {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn verification_baseline(&self, key: (TreeId, NodeId)) -> Self {
         let mut copy = Self::default();
         if let Some(snapshot) = self.surfaces.get(&key) {

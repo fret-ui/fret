@@ -27,6 +27,7 @@ mod sprites;
 mod stats;
 mod subtree_cache;
 mod text_runs;
+#[cfg(any(test, feature = "test-support"))]
 mod verify;
 use damage::{PaintDamage, PaintKey};
 use focus_ring::FocusClip;
@@ -41,6 +42,7 @@ use subtree_cache::{
     supports_rich,
 };
 pub use text_runs::{TextGlyphRun, inspect_text_runs};
+#[cfg(any(test, feature = "test-support"))]
 use verify::Verifier;
 
 type TextPaintSpans = Vec<(NodeId, Range<usize>)>;
@@ -92,7 +94,9 @@ pub struct PaintCache {
     damage: Option<Box<PaintDamage>>,
     scroll: Option<Box<ScrollPaint>>,
     last_stats: PaintExtractionStats,
+    #[cfg(any(test, feature = "test-support"))]
     verifier: Option<Box<Verifier>>,
+    #[cfg(any(test, feature = "test-support"))]
     bypass_subtrees: bool,
 }
 
@@ -109,6 +113,7 @@ impl PaintCache {
 
     /// Checks the emitted stream and damage against an independent, uncached extraction.
     /// This diagnostic deliberately allocates and does not invoke caller overlays twice.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_verify_cache(&mut self, enabled: bool) {
         if enabled {
             self.verifier.get_or_insert_with(Box::default);
@@ -155,6 +160,7 @@ impl PaintCache {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn verify_scroll(
         &mut self,
         tree: &UiTree,
@@ -578,6 +584,7 @@ pub fn extract_scroll_draw_list<'a>(
     let rebuild = scroll.rebuild_reason(update, signature(out), text_cache.font_scope());
     if rebuild.is_none() && paint_cache.damage.is_none() && scroll.update_offsets(tree, scale) {
         paint_cache.last_stats.scroll = ScrollPaintPath::Hit;
+        #[cfg(any(test, feature = "test-support"))]
         paint_cache.verify_scroll(tree, root, text_cache, surface, out, &scroll);
         return paint_cache.scroll.insert(scroll).draw_list(out);
     }
@@ -616,6 +623,7 @@ pub fn extract_scroll_draw_list<'a>(
             },
         );
         if scroll.unsupported.is_none() && scroll.groups.is_empty() {
+            #[cfg(any(test, feature = "test-support"))]
             if let Some(verify) = &mut paint_cache.verifier {
                 verify.begin(tree, root, None, out);
                 verify.check::<false>(tree, root, text_cache, scale, out, DamageRegion::FULL);
@@ -627,6 +635,7 @@ pub fn extract_scroll_draw_list<'a>(
         if scroll.unsupported.is_none() && scroll.update_offsets(tree, scale) {
             paint_cache.last_stats.scroll =
                 ScrollPaintPath::Rebuilt(rebuild.unwrap_or(Reason::OffsetOutsideOverscan));
+            #[cfg(any(test, feature = "test-support"))]
             paint_cache.verify_scroll(tree, root, text_cache, surface, out, &scroll);
             scroll.signature = Some(signature(out));
             return paint_cache.scroll.insert(scroll).draw_list(out);
@@ -699,11 +708,13 @@ fn extract<const PUBLIC: bool>(
     if let Some(scroll) = &mut paint_cache.scroll {
         scroll.signature = None;
     }
+    #[cfg(any(test, feature = "test-support"))]
     let mut verifier = hooks
         .overlay
         .is_none()
         .then(|| paint_cache.verifier.take())
         .flatten();
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(verify) = &mut verifier {
         verify.begin(tree, root, paint_cache.damage.as_deref(), out);
     }
@@ -716,6 +727,7 @@ fn extract<const PUBLIC: bool>(
         out,
         hooks,
     );
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(mut verify) = verifier {
         verify.check::<PUBLIC>(
             tree,
@@ -755,9 +767,12 @@ fn extract_impl<const PUBLIC: bool>(
         footprints,
         damage,
         last_stats,
+        #[cfg(any(test, feature = "test-support"))]
         bypass_subtrees,
         ..
     } = paint_cache;
+    #[cfg(not(any(test, feature = "test-support")))]
+    let bypass_subtrees = &false;
     let key = (tree.id(), root);
     if tree.kind(root).is_none() {
         orders.remove(&key);

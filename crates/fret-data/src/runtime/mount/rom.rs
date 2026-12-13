@@ -100,6 +100,7 @@ impl ReadRecord for SafeBytes<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Binding {
     pub(super) name: u32,
+    pub(super) key: super::style::PropKey,
     pub(super) dag: u32,
     pub(super) slot: Option<u16>,
     pub(super) taint: u8,
@@ -210,6 +211,7 @@ impl Owner {
             .map(|bytes| {
                 let r = SafeBytes(bytes);
                 let name = r.word(0)?;
+                let key = super::style::PropKey::read(bundle.string(name).ok_or(INVALID)?);
                 let dag = r.word(4)?;
                 let ty = r.short(10)?;
                 let taint = r.byte(12)?;
@@ -220,13 +222,13 @@ impl Owner {
                     || desc.kind != kind
                     || desc.result_ty != ty
                     || desc.taint != taint
-                    || bundle.string(name).is_none()
                 {
                     return Err(INVALID);
                 }
                 let slot = r.short(8)?;
                 Ok(Binding {
                     name,
+                    key,
                     dag,
                     slot: (slot != u16::MAX).then_some(slot),
                     taint,

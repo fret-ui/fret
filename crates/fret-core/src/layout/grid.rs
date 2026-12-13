@@ -466,33 +466,26 @@ fn track_number(text: &str) -> Option<f32> {
 }
 
 // The trait borrows either the retained explicit template or one static cell track.
-const fn solver_cell_track(track: TrackSize) -> [GridTemplateComponent<String>; 1] {
+const fn solver_cell_track(track: TrackSize) -> [TemplateTrack; 1] {
     let min = match track.min {
-        GridMin::Length(Length::Px(value)) => MinTrackSizingFunction::length(value),
-        _ => MinTrackSizingFunction::auto(),
+        GridMin::Length(Length::Px(value)) => Some(value),
+        _ => None,
     };
     let max = match track.max {
-        GridMax::Fraction(value) => MaxTrackSizingFunction::fr(value),
-        _ => MaxTrackSizingFunction::auto(),
+        GridMax::Fraction(value) => Some(value),
+        _ => None,
     };
-    [GridTemplateComponent::Single(TrackSizingFunction {
-        min,
-        max,
-    })]
+    [TemplateTrack::Single(Track::cell(min, max))]
 }
 
-pub(super) fn cell_template(
-    track: &'static [TrackSize],
-) -> &'static [GridTemplateComponent<String>] {
+fn cell_template(track: &'static [TrackSize]) -> &'static [TemplateTrack] {
     use crate::runtime::{
         AUTO_TRACK_SLICE, CLAMPED_FIT_TRACK_SLICE, FR1_TRACK_SLICE, MINMAX_ZERO_FR1_TRACK_SLICE,
     };
-    const HUG: &[GridTemplateComponent<String>] = &solver_cell_track(AUTO_TRACK_SLICE[0]);
-    const CAPPED_HUG: &[GridTemplateComponent<String>] =
-        &solver_cell_track(CLAMPED_FIT_TRACK_SLICE[0]);
-    const FLEX: &[GridTemplateComponent<String>] = &solver_cell_track(FR1_TRACK_SLICE[0]);
-    const ZERO_MIN_FLEX: &[GridTemplateComponent<String>] =
-        &solver_cell_track(MINMAX_ZERO_FR1_TRACK_SLICE[0]);
+    const HUG: &[TemplateTrack] = &solver_cell_track(AUTO_TRACK_SLICE[0]);
+    const CAPPED_HUG: &[TemplateTrack] = &solver_cell_track(CLAMPED_FIT_TRACK_SLICE[0]);
+    const FLEX: &[TemplateTrack] = &solver_cell_track(FR1_TRACK_SLICE[0]);
+    const ZERO_MIN_FLEX: &[TemplateTrack] = &solver_cell_track(MINMAX_ZERO_FR1_TRACK_SLICE[0]);
     if track == AUTO_TRACK_SLICE {
         HUG
     } else if track == FR1_TRACK_SLICE {
@@ -504,11 +497,15 @@ pub(super) fn cell_template(
     }
 }
 
-use taffy::style::{BoxGenerationMode, Dimension, LengthPercentageAuto};
-use taffy::{CoreStyle, GridContainerStyle, Point, Size, Style};
+use super::solve::style::{LengthData, Repetition, SolverStyle, TemplateTrack, Track};
+use taffy::style::{
+    BoxGenerationMode, Dimension, GenericGridTemplateComponent, GridTemplateArea,
+    LengthPercentageAuto,
+};
+use taffy::{CoreStyle, GridContainerStyle, Point, Size};
 
 pub(super) struct GridStyleRef<'a> {
-    pub(super) style: &'a Style,
+    pub(super) style: &'a SolverStyle,
     pub(super) cell: Option<[&'static [TrackSize]; 2]>,
 }
 
@@ -531,92 +528,116 @@ impl CoreStyle for GridStyleRef<'_> {
         self.style.position
     }
     fn inset(&self) -> taffy::Rect<LengthPercentageAuto> {
-        self.style.inset
+        self.style.inset()
     }
     fn size(&self) -> Size<Dimension> {
-        self.style.size
+        self.style.size()
     }
     fn min_size(&self) -> Size<LengthPercentageAuto> {
-        self.style.min_size
+        self.style.min_size()
     }
     fn max_size(&self) -> Size<LengthPercentageAuto> {
-        self.style.max_size
+        self.style.max_size()
     }
     fn aspect_ratio(&self) -> Option<f32> {
         self.style.aspect_ratio
     }
     fn margin(&self) -> taffy::Rect<LengthPercentageAuto> {
-        self.style.margin
+        self.style.margin()
     }
     fn padding(&self) -> taffy::Rect<LengthPercentage> {
-        self.style.padding
+        self.style.padding()
     }
     fn border(&self) -> taffy::Rect<LengthPercentage> {
-        self.style.border
+        self.style.border()
     }
     fn contain(&self) -> taffy::style::Contain {
         self.style.contain
     }
 }
 
+type TemplateIter<'a> = std::iter::Map<
+    std::slice::Iter<'a, TemplateTrack>,
+    fn(&'a TemplateTrack) -> GenericGridTemplateComponent<String, &'a Repetition>,
+>;
+type TrackIter<'a> = std::iter::Map<std::slice::Iter<'a, Track>, fn(&Track) -> TrackSizingFunction>;
+
 impl GridContainerStyle for GridStyleRef<'_> {
     type Repetition<'a>
-        = <Style as GridContainerStyle>::Repetition<'a>
+        = &'a Repetition
     where
         Self: 'a;
     type TemplateTrackList<'a>
-        = <Style as GridContainerStyle>::TemplateTrackList<'a>
+        = TemplateIter<'a>
     where
         Self: 'a;
     type AutoTrackList<'a>
-        = <Style as GridContainerStyle>::AutoTrackList<'a>
+        = TrackIter<'a>
     where
         Self: 'a;
     type TemplateLineNames<'a>
-        = <Style as GridContainerStyle>::TemplateLineNames<'a>
+        = <&'a Repetition as taffy::style::GenericRepetition>::TemplateLineNames<'a>
     where
         Self: 'a;
     type GridTemplateAreas<'a>
-        = <Style as GridContainerStyle>::GridTemplateAreas<'a>
+        = std::iter::Empty<GridTemplateArea<String>>
     where
         Self: 'a;
 
     fn grid_template_rows(&self) -> Option<Self::TemplateTrackList<'_>> {
-        let tracks = self
-            .cell
-            .map_or(self.style.grid_template_rows.as_slice(), |cell| {
-                cell_template(cell[1])
-            });
-        Some(tracks.iter().map(GridTemplateComponent::as_component_ref))
+        let tracks = self.cell.map_or_else(
+            || {
+                self.style
+                    .grid
+                    .as_ref()
+                    .map_or(&[][..], |grid| grid.rows.as_slice())
+            },
+            |cell| cell_template(cell[1]),
+        );
+        Some(tracks.iter().map(TemplateTrack::materialize))
     }
     fn grid_template_columns(&self) -> Option<Self::TemplateTrackList<'_>> {
-        let tracks = self
-            .cell
-            .map_or(self.style.grid_template_columns.as_slice(), |cell| {
-                cell_template(cell[0])
-            });
-        Some(tracks.iter().map(GridTemplateComponent::as_component_ref))
+        let tracks = self.cell.map_or_else(
+            || {
+                self.style
+                    .grid
+                    .as_ref()
+                    .map_or(&[][..], |grid| grid.columns.as_slice())
+            },
+            |cell| cell_template(cell[0]),
+        );
+        Some(tracks.iter().map(TemplateTrack::materialize))
     }
     fn grid_auto_rows(&self) -> Self::AutoTrackList<'_> {
-        self.style.grid_auto_rows()
+        self.style
+            .grid
+            .as_ref()
+            .map_or(&[][..], |grid| &grid.auto_rows)
+            .iter()
+            .map(Track::materialize)
     }
     fn grid_auto_columns(&self) -> Self::AutoTrackList<'_> {
-        self.style.grid_auto_columns()
+        self.style
+            .grid
+            .as_ref()
+            .map_or(&[][..], |grid| &grid.auto_columns)
+            .iter()
+            .map(Track::materialize)
     }
     fn grid_template_areas(&self) -> Option<Self::GridTemplateAreas<'_>> {
-        self.style.grid_template_areas()
+        None
     }
     fn grid_template_column_names(&self) -> Option<Self::TemplateLineNames<'_>> {
-        self.style.grid_template_column_names()
+        None
     }
     fn grid_template_row_names(&self) -> Option<Self::TemplateLineNames<'_>> {
-        self.style.grid_template_row_names()
+        None
     }
     fn grid_auto_flow(&self) -> taffy::GridAutoFlow {
         self.style.grid_auto_flow
     }
     fn gap(&self) -> Size<LengthPercentage> {
-        self.style.gap
+        self.style.gap.map(LengthData::percentage)
     }
     fn align_content(&self) -> taffy::AlignContent {
         self.style.align_content
@@ -633,13 +654,13 @@ impl GridContainerStyle for GridStyleRef<'_> {
 }
 
 // Fully automatic, unit-span children fill a bounded explicit template without implicit tracks.
-pub(super) fn auto_placement_fits(style: &Style, count: usize) -> bool {
-    let track_count = |tracks: &[GridTemplateComponent<String>]| {
+pub(super) fn auto_placement_fits(style: &SolverStyle, count: usize) -> bool {
+    let track_count = |tracks: &[TemplateTrack]| {
         tracks
             .iter()
             .map(|track| match track {
-                GridTemplateComponent::Single(_) => 1,
-                GridTemplateComponent::Repeat(repeat) => match repeat.count {
+                TemplateTrack::Single(_) => 1,
+                TemplateTrack::Repeat(repeat) => match repeat.count {
                     taffy::style::RepetitionCount::Count(count) => {
                         repeat.tracks.len() * usize::from(count)
                     }
@@ -648,7 +669,10 @@ pub(super) fn auto_placement_fits(style: &Style, count: usize) -> bool {
             })
             .sum::<usize>()
     };
-    count <= track_count(&style.grid_template_columns) * track_count(&style.grid_template_rows)
+    style
+        .grid
+        .as_ref()
+        .is_some_and(|grid| count <= track_count(&grid.columns) * track_count(&grid.rows))
 }
 
 // A percentage basis is extrinsic when all tracks the child can occupy are extrinsic.

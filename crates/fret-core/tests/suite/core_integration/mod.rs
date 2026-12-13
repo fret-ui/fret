@@ -9,6 +9,7 @@ mod layout_solver;
 mod material_motion;
 mod mod_runtime;
 mod paint;
+#[cfg(feature = "test-support")]
 mod paint_cache;
 mod paint_slots;
 mod routing_trace;

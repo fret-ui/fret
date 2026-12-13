@@ -202,6 +202,7 @@ fn source_and_abi_v1_focus_policies_install_real_focus_scopes() {
         assert_eq!(tree.focused(), Some(second));
         assert!(store.set(extra, UiValue::Bool(true)));
         mounted.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(mounted.last_flush_node_count(), 1);
         let inserted = mounted.named_node("inserted").unwrap();
         assert!(tree.set_focus_in(root, inserted));
         assert!(tree.tab_focus(root, false));

@@ -408,7 +408,9 @@ impl BranchProbe {
             &mut vm::Scratch::Live(tree),
             environment,
             |tree, values| {
-                let tree = tree.live().expect("live branch probe");
+                let Some(tree) = tree.live() else {
+                    return false;
+                };
                 mount.branches.iter().all(|branch| {
                     branch
                         .resolve(mount, store, tree, environment, values)
@@ -1103,10 +1105,10 @@ impl MountedBundle {
         name: SmolStr,
         value: &UiValue,
     ) {
-        if let Some((_, ty)) = self.native_output(node, &name)
+        if let Some(index) = self.live_node_index(node)
+            && let Some((_, ty)) = self.native_output(node, &name)
             && let Some(value) = self.native_output_value(ty, value)
         {
-            let index = self.live_node_index(node).expect("live controller output");
             let observed = self.active_property(store, node, &name).cloned();
             outputs.insert(
                 (self.nodes[index].identity, name),

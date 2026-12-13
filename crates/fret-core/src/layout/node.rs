@@ -7,28 +7,60 @@ use crate::NodeId;
 use crate::runtime::{AxisSizing, AxisSizingColumns, CompactAxisSizing, finite_non_negative};
 use crate::tree::release_column;
 
-use super::{Length, cache::Pool};
+use super::{Length, cache::Pool, solve::style::SolverStyle};
 
 #[derive(Debug, Default)]
 pub(crate) struct SizingSlots {
     columns: AxisSizingColumns,
-    compound: Pool<AxisSizing>,
+    compound: Pool<AxisSlot>,
 }
 
-const LEGACY: u8 = u8::MAX;
+const EMPTY: u8 = u8::MAX;
+const RUST_PX: u8 = 13;
+const RUST_PERCENT: u8 = 14;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct AxisSlot {
+    sizing: Option<AxisSizing>,
+    lengths: [Length; 3],
+}
+
+impl AxisSlot {
+    fn sized(sizing: AxisSizing) -> Self {
+        Self {
+            sizing: Some(sizing),
+            ..Self::default()
+        }
+    }
+
+    fn preferred(length: Length) -> Self {
+        Self {
+            lengths: [length, Length::Auto, Length::Auto],
+            ..Self::default()
+        }
+    }
+}
 const FILL: u8 = 11;
 const FIXED_PX: u8 = 12;
 
 impl SizingSlots {
     pub(crate) fn get(&self, id: NodeId) -> [Option<AxisSizing>; 2] {
+        self.read(id).map(|slot| slot.sizing)
+    }
+
+    pub(crate) fn rust_lengths(&self, id: NodeId) -> [[Length; 3]; 2] {
+        self.read(id).map(|slot| slot.lengths)
+    }
+
+    fn read(&self, id: NodeId) -> [AxisSlot; 2] {
         let Some((tags, payloads)) = self.columns.get(id.data().as_ffi() as u32) else {
-            return [None; 2];
+            return [AxisSlot::default(); 2];
         };
         use CompactAxisSizing as Tag;
         std::array::from_fn(|axis| {
             let payload = payloads[axis];
             let value = f32::from_bits(payload);
-            Some(match tags[axis] {
+            AxisSlot::sized(match tags[axis] {
                 Tag::TAG_AUTO => AxisSizing::Auto,
                 Tag::TAG_FIT => AxisSizing::Fit,
                 Tag::TAG_SPLIT_LEAD => AxisSizing::SplitLead,
@@ -36,50 +68,75 @@ impl SizingSlots {
                 Tag::TAG_PERCENT => AxisSizing::Percent(value),
                 Tag::TAG_FR => AxisSizing::Fr(value),
                 Tag::TAG_FLEX_FIT => AxisSizing::FlexFit(value),
-                Tag::TAG_POOL => *self.compound.get(payload)?,
+                Tag::TAG_POOL => return self.compound.get(payload).copied().unwrap_or_default(),
                 FILL => AxisSizing::Fill,
                 FIXED_PX => AxisSizing::Fixed(Length::Px(value)),
-                _ => return None,
+                RUST_PX => return AxisSlot::preferred(Length::Px(value)),
+                RUST_PERCENT => return AxisSlot::preferred(Length::Percent(value)),
+                _ => return AxisSlot::default(),
             })
         })
     }
 
-    pub(crate) fn set(&mut self, id: NodeId, next: [Option<AxisSizing>; 2]) -> bool {
+    pub(crate) fn set(
+        &mut self,
+        id: NodeId,
+        sizing: [Option<AxisSizing>; 2],
+        lengths: [[Length; 3]; 2],
+    ) -> bool {
         let index = id.data().as_ffi() as u32;
         use CompactAxisSizing as Tag;
-        let old = self.get(id);
-        let mut tags = [LEGACY; 2];
-        let mut payloads = [0; 2];
+        let old = self.read(id);
+        let (mut tags, mut payloads) = self.columns.get(index).unwrap_or(([EMPTY; 2], [0; 2]));
         let mut changed = false;
-        if let Some(row) = self.columns.get(index) {
-            (tags, payloads) = row;
-        }
-        for (axis, next) in next
-            .into_iter()
-            .map(|value| value.map(sanitize))
-            .enumerate()
-        {
+        for (axis, (sizing, lengths)) in sizing.into_iter().zip(lengths).enumerate() {
+            let next = AxisSlot {
+                sizing: sizing.map(sanitize),
+                lengths,
+            };
             if old[axis] == next {
                 continue;
             }
             changed = true;
-            let (tag, value) = match next {
-                None => (LEGACY, 0.0),
-                Some(AxisSizing::Auto) => (Tag::TAG_AUTO, 0.0),
-                Some(AxisSizing::Fit) => (Tag::TAG_FIT, 0.0),
-                Some(AxisSizing::Fill) => (FILL, 0.0),
-                Some(AxisSizing::SplitLead) => (Tag::TAG_SPLIT_LEAD, 0.0),
-                Some(AxisSizing::Length(Length::Px(px))) => (Tag::TAG_PX, px),
-                Some(AxisSizing::Fixed(Length::Px(px))) => (FIXED_PX, px),
-                Some(AxisSizing::Percent(value)) => (Tag::TAG_PERCENT, value),
-                Some(AxisSizing::Fr(value)) => (Tag::TAG_FR, value),
-                Some(AxisSizing::FlexFit(value)) => (Tag::TAG_FLEX_FIT, value),
-                Some(value) => {
+            let (tag, value) = match (next.sizing, lengths) {
+                (None, [Length::Auto, Length::Auto, Length::Auto]) => (EMPTY, 0.0),
+                (None, [Length::Px(px), Length::Auto, Length::Auto]) => (RUST_PX, px),
+                (None, [Length::Percent(percent), Length::Auto, Length::Auto]) => {
+                    (RUST_PERCENT, percent)
+                }
+                (Some(AxisSizing::Auto), [Length::Auto, Length::Auto, Length::Auto]) => {
+                    (Tag::TAG_AUTO, 0.0)
+                }
+                (Some(AxisSizing::Fit), [Length::Auto, Length::Auto, Length::Auto]) => {
+                    (Tag::TAG_FIT, 0.0)
+                }
+                (Some(AxisSizing::Fill), [Length::Auto, Length::Auto, Length::Auto]) => (FILL, 0.0),
+                (Some(AxisSizing::SplitLead), [Length::Auto, Length::Auto, Length::Auto]) => {
+                    (Tag::TAG_SPLIT_LEAD, 0.0)
+                }
+                (
+                    Some(AxisSizing::Length(Length::Px(px))),
+                    [Length::Auto, Length::Auto, Length::Auto],
+                ) => (Tag::TAG_PX, px),
+                (
+                    Some(AxisSizing::Fixed(Length::Px(px))),
+                    [Length::Auto, Length::Auto, Length::Auto],
+                ) => (FIXED_PX, px),
+                (Some(AxisSizing::Percent(value)), [Length::Auto, Length::Auto, Length::Auto]) => {
+                    (Tag::TAG_PERCENT, value)
+                }
+                (Some(AxisSizing::Fr(value)), [Length::Auto, Length::Auto, Length::Auto]) => {
+                    (Tag::TAG_FR, value)
+                }
+                (Some(AxisSizing::FlexFit(value)), [Length::Auto, Length::Auto, Length::Auto]) => {
+                    (Tag::TAG_FLEX_FIT, value)
+                }
+                _ => {
                     if tags[axis] == Tag::TAG_POOL {
-                        *self.compound.get_mut(payloads[axis]) = value;
+                        *self.compound.get_mut(payloads[axis]) = next;
                     } else {
                         tags[axis] = Tag::TAG_POOL;
-                        payloads[axis] = self.compound.insert(value);
+                        payloads[axis] = self.compound.insert(next);
                     }
                     continue;
                 }
@@ -180,7 +237,9 @@ use crate::runtime::{
 };
 use taffy::style::CalcHandle;
 use taffy::tree::ScrollableOverflow;
-use taffy::{AvailableSpace, LayoutInput, LayoutOutput, MaybeResolve, ResolveOrZero, Size, Style};
+use taffy::{
+    AvailableSpace, CoreStyle, LayoutInput, LayoutOutput, MaybeResolve, ResolveOrZero, Size,
+};
 
 pub(super) fn sanitize_input(input: &mut LayoutInput) {
     let dim = |n: f32| solver_length(n, true);
@@ -228,22 +287,22 @@ pub(super) struct BorderBoxConstraints {
 
 impl BorderBoxConstraints {
     pub(super) fn resolve(
-        style: &Style,
+        style: &SolverStyle,
         input: LayoutInput,
         calc: impl Fn(CalcHandle, f32) -> f32,
     ) -> Self {
         let array = |value: Size<Option<f32>>| {
             [value.width, value.height].map(|dim| dim.filter(|value| value.is_finite()))
         };
-        let preferred = array(style.size.maybe_resolve(input.parent_size, &calc));
-        let min = array(style.min_size.maybe_resolve(input.parent_size, &calc));
-        let max = array(style.max_size.maybe_resolve(input.parent_size, &calc));
+        let preferred = array(style.size().maybe_resolve(input.parent_size, &calc));
+        let min = array(style.min_size().maybe_resolve(input.parent_size, &calc));
+        let max = array(style.max_size().maybe_resolve(input.parent_size, &calc));
         let padding = style
-            .padding
+            .padding()
             .resolve_or_zero(input.parent_size.width, &calc)
             .sum_axes();
         let border = style
-            .border
+            .border()
             .resolve_or_zero(input.parent_size.width, &calc)
             .sum_axes();
         Self {

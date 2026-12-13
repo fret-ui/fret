@@ -61,6 +61,11 @@ impl Scope {
         self.registration.token
     }
 
+    pub(super) fn retire(self, tree: &UiTree, store: &mut DataStore) {
+        store.preserve_bundle_edit_paths(tree, self.token());
+        store.remove_mount(self.token());
+    }
+
     #[cfg(feature = "source")]
     pub(super) fn refresh_emit_spans(&self, bundle: &FretBundle) {
         *self
@@ -107,6 +112,56 @@ impl PreparedEvents {
     }
 }
 
+pub(super) struct EventSurvivors<'a> {
+    scope: &'a Scope,
+    frames: SurvivingFrames<'a>,
+}
+
+enum SurvivingFrames<'a> {
+    Reload(super::reload::PriorState<'a>),
+    SameImage(&'a [Option<usize>]),
+}
+
+impl<'a> EventSurvivors<'a> {
+    pub(super) fn reload(previous: &'a MountedBundle) -> Option<Self> {
+        Some(Self {
+            scope: previous.event_scope.as_ref()?,
+            frames: SurvivingFrames::Reload(super::reload::PriorState::new(previous)),
+        })
+    }
+
+    pub(super) fn same_image(scope: &'a Scope, frames: &'a [Option<usize>]) -> Self {
+        Self {
+            scope,
+            frames: SurvivingFrames::SameImage(frames),
+        }
+    }
+
+    fn state(&self, next: &MountedBundle, index: usize, slot: u16) -> Option<PathId> {
+        let key = match &self.frames {
+            SurvivingFrames::Reload(prior) => prior.component_slot(next, index, slot)?,
+            SurvivingFrames::SameImage(frames) => (frames[index]?, slot),
+        };
+        self.scope.image.state.get(&key).copied()
+    }
+
+    fn backing(&self, next: &MountedBundle, index: usize, slot: u16) -> Option<PathId> {
+        let key = match &self.frames {
+            SurvivingFrames::Reload(prior) => prior.backing_slot(next, index, slot)?,
+            SurvivingFrames::SameImage(frames) => (frames[index]?, slot),
+        };
+        self.scope.image.backing.get(&key).copied()
+    }
+
+    fn global(&self, next: &MountedBundle, owner: u16, slot: u16) -> Option<PathId> {
+        let slot = match &self.frames {
+            SurvivingFrames::Reload(prior) => prior.global_slot(next, owner, slot)?,
+            SurvivingFrames::SameImage(_) => slot,
+        };
+        self.scope.image.global_state.get(&slot).copied()
+    }
+}
+
 #[derive(Debug)]
 struct Image {
     bundle: FretBundle,
@@ -117,7 +172,7 @@ struct Image {
     externs: BTreeMap<u16, (PathId, u16)>,
     actions: BTreeMap<u64, (ActionId, ActionDesc)>,
     fields: Arc<BTreeMap<u16, Vec<SmolStr>>>,
-    globals: RwLock<BTreeMap<u16, UiValue>>,
+    globals: RwLock<rustc_hash::FxHashMap<u16, UiValue>>,
     global_state: BTreeMap<u16, PathId>,
     #[cfg(feature = "source")]
     global_computed: BTreeMap<u16, PathId>,
@@ -474,11 +529,11 @@ struct Frame {
     lexical_parent: Option<usize>,
     entry_theme_scope: Option<usize>,
     state_scope: usize,
-    parameters: BTreeMap<u16, UiValue>,
+    parameters: rustc_hash::FxHashMap<u16, UiValue>,
     host_parameters: SmallVec<[u16; 4]>,
     provided: SmallVec<[u16; 4]>,
-    values: BTreeMap<u16, UiValue>,
-    contexts: BTreeMap<u16, UiValue>,
+    values: rustc_hash::FxHashMap<u16, UiValue>,
+    contexts: rustc_hash::FxHashMap<u16, UiValue>,
     channels: BTreeMap<u16, WriteChannel>,
     computed: BTreeMap<(u8, u16), Expression>,
 }
@@ -563,7 +618,10 @@ fn lexical_cell(frames: &[Frame], key @ (mut frame, opcode, slot): Cell) -> Cell
     }
 }
 
-fn refresh_slots(slots: &mut BTreeMap<u16, UiValue>, source: &BTreeMap<u16, UiValue>) {
+fn refresh_slots(
+    slots: &mut rustc_hash::FxHashMap<u16, UiValue>,
+    source: &rustc_hash::FxHashMap<u16, UiValue>,
+) {
     // Slot membership stays fixed for the lifetime of the instantiated ROM.
     for (&slot, value) in source {
         slots.entry(slot).or_default().clone_from(value);
@@ -787,6 +845,35 @@ impl MountedBundle {
         tree: &UiTree,
         store: &mut DataStore,
     ) -> Result<Option<PreparedEvents>, BundleError> {
+        if !self.needs_event_scope() {
+            return Ok(None);
+        }
+        let mut sites = BTreeMap::new();
+        self.link_handlers(&mut sites, Some, Some)?;
+        self.register_events(tree, store, sites).map(Some)
+    }
+
+    pub(super) fn prepare_scoped_events(
+        &self,
+        candidate: &Self,
+        (tree, store): (&UiTree, &mut DataStore),
+        nodes: (impl Fn(usize) -> Option<usize>, impl Fn(usize) -> usize),
+        frames: (impl Fn(usize) -> Option<usize>, impl Fn(usize) -> usize),
+    ) -> Result<Option<PreparedEvents>, BundleError> {
+        if self.event_scope.is_none() && !candidate.needs_event_scope() {
+            return Ok(None);
+        }
+        let mut sites = BTreeMap::new();
+        self.link_handlers(&mut sites, nodes.0, frames.0)?;
+        candidate.link_handlers(
+            &mut sites,
+            |index| Some(nodes.1(index)),
+            |index| Some(frames.1(index)),
+        )?;
+        self.register_events(tree, store, sites).map(Some)
+    }
+
+    fn needs_event_scope(&self) -> bool {
         let needs_scope = self.nodes.iter().any(|node| {
             node.writebacks.iter().any(|(_, write)| {
                 !matches!(write.target, WriteTarget::Extern(_)) || !write.fields.is_empty()
@@ -819,18 +906,21 @@ impl MountedBundle {
                     && instance.parameters.contains_key(&slot)
             })
         });
-        if self.event_sites.is_empty()
-            && !needs_scope
-            && self.bus.externs.is_empty()
-            && !has_state
-            && !has_backing
-            && !self.port_schedule.has_native_outputs()
-            && !self.has_scoped_token_readbacks()
-        {
-            return Ok(None);
-        }
-        let bus = self.bundle.host_bus().ok_or(rom::INVALID)?;
-        let mut sites = BTreeMap::<usize, Vec<Handler>>::new();
+        !self.event_sites.is_empty()
+            || needs_scope
+            || !self.bus.externs.is_empty()
+            || has_state
+            || has_backing
+            || self.port_schedule.has_native_outputs()
+            || self.has_scoped_token_readbacks()
+    }
+
+    fn link_handlers(
+        &self,
+        sites: &mut BTreeMap<usize, Vec<Handler>>,
+        nodes: impl Fn(usize) -> Option<usize>,
+        frames: impl Fn(usize) -> Option<usize>,
+    ) -> Result<(), BundleError> {
         for &Site {
             node,
             frame,
@@ -839,7 +929,11 @@ impl MountedBundle {
             native,
         } in &self.event_sites
         {
+            let Some(node) = nodes(node) else {
+                continue;
+            };
             let owner = &self.rom.owners[&self.instances[frame].owner];
+            let frame = frames(frame).ok_or(rom::INVALID)?;
             for (handler, record) in owner
                 .children(body)
                 .filter(|(_, record)| record.tag == rom::ON)
@@ -854,13 +948,23 @@ impl MountedBundle {
                     handlers.push(Handler {
                         kind,
                         frame,
-                        theme_parent,
+                        theme_parent: theme_parent.and_then(&nodes),
                         body: handler,
                         signature,
                     });
                 }
             }
         }
+        Ok(())
+    }
+
+    fn register_events(
+        &self,
+        tree: &UiTree,
+        store: &mut DataStore,
+        sites: BTreeMap<usize, Vec<Handler>>,
+    ) -> Result<PreparedEvents, BundleError> {
+        let bus = self.bundle.host_bus().ok_or(rom::INVALID)?;
         let actions = (0..bus.header.action_count as usize)
             .filter_map(|index| {
                 let desc = bus.action(index)?;
@@ -875,11 +979,11 @@ impl MountedBundle {
         let dropped = store
             .register_mount(tree.id(), token, &namespace)
             .ok_or(rom::INVALID)?;
-        Ok(Some(PreparedEvents {
+        Ok(PreparedEvents {
             registration: EventRegistration { token, dropped },
             sites,
             actions,
-        }))
+        })
     }
 
     pub(super) fn activate_events(
@@ -887,7 +991,7 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &mut DataStore,
         prepared: Option<PreparedEvents>,
-        previous: Option<&Self>,
+        previous: Option<EventSurvivors<'_>>,
         reset: bool,
         preserved: Option<&PreservedRoutes>,
     ) {
@@ -910,12 +1014,7 @@ impl MountedBundle {
         for external in self.bus.externs.values() {
             store.retain_bundle_extern(token, external.path, external.contract.clone());
         }
-        let previous = previous
-            .filter(|mount| mount.event_scope.is_some())
-            .map(super::reload::PriorState::new);
-        let prior_scope = previous
-            .as_ref()
-            .and_then(|prior| prior.mount().event_scope.as_ref());
+        let prior_scope = previous.as_ref().map(|prior| prior.scope);
         let bind_state =
             |store: &mut DataStore, old: Option<PathId>, value: &UiValue, secret: bool| {
                 // The host may have tightened the privacy of a surviving slot.
@@ -948,17 +1047,9 @@ impl MountedBundle {
                     if let Some(slot) = binding.slot
                         && let Some(value) = instance.values.get(&slot)
                     {
-                        let old = previous.as_ref().and_then(|prior| {
-                            let key = prior.component_slot(self, index, slot)?;
-                            prior
-                                .mount()
-                                .event_scope
-                                .as_ref()?
-                                .image
-                                .state
-                                .get(&key)
-                                .copied()
-                        });
+                        let old = previous
+                            .as_ref()
+                            .and_then(|prior| prior.state(self, index, slot));
                         let path = bind_state(store, old, value, binding.taint != TAINT_PUBLIC);
                         state.insert((index, slot), path);
                     }
@@ -981,17 +1072,9 @@ impl MountedBundle {
                             .flat_map(|r| owner.refs(r))
                             .any(|b| b.slot == Some(slot) && b.taint != TAINT_PUBLIC)
                     });
-                    let old = previous.as_ref().and_then(|prior| {
-                        let key = prior.backing_slot(self, index, slot)?;
-                        prior
-                            .mount()
-                            .event_scope
-                            .as_ref()?
-                            .image
-                            .backing
-                            .get(&key)
-                            .copied()
-                    });
+                    let old = previous
+                        .as_ref()
+                        .and_then(|prior| prior.backing(self, index, slot));
                     backing.insert((index, slot), bind_state(store, old, value, is_secret));
                 }
             }
@@ -1036,17 +1119,9 @@ impl MountedBundle {
                 if let Some(slot) = binding.slot
                     && let Some(value) = self.globals.get(&slot)
                 {
-                    let old = previous.as_ref().and_then(|prior| {
-                        let slot = prior.global_slot(self, id, slot)?;
-                        prior
-                            .mount()
-                            .event_scope
-                            .as_ref()?
-                            .image
-                            .global_state
-                            .get(&slot)
-                            .copied()
-                    });
+                    let old = previous
+                        .as_ref()
+                        .and_then(|prior| prior.global(self, id, slot));
                     global_state.insert(
                         slot,
                         bind_state(store, old, value, binding.taint != TAINT_PUBLIC),
@@ -1072,7 +1147,7 @@ impl MountedBundle {
             globals: RwLock::new(if has_handlers {
                 self.globals.clone()
             } else {
-                BTreeMap::new()
+                Default::default()
             }),
             global_state,
             #[cfg(feature = "source")]
@@ -1236,6 +1311,7 @@ impl MountedBundle {
         }
     }
 
+    #[cfg(feature = "source")]
     pub(super) fn preserve_event_edit_paths(&self, tree: &UiTree, store: &mut DataStore) {
         if let Some(scope) = &self.event_scope {
             store.preserve_bundle_edit_paths(tree, scope.registration.token);
@@ -1244,9 +1320,8 @@ impl MountedBundle {
 
     pub(super) fn retire_events(&mut self, tree: &UiTree, store: &mut DataStore) {
         // Surviving lenses transfer to the next scope before we hold the retiring ones.
-        self.preserve_event_edit_paths(tree, store);
         if let Some(scope) = self.event_scope.take() {
-            store.remove_mount(scope.registration.token);
+            scope.retire(tree, store);
         }
     }
 
@@ -1308,14 +1383,19 @@ impl MountedBundle {
     }
 
     fn install_write_bindings(&self, tree: &mut UiTree) {
-        for node in &self.nodes {
-            let bindings: SmallVec<[_; 2]> = node
-                .writebacks
-                .iter()
-                .filter_map(|(name, channel)| Some((name.clone(), self.resolve_channel(channel)?)))
-                .collect();
-            tree.set_write_bindings(node.node, &bindings);
+        for index in 0..self.nodes.len() {
+            self.install_node_write_bindings(tree, index);
         }
+    }
+
+    pub(super) fn install_node_write_bindings(&self, tree: &mut UiTree, index: usize) {
+        let node = &self.nodes[index];
+        let bindings: SmallVec<[_; 2]> = node
+            .writebacks
+            .iter()
+            .filter_map(|(name, channel)| Some((name.clone(), self.resolve_channel(channel)?)))
+            .collect();
+        tree.set_write_bindings(node.node, &bindings);
     }
 
     pub(super) fn resolve_channel(&self, channel: &WriteChannel) -> Option<WriteBinding> {
@@ -1721,7 +1801,7 @@ enum Projection {
 struct Script<'a> {
     image: &'a Image,
     frames: &'a [Frame],
-    globals: &'a BTreeMap<u16, UiValue>,
+    globals: &'a rustc_hash::FxHashMap<u16, UiValue>,
     store: &'a DataStore,
     tree: &'a UiTree,
     node: Option<NodeId>,
@@ -2420,7 +2500,7 @@ struct Inputs<'a> {
     themes: &'a ThemeScopes,
     theme_scope: Option<usize>,
     frames: &'a [Frame],
-    globals: &'a BTreeMap<u16, UiValue>,
+    globals: &'a rustc_hash::FxHashMap<u16, UiValue>,
     environment: Option<SurfaceEnvironment>,
     input_roles: &'a [(SmolStr, SeatId)],
     presentation_seat: SeatId,

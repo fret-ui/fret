@@ -6,6 +6,9 @@ use super::{ExtractionHooks, PaintCache, PaintDamage, ScrollPaint, extract_impl}
 use crate::{NodeId, UiTree, text::TextLayoutCache};
 
 mod scroll;
+#[cfg(all(test, not(feature = "test-support")))]
+#[path = "../../tests/suite/core_integration/paint_cache.rs"]
+mod tests;
 
 #[derive(Debug, Default)]
 pub(super) struct Verifier {

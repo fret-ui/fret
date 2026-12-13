@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
@@ -9,13 +9,14 @@ use fret_core::{
 use fret_loader::{
     OP_LOAD_CONTAINER, OP_LOAD_CONTEXT, OP_LOAD_EXTERN, OP_LOAD_I18N, OP_LOAD_PARAM,
     OP_LOAD_PSEUDO_STATE, OP_LOAD_STATE, OP_LOAD_TOKEN, TY_LENGTH_ID, TY_SIZE_SPEC_ID,
+    schema::BuiltinProp,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use super::{
-    DataStore, FretBundle, ModLayer, MountedBundle, Property, pools::Address, ports, rom, style,
-    typography,
+    BundleError, DataStore, FretBundle, ModLayer, MountedBundle, Property, pools::Address, ports,
+    rom, style, style::PropKey, typography,
 };
 use crate::{PathId, SurfaceEnvironment, store::bundle_changes::Subscription};
 
@@ -30,23 +31,23 @@ impl Features {
     pub(super) const FOCUS_REQUEST: u8 = 16;
     pub(super) const MOTION: u8 = 32;
     pub(super) const COMMAND_CONTEXT: u8 = 64;
+    pub(super) const FOCUS_POLICY: u8 = 128;
 
-    pub(super) fn read(bundle: &FretBundle, props: &[Property]) -> Self {
+    pub(super) fn read(props: &[Property]) -> Self {
+        use BuiltinProp::*;
         let mut features = 0;
         for prop in props {
-            let name = bundle.string(prop.binding.name).unwrap_or_default();
-            features |= match name {
-                "disabled" | "read_only" | "readonly" | "selected" | "checked" => Self::DISABLED,
-                "aria_invalid" | "a11y_invalid" => Self::INVALID,
-                "skin" => Self::SKIN,
-                "@portal:to" => Self::PORTAL,
-                "@focus:request" => Self::FOCUS_REQUEST,
-                "@transition:prop" | "@animation:track" => Self::MOTION,
-                _ if name.starts_with("@command_context:")
-                    || name.starts_with("@command_mask:") =>
-                {
-                    Self::COMMAND_CONTEXT
+            features |= match prop.binding.key {
+                PropKey::Builtin(Disabled | ReadOnly | Readonly | Selected | Checked) => {
+                    Self::DISABLED
                 }
+                PropKey::Builtin(AriaInvalid | A11yInvalid) => Self::INVALID,
+                PropKey::Builtin(Skin) => Self::SKIN,
+                PropKey::Portal => Self::PORTAL,
+                PropKey::Focus => Self::FOCUS_REQUEST,
+                PropKey::FocusScope => Self::FOCUS_POLICY,
+                PropKey::Transition | PropKey::Animation => Self::MOTION,
+                PropKey::CommandContext => Self::COMMAND_CONTEXT,
                 _ => 0,
             };
         }
@@ -133,7 +134,6 @@ struct Readers {
     theme: FxHashMap<usize, Edges>,
     tokens: Edges,
     token_readers: FxHashMap<Address, SmallVec<[TokenReader; 2]>>,
-    frame: Edges,
     direction: FxHashMap<NodeId, Edges>,
     layout: FxHashMap<usize, Edges>,
     locale: Edges,
@@ -170,7 +170,7 @@ impl Link<'_> {
             let dags = node
                 .props
                 .iter()
-                .filter(|prop| mount.bundle.string(prop.binding.name) == Some("@theme:apply"))
+                .filter(|prop| prop.binding.key == PropKey::Theme)
                 .flat_map(|prop| {
                     prop.guards
                         .iter()
@@ -261,14 +261,16 @@ impl Link<'_> {
     }
 
     fn material(&mut self, binding: super::Binding, target: Target) {
+        self.material_from(&self.mount.bundle, binding, target);
+    }
+
+    fn material_from(&mut self, bundle: &FretBundle, binding: super::Binding, target: Target) {
         let mount = self.mount;
-        if mount.bus.material_bindings.is_empty()
-            || mount.bundle.string(binding.name) != Some("@material:")
-        {
+        if mount.bus.material_bindings.is_empty() || binding.key != PropKey::Material {
             return;
         }
         push(&mut self.readers.materials, target);
-        if let Some(name) = rom::literal_text(&mount.bundle, binding.dag) {
+        if let Some(name) = rom::literal_text(bundle, binding.dag) {
             self.path(
                 mount
                     .bus
@@ -307,6 +309,9 @@ impl Link<'_> {
 
     fn pooled_tokens(&mut self, binding: super::Binding, scope: Option<usize>, target: Target) {
         let bundle = &self.mount.bundle;
+        if binding.pool != 0 {
+            push(&mut self.readers.env, target);
+        }
         for address in typography::metric_tokens(bundle, binding) {
             self.token(address, scope, target);
         }
@@ -319,14 +324,23 @@ impl Link<'_> {
         }
     }
 
-    fn skin_choices(&mut self, dag: u32, scope: Option<usize>, target: Target) {
+    fn skin_choices(
+        &mut self,
+        dag: u32,
+        scope: Option<usize>,
+        subject: usize,
+        target: Target,
+        include: Option<&dyn Fn(PropKey) -> bool>,
+    ) -> bool {
         use crate::runtime::bundle::ConstantValue::Bits;
         use fret_loader::{OP_CONST_SCALAR, TY_U64_ID};
 
         let bundle = &self.mount.bundle;
-        let Some(dag) = bundle.dag(dag) else { return };
+        let Some(dag) = bundle.dag(dag) else {
+            return false;
+        };
         // The compiler encodes every admitted skin choice as a literal skin ID.
-        let mut skins: SmallVec<[_; 4]> = dag
+        let skins = dag
             .ops
             .as_chunks::<8>()
             .0
@@ -343,7 +357,19 @@ impl Link<'_> {
                 u32::try_from(bits).ok()
             })
             .collect();
+        self.skins(skins, scope, subject, target, include)
+    }
+
+    fn skins(
+        &mut self,
+        mut skins: SmallVec<[u32; 4]>,
+        scope: Option<usize>,
+        subject: usize,
+        target: Target,
+        include: Option<&dyn Fn(PropKey) -> bool>,
+    ) -> bool {
         let mut seen = SmallVec::<[_; 4]>::new();
+        let mut matched = false;
         while let Some(id) = skins.pop() {
             let Some(skin) = self.mount.rom.skins.get(&id) else {
                 continue;
@@ -353,19 +379,110 @@ impl Link<'_> {
             }
             seen.push(id);
             let owner = &self.mount.rom.owners[&skin.owner];
-            for &binding in &owner.bindings {
-                self.dag(binding.dag, None, scope, target);
-                self.pooled_tokens(binding, scope, target);
-            }
-            for record in &owner.records {
+            skins.extend(owner.records.iter().filter_map(|record| {
                 match (record.tag, owner.payload(record)) {
-                    (rom::WHEN, [dag, ..]) => self.dag(*dag, None, scope, target),
-                    (rom::SKIN_SPREAD, [id]) => skins.push(*id),
-                    _ => {}
+                    (rom::SKIN_SPREAD, [id]) => Some(*id),
+                    _ => None,
+                }
+            }));
+            let matches =
+                |binding: super::Binding| include.is_none_or(|include| include(binding.key));
+            if !owner.bindings.iter().copied().any(matches) {
+                continue;
+            }
+            matched = true;
+            for binding in owner
+                .bindings
+                .iter()
+                .copied()
+                .filter(|&binding| matches(binding))
+            {
+                self.dag_at(binding.dag, None, scope, Some(subject), target);
+                self.pooled_tokens(binding, scope, target);
+                self.material(binding, target);
+            }
+            for (index, record) in owner.records.iter().enumerate() {
+                if let (rom::WHEN, [dag, ..]) = (record.tag, owner.payload(record))
+                    && (include.is_none()
+                        || owner.records[index + 1..record.end]
+                            .iter()
+                            .flat_map(|record| owner.refs(record))
+                            .any(matches))
+                {
+                    self.dag_at(*dag, None, scope, Some(subject), target);
                 }
             }
-            for track in owner.motion.values() {
-                self.motion_tokens(track, None, scope, target);
+            if include
+                .is_none_or(|include| include(PropKey::Animation) || include(PropKey::Transition))
+            {
+                for track in owner.motion.values() {
+                    self.motion_tokens(track, None, scope, subject, target);
+                }
+            }
+        }
+        matched
+    }
+
+    fn mod_parts(
+        &mut self,
+        part_nodes: &FxHashMap<(u64, u64), SmallVec<[u32; 1]>>,
+        value_count: usize,
+    ) {
+        let mount = self.mount;
+        for layer in mount.mods.iter().filter(|layer| layer.active) {
+            for entry in &layer.overrides {
+                for &index in part_nodes.get(&entry.part).into_iter().flatten() {
+                    let index = index as usize;
+                    let target = (value_count + index) as Target;
+                    let scope = Some(index);
+                    let frame = Some(mount.nodes[index].instance);
+                    let dag = |link: &mut Self, dag| {
+                        link.link_dag(
+                            &layer.bundle,
+                            Some(layer),
+                            dag,
+                            frame,
+                            (scope, scope),
+                            target,
+                        );
+                    };
+                    for &binding in &entry.owner.bindings {
+                        dag(self, binding.dag);
+                        self.material_from(&layer.bundle, binding, target);
+                        if binding.pool != 0
+                            || binding.key == PropKey::Builtin(BuiltinProp::BackdropBlur)
+                        {
+                            push(&mut self.readers.env, target);
+                        }
+                    }
+                    if entry
+                        .guards
+                        .values()
+                        .any(|guard| !guard.matches(0) || !guard.matches(u16::MAX))
+                    {
+                        self.pseudo(index, target, true);
+                        self.direction(scope, target);
+                    }
+                    for &guard in entry.guards.keys() {
+                        dag(self, guard);
+                    }
+                    for track in entry.owner.motion.values() {
+                        for input in [
+                            track.duration_dag,
+                            track.delay_dag,
+                            track.iterations_dag,
+                            track.curve_dag,
+                            track.restart_dag,
+                        ] {
+                            dag(self, input);
+                        }
+                        if let Some(frames) = layer.rom.owners.get(&track.frames) {
+                            for binding in &frames.bindings {
+                                dag(self, binding.dag);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -375,6 +492,7 @@ impl Link<'_> {
         track: &rom::MotionTrack,
         frame: Option<usize>,
         scope: Option<usize>,
+        subject: usize,
         target: Target,
     ) {
         for dag in [
@@ -384,13 +502,13 @@ impl Link<'_> {
             track.curve_dag,
             track.restart_dag,
         ] {
-            self.dag(dag, frame, scope, target);
+            self.dag_at(dag, frame, scope, Some(subject), target);
         }
         if !track.transition()
             && let Some(owner) = self.mount.rom.owners.get(&track.frames)
         {
             for binding in &owner.bindings {
-                self.dag(binding.dag, None, scope, target);
+                self.dag_at(binding.dag, None, scope, Some(subject), target);
             }
         }
     }
@@ -413,17 +531,45 @@ impl Link<'_> {
     }
 
     fn dag(&mut self, dag: u32, frame: Option<usize>, node: Option<usize>, target: Target) {
-        let Some(dag) = self.mount.bundle.dag(dag) else {
+        self.dag_at(dag, frame, node, node, target);
+    }
+
+    fn dag_at(
+        &mut self,
+        dag: u32,
+        frame: Option<usize>,
+        scope: Option<usize>,
+        subject: Option<usize>,
+        target: Target,
+    ) {
+        self.link_dag(
+            &self.mount.bundle,
+            None,
+            dag,
+            frame,
+            (scope, subject),
+            target,
+        );
+    }
+
+    fn link_dag(
+        &mut self,
+        bundle: &FretBundle,
+        layer: Option<&ModLayer>,
+        dag: u32,
+        frame: Option<usize>,
+        (scope, subject): (Option<usize>, Option<usize>),
+        target: Target,
+    ) {
+        let Some(dag) = bundle.dag(dag) else {
             return;
         };
-        if dag.ops.len() > 8
-            || dag.reg_types.iter().any(|ty| {
-                matches!(
-                    ty & !fret_loader::NULLABLE_TYPE_BIT,
-                    TY_LENGTH_ID | TY_SIZE_SPEC_ID
-                )
-            })
-        {
+        if dag.reg_types.iter().any(|ty| {
+            matches!(
+                ty & !fret_loader::NULLABLE_TYPE_BIT,
+                TY_LENGTH_ID | TY_SIZE_SPEC_ID
+            )
+        }) {
             push(&mut self.readers.env, target);
         }
         for source in dag.sources() {
@@ -436,7 +582,7 @@ impl Link<'_> {
                     );
                 }
                 OP_LOAD_TOKEN if source.a == 0 && matches!(source.b, 4 | 5 | 8) => {
-                    self.direction(node, target);
+                    self.direction(scope, target);
                     if source.b != 8 {
                         push(&mut self.readers.env, target);
                     }
@@ -447,9 +593,18 @@ impl Link<'_> {
                         push(&mut self.readers.motion_preference, target);
                     }
                 }
-                OP_LOAD_TOKEN => self.token((source.a, source.b), node, target),
+                OP_LOAD_TOKEN => {
+                    let address = match layer {
+                        Some(layer) if source.a == 2 => layer.imports.get(&source.b).copied(),
+                        Some(_) => None,
+                        None => Some((source.a, source.b)),
+                    };
+                    if let Some(address) = address {
+                        self.token(address, scope, target);
+                    }
+                }
                 OP_LOAD_CONTAINER => {
-                    if let Some(node) = node {
+                    if let Some(node) = scope {
                         push(self.readers.layout.entry(node).or_default(), target);
                     }
                 }
@@ -491,7 +646,7 @@ impl Link<'_> {
             }
         }
         // Pseudo-state operands are intrinsic and have no source tape entry.
-        if let Some(node) = node {
+        if let Some(node) = subject {
             for &[opcode, _, lo, hi, ..] in dag.ops.as_chunks::<8>().0 {
                 if opcode == OP_LOAD_PSEUDO_STATE {
                     self.pseudo(node, target, true);
@@ -544,6 +699,78 @@ impl Work {
 struct Removals {
     cursor: RemovalCursor,
     missing: FxHashSet<usize>,
+}
+
+#[derive(Default)]
+struct SpacerInputs {
+    nodes: FxHashMap<NodeId, (u32, Option<NodeId>)>,
+    parents: FxHashMap<NodeId, (bool, Edges)>,
+}
+
+impl SpacerInputs {
+    fn new(mount: &MountedBundle, tree: &UiTree) -> Self {
+        let mut inputs = Self::default();
+        for (index, node) in mount
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.tag == "spacer")
+        {
+            let parent = tree.parent(node.node);
+            inputs.nodes.insert(node.node, (index as u32, parent));
+            if let Some(parent) = parent {
+                inputs.watch(tree, parent, index as u32);
+            }
+        }
+        inputs
+    }
+
+    fn watch(&mut self, tree: &UiTree, parent: NodeId, index: u32) {
+        let (_, nodes) = self
+            .parents
+            .entry(parent)
+            .or_insert_with(|| (style::spacer_parent_horizontal(tree, parent), Edges::new()));
+        push(nodes, index);
+    }
+
+    fn collect(&mut self, mount: &MountedBundle, tree: &UiTree, work: &mut OrderedBits) {
+        if self.nodes.is_empty() {
+            return;
+        }
+        for &node in tree.dirty_nodes() {
+            if let Some((index, old)) = self.nodes.get_mut(&node) {
+                let parent = tree.parent(mount.nodes[*index as usize].node);
+                if *old != parent {
+                    let (index, old) = (*index, std::mem::replace(old, parent));
+                    if let Some(old) = old
+                        && let Some((_, nodes)) = self.parents.get_mut(&old)
+                    {
+                        nodes.retain(|&mut reader| reader != index);
+                        if nodes.is_empty() {
+                            self.parents.remove(&old);
+                        }
+                    }
+                    if let Some(parent) = parent {
+                        self.watch(tree, parent, index);
+                    }
+                    work.insert(index as usize);
+                }
+            }
+            self.parent_changed(tree, node, work);
+        }
+    }
+
+    fn parent_changed(&mut self, tree: &UiTree, parent: NodeId, work: &mut OrderedBits) {
+        if let Some((old, nodes)) = self.parents.get_mut(&parent) {
+            let next = style::spacer_parent_horizontal(tree, parent);
+            if *old != next {
+                *old = next;
+                for &index in nodes.iter() {
+                    work.insert(index as usize);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -686,7 +913,7 @@ impl LocaleKey {
 
 struct BranchInputs {
     readers: Readers,
-    probes: Option<Vec<ports::BranchProbe>>,
+    probes: Option<Vec<BranchSelection>>,
     direction: Directions,
     layout: u64,
     samples: Vec<(usize, [Option<f32>; 2])>,
@@ -694,6 +921,11 @@ struct BranchInputs {
     locale: Option<LocaleKey>,
     prompts: PromptSamples,
     queue: OrderedBits,
+}
+
+struct BranchSelection {
+    probe: ports::BranchProbe,
+    selected: Option<u32>,
 }
 
 impl BranchInputs {
@@ -726,18 +958,15 @@ impl BranchInputs {
                 index as Target,
             );
         }
-        // Loop inputs and lexical theme selections require a fresh expansion.
-        // Branch probes can only test branches against the published theme stack.
-        let rebuild = mount.branches.len() as Target;
-        link.structural_dags(
-            steps,
-            mount
-                .loop_dags
-                .iter()
-                .map(|read| (Some(read.instance), read.theme_parent, read.dag)),
-            rebuild,
-        );
-        link.theme_selectors(steps, rebuild);
+        for (index, read) in mount.loop_dags.iter().enumerate() {
+            link.structural_dags(
+                steps,
+                [(Some(read.instance), read.theme_parent, read.dag)],
+                (mount.branches.len() + index) as Target,
+            );
+        }
+        let theme_selection = mount.branches.len() + mount.loop_dags.len();
+        link.theme_selectors(steps, theme_selection as Target);
         virtual_rows.append(&mut link.virtual_rows);
         let readers = link.readers;
         let samples = readers
@@ -755,9 +984,12 @@ impl BranchInputs {
                     .dags(mount)
                     .map(|dag| (branch.instance, dag))
                     .collect::<SmallVec<[_; 4]>>();
-                ports::BranchProbe::new(mount, &dags)
+                Ok(BranchSelection {
+                    probe: ports::BranchProbe::new(mount, &dags)?,
+                    selected: Some(branch.selected),
+                })
             })
-            .collect::<Result<Vec<_>, _>>()
+            .collect::<Result<Vec<_>, BundleError>>()
             .ok();
         Self {
             direction,
@@ -768,7 +1000,7 @@ impl BranchInputs {
             prompts: SmallVec::new(),
             probes,
             readers,
-            queue: OrderedBits::new(mount.branches.len() + 1),
+            queue: OrderedBits::new(theme_selection + 1),
         }
     }
 
@@ -846,33 +1078,37 @@ impl BranchInputs {
             }
             false
         });
-        if self.queue.first(0, mount.branches.len()).is_some() {
-            return false;
-        }
-        while let Some(index) = self.queue.pop_from(0) {
-            let Some(probes) = &self.probes else {
-                return mount.branch_probe.matches(mount, store, tree, environment);
+        let mut start = 0;
+        while let Some(index) = self.queue.first(0, start)
+            && index < mount.branches.len()
+        {
+            self.queue.pop_from(index);
+            start = index + 1;
+            let Some(probes) = &mut self.probes else {
+                if !mount.branch_probe.matches(mount, store, tree, environment) {
+                    self.queue
+                        .insert(mount.branches.len() + mount.loop_dags.len());
+                }
+                break;
             };
             let branch = mount.branches[index];
-            let matches = probes[index].with_values(
+            let selection = &mut probes[index];
+            selection.selected = selection.probe.with_values(
                 mount,
                 store,
                 &mut super::vm::Scratch::Live(tree),
                 environment,
                 |scratch, values| {
-                    scratch.live().is_some_and(|tree| {
-                        branch
-                            .resolve(mount, store, tree, environment, values)
-                            .is_ok_and(|selected| selected == branch.selected)
-                    })
+                    branch
+                        .resolve(mount, store, scratch.live()?, environment, values)
+                        .ok()
                 },
             );
-            if !matches {
+            if selection.selected != Some(branch.selected) {
                 self.queue.insert(index);
-                return false;
             }
         }
-        true
+        self.queue.first(0, 0).is_none()
     }
 }
 
@@ -1101,33 +1337,46 @@ pub(super) struct Invalidation {
     locale: Option<LocaleKey>,
     prompts: PromptSamples,
     branches: Option<Mutex<BranchInputs>>,
-    admission: ProjectionInputs,
+    sandbox_projection: Option<AdmissionInputs>,
+    portal_projection: Option<AdmissionInputs>,
     effects: Effects,
     theme_generation: u64,
     material_revision: u64,
     removals: Mutex<Removals>,
     part_nodes: FxHashMap<(u64, u64), SmallVec<[u32; 1]>>,
-    frame_mods: Vec<u32>,
+    mods_changed: bool,
+    spacers: SpacerInputs,
     #[cfg(feature = "source")]
     control_readers: FxHashMap<PathId, Vec<(NodeId, smol_str::SmolStr)>>,
     #[cfg(feature = "source")]
     control_work: Mutex<ControlWork>,
 }
 
-struct ProjectionInputs {
-    paths: FxHashSet<PathId>,
-    pseudo: FxHashSet<NodeId>,
-    environment: bool,
-    locale: bool,
+#[derive(Clone, Copy)]
+enum AdmissionProjection {
+    Sandbox,
+    Portals,
 }
 
-impl ProjectionInputs {
+struct AdmissionInputs {
+    paths: FxHashSet<PathId>,
+    pseudo: FxHashSet<NodeId>,
+    #[cfg(feature = "source")]
+    tokens: FxHashSet<Address>,
+    environment: bool,
+    locale: bool,
+    layout: bool,
+    motion_preference: bool,
+}
+
+impl AdmissionInputs {
     fn build(
         mount: &MountedBundle,
         steps: &[ports::ValueStep],
         slots: &FxHashMap<ports::ProbeSlot, usize>,
         effects: &Effects,
         virtual_rows: &mut BTreeSet<usize>,
+        projection: AdmissionProjection,
     ) -> Self {
         let mut link = Link {
             mount,
@@ -1139,32 +1388,32 @@ impl ProjectionInputs {
             virtual_rows: BTreeSet::new(),
         };
         for (index, node) in mount.nodes.iter().enumerate() {
-            let motion = node.features.has(Features::MOTION);
             let portal = node.features.has(Features::PORTAL);
             let endpoint = effects.portal_inputs.contains_key(&node.node);
+            let include = |key| match projection {
+                AdmissionProjection::Sandbox => quota_property(key),
+                AdmissionProjection::Portals => portal_property(key, portal, endpoint),
+            };
             let mut dags = SmallVec::<[_; 8]>::new();
             for prop in &node.props {
-                let property = mount.bundle.string(prop.binding.name);
-                if !motion
-                    && !matches!(property, Some("@theme:apply" | "skin"))
-                    && !property.is_some_and(|name| portal_property(name, portal, endpoint))
-                {
-                    continue;
-                }
-                let scope = if property == Some("@theme:apply") {
+                let key = prop.binding.key;
+                let scope = if key == PropKey::Theme {
                     node.theme_parent
                 } else {
                     Some(index)
                 };
+                if !include(key)
+                    && !(key == PropKey::Builtin(BuiltinProp::Skin)
+                        && link.skin_choices(prop.binding.dag, scope, index, 0, Some(&include)))
+                {
+                    continue;
+                }
                 dags.push((Some(prop.instance), scope, prop.binding.dag));
                 dags.extend(
                     prop.guards
                         .iter()
                         .map(|guard| (Some(guard.instance), Some(index), guard.dag)),
                 );
-                if property == Some("skin") {
-                    link.skin_choices(prop.binding.dag, scope, 0);
-                }
                 if let Some(track) = prop.directive.and_then(|record| {
                     mount.rom.owners[&mount.instances[prop.instance].owner]
                         .motion
@@ -1180,10 +1429,36 @@ impl ProjectionInputs {
                         ]
                         .map(|dag| (Some(prop.instance), scope, dag)),
                     );
-                    link.motion_tokens(track, Some(prop.instance), scope, 0);
+                    link.motion_tokens(track, Some(prop.instance), scope, index, 0);
                 }
             }
-            if !dags.is_empty() || endpoint {
+            for caller in mount.caller_styles.get(&index).into_iter().flatten() {
+                let owner = &mount.rom.owners[&mount.instances[caller.instance].owner];
+                let records = &owner.records[caller.record..owner.records[caller.record].end];
+                if !records
+                    .iter()
+                    .flat_map(|record| owner.refs(record))
+                    .any(|binding| include(binding.key))
+                {
+                    continue;
+                }
+                for record in records {
+                    for binding in owner.refs(record).filter(|binding| include(binding.key)) {
+                        dags.push((Some(caller.instance), caller.theme_parent, binding.dag));
+                    }
+                    if let (rom::WHEN, [dag, ..]) = (record.tag, owner.payload(record)) {
+                        dags.push((Some(caller.instance), caller.theme_parent, *dag));
+                        link.dag_at(
+                            *dag,
+                            Some(caller.instance),
+                            caller.theme_parent,
+                            Some(index),
+                            0,
+                        );
+                    }
+                }
+            }
+            if !dags.is_empty() {
                 dags.extend(
                     node.gates
                         .iter()
@@ -1191,50 +1466,61 @@ impl ProjectionInputs {
                 );
                 link.structural_dags(steps, dags, 0);
             }
-            let mut definitions = SmallVec::<[_; 4]>::new();
-            if let Some(tokens) = mount.queries.definition_inputs(mount, index, |frame, dag| {
-                definitions.push((Some(frame), Some(index), dag));
-            }) {
-                link.structural_dags(steps, definitions, 0);
-                for address in tokens {
-                    link.token(address, Some(index), 0);
-                }
-            }
         }
-        link.structural_dags(
-            steps,
-            mount.choreography_observers().map(|(frame, dag)| {
-                (
-                    frame,
-                    frame.and_then(|frame| mount.instances[frame].theme_parent),
-                    dag,
-                )
-            }),
-            0,
-        );
         link.theme_selectors(steps, 0);
         virtual_rows.append(&mut link.virtual_rows);
         Self {
             paths: link.readers.paths.into_keys().collect(),
             pseudo: link.readers.pseudo.into_keys().collect(),
+            #[cfg(feature = "source")]
+            tokens: link.readers.token_readers.into_keys().collect(),
             environment: !link.readers.env.is_empty() || !link.readers.direction.is_empty(),
             locale: !link.readers.locale.is_empty(),
+            layout: !link.readers.layout.is_empty(),
+            motion_preference: !link.readers.motion_preference.is_empty(),
         }
     }
 }
 
-fn portal_property(name: &str, portal: bool, endpoint: bool) -> bool {
+fn quota_property(key: PropKey) -> bool {
+    matches!(
+        key,
+        PropKey::Theme
+            | PropKey::Animation
+            | PropKey::Transition
+            | PropKey::ScrimBlur
+            | PropKey::Builtin(
+                BuiltinProp::BackdropBlur
+                    | BuiltinProp::Isolation
+                    | BuiltinProp::BlendMode
+                    | BuiltinProp::Opacity
+            )
+    )
+}
+
+fn portal_property(key: PropKey, portal: bool, endpoint: bool) -> bool {
     endpoint
         && matches!(
-            name,
-            "visible" | "display" | "disabled" | "a11y" | "aria_hidden" | "open" | "modal"
+            key,
+            PropKey::Modal
+                | PropKey::Builtin(
+                    BuiltinProp::Visible
+                        | BuiltinProp::Display
+                        | BuiltinProp::Disabled
+                        | BuiltinProp::A11y
+                        | BuiltinProp::AriaHidden
+                        | BuiltinProp::Open
+                )
         )
-        || name.starts_with("@portal_host:")
+        || key == PropKey::PortalHost
         || portal
-            && (name.starts_with("@portal:")
-                || name.starts_with("@anchor_to:")
-                || matches!(name, "layer" | "role")
-                || name.starts_with("dismiss_on_"))
+            && matches!(
+                key,
+                PropKey::Portal
+                    | PropKey::PortalDirective
+                    | PropKey::PortalOption
+                    | PropKey::Builtin(BuiltinProp::Layer | BuiltinProp::Role)
+            )
 }
 
 #[cfg(feature = "source")]
@@ -1244,6 +1530,18 @@ struct ControlWork {
 }
 
 impl Invalidation {
+    #[cfg(feature = "source")]
+    pub(super) fn theme_needs_projection_admission(&self, changed: &[Address]) -> bool {
+        [&self.sandbox_projection, &self.portal_projection]
+            .into_iter()
+            .flatten()
+            .any(|inputs| {
+                changed
+                    .iter()
+                    .any(|address| inputs.tokens.contains(address))
+            })
+    }
+
     pub(super) fn build(mount: &mut MountedBundle, tree: &UiTree, store: &mut DataStore) -> Self {
         let steps = mount.value_steps();
         let mut link = Link {
@@ -1272,15 +1570,6 @@ impl Invalidation {
             }
         }
         let mut part_nodes: FxHashMap<_, SmallVec<[u32; 1]>> = FxHashMap::default();
-        let skin_materials: SmallVec<[_; 4]> = mount
-            .rom
-            .owners
-            .values()
-            .filter(|owner| owner.records[0].tag == rom::SKIN)
-            .flat_map(|owner| &owner.bindings)
-            .filter(|binding| mount.bundle.string(binding.name) == Some("@material:"))
-            .copied()
-            .collect();
         for (index, node) in mount.nodes.iter().enumerate() {
             let target = (steps.len() + index) as Target;
             let scope = Some(index);
@@ -1303,17 +1592,17 @@ impl Invalidation {
                 link.dag(prop.binding.dag, Some(prop.instance), scope, target);
                 link.material(prop.binding, target);
                 link.pooled_tokens(prop.binding, scope, target);
-                if mount.bundle.string(prop.binding.name) == Some("skin") {
-                    link.skin_choices(prop.binding.dag, scope, target);
+                if prop.binding.key == PropKey::Builtin(BuiltinProp::Skin) {
+                    link.skin_choices(prop.binding.dag, scope, index, target, None);
                 }
                 if let Some(track) = prop.directive.and_then(|record| {
                     mount.rom.owners[&mount.instances[prop.instance].owner]
                         .motion
                         .get(&record)
                 }) {
-                    link.motion_tokens(track, Some(prop.instance), scope, target);
+                    link.motion_tokens(track, Some(prop.instance), scope, index, target);
                 }
-                if mount.bundle.string(prop.binding.name) == Some("@theme:apply") {
+                if prop.binding.key == PropKey::Theme {
                     for guard in &prop.guards {
                         link.dag(guard.dag, Some(guard.instance), node.theme_parent, target);
                     }
@@ -1324,12 +1613,10 @@ impl Invalidation {
                         target,
                     );
                 }
-                if prop.binding.pool != 0
-                    || matches!(
-                        mount.bundle.string(prop.binding.name),
-                        Some("backdrop_blur" | "scrim_blur")
-                    )
-                {
+                if matches!(
+                    prop.binding.key,
+                    PropKey::Builtin(BuiltinProp::BackdropBlur) | PropKey::ScrimBlur
+                ) {
                     push(&mut link.readers.env, target);
                 }
             }
@@ -1339,33 +1626,62 @@ impl Invalidation {
                     for binding in owner.refs(record) {
                         link.material(binding, target);
                         link.pooled_tokens(binding, caller.theme_parent, target);
-                        link.dag(
+                        link.dag_at(
                             binding.dag,
                             Some(caller.instance),
                             caller.theme_parent,
+                            scope,
                             target,
                         );
-                        if mount.bundle.string(binding.name) == Some("skin") {
-                            link.skin_choices(binding.dag, caller.theme_parent, target);
+                        if matches!(
+                            binding.key,
+                            PropKey::Builtin(BuiltinProp::BackdropBlur) | PropKey::ScrimBlur
+                        ) {
+                            push(&mut link.readers.env, target);
+                        }
+                        if binding.key == PropKey::Builtin(BuiltinProp::Skin) {
+                            link.skin_choices(
+                                binding.dag,
+                                caller.theme_parent,
+                                index,
+                                target,
+                                None,
+                            );
                         }
                     }
                     if record.tag == rom::WHEN
                         && let Some(&dag) = owner.payload(record).first()
                     {
-                        link.dag(dag, Some(caller.instance), caller.theme_parent, target);
+                        link.dag_at(
+                            dag,
+                            Some(caller.instance),
+                            caller.theme_parent,
+                            scope,
+                            target,
+                        );
+                    }
+                    if let (rom::SKIN_SPREAD, [skin]) = (record.tag, owner.payload(record)) {
+                        link.skins(
+                            SmallVec::from_slice(&[*skin]),
+                            caller.theme_parent,
+                            index,
+                            target,
+                            None,
+                        );
                     }
                 }
                 for (_, track) in owner
                     .motion
                     .range(caller.record..owner.records[caller.record].end)
                 {
-                    link.motion_tokens(track, Some(caller.instance), caller.theme_parent, target);
+                    link.motion_tokens(
+                        track,
+                        Some(caller.instance),
+                        caller.theme_parent,
+                        index,
+                        target,
+                    );
                 }
-                link.pseudo(index, target, true);
-                link.theme(caller.theme_parent, target);
-                link.direction(Some(index), target);
-                push(&mut link.readers.env, target);
-                push(&mut link.readers.frame, target);
             }
             if node
                 .features
@@ -1373,33 +1689,48 @@ impl Invalidation {
             {
                 link.pseudo(index, target, true);
             }
-            if node.features.has(Features::SKIN | Features::MOTION) {
-                link.theme(scope, target);
-                push(&mut link.readers.env, target);
-            }
             if node.features.has(Features::SKIN) {
                 link.direction(Some(index), target);
-                for &binding in &skin_materials {
-                    link.material(binding, target);
-                }
-            }
-            if node.tag == "spacer" {
-                push(&mut link.readers.frame, target);
             }
             for &part in &node.parts {
                 part_nodes.entry(part).or_default().push(index as u32);
             }
         }
+        link.mod_parts(&part_nodes, steps.len());
         let effects = Effects::new(mount, tree);
         let mut virtual_rows = BTreeSet::new();
-        let admission =
-            ProjectionInputs::build(mount, &steps, &link.slots, &effects, &mut virtual_rows);
+        let mut admission = |projection| {
+            AdmissionInputs::build(
+                mount,
+                &steps,
+                &link.slots,
+                &effects,
+                &mut virtual_rows,
+                projection,
+            )
+        };
+        let sandbox_projection = mount
+            .sandbox
+            .is_some()
+            .then(|| admission(AdmissionProjection::Sandbox));
+        let portal_projection =
+            (!mount.portal_sites.is_empty()).then(|| admission(AdmissionProjection::Portals));
         let mut readers = link.readers;
-        for &path in &admission.paths {
-            readers.paths.entry(path).or_default();
+        for admission in [&sandbox_projection, &portal_projection]
+            .into_iter()
+            .flatten()
+        {
+            for &path in &admission.paths {
+                readers.paths.entry(path).or_default();
+            }
         }
         let direction = Directions::new(tree, readers.direction.keys().copied());
-        let locale = (!readers.locale.is_empty()).then(|| LocaleKey::sample(store));
+        let locale = (!readers.locale.is_empty()
+            || [&sandbox_projection, &portal_projection]
+                .into_iter()
+                .flatten()
+                .any(|inputs| inputs.locale))
+        .then(|| LocaleKey::sample(store));
         let branches = if mount.branches.is_empty() && mount.loop_dags.is_empty() {
             None
         } else {
@@ -1425,7 +1756,11 @@ impl Invalidation {
         });
         // Some targets allocate their OS lock on first use.
         drop(removals.lock().unwrap_or_else(PoisonError::into_inner));
-        let mut invalidation = Self {
+        #[cfg(feature = "source")]
+        let control_readers = mount.control_binding_readers();
+        #[cfg(feature = "source")]
+        let control_capacity = control_readers.len();
+        let invalidation = Self {
             work: Work {
                 values: OrderedBits::new(steps.len()),
                 nodes: OrderedBits::new(mount.nodes.len()),
@@ -1447,19 +1782,21 @@ impl Invalidation {
             locale,
             prompts: SmallVec::new(),
             branches,
-            admission,
+            sandbox_projection,
+            portal_projection,
             effects,
             theme_generation: mount.motion_generation,
             material_revision: store.material_registry().revision(),
             removals,
             part_nodes,
-            frame_mods: Vec::new(),
+            mods_changed: false,
+            spacers: SpacerInputs::new(mount, tree),
             #[cfg(feature = "source")]
-            control_readers: mount.control_binding_readers(),
+            control_readers,
             #[cfg(feature = "source")]
             control_work: Mutex::new(ControlWork {
-                seen: FxHashSet::with_capacity_and_hasher(mount.nodes.len(), Default::default()),
-                nodes: Vec::with_capacity(mount.nodes.len()),
+                seen: FxHashSet::with_capacity_and_hasher(control_capacity, Default::default()),
+                nodes: Vec::with_capacity(control_capacity),
             }),
         };
         #[cfg(feature = "source")]
@@ -1469,7 +1806,6 @@ impl Invalidation {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
         );
-        invalidation.link_mod_parts(&mount.mods);
         invalidation
     }
 
@@ -1508,6 +1844,145 @@ impl Invalidation {
                     .copied(),
             );
         }
+    }
+
+    pub(super) fn changed_scopes(&self, mount: &MountedBundle) -> Option<SmallVec<[usize; 4]>> {
+        let inputs = self
+            .branches
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut scopes = SmallVec::<[usize; 4]>::new();
+        let mut start = 0;
+        while let Some(target) = inputs.queue.first(0, start) {
+            start = target + 1;
+            let scope = match target.checked_sub(mount.branches.len()) {
+                None => {
+                    inputs.probes.as_ref()?.get(target)?.selected?;
+                    mount.branches[target].scope
+                }
+                Some(index) => mount.loop_dags.get(index)?.scope,
+            };
+            let index = std::iter::successors(scope, |&index| mount.scopes[index].enclosing())
+                .find(|&index| mount.scopes[index].local)?;
+            if scopes.last() != Some(&index) {
+                scopes.push(index);
+            }
+        }
+        scopes.sort_unstable();
+        scopes.dedup();
+        let mut end = 0;
+        scopes.retain(|index| {
+            let index = *index;
+            if index < end {
+                return false;
+            }
+            end = mount.scopes[index].expansion.scopes.end;
+            true
+        });
+        (!scopes.is_empty()).then_some(scopes)
+    }
+
+    pub(super) fn scope_branch_selections(
+        &self,
+        mount: &MountedBundle,
+        scopes: &[usize],
+    ) -> BTreeMap<(u64, usize), u32> {
+        let Some(inputs) = &self.branches else {
+            return BTreeMap::new();
+        };
+        let inputs = inputs.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(probes) = &inputs.probes else {
+            return BTreeMap::new();
+        };
+        // The live probe uses the anchor's surface direction and lexical inputs.
+        // Nested branches evaluate against their newly expanded frames.
+        scopes
+            .iter()
+            .filter_map(|&index| {
+                let ordinal = mount.scopes[index].expansion.branches.clone().next()?;
+                let branch = mount.branches[ordinal];
+                if branch.scope != Some(index) {
+                    return None;
+                }
+                Some((branch.selection_key(mount), probes[ordinal].selected?))
+            })
+            .collect()
+    }
+
+    pub(super) fn inherit_scope_work(
+        &mut self,
+        previous: Self,
+        live_index: impl Fn(usize) -> Option<usize>,
+        live_frame: impl Fn(usize) -> Option<usize>,
+    ) {
+        let Self {
+            work: mut previous_work,
+            steps: prior_steps,
+            subscription,
+            view,
+            locale,
+            prompts,
+            material_revision,
+            effects: mut previous_effects,
+            ..
+        } = previous;
+        self.view = view;
+        self.locale = locale.or(self.locale);
+        self.prompts = prompts;
+        self.material_revision = material_revision;
+        if previous_work.values.first(0, 0).is_some() {
+            let targets: FxHashMap<_, _> = self
+                .steps
+                .iter()
+                .enumerate()
+                .map(|(index, step)| (step.target, index))
+                .collect();
+            while let Some(index) = previous_work.values.pop_from(0) {
+                let (frame, opcode, slot) = prior_steps[index].target;
+                let next = match frame {
+                    Some(index) => match live_frame(index) {
+                        Some(index) => Some(index),
+                        None => continue,
+                    },
+                    None => None,
+                };
+                if let Some(&index) = targets.get(&(next, opcode, slot)) {
+                    self.work.values.insert(index);
+                }
+            }
+        }
+        while let Some(index) = previous_work.nodes.pop_from(0) {
+            if let Some(index) = live_index(index) {
+                self.work.nodes.insert(index);
+            }
+        }
+        while let Some(index) = previous_work.queries.pop_from(0) {
+            if let Some(index) = live_index(index) {
+                self.work.queries.insert(index);
+            }
+        }
+        while let Some(index) = previous_effects.portal_queue.pop_from(0) {
+            if let Some(index) = live_index(index) {
+                self.effects.portal_queue.insert(index);
+            }
+        }
+        while let Some(index) = previous_effects.focus_queue.pop_from(0) {
+            if let Some(index) = live_index(index) {
+                self.effects.focus_queue.insert(index);
+            }
+        }
+        if let (Some(next), Some(old)) = (&self.subscription, &subscription) {
+            next.inherit_pending(old);
+        }
+    }
+
+    pub(super) fn portal_dependencies(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.effects.portal_inputs.keys().copied()
+    }
+
+    pub(super) fn collect_effects(&mut self, mount: &MountedBundle, tree: &UiTree) {
+        self.effects.collect(mount, tree);
     }
 
     // Presentation reload can carry pending work only while the current shape is settled.
@@ -1556,54 +2031,67 @@ impl Invalidation {
         store: &DataStore,
         environment: Option<SurfaceEnvironment>,
     ) -> bool {
-        let environment_changed = environment.or(mount.host_environment) != mount.environment;
-        let staged = |includes: &dyn Fn(PathId) -> bool| store.staged_paths_since(0).any(includes);
-        let pending = |includes: &dyn Fn(PathId) -> bool| {
-            self.subscription
-                .as_ref()
-                .is_some_and(|sub| sub.any_pending(includes))
+        self.sandbox_projection
+            .as_ref()
+            .is_some_and(|inputs| self.projection_changed(inputs, mount, tree, store, environment))
+    }
+
+    pub(super) fn needs_portal_admission(
+        &self,
+        mount: &MountedBundle,
+        tree: &UiTree,
+        store: &DataStore,
+        environment: Option<SurfaceEnvironment>,
+    ) -> bool {
+        let Some(inputs) = &self.portal_projection else {
+            return false;
         };
-        let admission_paths = |path| self.admission.paths.contains(&path);
-        if staged(&admission_paths)
-            || pending(&admission_paths)
-            || self.admission.environment
-                && (environment_changed || self.view != Self::view(mount, tree))
-            || self.admission.locale
+        self.projection_changed(inputs, mount, tree, store, environment)
+            || mount.has_resumed_exit_bindings(tree)
+            || self.effects.portal_queue.first(0, 0).is_some()
+            || self.effects.command_revision != tree.context_menu_publication_revision()
+            || tree.dirty_nodes().iter().any(|&node| {
+                self.effects
+                    .portal_inputs
+                    .get(&node)
+                    .is_some_and(|(sample, _)| Endpoint::sample(tree, node) != *sample)
+            })
+            || self
+                .effects
+                .seat_inputs
+                .iter()
+                .any(|(&seat, (generation, portals, _))| {
+                    !portals.is_empty() && *generation != tree.input_seat_generation(seat)
+                })
+    }
+
+    fn projection_changed(
+        &self,
+        inputs: &AdmissionInputs,
+        mount: &MountedBundle,
+        tree: &UiTree,
+        store: &DataStore,
+        environment: Option<SurfaceEnvironment>,
+    ) -> bool {
+        let includes = |path| inputs.paths.contains(&path);
+        (!inputs.paths.is_empty()
+            && (store.staged_paths_since(0).any(includes)
+                || self
+                    .subscription
+                    .as_ref()
+                    .is_some_and(|sub| sub.any_pending(includes))))
+            || inputs.environment
+                && (environment.or(mount.host_environment) != mount.environment
+                    || self.view != Self::view(mount, tree))
+            || inputs.motion_preference && self.view.2 != tree.motion_preference_revision()
+            || inputs.locale
                 && self
                     .locale
                     .is_some_and(|locale| locale != LocaleKey::sample(store))
-            || tree.has_pending_selector_changes(|node| self.admission.pseudo.contains(node))
-        {
-            return true;
-        }
-        (!mount.portal_sites.is_empty()
-            || mount.queries.has_subscribers()
-            || !mount.choreography.is_empty()
-            || !mount.virtual_windows.is_empty())
-            && (environment_changed
-                || self.environment_changed(mount, tree, store)
-                || tree.has_pending_selector_changes(|node| {
-                    self.readers.pseudo.contains_key(node)
-                        || tree.is_exiting_snapshot(*node) && mount.node_index(*node).is_some()
-                })
-                || mount.has_resumed_exit_bindings(tree)
-                || mount.has_pending_container_feedback(tree, tree.interaction_root(mount.root))
-                || self.effects.portal_queue.first(0, 0).is_some()
-                || (!self.effects.portal_inputs.is_empty()
-                    && (self.effects.command_revision != tree.context_menu_publication_revision()
-                        || tree.dirty_nodes().iter().any(|&node| {
-                            self.effects
-                                .portal_inputs
-                                .get(&node)
-                                .is_some_and(|(sample, _)| Endpoint::sample(tree, node) != *sample)
-                        })))
-                || self
-                    .effects
-                    .seat_inputs
-                    .iter()
-                    .any(|(&seat, (generation, _, _))| {
-                        *generation != tree.input_seat_generation(seat)
-                    }))
+            || !inputs.pseudo.is_empty()
+                && tree.has_pending_selector_changes(|node| inputs.pseudo.contains(node))
+            || inputs.layout
+                && mount.has_pending_container_feedback(tree, tree.interaction_root(mount.root))
     }
 
     #[cfg(feature = "source")]
@@ -1717,10 +2205,7 @@ impl Invalidation {
             self.material_revision = material_revision;
             self.work.extend(&self.readers.materials);
         }
-        self.work.extend(&self.readers.frame);
-        for &index in &self.frame_mods {
-            self.work.nodes.insert(index as usize);
-        }
+        self.spacers.collect(mount, tree, &mut self.work.nodes);
         self.collect_pseudo(mount, tree);
         for node in tree.drain_finished_text_edits(|node| {
             mount
@@ -1814,6 +2299,7 @@ impl Invalidation {
         self.effects.mark(node, index);
     }
 
+    #[cfg(feature = "source")]
     pub(super) fn input_seats_changed(&mut self, mount: &MountedBundle, tree: &UiTree) {
         self.effects = Effects::new(mount, tree);
         for &index in &mount.portal_sites {
@@ -1890,24 +2376,35 @@ impl Invalidation {
 
     pub(super) fn mods_changed(&mut self, mods: &[ModLayer]) {
         self.work.extend(&self.readers.tokens);
-        for &index in &self.frame_mods {
+        for &index in mods
+            .iter()
+            .flat_map(|layer| &layer.overrides)
+            .filter_map(|entry| self.part_nodes.get(&entry.part))
+            .flatten()
+        {
             self.work.nodes.insert(index as usize);
         }
-        self.link_mod_parts(mods);
+        self.mods_changed = true;
     }
 
-    fn link_mod_parts(&mut self, mods: &[ModLayer]) {
-        self.frame_mods.clear();
-        self.frame_mods.extend(
-            mods.iter()
-                .filter(|layer| layer.active)
-                .flat_map(|layer| &layer.overrides)
-                .filter_map(|entry| self.part_nodes.get(&entry.part))
-                .flatten()
-                .copied(),
-        );
-        self.frame_mods.sort_unstable();
-        self.frame_mods.dedup();
+    pub(super) fn relink_mods(
+        &mut self,
+        mount: &mut MountedBundle,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) {
+        if self.mods_changed {
+            self.collect(mount, store, tree);
+            let next = Self::build(mount, tree, store);
+            let previous = std::mem::replace(self, next);
+            self.inherit_pending(previous);
+            self.watch_state_attrs(tree);
+        }
+    }
+
+    pub(super) fn spacer_parent_changed(&mut self, tree: &UiTree, node: NodeId) {
+        self.spacers
+            .parent_changed(tree, node, &mut self.work.nodes);
     }
 
     pub(super) fn has_missing_visible(

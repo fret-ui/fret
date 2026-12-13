@@ -2,7 +2,7 @@ use allocation_counter::measure;
 use fret_core::layout::{
     EdgeInsets, FlexDirection, GridTrack, LayoutPass, Length, Overflow, ScrollMode, ViewportMetrics,
 };
-use fret_core::{NodeId, NodeKind, NodeStyle, UiTree, UiValue};
+use fret_core::{DirtyFlags, NodeId, NodeKind, NodeStyle, UiTree, UiValue};
 use fret_render::{BoxShadow, Color, Corners, QuadDecoration};
 
 const NODE_COUNT: usize = 10_000;
@@ -72,6 +72,64 @@ fn authored_tree_retains_measurable_heap_before_and_after_layout() {
     println!(
         "{NODE_COUNT} nodes: authored_live_bytes={}, laid_out_live_bytes={laid_out_bytes}, node_kind_bytes={node_kind_bytes}",
         authored.bytes_current
+    );
+}
+
+#[test]
+fn layout_styles_follow_the_tree_across_threads_and_drop_with_it() {
+    let mut fixture = None;
+    let viewport = ViewportMetrics::new([2_400.0, 1_600.0]);
+    let warmed = measure(|| {
+        let (mut tree, root) = authored_tree();
+        let cell = tree.children(tree.children(root)[0])[0];
+        let mut style = tree.style(cell).unwrap();
+        style.width = style.calc_length("calc(20% + 12px)").unwrap();
+        tree.node_mut(cell).unwrap().set_style(style).unwrap();
+        tree.track_layout_solves(true);
+        tree.layout(LayoutPass::new(viewport));
+        tree.clear_dirty();
+        fixture = Some((tree, root, cell));
+    });
+    let (mut tree, root, cell) = fixture.unwrap();
+    let cell_bounds = tree.bounds(cell);
+    let solve = move |tree: &mut UiTree| {
+        tree.track_layout_solves(true);
+        let allocation = measure(|| {
+            tree.mark_dirty(root, DirtyFlags::LAYOUT);
+            tree.layout(LayoutPass::new(viewport));
+            tree.clear_dirty();
+        });
+        assert!(tree.layout_root_solve_count(root) > 0);
+        assert_eq!(tree.bounds(cell), cell_bounds);
+        allocation
+    };
+    let before_move = solve(&mut tree);
+    let (after_move, dropped) = std::thread::spawn(move || {
+        tree.track_layout_solves(true);
+        let steady = measure(|| tree.layout(LayoutPass::new(viewport)));
+        assert_eq!(steady.bytes_total, 0, "{steady:?}");
+        assert_eq!(tree.layout_solve_count(), 0);
+        let solved = solve(&mut tree);
+        let dropped = measure(|| drop(tree));
+        (solved, dropped)
+    })
+    .join()
+    .unwrap();
+    assert_eq!(after_move.bytes_total, before_move.bytes_total);
+    assert_eq!(after_move.count_total, before_move.count_total);
+    assert_eq!(
+        warmed.bytes_current
+            + before_move.bytes_current
+            + after_move.bytes_current
+            + dropped.bytes_current,
+        0
+    );
+    assert_eq!(
+        warmed.count_current
+            + before_move.count_current
+            + after_move.count_current
+            + dropped.count_current,
+        0
     );
 }
 

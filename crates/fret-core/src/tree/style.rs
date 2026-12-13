@@ -117,6 +117,14 @@ macro_rules! store_cold {
     };
 }
 
+fn read_dimension(value: &UiValue, read: impl FnOnce() -> Option<Length>) -> Option<Length> {
+    if *value == UiValue::Null {
+        Some(Length::Auto)
+    } else {
+        read()
+    }
+}
+
 macro_rules! style_columns {
     ($value:ident, $length:ident;
      flags { $($(#[$bdoc:meta])* $bfield:ident: $bit:ident [$bdirty:expr] => $bname:literal $(|| $bderived:ident)?,)+ }
@@ -138,6 +146,18 @@ macro_rules! style_columns {
             pub w: Option<AxisSizing>,
             /// Single-slot height. `None` uses the legacy fields or the topology's automatic default.
             pub h: Option<AxisSizing>,
+            /// Preferred horizontal size before layout constraints.
+            pub width: Length,
+            /// Preferred vertical size before layout constraints.
+            pub height: Length,
+            /// Lower bound on the resolved width.
+            pub min_width: Length,
+            /// Lower bound on the resolved height.
+            pub min_height: Length,
+            /// Upper bound on the resolved width.
+            pub max_width: Length,
+            /// Upper bound on the resolved height.
+            pub max_height: Length,
             $($(#[$bdoc])* pub $bfield: bool,)+
             $($($(#[$doc])* pub $field: $ty,)+)+
             $($(#[$sdoc])* pub $sfield: $sty,)+
@@ -161,6 +181,12 @@ macro_rules! style_columns {
                     focus_mode: FocusMode::None,
                     w: None,
                     h: None,
+                    width: Length::Auto,
+                    height: Length::Auto,
+                    min_width: Length::Auto,
+                    min_height: Length::Auto,
+                    max_width: Length::Auto,
+                    max_height: Length::Auto,
                     $($bfield: false,)+
                     $($($field: $default,)+)+
                     $($sfield: $sdefault,)+
@@ -216,6 +242,12 @@ macro_rules! style_columns {
                 let mut $length = || self.calcs.read($value);
                 match name {
                     "focus-mode" | "focusable" => self.focus_mode = read_focus_mode($value)?,
+                    "width" => self.width = read_dimension($value, &mut $length)?,
+                    "height" => self.height = read_dimension($value, &mut $length)?,
+                    "min-width" => self.min_width = read_dimension($value, &mut $length)?,
+                    "min-height" => self.min_height = read_dimension($value, &mut $length)?,
+                    "max-width" => self.max_width = read_dimension($value, &mut $length)?,
+                    "max-height" => self.max_height = read_dimension($value, &mut $length)?,
                     $($bname => self.$bfield = if *$value == UiValue::Null { false } else { typed_value!($value, Bool)? },)+
                     $($($($name => self.$field = if *$value == UiValue::Null { $default } else { $read },)?)*)+
                     $($($sname => self.$sfield = if *$value == UiValue::Null { $sdefault } else { $sread },)?) +
@@ -335,7 +367,7 @@ macro_rules! style_columns {
                 if Cold::calcs.present(bits) { self.calcs.remove(id); }
                 if Cold::cursors.present(bits) { self.cursors.remove(id); }
                 self.nodes_with_topology_or_sizing -= usize::from(self.flags[id].topology.is_some() || self.sizing.get(id) != [None; 2]);
-                self.sizing.set(id, [None; 2]);
+                self.sizing.set(id, [None; 2], [[Length::Auto; 3]; 2]);
                 self.control_widths.remove(id);
                 self.flags.remove(id);
             }
@@ -345,9 +377,16 @@ macro_rules! style_columns {
                 $(let $column = &self.$column[id];)+
                 let grid = self.grid_style(id);
                 let [w, h] = self.sizing.get(id);
+                let [[width, min_width, max_width], [height, min_height, max_height]] = self.rust_axis_lengths(id);
                 Some(NodeStyle {
                     w,
                     h,
+                    width,
+                    height,
+                    min_width,
+                    min_height,
+                    max_width,
+                    max_height,
                     focus_mode: self.flags[id].focus_mode(),
                     $($bfield: self.flags[id].bits.contains(NodeBits::$bit),)+
                     $($($field: $column.$field,)+)+
@@ -386,7 +425,10 @@ macro_rules! style_columns {
             fn write_cold(&mut self, id: NodeId, style: NodeStyle) -> Dirty {
                 let mut flags = Dirty::empty();
                 let style = style.normalized();
-                if self.sizing.set(id, [style.w, style.h]) { flags |= STYLE_LAYOUT; }
+                if self.sizing.set(id, [style.w, style.h], [
+                    [style.width, style.min_width, style.max_width],
+                    [style.height, style.min_height, style.max_height],
+                ]) { flags |= STYLE_LAYOUT; }
                 $(if store_cold!(self, id, $scolumn, (style.$sfield != $sdefault).then_some(style.$sfield)) { flags |= $sdirty; })+
                 $(if store_cold!(self, id, $ocolumn, style.$ofield) { flags |= $odirty; })+
                 self.flags[id].bits.set(NodeBits::SCROLL_DISABLED, style.scroll_mode == ScrollMode::Never);
@@ -418,6 +460,19 @@ macro_rules! style_columns {
                 let mut $length = || calcs.read($value);
                 let (changed, flags) = match name {
                     "focus-mode" | "focusable" => (self.flags[id].set_focus_mode(read_focus_mode($value)?), PAINT_A11Y),
+                    "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" => {
+                        let (axis, slot) = match name {
+                            "width" => (0, 0),
+                            "height" => (1, 0),
+                            "min-width" => (0, 1),
+                            "min-height" => (1, 1),
+                            "max-width" => (0, 2),
+                            _ => (1, 2),
+                        };
+                        let mut lengths = self.rust_axis_lengths(id);
+                        lengths[axis][slot] = read_dimension($value, &mut $length)?;
+                        (self.sizing.set(id, self.sizing.get(id), lengths), STYLE_LAYOUT)
+                    },
                     $($bname => {
                         let value = if *$value == UiValue::Null { false } else { typed_value!($value, Bool)? };
                         let flags = &mut self.flags[id];
@@ -682,34 +737,11 @@ style_columns! {
                 "subtract" => Subtract, "dst-in" => DstIn),
       }
       layout: LayoutStyle as DenseColumn {
-        /// Preferred horizontal size before layout constraints.
-        width: Length [STYLE_LAYOUT] = Length::Auto => "width" => read_length()?,
-        /// Preferred vertical size before layout constraints.
-        height: Length [STYLE_LAYOUT] = Length::Auto => "height" => read_length()?,
-        /// Lower bound on the resolved width.
-        min_width: Length [STYLE_LAYOUT] = Length::Auto => "min-width" => read_length()?,
-        /// Lower bound on the resolved height.
-        min_height: Length [STYLE_LAYOUT] = Length::Auto => "min-height" => read_length()?,
-        /// Upper bound on the resolved width.
-        max_width: Length [STYLE_LAYOUT] = Length::Auto => "max-width" => read_length()?,
-        /// Upper bound on the resolved height.
-        max_height: Length [STYLE_LAYOUT] = Length::Auto => "max-height" => read_length()?,
         /// Authored direction for layout and logical horizontal edges.
         direction: LayoutDirection [STYLE_LAYOUT | PAINT_HIT] = LayoutDirection::Inherit => "direction" =>
             parse_enum!(v, LayoutDirection, "ltr" => Ltr, "rtl" => Rtl, "inherit" => Inherit),
-        /// Main axis and ordering of flex items.
-        flex_direction: FlexDirection [STYLE_LAYOUT] = FlexDirection::default() => "flex-direction" =>
-            parse_enum!(v, FlexDirection, "row" => Row, "column" => Column,
-                "row-reverse" => RowReverse, "column-reverse" => ColumnReverse),
         /// Main axis of a wrapping `Flow` container.
         flow_axis: LayoutAxis [STYLE_LAYOUT] = LayoutAxis::X,
-        /// Share of extra main-axis space the flex item can take.
-        flex_grow: f32 [STYLE_LAYOUT] = 0.0 => "flex-grow" => v.pixel_scalar()?,
-        /// Weight for contracting the flex item when main-axis space is short.
-        flex_shrink: f32 [STYLE_LAYOUT] = 1.0 => "flex-shrink" => v.pixel_scalar()?,
-        /// Whether and in which direction items wrap onto additional flex lines.
-        flex_wrap: FlexWrap [STYLE_LAYOUT] = FlexWrap::default() => "flex-wrap" =>
-            parse_enum!(v, FlexWrap, "wrap" => Wrap, "nowrap" => NoWrap, "wrap-reverse" => WrapReverse),
         /// Default cross-axis alignment for children in flex or block-axis alignment in grid.
         align_items: AlignItems [STYLE_LAYOUT] = AlignItems::default() => "align-items" | "align" =>
             parse_enum!(v, AlignItems, "start" => START, "center" => CENTER,
@@ -743,6 +775,17 @@ style_columns! {
       }
     }
     sparse {
+        /// Main axis and ordering of flex items.
+        flex_direction in rust_flex_directions: FlexDirection [STYLE_LAYOUT] = FlexDirection::default() => "flex-direction" =>
+            parse_enum!(v, FlexDirection, "row" => Row, "column" => Column,
+                "row-reverse" => RowReverse, "column-reverse" => ColumnReverse),
+        /// Share of extra main-axis space the flex item can take.
+        flex_grow in rust_flex_growth: f32 [STYLE_LAYOUT] = 0.0 => "flex-grow" => v.pixel_scalar()?,
+        /// Weight for contracting the flex item when main-axis space is short.
+        flex_shrink in rust_flex_shrink: f32 [STYLE_LAYOUT] = 1.0 => "flex-shrink" => v.pixel_scalar()?,
+        /// Whether and in which direction items wrap onto additional flex lines.
+        flex_wrap in rust_flex_wraps: FlexWrap [STYLE_LAYOUT] = FlexWrap::default() => "flex-wrap" =>
+            parse_enum!(v, FlexWrap, "wrap" => Wrap, "nowrap" => NoWrap, "wrap-reverse" => WrapReverse),
         /// Finger panning policy for the node's hit route.
         touch_action in touch_actions: TouchAction [Dirty::HIT] = TouchAction::Auto => "touch-action" =>
             parse_enum!(v, TouchAction, "auto" => Auto, "none" => None, "pan-x" => PanX, "pan-y" => PanY, "manipulation" => Manipulation),
@@ -1290,26 +1333,23 @@ impl StyleColumns {
         ]
     }
 
+    pub(crate) fn rust_axis_lengths(&self, id: NodeId) -> [[Length; 3]; 2] {
+        self.sizing.rust_lengths(id)
+    }
+
     fn store_calcs(&mut self, id: NodeId, mut calcs: CalcLengths) -> bool {
         if !calcs.is_empty() {
-            let layout = &self.layout[id];
             let mut used = smallvec::SmallVec::<[CalcId; 8]>::new();
             let mut add = |length| {
                 if let Length::Calc(calc) = length {
                     used.push(calc);
                 }
             };
-            for length in [
-                layout.width,
-                layout.height,
-                layout.min_width,
-                layout.min_height,
-                layout.max_width,
-                layout.max_height,
-                layout.gap,
-            ] {
-                add(length);
-            }
+            add(self.layout[id].gap);
+            self.rust_axis_lengths(id)
+                .into_iter()
+                .flatten()
+                .for_each(&mut add);
             self.sizing
                 .get(id)
                 .into_iter()

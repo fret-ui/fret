@@ -361,6 +361,9 @@ impl NodeTextures {
 impl TextureBinding {
     fn refresh(&mut self, tree: &mut UiTree, store: &DataStore) -> bool {
         let node = self.occupant.node;
+        let Some(kind) = tree.kind(node) else {
+            return false;
+        };
         let refresh = |sample: &mut TextureSample, path: PathId| {
             let before = *sample;
             let value = store
@@ -382,7 +385,7 @@ impl TextureBinding {
             primary_changed = refresh(sample, path);
             if primary_changed {
                 let texture = ready_texture(sample.resolution);
-                let kind = match *tree.kind(node).expect("live texture occupant") {
+                let kind = match *kind {
                     NodeKind::Sprite { .. }
                         if self.textures.optional_sprite && !sample.published =>
                     {

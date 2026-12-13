@@ -827,16 +827,28 @@ struct Instance {
     lexical_parent: Option<usize>,
     caller: Option<(usize, usize)>,
     theme_parent: Option<usize>,
-    values: BTreeMap<u16, UiValue>,
-    contexts: BTreeMap<u16, UiValue>,
-    parameters: BTreeMap<u16, UiValue>,
+    values: FxHashMap<u16, UiValue>,
+    contexts: FxHashMap<u16, UiValue>,
+    parameters: FxHashMap<u16, UiValue>,
     loop_inputs: Option<build::LoopInputs>,
-    handles: FxHashMap<SmolStr, NodeId>,
+    handles: FxHashMap<u64, (SmolStr, NodeId)>,
     provided: SmallVec<[u16; 4]>,
     host_parameters: SmallVec<[u16; 4]>,
     channels: BTreeMap<u16, WriteChannel>,
     live_bindings: Vec<LiveBinding>,
     actuals: Vec<ParameterBinding>,
+}
+
+impl Instance {
+    fn bind_handle(&mut self, name: SmolStr, node: NodeId) {
+        self.handles
+            .insert(fret_loader::blake3_64(name.as_bytes()), (name, node));
+    }
+
+    fn named_handle(&self, name: &str) -> Option<NodeId> {
+        let (authored, node) = self.handles.get(&fret_loader::blake3_64(name.as_bytes()))?;
+        (authored == name).then_some(*node)
+    }
 }
 
 #[derive(Debug)]
@@ -854,6 +866,8 @@ struct ModLayer {
     previous_usage: StaticAdmissionSummary,
     previous_schema_count: u16,
     dynamic: BTreeMap<u32, ModRuntimeUsage>,
+    node_usage: FxHashMap<NodeId, ModFrameUsage>,
+    usage: Option<ModFrameUsage>,
     active: bool,
 }
 
@@ -875,7 +889,7 @@ pub struct MountedBundle {
     lifetime: Arc<()>,
     bus: HostBus,
     nodes: Vec<Retained>,
-    drag: BTreeMap<NodeId, crate::patch::configuration::DragConfig>,
+    drag: FxHashMap<NodeId, crate::patch::configuration::DragConfig>,
     row_exits: Vec<reload::RowExit>,
     exit_removals: Vec<NodeId>,
     closing_layers: SmallVec<[NodeId; 4]>,
@@ -889,16 +903,17 @@ pub struct MountedBundle {
     properties: FxHashMap<NodeId, Vec<inspection::PropertySample>>,
     property_scratch: Vec<inspection::PropertySample>,
     computed_styles: style::ComputedStyles,
-    scroll_reveals: BTreeMap<NodeId, overlay::ScrollReveal>,
+    scroll_reveals: FxHashMap<NodeId, overlay::ScrollReveal>,
     control_properties: FxHashMap<NodeId, Vec<inspection::ControlProperty>>,
-    preview_properties: BTreeMap<NodeId, Vec<inspection::PropertySample>>,
+    preview_properties: FxHashMap<NodeId, Vec<inspection::PropertySample>>,
     preview_paint: Vec<fret_core::MotionSampleLease>,
     inspected_node: Option<fret_core::OccupantId>,
-    pseudo_previews: BTreeMap<NodeId, (fret_core::OccupantId, fret_core::PseudoState)>,
+    pseudo_previews: FxHashMap<NodeId, (fret_core::OccupantId, fret_core::PseudoState)>,
     control_changes: controls::ControlChanges,
     invalidation: Option<dirty::Invalidation>,
     presentation_sites: presentation_reload::Sites,
     focus_sites: Vec<u32>,
+    focus_policy_sites: Vec<u32>,
     last_flush_nodes: usize,
     motion_faults: [usize; 2],
     pub(crate) changed_properties: FxHashSet<NodeId>,
@@ -917,6 +932,8 @@ pub struct MountedBundle {
     structural_paths: BTreeSet<PathId>,
     has_structure: bool,
     branches: Vec<build::Branch>,
+    scopes: Vec<build::StructureScope>,
+    scoped_tree: Option<reload::ScopeScratch>,
     dormant_children: FxHashSet<u64>,
     branch_probe: ports::BranchProbe,
     loop_reads: BTreeSet<WriteTarget>,
@@ -940,7 +957,7 @@ pub struct MountedBundle {
     structure_generation: u64,
     entry: EntryInputs,
     inherited_row_themes: SmallVec<[u64; 4]>,
-    globals: BTreeMap<u16, UiValue>,
+    globals: FxHashMap<u16, UiValue>,
     record_fields: Arc<BTreeMap<u16, Vec<SmolStr>>>,
     tags: Vec<crate::patch::TagSpec>,
     profile: MountProfile,
@@ -956,25 +973,26 @@ pub struct MountedBundle {
     presentation_seat: fret_core::SeatId,
     presentation_seat_generation: u64,
     seat_generations: BTreeMap<fret_core::SeatId, u64>,
-    focus_observations: BTreeMap<NodeId, UiValue>,
+    focus_observations: FxHashMap<NodeId, UiValue>,
     decorator_sites: Vec<usize>,
     decorators: Vec<crate::patch::DecoratorAttachment>,
     portal_sites: Vec<usize>,
-    portal_bindings: BTreeMap<NodeId, portal_binding::PortalBinding>,
+    portal_bindings: FxHashMap<NodeId, portal_binding::PortalBinding>,
     queries: queries::Queries,
     textures: BTreeMap<[u8; 16], fret_render::TextureId>,
-    published_textures: BTreeMap<NodeId, resources::NodeTextures>,
+    published_textures: FxHashMap<NodeId, resources::NodeTextures>,
     texture_inputs: Option<Arc<resources::TextureInputs>>,
     icons: BTreeMap<[u8; 16], fret_render::Icon>,
     cursors: BTreeMap<[u8; 16], fret_core::CursorIcon>,
-    node_cursors: BTreeMap<NodeId, [u8; 16]>,
+    node_cursors: FxHashMap<NodeId, [u8; 16]>,
     package: Option<[u8; 16]>,
     mods: Vec<ModLayer>,
     motion_generation: u64,
     transition_values: FxHashMap<NodeId, motion::TransitionValues>,
     choreography: Vec<choreography::Declaration>,
-    caller_styles: BTreeMap<usize, Vec<build::CallerStyle>>,
+    caller_styles: FxHashMap<usize, Vec<build::CallerStyle>>,
     mod_frame_usage: Vec<ModFrameUsage>,
+    mod_removals: Option<fret_core::RemovalCursor>,
     end: PoolRelocationBase,
     usage: StaticAdmissionSummary,
     schema_count: u16,
@@ -1250,7 +1268,7 @@ impl FretBundle {
             lifetime: Arc::new(()),
             bus,
             nodes: Vec::new(),
-            drag: BTreeMap::new(),
+            drag: FxHashMap::default(),
             row_exits: Vec::new(),
             exit_removals: Vec::new(),
             closing_layers: SmallVec::new(),
@@ -1264,16 +1282,17 @@ impl FretBundle {
             properties: FxHashMap::default(),
             property_scratch: Vec::new(),
             computed_styles: Default::default(),
-            scroll_reveals: BTreeMap::new(),
+            scroll_reveals: FxHashMap::default(),
             control_properties: FxHashMap::default(),
-            preview_properties: BTreeMap::new(),
+            preview_properties: FxHashMap::default(),
             preview_paint: Vec::new(),
             inspected_node: None,
-            pseudo_previews: BTreeMap::new(),
+            pseudo_previews: FxHashMap::default(),
             control_changes: controls::ControlChanges::default(),
             invalidation: None,
             presentation_sites: Default::default(),
             focus_sites: Vec::new(),
+            focus_policy_sites: Vec::new(),
             last_flush_nodes: 0,
             motion_faults: [0; 2],
             changed_properties: FxHashSet::default(),
@@ -1292,6 +1311,8 @@ impl FretBundle {
             structural_paths: BTreeSet::new(),
             has_structure: false,
             branches: Vec::new(),
+            scopes: Vec::new(),
+            scoped_tree: None,
             dormant_children: prior.map_or_else(FxHashSet::default, |(mount, options)| {
                 options.dormant_children.cloned().unwrap_or_else(|| {
                     if options.replacement || options.reset {
@@ -1341,7 +1362,7 @@ impl FretBundle {
                 package_name: options.package.map(SmolStr::new),
             },
             inherited_row_themes: SmallVec::from_slice(options.inherited_row_themes),
-            globals: BTreeMap::new(),
+            globals: FxHashMap::default(),
             record_fields,
             tags: options.tags.to_vec(),
             profile: options.profile,
@@ -1364,17 +1385,17 @@ impl FretBundle {
                 .chain(options.input_roles.iter().map(|(_, seat)| *seat))
                 .map(|seat| (seat, tree.input_seat_generation(seat)))
                 .collect(),
-            focus_observations: BTreeMap::new(),
+            focus_observations: FxHashMap::default(),
             decorator_sites: Vec::new(),
             decorators: Vec::new(),
             portal_sites: Vec::new(),
-            portal_bindings: BTreeMap::new(),
+            portal_bindings: FxHashMap::default(),
             queries: Default::default(),
             package: options
                 .package
                 .map(|name| blake3_128_domain(DOMAIN_PKGID, name.as_bytes(), &[])),
             textures: options.textures.iter().copied().collect(),
-            published_textures: BTreeMap::new(),
+            published_textures: FxHashMap::default(),
             texture_inputs: None,
             icons: options
                 .icons
@@ -1382,13 +1403,14 @@ impl FretBundle {
                 .map(|(digest, icon)| (*digest, icon.clone()))
                 .collect(),
             cursors: options.cursors.iter().copied().collect(),
-            node_cursors: BTreeMap::new(),
+            node_cursors: FxHashMap::default(),
             mods: Vec::new(),
             motion_generation: 0,
             transition_values: FxHashMap::default(),
             choreography: Vec::new(),
-            caller_styles: BTreeMap::new(),
+            caller_styles: FxHashMap::default(),
             mod_frame_usage: Vec::new(),
+            mod_removals: None,
             end,
             usage: StaticAdmissionSummary::default(),
             schema_count,
@@ -1428,6 +1450,13 @@ impl FretBundle {
             mounted.refresh_virtual_geometry(tree, store)?;
             mounted.link_choreography(tree, store)?;
             mounted.install_layout_scopes(tree, store, previous)?;
+            if prior.is_none_or(|(_, reconcile)| reconcile.scopes.is_none())
+                && mounted.supports_scoped_structure()
+            {
+                mounted.scoped_tree = previous
+                    .and_then(|mount| mount.scoped_tree.clone())
+                    .or_else(|| Some(reload::ScopeScratch::default()));
+            }
             Ok::<_, BundleError>(())
         })();
         if let Err(error) = result {
@@ -1730,7 +1759,9 @@ impl MountedBundle {
     }
 
     #[cfg(feature = "source")]
-    pub(crate) fn structure_generation(&self) -> u64 {
+    /// Generation of the retained bundle topology.
+    #[doc(hidden)]
+    pub fn structure_generation(&self) -> u64 {
         self.structure_generation
     }
 
@@ -1754,7 +1785,7 @@ impl MountedBundle {
 
     /// Looks up a handle declared in the root component instance.
     pub fn named_node(&self, handle: &str) -> Option<NodeId> {
-        self.instances.first()?.handles.get(handle).copied()
+        self.instances.first()?.named_handle(handle)
     }
 
     /// Returns the authored seat role inherited by a retained node.
@@ -2321,6 +2352,7 @@ impl MountedBundle {
                 .any(|&node| !tree.is_exiting_snapshot(node))
     }
 
+    #[cfg(feature = "source")]
     pub(crate) fn has_pending_selector_changes(&self, tree: &UiTree) -> bool {
         tree.has_pending_selector_changes(|node| self.node_index(*node).is_some())
     }
@@ -2499,6 +2531,8 @@ impl MountedBundle {
             previous_usage: self.usage,
             previous_schema_count: self.schema_count,
             dynamic,
+            node_usage: FxHashMap::default(),
+            usage: None,
             active: true,
         });
         self.mod_frame_usage.push(ModFrameUsage::default());

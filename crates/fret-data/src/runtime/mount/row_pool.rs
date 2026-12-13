@@ -299,9 +299,10 @@ impl MountedBundle {
         environment: Option<crate::SurfaceEnvironment>,
     ) -> bool {
         !self.portal_sites.is_empty()
-            && self.invalidation.as_ref().is_none_or(|dirty| {
-                dirty.needs_projection_admission(self, tree, store, environment)
-            })
+            && self
+                .invalidation
+                .as_ref()
+                .is_none_or(|dirty| dirty.needs_portal_admission(self, tree, store, environment))
     }
 
     pub(crate) fn row_has_pending_projection(
@@ -393,7 +394,7 @@ impl MountedBundle {
             ids.insert(staged, node.node);
         }
         for instance in &mut self.instances {
-            for id in instance.handles.values_mut() {
+            for (_, id) in instance.handles.values_mut() {
                 *id = *ids.get(id).ok_or(rom::INVALID)?;
             }
         }
