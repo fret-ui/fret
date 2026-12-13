@@ -5,6 +5,16 @@ import { GameViewportTokens } from "@fret_ui/game/themes/desktop.fret"
 
 import { HudActionSkin, HudLabel, HudPanelSkin } from "@fret_ui/game/components/primitives.fret"
 
+// The capture edge retires the previous notice without animating the prompt.
+keyframes capture_started { from { opacity: 1.0 } to { opacity: 1.0 } }
+
+skin CapturePromptSkin {
+    truncate: true
+    font_numeric: .tabular
+    text_align: .center
+    color: $GameTokens.accent
+}
+
 /// The host projects capture status and accepts or rejects binding changes.
 export component KeybindCapture(
     action_label: String = "Interact",
@@ -20,8 +30,8 @@ export component KeybindCapture(
     state capture_cancelled: Bool = false
 
     let prompt = capturing ? "Press a key or button" : binding
-    let show_cancelled = capture_cancelled || cancelled
-    let feedback = show_cancelled ? "Capture cancelled" : conflict
+    let show_cancelled = !capturing && conflict == "" && (capture_cancelled || cancelled)
+    let feedback = capturing ? "" : show_cancelled ? "Capture cancelled" : conflict
 
     col &capture(
         value: binding,
@@ -56,15 +66,16 @@ export component KeybindCapture(
                         offset: 2dp,
                     }
                 }
-                text(
-                    prompt,
-                    truncate: true,
-                    font_numeric: .tabular,
-                    text_align: .center,
-                    color: $GameTokens.accent,
-                    selectable: false,
-                    a11y: .decorative,
-                )
+                text(prompt, skin: CapturePromptSkin, selectable: false, a11y: .decorative)
+                    @animation(
+                        frames: capture_started,
+                        duration: 1ms,
+                        track: "capture",
+                        restart: capturing ? true : null,
+                        reduced_motion: .keep,
+                    ) {
+                    on animation_end => set capture_cancelled = false
+                }
             }
         }
         if feedback != "" {

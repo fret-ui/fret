@@ -1,5 +1,5 @@
 @fret(1)
-import { Icons } from "@fret_ui/icons"
+import { Icon, Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
@@ -56,10 +56,98 @@ action outliner_lock(String) = "studio.outliner.lock"
 
 action outliner_layer(String) = "studio.outliner.layer"
 
+export struct OutlinerActions {
+    visible: Bool = true
+    locked: Bool = false
+    can_toggle_visibility: Bool = true
+    can_toggle_lock: Bool = true
+    can_change_layer: Bool = true
+}
+
+export struct WorkbenchOutlinerRowProjection {
+    key: String
+    actions: OutlinerActions = {}
+    disabled: Bool = false
+}
+
+// Pooled mounts install native events without attaching nested headless controllers.
+component OutlinerIconButton(
+    key: String,
+    label: String,
+    glyph: AssetRef<Icon>,
+    available: Bool,
+    disabled: Bool,
+    ink: Color = $StudioTokens.text.secondary,
+) {
+    event activate()
+
+    button(
+        key: key,
+        skin: StudioIconButtonSkin,
+        display: available ? .auto : .none,
+        disabled: disabled,
+        a11y_label: label,
+    ) as export part accessory: Skin<Paint> {
+        on click => emit self::activate()
+        icon(
+            glyph,
+            size: 16px,
+            anchor: .center,
+            color: disabled ? $StudioTokens.text.disabled : ink,
+            a11y: .decorative,
+            hit: .none,
+        )
+    }
+}
+
+export(package) component WorkbenchOutlinerActions(
+    label: String,
+    visible: Bool,
+    locked: Bool,
+    actions: OutlinerActions,
+    disabled: Bool,
+) {
+    event visibility()
+    event lock()
+    event layer()
+
+    OutlinerIconButton(
+        key: "visibility",
+        label: visible ? f"Hide {label}" : f"Show {label}",
+        glyph: visible ? $Icons.eye : $Icons.eye_off,
+        available: actions.can_toggle_visibility,
+        disabled: disabled,
+        ink: visible ? $StudioTokens.text.secondary : $StudioTokens.text.muted,
+    ) {
+        on activate => emit self::visibility()
+    }
+    OutlinerIconButton(
+        key: "lock",
+        label: locked ? f"Unlock {label}" : f"Lock {label}",
+        glyph: locked ? $Icons.lock : $Icons.unlock,
+        available: actions.can_toggle_lock,
+        disabled: disabled,
+    ) {
+        on activate => emit self::lock()
+    }
+    OutlinerIconButton(
+        key: "layer",
+        label: f"Change layer for {label}",
+        glyph: $Icons.layers,
+        available: actions.can_change_layer,
+        disabled: disabled,
+    ) as export part layer = accessory: Skin<Paint> {
+        on activate => emit self::layer()
+    }
+}
+
 export(package) component WorkbenchOutlinerPoolRow() {
     state row_key: String = ""
     state label: String = ""
     state drop_zone: String = ""
+    state projection: WorkbenchOutlinerRowProjection? = null
+    let current = projection?.key == row_key ? projection : null
+    let actions: OutlinerActions = current?.actions ?? {}
 
     OutlinerPoolRow(row_key: row_key, label: label, compact: true, drop_zone: drop_zone)
         as export part item = item: Skin<Paint> {
@@ -68,21 +156,16 @@ export(package) component WorkbenchOutlinerPoolRow() {
         export part input = input: Skin<Paint, Typography>
         export part label = label: Skin<Paint, Typography>
         fill accessories {
-            button(key: "visibility", skin: StudioIconButtonSkin, a11y_label: f"Hide {label}") {
-                on click => emit outliner_visibility(row_key)
-                icon($Icons.eye, size: 16px, anchor: .center, a11y: .decorative, hit: .none)
-            }
-            button(key: "lock", skin: StudioIconButtonSkin, a11y_label: f"Lock {label}") {
-                on click => emit outliner_lock(row_key)
-                icon($Icons.unlock, size: 16px, anchor: .center, a11y: .decorative, hit: .none)
-            }
-            button(
-                key: "layer",
-                skin: StudioIconButtonSkin,
-                a11y_label: f"Change layer for {label}",
-            ) as export part layer: Skin<Paint> {
-                on click => emit outliner_layer(row_key)
-                icon($Icons.layers, size: 16px, anchor: .center, a11y: .decorative, hit: .none)
+            WorkbenchOutlinerActions(
+                label: label,
+                visible: actions.visible,
+                locked: actions.locked,
+                actions: actions,
+                disabled: current?.disabled ?? false,
+            ) as export part layer = layer: Skin<Paint> {
+                on visibility => emit outliner_visibility(row_key)
+                on lock => emit outliner_lock(row_key)
+                on layer => emit outliner_layer(row_key)
             }
         }
     }
@@ -137,6 +220,8 @@ export component TreeOutliner(
     row_template: String = compact ? "WorkbenchOutlinerPoolRow" : "TreeOutlinerPoolRow",
     row_capacity: Int = 32,
     content_key: String = "outliner-content",
+    loading: Bool = false,
+    loading_label: String = "Loading objects…",
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(keys: List<RowKey>)
@@ -147,7 +232,7 @@ export component TreeOutliner(
     OutlinerTree &outline(
         label: label,
         selection <=>? selection,
-        row_template: items == null && !empty ? row_template : null,
+        row_template: items == null && !loading && !empty ? row_template : null,
         row_capacity: row_capacity,
         drag_kind: drag_kind,
         swipe_toggle: swipe_toggle,
@@ -186,8 +271,20 @@ export component TreeOutliner(
             bg: $StudioTokens.surface.track,
             key: "rows",
             focusable: false,
+            aria_busy: loading,
         ) as export part viewport: Skin<Paint> {
-            if empty {
+            if loading {
+                col(w: 1fr, h: .fit) as export part content: Skin<Layout, Paint> {
+                    slot loading {
+                        text(
+                            loading_label,
+                            color: $StudioTokens.text.secondary,
+                            pad: $StudioTokens.space.sm,
+                            selectable: false,
+                        )
+                    }
+                }
+            } else if empty {
                 col(w: 1fr, h: .fit) as export part content: Skin<Layout, Paint> {
                     slot empty {
                         text(

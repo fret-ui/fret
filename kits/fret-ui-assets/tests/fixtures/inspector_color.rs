@@ -130,7 +130,7 @@ impl TintTargets {
                 rim: OVERRIDE,
             },
             Tint {
-                override_color: None,
+                override_color: Some(Color::from_linear(0.16, 0.62, 0.24, 1.0)),
                 rim: OVERRIDE,
             },
         ])

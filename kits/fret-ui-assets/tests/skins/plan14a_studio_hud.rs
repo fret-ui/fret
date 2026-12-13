@@ -1587,12 +1587,9 @@ fn radial_pointer_uses_deadzone_and_angle_even_over_labels() {
     );
     let wheel = radial_wheel(&ui, "Action wheel");
     let east = labelled(&ui, "East");
-    let [center_x, center_y] = point(&ui, wheel);
-    let east_bounds = ui.tree.visual_bounds(east).unwrap();
-    assert!(east_bounds.contains(center_x + 15.0, center_y));
+    assert_eq!(ui.tree.hit_test(ui.root(), point(&ui, east)), Some(wheel));
     radial_click(&mut ui, wheel, [15.0, 0.0]);
     assert!(triggers(&mut ui).is_empty());
-    assert!(east_bounds.contains(center_x + 11.0, center_y + 13.0));
     radial_click(&mut ui, wheel, [11.0, 13.0]);
     assert!(triggers(&mut ui).is_empty());
     radial_click(&mut ui, wheel, [37.0, 38.0]);
@@ -3062,7 +3059,7 @@ fn property_inspector_emits_color_updates_and_reverts_model_overrides() {
     let rim = unique(&ui, button("Rim"));
     assert_eq!(mount.part(rim), Some("trigger"));
     let reset_finder = || button("Revert Tint").within(Finder::Id(row));
-    let reset = unique(&ui, reset_finder());
+    assert!(reset_finder().find(&ui.snapshot()).is_empty());
     let control = control_for_part(&ui, swatch);
     let panel = ui
         .base
@@ -3185,7 +3182,7 @@ fn property_inspector_emits_color_updates_and_reverts_model_overrides() {
     .unwrap();
     pump(&mut ui);
     assert!(!ui.tree.layers().contains(panel));
-    assert_eq!(ui.tree.occupant_id(reset).unwrap().node, reset);
+    let reset = unique(&ui, reset_finder());
     assert!(ui.tree.set_focus_in(surface, reset));
     key(&mut ui, KeyCode::Enter);
     let [(name, Some(path), SeatId::PRIMARY)] = &triggers(&mut ui)[..] else {

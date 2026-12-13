@@ -80,6 +80,23 @@ skin ColorMarkerSkin {
     radius: $StudioTokens.radius.pill
 }
 
+component PickerFocusStroke(radius: Length, ...root: Props<Paint>) {
+    frame(
+        w: 100%,
+        h: 100%,
+        radius: radius,
+        border: { width: 2px, color: $StudioTokens.picker.marker_dark },
+        outline: { width: 2px, offset: -4px, color: $StudioTokens.picker.marker_light },
+        opacity: 0.0,
+        ...root,
+        hit: .none,
+        a11y: .decorative,
+        key: "picker-focus-stroke",
+    ) {
+        when .focus_visible { opacity: 1.0 }
+    }
+}
+
 export(package) component PickerButton(
     label: String,
     disabled: Bool = false,
@@ -98,7 +115,7 @@ export(package) component PickerButton(
 component SwatchButton(swatch: ColorPickerSwatch, disabled: Bool) {
     event choose(color: Color)
 
-    button(
+    button &swatch(
         w: $StudioDensityTokens.density.row,
         h: $StudioDensityTokens.density.row,
         bg: swatch.display,
@@ -108,9 +125,7 @@ component SwatchButton(swatch: ColorPickerSwatch, disabled: Bool) {
         disabled: disabled,
     ) as export part swatch: Skin<Paint> {
         on click => emit self::choose(swatch.color)
-        when .focus_visible {
-            outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus }
-        }
+        PickerFocusStroke(radius: $StudioTokens.radius.xs) @visual_from(&swatch, .focus_visible)
     }
 }
 
@@ -358,7 +373,7 @@ export component ColorPickerPopover(
                 on cancel => set previewing = false
                 fill {
                     slot tools(view: view)
-                    stack(
+                    stack &plane(
                         w: 1fr,
                         h: 138px,
                         direction: .ltr,
@@ -369,9 +384,6 @@ export component ColorPickerPopover(
                         key: "color-picker-sv",
                         a11y_label: "Saturation and value",
                     ) as export part plane: Skin<Paint> {
-                        when .focus_visible {
-                            outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus }
-                        }
                         frame(
                             w: 1fr,
                             h: 1fr,
@@ -409,6 +421,8 @@ export component ColorPickerPopover(
                             as part plane_saturation {}
                         frame(w: 1fr, h: 50%, anchor: .bottom_start, hit: .none)
                             as part plane_tone {}
+                        PickerFocusStroke(radius: $StudioTokens.radius.sm)
+                            @visual_from(&plane, .focus_visible)
                     }
                     stack(w: 1fr, h: 12px) {
                         stack(
