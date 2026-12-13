@@ -228,7 +228,8 @@ pub fn verify_fretpak_envelope(
     Ok(bundle_span)
 }
 
-/// Verifies a `.fretb` 64 B header, content digest, optional/required Ed25519 signature, and strict ascending zero-gap section directory.
+/// Verifies the `.fretb` header, content digest, signature policy, zero-gap section
+/// directory, and TemplateRom record framing and tags.
 pub fn verify_fretb_envelope(
     raw_file: &[u8],
     expected_binding_hash: Option<[u8; 16]>,
@@ -375,6 +376,12 @@ pub fn verify_fretb_envelope(
         }
         if role == BundleRole::App && kind == SectionKind::ModOverrides {
             return Err(LoadError::InvalidHeaderOrDigest);
+        }
+        if kind == SectionKind::TemplateRom {
+            let section = r
+                .slice(sec_off, sec_len)
+                .ok_or(LoadError::InvalidHeaderOrDigest)?;
+            crate::rom_abi::verify_template_rom(section, elem_cnt)?;
         }
 
         *slot = Some(SectionEntry {

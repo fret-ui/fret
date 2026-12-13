@@ -1140,6 +1140,79 @@ def check_no_legacy_dsl(sources: dict[Path, str], errors: list[str]) -> None:
                 errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: forbidden v0 DSL marker {marker!r}. Use @fret(1) syntax.")
 
 
+OPERATOR_MODE_PREFIXES = ("ARITH_", "COLOR_", "GRADIENT_", "SIZE_")
+
+
+def raw_syntax_kind_casts(tokens: list[str]) -> Iterator[int]:
+    """Find casts of CST kind calls, enum variants, and local kind bindings."""
+    kinds = {"SyntaxKind"}
+    for index, token in enumerate(tokens):
+        if token == "SyntaxKind" and tokens[index + 1:index + 2] == ["as"]:
+            alias = tokens[index + 2:index + 3]
+            if alias != ["u16"]:
+                kinds.update(alias)
+        if token == "type" and tokens[index + 2:index + 4] == ["=", "SyntaxKind"]:
+            kinds.add(tokens[index + 1])
+
+    openings = {end: start for start, end in rust_groups(tokens).items()}
+    values = set()
+
+    def is_kind_operand(end: int) -> bool:
+        while end in openings and tokens[end] == ")":
+            start = openings[end]
+            if start >= 2 and tokens[start - 2:start] in ([".", "kind"], ["::", "kind"]):
+                return True
+            if start and tokens[start - 1].isidentifier() and tokens[start - 1] != "return":
+                return False
+            end -= 1
+        if end < 0:
+            return False
+        if end >= 2 and tokens[end - 1] == "::":
+            return tokens[end - 2] in kinds
+        return tokens[end] in values and (end == 0 or tokens[end - 1] != ".")
+
+    for index, token in enumerate(tokens):
+        if token == ":" and index and any(kind in kinds for kind in tokens[index + 1:index + 2]):
+            values.add(tokens[index - 1])
+        if token == "=" and index >= 2 and tokens[index - 2] in {"let", "mut"}:
+            end = next((i for i in range(index + 1, len(tokens)) if tokens[i] == ";"), None)
+            if end is not None and is_kind_operand(end - 1):
+                values.add(tokens[index - 1])
+        if token == "as" and tokens[index + 1:index + 2] == ["u16"] and is_kind_operand(index - 1):
+            yield index
+
+
+def check_compiled_abi_sources(sources: dict[Path, str], errors: list[str]) -> None:
+    loader = ROOT / "crates" / "fret-loader"
+    emit = ROOT / "crates" / "fret-compiler" / "src" / "emit"
+    canonical = [token for token, _ in rust_tokens(sources.get(loader / "src" / "expr_dag.rs", ""))]
+    mode_names = {
+        name for token, name in zip(canonical, canonical[1:])
+        if token == "const" and name.startswith(OPERATOR_MODE_PREFIXES)
+    }
+    for path, source in sorted(sources.items()):
+        if path.suffix != ".rs" or path.is_relative_to(loader):
+            continue
+        in_emit = path.is_relative_to(emit)
+        has_modes = any(prefix in source for prefix in OPERATOR_MODE_PREFIXES)
+        if not (in_emit or has_modes):
+            continue
+        lexed = list(rust_tokens(source))
+        tokens = [token for token, _ in lexed]
+        report_path = path.relative_to(ROOT).as_posix()
+        if in_emit:
+            for cast in raw_syntax_kind_casts(tokens):
+                line = source.count("\n", 0, lexed[cast][1]) + 1
+                errors.append(f"{report_path}:{line}: raw SyntaxKind as u16; use explicit v1 ROM or hash tags")
+        if has_modes:
+            for index, (keyword, name) in enumerate(zip(tokens, tokens[1:])):
+                if keyword == "const" and name.startswith(OPERATOR_MODE_PREFIXES) and (
+                    name in mode_names or tokens[index + 2:index + 4] == [":", "u16"]
+                ):
+                    line = source.count("\n", 0, lexed[index][1]) + 1
+                    errors.append(f"{report_path}:{line}: {name} redefines a DAG mode; use fret_loader::expr_dag")
+
+
 def main() -> int:
     cargo = CargoQueries()
     errors: list[str] = []
@@ -1181,6 +1254,7 @@ def main() -> int:
     legacy_sources = collect_legacy_sources()
     check_no_legacy_artifacts(legacy_sources, errors)
     check_no_legacy_dsl(legacy_sources, errors)
+    check_compiled_abi_sources(legacy_sources, errors)
 
     # Enforce explicit allowlisted built-in WGSL manifest in fret-wgpu (ADR-0002 / ADR-0022)
     wgpu_root = ROOT / "crates" / "fret-wgpu"

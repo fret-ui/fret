@@ -74,7 +74,7 @@ fn fretb_envelope_valid_signed_and_tamper_rejected() {
             (SectionKind::StaticAdmission, 1, &admission),
             (SectionKind::StringAndSymPool, 1, b"hello"),
             (SectionKind::HostBusBindings, 0, &dummy_bus),
-            (SectionKind::TemplateRom, 1, &[1, 2, 3, 4]),
+            (SectionKind::TemplateRom, 0, &[0; 16]),
         ],
         None,
     );
@@ -205,6 +205,58 @@ fn fretb_envelope_valid_signed_and_tamper_rejected() {
             |_, _| false
         ),
         Err(LoadError::SignatureRequiredOrInvalid)
+    );
+}
+
+#[test]
+fn template_rom_rejects_unknown_tags_in_components_and_globals() {
+    let owner = |tag: RomRecordTag, count: u32| {
+        let mut bytes = vec![0; ROM_OWNER_HEADER_LEN];
+        bytes.extend_from_slice(&count.to_le_bytes());
+        let mut record = [0; ROM_TREE_RECORD_LEN];
+        record[..2].copy_from_slice(&tag.to_le_bytes());
+        record[4..8].copy_from_slice(&count.to_le_bytes());
+        bytes.extend_from_slice(&record);
+        bytes
+    };
+    let mut rom = [1u32, 1, 1, 1].map(u32::to_le_bytes).concat();
+    rom.extend(owner(RomRecordTag::Component, 2));
+    let child_tag = rom.len();
+    rom.extend(&owner(RomRecordTag::ComponentBody, 1)[ROM_OWNER_HEADER_LEN + 4..]);
+    rom.extend_from_slice(&[0; 48]); // One export and one survivor row.
+    let global_tag = rom.len() + ROM_OWNER_HEADER_LEN + 4;
+    rom.extend(owner(RomRecordTag::State, 1));
+
+    let verify = |rom: &[u8]| {
+        let file = build_fretb(
+            BundleRole::App,
+            0,
+            [0; 16],
+            &[
+                (SectionKind::StaticAdmission, 1, &[0; STATIC_ADMISSION_LEN]),
+                (SectionKind::StringAndSymPool, 1, b"hello"),
+                (SectionKind::HostBusBindings, 0, &[0; HOST_BUS_HEADER_LEN]),
+                (SectionKind::TemplateRom, 1, rom),
+            ],
+            None,
+        );
+        verify_fretb_envelope(
+            &file,
+            None,
+            &MountProfile::default(),
+            fake_digest_parts,
+            |_, _| false,
+        )
+    };
+    assert!(verify(&rom).is_ok());
+    for (offset, tag) in [(child_tag, u16::MAX), (global_tag, 82)] {
+        let mut invalid = rom.clone();
+        invalid[offset..offset + 2].copy_from_slice(&tag.to_le_bytes());
+        assert_eq!(verify(&invalid), Err(LoadError::InvalidHeaderOrDigest));
+    }
+    assert_eq!(
+        verify(&rom[..rom.len() - 1]),
+        Err(LoadError::InvalidHeaderOrDigest)
     );
 }
 

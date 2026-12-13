@@ -6,8 +6,10 @@ use std::{
 };
 
 use fret_loader::{
-    BundleRole, DagOwnerKind, LoadError, OP_CONST_SCALAR, SafeBytes, SectionKind, TAINT_PUBLIC,
-    blake3_64,
+    BundleRole, DagOwnerKind, LoadError, OP_CONST_SCALAR, ROM_BINDING_LEN, ROM_MOTION_CHOREOGRAPHY,
+    ROM_MOTION_ENTER, ROM_MOTION_EXIT, ROM_MOTION_FLAGS, ROM_MOTION_INFINITE, ROM_MOTION_KEEP,
+    ROM_MOTION_TRANSITION, ROM_NODE_COMPONENT, ROM_NODE_TEXT, ROM_OWNER_HEADER_LEN,
+    ROM_TREE_RECORD_LEN, RomRecordTag, SafeBytes, SectionKind, TAINT_PUBLIC, blake3_64,
 };
 use smol_str::SmolStr;
 
@@ -17,41 +19,31 @@ pub(super) const INVALID: LoadError = LoadError::InvalidHeaderOrDigest;
 pub(super) const QUOTA: LoadError = LoadError::QuotaExceededFailClosed;
 pub(super) const NO_REF: u32 = u32::MAX;
 
-// 0x0B stores numeric structural tags, including in parser-free builds. Keep
-// these values aligned with the compiler's preorder records.
-macro_rules! rom_tags {
-    ($($name:ident: $tag:literal),* $(,)?) => {
-        $(pub(super) const $name: u16 = $tag;)*
-    };
-}
-
-rom_tags! {
-    EXTERN: 101, STATE: 103, COMPUTED: 104, LET: 105, PURE_ALIAS: 106,
-    SKIN: 111, SKIN_PARAM: 112, SKIN_BODY: 113, SKIN_SPREAD: 114, SKIN_LEAF_BODY: 115,
-    PROPERTY: 117, MOD_PART_BODY: 121, WHEN: 122, KEYFRAMES: 123, FRAME: 124, TRACK: 132,
-    CHOREO: 125, EDGE: 126, EDGE_STATES: 127, HANDOFF: 129, MOTION_CUE: 130, MOTION_TARGET: 131,
-    KEYMAP: 135, COMPONENT: 136, COMPONENT_PARAMS: 137, PARAM: 138, WRAPS: 139, COMPONENT_BODY: 140,
-    EVENT: 141, OUT: 142, NODE: 143, ACTUALS: 145, ACTUAL: 146, ROOT_SPREAD: 147, BINDING: 148,
-    PART: 154, NODE_BODY: 155, OVERRIDE_PART: 156, EXPORT_PART: 157, FILL: 158, FILL_ARG: 159,
-    COMMAND_CONTEXT: 160, CONTEXT_ENTRY: 161, CONTEXT_MASK: 162, SLOT: 163,
-    SLOT_ARGS: 164, SLOT_HEAD_ARG: 165, BODY: 166,
-    IF: 169, ELSE: 170, MATCH: 171, ARM: 172, FOR: 173, PROVIDE: 176, CONSUME: 177,
-    ON: 178, BIND_FIELD: 180, HANDLER: 181, IF_HANDLER: 182, ELSE_HANDLER: 183,
-    MATCH_HANDLER: 184, HANDLER_ARM: 185, SET: 186, EMIT: 187,
-    DIRECTIVE: 194, DIRECTIVE_ATTACHMENT: 195, DIRECTIVE_PAYLOAD: 196,
-}
-
-pub(super) const NODE_COMPONENT: u16 = 1;
-pub(super) const NODE_TEXT: u16 = 1 << 1;
-pub(super) const NODE_SECRET: u16 = 1 << 2;
-pub(super) const FILL_RELAY: u16 = 1;
-
-pub(super) const MOTION_EXIT: u16 = 1 << 0;
-pub(super) const MOTION_INFINITE: u16 = 1 << 1;
-pub(super) const MOTION_KEEP: u16 = 1 << 2;
-const MOTION_ENTER: u16 = 1 << 3;
-const MOTION_TRANSITION: u16 = 1 << 8;
-const MOTION_CHOREOGRAPHY: u16 = 1 << 9;
+pub(super) use fret_loader::RomRecordTag::{
+    Actual as ACTUAL, Actuals as ACTUALS, BindField as BIND_FIELD, Binding as BINDING,
+    Body as BODY, Choreo as CHOREO, CommandContext as COMMAND_CONTEXT,
+    CompParams as COMPONENT_PARAMS, Component as COMPONENT, ComponentBody as COMPONENT_BODY,
+    Computed as COMPUTED, Consume as CONSUME, ContextEntry as CONTEXT_ENTRY,
+    ContextMask as CONTEXT_MASK, Directive as DIRECTIVE,
+    DirectiveAttachment as DIRECTIVE_ATTACHMENT, Edge as EDGE, EdgeStates as EDGE_STATES,
+    ElseHandler as ELSE_HANDLER, ElseNode as ELSE, EmitOp as EMIT, Event as EVENT,
+    ExportPart as EXPORT_PART, Extern as EXTERN, FillArg as FILL_ARG, FillSlot as FILL,
+    ForNode as FOR, Frame as FRAME, Handler as HANDLER, HandlerArm as HANDLER_ARM,
+    Handoff as HANDOFF, IfHandler as IF_HANDLER, IfNode as IF, Keyframes as KEYFRAMES,
+    Keymap as KEYMAP, Let as LET, MatchHandler as MATCH_HANDLER, MatchNode as MATCH,
+    MotionCue as MOTION_CUE, MotionTarget as MOTION_TARGET, Node as NODE, NodeArm as ARM,
+    NodeBody as NODE_BODY, On as ON, Out as OUT, OverridePart as OVERRIDE_PART, Param as PARAM,
+    PartSpec as PART, Property as PROPERTY, Provide as PROVIDE, PureAlias as PURE_ALIAS,
+    RootSpread as ROOT_SPREAD, SetOp as SET, Skin as SKIN, SkinBody as SKIN_BODY,
+    SkinLeafBody as SKIN_LEAF_BODY, SkinParam as SKIN_PARAM, SkinSpread as SKIN_SPREAD,
+    Slot as SLOT, SlotArgs as SLOT_ARGS, SlotHeadArg as SLOT_HEAD_ARG, State as STATE,
+    Track as TRACK, WhenBlock as WHEN, WrapsClause as WRAPS,
+};
+pub(super) use fret_loader::{
+    ROM_FILL_RELAY as FILL_RELAY, ROM_MOTION_INFINITE as MOTION_INFINITE,
+    ROM_MOTION_KEEP as MOTION_KEEP, ROM_NODE_COMPONENT as NODE_COMPONENT,
+    ROM_NODE_SECRET as NODE_SECRET, ROM_NODE_TEXT as NODE_TEXT,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Reader<'a>(&'a [u8]);
@@ -117,7 +109,7 @@ pub(super) struct Binding {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Record {
-    pub(super) tag: u16,
+    pub(super) tag: RomRecordTag,
     pub(super) end: usize,
     pub(super) symbol: u32,
     pub(super) handle: u32,
@@ -158,7 +150,7 @@ impl Owner {
         bindings: usize,
     ) -> Result<Self, LoadError> {
         let count = reader.record(4)?.count(0)?;
-        if count == 0 || count > reader.0.len() / 20 {
+        if count == 0 || count > reader.0.len() / ROM_TREE_RECORD_LEN {
             return Err(INVALID);
         }
         let before_records = reader.0.len();
@@ -173,8 +165,8 @@ impl Owner {
             while depth != 0 && ends[depth - 1] == index {
                 depth -= 1;
             }
-            let header = reader.record(20)?;
-            let tag = header.short(0)?;
+            let header = reader.record(ROM_TREE_RECORD_LEN)?;
+            let tag = RomRecordTag::from_u16(header.short(0)?).ok_or(INVALID)?;
             let end = index
                 .checked_add(header.count(4)?)
                 .filter(|&e| e > index)
@@ -182,7 +174,6 @@ impl Owner {
             if end > count
                 || (depth == 0 && (index != 0 || end != count))
                 || (depth > 0 && end > ends[depth - 1])
-                || tag < 70
             {
                 return Err(INVALID);
             }
@@ -214,8 +205,8 @@ impl Owner {
                 words.push(word);
             }
             let payload = start + n_refs..words.len();
-            if tag == NODE && flags & NODE_TEXT == 0 {
-                let port_start = payload.start + usize::from(flags & NODE_COMPONENT != 0);
+            if tag == RomRecordTag::Node && flags & ROM_NODE_TEXT == 0 {
+                let port_start = payload.start + usize::from(flags & ROM_NODE_COMPONENT != 0);
                 let (ports, tail) = words
                     .get(port_start..payload.end)
                     .ok_or(INVALID)?
@@ -244,15 +235,15 @@ impl Owner {
                 refs: start..start + n_refs,
                 payload,
             });
-            if matches!(tag, NODE | SLOT) {
+            if matches!(tag, RomRecordTag::Node | RomRecordTag::Slot) {
                 site_ordinal += 1;
             }
         }
         let record_bytes = before_records - reader.0.len();
         let bindings: Vec<Binding> = reader
-            .take(bindings, 20)?
+            .take(bindings, ROM_BINDING_LEN)?
             .0
-            .as_chunks::<20>()
+            .as_chunks::<ROM_BINDING_LEN>()
             .0
             .iter()
             .map(|bytes| {
@@ -301,12 +292,12 @@ impl Owner {
         let mut loop_headers = BTreeSet::new();
         for record in &owner.records {
             match record.tag {
-                STATE => {
+                RomRecordTag::State => {
                     for binding in owner.refs(record) {
                         owner.state_type(bundle, record, binding).ok_or(INVALID)?;
                     }
                 }
-                FOR => {
+                RomRecordTag::ForNode => {
                     let &[_, _, _, _, _, lo, hi] = owner.payload(record) else {
                         return Err(INVALID);
                     };
@@ -327,7 +318,7 @@ impl Owner {
         role: BundleRole,
         skin: bool,
     ) -> Result<Self, LoadError> {
-        let record = reader.record(12)?;
+        let record = reader.record(ROM_OWNER_HEADER_LEN)?;
         let kind = match (role, skin, record.byte(2)?) {
             (BundleRole::App, false, 0) => DagOwnerKind::AppComponent,
             (BundleRole::App, true, 1) => DagOwnerKind::AppSkin,
@@ -391,7 +382,7 @@ impl Owner {
 
     pub(super) fn directive_bindings(&self, index: usize) -> impl Iterator<Item = Binding> + '_ {
         self.children(index)
-            .filter(|(_, record)| record.tag == DIRECTIVE_PAYLOAD)
+            .filter(|(_, record)| record.tag == RomRecordTag::DirectivePayload)
             .flat_map(|(payload, _)| self.children(payload))
             .flat_map(|(_, record)| self.refs(record))
     }
@@ -402,13 +393,13 @@ impl Owner {
         mut track: MotionTrack,
     ) -> Result<(), LoadError> {
         let record = self.records.get(track.record).ok_or(INVALID)?;
-        if track.flags & MOTION_CHOREOGRAPHY != 0 {
-            if record.tag != TRACK
+        if track.flags & ROM_MOTION_CHOREOGRAPHY != 0 {
+            if record.tag != RomRecordTag::Track
                 || bundle.header().role != BundleRole::App
                 || track.key == 0
                 || track.transition() != (track.frames == u16::MAX)
                 || track.iterations != 1.0
-                || track.flags & MOTION_INFINITE != 0
+                || track.flags & ROM_MOTION_INFINITE != 0
                 || track.restart_dag != NO_REF
                 || self.motion.insert(track.record, track).is_some()
             {
@@ -421,7 +412,9 @@ impl Owner {
         } else {
             "animation"
         };
-        if record.tag != DIRECTIVE_ATTACHMENT || bundle.string(record.symbol) != Some(directive) {
+        if record.tag != RomRecordTag::DirectiveAttachment
+            || bundle.string(record.symbol) != Some(directive)
+        {
             return Err(INVALID);
         }
         for (dag, name) in [
@@ -511,15 +504,15 @@ pub(super) struct MotionTrack {
 
 impl MotionTrack {
     pub(super) fn choreography(&self) -> bool {
-        self.flags & MOTION_CHOREOGRAPHY != 0
+        self.flags & ROM_MOTION_CHOREOGRAPHY != 0
     }
 
     pub(super) fn transition(&self) -> bool {
-        self.flags & MOTION_TRANSITION != 0
+        self.flags & ROM_MOTION_TRANSITION != 0
     }
 
     pub(super) fn exiting(&self) -> bool {
-        self.flags & MOTION_EXIT != 0
+        self.flags & ROM_MOTION_EXIT != 0
     }
 }
 
@@ -616,7 +609,7 @@ impl Templates {
                 .all(|((id, left), (next_id, right))| {
                     id == next_id
                         && left.name == right.name
-                        && (left.records[0].tag == COMPONENT
+                        && (left.records[0].tag == RomRecordTag::Component
                             || (left.records == right.records
                                 && left.words == right.words
                                 && left.bindings == right.bindings))
@@ -655,7 +648,11 @@ impl Templates {
             let header = reader.record(16)?;
             for _ in 0..header.count(0)? {
                 let owner = Owner::named(bundle, &mut reader, BundleRole::App, false)?;
-                if owner.records.first().is_none_or(|r| r.tag != COMPONENT) {
+                if owner
+                    .records
+                    .first()
+                    .is_none_or(|r| r.tag != RomRecordTag::Component)
+                {
                     return Err(INVALID);
                 }
                 for &id in owner.payload(&owner.records[0]) {
@@ -709,7 +706,7 @@ impl Templates {
                 if !owner
                     .records
                     .iter()
-                    .filter(|record| record.tag == STATE)
+                    .filter(|record| record.tag == RomRecordTag::State)
                     .flat_map(|record| owner.refs(record))
                     .any(|binding| binding.slot == Some(slot))
                 {
@@ -732,7 +729,7 @@ impl Templates {
                         .owners
                         .get(&track.frames)
                         .and_then(|owner| owner.records.first())
-                        .is_none_or(|record| record.tag != KEYFRAMES)
+                        .is_none_or(|record| record.tag != RomRecordTag::Keyframes)
                 {
                     return Err(INVALID);
                 }
@@ -751,17 +748,21 @@ impl Templates {
                 if owner
                     .records
                     .first()
-                    .is_none_or(|record| record.tag != KEYFRAMES)
+                    .is_none_or(|record| record.tag != RomRecordTag::Keyframes)
                     || owner
                         .records
                         .get(record)
-                        .is_none_or(|record| record.tag != FRAME)
+                        .is_none_or(|record| record.tag != RomRecordTag::Frame)
                 {
                     return Err(INVALID);
                 }
                 if !(0.0..=1.0).contains(&position)
                     || emits
-                        != u16::from(owner.children(record).any(|(_, record)| record.tag == EMIT))
+                        != u16::from(
+                            owner
+                                .children(record)
+                                .any(|(_, record)| record.tag == RomRecordTag::EmitOp),
+                        )
                     || emits > u16::from(bundle.header().role == BundleRole::App)
                 {
                     return Err(LoadError::ModPolicyOrBoundsViolation);
@@ -779,14 +780,14 @@ impl Templates {
                 owner
                     .records
                     .first()
-                    .is_some_and(|record| record.tag == SKIN)
+                    .is_some_and(|record| record.tag == RomRecordTag::Skin)
             }) {
                 for track in owner.motion.values().filter(|track| !track.transition()) {
                     let frames = rom.owners.get(&track.frames).ok_or(INVALID)?;
                     if frames.frames.iter().any(|point| {
                         frames
                             .children(point.record)
-                            .any(|(_, record)| record.tag == EMIT)
+                            .any(|(_, record)| record.tag == RomRecordTag::EmitOp)
                     }) {
                         return Err(LoadError::ModPolicyOrBoundsViolation);
                     }
@@ -812,7 +813,7 @@ impl Templates {
                     .owners
                     .get(&owner)
                     .and_then(|o| o.records.first())
-                    .is_none_or(|r| r.tag != SKIN)
+                    .is_none_or(|r| r.tag != RomRecordTag::Skin)
                 {
                     return Err(INVALID);
                 }
@@ -911,13 +912,15 @@ impl Templates {
                 .chain(owner.records.iter().flat_map(|record| {
                     let payload = owner.payload(record);
                     let symbols = match record.tag {
-                        COMPONENT | PART | EXPORT_PART => payload.iter().step_by(1),
-                        EVENT => payload.iter().step_by(2),
-                        EMIT if record.flags == 2 => {
+                        RomRecordTag::Component
+                        | RomRecordTag::PartSpec
+                        | RomRecordTag::ExportPart => payload.iter().step_by(1),
+                        RomRecordTag::Event => payload.iter().step_by(2),
+                        RomRecordTag::EmitOp if record.flags == 2 => {
                             payload.get(2..).unwrap_or_default().iter().step_by(3)
                         }
-                        NODE if record.flags & NODE_TEXT == 0 => payload
-                            .get(usize::from(record.flags & NODE_COMPONENT != 0)..)
+                        RomRecordTag::Node if record.flags & ROM_NODE_TEXT == 0 => payload
+                            .get(usize::from(record.flags & ROM_NODE_COMPONENT != 0)..)
                             .unwrap_or_default()
                             .iter()
                             .step_by(3),
@@ -1013,7 +1016,7 @@ pub(super) fn overrides(bundle: &FretBundle) -> Result<Vec<Override>, LoadError>
         if owner
             .records
             .first()
-            .is_none_or(|record| record.tag != MOD_PART_BODY)
+            .is_none_or(|record| record.tag != RomRecordTag::ModPartBody)
         {
             return Err(INVALID);
         }
@@ -1064,9 +1067,9 @@ fn read_tracks<'a>(
                 restart_dag: r.word(48)?,
                 name: None,
             };
-            let phases = MOTION_ENTER | MOTION_EXIT;
+            let phases = ROM_MOTION_ENTER | ROM_MOTION_EXIT;
             if r.short(26)? != 0
-                || track.flags & !0x03ff != 0
+                || track.flags & !ROM_MOTION_FLAGS != 0
                 || track.flags & phases == phases
                 || ![track.duration_ms, track.delay_ms, track.iterations]
                     .into_iter()
@@ -1080,8 +1083,8 @@ fn read_tracks<'a>(
                     track.delay_ms,
                     track.iterations,
                     track.exiting(),
-                    track.flags & MOTION_INFINITE != 0,
-                    track.flags & MOTION_KEEP != 0,
+                    track.flags & ROM_MOTION_INFINITE != 0,
+                    track.flags & ROM_MOTION_KEEP != 0,
                 )?;
             }
             Ok((r.short(14)?, track))

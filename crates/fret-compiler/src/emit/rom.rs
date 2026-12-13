@@ -11,6 +11,8 @@ use fret_syntax::{
     ast::{self, AstNode, Expr as AstExpr},
 };
 
+use rustc_hash::FxHashMap;
+
 use super::{
     pools::{PoolReference, PoolReferences},
     *,
@@ -23,6 +25,12 @@ use crate::typecheck::{
     structure::{mod_track_peak, motion_timing, motion_track_name},
     tokens::fold,
 };
+
+mod tags;
+#[cfg(test)]
+mod tests;
+
+use tags::{hash_token_tag, record_tag};
 
 const NO_DAG: u32 = u32::MAX;
 
@@ -387,8 +395,6 @@ pub(super) fn overrides(
 }
 
 pub(super) const TRACK_LEN: usize = 52;
-pub(super) const TREE_RECORD_LEN: usize = 20;
-pub(super) const BINDING_LEN: usize = 20;
 
 fn pseudo_masks(expr: &dag::Expr) -> Option<(u16, u16)> {
     use dag::ExprKind::*;
@@ -405,7 +411,7 @@ fn pseudo_masks(expr: &dag::Expr) -> Option<(u16, u16)> {
         }
         Unary {
             opcode: OP_PURE_ARITH,
-            mode: dag::ARITH_NOT,
+            mode: ARITH_NOT,
             value,
         } => {
             let Load {
@@ -519,11 +525,11 @@ fn tree_nodes(root: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> {
 }
 
 const NO_RECORD: u32 = u32::MAX;
-type NodeSite = (u32, u32, u16);
+type NodeSite = (u32, u32, K);
 
 fn node_site(node: &SyntaxNode) -> NodeSite {
     let range = node.range();
-    (range.start, range.end, node.kind() as u16)
+    (range.start, range.end, node.kind())
 }
 
 struct Tree<'a> {
@@ -532,7 +538,7 @@ struct Tree<'a> {
     owner: u16,
     bindings: &'a [&'a ValueBinding],
     bindings_by_span: BTreeMap<u32, Vec<u32>>,
-    records: BTreeMap<NodeSite, u32>,
+    records: FxHashMap<NodeSite, u32>,
 }
 
 impl<'a> Tree<'a> {
@@ -612,7 +618,8 @@ impl<'a> Tree<'a> {
 
         // Preorder record: kind, binding count, subtree record count, name and handle
         // string IDs, flags, payload word count, local binding indices, then payload.
-        bytes.extend_from_slice(&(node.kind() as u16).to_le_bytes());
+        let tag = record_tag(node.kind()).ok_or(INVALID)?;
+        bytes.extend_from_slice(&tag.to_le_bytes());
         bytes.extend_from_slice(
             &u16::try_from(refs.len())
                 .map_err(|_| CAPACITY)?
@@ -717,7 +724,7 @@ impl<'a> Tree<'a> {
             K::ForNode => {
                 let source = ast::child::<ast::ForSource>(node).ok_or(INVALID)?;
                 let mut identity = Blake3Hasher::new();
-                hash_syntax(source.syntax(), &mut identity);
+                hash_syntax(source.syntax(), &mut identity)?;
                 let identity = identity.finalize();
                 let &[item, index] = self
                     .checked
@@ -742,7 +749,7 @@ impl<'a> Tree<'a> {
             K::FillSlot => {
                 let relay = ast::FillSlot::cast(node.clone())
                     .is_some_and(|fill| fill.arguments().any(|arg| arg.is_relay()));
-                u16::from(relay)
+                if relay { ROM_FILL_RELAY } else { 0 }
             }
             K::FillArg => {
                 if let Some(&(field, slot)) = self
@@ -831,7 +838,7 @@ impl<'a> Tree<'a> {
                     .and_then(|choreo| choreo.condition())
                     .ok_or(INVALID)?;
                 let mut hash = Blake3Hasher::new();
-                hash_syntax(condition.syntax(), &mut hash);
+                hash_syntax(condition.syntax(), &mut hash)?;
                 let digest = hash.finalize();
                 for bytes in digest.as_chunks::<4>().0.iter().take(2) {
                     payload.push(u32::from_le_bytes(*bytes));
@@ -1006,7 +1013,7 @@ impl<'a> Tree<'a> {
             .secret_hosts
             .contains(&(self.owner, node.syntax().range().start))
         {
-            RENDER_LOCKED_SECRET_TEXT
+            ROM_NODE_LOCKED_SECRET_TEXT
         } else {
             0
         };
@@ -1016,7 +1023,7 @@ impl<'a> Tree<'a> {
             .get(&(self.owner, node.syntax().range().start))
         {
             payload.push(u32::from(callee));
-            return flags | RENDER_COMPONENT;
+            return flags | ROM_NODE_COMPONENT;
         }
 
         let mut values = BTreeMap::new();
@@ -1042,28 +1049,28 @@ impl<'a> Tree<'a> {
         let bits = |name: &str| dag_expr(self.checked, get(name)).and_then(scalar);
         let variant = |property, name: &str| bits(property) == Some(blake3_64(name.as_bytes()));
         if variant("overflow", "clip") || variant("overflow_x", "clip") {
-            flags |= RENDER_CLIP_X;
+            flags |= ROM_NODE_CLIP_X;
         }
         if variant("overflow", "clip") || variant("overflow_y", "clip") {
-            flags |= RENDER_CLIP_Y;
+            flags |= ROM_NODE_CLIP_Y;
         }
         if variant("sampling", "nearest") {
-            flags |= RENDER_NEAREST;
+            flags |= ROM_NODE_NEAREST;
         }
         if variant("direction", "rtl") {
-            flags |= RENDER_RTL;
+            flags |= ROM_NODE_RTL;
         }
         if variant("hit", "none") {
-            flags |= RENDER_NO_HIT;
+            flags |= ROM_NODE_NO_HIT;
         }
         if variant("a11y", "decorative") {
-            flags |= RENDER_DECORATIVE;
+            flags |= ROM_NODE_DECORATIVE;
         }
         if variant("display", "contents") {
-            flags |= RENDER_CONTENTS;
+            flags |= ROM_NODE_CONTENTS;
         }
         if variant("display", "none") || bits("visible") == Some(0) {
-            flags |= RENDER_HIDDEN;
+            flags |= ROM_NODE_HIDDEN;
         }
 
         if matches!(symbol.as_str(), "text" | "rich_text") {
@@ -1072,9 +1079,9 @@ impl<'a> Tree<'a> {
                 .map(get)
                 .find(|&dag| dag != NO_DAG)
                 .unwrap_or(NO_DAG);
-            flags |= RENDER_TEXT;
+            flags |= ROM_NODE_TEXT;
             if bits("truncate") == Some(1) {
-                flags |= RENDER_TRUNCATE;
+                flags |= ROM_NODE_TRUNCATE;
             }
             let max_lines = bits("max_lines")
                 .and_then(|bits| u16::try_from(bits).ok())
@@ -1093,41 +1100,21 @@ impl<'a> Tree<'a> {
     }
 }
 
-fn hash_syntax(node: &SyntaxNode, hash: &mut Blake3Hasher) {
+fn hash_syntax(node: &SyntaxNode, hash: &mut Blake3Hasher) -> Result<(), LoadError> {
     for child in node.children_with_tokens() {
         match child {
-            fret_syntax::SyntaxElement::Node(node) => hash_syntax(&node, hash),
+            fret_syntax::SyntaxElement::Node(node) => hash_syntax(&node, hash)?,
             fret_syntax::SyntaxElement::Token(token) if !token.kind().is_trivia() => {
-                hash.update(&(token.kind() as u16).to_le_bytes());
+                let tag = hash_token_tag(token.kind()).ok_or(INVALID)?;
+                hash.update(&tag.to_le_bytes());
                 hash.update(&(token.text().len() as u32).to_le_bytes());
                 hash.update(token.text().as_bytes());
             }
             _ => (),
         }
     }
+    Ok(())
 }
-
-const RENDER_COMPONENT: u16 = 1 << 0;
-const RENDER_TEXT: u16 = 1 << 1;
-const RENDER_SECRET: u16 = 1 << 2;
-const RENDER_CLIP_X: u16 = 1 << 3;
-const RENDER_CLIP_Y: u16 = 1 << 4;
-const RENDER_TRUNCATE: u16 = 1 << 5;
-const RENDER_NEAREST: u16 = 1 << 6;
-const RENDER_RTL: u16 = 1 << 7;
-const RENDER_NO_HIT: u16 = 1 << 8;
-const RENDER_DECORATIVE: u16 = 1 << 9;
-const RENDER_CONTENTS: u16 = 1 << 10;
-const RENDER_HIDDEN: u16 = 1 << 11;
-// Fixed text measurement and zero scrollable overflow, including empty text.
-const RENDER_CONSTANT_GEOMETRY: u16 = 1 << 12;
-// Both baselines come only from the primary font's static metrics.
-const RENDER_STATIC_BASELINE: u16 = 1 << 13;
-const RENDER_LOCKED_SECRET_TEXT: u16 = RENDER_SECRET
-    | RENDER_CLIP_X
-    | RENDER_CLIP_Y
-    | RENDER_CONSTANT_GEOMETRY
-    | RENDER_STATIC_BASELINE;
 
 fn param_flags(param: ast::Param) -> u16 {
     let mode = match param.mode() {
@@ -1198,13 +1185,6 @@ fn node_symbol(node: &SyntaxNode) -> Option<String> {
         })
 }
 
-const MOTION_EXIT: u16 = 1 << 0;
-const MOTION_INFINITE: u16 = 1 << 1;
-const MOTION_KEEP: u16 = 1 << 2;
-const MOTION_ENTER: u16 = 1 << 3;
-const MOTION_TRANSITION: u16 = 1 << 8;
-const MOTION_CHOREOGRAPHY: u16 = 1 << 9;
-
 struct Track {
     duration: f32,
     delay: f32,
@@ -1261,7 +1241,7 @@ fn motion(
                 _ => continue,
             };
             if transition {
-                track.flags |= MOTION_TRANSITION;
+                track.flags |= ROM_MOTION_TRANSITION;
             }
             if let Some(timing) = motion_timing(program, module, &directive) {
                 track.duration = timing.duration_ms;
@@ -1307,7 +1287,7 @@ fn motion(
                 }
             }
         } else if let Some(t) = ast::Track::cast(child) {
-            track.flags |= MOTION_CHOREOGRAPHY;
+            track.flags |= ROM_MOTION_CHOREOGRAPHY;
             if let Some(frames) = t.frames() {
                 track.frames = frame_owner(program, checked, module, &frames)?;
                 let frame = checked
@@ -1316,7 +1296,7 @@ fn motion(
                     .ok_or(INVALID)?;
                 track.key = blake3_64(frame.name.as_bytes());
             } else if let Some(property) = t.property().and_then(|key| key.identifier()) {
-                track.flags |= MOTION_TRANSITION;
+                track.flags |= ROM_MOTION_TRANSITION;
                 track.key = blake3_64(format!(".{}", property.text()).as_bytes());
             }
             for field in t.fields() {
@@ -1340,9 +1320,9 @@ fn motion(
                 track.duration,
                 track.delay,
                 track.iterations,
-                track.flags & MOTION_EXIT != 0,
-                track.flags & MOTION_INFINITE != 0,
-                track.flags & MOTION_KEEP != 0,
+                track.flags & ROM_MOTION_EXIT != 0,
+                track.flags & ROM_MOTION_INFINITE != 0,
+                track.flags & ROM_MOTION_KEEP != 0,
             )?;
         }
         out.push(track);
@@ -1382,15 +1362,15 @@ struct MotionFlags {
 impl MotionFlags {
     fn bits(&self) -> u16 {
         let fill = self.fill.unwrap_or(match self.phase {
-            MOTION_ENTER => 2,
-            MOTION_EXIT => 1,
+            ROM_MOTION_ENTER => 2,
+            ROM_MOTION_EXIT => 1,
             _ => 0,
         });
         self.phase
-            | (fill << 4)
-            | (self.direction << 6)
-            | (u16::from(self.infinite) * MOTION_INFINITE)
-            | (u16::from(self.keep) * MOTION_KEEP)
+            | (fill << ROM_MOTION_FILL_SHIFT)
+            | (self.direction << ROM_MOTION_DIRECTION_SHIFT)
+            | (u16::from(self.infinite) * ROM_MOTION_INFINITE)
+            | (u16::from(self.keep) * ROM_MOTION_KEEP)
     }
 }
 
@@ -1481,8 +1461,8 @@ fn motion_field(
         }
         "phase" => {
             flags.phase = match member {
-                Some("enter") => MOTION_ENTER,
-                Some("exit") => MOTION_EXIT,
+                Some("enter") => ROM_MOTION_ENTER,
+                Some("exit") => ROM_MOTION_EXIT,
                 _ => 0,
             }
         }

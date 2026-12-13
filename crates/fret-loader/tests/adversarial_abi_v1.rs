@@ -48,6 +48,9 @@ const TY_AUTH_EVENT: u16 = 50;
 const TY_SEC_LIST_INT: u16 = 51;
 const TY_SEC_OPT_LIST_INT: u16 = 52;
 const TY_SEC_OPT_LIST_RICH_SPAN: u16 = 53;
+const TY_GRADIENT_STOP: u16 = 54;
+const TY_GRADIENT_STOPS: u16 = 55;
+const TY_CENTER: u16 = 56;
 
 fn fixture_unwrap_secret(ty: u16) -> Option<u16> {
     if (ty & NULLABLE_TYPE_BIT) != 0 {
@@ -80,7 +83,10 @@ fn fixture_nominal_kind(ty: u16) -> Option<NominalTypeKind> {
     }
     match ty {
         TY_POINT | TY_ACCOUNT => Some(NominalTypeKind::Struct),
-        TY_LIST_RICH_SPAN | TY_LIST_SEC_RICH_SPAN | TY_LIST_INT => Some(NominalTypeKind::List),
+        TY_LIST_RICH_SPAN | TY_LIST_SEC_RICH_SPAN | TY_LIST_INT | TY_GRADIENT_STOPS => {
+            Some(NominalTypeKind::List)
+        }
+        TY_GRADIENT_STOP | TY_CENTER => Some(NominalTypeKind::Tuple),
         TY_AUTH_EVENT => Some(NominalTypeKind::Enum),
         TY_SEC_STRING
         | TY_SEC_POINT
@@ -104,7 +110,8 @@ fn fixture_nominal_kind(ty: u16) -> Option<NominalTypeKind> {
 
 fn fixture_nominal_taint(base_ty: u16) -> Option<u8> {
     match base_ty {
-        TY_POINT | TY_LIST_RICH_SPAN | TY_LIST_INT => Some(TAINT_PUBLIC),
+        TY_POINT | TY_LIST_RICH_SPAN | TY_LIST_INT | TY_GRADIENT_STOP | TY_GRADIENT_STOPS
+        | TY_CENTER => Some(TAINT_PUBLIC),
         TY_ACCOUNT | TY_LIST_SEC_RICH_SPAN | TY_AUTH_EVENT => Some(TAINT_CONTAINS_SECRET),
         TY_SEC_STRING
         | TY_SEC_POINT
@@ -143,25 +150,45 @@ fn fixture_coarse_ty(ty: u16) -> Option<u8> {
     }
 }
 
-fn fixture_source_ty(opcode: u8, arg_a: u16, arg_b: u16) -> Option<u16> {
+fn fixture_source_ty(opcode: u8, arg_a: u16, _arg_b: u16) -> Option<u16> {
     match opcode {
-        OP_LOAD_EXTERN | OP_LOAD_PARAM => Some(arg_a),
-        OP_MAKE_COMPOSITE => match (arg_a, arg_b) {
-            (
-                TY_POINT | TY_ACCOUNT | TY_LIST_RICH_SPAN | TY_LIST_SEC_RICH_SPAN | TY_LIST_INT,
-                0,
-            ) => Some(arg_a),
-            (TY_AUTH_EVENT, 300) => Some(TY_AUTH_EVENT),
-            _ => None,
-        },
+        OP_CONST_SCALAR | OP_LOAD_EXTERN | OP_LOAD_PARAM => Some(arg_a),
         _ => None,
     }
 }
 
-fn fixture_child_ty(opcode: u8, obj_ty: u16, arg_b: u16, arg_c: u16) -> Option<u16> {
-    match opcode {
-        OP_FIELD_OR_TUPLE_GET | OP_MAKE_COMPOSITE => match (obj_ty, arg_b) {
-            (TY_POINT, 0) | (TY_POINT, 1) => Some(TY_NUMBER_ID),
+struct FixtureTypes;
+
+impl DagTypeTable for FixtureTypes {
+    fn kind(&self, ty: u16) -> Option<NominalTypeKind> {
+        fixture_nominal_kind(ty)
+    }
+
+    fn inherent(&self, ty: u16) -> Option<u8> {
+        fixture_nominal_taint(ty)
+    }
+
+    fn coarse(&self, ty: u16) -> Option<u8> {
+        fixture_coarse_ty(ty)
+    }
+
+    fn slot_count(&self, ty: u16) -> Option<u16> {
+        match ty {
+            TY_POINT | TY_GRADIENT_STOP | TY_CENTER => Some(2),
+            TY_ACCOUNT => Some(4),
+            TY_AUTH_EVENT => Some(302),
+            _ => (self.kind(ty)? == NominalTypeKind::List).then_some(1),
+        }
+    }
+
+    fn child(&self, ty: u16, slot: u16) -> Option<u16> {
+        if slot == 0
+            && let Some(inner) = fixture_unwrap_secret(ty)
+        {
+            return Some(inner);
+        }
+        match (ty, slot) {
+            (TY_POINT, 0 | 1) => Some(TY_NUMBER_ID),
             (TY_ACCOUNT, 0) => Some(TY_STRING_ID),
             (TY_ACCOUNT, 1) => Some(TY_SEC_STRING),
             (TY_ACCOUNT, 2) => Some(TY_STRING_ID | NULLABLE_TYPE_BIT),
@@ -169,66 +196,17 @@ fn fixture_child_ty(opcode: u8, obj_ty: u16, arg_b: u16, arg_c: u16) -> Option<u
             (TY_LIST_RICH_SPAN, _) => Some(TY_RICH_SPAN_ID),
             (TY_LIST_SEC_RICH_SPAN, _) => Some(TY_SEC_RICH_SPAN),
             (TY_LIST_INT, _) => Some(TY_INT_ID),
+            (TY_AUTH_EVENT, 0 | 301) => Some(TY_STRING_ID),
+            (TY_AUTH_EVENT, 1) => Some(TY_SEC_STRING),
+            (TY_GRADIENT_STOPS, 0) => Some(TY_GRADIENT_STOP),
+            (TY_GRADIENT_STOP, 0) => Some(TY_COLOR_ID),
+            (TY_GRADIENT_STOP, 1) | (TY_CENTER, 0 | 1) => Some(TY_RATIO_ID),
             _ => None,
-        },
-        OP_VARIANT_PAYLOAD_GET => match (obj_ty, arg_b, arg_c) {
-            (TY_AUTH_EVENT, 0, 0) => Some(TY_STRING_ID),
-            (TY_AUTH_EVENT, 1, 0) => Some(TY_SEC_STRING),
-            (TY_AUTH_EVENT, 301, 0) => Some(TY_STRING_ID),
-            _ => None,
-        },
-        OP_IS_VARIANT => match (obj_ty, arg_b) {
-            (TY_AUTH_EVENT, 0 | 1 | 300 | 301) => Some(TY_BOOL_ID),
-            _ => None,
-        },
-        OP_LIST_LEN => match obj_ty {
-            TY_LIST_RICH_SPAN | TY_LIST_SEC_RICH_SPAN | TY_LIST_INT => Some(TY_INT_ID),
-            // Intentionally permissive so tests prove verifier blocks TY_SEC_OPT_LIST_INT:
-            TY_SEC_LIST_INT | TY_SEC_OPT_LIST_INT => Some(TY_SEC_INT),
-            _ => None,
-        },
-        OP_INDEX_LIST => match obj_ty {
-            TY_LIST_RICH_SPAN => Some(TY_RICH_SPAN_ID),
-            TY_LIST_SEC_RICH_SPAN => Some(TY_SEC_RICH_SPAN),
-            TY_LIST_INT => Some(TY_INT_ID),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn fixture_infer(
-    opcode: u8,
-    out_coarse: u8,
-    out_nullable: bool,
-    ty_a: Option<u16>,
-    _ty_b: Option<u16>,
-    _ty_c: Option<u16>,
-    arg_a: u16,
-    _arg_b: u16,
-    _arg_c: u16,
-) -> Option<u16> {
-    match opcode {
-        OP_CONST_SCALAR => Some(arg_a),
-        OP_EQ_NE_CMP => Some(TY_SEC_BOOL),
-        OP_RICH_SPAN => Some(TY_SEC_RICH_SPAN),
-        OP_BUILD_RICH_TEXT => Some(TY_SEC_RICH_TEXT),
-        OP_FORMAT => Some(TY_SEC_STRING),
-        OP_PURE_ARITH => {
-            if out_coarse == 2 && !out_nullable {
-                if ty_a == Some(TY_SEC_NUMBER) || ty_a == Some(TY_SEC_OPT_NUMBER) {
-                    Some(TY_SEC_NUMBER)
-                } else {
-                    Some(TY_NUMBER_ID)
-                }
-            } else if out_coarse == 14 {
-                Some(TY_ACCOUNT)
-            } else {
-                Some(TY_SEC_NUMBER)
-            }
         }
-        _ => None,
+    }
+
+    fn secret_of(&self, inner: u16) -> Option<u16> {
+        (TY_POINT..=TY_SEC_OPT_LIST_RICH_SPAN).find(|&ty| fixture_unwrap_secret(ty) == Some(inner))
     }
 }
 
@@ -274,19 +252,200 @@ fn run_app_dag(ops: &[[u8; 8]], exp_ty: u16, exp_taint: u8) -> Result<(), LoadEr
     }
     verify_single_flat_expr_dag(
         &raw,
-        BundleRole::App,
-        DagOwnerKind::AppComponent,
-        false,
-        exp_ty,
-        exp_taint,
-        fixture_coarse_ty,
-        fixture_nominal_kind,
-        fixture_nominal_taint,
-        fixture_unwrap_secret,
+        DagVerification {
+            role: BundleRole::App,
+            owner_kind: DagOwnerKind::AppComponent,
+            allow_mod_hdr_headroom: false,
+            expected_result_ty_id: exp_ty,
+            expected_result_taint: exp_taint,
+        },
+        &FixtureTypes,
         fixture_source_ty,
-        fixture_child_ty,
-        fixture_infer,
+        |_, _, _, _| None,
     )
+    .map(|_| ())
+}
+
+#[test]
+fn scalar_modes_are_checked_by_the_standalone_verifier() {
+    let check = |opcode, inputs: &[u16], [b, c]: [u16; 2], result| {
+        // Start the operands at register 1 so the third register is numbered 3.
+        let mut ops = vec![enc_op(
+            OP_LOAD_EXTERN,
+            false,
+            false,
+            false,
+            TY_BOOL_ID,
+            TY_BOOL_ID,
+            0,
+            0,
+        )];
+        ops.extend(
+            inputs
+                .iter()
+                .map(|&ty| enc_op(OP_LOAD_EXTERN, false, false, false, ty, ty, 0, 0)),
+        );
+        ops.push(enc_op(
+            opcode,
+            true,
+            inputs.len() >= 2,
+            inputs.len() == 3,
+            result,
+            1,
+            b,
+            c,
+        ));
+        run_app_dag(&ops, result, TAINT_PUBLIC)
+    };
+    let invalid = Err(LoadError::InvalidExprDagTopology);
+    for (opcode, inputs, args, result, expected) in [
+        (
+            OP_PURE_ARITH,
+            &[TY_INT_ID, TY_INT_ID][..],
+            [2, ARITH_ADD],
+            TY_INT_ID,
+            Ok(()),
+        ),
+        (
+            OP_PURE_ARITH,
+            &[TY_INT_ID, TY_INT_ID],
+            [2, ARITH_ADD],
+            TY_U64_ID,
+            invalid,
+        ),
+        (
+            OP_PURE_ARITH,
+            &[TY_NUMBER_ID],
+            [0, ARITH_NEG],
+            TY_NUMBER_ID,
+            Ok(()),
+        ),
+        (
+            OP_PURE_ARITH,
+            &[TY_NUMBER_ID],
+            [1, ARITH_NEG],
+            TY_NUMBER_ID,
+            invalid,
+        ),
+        (
+            OP_PURE_ARITH,
+            &[TY_NUMBER_ID],
+            [0, ARITH_ADD],
+            TY_NUMBER_ID,
+            invalid,
+        ),
+        (
+            OP_PURE_ARITH,
+            &[TY_BOOL_ID, TY_BOOL_ID],
+            [2, 11],
+            TY_BOOL_ID,
+            invalid,
+        ),
+        (
+            OP_PURE_ARITH,
+            &[TY_BOOL_ID, TY_BOOL_ID],
+            [2, 12],
+            TY_BOOL_ID,
+            invalid,
+        ),
+        (
+            OP_PURE_ARITH,
+            &[TY_NUMBER_ID],
+            [0, ARITH_SIZE_MODE_BASE + SIZE_FR],
+            TY_SIZE_SPEC_ID,
+            Ok(()),
+        ),
+        (
+            OP_PURE_ARITH,
+            &[TY_NUMBER_ID],
+            [0, ARITH_SIZE_MODE_END + 1],
+            TY_SIZE_SPEC_ID,
+            invalid,
+        ),
+        (
+            OP_PURE_CLAMP,
+            &[TY_INT_ID, TY_INT_ID, TY_INT_ID],
+            [2, 3],
+            TY_INT_ID,
+            Ok(()),
+        ),
+        (
+            OP_PURE_CLAMP,
+            &[TY_INT_ID, TY_INT_ID],
+            [2, ARITH_ADD],
+            TY_INT_ID,
+            invalid,
+        ),
+        (
+            OP_PURE_COLOR_OP,
+            &[TY_COLOR_ID, TY_COLOR_ID, TY_RATIO_ID],
+            [2, 3],
+            TY_COLOR_ID,
+            Ok(()),
+        ),
+        (
+            OP_PURE_COLOR_OP,
+            &[TY_NUMBER_ID, TY_NUMBER_ID, TY_ANGLE_ID],
+            [2, 3],
+            TY_COLOR_ID,
+            Ok(()),
+        ),
+        (
+            OP_PURE_COLOR_OP,
+            &[TY_COLOR_ID, TY_COLOR_ID],
+            [2, COLOR_MIX],
+            TY_COLOR_ID,
+            invalid,
+        ),
+        (
+            OP_BUILD_GRADIENT,
+            &[TY_GRADIENT_STOPS, TY_ANGLE_ID, TY_CENTER],
+            [2, 3],
+            TY_GRADIENT_ID,
+            Ok(()),
+        ),
+        (
+            OP_BUILD_GRADIENT,
+            &[TY_GRADIENT_STOPS, TY_ANGLE_ID, TY_BOOL_ID],
+            [2, 3],
+            TY_GRADIENT_ID,
+            invalid,
+        ),
+        (
+            OP_BUILD_GRADIENT,
+            &[TY_GRADIENT_STOPS],
+            [0, GRADIENT_RADIAL],
+            TY_GRADIENT_ID,
+            Ok(()),
+        ),
+        (
+            OP_BUILD_GRADIENT,
+            &[TY_GRADIENT_STOPS],
+            [0, 3],
+            TY_GRADIENT_ID,
+            invalid,
+        ),
+        (
+            OP_CONSTRUCT_SIZE,
+            &[TY_INT_ID, TY_TRACK_SIZE_ID],
+            [2, SIZE_REPEAT],
+            TY_TRACK_SIZE_ID,
+            Ok(()),
+        ),
+        (
+            OP_CONSTRUCT_SIZE,
+            &[TY_INT_ID, TY_SIZE_SPEC_ID],
+            [2, SIZE_REPEAT],
+            TY_TRACK_SIZE_ID,
+            invalid,
+        ),
+    ] {
+        assert_eq!(
+            check(opcode, inputs, args, result),
+            expected,
+            "{opcode:#04x}, {inputs:?}, {args:?}, {result}"
+        );
+    }
 }
 
 #[test]
@@ -784,7 +943,16 @@ fn p0_2_make_composite_laundering_blocked_and_scalar_fallback() {
                     0,
                     0
                 ),
-                enc_op(OP_PURE_ARITH, true, false, false, TY_ACCOUNT, 0, 0, 0),
+                enc_op(
+                    OP_PURE_ARITH,
+                    true,
+                    false,
+                    false,
+                    TY_ACCOUNT,
+                    0,
+                    0,
+                    ARITH_NEG
+                ),
             ],
             TY_ACCOUNT,
             TAINT_CONTAINS_SECRET,
@@ -1238,7 +1406,16 @@ fn abi_f2_secret_inner_nullable_blocked_in_arith_and_list_len() {
                     0,
                     0
                 ),
-                enc_op(OP_PURE_ARITH, true, false, false, TY_SEC_NUMBER, 0, 0, 0),
+                enc_op(
+                    OP_PURE_ARITH,
+                    true,
+                    false,
+                    false,
+                    TY_SEC_NUMBER,
+                    0,
+                    0,
+                    ARITH_NEG
+                ),
             ],
             TY_SEC_NUMBER,
             TAINT_OUTER_SECRET,
@@ -1280,7 +1457,16 @@ fn abi_f2_secret_inner_nullable_blocked_in_arith_and_list_len() {
                     0,
                     0
                 ),
-                enc_op(OP_PURE_ARITH, true, false, false, TY_SEC_NUMBER, 0, 0, 0),
+                enc_op(
+                    OP_PURE_ARITH,
+                    true,
+                    false,
+                    false,
+                    TY_SEC_NUMBER,
+                    0,
+                    0,
+                    ARITH_NEG
+                ),
             ],
             TY_SEC_NUMBER,
             TAINT_OUTER_SECRET,

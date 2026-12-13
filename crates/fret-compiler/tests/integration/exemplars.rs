@@ -4,19 +4,16 @@ use fret_compiler::{
     blake3_128_domain,
 };
 use fret_loader::{
-    ACTION_FLAG_HAS_SECRET_FIELD, BundleRole, DagOwnerKind, EntryPortKind, FIRST_NOMINAL_TYPE_ID,
-    FMT_PRECISION_FLAG, FRETPAK_ENTRY_LEN, FRETPAK_HEADER_LEN, LoadError, MountProfile,
-    NULLABLE_TYPE_BIT, NominalTypeHeader, NominalTypeKind, OP_BRANCH_FALSE, OP_BUILD_GRADIENT,
-    OP_BUILD_RICH_TEXT, OP_CONST_COLOR, OP_CONST_SCALAR, OP_CONSTRUCT_SIZE, OP_EQ_NE_CMP,
-    OP_FIELD_OR_TUPLE_GET, OP_FORMAT, OP_IS_VARIANT, OP_LIST_LEN, OP_LOAD_I18N, OP_LOAD_TOKEN,
-    OP_MAKE_COMPOSITE, OP_PHI_MERGE, OP_PURE_ARITH, OP_PURE_CLAMP, OP_PURE_COLOR_OP, OP_RICH_SPAN,
-    OP_VARIANT_PAYLOAD_GET, OP_WRAP_SECRET, SafeBytes, SectionKind, StaticAdmissionSummary,
-    TAINT_CONTAINS_SECRET, TAINT_OUTER_SECRET, TAINT_PUBLIC, TY_ANGLE_ID, TY_BOOL_ID, TY_COLOR_ID,
-    TY_DURATION_ID, TY_GRADIENT_ID, TY_INT_ID, TY_LENGTH_ID, TY_NUMBER_ID, TY_RATIO_ID,
-    TY_RICH_SPAN_ID, TY_RICH_TEXT_ID, TY_SIZE_SPEC_ID, TY_STRING_ID, TY_U64_ID, builtin_coarse_ty,
-    check_mod_admission_and_semver, taint_of_type_id, verify_flat_expr_dag_directory,
-    verify_fretpak_envelope, verify_single_flat_expr_dag, verify_static_rgba_slot,
-    verify_type_table,
+    ACTION_FLAG_HAS_SECRET_FIELD, BundleRole, DagOwnerKind, DagTypeTable, DagVerification,
+    EntryPortKind, FIRST_NOMINAL_TYPE_ID, FMT_PRECISION_FLAG, FRETPAK_ENTRY_LEN,
+    FRETPAK_HEADER_LEN, LoadError, MountProfile, NULLABLE_TYPE_BIT, NominalTypeHeader,
+    NominalTypeKind, OP_BRANCH_FALSE, OP_BUILD_RICH_TEXT, OP_CONST_COLOR, OP_CONST_SCALAR,
+    OP_FIELD_OR_TUPLE_GET, OP_FORMAT, OP_LOAD_I18N, OP_LOAD_TOKEN, OP_PHI_MERGE, OP_PURE_COLOR_OP,
+    OP_WRAP_SECRET, RomRecordTag, SafeBytes, SectionKind, StaticAdmissionSummary,
+    TAINT_CONTAINS_SECRET, TAINT_OUTER_SECRET, TAINT_PUBLIC, TY_BOOL_ID, TY_COLOR_ID, TY_INT_ID,
+    TY_STRING_ID, TY_U64_ID, builtin_coarse_ty, check_mod_admission_and_semver, taint_of_type_id,
+    verify_flat_expr_dag_directory, verify_fretpak_envelope, verify_single_flat_expr_dag,
+    verify_static_rgba_slot, verify_type_table,
 };
 use fret_syntax::ast::{AstNode, Module};
 
@@ -504,44 +501,38 @@ impl<'a> TypeTable<'a> {
             self.header(id).map(|nominal| nominal.declared_taint)
         })
     }
+}
 
-    fn child(&self, opcode: u8, ty: u16, index: u16, field: u16) -> Option<u16> {
-        if opcode == OP_LIST_LEN {
-            return if self.unwrap_secret(ty).is_some() {
-                self.secret_of(TY_INT_ID)
-            } else {
-                Some(TY_INT_ID)
-            };
-        }
+impl DagTypeTable for TypeTable<'_> {
+    fn kind(&self, ty: u16) -> Option<NominalTypeKind> {
+        Some(self.header(ty)?.kind)
+    }
+
+    fn inherent(&self, ty: u16) -> Option<u8> {
+        Some(self.header(ty)?.declared_taint)
+    }
+
+    fn coarse(&self, ty: u16) -> Option<u8> {
+        Self::coarse(self, ty)
+    }
+
+    fn slot_count(&self, ty: u16) -> Option<u16> {
+        Some(self.header(ty)?.child_count)
+    }
+
+    fn child(&self, ty: u16, slot: u16) -> Option<u16> {
         let nominal = self.header(ty)?;
         let index = if nominal.kind == NominalTypeKind::List {
             0
         } else {
-            usize::from(index)
+            usize::from(slot)
         };
         let child = *self.children_of(nominal).get(index)?;
-        match opcode {
-            OP_IS_VARIANT if nominal.kind == NominalTypeKind::Enum => Some(child),
-            OP_VARIANT_PAYLOAD_GET if self.is_unit_variant(nominal, index) => None,
-            OP_VARIANT_PAYLOAD_GET if field != 0 => self
-                .children_of(self.header(child)?)
-                .get(usize::from(field - 1))
-                .copied(),
-            _ => Some(child),
-        }
+        (!self.is_unit_variant(nominal, index)).then_some(child)
     }
 
-    fn empty_composite(&self, ty: u16, variant: u16) -> Option<u16> {
-        let nominal = self.header(ty)?;
-        match nominal.kind {
-            NominalTypeKind::Enum => (variant < nominal.child_count
-                && self.is_unit_variant(nominal, usize::from(variant)))
-            .then_some(ty),
-            NominalTypeKind::Struct | NominalTypeKind::Tuple | NominalTypeKind::List => {
-                (variant == 0).then_some(ty)
-            }
-            NominalTypeKind::SecretWrap => None,
-        }
+    fn secret_of(&self, inner: u16) -> Option<u16> {
+        Self::secret_of(self, inner)
     }
 }
 
@@ -726,26 +717,19 @@ fn verify_dags<'a>(bundle: &Bundle<'a>, types: &TypeTable<'_>) -> Vec<Dag<'a>> {
             };
             verify_single_flat_expr_dag(
                 raw_ops,
-                role,
-                owner,
-                MountProfile::default().allow_mod_hdr_headroom,
-                result,
-                result_taint,
-                |ty| types.coarse(ty),
-                |ty| types.header(ty).map(|header| header.kind),
-                |ty| types.header(ty).map(|header| header.declared_taint),
-                |ty| types.unwrap_secret(ty),
+                DagVerification {
+                    role,
+                    owner_kind: owner,
+                    allow_mod_hdr_headroom: MountProfile::default().allow_mod_hdr_headroom,
+                    expected_result_ty_id: result,
+                    expected_result_taint: result_taint,
+                },
+                types,
                 |opcode, a, b| match opcode {
-                    OP_CONST_COLOR => const_ty(a, true),
-                    OP_MAKE_COMPOSITE => types.empty_composite(a, b),
+                    OP_CONST_COLOR | OP_CONST_SCALAR => const_ty(a, opcode == OP_CONST_COLOR),
                     _ => pools.source_ty(index, opcode, a, b),
                 },
-                |opcode, ty, a, b| types.child(opcode, ty, a, b),
-                |opcode, _, _, a, b, c, arg_a, _, arg_c| match opcode {
-                    OP_CONST_SCALAR => const_ty(arg_a, false),
-                    OP_LOAD_I18N => pools.source_ty(index, opcode, arg_a, 0),
-                    _ => infer_fixture_opcode(types, opcode, [a, b, c], arg_c),
-                },
+                |id, _, _, _| pools.source_ty(index, OP_LOAD_I18N, id, 0),
             )
             .unwrap_or_else(|error| {
                 panic!("{role:?} {owner:?} DAG {index} (TypeId {result}): {error}\n{raw_ops:02x?}")
@@ -756,65 +740,6 @@ fn verify_dags<'a>(bundle: &Bundle<'a>, types: &TypeTable<'_>) -> Vec<Dag<'a>> {
             }
         })
         .collect()
-}
-
-fn infer_fixture_opcode(
-    types: &TypeTable<'_>,
-    opcode: u8,
-    operands: [Option<u16>; 3],
-    mode: u16,
-) -> Option<u16> {
-    let public_types = operands.map(|ty| ty.map(|ty| types.unwrap_secret(ty).unwrap_or(ty)));
-    let result = match opcode {
-        OP_EQ_NE_CMP => TY_BOOL_ID,
-        OP_FORMAT => TY_STRING_ID,
-        OP_RICH_SPAN => TY_RICH_SPAN_ID,
-        OP_BUILD_RICH_TEXT => TY_RICH_TEXT_ID,
-        OP_BUILD_GRADIENT => TY_GRADIENT_ID,
-        OP_PURE_COLOR_OP => TY_COLOR_ID,
-        OP_PURE_CLAMP => public_types[0]?,
-        // The fixtures use axis sizing via `fr` and `clamp`, with no grid track expressions.
-        OP_CONSTRUCT_SIZE => TY_SIZE_SPEC_ID,
-        OP_PURE_ARITH => infer_fixture_arithmetic(public_types, mode)?,
-        _ => return None,
-    };
-    let secret = operands
-        .into_iter()
-        .flatten()
-        .any(|ty| types.taint(ty).is_some_and(|taint| taint != TAINT_PUBLIC));
-    if secret {
-        types.secret_of(result)
-    } else {
-        Some(result)
-    }
-}
-
-fn infer_fixture_arithmetic(operands: [Option<u16>; 3], mode: u16) -> Option<u16> {
-    let numeric = |ty| matches!(ty, TY_INT_ID | TY_NUMBER_ID | TY_RATIO_ID);
-    let dimension = |ty| matches!(ty, TY_LENGTH_ID | TY_ANGLE_ID | TY_DURATION_ID);
-    match (operands, mode) {
-        ([Some(TY_BOOL_ID), None, None], 6) => Some(TY_BOOL_ID), // logical not
-        ([Some(ty), None, None], 5) if numeric(ty) || dimension(ty) => {
-            Some(if ty == TY_RATIO_ID { TY_NUMBER_ID } else { ty })
-        }
-        ([Some(ty), None, None], 13) if numeric(ty) => Some(TY_RATIO_ID),
-        ([Some(ty), None, None], 23) if numeric(ty) => Some(TY_NUMBER_ID),
-        ([Some(TY_LENGTH_ID), None, None], 26) => Some(TY_SIZE_SPEC_ID),
-        ([Some(a), Some(b), None], 7..=10) if (numeric(a) && numeric(b)) || a == b => {
-            Some(TY_BOOL_ID)
-        }
-        ([Some(a), Some(b), None], 0..=4) if numeric(a) && numeric(b) => {
-            Some(if a == TY_INT_ID && b == TY_INT_ID && mode != 3 {
-                TY_INT_ID
-            } else {
-                TY_NUMBER_ID
-            })
-        }
-        ([Some(a), Some(b), None], 0..=1) if a == b && dimension(a) => Some(a),
-        ([Some(a), Some(b), None], 2..=3) if dimension(a) && numeric(b) => Some(a),
-        ([Some(a), Some(b), None], 2) if numeric(a) && dimension(b) => Some(b),
-        _ => None,
-    }
 }
 
 #[test]
@@ -1002,7 +927,7 @@ impl<'a> SkinLut<'a> {
                 let refs = usize::from(bytes.u16_le(offset + 2).unwrap());
                 let words = usize::from(bytes.u16_le(offset + 18).unwrap());
                 offset += 20 + refs * 4;
-                if kind == fret_syntax::SyntaxKind::WhenBlock as u16 {
+                if kind == RomRecordTag::WhenBlock as u16 {
                     assert_eq!(words, 1);
                     guards.push(bytes.u32_le(offset).unwrap());
                 }

@@ -3,8 +3,8 @@ use fret_compiler::{
     compile_package,
 };
 use fret_loader::{
-    MountProfile, SafeBytes, SectionKind, TAINT_CONTAINS_SECRET, TAINT_OUTER_SECRET, TAINT_PUBLIC,
-    verify_fretb_envelope,
+    MountProfile, RomRecordTag, SafeBytes, SectionKind, TAINT_CONTAINS_SECRET, TAINT_OUTER_SECRET,
+    TAINT_PUBLIC, verify_fretb_envelope,
 };
 
 fn check(body: &str, lints: &str) -> CompileOutput {
@@ -247,7 +247,7 @@ export component Input(value: Secret<String>, ...root: Props<Layout>) wraps head
     let mut offset = 32;
     let mut nodes = Vec::new();
     for _ in 0..node_count {
-        if rom.u16_le(offset) == Some(fret_syntax::SyntaxKind::Node as u16) {
+        if rom.u16_le(offset) == Some(RomRecordTag::Node as u16) {
             nodes.push(rom.u16_le(offset + 16).unwrap());
         }
         let refs = usize::from(rom.u16_le(offset + 2).unwrap());

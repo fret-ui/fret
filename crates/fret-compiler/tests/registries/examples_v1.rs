@@ -4,11 +4,10 @@ use std::{
 };
 
 use fret_compiler::{CompileOptions, MemoryPackageFs, Severity, compile_package, format_source};
-use fret_loader::{BundleRole, SafeBytes, SectionKind, blake3_128_domain, verify_fretb_envelope};
-use fret_syntax::{
-    SyntaxKind,
-    ast::{AstNode, Component},
+use fret_loader::{
+    BundleRole, RomRecordTag, SafeBytes, SectionKind, blake3_128_domain, verify_fretb_envelope,
 };
+use fret_syntax::ast::{AstNode, Component};
 
 use crate::registry_support::{read_source, repo_root};
 
@@ -77,7 +76,7 @@ fn compiled_components<'a>(bytes: &'a [u8], options: &CompileOptions) -> Vec<&'a
         let records = rom.u32_le(offset + 12).unwrap();
         offset += 16;
         assert_ne!(records, 0, "empty component in TemplateRom");
-        assert_eq!(rom.u16_le(offset), Some(SyntaxKind::Component as u16));
+        assert_eq!(rom.u16_le(offset), Some(RomRecordTag::Component as u16));
 
         let string_entry = 32 + name * 8;
         let start = string_data + strings.u32_le(string_entry).unwrap() as usize;

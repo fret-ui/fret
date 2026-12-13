@@ -12,7 +12,8 @@ use fret_compiler::{
 use fret_loader::{
     BundleRole, CONTROL_WRAP_FLAG_ACCEPTS_SECRET, EXTERN_FLAG_IS_OUTER_SECRET,
     EXTERN_FLAG_READONLY, FIRST_NOMINAL_TYPE_ID, NominalTypeKind, OP_LOAD_EXTERN, OP_LOAD_PARAM,
-    SafeBytes, SectionKind, TAINT_OUTER_SECRET, TY_STRING_ID, verify_flat_expr_dag_directory,
+    ROM_NODE_COMPONENT, RomRecordTag, SafeBytes, SectionKind, TAINT_OUTER_SECRET, TY_STRING_ID,
+    verify_flat_expr_dag_directory,
 };
 use fret_syntax::{
     SyntaxKind,
@@ -467,7 +468,6 @@ fn linked_app_compiles_all_exports_and_preserves_secret_binding() {
     assert_password_editor_binding(&bundle, &rom, root, password.slot_id);
 }
 
-const COMPONENT_CALL: u16 = 1 << 0;
 const SECRET_TEXT_LOCK: u16 = (1 << 2) | (1 << 3) | (1 << 4) | (1 << 12) | (1 << 13);
 
 struct TemplateRom<'a> {
@@ -558,7 +558,8 @@ impl<'a> Template<'a> {
         self.records
             .iter()
             .position(|&record| {
-                record.u16_le(0) == Some(SyntaxKind::Node as u16) && rom.name(record) == Some(name)
+                record.u16_le(0) == Some(RomRecordTag::Node as u16)
+                    && rom.name(record) == Some(name)
             })
             .unwrap_or_else(|| panic!("missing {name} in {}", self.name))
     }
@@ -605,7 +606,7 @@ impl<'a> Template<'a> {
             .children(params)
             .filter(|&id| {
                 let record = self.records[id];
-                record.u16_le(0) == Some(SyntaxKind::Param as u16)
+                record.u16_le(0) == Some(RomRecordTag::Param as u16)
                     && record.u16_le(16).unwrap() & 0b11 != 3
             })
             .enumerate()
@@ -628,8 +629,8 @@ impl<'a> Template<'a> {
 }
 
 fn call_target(record: SafeBytes<'_>) -> Option<u32> {
-    if record.u16_le(0) == Some(SyntaxKind::Node as u16)
-        && record.u16_le(16).unwrap() & COMPONENT_CALL != 0
+    if record.u16_le(0) == Some(RomRecordTag::Node as u16)
+        && record.u16_le(16).unwrap() & ROM_NODE_COMPONENT != 0
     {
         assert_eq!(record.u16_le(18), Some(1));
         return record.u32_le(20 + usize::from(record.u16_le(2).unwrap()) * 4);
@@ -699,7 +700,7 @@ fn assert_password_editor_binding(
     let wrapper = &rom.owners[&call_target(input.records[editor]).unwrap()];
     assert_eq!(wrapper.name, "PasswordEditor");
     assert!(wrapper.records.iter().any(|&record| {
-        record.u16_le(0) == Some(SyntaxKind::WrapsClause as u16)
+        record.u16_le(0) == Some(RomRecordTag::WrapsClause as u16)
             && rom.name(record) == Some("headless::TextInput")
     }));
     let text = wrapper.node(rom, "text_input");

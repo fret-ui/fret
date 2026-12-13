@@ -972,7 +972,12 @@ impl Build<'_> {
     }
 
     #[inline(never)]
-    fn eval_decl(&mut self, index: usize, tag: u16, site: &Site) -> Result<(), BundleError> {
+    fn eval_decl(
+        &mut self,
+        index: usize,
+        tag: fret_loader::RomRecordTag,
+        site: &Site,
+    ) -> Result<(), BundleError> {
         #[cfg(feature = "source")]
         if tag == rom::STATE && site.instance == 0 && self.seeded_entry {
             return Ok(());

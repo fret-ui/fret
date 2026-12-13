@@ -3,9 +3,8 @@
 use std::collections::BTreeMap;
 
 use fret_loader::*;
-use fret_syntax::SyntaxKind;
 
-use super::{CAPACITY, INVALID, dag, rom};
+use super::{CAPACITY, INVALID, rom};
 use crate::typecheck::expr::length_parts;
 
 const BOUNDS: LoadError = LoadError::ModPolicyOrBoundsViolation;
@@ -38,7 +37,7 @@ pub(super) fn derive_min<'a>(
         let header = records.header::<16>()?;
         let tracks = u32_at(header, 4)?;
         for _ in 0..u32_at(header, 0)? {
-            let owner = records.header::<12>()?;
+            let owner = records.header::<ROM_OWNER_HEADER_LEN>()?;
             read_bindings(
                 &mut records,
                 u32_at(owner, 8)?,
@@ -270,7 +269,7 @@ impl<'a> Dags<'a> {
                     OP_BUILD_GRADIENT => &mut minimum.dynamic_gradient_slots,
                     OP_PURE_ARITH
                         if length_bucket
-                            && matches!(mode, dag::ARITH_ADD..=dag::ARITH_DIV)
+                            && matches!(mode, ARITH_ADD..=ARITH_DIV)
                             && flags & 7 == 3 =>
                     {
                         &mut minimum.dynamic_clamp_calc_slots
@@ -351,10 +350,14 @@ fn read_bindings(
     let tree = records.header::<4>()?;
     let mut composite_properties = BTreeMap::new();
     for _ in 0..u32_at(tree, 0)? {
-        let record = records.header::<{ rom::TREE_RECORD_LEN }>()?;
+        let record = records.header::<ROM_TREE_RECORD_LEN>()?;
         let refs = records.take(u32::from(record.u16_le(2).ok_or(INVALID)?), 4)?;
         let words = records.take(u32::from(record.u16_le(18).ok_or(INVALID)?), 4)?;
-        if record.u16_le(0) == Some(SyntaxKind::Property as u16) {
+        let tag = record
+            .u16_le(0)
+            .and_then(RomRecordTag::from_u16)
+            .ok_or(INVALID)?;
+        if tag == RomRecordTag::Property {
             let name = symbols.name(u32_at(record, 8)?)?;
             if matches!(
                 name,
@@ -368,8 +371,8 @@ fn read_bindings(
         }
     }
     for (index, binding) in records
-        .take(count, rom::BINDING_LEN)?
-        .as_chunks::<{ rom::BINDING_LEN }>()
+        .take(count, ROM_BINDING_LEN)?
+        .as_chunks::<ROM_BINDING_LEN>()
         .0
         .iter()
         .enumerate()

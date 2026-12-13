@@ -348,6 +348,9 @@ mod tests {
         let mut bus = HostBus::default();
         let build = |bus: &HostBus, major, template| {
             let (bus_section, hash) = host_bus::encode(bus)?;
+            let mut rom = [0u32, 1, 0, 0].map(u32::to_le_bytes).concat();
+            rom.extend_from_slice(&[0; 16]);
+            rom.extend_from_slice(&[template, 0, 0, 0, 0, 0, 0, 0]);
             let summary = StaticAdmissionSummary {
                 pkg_semver: [major, 0, 0],
                 ..Default::default()
@@ -356,7 +359,11 @@ mod tests {
                 BundleRole::App,
                 hash,
                 vec![
-                    one(SectionKind::TemplateRom, template),
+                    Section {
+                        kind: SectionKind::TemplateRom,
+                        count: 0,
+                        bytes: rom,
+                    },
                     bus_section,
                     one(SectionKind::StringAndSymPool, 1),
                     admission(&summary),

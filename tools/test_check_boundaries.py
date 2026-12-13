@@ -54,6 +54,50 @@ fn test_open() { tree.open_presentation(request); }
         self.assertTrue(all("src/controls/menu.rs" in message for message in errors))
 
 
+class CompiledAbiBoundaryTests(unittest.TestCase):
+    def test_raw_syntax_kind_casts_are_rejected_in_emit(self):
+        crates = check_boundaries.ROOT / "crates"
+        source = '''use fret_syntax::SyntaxKind as K;
+fn write(node: SyntaxNode, token: SyntaxToken, kind: K) {
+    let _ = node.kind() /* cast */ as u16;
+    let _ = (K::Property) as u16;
+    let tag = token.kind();
+    let _ = tag as u16;
+    let _ = kind as u16;
+    let _ = section.kind as u16;
+    let _ = offset as u16;
+    let _ = "SyntaxKind::Property as u16";
+    // node.kind() as u16
+}
+'''
+        errors = []
+        check_boundaries.check_compiled_abi_sources({
+            crates / "fret-compiler/src/emit/rom.rs": source,
+            crates / "fret-compiler/src/typecheck/rom.rs": source,
+        }, errors)
+        self.assertEqual([error.split(":")[1] for error in errors], ["3", "4", "6", "7"])
+
+    def test_dag_modes_have_one_owner(self):
+        crates = check_boundaries.ROOT / "crates"
+        errors = []
+        check_boundaries.check_compiled_abi_sources({
+            crates / "fret-loader/src/expr_dag.rs": "pub const COLOR_MIX: u16 = 4;",
+            crates / "fret-compiler/src/emit/dag.rs": "pub(crate) const ARITH_ADD: u16 = 0;",
+            crates / "fret-data/src/runtime/vm/scalar.rs": '''
+const COLOR_MIX: u8 = 4;
+pub(super) const GRADIENT_CONIC: /* mode */ u16 = 2;
+const SIZE_FR: u16 = 0;
+const SIZE_LIMITS: [f64; 2] = [0.25, 2.0];
+const SOURCE: &str = "const SIZE_FR: u16 = 0;";
+// const ARITH_ADD: u16 = 0;
+use fret_loader::expr_dag::SIZE_REPEAT;
+''',
+        }, errors)
+        self.assertEqual([error.split(": ")[1].split()[0] for error in errors], [
+            "ARITH_ADD", "COLOR_MIX", "GRADIENT_CONIC", "SIZE_FR",
+        ])
+
+
 class SatelliteBoundaryTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
