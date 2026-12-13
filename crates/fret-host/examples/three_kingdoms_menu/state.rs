@@ -25,6 +25,12 @@ use super::sprite_bundle::SpriteBundle;
 pub const SIZE: [u32; 2] = [1200, 675];
 pub const STAGE_SLOT: u32 = 12;
 const SOURCE: &str = include_str!("../../../../examples/three_kingdoms_menu.fret");
+const MENU_TITLES: [(&str, &str); 4] = [
+    ("兵装", "EQUIPMENT"),
+    ("战法", "SKILLS"),
+    ("军备", "ITEMS"),
+    ("武将", "STATUS"),
+];
 const ACTIONS: &[&str] = &[
     "tk.open_menu",
     "tk.close_menu",
@@ -1510,12 +1516,7 @@ impl Showcase {
         let _ = self
             .store
             .set(self.paths.sub_is_status, UiValue::Bool(sub_idx == 3));
-        let (cn, en) = match sub_idx {
-            0 => ("兵装", "EQUIPMENT"),
-            1 => ("战法", "SKILLS"),
-            2 => ("军备", "ITEMS"),
-            _ => ("武将", "STATUS"),
-        };
+        let (cn, en) = MENU_TITLES[sub_idx.min(3)];
         let _ = self.store.set(self.paths.sub_title_cn, cn.into());
         let _ = self.store.set(self.paths.sub_title_en, en.into());
         let _ = self
@@ -1617,6 +1618,14 @@ impl Showcase {
 
     pub fn dispatch(&mut self, event: InputEvent) -> Result<InputResponse> {
         let root = self.root();
+        let navigation = match &event {
+            InputEvent::KeyDown { stroke, .. } => {
+                !stroke.modifiers.shortcut()
+                    && matches!(stroke.key, KeyCode::Arrow(_) | KeyCode::Tab)
+            }
+            InputEvent::Navigate { .. } => true,
+            _ => false,
+        };
         let key = match &event {
             InputEvent::KeyDown {
                 stroke,
@@ -1634,14 +1643,47 @@ impl Showcase {
         );
 
         response.consumed |= self.drain_actions()?;
-        if !response.consumed
-            && !response.ime_owned
-            && !response.suppressed
-            && let Some(code) = key
-        {
-            response.consumed = self.handle_key(code);
+        if !response.ime_owned && !response.suppressed {
+            if navigation {
+                response.consumed |= self.sync_focused_selection(response.seat);
+            }
+            if !response.consumed
+                && let Some(code) = key
+            {
+                response.consumed = self.handle_key(code);
+            }
         }
         Ok(response)
+    }
+
+    fn sync_focused_selection(&mut self, seat: SeatId) -> bool {
+        let Some(label) = self
+            .tree
+            .focused_for_seat(seat)
+            .and_then(|node| self.tree.authored_semantics(node))
+            .and_then(|semantics| semantics.label.as_deref())
+        else {
+            return false;
+        };
+        // The row buttons expose the labels from these same menu and row projections.
+        match self.screen {
+            Screen::Opening | Screen::MainMenu => {
+                let Some(index) = MENU_TITLES.iter().position(|&(title, _)| title == label) else {
+                    return false;
+                };
+                self.select_menu(index);
+            }
+            Screen::SubMenu(0..=2) => {
+                let Some(index) = self.paths.row_name.iter().position(|&path| {
+                    self.store.get(path).and_then(UiValue::as_str) == Some(label)
+                }) else {
+                    return false;
+                };
+                self.select_sub_row(index);
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn handle_key(&mut self, code: KeyCode) -> bool {
@@ -1694,14 +1736,21 @@ impl Showcase {
         request: accesskit::ActionRequest,
     ) -> Result<()> {
         let root = self.root();
-        if let fret_a11y::ActionResult::Widget(request) = bridge.action(&mut self.tree, request) {
-            self.base.dispatch_semantic(
-                &mut self.tree,
-                &mut self.store,
-                root,
-                SeatId::PRIMARY,
-                request,
-            );
+        let action = request.action;
+        match bridge.action(&mut self.tree, request) {
+            fret_a11y::ActionResult::Widget(request) => {
+                self.base.dispatch_semantic(
+                    &mut self.tree,
+                    &mut self.store,
+                    root,
+                    SeatId::PRIMARY,
+                    request,
+                );
+            }
+            fret_a11y::ActionResult::Handled if action == accesskit::Action::Focus => {
+                self.sync_focused_selection(SeatId::PRIMARY);
+            }
+            _ => {}
         }
         self.drain_actions().map(|_| ())
     }
@@ -1828,6 +1877,112 @@ mod tests {
             repeat: true,
         })?;
         showcase.dispatch(InputEvent::KeyUp { stroke })?;
+        Ok(())
+    }
+
+    fn named_button(tree: &UiTree, node: NodeId, label: &str) -> Option<NodeId> {
+        if tree
+            .authored_semantics(node)
+            .and_then(|semantics| semantics.label.as_deref())
+            == Some(label)
+        {
+            Some(node)
+        } else {
+            tree.children(node)
+                .iter()
+                .find_map(|&child| named_button(tree, child, label))
+        }
+    }
+
+    fn move_focus(showcase: &mut Showcase, direction: NavDirection) -> Result<()> {
+        let stroke = KeyStroke::logical(KeyCode::Arrow(direction), Default::default());
+        assert!(
+            showcase
+                .dispatch(InputEvent::KeyDown {
+                    stroke: stroke.clone(),
+                    repeat: false,
+                })?
+                .consumed
+        );
+        showcase.dispatch(InputEvent::KeyUp { stroke })?;
+        Ok(())
+    }
+
+    #[test]
+    fn arrow_focus_updates_the_highlight_and_preview_before_activation() -> Result<()> {
+        let mut showcase = Showcase::new()?;
+        showcase.enter_main_menu_settled();
+        showcase.advance(SURFACE, Duration::ZERO)?;
+        let root = showcase.root();
+        let equipment = named_button(&showcase.tree, root, "兵装").ok_or("equipment button")?;
+        let skills = named_button(&showcase.tree, root, "战法").ok_or("skills button")?;
+        assert!(showcase.tree.set_focus_in(root, equipment));
+        move_focus(&mut showcase, NavDirection::Down)?;
+        assert_eq!(showcase.tree.focused(), Some(skills));
+        assert_eq!(showcase.menu_idx, 1);
+        showcase.advance(SURFACE, Duration::ZERO)?;
+        assert_eq!(
+            showcase.store.get(showcase.paths.is_sel[1]),
+            Some(&true.into())
+        );
+        press(&mut showcase, KeyCode::Enter)?;
+        assert_eq!(showcase.screen, Screen::SubMenu(1));
+
+        for key in [KeyCode::Enter, KeyCode::Space] {
+            for screen in [1, 2] {
+                showcase.open_subscreen(screen);
+                showcase.item_counts = [2; 4];
+                let hero = &mut showcase.roster[0];
+                let initial_sp = if screen == 1 { hero.max_sp } else { 0 };
+                hero.sp = initial_sp;
+                let (labels, preview, expected_sp, expected_counts) = if screen == 1 {
+                    let skill = hero.skills[1];
+                    (
+                        [hero.skills[0].name, skill.name],
+                        format!("战法预览：{}（{}）", skill.name, skill.meta),
+                        initial_sp - skill.sp_cost,
+                        [2; 4],
+                    )
+                } else {
+                    (
+                        [ITEMS[0].name, ITEMS[1].name],
+                        format!("补给对象：{}  |  {}", hero.cn_name, ITEMS[1].desc),
+                        ITEMS[1].sp_heal.min(hero.max_sp),
+                        [2, 1, 2, 2],
+                    )
+                };
+                showcase.advance(SURFACE, Duration::ZERO)?;
+                let first = named_button(&showcase.tree, root, labels[0]).ok_or("first row")?;
+                let second = named_button(&showcase.tree, root, labels[1]).ok_or("second row")?;
+                assert!(showcase.tree.set_focus_in(root, first));
+                move_focus(&mut showcase, NavDirection::Down)?;
+                assert_eq!(showcase.tree.focused(), Some(second));
+                assert_eq!(showcase.sub_row_idx, 1);
+                move_focus(&mut showcase, NavDirection::Up)?;
+                assert_eq!(showcase.tree.focused(), Some(first));
+                assert_eq!(showcase.sub_row_idx, 0);
+                move_focus(&mut showcase, NavDirection::Down)?;
+                showcase.advance(SURFACE, Duration::ZERO)?;
+                assert_eq!(showcase.tree.focused(), Some(second));
+                for (i, path) in showcase.paths.row_selected.into_iter().enumerate() {
+                    assert_eq!(showcase.store.get(path), Some(&(i == 1).into()));
+                }
+                assert_eq!(
+                    showcase
+                        .store
+                        .get(showcase.paths.stat_delta_hint)
+                        .and_then(UiValue::as_str),
+                    Some(preview.as_str())
+                );
+                assert_eq!(showcase.item_counts, [2; 4]);
+                assert_eq!(showcase.roster[0].sp, initial_sp);
+                press(&mut showcase, key.clone())?;
+                assert_eq!(showcase.tree.focused(), Some(second));
+                assert_eq!(showcase.sub_row_idx, 1);
+                assert_eq!(showcase.item_counts, expected_counts);
+                assert_eq!(showcase.roster[0].sp, expected_sp);
+            }
+        }
         Ok(())
     }
 

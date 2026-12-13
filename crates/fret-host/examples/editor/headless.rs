@@ -1334,6 +1334,10 @@ mod tests {
                     .map(|owner| owner.target),
                 Some(viewport)
             );
+            for event in super::super::ignored_escape_presses() {
+                editor.dispatch(SCENE, &mut scene, event)?;
+                assert!(scene.tree.pointer_capture_for_device(a.0, id).is_some());
+            }
             for event in [
                 down,
                 movement.clone(),
@@ -1460,6 +1464,12 @@ mod tests {
                 assert!(marquee_quad(&scene, view).is_some(), "{reason}");
                 match reason {
                     "Escape" => {
+                        let original = marquee_quad(&scene, view);
+                        for event in super::super::ignored_escape_presses() {
+                            editor.dispatch(SCENE, &mut scene, event)?;
+                            assert!(scene.tree.pointer_capture(id).is_some());
+                            assert_eq!(marquee_quad(&scene, view), original);
+                        }
                         key(
                             &mut editor,
                             SCENE,

@@ -403,6 +403,9 @@ impl Hud {
         match request.intent() {
             ClipboardIntent::Copy | ClipboardIntent::Cut => {
                 if let Some(text) = self.tree.clipboard_text(request) {
+                    if text.len() > CLIPBOARD_TEXT_LIMIT {
+                        return Err(ClipboardError::PayloadTooLarge);
+                    }
                     clipboard.write_text(text)?;
                     if request.intent() == ClipboardIntent::Cut {
                         let _ = self.tree.confirm_clipboard_cut(request);
@@ -1138,36 +1141,51 @@ export component PlayerHud() {
 }
 
 #[cfg(test)]
-#[test]
-fn clipboard_shortcuts_round_trip_unicode_and_preserve_selection_when_unavailable() -> Result<()> {
-    use winit::{
-        event::ElementState,
-        keyboard::{Key, NamedKey},
-    };
+#[derive(Default)]
+struct TestClipboard {
+    text: Option<String>,
+    reject_write: bool,
+    reads: usize,
+    writes: usize,
+}
 
-    #[derive(Default)]
-    struct Clipboard {
-        text: Option<String>,
-        reject_write: bool,
-        reads: usize,
-        writes: usize,
+#[cfg(test)]
+impl TextClipboard for TestClipboard {
+    fn read_text(&mut self) -> std::result::Result<String, ClipboardError> {
+        use unicode_segmentation::UnicodeSegmentation;
+
+        self.reads += 1;
+        let text = self
+            .text
+            .as_deref()
+            .ok_or(ClipboardError::ContentUnavailable)?;
+        let end = if text.len() <= CLIPBOARD_TEXT_LIMIT {
+            text.len()
+        } else {
+            text.grapheme_indices(true)
+                .map(|(start, grapheme)| start + grapheme.len())
+                .take_while(|end| *end <= CLIPBOARD_TEXT_LIMIT)
+                .last()
+                .unwrap_or(0)
+        };
+        Ok(text[..end].into())
     }
-    impl TextClipboard for Clipboard {
-        fn read_text(&mut self) -> std::result::Result<String, ClipboardError> {
-            self.reads += 1;
-            self.text.clone().ok_or(ClipboardError::ContentUnavailable)
-        }
 
-        fn write_text(&mut self, text: &str) -> std::result::Result<(), ClipboardError> {
-            self.writes += 1;
-            if self.reject_write {
-                return Err(ClipboardError::Unsupported("test clipboard write"));
-            }
-            self.text = Some(text.into());
-            Ok(())
+    fn write_text(&mut self, text: &str) -> std::result::Result<(), ClipboardError> {
+        self.writes += 1;
+        if self.reject_write {
+            return Err(ClipboardError::Unsupported("test clipboard write"));
         }
+        if text.len() > CLIPBOARD_TEXT_LIMIT {
+            return Err(ClipboardError::PayloadTooLarge);
+        }
+        self.text = Some(text.into());
+        Ok(())
     }
+}
 
+#[cfg(test)]
+fn clipboard_test_hud(now: Instant) -> Result<Hud> {
     let mut hud = test_hud(
         r#"@fret(1)
 export component PlayerHud() {
@@ -1178,28 +1196,50 @@ export component PlayerHud() {
 }
 "#,
     )?;
-    let now = Instant::now();
     hud.extract(TEST_SURFACE, now)?;
+    Ok(hud)
+}
+
+#[cfg(test)]
+fn clipboard_shortcut(
+    hud: &mut Hud,
+    clipboard: &mut TestClipboard,
+    letter: &str,
+    now: Instant,
+) -> Result<InputResponse> {
+    hud.key(
+        NativeKey {
+            key: &winit::keyboard::Key::Character(letter.into()),
+            key_without_modifiers: None,
+            physical_key: None,
+            right_alt: false,
+            state: winit::event::ElementState::Pressed,
+            repeat: false,
+            text: Some(letter),
+            modifiers: hud.tree.shortcut_platform().primary_modifiers(),
+            is_synthetic: false,
+        },
+        now,
+        Some(clipboard),
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn clipboard_shortcuts_round_trip_unicode_and_preserve_selection_when_unavailable() -> Result<()> {
+    use winit::{
+        event::ElementState,
+        keyboard::{Key, NamedKey},
+    };
+
+    let now = Instant::now();
+    let mut hud = clipboard_test_hud(now)?;
     let root = hud.mounted.root();
     let editor = hud.node("editor").unwrap();
     assert!(hud.tree.set_focus_in(root, editor));
-    let mut clipboard = Clipboard::default();
-    let shortcut = |hud: &mut Hud, clipboard: &mut Clipboard, letter: &str| {
-        hud.key(
-            NativeKey {
-                key: &Key::Character(letter.into()),
-                key_without_modifiers: None,
-                physical_key: None,
-                right_alt: false,
-                state: ElementState::Pressed,
-                repeat: false,
-                text: Some(letter),
-                modifiers: hud.tree.shortcut_platform().primary_modifiers(),
-                is_synthetic: false,
-            },
-            now,
-            Some(clipboard),
-        )
+    let mut clipboard = TestClipboard::default();
+    let shortcut = |hud: &mut Hud, clipboard: &mut TestClipboard, letter: &str| {
+        clipboard_shortcut(hud, clipboard, letter, now)
     };
     let content = |hud: &Hud| hud.tree.text_content(editor).unwrap().as_str().to_owned();
     let sample = "你好 👩🏽‍🚀 café";
@@ -1287,6 +1327,64 @@ export component PlayerHud() {
     }
     assert_eq!((clipboard.reads, clipboard.writes), calls);
     assert_eq!(hud.ime_query().unwrap().marked_range_utf16, marked);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn clipboard_budget_preserves_oversized_selection_and_round_trips_the_limit() -> Result<()> {
+    let now = Instant::now();
+    let mut hud = clipboard_test_hud(now)?;
+    let root = hud.mounted.root();
+    let editor = hud.node("editor").ok_or("missing note editor")?;
+    assert!(hud.tree.set_focus_in(root, editor));
+    let mut clipboard = TestClipboard::default();
+    let emoji = "👩🏽‍🚀";
+    let suffix = "漢字👩🏽‍🚀";
+    let exact = format!(
+        "{}{suffix}",
+        "a".repeat(CLIPBOARD_TEXT_LIMIT - suffix.len())
+    );
+    assert_eq!(exact.len(), 1024 * 1024);
+    assert!(
+        hud.dispatch(InputEvent::TextCommit(exact.as_str().into()), now)?
+            .0
+            .consumed
+    );
+    assert!(clipboard_shortcut(&mut hud, &mut clipboard, "a", now)?.consumed);
+    assert_eq!(hud.tree.copy_selection(root), Some(exact.as_str()));
+    assert!(clipboard_shortcut(&mut hud, &mut clipboard, "x", now)?.consumed);
+    assert!(hud.tree.text_content(editor).unwrap().as_str().is_empty());
+    assert_eq!(clipboard.text.as_deref(), Some(exact.as_str()));
+    assert!(clipboard_shortcut(&mut hud, &mut clipboard, "v", now)?.consumed);
+    assert_eq!(hud.tree.text_content(editor).unwrap().as_str(), exact);
+
+    assert!(
+        hud.dispatch(InputEvent::TextCommit("b".into()), now)?
+            .0
+            .consumed
+    );
+    let oversized = format!("{exact}b");
+    assert!(clipboard_shortcut(&mut hud, &mut clipboard, "a", now)?.consumed);
+    assert_eq!(hud.tree.copy_selection(root), Some(oversized.as_str()));
+    let writes = clipboard.writes;
+    for letter in ["c", "x"] {
+        let error = clipboard_shortcut(&mut hud, &mut clipboard, letter, now).unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<ClipboardError>(),
+            Some(ClipboardError::PayloadTooLarge)
+        ));
+        assert_eq!(clipboard.writes, writes);
+        assert_eq!(clipboard.text.as_deref(), Some(exact.as_str()));
+        assert_eq!(hud.tree.copy_selection(root), Some(oversized.as_str()));
+        assert_eq!(hud.tree.text_content(editor).unwrap().as_str(), oversized);
+    }
+
+    // A foreign clipboard item can exceed the limit in the middle of a grapheme.
+    let prefix = format!("{}漢字", "a".repeat(CLIPBOARD_TEXT_LIMIT - "漢字👩".len()));
+    clipboard.text = Some(format!("{prefix}{emoji}"));
+    assert!(clipboard_shortcut(&mut hud, &mut clipboard, "v", now)?.consumed);
+    assert_eq!(hud.tree.text_content(editor).unwrap().as_str(), prefix);
     Ok(())
 }
 

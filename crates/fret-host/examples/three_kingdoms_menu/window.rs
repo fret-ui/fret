@@ -310,6 +310,41 @@ impl ApplicationHandler for App {
     }
 }
 
+const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
+#[derive(Default)]
+struct PresentSchedule {
+    occluded: bool,
+    retry_at: Option<Instant>,
+}
+
+impl PresentSchedule {
+    fn timed_out(&mut self, now: Instant) {
+        self.retry_at = Some(now + FRAME_INTERVAL);
+    }
+
+    fn presented(&mut self) {
+        self.occluded = false;
+        self.retry_at = None;
+    }
+
+    fn deadline(&self, clock: Instant, frame_ns: u64, wake: WakeDemand) -> Option<Instant> {
+        if self.occluded {
+            return None;
+        }
+        if let Some(retry) = self.retry_at {
+            return Some(retry);
+        }
+        match wake {
+            WakeDemand::Parked => None,
+            WakeDemand::ContinuousFrame => Some(clock + FRAME_INTERVAL),
+            WakeDemand::OneShotDeadline { deadline_ns } => {
+                Some(clock + Duration::from_nanos(deadline_ns.saturating_sub(frame_ns)))
+            }
+        }
+    }
+}
+
 struct MenuWindow {
     adapter: Adapter,
     window: Arc<dyn Window>,
@@ -319,7 +354,7 @@ struct MenuWindow {
     app: Showcase,
     a11y: Accessibility,
     clock: Instant,
-    occluded: bool,
+    present: PresentSchedule,
     cursor: Option<[f32; 2]>,
     modifiers: Modifiers,
 }
@@ -370,7 +405,7 @@ impl MenuWindow {
             adapter,
             a11y: Accessibility::default(),
             clock: Instant::now(),
-            occluded: false,
+            present: PresentSchedule::default(),
             cursor: None,
             modifiers: Modifiers::default(),
         })
@@ -396,23 +431,14 @@ impl MenuWindow {
 
     fn redraw_deadline(&self, now: Instant) -> Option<Instant> {
         let size = self.window.surface_size();
-        if self.occluded
-            || size.width == 0
-            || size.height == 0
-            || self.window.is_minimized() == Some(true)
-        {
+        if size.width == 0 || size.height == 0 || self.window.is_minimized() == Some(true) {
             return None;
         }
-        let deadline = match self.app.wake_demand() {
-            WakeDemand::Parked => return None,
-            WakeDemand::ContinuousFrame => self.clock + Duration::from_millis(16),
-            WakeDemand::OneShotDeadline { deadline_ns } => {
-                self.clock
-                    + Duration::from_nanos(
-                        deadline_ns.saturating_sub(self.app.tree.frame_monotonic_ns()),
-                    )
-            }
-        };
+        let deadline = self.present.deadline(
+            self.clock,
+            self.app.tree.frame_monotonic_ns(),
+            self.app.wake_demand(),
+        )?;
         if now < deadline {
             Some(deadline)
         } else {
@@ -434,7 +460,7 @@ impl MenuWindow {
                 self.window.request_redraw();
             }
             WindowEvent::Occluded(occluded) => {
-                self.occluded = occluded;
+                self.present.occluded = occluded;
                 if !occluded {
                     self.window.request_redraw();
                 }
@@ -509,7 +535,7 @@ impl MenuWindow {
 
     fn redraw(&mut self) -> Result<()> {
         let size = self.window.surface_size();
-        if size.width == 0 || size.height == 0 {
+        if size.width == 0 || size.height == 0 || self.window.is_minimized() == Some(true) {
             return Ok(());
         }
         let (frame, suboptimal) = match self.surface.get_current_texture() {
@@ -520,7 +546,12 @@ impl MenuWindow {
                 self.window.request_redraw();
                 return Ok(());
             }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+            wgpu::CurrentSurfaceTexture::Timeout => {
+                self.present.timed_out(Instant::now());
+                return Ok(());
+            }
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                self.present.occluded = true;
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Validation => {
@@ -548,9 +579,40 @@ impl MenuWindow {
         );
         self.window.pre_present_notify();
         self.gpu.queue.present(frame);
+        self.present.presented();
         if suboptimal {
             self.resize();
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn parked_window_retries_a_timed_out_present_and_parks_after_success() {
+    let clock = Instant::now();
+    let mut present = PresentSchedule::default();
+    assert_eq!(present.deadline(clock, 0, WakeDemand::Parked), None);
+
+    let timeout = clock + Duration::from_secs(1);
+    present.timed_out(timeout);
+    let retry = timeout + FRAME_INTERVAL;
+    assert_eq!(present.deadline(clock, 0, WakeDemand::Parked), Some(retry));
+    assert_eq!(
+        present.deadline(clock, 0, WakeDemand::ContinuousFrame),
+        Some(retry)
+    );
+
+    present.occluded = true;
+    assert_eq!(present.deadline(clock, 0, WakeDemand::Parked), None);
+    present.occluded = false;
+    assert_eq!(present.deadline(clock, 0, WakeDemand::Parked), Some(retry));
+    present.timed_out(retry);
+    assert_eq!(
+        present.deadline(clock, 0, WakeDemand::Parked),
+        Some(retry + FRAME_INTERVAL)
+    );
+
+    present.presented();
+    assert_eq!(present.deadline(retry, 0, WakeDemand::Parked), None);
 }

@@ -230,8 +230,15 @@ impl WorkbenchInspector {
                 self.cancel_color(ui)?;
             } else if !press.is_captured(&ui.tree) {
                 self.finish_sampling(ui, None)?;
-            } else if matches!(event, InputEvent::PointerDown { .. }) {
-                return Ok(Some(InputResponse {
+            } else {
+                // A second primary press cannot replace the current sample.
+                // Core still handles secondary cancel and other devices' presses.
+                return Ok(matches!(
+                    *event,
+                    InputEvent::PointerDown { id, button: PointerButton::Primary, .. }
+                        if press.owns(device, id)
+                )
+                .then_some(InputResponse {
                     consumed: true,
                     pointer_device: device,
                     ..Default::default()
@@ -1040,21 +1047,26 @@ mod tests {
         (*ui, inspector, document)
     }
 
-    fn pointer(ui: &mut HostedSurface, inspector: &mut WorkbenchInspector, event: InputEvent) {
-        if inspector
+    fn pointer(
+        ui: &mut HostedSurface,
+        inspector: &mut WorkbenchInspector,
+        event: InputEvent,
+    ) -> InputResponse {
+        if let Some(response) = inspector
             .pre_dispatch(ui, InputDeviceId::DEFAULT, &event)
             .unwrap()
-            .is_none()
         {
-            let mut response = ui.controls.dispatch(
-                &mut ui.tree,
-                &mut ui.store,
-                ui.root,
-                event.clone(),
-                Default::default(),
-            );
-            inspector.route_input(ui, &event, &mut response).unwrap();
+            return response;
         }
+        let mut response = ui.controls.dispatch(
+            &mut ui.tree,
+            &mut ui.store,
+            ui.root,
+            event.clone(),
+            Default::default(),
+        );
+        inspector.route_input(ui, &event, &mut response).unwrap();
+        response
     }
 
     fn center(tree: &UiTree, node: NodeId) -> [f32; 2] {
@@ -1327,20 +1339,28 @@ export component Bounded() {
             let color = inspector.color.as_ref().unwrap();
             let picker = color.controller.parts().root();
             let eyedropper = ui.tree.find_by_key(color.popup, "eyedropper").unwrap();
+            let field = ui.tree.find_by_key(color.popup, "color-picker-ev").unwrap();
             let baseline = document.targets.objects[0].tint;
-            assert!(
-                ui.tree
-                    .trigger(eyedropper, &EventKind::Click, ChangeSource::Mouse)
-            );
-            assert!(!inspector.drain_actions(&mut ui, &mut document, [])?.0);
-            assert!(inspector.color.as_ref().unwrap().sample.is_some());
+            let arm = |ui: &mut HostedSurface,
+                       inspector: &mut WorkbenchInspector,
+                       document: &mut Document|
+             -> Result<()> {
+                assert!(
+                    ui.tree
+                        .trigger(eyedropper, &EventKind::Click, ChangeSource::Mouse)
+                );
+                assert!(!inspector.drain_actions(ui, document, [])?.0);
+                assert!(inspector.color.as_ref().unwrap().sample.is_some());
+                Ok(())
+            };
+            arm(&mut ui, &mut inspector, &mut document)?;
             let point = [550.0, 630.0];
             let sample = sample_ui_fill(&ui.tree, ui.root, picker, point)
                 .ok_or("missing eyedropper sample")?;
             let id = PointerId::Mouse;
             let button = PointerButton::Primary;
-            let stamp = |serial| PointerSequenceKey {
-                device: InputDeviceId(serial),
+            let stamp = |device, button, serial| PointerSequenceKey {
+                device: InputDeviceId(device),
                 pointer: id,
                 button,
                 sequence: PhysicalSequenceId(serial),
@@ -1349,31 +1369,72 @@ export component Bounded() {
                         inspector: &mut WorkbenchInspector,
                         key: PointerSequenceKey,
                         event: InputEvent|
-             -> Result<()> {
-                if inspector.pre_dispatch(ui, key.device, &event)?.is_none() {
-                    let mut response = ui.controls.dispatch_for_pointer(
-                        &mut ui.tree,
-                        &mut ui.store,
-                        ui.root,
-                        event.clone(),
-                        Default::default(),
-                        (Some(key.device), Some(key)),
-                    );
-                    assert_eq!(response.pointer_device, key.device);
-                    inspector.route_input(ui, &event, &mut response)?;
+             -> Result<InputResponse> {
+                if let Some(response) = inspector.pre_dispatch(ui, key.device, &event)? {
+                    return Ok(response);
                 }
-                Ok(())
+                let mut response = ui.controls.dispatch_for_pointer(
+                    &mut ui.tree,
+                    &mut ui.store,
+                    ui.root,
+                    event.clone(),
+                    Default::default(),
+                    (Some(key.device), Some(key)),
+                );
+                assert_eq!(response.pointer_device, key.device);
+                inspector.route_input(ui, &event, &mut response)?;
+                Ok(response)
             };
-            let a = stamp(8);
-            let b = stamp(9);
+            let a = stamp(8, button, 8);
+            let b = stamp(9, button, 9);
             let down = PointerPhase::Down(button).at(id, point);
             let up = PointerPhase::Up(button).at(id, point);
             send(&mut ui, &mut inspector, a, down.clone())?;
             assert!(ui.tree.pointer_capture_for_device(a.device, id).is_some());
             assert!(!inspector.drain_actions(&mut ui, &mut document, [])?.0);
             assert!(ui.tree.pointer_capture_for_device(a.device, id).is_some());
-            send(&mut ui, &mut inspector, b, down)?;
-            send(&mut ui, &mut inspector, b, up.clone())?;
+            for event in super::super::ignored_escape_presses() {
+                pointer(&mut ui, &mut inspector, event);
+                assert!(ui.tree.pointer_capture_for_device(a.device, id).is_some());
+            }
+            let field_point = center(&ui.tree, field);
+            let response = send(
+                &mut ui,
+                &mut inspector,
+                b,
+                PointerPhase::Down(button).at(id, field_point),
+            )?;
+            assert_eq!(response.target, Some(field));
+            send(
+                &mut ui,
+                &mut inspector,
+                b,
+                PointerPhase::Up(button).at(id, field_point),
+            )?;
+            assert_eq!(ui.tree.focused(), Some(field));
+            assert!(
+                pointer(
+                    &mut ui,
+                    &mut inspector,
+                    InputEvent::ImePreedit {
+                        text: "漢".into(),
+                        selection_utf16: None,
+                    }
+                )
+                .consumed
+            );
+            let stroke = KeyStroke::logical(KeyCode::Escape, Default::default());
+            let escape = pointer(
+                &mut ui,
+                &mut inspector,
+                InputEvent::KeyDown {
+                    stroke: stroke.clone(),
+                    repeat: false,
+                },
+            );
+            assert!(escape.ime_owned && escape.consumed);
+            assert!(ui.tree.pointer_capture_for_device(a.device, id).is_some());
+            pointer(&mut ui, &mut inspector, InputEvent::KeyUp { stroke });
             send(&mut ui, &mut inspector, b, InputEvent::PointerCancel { id })?;
             assert!(
                 inspector
@@ -1383,6 +1444,33 @@ export component Bounded() {
             assert!(!inspector.drain_actions(&mut ui, &mut document, [])?.0);
             assert_eq!(document.targets.objects[0].tint, baseline);
             assert_eq!(document.history.undo_len(), 0);
+
+            let secondary = PointerButton::Secondary;
+            let right = stamp(a.device.0, secondary, 10);
+            let result = send(
+                &mut ui,
+                &mut inspector,
+                right,
+                PointerPhase::Down(secondary).at(id, point),
+            )?;
+            assert!(result.consumed);
+            assert!(inspector.sampling_press.is_none());
+            assert!(ui.tree.pointer_capture_for_device(a.device, id).is_none());
+            send(
+                &mut ui,
+                &mut inspector,
+                right,
+                PointerPhase::Up(secondary).at(id, point),
+            )?;
+            send(&mut ui, &mut inspector, a, up.clone())?;
+            assert!(!inspector.drain_actions(&mut ui, &mut document, [])?.0);
+            assert_eq!(document.targets.objects[0].tint, baseline);
+            assert_eq!(document.history.undo_len(), 0);
+
+            arm(&mut ui, &mut inspector, &mut document)?;
+            let a = stamp(a.device.0, button, 11);
+            send(&mut ui, &mut inspector, a, down)?;
+            assert!(ui.tree.pointer_capture_for_device(a.device, id).is_some());
             send(&mut ui, &mut inspector, a, up)?;
             assert!(inspector.drain_actions(&mut ui, &mut document, [])?.0);
             assert_eq!(

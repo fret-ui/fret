@@ -77,6 +77,28 @@ fn with_workbench_stack(test: fn() -> Result<()>) -> Result<()> {
     }
 }
 
+#[cfg(test)]
+fn ignored_escape_presses() -> [InputEvent; 2] {
+    use fret_core::{KeyStroke, Modifiers};
+
+    [
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Escape, Modifiers::default()),
+            repeat: true,
+        },
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(
+                KeyCode::Escape,
+                Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            ),
+            repeat: false,
+        },
+    ]
+}
+
 const SCENE: SurfaceId = SurfaceId::ROOT;
 const CONSOLE: SurfaceId = SurfaceId(2);
 const OVERFLOW: SurfaceId = SurfaceId(3);
@@ -176,8 +198,15 @@ impl CapturedPointer {
             InputEvent::WindowFocus(false) => true,
             InputEvent::PointerCancel { id } => self.owns(response.pointer_device, *id),
             InputEvent::Cancel { seat, .. } => *seat == self.seat.seat,
-            InputEvent::KeyDown { stroke, .. } => {
-                response.seat == self.seat.seat && stroke.key == KeyCode::Escape
+            InputEvent::KeyDown {
+                stroke,
+                repeat: false,
+            } => {
+                response.seat == self.seat.seat
+                    && !response.ime_owned
+                    && !response.suppressed
+                    && stroke.key == KeyCode::Escape
+                    && !stroke.modifiers.shortcut()
             }
             _ => false,
         }

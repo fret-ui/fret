@@ -1,7 +1,11 @@
 use fret_base::{RowKey, UiSurfaceRuntime};
 use fret_core::{
-    InputEvent, InputResponse, NodeId, PathId, PseudoState, UiTree, UiValue, layout::Length,
-    semantics::SemanticActionRequest, text::TextVerticalAlign,
+    InputDeviceId, InputEvent, InputResponse, NodeId, PathId, PointerButton, PseudoState, SeatId,
+    UiTree, UiValue,
+    input::PointerCapture,
+    layout::Length,
+    semantics::{SemanticActionRequest, SemanticsRole},
+    text::TextVerticalAlign,
 };
 use fret_data::{
     BlueprintError, DataStore,
@@ -44,6 +48,7 @@ pub(super) struct GalleryCollections {
     grid_node: Option<NodeId>,
     table_window: Option<TableWindow>,
     export_split: Option<(ColumnKey, f32)>,
+    export_resize: Option<ExportResize>,
     page_path: Option<PathId>,
     page: usize,
     bound_page: Option<usize>,
@@ -54,6 +59,27 @@ pub(super) struct GalleryCollections {
     rtl: bool,
     layout_pending: bool,
     dirty: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ExportResize {
+    device: InputDeviceId,
+    seat: SeatId,
+    capture: PointerCapture,
+    start_widths: [f32; 2],
+}
+
+impl ExportResize {
+    fn committed(self, event: &InputEvent, response: &InputResponse) -> bool {
+        !response.suppressed
+            && response.pointer_device == self.device
+            && response.seat == self.seat
+            && response.target == Some(self.capture.target)
+            && matches!(
+                *event,
+                InputEvent::PointerUp { id, button: PointerButton::Primary, .. } if id == self.capture.id
+            )
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -113,6 +139,7 @@ impl GalleryCollections {
             self.table_node = None;
             self.table_window = None;
             self.bound_page = None;
+            self.export_resize = None;
         }
         if self
             .grid_node
@@ -241,7 +268,17 @@ impl GalleryCollections {
             self.bound_page = Some(self.page);
         }
         let width = table_extent[0];
-        if self.geometry.is_none_or(|old| old[0][0] != width) || table.table.columns().is_empty() {
+        if self.geometry.is_none_or(|old| old[0][0] != width)
+            || table.table.columns().is_empty()
+            || self.rtl != rtl && self.export_resize.is_some()
+        {
+            if let Some(resize) = self.export_resize.take() {
+                let _ = tree.release_pointer_capture_for_device(
+                    resize.device,
+                    resize.capture.id,
+                    resize.capture.target,
+                );
+            }
             fit_export_columns(
                 &mut table.table,
                 [name_key.as_str(), state_key.as_str()],
@@ -424,16 +461,63 @@ impl GalleryCollections {
         }
         if let Some(table) = self.table_node.and_then(|id| self.tables.get_mut(id)) {
             let before = export_widths(&table.table);
-            // A header drop outside the viewport cancels. An in-bounds edge drop
-            // goes through the table's first or last insertion slot.
-            if table.handle_input(tree, event, response) {
-                if let Some(geometry) = self.geometry
-                    && let Some(split) =
-                        couple_export_widths(&mut table.table, geometry[0][0], before)
-                {
-                    self.export_split = Some(split);
+            // The table computes insertion slots along x. Reject releases outside
+            // the header strip while leaving captured dividers free to cross its edges.
+            let cancel_drop = match (event, response.target) {
+                (
+                    InputEvent::PointerUp {
+                        id,
+                        point,
+                        button: PointerButton::Primary,
+                    },
+                    Some(target),
+                ) if outside_column_header(tree, target, *point) => {
+                    Some(InputEvent::PointerCancel { id: *id })
+                }
+                _ => None,
+            };
+            let handled = table.handle_input(tree, cancel_drop.as_ref().unwrap_or(event), response);
+            let width = self.geometry.map(|geometry| geometry[0][0]);
+            if handled {
+                if let Some(width) = width {
+                    let _ = couple_export_widths(&mut table.table, width, before);
                 }
                 self.dirty = true;
+            }
+            if let Some(resize) = self.export_resize {
+                let capture = tree.pointer_capture_for_device(resize.device, resize.capture.id);
+                if capture != Some(resize.capture) {
+                    self.export_resize = None;
+                    // Keep the committed split during preview and rollback. The
+                    // starting widths can be clamped more tightly than that split.
+                    if handled
+                        && capture.is_none()
+                        && resize.committed(event, response)
+                        && export_widths(&table.table) != Some(resize.start_widths)
+                        && let (Some(width), [first, _]) = (width, table.table.columns())
+                    {
+                        self.export_split = Some((first.key.clone(), first.size / width));
+                    }
+                }
+            }
+            if self.export_resize.is_none()
+                && handled
+                && let InputEvent::PointerDown {
+                    id,
+                    button: PointerButton::Primary,
+                    ..
+                } = *event
+                && let Some(capture) = tree.pointer_capture_for_device(response.pointer_device, id)
+                && capture.cancel_on_escape
+                && tree.key(capture.target) == Some("data_table_resize")
+                && let Some(start_widths) = before
+            {
+                self.export_resize = Some(ExportResize {
+                    device: response.pointer_device,
+                    seat: response.seat,
+                    capture,
+                    start_widths,
+                });
             }
         }
         if matches!(
@@ -467,24 +551,41 @@ impl GalleryCollections {
         root: NodeId,
         request: SemanticActionRequest,
     ) -> bool {
-        let handled = self.grid_node.is_some_and(|node| {
-            if self
-                .grids
-                .get_mut(node)
-                .is_some_and(|grid| grid.handle_selection_action(tree, root, request))
-            {
-                let _ = tree.set_accessibility_focus(root, node);
-                true
-            } else {
-                false
+        if let Some(node) = self.grid_node
+            && let Some(grid) = self.grids.get_mut(node)
+            && grid.handle_selection_action(tree, root, request)
+        {
+            let _ = tree.set_accessibility_focus(root, node);
+            if let Some(key) = grid.selection_cursor().cloned() {
+                let _ = grid.focus_item(tree, root, SeatId::PRIMARY, &key);
             }
-        }) || self
+            self.dirty = true;
+            return true;
+        }
+        let handled = self
             .table_node
             .and_then(|id| self.tables.get_mut(id))
             .is_some_and(|table| table.handle_row_action(tree, root, request));
         self.dirty |= handled;
         handled
     }
+}
+
+fn outside_column_header(tree: &UiTree, target: NodeId, point: [f32; 2]) -> bool {
+    if !tree
+        .authored_semantics(target)
+        .is_some_and(|semantics| semantics.role == SemanticsRole::ColumnHeader)
+    {
+        return false;
+    }
+    tree.parent(target)
+        .and_then(|clip| tree.parent(clip))
+        .filter(|&header| tree.key(header) == Some("data_table_columns"))
+        .is_some_and(|header| {
+            tree.layout_point(header, point)
+                .zip(tree.bounds(header))
+                .is_none_or(|([x, y], bounds)| !bounds.contains(x, y))
+        })
 }
 
 fn export_widths(table: &Table) -> Option<[f32; 2]> {

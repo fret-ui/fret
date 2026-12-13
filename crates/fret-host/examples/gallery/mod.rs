@@ -3105,7 +3105,40 @@ mod tests {
             scale_factor: 1.0,
         };
         step_headless(&mut gallery, id, &mut ui, narrow)?;
-        close(check_columns(&ui, viewport)?[1].width, 96.0);
+        let clamped = check_columns(&ui, viewport)?;
+        close(clamped[1].width, 96.0);
+        let narrow_area = bounds(&ui, viewport);
+        let handle = bounds(&ui, divider(&ui));
+        let start = [
+            handle.x + handle.width * 0.5,
+            handle.y + handle.height * 0.5,
+        ];
+        let end = [narrow_area.x + narrow_area.width * 0.5, start[1]];
+        dispatch_gallery_event(
+            &mut gallery,
+            id,
+            &mut ui,
+            PointerPhase::Down(primary).at(PointerId::Mouse, start),
+        );
+        dispatch_gallery_event(
+            &mut gallery,
+            id,
+            &mut ui,
+            PointerPhase::Move([end[0] - start[0], 0.0]).at(PointerId::Mouse, end),
+        );
+        step_headless(&mut gallery, id, &mut ui, narrow)?;
+        assert!(check_columns(&ui, viewport)?[0].width < clamped[0].width);
+        dispatch_gallery_event(&mut gallery, id, &mut ui, gallery_key(KeyCode::Escape));
+        step_headless(&mut gallery, id, &mut ui, narrow)?;
+        assert_eq!(check_columns(&ui, viewport)?, clamped);
+        dispatch_gallery_event(
+            &mut gallery,
+            id,
+            &mut ui,
+            PointerPhase::Up(primary).at(PointerId::Mouse, end),
+        );
+        step_headless(&mut gallery, id, &mut ui, narrow)?;
+        assert_eq!(check_columns(&ui, viewport)?, clamped);
         step_headless(&mut gallery, id, &mut ui, SCREEN)?;
         close(check_columns(&ui, viewport)?[0].width, area.width - 96.0);
 
@@ -3170,10 +3203,162 @@ mod tests {
     }
 
     #[test]
-    fn preview_asset_selection_agrees_across_pointer_keyboard_and_accesskit() -> Result<()> {
+    fn export_header_reorder_checks_both_axes_in_ltr_and_rtl() -> Result<()> {
+        use fret_core::semantics::SemanticsRole;
+
+        let (mut gallery, [(id, mut ui), _, _]) = HeadlessGallery::new()?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        select_page(&mut gallery, &mut ui, SCREEN, "Collections")?;
+        let headings = [
+            verification::by_role_label(&ui, SemanticsRole::ColumnHeader, "Export")?,
+            verification::by_role_label(&ui, SemanticsRole::ColumnHeader, "State")?,
+        ];
+        let header = verification::required(&ui, "data_table_columns")?;
+        let table = verification::required(&ui, "data_table")?;
+        let _ = ui.tree.scroll_into_view(ui.root, header);
+        let bounds = |ui: &HostedSurface, node| ui.tree.visual_bounds(node).unwrap();
+        let drag = |gallery: &mut HeadlessGallery,
+                    ui: &mut HostedSurface,
+                    node,
+                    end: [f32; 2]|
+         -> Result<()> {
+            let rect = bounds(ui, node);
+            let start = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];
+            for (phase, point) in [
+                (PointerPhase::Down(PointerButton::Primary), start),
+                (
+                    PointerPhase::Move([end[0] - start[0], end[1] - start[1]]),
+                    end,
+                ),
+                (PointerPhase::Up(PointerButton::Primary), end),
+            ] {
+                dispatch_gallery_event(gallery, id, ui, phase.at(PointerId::Mouse, point));
+                step_headless(gallery, id, ui, SCREEN)?;
+            }
+            Ok(())
+        };
+        for rtl in [false, true] {
+            gallery.app.rtl = rtl;
+            step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+            let area = bounds(&ui, header);
+            let table = bounds(&ui, table);
+            let mid_y = area.y + area.height * 0.5;
+            let mut physical = headings;
+            physical.sort_by(|&a, &b| bounds(&ui, a).x.total_cmp(&bounds(&ui, b).x));
+            assert_eq!(physical[usize::from(rtl)], headings[0]);
+
+            for (inside_x, outside_x) in [
+                (area.x + 2.0, area.x - 2.0),
+                (area.x + area.width - 2.0, area.x + area.width + 2.0),
+            ] {
+                let source = physical[1];
+                let before = headings.map(|node| bounds(&ui, node));
+                for end in [
+                    [inside_x, area.y - 2.0],
+                    [inside_x, table.y + table.height + 2.0],
+                    [outside_x, mid_y],
+                ] {
+                    drag(&mut gallery, &mut ui, source, end)?;
+                    assert_eq!(
+                        headings.map(|node| bounds(&ui, node)),
+                        before,
+                        "rtl={rtl}, {end:?}"
+                    );
+                }
+                drag(&mut gallery, &mut ui, source, [inside_x, mid_y])?;
+                if inside_x < area.x + area.width * 0.5 {
+                    assert!(bounds(&ui, physical[1]).x < bounds(&ui, physical[0]).x);
+                } else {
+                    assert!(bounds(&ui, physical[0]).x < bounds(&ui, physical[1]).x);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn activate_preview_asset(
+        gallery: &mut HeadlessGallery,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        tile: NodeId,
+    ) -> Result<()> {
         use accesskit::{Action, ActionRequest, TreeId};
         use fret_a11y::{Accessibility, GraftTarget};
 
+        let mut bridge = Accessibility::default();
+        bridge.set_active(true);
+        let _ = bridge.update(
+            &ui.tree,
+            ui.root,
+            &mut gallery.text_cache,
+            GraftTarget {
+                tree_id: TreeId::ROOT,
+                scale: 1.0,
+            },
+        );
+        assert!(
+            ui.accessibility_action(
+                id,
+                &mut *gallery.app,
+                &bridge,
+                ActionRequest {
+                    action: Action::Click,
+                    target_tree: TreeId::ROOT,
+                    target_node: bridge
+                        .published_id(tile)
+                        .ok_or("missing AccessKit grid option")?,
+                    data: None,
+                }
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn preview_asset_accesskit_activation_reveals_the_clipped_last_row() -> Result<()> {
+        let narrow = UiSurface::Offscreen {
+            width: 920.0,
+            height: WINDOW_SIZE[1] as f32,
+            scale_factor: 1.0,
+        };
+        let (mut gallery, [(id, mut ui), _, _]) = HeadlessGallery::new()?;
+        step_headless(&mut gallery, id, &mut ui, narrow)?;
+        select_page(&mut gallery, &mut ui, narrow, "Collections")?;
+        let grid = verification::required(&ui, "data_grid_viewport")?;
+        let depth = verification::required(&ui, "depth-preview")?;
+        let viewport = ui.tree.visual_bounds(grid).unwrap();
+        let before = ui.tree.visual_bounds(depth).unwrap();
+        assert!(
+            before.y >= viewport.y + viewport.height,
+            "{before:?}, {viewport:?}"
+        );
+
+        activate_preview_asset(&mut gallery, id, &mut ui, depth)?;
+        step_headless(&mut gallery, id, &mut ui, narrow)?;
+        let depth = verification::required(&ui, "depth-preview")?;
+        let revealed = ui.tree.visual_bounds(depth).unwrap();
+        assert!(
+            revealed.y >= viewport.y
+                && revealed.y + revealed.height <= viewport.y + viewport.height
+        );
+        let center = [
+            revealed.x + revealed.width * 0.5,
+            revealed.y + revealed.height * 0.5,
+        ];
+        assert_eq!(ui.tree.inspect_hit_test(ui.root, center), Some(depth));
+        assert!(ui.tree.pseudo_state(depth).contains(PseudoState::SELECTED));
+        assert_eq!(ui.tree.focused(), Some(grid));
+        assert_eq!(
+            ui.tree
+                .semantic_node(grid)
+                .and_then(|node| node.active_descendant),
+            Some(depth)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn preview_asset_selection_agrees_across_pointer_keyboard_and_accesskit() -> Result<()> {
         let (mut gallery, [(id, mut ui), _, _]) = HeadlessGallery::new()?;
         step_headless(&mut gallery, id, &mut ui, SCREEN)?;
         select_page(&mut gallery, &mut ui, SCREEN, "Collections")?;
@@ -3209,32 +3394,7 @@ mod tests {
                 }
                 _ => {
                     ui.tree.set_focus(None);
-                    let mut bridge = Accessibility::default();
-                    bridge.set_active(true);
-                    let _ = bridge.update(
-                        &ui.tree,
-                        ui.root,
-                        &mut gallery.text_cache,
-                        GraftTarget {
-                            tree_id: TreeId::ROOT,
-                            scale: 1.0,
-                        },
-                    );
-                    assert!(
-                        ui.accessibility_action(
-                            id,
-                            &mut *gallery.app,
-                            &bridge,
-                            ActionRequest {
-                                action: Action::Click,
-                                target_tree: TreeId::ROOT,
-                                target_node: bridge
-                                    .published_id(detail)
-                                    .ok_or("missing AccessKit grid option")?,
-                                data: None,
-                            }
-                        )
-                    );
+                    activate_preview_asset(&mut gallery, id, &mut ui, detail)?;
                 }
             }
             step_headless(&mut gallery, id, &mut ui, SCREEN)?;
