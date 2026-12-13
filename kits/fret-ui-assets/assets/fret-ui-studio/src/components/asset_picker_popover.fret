@@ -5,7 +5,7 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
-import { IconButton, StudioButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
+import { IconButton, StudioButtonSkin, StudioOptionSkin } from "./icon_button.fret"
 
 import { StudioInputSkin } from "./scrub_number.fret"
 
@@ -26,7 +26,7 @@ export struct AssetPickerItem {
 }
 
 skin AssetPickerOptionSkin {
-    ...StudioSelectionSkin
+    ...StudioOptionSkin
     when .active && !.disabled {
         box_shadow: { inset: true, spread: 2px, color: $StudioTokens.border.focus }
     }

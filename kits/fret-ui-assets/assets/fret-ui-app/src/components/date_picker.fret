@@ -45,7 +45,7 @@ export component DatePicker(
                 font_numeric: .tabular,
                 direction: .ltr,
             ) as export part input: Skin<Paint, Typography>
-            frame(
+            frame &picker_trigger(
                 skin: AppControl(high_contrast: $env.prefers_high_contrast),
                 a11y_label: trigger_label,
                 aria_expanded: view.open,
@@ -55,7 +55,9 @@ export component DatePicker(
                     size: 16px,
                     color: $AppTokens.text.secondary,
                     a11y: .decorative,
-                )
+                ) @visual_from(&picker_trigger, .disabled) {
+                    when .disabled { color: $AppTokens.text.disabled }
+                }
             }
         }
         if view.invalid && view.error != null {

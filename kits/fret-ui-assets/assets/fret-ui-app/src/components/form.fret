@@ -1,7 +1,7 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppTextSkin, ButtonSkin, ButtonSizeSkin } from "./button.fret"
+import { AppTextSkin, ButtonSurfaceSkin, ButtonSizeSkin } from "./button.fret"
 
 const click_cue: AssetRef<Cue> = "cues/click.wav"
 
@@ -38,7 +38,7 @@ export component Form(
             if show_submit {
                 row(
                     w: .fit,
-                    skin: [ButtonSkin, ButtonSizeSkin],
+                    skin: [ButtonSurfaceSkin, ButtonSizeSkin],
                     align_x: .center,
                     a11y_label: submit_label,
                     disabled: disabled,

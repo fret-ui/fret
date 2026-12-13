@@ -66,8 +66,12 @@ export component Breadcrumb(
                     ) as export part current: Skin<Paint, Typography>
                 }
             } else {
-                button(w: .fit, skin: BreadcrumbButtonSkin, a11y_label: item.label)
-                    as part segment: Skin<Paint> {
+                button(
+                    w: .fit,
+                    skin: BreadcrumbButtonSkin,
+                    align_y: .center,
+                    a11y_label: item.label,
+                ) as part segment: Skin<Paint> {
                     on click => emit self::select(item.id)
                     text(item.label, truncate: true, selectable: false, hit: .none)
                 }

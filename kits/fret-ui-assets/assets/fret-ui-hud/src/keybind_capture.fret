@@ -3,13 +3,18 @@ import { GameTokens } from "@fret_ui/game/tokens.fret"
 
 import { GameViewportTokens } from "@fret_ui/game/themes/desktop.fret"
 
-import { HudActionSkin, HudLabel, HudPanelSkin } from "@fret_ui/game/components/primitives.fret"
+import {
+    HudActionSurfaceSkin,
+    HudLabel,
+    HudPanelSkin,
+} from "@fret_ui/game/components/primitives.fret"
 
 skin CapturePromptSkin {
     truncate: true
     font_numeric: .tabular
     text_align: .center
     color: $GameTokens.accent
+    when .disabled { color: $GameTokens.muted }
 }
 
 /// The controller projects capture status. The host accepts or rejects binding changes.
@@ -54,7 +59,7 @@ export component KeybindCapture(
         row(w: .fill, gap: $GameTokens.space_sm, align_y: .center, wrap: true) {
             HudLabel(label: action_label, w: 1fr) as export part label: Skin<Paint, Typography>
             row &trigger(
-                skin: HudActionSkin(high_contrast: $env.prefers_high_contrast),
+                skin: HudActionSurfaceSkin(high_contrast: $env.prefers_high_contrast),
                 w: clamp(96dp, .fit, 240dp),
                 role: .button,
                 a11y_label: f"{action_label}: {binding}",
@@ -70,7 +75,7 @@ export component KeybindCapture(
                     }
                 }
                 text(binding, skin: CapturePromptSkin, selectable: false, a11y: .decorative)
-                    @visual_from(&trigger, .active) {
+                    @visual_from(&trigger, .active, .disabled) {
                     when .active || capturing { display: .none }
                 }
                 text(
@@ -79,7 +84,7 @@ export component KeybindCapture(
                     selectable: false,
                     a11y: .decorative,
                     display: .none,
-                ) @visual_from(&trigger, .active) {
+                ) @visual_from(&trigger, .active, .disabled) {
                     when .active || capturing { display: .auto }
                 }
             }

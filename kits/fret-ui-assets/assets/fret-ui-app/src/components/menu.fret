@@ -5,7 +5,7 @@ import { AppDensityTokens } from "../themes/comfortable.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { AppTextSkin, AppControl, FocusSkin } from "./button.fret"
+import { AppTextSkin, ValidatedAppControl, FocusSkin } from "./button.fret"
 
 import { OverlaySurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
@@ -32,7 +32,7 @@ export struct MenuCheckRequest {
     checked: Bool
 }
 
-skin MenuEntrySkin {
+skin MenuEntrySkin(selected: Bool = false) {
     ...FocusSkin
     w: 100%
     h: clamp($AppDensityTokens.control.row_height, .fit, 88dp)
@@ -43,8 +43,8 @@ skin MenuEntrySkin {
     color: $AppTokens.text.primary
     cursor: .pointer
     @transition(prop: .bg, duration: 80ms, curve: .ease_out)
-    when .hover && !.disabled && !.selected { bg: $AppTokens.surface.hover }
-    when .open || .selected { bg: $AppTokens.accent.selection_subtle }
+    when .hover && !.disabled && !selected { bg: $AppTokens.surface.hover }
+    when selected { bg: $AppTokens.accent.selection_subtle }
     when .pressed && !.disabled {
         bg: $AppTokens.surface.pressed;
         @transition(prop: .bg, duration: 0ms, curve: .linear)
@@ -88,7 +88,7 @@ component MenuCaption(item: MenuItem, ...root: Props<Layout, Paint, Typography>)
 component MenuOption(item: MenuItem, selected: RowKey?, close_on_select: Bool?) wraps headless::MenuItem {
     event select(RowKey)
     row(
-        skin: MenuEntrySkin,
+        skin: MenuEntrySkin(selected: item.id == selected),
         align_y: .center,
         item_key: item.id,
         a11y_label: item.label,
@@ -110,7 +110,7 @@ component MenuOption(item: MenuItem, selected: RowKey?, close_on_select: Bool?) 
         icon(
             $Icons.check,
             size: 14px,
-            color: $AppTokens.accent.selection,
+            color: item.disabled ? $AppTokens.text.disabled : $AppTokens.accent.selection,
             visible: item.id == selected,
             a11y: .decorative,
             hit: .none,
@@ -155,8 +155,9 @@ component MenuCheckbox(
             opacity: 0.0,
             a11y: .decorative,
             hit: .none,
-        ) as export part indicator: Skin<Paint> @visual_from(&entry, .checked) {
+        ) as export part indicator: Skin<Paint> @visual_from(&entry, .checked, .disabled) {
             when .checked { opacity: 1.0 }
+            when .disabled { color: $AppTokens.text.disabled }
         }
     }
 }
@@ -202,7 +203,7 @@ component MenuRadio(
                 h: 8px,
                 radius: $AppTokens.radius.pill,
                 anchor: .center,
-                bg: $AppTokens.accent.selection,
+                bg: item.disabled ? $AppTokens.text.disabled : $AppTokens.accent.selection,
                 a11y: .decorative,
             )
         }
@@ -278,6 +279,7 @@ component SubmenuPopup(item: MenuItem, ...root: Props<Layout, Paint, Typography,
             aria_keyshortcuts: item.shortcut,
             hit: .opaque,
         ) as export part trigger: Skin<Paint, Typography> {
+            when .open && (!.pressed || .disabled) { bg: $AppTokens.accent.selection_subtle }
             slot trigger {
                 MenuCaption(item: item)
                 icon(
@@ -285,8 +287,9 @@ component SubmenuPopup(item: MenuItem, ...root: Props<Layout, Paint, Typography,
                     size: 14px,
                     color: $AppTokens.text.muted,
                     a11y: .decorative,
-                ) {
+                ) @visual_from(&trigger, .disabled) {
                     when .rtl { transform: { scale_x: -1.0 } }
+                    when .disabled { color: $AppTokens.text.disabled }
                 }
             }
         }
@@ -319,12 +322,7 @@ component MenuLeaves(items: List<MenuItem> = [], selected: RowKey?, close_on_sel
                 a11y_label: item.label,
             ) as export part entry: Skin<Paint, Typography> {
                 MenuCaption(item: item)
-                icon(
-                    $Icons.chevron_right,
-                    size: 14px,
-                    color: $AppTokens.text.disabled,
-                    a11y: .decorative,
-                ) {
+                icon($Icons.chevron_right, size: 14px, a11y: .decorative) {
                     when .rtl { transform: { scale_x: -1.0 } }
                 }
             }
@@ -490,19 +488,22 @@ export component Menu(
         row &trigger(
             key: "menu_trigger",
             w: .fit,
-            skin: AppControl(high_contrast: $env.prefers_high_contrast),
+            skin: ValidatedAppControl(high_contrast: $env.prefers_high_contrast),
             align_y: .center,
             a11y_label: trigger_label,
         ) as export part trigger: Skin<Paint, Typography> {
             when .open && !.disabled { bg: $AppTokens.accent.subtle }
             slot trigger {
                 text(trigger_label, selectable: false)
-                Icon(
-                    glyph: $Icons.chevron_down,
+                icon(
+                    $Icons.chevron_down,
                     size: 14px,
+                    stroke_width: 1.5px * (24px / 14px),
                     color: $AppTokens.text.muted,
                     a11y: .decorative,
-                )
+                ) @visual_from(&trigger, .disabled) {
+                    when .disabled { color: $AppTokens.text.disabled }
+                }
             }
         }
         scroll_view(
@@ -554,7 +555,7 @@ export component ContextMenu(
         as export part root: Skin<Paint> {
         row(
             key: "menu_trigger",
-            skin: AppControl(high_contrast: $env.prefers_high_contrast),
+            skin: ValidatedAppControl(high_contrast: $env.prefers_high_contrast),
             a11y_label: label,
         ) as export part trigger: Skin<Paint, Typography> {
             slot {

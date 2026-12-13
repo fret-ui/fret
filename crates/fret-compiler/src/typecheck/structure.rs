@@ -13,8 +13,8 @@ mod channels;
 mod handles;
 mod host_slots;
 pub(crate) use host_slots::host_slot_contracts;
-#[path = "lints.rs"]
-mod lints;
+#[path = "lints/mod.rs"]
+pub(super) mod lints;
 use handles::{check_handles, lacks_portal_host};
 mod motion;
 mod slots;
@@ -28,7 +28,7 @@ use slots::{Flow, Slots, check_fills, check_slot_root, collect_slots, repeated_f
 use motion::{
     Frames, check_track_limit, collect_frames, directive_caps, split_numeric, track_peak,
 };
-pub(super) use motion::{measure, milliseconds};
+pub(super) use motion::{evaluate_when, measure, milliseconds};
 pub(crate) use motion::{mod_track_peak, motion_timing, motion_track_name};
 
 use fret_loader::schema::{BuiltinProp, MOD_ALLOWED_CAPS as MOD_CAPS};
@@ -1302,6 +1302,7 @@ fn check_overrides(
 
 pub(crate) fn check_structure(
     program: &LinkedProgram,
+    catalogs: &crate::catalog::PackageCatalogs,
     diagnostics: &mut Vec<CompilerDiagnostic>,
     collect_contracts: bool,
 ) -> Structure {
@@ -1477,7 +1478,7 @@ pub(crate) fn check_structure(
             }
         }
     }
-    lints::check_source_lints(program, &repeated, diagnostics);
+    lints::check_source_lints(program, catalogs, &repeated, diagnostics);
     let overrides = check_overrides(program, &components, &frames, diagnostics);
     let mut verified_roots = BTreeMap::new();
     let mut delegated = BTreeSet::new();

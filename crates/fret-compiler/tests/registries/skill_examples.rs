@@ -1,5 +1,7 @@
-use fret_compiler::{CompileOptions, MemoryPackageFs, Severity, compile_package, format_source};
+use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package, format_source};
 use fret_loader::{MountProfile, blake3_128_domain, verify_fretb_envelope};
+
+use crate::registry_support::check_fixture_warnings;
 
 const SKILL: &str = include_str!("../../../../.agents/skills/fret-authoring/SKILL.md");
 const BEST_PRACTICES: &str =
@@ -71,24 +73,15 @@ fn authoring_skill_is_concise_and_all_fret_examples_compile_and_verify() {
             );
             fs.insert_text("src/main.fret", &source);
             let out = compile_package(&fs, "", None, &CompileOptions::default());
-            let errors: Vec<_> = out
-                .diagnostics
-                .iter()
-                .filter(|d| d.severity == Severity::Error)
-                .collect();
-            assert!(
-                errors.is_empty(),
-                "{doc_name} block #{idx} failed compilation:\n{errors:#?}\nsource:\n{source}"
-            );
-            let warnings: Vec<_> = out
-                .diagnostics
-                .iter()
-                .filter(|d| d.severity == Severity::Warning)
-                .collect();
-            assert!(
-                warnings.is_empty(),
-                "{doc_name} block #{idx} emitted warnings:\n{warnings:#?}\nsource:\n{source}"
-            );
+            let expected: &[_] = match (doc_name, idx) {
+                ("references/best-practices.md", 1) => {
+                    &[("fixed_height_text_leaf", "text(draft.api_token,")]
+                }
+                _ => &[],
+            };
+            check_fixture_warnings(&out, &source, expected).unwrap_or_else(|error| {
+                panic!("{doc_name} block #{idx}: {error}\nsource:\n{source}")
+            });
             let bytes = out
                 .fretb
                 .unwrap_or_else(|| panic!("{doc_name} block #{idx} did not emit a .fretb bundle"));

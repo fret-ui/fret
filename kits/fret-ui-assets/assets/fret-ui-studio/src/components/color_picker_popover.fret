@@ -1,5 +1,5 @@
 @fret(1)
-import { Icon, Icons } from "@fret_ui/icons"
+import { Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
@@ -549,7 +549,7 @@ export component ColorPickerPopover(
                         ) as export part hex: Skin<Paint, Typography> {
                             on change(value) => emit self::hex_change(value)
                         }
-                        button(
+                        button &close_picker(
                             skin: StudioIconButtonSkin,
                             align_x: .center,
                             align_y: .center,
@@ -560,12 +560,15 @@ export component ColorPickerPopover(
                                 emit write_intent(open, false)
                                 emit self::dismiss()
                             }
-                            Icon(
-                                glyph: $Icons.close,
+                            icon(
+                                $Icons.close,
                                 size: 16px,
+                                stroke_width: 2.25px,
                                 color: $StudioTokens.text.secondary,
                                 a11y: .decorative,
-                            )
+                            ) @visual_from(&close_picker, .disabled) {
+                                when .disabled { color: $StudioTokens.text.disabled }
+                            }
                         }
                     }
                     if view.invalid_part == "hex" {

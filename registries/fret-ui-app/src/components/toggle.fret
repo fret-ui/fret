@@ -14,6 +14,8 @@ fn button_size(size: ToggleSize) -> ButtonSize {
 skin ToggleSkin(invalid: Bool = false, high_contrast: Bool = false) {
     ...AppControl(high_contrast: high_contrast)
     when .checked {
+        bg: $AppTokens.accent.selection_subtle
+        border_color: $AppTokens.accent.selection
         box_shadow: { color: $AppTokens.border.strong, spread: 2px, inset: true }
         when .hover && !.disabled {
             bg: mix_color($AppTokens.accent.selection_subtle, $AppTokens.accent.primary, 0.15)

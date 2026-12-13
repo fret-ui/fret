@@ -184,7 +184,7 @@ impl PackageCatalogs {
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Control {
     schema: u32,
-    package: String,
+    pub(crate) package: String,
     pub(crate) key: String,
     pub(crate) positional: Option<String>,
     pub(crate) properties: Vec<Property>,

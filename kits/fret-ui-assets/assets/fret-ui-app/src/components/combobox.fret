@@ -3,7 +3,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
-import { Icon, Icons } from "@fret_ui/icons"
+import { Icons } from "@fret_ui/icons"
 
 import { AppControl } from "./button.fret"
 
@@ -57,7 +57,15 @@ export component Combobox(
         ) as export part trigger: Skin<Paint, Typography> {
             text(placeholder, w: 1fr, truncate: true, selectable: false)
                 as export part value_label: Skin<Paint, Typography>
-            Icon(glyph: $Icons.chevron_down, color: $AppTokens.text.secondary, a11y: .decorative)
+            icon(
+                $Icons.chevron_down,
+                size: 16px,
+                stroke_width: 2.25px,
+                color: $AppTokens.text.secondary,
+                a11y: .decorative,
+            ) @visual_from(&trigger, .disabled) {
+                when .disabled { color: $AppTokens.text.disabled }
+            }
         }
         col(w: 272dp, skin: [OverlaySurfaceSkin, PopupMotionSkin], pad: $AppTokens.space.xs)
             as export part content: Skin<Paint> {
@@ -169,17 +177,20 @@ export component TagInput(
                                 truncate: true,
                                 selectable: false,
                             )
-                            frame(
+                            frame &remove_chip(
                                 skin: ChipCloseSkin(high_contrast: $env.prefers_high_contrast),
                                 item_key: tag,
                                 a11y_label: f"Remove {label}",
                             ) as export part chip_remove: Skin<Paint> {
-                                Icon(
-                                    glyph: $Icons.close,
+                                icon(
+                                    $Icons.close,
                                     size: 12px,
+                                    stroke_width: 3px,
                                     color: $AppTokens.text.secondary,
                                     a11y: .decorative,
-                                )
+                                ) @visual_from(&remove_chip, .disabled) {
+                                    when .disabled { color: $AppTokens.text.disabled }
+                                }
                             }
                         }
                     }

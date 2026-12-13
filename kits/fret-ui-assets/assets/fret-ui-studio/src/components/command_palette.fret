@@ -1,7 +1,7 @@
 @fret(1)
 import { StudioTokens } from "../themes/dark.fret"
 
-import { StudioButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
+import { StudioButtonSkin, StudioOptionSkin } from "./icon_button.fret"
 
 import { StudioInputSkin } from "./scrub_number.fret"
 
@@ -15,7 +15,7 @@ export struct CommandItem {
 }
 
 skin CommandOptionSkin {
-    ...StudioSelectionSkin
+    ...StudioOptionSkin
     when .selected && !.disabled {
         box_shadow: { inset: true, spread: 2px, color: $StudioTokens.border.focus }
     }

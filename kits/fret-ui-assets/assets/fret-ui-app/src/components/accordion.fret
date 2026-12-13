@@ -3,7 +3,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { Icons } from "@fret_ui/icons"
 
-import { AppControl } from "./button.fret"
+import { ValidatedAppControl } from "./button.fret"
 
 export struct AccordionItem {
     id: RowKey,
@@ -44,7 +44,7 @@ export component Accordion<T>(
                         row &trigger(
                             key: "accordion_toggle",
                             w: 100%,
-                            skin: AppControl(high_contrast: $env.prefers_high_contrast),
+                            skin: ValidatedAppControl(high_contrast: $env.prefers_high_contrast),
                             align_x: .start,
                             align_y: .center,
                             hit: .opaque,
@@ -67,9 +67,10 @@ export component Accordion<T>(
                                 a11y: .decorative,
                             )
                                 as export part indicator: Skin<Paint>
-                                @visual_from(&trigger, .open)
+                                @visual_from(&trigger, .open, .disabled)
                                 @transition(prop: .rotate, duration: 120ms, curve: .ease_out) {
                                 when .open { rotate: 180deg }
+                                when .disabled { color: $AppTokens.text.disabled }
                             }
                         }
                     }
@@ -106,7 +107,7 @@ export component Collapsible(
         row &trigger(
             key: "collapsible_toggle",
             w: 100%,
-            skin: AppControl(high_contrast: $env.prefers_high_contrast),
+            skin: ValidatedAppControl(high_contrast: $env.prefers_high_contrast),
             align_x: .start,
             align_y: .center,
             hit: .opaque,
@@ -121,9 +122,10 @@ export component Collapsible(
                     color: $AppTokens.text.secondary,
                     a11y: .decorative,
                 )
-                    @visual_from(&trigger, .open)
+                    @visual_from(&trigger, .open, .disabled)
                     @transition(prop: .rotate, duration: 120ms, curve: .ease_out) {
                     when .open { rotate: 180deg }
+                    when .disabled { color: $AppTokens.text.disabled }
                 }
             }
         }

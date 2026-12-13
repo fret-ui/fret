@@ -242,7 +242,7 @@ export component CommandPalette(
         export part content = content
         on dismiss => emit self::dismiss()
         fill trigger {
-            row(
+            row &palette_trigger(
                 key: "command_palette_trigger",
                 skin: AppControl(high_contrast: $env.prefers_high_contrast),
                 w: .fit,
@@ -252,7 +252,15 @@ export component CommandPalette(
             ) as export part trigger: Skin<Paint, Typography> {
                 on click => emit self::open()
                 slot trigger {
-                    Icon(glyph: $Icons.search, color: $AppTokens.text.secondary, a11y: .decorative)
+                    icon(
+                        $Icons.search,
+                        size: 16px,
+                        stroke_width: 2.25px,
+                        color: $AppTokens.text.secondary,
+                        a11y: .decorative,
+                    ) @visual_from(&palette_trigger, .disabled) {
+                        when .disabled { color: $AppTokens.text.disabled }
+                    }
                     text(trigger_label, selectable: false)
                 }
             }

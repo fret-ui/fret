@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package, format_source};
 use fret_loader::{blake3_128_domain, verify_fretb_envelope};
 
-use crate::registry_support::{read_source, repo_root};
+use crate::registry_support::{check_fixture_warnings, read_source, repo_root};
 
 const APP_MANIFEST: &str = r#"
 [package]
@@ -22,11 +22,12 @@ fn verify_module(label: &str, source: &str) -> String {
 
     let options = CompileOptions::default();
     let output = compile_package(&fs, "", None, &options);
-    assert!(
-        output.diagnostics.is_empty(),
-        "{label} must compile with zero errors and warnings:\n{:#?}",
-        output.diagnostics
-    );
+    let expected: &[_] = match label {
+        "gallery/stories/app.fret" => &[("fixed_height_text_leaf", "pairing_code,")],
+        _ => &[],
+    };
+    check_fixture_warnings(&output, source, expected)
+        .unwrap_or_else(|error| panic!("{label}: {error}"));
     let bundle = output
         .fretb
         .unwrap_or_else(|| panic!("{label} did not emit a .fretb bundle"));

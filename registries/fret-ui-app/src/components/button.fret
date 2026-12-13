@@ -17,19 +17,23 @@ export(package) skin AppTextSkin {
     color: $AppTokens.text.primary
 }
 
-export(package) skin FocusSkin(invalid: Bool = false) {
+skin NeutralFocusSkin {
     when .focus_visible && !.disabled {
         border_color: $AppTokens.border.focus
         outline: {
             width: $AppTokens.focus.halo_width,
             color: with_alpha($AppTokens.border.focus, $AppTokens.focus.halo_alpha),
         }
-        when invalid || .invalid {
-            border_color: $AppTokens.status.danger
-            outline: {
-                width: $AppTokens.focus.halo_width,
-                color: with_alpha($AppTokens.status.danger, $AppTokens.focus.halo_alpha),
-            }
+    }
+}
+
+export(package) skin FocusSkin(invalid: Bool = false) {
+    ...NeutralFocusSkin
+    when .focus_visible && !.disabled && (invalid || .invalid) {
+        border_color: $AppTokens.status.danger
+        outline: {
+            width: $AppTokens.focus.halo_width,
+            color: with_alpha($AppTokens.status.danger, $AppTokens.focus.halo_alpha),
         }
     }
 }
@@ -48,21 +52,22 @@ export(package) skin AppControl(high_contrast: Bool = false) {
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
     @transition(prop: .bg, duration: 80ms, curve: .ease_out)
-    when .hover && !.disabled && !.selected && !.checked { bg: $AppTokens.surface.hover }
+    when .hover && !.disabled { bg: $AppTokens.surface.hover }
     when .pressed && !.disabled {
         bg: $AppTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
-    when .selected || .checked {
-        bg: $AppTokens.accent.selection_subtle
-        border_color: $AppTokens.accent.selection
-    }
-    when .invalid { border_color: $AppTokens.status.danger }
     when .disabled {
         opacity: contrast ? 1.0 : 0.55
         color: $AppTokens.text.disabled
         when contrast { border_style: .dashed }
     }
+    ...NeutralFocusSkin
+}
+
+export(package) skin ValidatedAppControl(high_contrast: Bool = false) {
+    ...AppControl(high_contrast: high_contrast)
+    when .invalid { border_color: $AppTokens.status.danger }
     ...FocusSkin
 }
 
@@ -103,8 +108,7 @@ export skin ButtonSizeSkin(size: ButtonSize = .Md) {
     }
 }
 
-export skin ButtonSkin(variant: ButtonVariant = .Solid) {
-    ...FocusSkin
+export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
     bg: $AppTokens.surface.raised
     color: $AppTokens.text.primary
     border: { width: 1px, color: $AppTokens.border.default }
@@ -168,8 +172,6 @@ export skin ButtonSkin(variant: ButtonVariant = .Solid) {
         }
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
-    when .selected { border_color: $AppTokens.accent.selection }
-    when .invalid { border_color: $AppTokens.status.danger }
     when .disabled {
         bg: mix_color(
             $AppTokens.surface.raised,
@@ -186,24 +188,36 @@ export skin ButtonSkin(variant: ButtonVariant = .Solid) {
     }
     when .focus_visible && !.disabled {
         z_index: 2
-        when !.invalid {
-            border_color: $AppTokens.border.focus
-            outline: {
-                width: $AppTokens.focus.halo_width,
-                offset: $AppTokens.focus.button_offset,
-                color: with_alpha($AppTokens.border.focus, $AppTokens.focus.halo_alpha),
-            }
-            when variant == .Solid || variant == .DestructiveSolid {
-                outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus }
-            }
+        border_color: $AppTokens.border.focus
+        outline: {
+            width: $AppTokens.focus.halo_width,
+            offset: $AppTokens.focus.button_offset,
+            color: with_alpha($AppTokens.border.focus, $AppTokens.focus.halo_alpha),
         }
-        when .invalid && variant == .Destructive { border_color: $AppTokens.border.focus }
-        when .invalid && variant == .DestructiveSolid {
-            border_color: $AppTokens.status.danger_on_solid
+        when variant == .Solid || variant == .DestructiveSolid {
+            outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus }
+        }
+    }
+}
+
+export skin ButtonSkin(variant: ButtonVariant = .Solid) {
+    ...ButtonSurfaceSkin(variant: variant)
+    when .selected && !.disabled && !.focus_visible { border_color: $AppTokens.accent.selection }
+    when .invalid && !.disabled {
+        border_color: $AppTokens.status.danger
+        when .focus_visible {
             outline: {
                 width: $AppTokens.focus.halo_width,
-                offset: 2px,
                 color: with_alpha($AppTokens.status.danger, $AppTokens.focus.halo_alpha),
+            }
+            when variant == .Destructive { border_color: $AppTokens.border.focus }
+            when variant == .DestructiveSolid {
+                border_color: $AppTokens.status.danger_on_solid
+                outline: {
+                    width: $AppTokens.focus.halo_width,
+                    offset: 2px,
+                    color: with_alpha($AppTokens.status.danger, $AppTokens.focus.halo_alpha),
+                }
             }
         }
     }

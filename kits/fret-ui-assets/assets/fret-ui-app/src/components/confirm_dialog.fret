@@ -1,7 +1,7 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppTextSkin, AppControl, Button, ButtonSkin, ButtonSizeSkin } from "./button.fret"
+import { AppTextSkin, AppControl, Button, ButtonSurfaceSkin, ButtonSizeSkin } from "./button.fret"
 
 import {
     OverlaySurfaceSkin,
@@ -117,7 +117,7 @@ export component ConfirmDialog(
                 slot footer {
                     row(
                         key: "confirm_dialog_cancel",
-                        skin: [ButtonSkin(variant: .Outline), ButtonSizeSkin],
+                        skin: [ButtonSurfaceSkin(variant: .Outline), ButtonSizeSkin],
                         a11y_label: cancel_label,
                     ) as export part safe_action: Skin<Paint, Typography> {
                         on click => {
@@ -182,8 +182,10 @@ export component AlertDialog(
             slot body
         }
         fill footer {
-            row(skin: [ButtonSkin(variant: .Outline), ButtonSizeSkin], a11y_label: cancel_label)
-                as export part safe_action: Skin<Paint, Typography> {
+            row(
+                skin: [ButtonSurfaceSkin(variant: .Outline), ButtonSizeSkin],
+                a11y_label: cancel_label,
+            ) as export part safe_action: Skin<Paint, Typography> {
                 text(cancel_label, selectable: false)
             }
             slot actions {

@@ -307,7 +307,11 @@ export component ColorField(
         text(caption, w: 1fr, truncate: true, selectable: false)
             as export part caption: Skin<Paint, Typography>
         if hdr {
-            text("HDR", color: $StudioTokens.signal.hdr.accent, selectable: false)
+            text(
+                "HDR",
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.signal.hdr.accent,
+                selectable: false,
+            )
         }
         if let stops = exposure {
             text(stops, direction: .ltr, font_numeric: .tabular, selectable: false)
@@ -340,7 +344,7 @@ export component AssetReferenceField(
         Icon(
             glyph: $Icons.folder,
             size: 14px,
-            color: $StudioTokens.text.secondary,
+            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
             a11y: .decorative,
         )
         text(caption, w: 1fr, truncate: true, direction: .ltr, selectable: false)

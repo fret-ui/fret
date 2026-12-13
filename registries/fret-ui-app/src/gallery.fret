@@ -1,7 +1,7 @@
 @fret(1)
 import "./core.fret"
 
-import { AppTextSkin, AppControl, ButtonSizeSkin, ButtonSkin } from "./components/button.fret"
+import { AppTextSkin, ButtonSizeSkin, ButtonSurfaceSkin } from "./components/button.fret"
 
 import { ChoiceControlSkin } from "./components/checkbox.fret"
 
@@ -269,7 +269,7 @@ component GalleryWorkspace(inout selected_render_quality: String? = "Balanced") 
                             fill submit {
                                 row(
                                     w: 100%,
-                                    skin: [ButtonSkin, ButtonSizeSkin],
+                                    skin: [ButtonSurfaceSkin, ButtonSizeSkin],
                                     align_x: .center,
                                     a11y_label: "Apply settings",
                                 ) as part trigger {
