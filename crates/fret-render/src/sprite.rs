@@ -157,23 +157,38 @@ pub fn map_sprite_local_to_uv(
         unit = sliced.map(|(unit, _)| unit);
     }
 
-    let start = [uv.u0, uv.v0];
-    let end = [uv.u1, uv.v1];
-    let sample = std::array::from_fn(|axis| {
-        let (start, end, unit) = (start[axis], end[axis], unit[axis]);
-        let coord = if start == end {
-            start
-        } else {
-            start * (1.0 - unit) + end * unit
-        };
-        match paint.sampling {
-            TextureSampling::Linear => {
-                atlas_coord(coord, start.min(end), start.max(end), atlas_size[axis])
-            }
-            TextureSampling::Nearest => nearest_region_axis(coord, start, end, atlas_size[axis]),
-        }
-    });
+    let coord = uv.interpolate(unit);
+    let sample = match paint.sampling {
+        TextureSampling::Linear => linear_region_uv(coord, uv, atlas_size),
+        TextureSampling::Nearest => nearest_region_uv(coord, uv, atlas_size),
+    };
     sample.into_iter().all(f32::is_finite).then_some(sample)
+}
+
+impl UvRect {
+    /// Interpolates a normalized destination point with the same weights as the GPU.
+    /// Constant axes retain their exact coordinate, even at a texel boundary.
+    #[must_use]
+    pub fn interpolate(self, [u, v]: [f32; 2]) -> [f32; 2] {
+        let mix = |start: f32, end, unit| {
+            if start == end {
+                start
+            } else {
+                start.mul_add(1.0 - unit, end * unit)
+            }
+        };
+        [mix(self.u0, self.u1, u), mix(self.v0, self.v1, v)]
+    }
+}
+
+/// Insets partial atlas axes by half a texel for linear filtering at the supplied mip extent.
+/// Full and tiled axes leave addressing to the sampler.
+#[must_use]
+pub fn linear_region_uv(coord: [f32; 2], uv: UvRect, size: [f32; 2]) -> [f32; 2] {
+    [
+        atlas_coord(coord[0], uv.u0.min(uv.u1), uv.u0.max(uv.u1), size[0]),
+        atlas_coord(coord[1], uv.v0.min(uv.v1), uv.v0.max(uv.v1), size[1]),
+    ]
 }
 
 /// Limits nearest sampling to occupied texels on partial atlas axes.

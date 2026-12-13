@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 
 use fret_render::{
     BgImagePaint, Color, GpuBgImagePayload, Rect, TextureFit, TexturePaint, TextureSampling,
-    UvRect, map_bg_image_local_to_uv, map_sprite_local_to_uv, nearest_region_uv,
+    UvRect, linear_region_uv, map_bg_image_local_to_uv, map_sprite_local_to_uv, nearest_region_uv,
 };
 
 use crate::CpuRenderError;
@@ -159,17 +159,13 @@ pub(crate) struct Sprite<'a> {
 impl Sprite<'_> {
     pub(crate) fn sample(&self, point: [f32; 2]) -> Pixel {
         let size = self.texture.size().map(|value| value as f32);
-        // An external view uses the supplied UVs without the sprite atlas's half-texel inset.
-        let mut uv = if self.external {
+        let uv = if self.external {
             let [x, y] = point;
-            let [u, v] = [
+            let unit = [
                 (x - self.bounds.x) / self.bounds.width,
                 (y - self.bounds.y) / self.bounds.height,
             ];
-            [
-                self.uv.u0 + u * (self.uv.u1 - self.uv.u0),
-                self.uv.v0 + v * (self.uv.v1 - self.uv.v0),
-            ]
+            self.uv.interpolate(unit)
         } else {
             let Some(uv) = map_sprite_local_to_uv(
                 point,
@@ -187,12 +183,17 @@ impl Sprite<'_> {
         if !uv.into_iter().all(f32::is_finite) {
             return [0.0; 4];
         }
+        let uv = if self.external {
+            match self.paint.sampling {
+                TextureSampling::Linear => linear_region_uv(uv, self.uv, size),
+                TextureSampling::Nearest => nearest_region_uv(uv, self.uv, size),
+            }
+        } else {
+            uv
+        };
         let mut sampler = self.texture.sampler;
         if self.paint.sampling == TextureSampling::Nearest {
             sampler.filter = CpuTextureFilter::Nearest;
-            if self.external {
-                uv = nearest_region_uv(uv, self.uv, size);
-            }
         }
         let texel = self.texture.sample(uv, sampler);
         let tint = premultiply(self.tint);

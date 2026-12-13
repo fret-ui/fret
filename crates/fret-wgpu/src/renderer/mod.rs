@@ -9,6 +9,7 @@ mod instances;
 mod layers;
 mod pipeline;
 mod prepare;
+mod presentation;
 mod primitive_shader;
 mod quad_style;
 mod record;
@@ -43,9 +44,13 @@ pub use layers::LayerPrepass;
 pub(crate) use layers::bucket_extent;
 use layers::{LayerGeometry, LayerState};
 use pipeline::{BuiltinShaders, LayerBlendPipelines, PipelineSet};
+#[cfg(feature = "vello")]
+pub use prepare::VelloRingRecording;
 pub use prepare::{InstanceUpload, StagedRecording, StagingUploadToken};
+use presentation::SdrSurface;
 use record::{PassPinPool, RenderSlotEntry};
 pub use record::{RenderSlotCall, UiRenderPass};
+use registry::TextureRegistry;
 pub(crate) use resources::texture_binding;
 pub use resources::{ExternalTextureDesc, TextureLease, TextureSamplerDesc};
 use resources::{FrameBuffers, ImageSampler, TextureSlot, frame_layout, texture_layout};
@@ -204,6 +209,9 @@ pub enum RenderError {
     /// The physical attachment extent is zero or exceeds the device's 2D texture limit.
     #[error("attachment extent must be nonzero and within the device's 2D texture limit")]
     InvalidAttachmentExtent,
+    /// An SDR surface pass needs its configured 8-bit presentation texture.
+    #[error("SDR presentation requires a single-sampled attachment in the configured format")]
+    InvalidPresentationTarget,
     /// Preparing the pass would exceed a configured GPU budget.
     #[error("GPU admission exceeded for {resource:?}: requested {requested}, limit {limit}")]
     GpuAdmissionExceeded {
@@ -483,6 +491,7 @@ struct PreparedPass {
     viewport_size: [f32; 2],
     pixel_extent: [u32; 2],
     max_texture_dimension: u32,
+    presentation_blit: bool,
 }
 
 impl PreparedPass {
@@ -525,6 +534,7 @@ pub struct UiPassState {
     sandbox: Option<Box<SandboxPass>>,
     backdrop: Option<Box<BackdropState>>,
     layers: Option<Box<LayerState>>,
+    sdr_surface: Option<Box<SdrSurface>>,
     prepared: Option<PreparedPass>,
     last_stats: FrameStats,
     hdr_white_scale: f32,
@@ -546,6 +556,9 @@ impl UiPassState {
         self.prepared = None;
         self.paint_buffers = None;
         self.drop_compositing_targets();
+        if let Some(surface) = &mut self.sdr_surface {
+            surface.linear = None;
+        }
         self.resources.clear();
         self.revisions.textures.clear();
         self.revisions.materials.clear();
@@ -628,10 +641,13 @@ impl UiPassState {
         self.hdr_headroom
     }
 
-    /// Sets the output transfer for attachments without hardware sRGB encoding.
-    /// Defaults to linear. With `Srgb`, the shader encodes before blending in sRGB space.
+    /// Sets the output transfer for caller-owned attachments without hardware sRGB encoding.
+    /// With `Srgb`, the shader encodes before blending in sRGB space. SDR surface passes
+    /// always composite in linear light and encode at presentation.
     pub fn set_target_encoding(&mut self, encoding: ColorTransfer) {
-        self.target_encoding = encoding;
+        if self.sdr_surface.is_none() {
+            self.target_encoding = encoding;
+        }
     }
 
     /// Sets the display transfer used to compensate the optical weight of grayscale text edges.
@@ -665,10 +681,8 @@ pub struct WgpuUiRenderer {
     admission_geometry: Geometry,
     admission_revisions: ResourceRevisions,
     glyph_pin_scratch: Vec<crate::atlas::GlyphPagePin>,
-    textures: FxHashMap<TextureId, Arc<TextureSlot>>,
+    textures: TextureRegistry,
     texture_changes: Vec<TextureChange>,
-    #[cfg(feature = "vello")]
-    ring_texture_ids: FxHashSet<TextureId>,
     material_names: FxHashMap<Box<str>, MaterialId>,
     materials: FxHashMap<(MaterialId, PassTargetKey), Arc<Material>>,
     atlas: GlyphAtlas,
@@ -726,10 +740,8 @@ impl WgpuUiRenderer {
             admission_geometry: Geometry::default(),
             admission_revisions: ResourceRevisions::default(),
             glyph_pin_scratch: Vec::new(),
-            textures: FxHashMap::default(),
+            textures: TextureRegistry::default(),
             texture_changes: Vec::new(),
-            #[cfg(feature = "vello")]
-            ring_texture_ids: FxHashSet::default(),
             material_names: FxHashMap::default(),
             materials: FxHashMap::default(),
             atlas,
@@ -764,6 +776,7 @@ impl WgpuUiRenderer {
             sandbox: None,
             backdrop: None,
             layers: None,
+            sdr_surface: None,
             prepared: None,
             last_stats: FrameStats::default(),
             hdr_white_scale: 1.0,

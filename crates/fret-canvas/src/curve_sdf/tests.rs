@@ -92,6 +92,22 @@ fn monotone_cubics_with_stationary_ends_respect_both_caps() {
 }
 
 #[test]
+fn stationary_non_collinear_cubic_keeps_ink_inside_its_end_caps() {
+    let mut points = [[0.0, 0.0], [0.0, 0.0], [1.0, 0.0], [27.0, 1.0]];
+    for _ in 0..2 {
+        let butt = SdfCurveInstance::new(points, 4.0, StrokeLineCap::Butt, Color::WHITE).unwrap();
+        let square =
+            SdfCurveInstance::new(points, 4.0, StrokeLineCap::Square, Color::WHITE).unwrap();
+        for scale in [0.5, 1.0, 2.0, 4.0] {
+            assert_eq!(butt.signed_distance([-1.0, 0.0], scale), 1.0);
+            assert_eq!(butt.coverage([-1.0, 0.0], scale), 0.0);
+            assert_eq!(square.signed_distance([-1.0, 0.0], scale), -1.0);
+        }
+        points.reverse();
+    }
+}
+
+#[test]
 fn diagonal_collinear_cubic_matches_the_segment_caps() {
     let points = [[0.0, 0.0], [0.0, 0.0], [0.2, 0.2], [24.0, 24.0]];
     let query = [-1.5, -0.5];

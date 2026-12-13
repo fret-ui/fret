@@ -55,8 +55,8 @@ pub use quad_shader::{
     ShaderFeatureFlags, ShaderModuleSource,
 };
 pub use sprite::{
-    AlphaHitMask, AxisStretchMode, NineSliceStyle, SpriteRadialFill, map_bg_image_local_to_uv,
-    map_sprite_local_to_uv, nearest_region_uv,
+    AlphaHitMask, AxisStretchMode, NineSliceStyle, SpriteRadialFill, linear_region_uv,
+    map_bg_image_local_to_uv, map_sprite_local_to_uv, nearest_region_uv,
 };
 pub use surface::{SurfaceMapping, UiSurface};
 pub use types::{

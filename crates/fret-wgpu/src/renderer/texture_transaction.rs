@@ -9,6 +9,8 @@ use super::{
     ExternalTextureDesc, FrameStats, InstanceUpload, PassTargetKey, RenderError,
     StagingUploadToken, TextureSlot, UiPassState, WgpuUiRenderer,
 };
+#[cfg(feature = "vello")]
+use super::{VelloRingRecording, registry::TextureRegistry};
 use crate::batch::BatchBreak;
 
 /// A scoped, atomic texture registry transaction for multi-texture swaps, hot reloads,
@@ -28,6 +30,8 @@ pub struct TextureTransaction<'a> {
     aborted: bool,
     #[cfg(feature = "vello")]
     ring_ids: Vec<TextureId>,
+    #[cfg(feature = "vello")]
+    ring_registry: Option<TextureRegistry>,
 }
 
 const MAX_TEXTURE_CHANGE_SCRATCH_CAP: usize = 64;
@@ -49,6 +53,8 @@ impl WgpuUiRenderer {
             aborted: false,
             #[cfg(feature = "vello")]
             ring_ids: Vec::new(),
+            #[cfg(feature = "vello")]
+            ring_registry: None,
         }
     }
 }
@@ -96,7 +102,10 @@ impl TextureTransaction<'_> {
         } else {
             None
         };
-        let original = self.renderer.textures.remove(&id);
+        let original = self
+            .renderer
+            .textures
+            .edit(|entries| entries.slots.remove(&id));
         let index = self
             .changes
             .iter()
@@ -126,7 +135,9 @@ impl TextureTransaction<'_> {
                     |slot| slot.geometry_revision,
                 );
             let candidate = Arc::new(TextureSlot::staged(geometry_revision, flags, binding));
-            self.renderer.textures.insert(id, Arc::clone(&candidate));
+            self.renderer
+                .textures
+                .edit(|entries| entries.slots.insert(id, Arc::clone(&candidate)));
             change.candidate = Some(candidate);
         }
         Ok(())
@@ -159,23 +170,37 @@ impl TextureTransaction<'_> {
     }
 
     #[cfg(feature = "vello")]
+    pub(super) fn keep_ring_registry(&mut self) {
+        self.ring_registry = Some(self.renderer.textures.clone());
+    }
+
+    #[cfg(feature = "vello")]
     pub(super) fn ring_renderer(
         &mut self,
         ids: impl Iterator<Item = TextureId>,
-    ) -> Result<&mut WgpuUiRenderer, RenderError> {
-        for id in ids {
-            self.renderer.check_texture_mutation(id)?;
-            self.ring_ids.push(id);
-            self.renderer.ring_texture_ids.insert(id);
-        }
-        Ok(self.renderer)
+    ) -> Result<VelloRingRecording<'_>, RenderError> {
+        self.renderer.textures.edit(|entries| {
+            for id in ids {
+                if !entries.ring_ids.insert(id) {
+                    return Err(RenderError::PendingTextureMutation(id));
+                }
+                self.ring_ids.push(id);
+            }
+            Ok(())
+        })?;
+        Ok(VelloRingRecording::new(self.renderer))
     }
 
     fn release_ring_ids(&mut self) {
         #[cfg(feature = "vello")]
-        for id in self.ring_ids.drain(..) {
-            self.renderer.ring_texture_ids.remove(&id);
-        }
+        self.ring_registry
+            .as_mut()
+            .unwrap_or(&mut self.renderer.textures)
+            .edit(|entries| {
+                for id in self.ring_ids.drain(..) {
+                    entries.ring_ids.remove(&id);
+                }
+            });
     }
 
     /// Prepares a frame with the staged views available for sampling.
@@ -243,21 +268,26 @@ impl TextureTransaction<'_> {
         // displaced bindings or slots so panicking owner destructors leave consistent state.
         let mut displaced_bindings = Vec::new();
         let mut displaced_slots = Vec::new();
-        for change in &mut self.changes {
-            if let Some(candidate) = &change.candidate
-                && let Some(old) = candidate.invalidate()
-            {
-                displaced_bindings.push(old);
+        let registry = &mut self.renderer.textures;
+        #[cfg(feature = "vello")]
+        let registry = self.ring_registry.as_mut().unwrap_or(registry);
+        registry.edit(|entries| {
+            for change in &mut self.changes {
+                if let Some(candidate) = &change.candidate
+                    && let Some(old) = candidate.invalidate()
+                {
+                    displaced_bindings.push(old);
+                }
+                let replaced = if let Some(original) = change.original.take() {
+                    entries.slots.insert(change.id, original)
+                } else {
+                    entries.slots.remove(&change.id)
+                };
+                if let Some(slot) = replaced {
+                    displaced_slots.push(slot);
+                }
             }
-            let replaced = if let Some(original) = change.original.take() {
-                self.renderer.textures.insert(change.id, original)
-            } else {
-                self.renderer.textures.remove(&change.id)
-            };
-            if let Some(slot) = replaced {
-                displaced_slots.push(slot);
-            }
-        }
+        });
         self.release_ring_ids();
         self.changes.clear();
         drop(displaced_slots);
@@ -276,6 +306,14 @@ impl Deref for TextureTransaction<'_> {
 impl Drop for TextureTransaction<'_> {
     fn drop(&mut self) {
         self.rollback();
+        #[cfg(feature = "vello")]
+        if self
+            .ring_registry
+            .as_ref()
+            .is_some_and(|registry| !registry.same_owner(&self.renderer.textures))
+        {
+            return;
+        }
         if self.changes.is_empty() && self.changes.capacity() <= MAX_TEXTURE_CHANGE_SCRATCH_CAP {
             self.renderer.texture_changes = std::mem::take(&mut self.changes);
         }
@@ -412,7 +450,9 @@ mod tests {
         renderer
             .register_external_texture(id_a, linear_desc(sampleable_texture(&device, "a-v1")))
             .unwrap();
-        let original_revision = renderer.textures[&id_a].geometry_revision;
+        let revision =
+            |renderer: &WgpuUiRenderer| renderer.textures.get(&id_a).unwrap().geometry_revision;
+        let original_revision = revision(&renderer);
 
         // Failed multi-texture reload must roll back earlier staged texture atomically.
         pollster::block_on(async {
@@ -430,11 +470,8 @@ mod tests {
                 Err(RenderError::TextureTransactionAborted)
             ));
         });
-        assert_eq!(
-            renderer.textures[&id_a].geometry_revision,
-            original_revision
-        );
-        assert!(!renderer.textures.contains_key(&id_b));
+        assert_eq!(revision(&renderer), original_revision);
+        assert!(renderer.textures.get(&id_b).is_none());
 
         // Dropping an uncommitted transaction rolls back additions and evictions.
         pollster::block_on(async {
@@ -444,11 +481,8 @@ mod tests {
                 .await
                 .unwrap();
         });
-        assert_eq!(
-            renderer.textures[&id_a].geometry_revision,
-            original_revision
-        );
-        assert!(!renderer.textures.contains_key(&id_b));
+        assert_eq!(revision(&renderer), original_revision);
+        assert!(renderer.textures.get(&id_b).is_none());
 
         // Successful multi-texture async commit publishes all changes atomically.
         pollster::block_on(async {
@@ -461,11 +495,8 @@ mod tests {
                 .unwrap();
             tx.commit().unwrap();
         });
-        assert_eq!(
-            renderer.textures[&id_a].geometry_revision,
-            original_revision
-        );
-        assert!(renderer.textures.contains_key(&id_b));
+        assert_eq!(revision(&renderer), original_revision);
+        assert!(renderer.textures.get(&id_b).is_some());
     }
 
     #[test]

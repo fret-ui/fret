@@ -27,7 +27,10 @@ fn folded_caps_test(@builtin(global_invocation_id) invocation: vec3<u32>) {
     let stationary_end = CurvePoints(vec2<f32>(0.0), vec2<f32>(2.0, 0.0),
         vec2<f32>(3.0, 0.0), vec2<f32>(3.0, 0.0));
     let diagonal = CurvePoints(vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.2), vec2<f32>(24.0));
-    let shapes = array(folded, reverse, line, overlap, short, stationary_start, stationary_end, diagonal);
+    let stationary = CurvePoints(vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(1.0, 0.0), vec2<f32>(27.0, 1.0));
+    let stationary_reverse = CurvePoints(stationary.end, stationary.second, stationary.first, stationary.start);
+    let shapes = array(folded, reverse, line, overlap, short, stationary_start, stationary_end, diagonal,
+        stationary, stationary_reverse);
     let cases = array(
         CapCase(0u, 1u, center, -2.0),
         CapCase(0u, 2u, center, -2.0),
@@ -50,8 +53,11 @@ fn folded_caps_test(@builtin(global_invocation_id) invocation: vec3<u32>) {
         CapCase(7u, 0u, vec2<f32>(-1.5, -0.5), sqrt(2.5) - 2.0),
         CapCase(7u, 1u, vec2<f32>(-1.5, -0.5), sqrt(2.0)),
         CapCase(7u, 2u, vec2<f32>(-1.5, -0.5), sqrt(2.0) - 2.0),
+        CapCase(8u, 1u, vec2<f32>(-1.0, 0.0), 1.0),
+        CapCase(9u, 1u, vec2<f32>(-1.0, 0.0), 1.0),
+        CapCase(8u, 2u, vec2<f32>(-1.0, 0.0), -1.0),
     );
-    if invocation.x < 21u {
+    if invocation.x < 24u {
         let test = cases[invocation.x];
         let distance = curve_distance(shapes[test.shape], test.query, 2.0, test.cap, 1.0);
         caps_result[invocation.x] = select(0u, 1u, abs(distance - test.distance) < 0.001);

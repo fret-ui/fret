@@ -7,6 +7,7 @@ use std::{
 };
 
 use fret_render::{ColorTransfer, MaterialId, TextureId};
+use rustc_hash::FxHashMap;
 use wgpu::{ErrorFilter, TextureDimension, TextureFormat, TextureUsages};
 
 use super::resources::{ImageSampler, TextureBinding};
@@ -14,6 +15,48 @@ use super::{
     ExternalTextureDesc, Material, MaterialDesc, PassTargetKey, RenderError, TextureSlot,
     WgpuUiRenderer,
 };
+
+#[derive(Debug, Default)]
+#[cfg_attr(feature = "vello", derive(Clone))]
+pub(super) struct TextureRegistry {
+    #[cfg(not(feature = "vello"))]
+    entries: TextureEntries,
+    // The legacy Vello callback can move the renderer. Keep its rollback destination stable.
+    #[cfg(feature = "vello")]
+    entries: Arc<Mutex<TextureEntries>>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct TextureEntries {
+    pub slots: FxHashMap<TextureId, Arc<TextureSlot>>,
+    #[cfg(feature = "vello")]
+    pub ring_ids: rustc_hash::FxHashSet<TextureId>,
+}
+
+impl TextureRegistry {
+    pub(super) fn get(&self, id: &TextureId) -> Option<Arc<TextureSlot>> {
+        self.read(|entries| entries.slots.get(id).cloned())
+    }
+
+    pub(super) fn read<T>(&self, read: impl FnOnce(&TextureEntries) -> T) -> T {
+        #[cfg(not(feature = "vello"))]
+        return read(&self.entries);
+        #[cfg(feature = "vello")]
+        read(&self.entries.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub(super) fn edit<T>(&mut self, edit: impl FnOnce(&mut TextureEntries) -> T) -> T {
+        #[cfg(not(feature = "vello"))]
+        return edit(&mut self.entries);
+        #[cfg(feature = "vello")]
+        edit(&mut self.entries.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    #[cfg(feature = "vello")]
+    pub(super) fn same_owner(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.entries, &other.entries)
+    }
+}
 
 impl WgpuUiRenderer {
     /// Registers or replaces a filterable 2D view for a viewport or sprite atlas.
@@ -41,10 +84,12 @@ impl WgpuUiRenderer {
                 .map_err(|()| RenderError::PendingTextureMutation(id))?;
         } else {
             let geometry_revision = self.next_registration();
-            self.textures.insert(
-                id,
-                Arc::new(TextureSlot::new(geometry_revision, flags, binding)),
-            );
+            self.textures.edit(|entries| {
+                entries.slots.insert(
+                    id,
+                    Arc::new(TextureSlot::new(geometry_revision, flags, binding)),
+                )
+            });
         }
         Ok(())
     }
@@ -115,7 +160,10 @@ impl WgpuUiRenderer {
         desc: ExternalTextureDesc,
     ) -> Result<bool, RenderError> {
         self.check_texture_mutation(id)?;
-        if !self.textures.contains_key(&id) {
+        if !self
+            .textures
+            .read(|entries| entries.slots.contains_key(&id))
+        {
             return Ok(false);
         }
         self.register_external_texture_async(id, desc).await?;
@@ -138,12 +186,16 @@ impl WgpuUiRenderer {
     /// Returns false when the ID is absent or owned by a staged producer transaction.
     #[must_use]
     pub fn unregister_external_texture(&mut self, id: TextureId) -> bool {
-        self.check_texture_mutation(id).is_ok() && self.textures.remove(&id).is_some()
+        self.check_texture_mutation(id).is_ok()
+            && self
+                .textures
+                .edit(|entries| entries.slots.remove(&id))
+                .is_some()
     }
 
     pub(super) fn check_texture_mutation(&self, id: TextureId) -> Result<(), RenderError> {
         #[cfg(feature = "vello")]
-        if self.ring_texture_ids.contains(&id) {
+        if self.textures.read(|entries| entries.ring_ids.contains(&id)) {
             return Err(RenderError::PendingTextureMutation(id));
         }
         let _ = id;
@@ -152,7 +204,7 @@ impl WgpuUiRenderer {
 
     /// Returns the number of texture IDs in this renderer's registry.
     pub fn external_texture_count(&self) -> usize {
-        self.textures.len()
+        self.textures.read(|entries| entries.slots.len())
     }
 
     /// Returns Fret's group 0 layout for globals, instances, and clip chains.
