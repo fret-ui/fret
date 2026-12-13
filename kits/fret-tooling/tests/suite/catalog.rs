@@ -36,7 +36,7 @@ catalog = "controls/scrubber.fret-controls.json"
         ProjectCatalog::load(
             Some(Path::new("project/fret.toml")),
             explicit,
-            |path| match path.to_str().unwrap() {
+            |path| match path.to_string_lossy().replace('\\', "/").as_str() {
                 "project/fret.toml" => Ok(manifest.to_owned()),
                 "project/controls/scrubber.fret-controls.json" => Ok(scrubber_json().to_owned()),
                 "replacement.json" => Ok(scrubber_json().replace("Scrubber", "JogDial")),

@@ -10,8 +10,9 @@ const SPEC: &str = include_str!("../../../../docs/fret-language-spec.md");
 
 #[test]
 fn specification_examples_match_the_compiler_formatter_byte_for_byte() {
+    let spec = SPEC.replace("\r\n", "\n");
     let mut examples = 0;
-    for block in SPEC.split("\n```fret\n").skip(1) {
+    for block in spec.split("\n```fret\n").skip(1) {
         let (source, _) = block.split_once("\n```").unwrap();
         let source = format!("{source}\n");
         for text in [source.clone(), source.replace('\n', "\r\n")] {
