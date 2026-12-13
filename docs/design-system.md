@@ -139,7 +139,7 @@ and density scopes.
   selection controls, overlays, feedback, and text editors.
 - `@fret_ui/studio` provides dense inspector rows, dock tabs, split panels,
   outliner and asset collections, scrubbers, color controls, logs, and toolbars.
-- `@fret_ui/game` and `@fret_ui/hud` provide tactical HUD primitives, input
+- `@fret_ui/game` and `@fret_ui/hud_recipes` provide tactical HUD primitives, input
   prompts, meters, cooldowns, radial choices, markers, and gamepad legends.
 - `@fret_ui/icons` provides named path data and one `Icon` component. Icon paths
   use a 24×24 view box, physical snapping, and an accessible name when not

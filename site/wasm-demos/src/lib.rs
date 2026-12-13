@@ -11,8 +11,7 @@ mod source;
 use std::{fmt::Display, sync::atomic::Ordering::Relaxed};
 
 use fret_core::{
-    InputEvent, PointerId,
-    input::{ClipboardRequest, PointerPhase},
+    ClipboardIntent, InputEvent, NodeId, PointerId, UiTree, input::PointerPhase,
     text::TextLayoutCache,
 };
 use serde::Serialize;
@@ -30,7 +29,6 @@ fn error(message: impl Display) -> JsError {
 pub struct WebPlayer {
     session: Session,
     performance: Performance,
-    clipboard: Option<ClipboardRequest>,
     highlight: bool,
 }
 
@@ -75,7 +73,6 @@ impl WebPlayer {
         Ok(Self {
             session: Session::new(text, mac_keys, trusted),
             performance,
-            clipboard: None,
             highlight,
         })
     }
@@ -160,38 +157,29 @@ impl WebPlayer {
         let response = self
             .session
             .input(input::keyboard(key, code, bits, down, repeat));
-        if down {
-            self.clipboard = response.clipboard;
-        }
+        // Let the browser deliver its clipboard event. The event obtains its own request.
         u8::from(response.consumed)
             | (u8::from(response.accepts_text) << 1)
             | (u8::from(response.clipboard.is_some()) << 2)
     }
 
-    pub fn clipboard_text(&self) -> Option<String> {
-        self.clipboard
-            .and_then(|request| self.session.tree.clipboard_text(request))
-            .map(str::to_owned)
+    pub fn copy_or_cut(&mut self, cut: bool, write_text: &js_sys::Function) -> bool {
+        self.session.root().is_some_and(|root| {
+            write_clipboard(&mut self.session.tree, root, cut, |text| {
+                write_text
+                    .call1(&JsValue::UNDEFINED, &JsValue::from_str(text))
+                    .is_ok()
+            })
+        })
     }
 
-    pub fn finish_cut(&mut self) {
-        if let Some(request) = self.clipboard.take() {
-            let _ = self.session.tree.confirm_clipboard_cut(request);
-        }
-    }
-
-    pub fn paste(&mut self, text: &str) {
-        if let Some(request) = self.clipboard.take() {
-            let _ = self.session.tree.apply_clipboard_paste(request, text);
-        } else {
-            self.text_commit(text);
-        }
+    pub fn paste(&mut self, text: &str) -> bool {
+        self.session
+            .root()
+            .is_some_and(|root| paste_clipboard(&mut self.session.tree, root, text))
     }
 
     pub fn window_focus(&mut self, focus: bool) {
-        if !focus {
-            self.clipboard = None;
-        }
         self.session.input(InputEvent::WindowFocus(focus));
     }
 
@@ -226,5 +214,102 @@ impl WebPlayer {
 
     pub fn zero_divisor_faults(&self) -> f64 {
         self.session.zero_divisor_faults() as f64
+    }
+}
+
+fn write_clipboard(
+    tree: &mut UiTree,
+    root: NodeId,
+    cut: bool,
+    write: impl FnOnce(&str) -> bool,
+) -> bool {
+    let intent = if cut {
+        ClipboardIntent::Cut
+    } else {
+        ClipboardIntent::Copy
+    };
+    let Some(request) = tree.request_clipboard(root, intent) else {
+        return false;
+    };
+    let written = tree.clipboard_text(request).is_some_and(write);
+    if written && cut {
+        let _ = tree.confirm_clipboard_cut(request);
+    }
+    written
+}
+
+fn paste_clipboard(tree: &mut UiTree, root: NodeId, text: &str) -> bool {
+    tree.request_clipboard(root, ClipboardIntent::Paste)
+        .is_some_and(|request| tree.apply_clipboard_paste(request, text))
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use fret_core::{FocusMode, NodeKind, NodeStyle, ShortcutPlatform, text::TextEditConfig};
+
+    use super::*;
+
+    fn editor() -> (UiTree, NodeId, NodeId) {
+        let mut tree = UiTree::new();
+        tree.set_default_shortcut_platform(ShortcutPlatform::Control);
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let target = tree
+            .spawn_child(
+                root,
+                NodeKind::Text("hello world".into()),
+                NodeStyle::default().with(|style| {
+                    style.focus_mode = FocusMode::All;
+                }),
+            )
+            .unwrap();
+        tree.set_text_input(target, Some(TextEditConfig::default()));
+        assert!(tree.set_focus_in(root, target));
+        assert!(tree.set_text_selection_utf16(target, [0, 5]));
+        (tree, root, target)
+    }
+
+    #[test]
+    fn shortcut_copy_then_menu_paste_uses_the_paste_intent() {
+        let (mut tree, root, target) = editor();
+        let copy = tree.dispatch(
+            root,
+            input::keyboard("c", "KeyC", 2, true, false),
+            Default::default(),
+        );
+        assert_eq!(copy.clipboard.unwrap().intent(), ClipboardIntent::Copy);
+        assert!(write_clipboard(&mut tree, root, false, |text| text == "hello"));
+        assert!(tree.set_text_selection_utf16(target, [6, 11]));
+        assert!(paste_clipboard(&mut tree, root, "日本"));
+        assert_eq!(tree.text_edit(target).unwrap().draft(), "hello 日本");
+    }
+
+    #[test]
+    fn direct_menu_cut_and_paste_need_no_key_events() {
+        let (mut tree, root, target) = editor();
+        assert!(write_clipboard(&mut tree, root, true, |text| text == "hello"));
+        assert_eq!(tree.text_edit(target).unwrap().draft(), " world");
+        assert!(paste_clipboard(&mut tree, root, "🙂"));
+        assert_eq!(tree.text_edit(target).unwrap().draft(), "🙂 world");
+    }
+
+    #[test]
+    fn a_failed_clipboard_write_keeps_the_cut_selection() {
+        let (mut tree, root, target) = editor();
+        assert!(!write_clipboard(&mut tree, root, true, |text| {
+            assert_eq!(text, "hello");
+            false
+        }));
+        assert_eq!(tree.text_edit(target).unwrap().draft(), "hello world");
+        assert!(write_clipboard(&mut tree, root, false, |text| text == "hello"));
+        assert!(paste_clipboard(&mut tree, root, "goodbye"));
+        assert_eq!(tree.text_edit(target).unwrap().draft(), "goodbye world");
+    }
+
+    /// Runs the unit tests in a WASM host through the repository's wasm-bindgen CLI.
+    #[wasm_bindgen]
+    pub fn verify_clipboard_contracts() {
+        shortcut_copy_then_menu_paste_uses_the_paste_intent();
+        direct_menu_cut_and_paste_need_no_key_events();
+        a_failed_clipboard_write_keeps_the_cut_selection();
     }
 }

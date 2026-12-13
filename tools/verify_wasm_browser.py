@@ -35,10 +35,13 @@ HARNESS_HTML = r"""<!doctype html>
   <title>Fret WASM Browser E2E</title>
 </head>
 <body>
-  <canvas id="stage" width="400" height="260"></canvas>
-  <textarea id="ime-proxy" aria-label="IME Proxy"></textarea>
+  <div id="surface" tabindex="-1">
+    <canvas id="stage" width="400" height="260"></canvas>
+    <textarea id="ime-proxy" aria-label="IME Proxy"></textarea>
+  </div>
   <script type="module">
     import init, { WebPlayer, CpuPresenter, GpuPresenter } from './pkg/fret_web_player.js';
+    import { PlayerView } from './assets/player.js';
 
     const report = {
       ok: false,
@@ -404,21 +407,98 @@ export component Demo() {
         return `editor_marked=${active.marked} rect=[${active.rect.map((v) => Math.round(v)).join(',')}]`;
       });
 
+      const proxy = document.getElementById('ime-proxy');
+      const view = Object.assign(Object.create(PlayerView.prototype), {
+        player, ime: proxy, surface: document.getElementById('surface'), pointers: new Map(),
+        active: { renderer: { invalidate() {} } },
+      });
+      view.bindInput();
+      const key = (key, code, mods = 0) => {
+        player.keyboard(key, code, mods, true, false);
+        player.keyboard(key, code, mods, false, false);
+      };
+      const selectAll = () => key('a', 'KeyA', 2);
+      const clipboard = (type, data = new DataTransfer()) => {
+        const event = new ClipboardEvent(type, { clipboardData: data, bubbles: true, cancelable: true });
+        proxy.dispatchEvent(event);
+        return event;
+      };
+      const plainText = (text) => {
+        const data = new DataTransfer();
+        data.setData('text/plain', text);
+        return data;
+      };
+      const clipboardInput = (inputType, text) => {
+        proxy.value = text;
+        proxy.dispatchEvent(new InputEvent('input', { inputType, data: text, bubbles: true }));
+        assert(proxy.value === '', `proxy retained duplicate ${inputType} input`);
+      };
+      const readEditor = () => {
+        selectAll();
+        let copied;
+        assert(player.copy_or_cut(false, (text) => { copied = text; }), 'editor copy failed');
+        return copied;
+      };
+
       await runCheck('wasm_clipboard_and_pointer_interaction', async () => {
-        // Select all & copy in focused editor (ctrl bit = 2).
-        player.keyboard('a', 'KeyA', 2, true, false);
-        player.keyboard('c', 'KeyC', 2, true, false);
-        const copied = player.clipboard_text();
+        selectAll();
+        const copy = clipboard('copy');
+        const copied = copy.clipboardData.getData('text/plain');
+        assert(copy.defaultPrevented, 'direct Copy must be handled');
         assert(typeof copied === 'string' && copied.includes('中文'),
           `expected copied text to contain committed CJK text, got ${JSON.stringify(copied)}`);
-        player.keyboard('v', 'KeyV', 2, true, false);
-        player.paste('FretWasm');
+        assert(clipboard('paste', plainText('FretWasm')).defaultPrevented, 'direct Paste must be handled after Copy');
+        clipboardInput('insertFromPaste', 'FretWasm');
         stepFrame();
-        player.keyboard('a', 'KeyA', 2, true, false);
-        player.keyboard('c', 'KeyC', 2, true, false);
-        const afterPaste = player.clipboard_text();
-        assert(afterPaste && afterPaste.includes('FretWasm'),
-          `expected clipboard after paste to contain FretWasm, got ${JSON.stringify(afterPaste)}`);
+        const afterPaste = readEditor();
+        assert(afterPaste === 'FretWasm', `editor must receive exactly one paste, got ${JSON.stringify(afterPaste)}`);
+
+        let attempted;
+        const rejected = new DataTransfer();
+        rejected.setData = (_, text) => {
+          attempted = text;
+          throw new Error('clipboard write denied');
+        };
+        assert(!clipboard('cut', rejected).defaultPrevented, 'failed clipboard write must not confirm Cut');
+        assert(attempted === 'FretWasm', 'Cut must attempt to write the selection');
+        const selection = clipboard('copy');
+        assert(selection.defaultPrevented && selection.clipboardData.getData('text/plain') === 'FretWasm',
+          'failed Cut must preserve both the editor text and selection');
+
+        key('End', 'End');
+        key('ArrowLeft', 'ArrowLeft', 1);
+        const cut = clipboard('cut');
+        assert(cut.defaultPrevented && cut.clipboardData.getData('text/plain') === 'm',
+          'direct Cut must copy the selected suffix');
+        clipboardInput('deleteByCut', 'm');
+        stepFrame();
+        assert(readEditor() === 'FretWas', 'editor must apply exactly one cut');
+
+        const composition = (type, data = '') => proxy.dispatchEvent(new CompositionEvent(type, { data }));
+        const assertClipboardBlocked = (phase) => {
+          for (const type of ['copy', 'cut', 'paste']) {
+            const data = type === 'paste' ? plainText('unexpected') : new DataTransfer();
+            assert(clipboard(type, data).defaultPrevented, `${phase}: ${type} must suppress the DOM default`);
+            if (type !== 'paste') assert(data.types.length === 0, `${phase}: ${type} must not write to the clipboard`);
+          }
+        };
+        composition('compositionstart');
+        assert(player.editor()?.marked === false, 'preedit must be inactive before the first update');
+        assertClipboardBlocked('before first update');
+        composition('compositionupdate', '語');
+        assert(player.editor()?.marked === true, 'preedit must be active');
+        assertClipboardBlocked('active preedit');
+        composition('compositionupdate');
+        assert(player.editor()?.marked === false, 'empty update must clear preedit');
+        assertClipboardBlocked('cleared preedit awaiting compositionend');
+        composition('compositionend');
+        const afterComposition = clipboard('copy');
+        assert(afterComposition.defaultPrevented && afterComposition.clipboardData.getData('text/plain') === 'FretWas',
+          'clipboard must resume with the original selection after compositionend');
+        assert(clipboard('cut').clipboardData.getData('text/plain') === 'FretWas', 'Cut must resume after compositionend');
+        assert(clipboard('paste', plainText('FretWasm')).defaultPrevented, 'Paste must resume after compositionend');
+        assert(readEditor() === 'FretWasm', 'clipboard after composition must update the editor');
+
         // Move to and click the button below the editor.
         const buttonPoint = [48, 100];
         player.pointer('mouse', 0, 'pointermove', -1, buttonPoint, [4, 0]);
@@ -652,6 +732,12 @@ def run_browser_e2e(
             if path in ("/", "/index.html"):
                 body = HARNESS_HTML.encode("utf-8")
                 self._send(200, "text/html; charset=utf-8", body)
+                return
+            if path == "/assets/player.js":
+                self._send(200, "text/javascript; charset=utf-8", (ROOT / "site/assets/player.js").read_bytes())
+                return
+            if path == "/assets/site-build.js":
+                self._send(200, "text/javascript; charset=utf-8", b"export const hasWasm = true;\n")
                 return
             if path.startswith("/pkg/"):
                 rel = path.removeprefix("/pkg/")

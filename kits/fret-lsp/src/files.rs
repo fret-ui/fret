@@ -319,6 +319,86 @@ impl Files {
             .flat_map(|edges| edges.values().map(PathBuf::as_path))
     }
 
+    pub(crate) fn import_path_candidates(&self, from: &AssetUri, prefix: &str) -> BTreeSet<String> {
+        let dependencies = self
+            .disk_location(from)
+            .and_then(|(base, _)| self.dependencies.get(base));
+        let packages: BTreeSet<_> = self
+            .builtin_manifests
+            .keys()
+            .chain(self.locked_packages.keys())
+            .chain(dependencies.into_iter().flat_map(BTreeMap::keys))
+            .collect();
+        let mut paths = BTreeSet::new();
+        for name in packages {
+            if !name.starts_with(prefix)
+                && !prefix
+                    .strip_prefix(name)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+            {
+                continue;
+            }
+            let Some((manifest, directory)) = self.import_package(from, name) else {
+                continue;
+            };
+            for (export, source) in &manifest.exports {
+                let path = if export == "." {
+                    name.clone()
+                } else if let Some(export) = export.strip_prefix("./") {
+                    format!("{name}/{export}")
+                } else {
+                    continue;
+                };
+                if path.starts_with(prefix)
+                    && let Some(target) = self.export_uri(name, source, directory)
+                    && (self.is_embedded(&target)
+                        || self.source_path(&target).is_some_and(|file| file.is_file()))
+                {
+                    paths.insert(path);
+                }
+            }
+        }
+        paths
+    }
+
+    /// Picks the same package edge for navigation and completion. A manifest owns
+    /// its dependency namespace, including the compiler's resolved Mod target edge.
+    fn import_package(
+        &self,
+        from: &AssetUri,
+        name: &str,
+    ) -> Option<(&PackageManifest, Option<&Path>)> {
+        if let Some((base, _)) = self.disk_location(from) {
+            if self.manifests.contains_key(base) || base.join(MANIFEST_FILENAME).is_file() {
+                let directory = self.dependencies.get(base)?.get(name)?;
+                let manifest = self.manifests.get(directory)?;
+                let disk = self
+                    .disk_packages
+                    .contains(directory)
+                    .then_some(directory.as_path());
+                return Some((manifest, disk));
+            }
+            if let Some(directory) = self.locked_packages.get(name) {
+                return Some((self.manifests.get(directory)?, Some(directory)));
+            }
+        } else if let Some(origin) = from
+            .package_id()
+            .and_then(|id| self.builtin_manifests.get(id))
+            && !origin.dependencies.contains_key(name)
+        {
+            return None;
+        }
+        Some((self.builtin_manifests.get(name)?, None))
+    }
+
+    fn export_uri(&self, name: &str, source: &str, directory: Option<&Path>) -> Option<AssetUri> {
+        if let Some(directory) = directory {
+            self.logical(&directory.join(source))
+        } else {
+            self.roots.resolve(&format!("{name}/{source}")).ok()
+        }
+    }
+
     /// Resolves imports to their physical module identity for navigation and overlays.
     pub(crate) fn resolve_import(&self, from: &AssetUri, authored: &str) -> Option<AssetUri> {
         if authored.starts_with("./") || authored.starts_with("../") {
@@ -340,24 +420,8 @@ impl Files {
             return allowed.then_some(target);
         }
         let (name, export) = package_import(authored)?;
-        if let Some((base, _)) = self.disk_location(from) {
-            if self.manifests.contains_key(base) {
-                let directory = self.dependencies.get(base)?.get(name)?;
-                let source = self.manifests.get(directory)?.exports.get(&export)?;
-                if self.disk_packages.contains(directory) {
-                    return self.logical(&directory.join(source));
-                }
-            } else if let Some(directory) = self.locked_packages.get(name) {
-                let source = self.manifests.get(directory)?.exports.get(&export)?;
-                return self.logical(&directory.join(source));
-            }
-        } else if let Some(origin) = self.builtin_manifests.get(from.package_id()?)
-            && !origin.dependencies.contains_key(name)
-        {
-            return None;
-        }
-        let source = self.builtin_manifests.get(name)?.exports.get(&export)?;
-        self.roots.resolve(&format!("{name}/{source}")).ok()
+        let (manifest, directory) = self.import_package(from, name)?;
+        self.export_uri(name, manifest.exports.get(&export)?, directory)
     }
 
     fn disk_location(&self, uri: &AssetUri) -> Option<(&Path, PathBuf)> {
@@ -707,4 +771,91 @@ pub(crate) fn read(base: &Path, path: &Path, limit: u64) -> io::Result<Vec<u8>> 
         ));
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_candidates_resolve_through_the_same_declared_edges_as_navigation() {
+        let temp = tempfile::tempdir().unwrap();
+        let boundary = dunce::canonicalize(temp.path()).unwrap();
+        let write_package = |dir: &str, manifest: &str| {
+            let path = boundary.join(dir);
+            fs::create_dir_all(path.join("src")).unwrap();
+            fs::write(path.join(MANIFEST_FILENAME), manifest).unwrap();
+            fs::write(
+                path.join("src/main.fret"),
+                "@fret(1)\nexport component Main() { row() }\n",
+            )
+            .unwrap();
+            path
+        };
+        write_package(
+            "ui",
+            r#"
+[package]
+name = "@vendor/ui"
+role = "library"
+version = "1.0.0"
+[exports]
+"./button" = "src/main.fret"
+"./missing" = "src/missing.fret"
+"#,
+        );
+        write_package(
+            "host",
+            r#"
+[package]
+name = "host"
+role = "app"
+version = "1.0.0"
+entry = "src/main.fret"
+[exports]
+"." = "src/main.fret"
+"#,
+        );
+        let root = write_package(
+            "patch",
+            r#"
+[package]
+name = "patch"
+role = "mod"
+version = "1.0.0"
+entry = "src/main.fret"
+[mod]
+target = "host"
+target_version = ">=1.0, <2.0"
+[dependencies]
+"@vendor/ui" = { path = "../ui" }
+"@fret_ui/app" = "1.0.0"
+"#,
+        );
+        let make_files = || Files::new(root.clone(), Some(&boundary), Arc::default());
+        let files = make_files();
+        let source = files.logical(&root.join("src/main.fret")).unwrap();
+        let candidates = files.import_path_candidates(&source, "");
+        assert!(candidates.contains("@fret_ui/app"));
+        assert!(candidates.contains("@vendor/ui/button"));
+        assert!(candidates.contains("host"));
+        for path in &candidates {
+            assert!(files.resolve_import(&source, path).is_some(), "{path}");
+        }
+        for path in ["@fret_ui/game", "@vendor/ui", "@vendor/ui/missing"] {
+            assert!(!candidates.contains(path), "{path}");
+        }
+        assert!(files.resolve_import(&source, "@fret_ui/game").is_none());
+        assert!(files.resolve_import(&source, "@vendor/ui").is_none());
+
+        let host = boundary.join("host/fret.toml");
+        fs::write(
+            &host,
+            fs::read_to_string(&host).unwrap().replace("1.0.0", "2.0.0"),
+        )
+        .unwrap();
+        let invalid = make_files();
+        assert!(invalid.import_path_candidates(&source, "host").is_empty());
+        assert!(invalid.resolve_import(&source, "host").is_none());
+    }
 }

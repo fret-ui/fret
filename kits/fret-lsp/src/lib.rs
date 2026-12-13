@@ -37,7 +37,7 @@ use tower_lsp_server::{
 };
 
 use crate::{
-    assist::{Assist, Candidate, completion_kind},
+    assist::{Assist, Candidate, completion_kind, import_path_at},
     positions::{range, text_edit},
     workspace::{EditCapabilities, Publication, Workspace, lsp_location},
 };
@@ -192,7 +192,7 @@ impl LanguageServer for Backend {
                 }),
                 completion_provider: Some(CompletionOptions {
                     trigger_characters: Some(
-                        ["@", "&", "(", ":", ".", "[", "$"]
+                        ["@", "&", "(", ":", ".", "[", "$", "\"", "/"]
                             .map(str::to_owned)
                             .into(),
                     ),
@@ -340,46 +340,73 @@ impl LanguageServer for Backend {
         self.work(move |workspace| {
             let position = &params.text_document_position;
             let (project, uri, source, byte) = workspace.at(position)?;
-            let index = project.index.semantic(&uri)?;
+            let index = project.index.document(&uri)?;
             let scope = project.index.scope(&uri, project.catalog(), &project.files);
-            let assist = Assist {
-                index: &project.index,
-                uri: &uri,
-                document: index,
-                catalog: project.catalog(),
-                scope: &scope,
-                linked: project.linked(&uri),
-            };
-            let replace = completion_span(source.text(), byte);
-            let (replace, mut candidates) = if let Some(context) = assist.completions(byte, replace)
+            let prefix_at =
+                |span: ByteSpan| source.text().get(span.start..byte).unwrap_or_default();
+            let (replace, mut candidates, prefix) = if let Some((span, items)) =
+                index.header_or_value_completions(byte, project.catalog(), &scope)
             {
-                context
-            } else {
-                let mut candidates =
-                    complete(index, project.catalog(), &scope, index.position(byte)?)
+                (
+                    span,
+                    items
                         .into_iter()
-                        .filter(|item| !matches!(item.kind, CompletionKind::Symbol(_)))
                         .map(|item| {
-                            let label = if item.kind == CompletionKind::Directive
-                                && source.text()[replace.start..byte].starts_with('@')
-                            {
-                                format!("@{}", item.label)
-                            } else {
-                                item.label
-                            };
-                            Candidate::new(label, completion_kind(item.kind), item.detail)
+                            Candidate::new(item.label, completion_kind(item.kind), item.detail)
                         })
-                        .collect::<Vec<_>>();
-                candidates.extend(assist.general_completions(byte, replace));
-                (replace, candidates)
+                        .collect(),
+                    prefix_at(span).into(),
+                )
+            } else if index.parse().revision() != Some("1") {
+                return None;
+            } else if let Some((span, prefix)) = import_path_at(index, byte) {
+                let candidates = project
+                    .files
+                    .import_path_candidates(&uri, &prefix)
+                    .into_iter()
+                    .map(|path| {
+                        Candidate::new(path, CompletionItemKind::MODULE, "Fret package export")
+                    })
+                    .collect();
+                (span, candidates, prefix)
+            } else {
+                let assist = Assist {
+                    index: &project.index,
+                    uri: &uri,
+                    document: index,
+                    catalog: project.catalog(),
+                    scope: &scope,
+                    linked: project.linked(&uri),
+                };
+                let replace = completion_span(source.text(), byte);
+                if let Some((span, candidates)) = assist.completions(byte, replace) {
+                    (span, candidates, prefix_at(span).into())
+                } else {
+                    let mut candidates =
+                        complete(index, project.catalog(), &scope, index.position(byte)?)
+                            .into_iter()
+                            .filter(|item| !matches!(item.kind, CompletionKind::Symbol(_)))
+                            .map(|item| {
+                                let label = if item.kind == CompletionKind::Directive
+                                    && source.text()[replace.start..byte].starts_with('@')
+                                {
+                                    format!("@{}", item.label)
+                                } else {
+                                    item.label
+                                };
+                                Candidate::new(label, completion_kind(item.kind), item.detail)
+                            })
+                            .collect::<Vec<_>>();
+                    candidates.extend(assist.general_completions(byte, replace));
+                    (replace, candidates, prefix_at(replace).into())
+                }
             };
             candidates.sort_by(|left, right| left.label.cmp(&right.label));
             candidates.dedup_by(|left, right| left.label == right.label);
             let range = range(source, replace)?;
-            let prefix = &source.text()[replace.start..byte];
             let items = candidates
                 .into_iter()
-                .filter(|item| item.label.starts_with(prefix))
+                .filter(|item| item.label.starts_with(prefix.as_ref()))
                 .map(|item| CompletionItem {
                     label: item.label.clone(),
                     kind: Some(item.kind),

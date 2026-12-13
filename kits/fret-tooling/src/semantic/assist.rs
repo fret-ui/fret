@@ -1,7 +1,11 @@
 use std::collections::BTreeMap;
 
+use fret_compiler::contract::{PropertyAuthoringContext, property_keywords};
 use fret_data::schema::{DescriptorCatalog, OutputVisibility, TagDescriptor};
-use fret_syntax::{BuiltinDirective, SyntaxKind as K, SyntaxNode, ast::AstNode as _};
+use fret_syntax::{
+    BuiltinDirective, SyntaxElement, SyntaxKind as K, SyntaxNode,
+    ast::{self, AstNode as _},
+};
 
 use super::index::{ancestor, child, direct_tokens, identifier, key, name, trimmed};
 use super::*;
@@ -16,6 +20,7 @@ pub enum CompletionKind {
     Event,
     Output,
     Directive,
+    Value,
     Symbol(SymbolKind),
 }
 
@@ -316,6 +321,98 @@ fn nearest_context(index: &DocumentIndex, offset: usize) -> Option<SyntaxNode> {
         .last()
 }
 
+impl DocumentIndex {
+    /// Completes the version header or a built-in property value, with its replacement span.
+    pub fn header_or_value_completions(
+        &self,
+        byte: usize,
+        catalog: &DescriptorCatalog,
+        scope: &TagScope,
+    ) -> Option<(ByteSpan, Vec<Completion>)> {
+        if self.parse().revision() != Some("1") {
+            let span = fret_syntax::header_completion_range(self.source(), byte)?;
+            return Some((
+                bytes(span),
+                vec![Completion {
+                    label: "@fret(1)".into(),
+                    kind: CompletionKind::Directive,
+                    detail: "Fret language version".into(),
+                }],
+            ));
+        }
+        self.source().get(..byte)?;
+        let context = nearest_context(self, byte)?;
+        let site = std::iter::successors(Some(&context), |node| node.parent())
+            .find(|node| matches!(node.kind(), K::Actual | K::Property))?;
+        let binding = child(site, K::Binding);
+        let value = binding.as_ref().unwrap_or(site);
+        let colon = direct_tokens(value).find(|token| token.kind() == K::Colon)?;
+        if byte < colon.range().end as usize
+            || value.children_with_tokens().any(|item| {
+                matches!(item, SyntaxElement::Token(token)
+                if matches!(token.kind(), K::BlockComment | K::LineComment | K::DocComment)
+                && (token.range().start as usize..token.range().end as usize).contains(&byte))
+            })
+        {
+            return None;
+        }
+
+        let tag = if let Some(node) = ancestor(site, K::Node) {
+            Some(scope.resolve(catalog, &name(node)?).ok()??)
+        } else {
+            None
+        };
+        let authoring_context = if [K::SkinBody, K::SkinLeafBody, K::ModOverride]
+            .into_iter()
+            .any(|kind| ancestor(site, kind).is_some())
+        {
+            PropertyAuthoringContext::Skin
+        } else if ancestor(site, K::WhenBlock).is_some() {
+            PropertyAuthoringContext::ConditionalNode
+        } else {
+            PropertyAuthoringContext::Node
+        };
+        let builtin = tag.filter(|tag| {
+            crate::catalog::standard_catalog().get(&tag.package, &tag.key) == Some(*tag)
+        });
+        let property = key(site)?;
+        let (property, _) = trimmed(&property);
+        let keywords = property_keywords(
+            builtin.map(|tag| tag.key.as_str()),
+            property,
+            authoring_context,
+        )?;
+        let insertion = ByteSpan {
+            start: byte,
+            end: byte,
+        };
+        let expression = value
+            .children()
+            .find(|node| node.kind() == K::ErrorNode || ast::Expr::cast(node.clone()).is_some());
+        let span = match expression.as_ref().filter(|expr| !expr.range().is_empty()) {
+            Some(expr) if expr.kind() == K::DotEnum && byte <= expr.range().end as usize => {
+                bytes(expr.range())
+            }
+            Some(expr) if byte <= expr.range().start as usize => {
+                return Some((insertion, Vec::new()));
+            }
+            Some(_) => return None,
+            None => insertion,
+        };
+        Some((
+            span,
+            keywords
+                .iter()
+                .map(|keyword| Completion {
+                    label: format!(".{keyword}"),
+                    kind: CompletionKind::Value,
+                    detail: format!("{property} keyword"),
+                })
+                .collect(),
+        ))
+    }
+}
+
 /// CST-context completion at a UTF-16 position. Recovered and missing nodes
 /// contribute context but are never interpreted as newly authored declarations.
 pub fn complete(
@@ -327,6 +424,11 @@ pub fn complete(
     let Some(offset) = index.byte_offset(position) else {
         return Vec::new();
     };
+    if let Some((span, mut items)) = index.header_or_value_completions(offset, catalog, scope) {
+        let prefix = index.source().get(span.start..offset).unwrap_or_default();
+        items.retain(|item| item.label.starts_with(prefix));
+        return items;
+    }
     use CompletionKind as C;
     use DescriptorSiteKind as D;
     let mut result = Vec::new();

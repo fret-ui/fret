@@ -81,6 +81,10 @@ fn main() -> ExitCode {
             print_help();
             Ok(true)
         }
+        Some("-V" | "--version") => {
+            println!("fret {}", env!("CARGO_PKG_VERSION"));
+            Ok(true)
+        }
         None => {
             print_help();
             Ok(false)
@@ -109,7 +113,9 @@ fn split_long_flag(arg: OsString) -> impl Iterator<Item = OsString> {
 }
 
 fn print_help() {
-    println!("Usage: fret <command> ...\n\nUsage: fret bindgen {BINDGEN_USAGE}");
+    println!(
+        "Usage: fret <command> ...\n       fret --version | -V\n\nUsage: fret bindgen {BINDGEN_USAGE}"
+    );
     for usage in [
         CHECK_USAGE,
         build::USAGE,

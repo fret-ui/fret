@@ -1579,6 +1579,31 @@ impl UiTree {
             (scope, self.focused_in(scope, seat), trap.is_some())
         };
     }
+    /// Lists the live retained tab stops in the seat's active sequential focus scope.
+    /// Resolves forwarded focus and returns each target once, in forward Tab order.
+    /// Reading the order leaves focus and pending logical navigation requests untouched.
+    pub fn sequential_focus_order(&self, root: NodeId, seat: SeatId) -> Vec<NodeId> {
+        let (scope, _, _) = self.navigation(root, seat);
+        let eligible = |id| self.can_navigate_input_to(root, seat, id);
+        let mut ranked = Vec::new();
+        self.walk_tab(scope, seat, &eligible, &mut |_, rank, target| {
+            if let Some(id) =
+                target.and_then(|id| self.resolve_focus_for(id, FocusCause::Navigated, &eligible))
+            {
+                ranked.push((rank, id));
+            }
+        });
+        if ranked.is_empty() && self.is_modal_container(scope) && eligible(scope) {
+            return vec![scope];
+        }
+        ranked.sort_by_key(|&(rank, _)| rank);
+        let mut seen = FxHashSet::default();
+        ranked
+            .into_iter()
+            .filter_map(|(_, id)| seen.insert(id).then_some(id))
+            .collect()
+    }
+
     /// Advances the primary seat's sequential focus without dispatching a key event.
     pub fn tab_focus(&mut self, root: NodeId, backwards: bool) -> bool {
         self.tab_focus_for_seat(root, SeatId::PRIMARY, backwards)

@@ -22,10 +22,13 @@ pub use diagnostic::*;
 pub use kind::*;
 use parser::Entry;
 pub use parser::{BuiltinDirective, value as is_value_name};
+pub use revision::header_completion_range;
 pub use source::*;
 pub use span::*;
 use std::sync::Arc;
-pub use string_literal::{decode_cooked_string_body, decode_string_literal};
+pub use string_literal::{
+    decode_cooked_string_body, decode_string_literal, string_literal_body_range,
+};
 
 /// Resource budgets for lexing and parsing untrusted source text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

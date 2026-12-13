@@ -1,4 +1,259 @@
 #[tokio::test]
+async fn completion_replaces_the_header_or_property_value() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("complete.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, "").await;
+    for (version, (marked, replaced, expected)) in [
+        ("|", "", &["@fret(1)"][..]),
+        ("@|", "@", &["@fret(1)"]),
+        ("@fr|", "@fr", &["@fret(1)"]),
+        ("\n@fr|", "@fr", &["@fret(1)"]),
+        ("// test\n@fr|", "@fr", &["@fret(1)"]),
+        (
+            "/* outer /* inner */ comment */\n@fr|",
+            "@fr",
+            &["@fret(1)"],
+        ),
+        ("\u{FEFF}@fr|", "@fr", &["@fret(1)"]),
+        (
+            "@fret(1)\ncomponent Main() { row(w: .fi|ll) }",
+            ".fill",
+            &[".fill", ".fit"],
+        ),
+        (
+            "@fret(1)\ncomponent Main() { row(align_x: .end|) }",
+            ".end",
+            &[".end"],
+        ),
+        (
+            "@fret(1)\ncomponent Main() { row(display: .|) }",
+            ".",
+            &[".auto", ".contents", ".none"],
+        ),
+        (
+            "@fret(1)\ncomponent Main() { row(w: |.fit) }",
+            ".fit",
+            &[".auto", ".fill", ".fit", ".split_lead"],
+        ),
+        (
+            "@fret(1)\ncomponent Main() { row(w:| .fit) }",
+            ".fit",
+            &[".auto", ".fill", ".fit", ".split_lead"],
+        ),
+        ("@fret(1)\ncomponent Main() { row(w: |(1dp)) }", "", &[]),
+        (
+            "@fret(1)\ncomponent Main() { row(w: |$env.width) }",
+            "",
+            &[],
+        ),
+        (
+            "@fret(1)\ncomponent Main() { row(w: /* comment */ .|) }",
+            ".",
+            &[".auto", ".fill", ".fit", ".split_lead"],
+        ),
+        (
+            "@fret(1)\ncomponent Main() { row(w: /* comment */ |) }",
+            "",
+            &[".auto", ".fill", ".fit", ".split_lead"],
+        ),
+        ("@fret(1)\ncomponent Main() { row(dir: .|) }", ".", &[]),
+        ("@fret(1)\ncomponent Main() { row(fit: .|) }", ".", &[]),
+        (
+            "@fret(1)\ncomponent Main() { row(overflow: .|) }",
+            ".",
+            &[".clip", ".visible"],
+        ),
+        (
+            "@fret(1)\ncomponent Main() { row(h: .|) }",
+            ".",
+            &[".auto", ".fill", ".fit"],
+        ),
+        ("@fret(1)\nskin S { display: .| }", ".", &[".auto", ".none"]),
+        (
+            "@fret(1)\ncomponent Main() { scroll_view(overflow: .sc|) }",
+            ".sc",
+            &[".scroll"],
+        ),
+        (
+            "@fret(1)\ncomponent Main() { flow(dir: .r|) }",
+            ".r",
+            &[".row"],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let cursor = marked.find('|').unwrap();
+        let source = marked.replacen('|', "", 1);
+        let start = if replaced.is_empty() {
+            cursor
+        } else {
+            source.find(replaced).unwrap()
+        };
+        lsp.replace_text(&file, version as i32 + 2, &source).await;
+        let result = lsp
+            .request_at("textDocument/completion", &file, &source, cursor)
+            .await;
+        let items = result
+            .as_array()
+            .unwrap_or_else(|| panic!("{marked}: {result}"));
+        assert_eq!(items.len(), expected.len(), "{marked}: {result}");
+        for (item, expected) in items.iter().zip(expected) {
+            assert_eq!(item["label"], *expected);
+            assert_eq!(
+                item["textEdit"],
+                json!({
+                    "newText": expected,
+                    "range": {"start": position(&source, start), "end": position(&source, start + replaced.len())}
+                }),
+                "{marked}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn completion_does_not_duplicate_an_existing_header() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("complete.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, "").await;
+    for (version, marked) in [(2, "|\n@fret(1)"), (3, "@fr|et(1)"), (4, "@fr|\n@fret(1)")] {
+        let cursor = marked.find('|').unwrap();
+        let source = marked.replacen('|', "", 1);
+        lsp.replace_text(&file, version, &source).await;
+        let result = lsp
+            .request_at("textDocument/completion", &file, &source, cursor)
+            .await;
+        assert!(
+            result.is_null()
+                || result
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|item| item["label"] != "@fret(1)"),
+            "{marked}: {result}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn import_completion_uses_declared_exports_and_preserves_string_delimiters() {
+    let (_directory, root) = temp_workspace();
+    let app = root.join("app");
+    let library = root.join("tile");
+    let main = "@fret(1)\nexport component Main() { row() }\n";
+    package(
+        &app,
+        &format!("{}\"@fret_ui/app\" = \"1.0.0\"\n", app_with_tile("../tile")),
+        &[("main.fret", main)],
+    );
+    package(
+        &library,
+        &TILE_MANIFEST.replace("\".\"", "\"./public.fret\""),
+        &[
+            ("tile.fret", "@fret(1)\nexport component Tile() { row() }\n"),
+            ("private.fret", "@fret(1)\ncomponent Private() { row() }\n"),
+        ],
+    );
+    let file = uri(&app.join("src/main.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, main).await;
+    for (version, (marked, expected)) in [
+        (
+            r#"import { Button } from "@fret_ui/ap|""#,
+            &["@fret_ui/app", "@fret_ui/app/components/button.fret"][..],
+        ),
+        (
+            r#"import "@fret_ui/app/components/but|ton.fret""#,
+            &["@fret_ui/app/components/button.fret"],
+        ),
+        (
+            r#"import "@|""#,
+            &["@fret_ui/app", "@vendor/tile/public.fret"],
+        ),
+        (r#"import "@vendor/tile/|""#, &["@vendor/tile/public.fret"]),
+        (r#"import "@fret_ui/hud_|"#, &[]),
+        (r#"import "@vendor/tile|""#, &["@vendor/tile/public.fret"]),
+        (
+            r#"import r"@vendor/tile/p|ublic.fret""#,
+            &["@vendor/tile/public.fret"],
+        ),
+        (
+            r##"import { Tile } from r#"@vendor/tile/p|ublic.fret"#"##,
+            &["@vendor/tile/public.fret"],
+        ),
+        (
+            r##"import r#"@vendor/tile/p|"##,
+            &["@vendor/tile/public.fret"],
+        ),
+        (
+            r#"import "\u{40}vendor/tile/p|""#,
+            &["@vendor/tile/public.fret"],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let marked = format!("@fret(1)\n{marked}");
+        let cursor = marked.find('|').unwrap();
+        let source = marked.replacen('|', "", 1);
+        let start = source.find('"').unwrap() + 1;
+        let end = source[start..]
+            .find('"')
+            .map_or(source.len(), |index| start + index);
+        lsp.replace_text(&file, version as i32 + 2, &source).await;
+        let result = lsp
+            .request_at("textDocument/completion", &file, &source, cursor)
+            .await;
+        let items = result.as_array().unwrap();
+        for expected in expected {
+            let item = items
+                .iter()
+                .find(|item| item["label"] == *expected)
+                .unwrap_or_else(|| panic!("{marked}: {result}"));
+            assert_eq!(
+                item["textEdit"],
+                json!({
+                    "newText": expected,
+                    "range": {"start": position(&source, start), "end": position(&source, end)}
+                })
+            );
+        }
+        assert!(items.iter().all(|item| {
+            let label = item["label"].as_str().unwrap();
+            let prefix = fret_syntax::decode_cooked_string_body(&source[start..cursor]).unwrap();
+            label.starts_with(&prefix)
+        }));
+        assert!(!items.iter().any(|item| matches!(
+            item["label"].as_str(),
+            Some("@vendor/tile/private.fret" | "@vendor/tile" | "@fret_ui/studio")
+        )));
+        if expected.is_empty() {
+            assert!(items.is_empty(), "{marked}: {result}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn loose_files_offer_all_official_registries() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("scratch.fret"));
+    let mut lsp = Session::new(&root).await;
+    let source = "@fret(1)\nimport \"@fret_ui/\"";
+    lsp.open(&file, 1, source).await;
+    let result = lsp
+        .request_at("textDocument/completion", &file, source, source.len() - 1)
+        .await;
+    let items = result.as_array().unwrap();
+    for package in ["app", "studio", "icons", "game", "hud_recipes", "stories"] {
+        let label = format!("@fret_ui/{package}");
+        assert!(items.iter().any(|item| item["label"] == label), "{label}");
+    }
+}
+
+#[tokio::test]
 async fn completions_resolve_partial_documents_and_context() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
