@@ -1,5 +1,8 @@
 #![cfg(all(feature = "backend-wgpu", not(target_arch = "wasm32")))]
 
+#[path = "support/gpu_pool.rs"]
+mod gpu_pool;
+
 use std::{
     sync::{Arc, Barrier, mpsc::sync_channel},
     thread,
@@ -506,21 +509,25 @@ struct Gpu {
     renderer: WgpuUiRenderer,
 }
 
+static GPU: gpu_pool::GpuPool = gpu_pool::GpuPool::new(|| wgpu::DeviceDescriptor {
+    required_limits: WgpuUiRenderer::required_limits(),
+    required_features: WgpuUiRenderer::required_features(),
+    ..Default::default()
+});
+
 impl Gpu {
     fn try_new() -> Option<Self> {
         let backends = wgpu::Instance::enabled_backend_features();
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = backends - wgpu::Backends::NOOP;
-        let instance = wgpu::Instance::new(desc);
-        let adapter = match pollster::block_on(instance.request_adapter(&Default::default())) {
-            Ok(adapter) => adapter,
+        let gpu_pool::GpuContext {
+            instance,
+            adapter,
+            device,
+            queue,
+        } = match GPU.shared_gpu() {
+            Ok(gpu) => gpu,
             Err(error) if backends.contains(wgpu::Backends::NOOP) => {
                 eprintln!("Offscreen adapter unavailable ({error}), trying NOOP");
-                let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-                desc.backends = wgpu::Backends::NOOP;
-                desc.backend_options.noop = wgpu::NoopBackendOptions::enabled();
-                pollster::block_on(wgpu::Instance::new(desc).request_adapter(&Default::default()))
-                    .expect("NOOP adapter")
+                GPU.shared_noop_gpu()
             }
             Err(error) => {
                 eprintln!(
@@ -529,14 +536,9 @@ impl Gpu {
                 return None;
             }
         };
+        drop(instance);
         let backend = adapter.get_info().backend;
         eprintln!("Offscreen test backend is {backend:?}");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_limits: WgpuUiRenderer::required_limits(),
-            required_features: WgpuUiRenderer::required_features(),
-            ..Default::default()
-        }))
-        .expect("offscreen device");
         let renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
         Some(Self {
             backend,
@@ -559,6 +561,7 @@ impl Gpu {
             ..Default::default()
         }));
         self.submit(encoder);
+        let _validation = gpu_pool::lock_gpu();
         self.renderer
             .register_external_texture(
                 SCENE_TEXTURE,
@@ -578,12 +581,7 @@ impl Gpu {
     }
 
     fn wait(&self, submission_index: Option<wgpu::SubmissionIndex>) {
-        self.device
-            .poll(wgpu::PollType::Wait {
-                submission_index,
-                timeout: Some(Duration::from_secs(15)),
-            })
-            .unwrap();
+        gpu_pool::wait_for_submission(&self.device, submission_index, Duration::from_secs(15));
     }
 }
 

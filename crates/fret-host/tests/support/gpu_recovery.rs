@@ -10,7 +10,11 @@ use fret_render::{Color, DrawList, Rect, TextureId, UiSurface, UvRect};
 use fret_wgpu::{PassTargetKey, TextureSamplerDesc, upload_srgb_sprite};
 
 use super::*;
-use crate::session::{HostConfig, HostedSurface, driver::Driver};
+use crate::session::{
+    HostConfig, HostedSurface,
+    driver::Driver,
+    native_backend_tests::gpu_pool::{GpuContext, isolated_gpu_with},
+};
 
 const TILE: TextureId = TextureId(19);
 const INK: [u8; 4] = [188, 0, 0, 255];
@@ -22,15 +26,21 @@ fn shared_device() -> Option<SharedGpuConfig> {
 }
 
 fn shared_device_with_limits(required_limits: wgpu::Limits) -> Option<SharedGpuConfig> {
-    let instance = wgpu::Instance::default();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-    let required_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features,
-        required_limits: required_limits.clone(),
-        ..Default::default()
-    }))
-    .unwrap();
+    let GpuContext {
+        instance,
+        adapter,
+        device,
+        queue,
+    } = isolated_gpu_with(
+        wgpu::InstanceDescriptor::new_without_display_handle(),
+        |adapter| wgpu::DeviceDescriptor {
+            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+            required_limits: required_limits.clone(),
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    let required_features = device.features();
     Some(SharedGpuConfig {
         instance,
         adapter,

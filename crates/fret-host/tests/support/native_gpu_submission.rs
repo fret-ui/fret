@@ -35,13 +35,10 @@ fn a_live_devices_validation_error_still_fails_the_frame() {
 
 #[test]
 fn dropping_a_lost_window_frame_settles_gpu_error_scopes_in_order() {
-    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-    descriptor.backends = wgpu::Backends::NOOP;
-    descriptor.backend_options.noop = wgpu::NoopBackendOptions::enabled();
-    let adapter =
-        pollster::block_on(wgpu::Instance::new(descriptor).request_adapter(&Default::default()))
-            .unwrap();
-    let (device, _) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    use crate::session::native_backend_tests::gpu_pool::{isolated_gpu_with, noop_descriptor};
+
+    let gpu = isolated_gpu_with(noop_descriptor(), |_| Default::default()).expect("NOOP adapter");
+    let device = gpu.device;
     let scopes = GpuErrorScopes::new(&device);
     let errors = Arc::new(DeviceErrorState::default());
     errors.report_loss(wgpu::DeviceLostReason::Unknown, "window frame lost");
