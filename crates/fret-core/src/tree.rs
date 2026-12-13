@@ -929,6 +929,14 @@ impl UiTree {
         /// Returns the authored layout direction before inheritance.
         pub fn authored_layout_direction(&self, id: NodeId) -> Option<LayoutDirection> =
             self.links.contains_key(id).then(|| self.styles.layout[id].direction);
+        /// Returns the authored main axis of a row, column, or wrapping flow.
+        pub fn authored_flow_axis(&self, id: NodeId) -> Option<crate::layout::LayoutAxis> =
+            match self.styles.flags.get(id)?.topology? {
+                crate::layout::ContainerTopology::Row => Some(crate::layout::LayoutAxis::X),
+                crate::layout::ContainerTopology::Col => Some(crate::layout::LayoutAxis::Y),
+                crate::layout::ContainerTopology::Flow => Some(self.styles.layout[id].flow_axis),
+                _ => None,
+            };
         /// Returns the node's raw `display` field (excluding `set_control_hidden` masking)
         /// without cloning its full style snapshot.
         pub fn layout_display(&self, id: NodeId) -> Option<Display> =
@@ -1452,7 +1460,6 @@ impl UiTree {
         if self.kind(id).is_none() {
             return Err(TreeError::MissingNode);
         }
-        let layout = &self.styles.layout[id];
         let flags = &self.styles.flags[id];
         let style = TextStyle::defaulted(self.text_styles.get(id));
         let capped_to_one_line = self.node_text_leaf_options(id).map_or_else(
@@ -1472,6 +1479,7 @@ impl UiTree {
             None => fixed_len(legacy),
         };
         let [w, h] = self.styles.sizing.get(id);
+        let [[width, ..], [height, ..]] = self.styles.rust_axis_lengths(id);
         let single_line = |value: &str| {
             !value.contains([
                 '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
@@ -1491,8 +1499,8 @@ impl UiTree {
         };
         if !matches!(self.text_content(id), Some(TextContent::Plain(old)) if single_line(old))
             || !single_line(&text)
-            || !fixed_axis(w, layout.width)
-            || !fixed_axis(h, layout.height)
+            || !fixed_axis(w, width)
+            || !fixed_axis(h, height)
             || !hides_axis(flags.overflow_x)
             || !hides_axis(flags.overflow_y)
             || !capped_to_one_line

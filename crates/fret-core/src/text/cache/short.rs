@@ -5,7 +5,7 @@ use std::{
 
 use rustc_hash::FxHasher;
 
-use super::{FontStyleKey, Length, ResolvedTextStyle, TextLayout, TextStyle, layout_bytes};
+use super::{Length, ResolvedTextStyle, TextLayout, TextStyle, hash_resolved_style, layout_bytes};
 
 const MAX_SLOTS: usize = 128;
 const MAX_TEXT: usize = 64;
@@ -87,7 +87,8 @@ impl ShortLayouts {
         }
         // The full resolved style and the original bytes are compared on every hit.
         let mut hash = FxHasher::default();
-        (FontStyleKey::new(style, scale), text).hash(&mut hash);
+        hash_resolved_style(style, scale, &mut hash);
+        text.hash(&mut hash);
         Some(hash.finish() as usize & (self.slot_count - 1))
     }
 

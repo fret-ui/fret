@@ -5,6 +5,7 @@ use fret_data::frame::SurfaceFrameInput;
 use fret_data::{
     Breakpoints, ColorScheme, DataStore, SurfaceEnvironment, UiValue, parse_blueprint,
     patch::{EnvironmentScope, MountOptions},
+    runtime::{BundleMountOptions, FretBundle},
 };
 use fret_render::Color;
 
@@ -51,6 +52,69 @@ export component Main() {
     store.set_surface_environment(&tree, second.root(), environment);
     second.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.text_content(b).unwrap().as_str(), "motion=true");
+}
+
+#[test]
+fn surface_preference_retimes_constant_transitions_without_invalidating_viewport_readers() {
+    let source = r#"@fret(1)
+extern readonly alpha: Number
+skin Fade { @transition(prop: .opacity, duration: 200ms, curve: .linear) }
+component Exported(value: Number) { row(opacity: value) as export part surface: Skin<Paint, Motion> }
+export component Main() {
+    col {
+        row &direct(opacity: alpha) @transition(prop: .opacity, duration: 200ms, curve: .linear)
+        row &skinned(opacity: alpha, skin: Fade)
+        Exported &caller(value: alpha) {
+            override part surface { @transition(prop: .opacity, duration: 200ms, curve: .linear) }
+        }
+        frame(w: $view.w)
+    }
+}
+"#;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let alpha = store.path("alpha");
+    assert!(store.set(alpha, 1.0.into()));
+    let mut environment = SurfaceEnvironment::new(ViewportMetrics::new([400.0, 300.0]), 1.0, 1.0);
+    environment.reduced_motion = Some(false);
+    let mut mount = FretBundle::compile_single_module(source)
+        .unwrap()
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[alpha],
+                environment: Some(environment),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let nodes = ["direct", "skinned", "caller"].map(|name| mount.named_node(name).unwrap());
+    let alpha_of = |tree: &UiTree| nodes.map(|node| tree.style(node).unwrap().opacity);
+    let generation = mount.structure_generation();
+    assert_eq!(alpha_of(&tree), [1.0; 3]);
+    assert!(store.set(alpha, 0.0.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(tree.tick_animations(0.1));
+    assert_eq!(alpha_of(&tree), [0.5; 3]);
+
+    environment.reduced_motion = Some(true);
+    store.set_surface_environment(&tree, mount.root(), environment);
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(mount.last_flush_node_count(), 3);
+    assert_eq!(alpha_of(&tree), [0.0; 3]);
+    assert!(!tree.has_active_animations());
+    assert!(!tree.reduced_motion());
+    assert_eq!(mount.structure_generation(), generation);
+
+    environment.reduced_motion = Some(false);
+    store.set_surface_environment(&tree, mount.root(), environment);
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(mount.last_flush_node_count(), 3);
+    assert!(store.set(alpha, 1.0.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(tree.tick_animations(0.1));
+    assert_eq!(alpha_of(&tree), [0.5; 3]);
 }
 
 #[test]

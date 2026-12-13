@@ -184,23 +184,23 @@ impl Queries {
 
     pub(super) fn rebind(
         &mut self,
-        ids: &BTreeMap<NodeId, NodeId>,
+        live: impl Fn(NodeId) -> NodeId,
         previous: &Self,
         tree: &mut UiTree,
     ) -> Result<Vec<NodeId>, BundleError> {
         self.staged_extents = FxHashMap::default();
         for subscriber in self.subscribers.values_mut() {
-            subscriber.hosts = subscriber.hosts.map(|host| host.map(|host| ids[&host]));
+            subscriber.hosts = subscriber.hosts.map(|host| host.map(&live));
             for declaration in &mut subscriber.declarations {
-                declaration.conjunction_host = declaration.conjunction_host.map(|host| ids[&host]);
+                declaration.conjunction_host = declaration.conjunction_host.map(&live);
             }
         }
         let mut install = Vec::new();
         for (staged, mut scope) in std::mem::take(&mut self.scopes) {
-            let host = ids[&staged];
+            let host = live(staged);
             if let Some(definition) = &mut scope.definition {
                 for rule in &mut definition.rules {
-                    rule.target = ids[&rule.target];
+                    rule.target = live(rule.target);
                 }
             }
             if let Some(prior) = previous.scopes.get(&host) {
@@ -255,6 +255,67 @@ impl Queries {
 
     pub(super) fn has_subscribers(&self) -> bool {
         !self.subscribers.is_empty()
+    }
+
+    pub(super) fn crosses_scope(
+        &self,
+        affected: impl Fn(usize) -> bool,
+        host_index: impl Fn(NodeId) -> Option<usize>,
+    ) -> bool {
+        self.scopes.iter().any(|(&host, scope)| {
+            let host_affected = host_index(host).is_some_and(&affected);
+            scope
+                .subscribers
+                .iter()
+                .any(|reader| affected(reader.node) != host_affected)
+                || scope
+                    .exact_readers
+                    .iter()
+                    .any(|&(index, _)| affected(index) != host_affected)
+        })
+    }
+
+    pub(super) fn extract_scope(
+        &mut self,
+        affected: impl Fn(usize) -> bool,
+        host_affected: impl Fn(NodeId) -> bool,
+    ) -> Self {
+        Self {
+            subscribers: self
+                .subscribers
+                .extract_if(.., |&index, _| affected(index))
+                .collect(),
+            scopes: self
+                .scopes
+                .extract_if(.., |&host, _| host_affected(host))
+                .collect(),
+            layout_revision: self.layout_revision,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn merge_scope(&mut self, mut scope: Self) {
+        self.scopes.append(&mut scope.scopes);
+        self.subscribers.append(&mut scope.subscribers);
+        self.needs_refresh |= scope.needs_refresh;
+    }
+
+    pub(super) fn rebase(&mut self, live_index: impl Fn(usize) -> usize) {
+        if self.scopes.is_empty() {
+            return;
+        }
+        self.subscribers = std::mem::take(&mut self.subscribers)
+            .into_iter()
+            .map(|(index, subscriber)| (live_index(index), subscriber))
+            .collect();
+        for scope in self.scopes.values_mut() {
+            for subscription in &mut scope.subscribers {
+                subscription.node = live_index(subscription.node);
+            }
+            for (index, _) in &mut scope.exact_readers {
+                *index = live_index(*index);
+            }
+        }
     }
 
     pub(super) fn projection(
@@ -600,6 +661,32 @@ fn container_axes(bundle: &FretBundle, dag: u32) -> u8 {
 }
 
 impl MountedBundle {
+    pub(super) fn structure_reads_external_container(
+        &self,
+        expansion: &super::build::Expansion,
+    ) -> bool {
+        let reads = |dag| container_axes(&self.bundle, dag) != 0;
+        let contains = |index| expansion.nodes.contains(&index);
+        self.branches[expansion.branches.clone()]
+            .iter()
+            .any(|branch| !branch.parent.is_some_and(contains) && branch.dags(self).any(reads))
+            || self.loop_dags[expansion.loops.clone()]
+                .iter()
+                .any(|read| !read.theme_parent.is_some_and(contains) && reads(read.dag))
+    }
+
+    pub(super) fn has_container_readers(&self) -> bool {
+        let reads = |dag| container_axes(&self.bundle, dag) != 0;
+        self.branches
+            .iter()
+            .any(|branch| branch.dags(self).any(reads))
+            || self.nodes.iter().any(|node| {
+                node.props.iter().any(|prop| {
+                    reads(prop.binding.dag) || prop.guards.iter().any(|guard| reads(guard.dag))
+                })
+            })
+    }
+
     pub(super) fn stage_container_extents(
         &mut self,
         index: usize,

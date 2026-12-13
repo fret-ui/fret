@@ -11,6 +11,7 @@ mod short;
 pub use fallback::CjkLocale;
 
 use std::{
+    borrow::Cow,
     collections::VecDeque,
     fmt,
     hash::{Hash, Hasher},
@@ -49,11 +50,11 @@ use smol_str::SmolStr;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
-    Alignment, Blob, Brush, FirstLine, FontData, FontFeatureSettings, FontStyle, GenericFamily,
-    LineHeight, ResolvedTextStyle, RichSpan, RichSpanHit, RichText, RichToken, SemanticTextRun,
-    TextBlock, TextBoxTrim, TextContent, TextDecorationLine, TextDirection, TextLayout,
-    TextModifierUnit, TextOverflow, TextPresentation, TextStyle, TextVerticalAlign,
-    VisibleCharsMode,
+    Alignment, Blob, Brush, FirstLine, FontData, FontFeatureSettings, FontStyle,
+    FontVariationSettings, GenericFamily, LineHeight, ResolvedTextStyle, RichSpan, RichSpanHit,
+    RichText, RichToken, SemanticTextRun, TextBlock, TextBoxTrim, TextContent, TextDecorationLine,
+    TextDirection, TextLayout, TextModifierUnit, TextOverflow, TextPresentation, TextStyle,
+    TextVerticalAlign, VisibleCharsMode,
     bidi::BidiMap,
     geometry::{DisplayMap, EditGeometry, EditorView, MaskMap},
     logical_rect, positive_or,
@@ -561,9 +562,9 @@ impl MeasuredText {
 }
 
 #[derive(PartialEq, Eq, Hash)]
-struct FontStyleKey {
-    family: SmolStr,
-    locale: Option<SmolStr>,
+struct FontStyleKey<'a> {
+    family: Cow<'a, SmolStr>,
+    locale: Option<Cow<'a, SmolStr>>,
     size: u32,
     scale: u32,
     weight: u32,
@@ -573,8 +574,8 @@ struct FontStyleKey {
     letter_spacing: u32,
     word_spacing: u32,
     tabular_nums: bool,
-    features: FontFeatureSettings,
-    variations: SmallVec<[([u8; 4], u32); 2]>,
+    features: Cow<'a, FontFeatureSettings>,
+    variations: VariationKey<'a>,
     decoration: (
         TextDecorationLine,
         Option<[u32; 4]>,
@@ -584,11 +585,37 @@ struct FontStyleKey {
     direction: TextDirection,
 }
 
-impl FontStyleKey {
-    fn new(style: ResolvedTextStyle<'_>, scale: f32) -> Self {
+struct VariationKey<'a>(Cow<'a, FontVariationSettings>);
+
+impl VariationKey<'_> {
+    fn bits(&self) -> impl ExactSizeIterator<Item = ([u8; 4], u32)> + '_ {
+        self.0.iter().map(|&(tag, value)| (tag, value.to_bits()))
+    }
+}
+
+impl PartialEq for VariationKey<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.bits().eq(other.bits())
+    }
+}
+
+impl Eq for VariationKey<'_> {}
+
+impl Hash for VariationKey<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let bits = self.bits();
+        bits.len().hash(state);
+        for value in bits {
+            value.hash(state);
+        }
+    }
+}
+
+impl<'a> FontStyleKey<'a> {
+    fn borrowed(style: ResolvedTextStyle<'a>, scale: f32) -> Self {
         Self {
-            family: style.font_family.clone(),
-            locale: style.locale.cloned(),
+            family: Cow::Borrowed(style.font_family),
+            locale: style.locale.map(Cow::Borrowed),
             size: style.font_size.to_bits(),
             scale: scale.to_bits(),
             weight: style.font_weight.value().to_bits(),
@@ -606,12 +633,8 @@ impl FontStyleKey {
             letter_spacing: style.letter_spacing.to_bits(),
             word_spacing: style.word_spacing.to_bits(),
             tabular_nums: style.tabular_nums,
-            features: style.font_features.clone(),
-            variations: style
-                .font_variations
-                .iter()
-                .map(|&(tag, value)| (tag, value.to_bits()))
-                .collect(),
+            features: Cow::Borrowed(style.font_features),
+            variations: VariationKey(Cow::Borrowed(style.font_variations)),
             decoration: (
                 style.decoration.line,
                 style
@@ -624,6 +647,20 @@ impl FontStyleKey {
             direction: style.direction,
         }
     }
+
+    fn into_owned(self) -> FontStyleKey<'static> {
+        FontStyleKey {
+            family: Cow::Owned(self.family.into_owned()),
+            locale: self.locale.map(|locale| Cow::Owned(locale.into_owned())),
+            features: Cow::Owned(self.features.into_owned()),
+            variations: VariationKey(Cow::Owned(self.variations.0.into_owned())),
+            ..self
+        }
+    }
+}
+
+fn hash_resolved_style(style: ResolvedTextStyle<'_>, scale: f32, state: &mut impl Hasher) {
+    FontStyleKey::borrowed(style, scale).hash(state);
 }
 
 struct ReshapeTrace {
@@ -645,7 +682,7 @@ struct TextShaper {
     instances: Vec<GlyphFont>,
     numeric_profiles: NumericProfiles,
     short_layouts: ShortLayouts,
-    ellipses: FxHashMap<FontStyleKey, Weak<TextLayout>>,
+    ellipses: FxHashMap<FontStyleKey<'static>, Weak<TextLayout>>,
     keycaps: VecDeque<KeycapLabel>,
     next_ellipsis_gc: usize,
 }
@@ -899,8 +936,9 @@ impl TextShaper {
         }
         let style = entry.style();
         let scale = layout.scale();
-        let ellipsis_key = FontStyleKey::new(style, scale);
-        if let Some(ellipsis) = self.ellipses.get(&ellipsis_key).and_then(Weak::upgrade) {
+        let ellipsis_key = FontStyleKey::borrowed(style, scale);
+        let ellipses: &FxHashMap<FontStyleKey<'_>, _> = &self.ellipses;
+        if let Some(ellipsis) = ellipses.get(&ellipsis_key).and_then(Weak::upgrade) {
             entry.ellipsis = Some(ellipsis);
             return;
         }
@@ -914,7 +952,7 @@ impl TextShaper {
         ellipsis.break_all_lines(None);
         let ellipsis = Arc::new(ellipsis);
         self.ellipses
-            .insert(ellipsis_key, Arc::downgrade(&ellipsis));
+            .insert(ellipsis_key.into_owned(), Arc::downgrade(&ellipsis));
         entry.ellipsis = Some(ellipsis);
     }
 

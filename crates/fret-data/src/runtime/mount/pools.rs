@@ -101,12 +101,11 @@ impl Pools {
     }
 
     #[cfg(feature = "source")]
-    pub(super) fn paint_theme_delta(
+    pub(super) fn theme_delta(
         &self,
-        bundle: &FretBundle,
         before: &[u64],
         after: &[u64],
-    ) -> Option<smallvec::SmallVec<[Address; 8]>> {
+    ) -> smallvec::SmallVec<[Address; 8]> {
         let mut addresses: smallvec::SmallVec<[_; 8]> = before
             .iter()
             .chain(after)
@@ -122,15 +121,7 @@ impl Pools {
             };
             resolve(before) != resolve(after)
         });
-        if addresses.iter().any(|&address| {
-            self.theme_override(after, address)
-                .or_else(|| self.tokens.get(&address).copied())
-                .or_else(|| self.theme_override(before, address))
-                .is_some_and(|token| token.theme_diff(bundle) != THEME_PAINT)
-        }) {
-            return None;
-        }
-        Some(addresses)
+        addresses
     }
 
     pub(super) fn theme_coverage(&self, names: &[u64]) -> [u64; 4] {

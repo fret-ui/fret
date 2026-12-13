@@ -120,6 +120,7 @@ struct Build<'a> {
     input_roles: &'a [(SmolStr, fret_core::SeatId)],
     branches: Vec<Branch>,
     loop_dags: Vec<LoopRead>,
+    scopes: Vec<StructureScope>,
     ports: BTreeMap<(usize, u16), super::ports::Read>,
     controller_scopes: BTreeMap<usize, usize>,
     slot_theme_roots: BTreeMap<usize, SlotThemeRoot>,
@@ -137,6 +138,7 @@ pub(super) struct LoopRead {
     pub(super) instance: usize,
     pub(super) theme_parent: Option<usize>,
     pub(super) dag: u32,
+    pub(super) scope: Option<usize>,
 }
 
 impl LoopRead {
@@ -145,6 +147,7 @@ impl LoopRead {
             instance: site.instance,
             theme_parent: site.theme_parent,
             dag,
+            scope: site.scope,
         }
     }
 }
@@ -154,11 +157,93 @@ pub(super) struct Branch {
     pub(super) instance: usize,
     pub(super) parent: Option<usize>,
     pub(super) theme_parent: Option<usize>,
+    pub(super) scope: Option<usize>,
     record: usize,
     pub(super) selected: u32,
 }
 
+#[derive(Clone, Default)]
+pub(super) struct Expansion {
+    pub(super) nodes: Range<usize>,
+    pub(super) frames: Range<usize>,
+    pub(super) branches: Range<usize>,
+    pub(super) loops: Range<usize>,
+    pub(super) scopes: Range<usize>,
+}
+
+impl Expansion {
+    pub(super) fn ranges(&self) -> [&Range<usize>; 5] {
+        [
+            &self.nodes,
+            &self.frames,
+            &self.branches,
+            &self.loops,
+            &self.scopes,
+        ]
+    }
+
+    pub(super) fn ranges_mut(&mut self) -> [&mut Range<usize>; 5] {
+        [
+            &mut self.nodes,
+            &mut self.frames,
+            &mut self.branches,
+            &mut self.loops,
+            &mut self.scopes,
+        ]
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ScopeSelection<'a> {
+    pub(super) indices: &'a [usize],
+    pub(super) frames: &'a [usize],
+}
+
+#[derive(Clone)]
+pub(super) struct StructureScope {
+    pub(super) parent: Option<usize>,
+    pub(super) expansion: Expansion,
+    pub(super) local: bool,
+    record: usize,
+    site: Site,
+}
+
+impl StructureScope {
+    pub(super) fn enclosing(&self) -> Option<usize> {
+        self.site.scope
+    }
+
+    pub(super) fn attach(&mut self, parent: Option<usize>, enclosing: Option<usize>) {
+        self.site.parent = self.site.parent.or(parent);
+        self.site.theme_parent = self.site.theme_parent.or(parent);
+        self.site.scope = self.site.scope.or(enclosing);
+        self.parent = self.site.parent;
+    }
+
+    pub(super) fn rebase_scope(&mut self, scopes: impl Fn(usize) -> usize) {
+        self.site.scope = self.site.scope.map(scopes);
+    }
+
+    pub(super) fn rebase(
+        &mut self,
+        frames: impl Fn(usize) -> usize,
+        nodes: impl Fn(usize) -> usize,
+    ) {
+        self.site.rebase_frames(&frames);
+        self.site.parent = self.site.parent.map(&nodes);
+        self.site.theme_parent = self.site.theme_parent.map(&nodes);
+        for provider in &mut self.site.providers {
+            provider.theme_parent = provider.theme_parent.map(&nodes);
+        }
+        self.parent = self.site.parent;
+    }
+}
+
 impl Branch {
+    pub(super) fn selection_key(self, mount: &MountedBundle) -> (u64, usize) {
+        (mount.instances[self.instance].identity, self.record)
+    }
+
     pub(super) fn dags(self, mount: &MountedBundle) -> impl Iterator<Item = u32> + '_ {
         let owner = &mount.rom.owners[&mount.instances[self.instance].owner];
         let record = &owner.records[self.record];
@@ -260,6 +345,9 @@ struct Site {
     parent: Option<usize>,
     theme_parent: Option<usize>,
     parent_node: NodeId,
+    parent_identity: Option<u64>,
+    boundary_input_role: Option<SmolStr>,
+    scope: Option<usize>,
     gates: SmallVec<[Guard; 2]>,
     depth: usize,
     caller: Option<(usize, usize)>,
@@ -270,6 +358,23 @@ struct Site {
     controller: Option<(&'static str, usize)>,
     wrapped_symbol: Option<u32>,
     root_directives: SmallVec<[(usize, usize); 2]>,
+}
+
+impl Site {
+    fn rebase_frames(&mut self, frames: impl Fn(usize) -> usize) {
+        self.instance = frames(self.instance);
+        self.caller = self.caller.map(|(frame, record)| (frames(frame), record));
+        self.controller = self.controller.map(|(tag, frame)| (tag, frames(frame)));
+        for gate in &mut self.gates {
+            gate.instance = frames(gate.instance);
+        }
+        for provider in &mut self.providers {
+            provider.source = frames(provider.source);
+        }
+        for (frame, _) in &mut self.root_directives {
+            *frame = frames(*frame);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -315,6 +420,7 @@ enum Step {
         first: usize,
     },
     Loop(Box<LoopFrame>),
+    FinishScope(usize),
 }
 
 struct FinishComponent {
@@ -323,6 +429,7 @@ struct FinishComponent {
     callee: u16,
     instance: usize,
     before: usize,
+    first_scope: usize,
     body: Option<usize>,
     handle: Option<SmolStr>,
     projects_directives: bool,
@@ -366,6 +473,11 @@ impl MountedBundle {
         previous: Option<(&MountedBundle, super::BundleReconcile<'_>)>,
         #[cfg(feature = "source")] mut row_seed: Option<&mut super::row_pool::RowSeed<'_>>,
     ) -> Result<(), BundleError> {
+        if let Some((current, reconcile)) = previous
+            && let Some(scopes) = reconcile.scopes
+        {
+            return self.instantiate_scopes((tree, store), current, reconcile, scopes);
+        }
         let prior_state = previous.map(|(mount, reconcile)| {
             let mut prior = super::reload::PriorState::new(mount);
             prior.forget_revoked_rows(&self.virtual_adapters);
@@ -391,6 +503,7 @@ impl MountedBundle {
             input_roles,
             branches: Vec::new(),
             loop_dags: Vec::new(),
+            scopes: Vec::new(),
             ports: BTreeMap::new(),
             controller_scopes: BTreeMap::new(),
             slot_theme_roots: BTreeMap::new(),
@@ -420,6 +533,9 @@ impl MountedBundle {
                 parent: None,
                 theme_parent: None,
                 parent_node: root,
+                parent_identity: None,
+                boundary_input_role: None,
+                scope: None,
                 gates: SmallVec::new(),
                 depth: 0,
                 caller: None,
@@ -458,6 +574,168 @@ impl MountedBundle {
         }
         build.finish()
     }
+
+    fn instantiate_scopes(
+        &mut self,
+        (tree, store): (&mut UiTree, &DataStore),
+        current: &Self,
+        reconcile: super::BundleReconcile<'_>,
+        scopes: ScopeSelection<'_>,
+    ) -> Result<(), BundleError> {
+        self.globals.clone_from(&current.globals);
+        for (&slot, value) in &mut self.globals {
+            if let Some(current) = current.global_value(store, slot) {
+                *value = current.clone();
+            }
+        }
+        let frame_indices: rustc_hash::FxHashMap<_, _> =
+            scopes.frames.iter().copied().zip(0..).collect();
+        let frame_index = |index| frame_indices[&index];
+        for &index in scopes.frames {
+            let frame = &current.instances[index];
+            let mut entry = Instance {
+                owner: frame.owner,
+                identity: frame.identity,
+                state_scope: frame.state_scope,
+                lexical_parent: frame.lexical_parent,
+                caller: frame.caller,
+                theme_parent: None,
+                values: frame.values.clone(),
+                contexts: frame.contexts.clone(),
+                parameters: frame.parameters.clone(),
+                provided: frame.provided.clone(),
+                host_parameters: frame.host_parameters.clone(),
+                channels: frame.channels.clone(),
+                live_bindings: frame.live_bindings.clone(),
+                actuals: frame.actuals.clone(),
+                loop_inputs: frame.loop_inputs,
+                ..Instance::default()
+            };
+            for (&slot, value) in &mut entry.values {
+                if let Some(current) = current.event_state(store, index, slot) {
+                    *value = current.clone();
+                }
+            }
+            for (&slot, value) in &mut entry.parameters {
+                if let Some(current) = current.backing_value(store, index, slot) {
+                    *value = current.clone();
+                }
+            }
+            entry.rebase_indices(frame_index, |_| None);
+            self.instances.push(entry);
+        }
+        self.refresh_values(tree, store)?;
+        let mut prior = super::reload::PriorState::for_scopes(current, scopes.indices);
+        prior.retained_output = reconcile.retained_output;
+        #[cfg(feature = "source")]
+        {
+            prior.controller_outputs = reconcile.controller_outputs;
+        }
+        let settled_branches = current
+            .invalidation
+            .as_ref()
+            .map_or_else(BTreeMap::new, |dirty| {
+                dirty.scope_branch_selections(current, scopes.indices)
+            });
+        let mut build = Build {
+            mount: self,
+            tree,
+            store,
+            defaults: BTreeMap::new(),
+            input_roles: &current.input_roles,
+            branches: Vec::new(),
+            loop_dags: Vec::new(),
+            scopes: Vec::new(),
+            ports: BTreeMap::new(),
+            controller_scopes: BTreeMap::new(),
+            slot_theme_roots: BTreeMap::new(),
+            public_parts: BTreeMap::new(),
+            settled_branches,
+            edit_pins: None,
+            prior_state: Some(&prior),
+            prior_layout: reconcile.prior_tree.map(|tree| (&prior, tree)),
+            #[cfg(feature = "source")]
+            seeded_entry: true,
+        };
+        let staging_direction = build.tree.root_direction();
+        let locale = build.tree.root_locale().map(SmolStr::new);
+        for &index in scopes.indices {
+            let scope = &current.scopes[index];
+            if let Some(live) = reconcile.prior_tree {
+                let anchor = scope
+                    .site
+                    .theme_parent
+                    .map_or(current.root, |index| current.nodes[index].node);
+                let direction = live.layout_direction_for(anchor, staging_direction);
+                build.tree.set_root_language(direction, locale.clone());
+            }
+            let mut site = Site {
+                parent: None,
+                theme_parent: None,
+                parent_node: build.mount.root,
+                parent_identity: scope.parent.map(|parent| current.nodes[parent].identity),
+                boundary_input_role: scope
+                    .parent
+                    .and_then(|parent| current.nodes[parent].input_role.clone()),
+                scope: None,
+                ..scope.site.clone()
+            };
+            site.rebase_frames(frame_index);
+            build.walk(scope.record, &site)?;
+        }
+        build.tree.set_root_language(staging_direction, locale);
+        build.mount.port_schedule =
+            super::ports::Schedule::build(build.mount, std::mem::take(&mut build.ports))?;
+        build.finish()
+    }
+
+    pub(super) fn scope_context_frames(&self, scopes: &[usize]) -> Vec<usize> {
+        let mut frames = BTreeSet::new();
+        let mut pending = SmallVec::<[usize; 8]>::from_slice(&[0]);
+        for &index in scopes {
+            let site = &self.scopes[index].site;
+            pending.push(site.instance);
+            pending.extend(site.caller.map(|(frame, _)| frame));
+            pending.extend(site.gates.iter().map(|gate| gate.instance));
+        }
+        while let Some(index) = pending.pop() {
+            if !frames.insert(index) {
+                continue;
+            }
+            let frame = &self.instances[index];
+            pending.push(frame.state_scope);
+            pending.extend(frame.lexical_parent);
+            pending.extend(frame.caller.map(|(frame, _)| frame));
+            pending.extend(frame.actuals.iter().map(|actual| actual.source));
+            if let Some(inputs) = frame.loop_inputs {
+                pending.extend([inputs.frame, inputs.parent]);
+            }
+            pending.extend(
+                frame
+                    .live_bindings
+                    .iter()
+                    .filter_map(|binding| match binding {
+                        LiveBinding::Context { source, .. } => Some(*source),
+                        LiveBinding::Value { .. } => None,
+                    }),
+            );
+            pending.extend(
+                frame
+                    .channels
+                    .values()
+                    .filter_map(|channel| match channel.target {
+                        WriteTarget::State { instance, .. }
+                        | WriteTarget::Backing { instance, .. }
+                            if instance != usize::MAX =>
+                        {
+                            Some(instance)
+                        }
+                        _ => None,
+                    }),
+            );
+        }
+        frames.into_iter().collect()
+    }
 }
 
 impl Build<'_> {
@@ -465,18 +743,10 @@ impl Build<'_> {
         let build = self;
         let loop_dags = build.loop_dags;
         let branches = build.branches;
-        let branch_dags: Vec<_> = branches
-            .iter()
-            .flat_map(|branch| branch.dags(build.mount).map(|dag| (branch.instance, dag)))
-            .collect();
-        build.mount.has_structure = !branches.is_empty() || !loop_dags.is_empty();
-        build.mount.loop_reads = build
-            .mount
-            .collect_structure_reads(loop_dags.iter().map(|read| (read.instance, read.dag)));
-        build.mount.structural_reads = build
-            .mount
-            .collect_structure_reads(branch_dags.iter().copied());
-        build.mount.structural_reads.extend(&build.mount.loop_reads);
+        build.mount.scopes = build.scopes;
+        build.mount.branches = branches;
+        build.mount.loop_dags = loop_dags;
+        build.mount.link_structure()?;
         let mut selectors = build
             .mount
             .nodes
@@ -500,12 +770,9 @@ impl Build<'_> {
             .walk_property_reads(&mut selectors)
             .theme_schemas;
         build.mount.extend_structural_theme_schemas(schemas);
-        build.mount.branch_probe = super::ports::BranchProbe::new(build.mount, &branch_dags)?;
-        build.mount.branches = branches;
-        build.mount.loop_dags = loop_dags;
         build.mount.nodes.shrink_to_fit();
         for (index, node) in build.mount.nodes.iter_mut().enumerate() {
-            node.features = super::dirty::Features::read(&build.mount.bundle, &node.props);
+            node.features = super::dirty::Features::read(&node.props);
             if node.features.has(super::dirty::Features::FOCUS_REQUEST) {
                 build.mount.focus_sites.push(index as u32);
             }
@@ -528,9 +795,8 @@ impl Build<'_> {
                 None,
             )?;
             changed |= selected != branch.selected;
-            let instance = &self.mount.instances[branch.instance];
             self.settled_branches
-                .insert((instance.identity, branch.record), selected);
+                .insert(branch.selection_key(self.mount), selected);
         }
         Ok(changed)
     }
@@ -558,6 +824,7 @@ impl Build<'_> {
         }
         self.branches.clear();
         self.loop_dags.clear();
+        self.scopes.clear();
         self.controller_scopes.clear();
         self.slot_theme_roots.clear();
         self.public_parts.clear();
@@ -844,6 +1111,15 @@ impl Build<'_> {
                             .push(window);
                     }
                 }
+                Step::FinishScope(index) => {
+                    let end = self.scopes.len();
+                    let scope = &mut self.scopes[index];
+                    scope.expansion.nodes.end = self.mount.nodes.len();
+                    scope.expansion.frames.end = self.mount.instances.len();
+                    scope.expansion.branches.end = self.branches.len();
+                    scope.expansion.loops.end = self.loop_dags.len();
+                    scope.expansion.scopes.end = end;
+                }
             }
         }
         Ok(())
@@ -864,6 +1140,45 @@ impl Build<'_> {
             let record = owner.records.get(index).ok_or(rom::INVALID)?;
             (record.tag, record.flags)
         };
+        if matches!(tag, rom::IF | rom::MATCH) || tag == rom::FOR && flags & 1 == 0 {
+            let owner = self.owner(&site)?;
+            let local = site.parent == site.theme_parent
+                && site.projection.is_none()
+                && site.providers.is_empty()
+                && site.controller.is_none()
+                && site.root_directives.is_empty()
+                && owner.records[index..owner.records[index].end]
+                    .iter()
+                    .all(|record| {
+                        !matches!(
+                            record.tag,
+                            rom::STATE
+                                | rom::LET
+                                | rom::COMPUTED
+                                | rom::OUT
+                                | rom::PURE_ALIAS
+                                | rom::PROVIDE
+                                | rom::CONSUME
+                                | rom::SLOT
+                        ) && !(record.tag == rom::FOR && record.flags & 1 != 0)
+                    });
+            let scope = self.scopes.len();
+            stack.push(Step::FinishScope(scope));
+            self.scopes.push(StructureScope {
+                parent: site.parent,
+                record: index,
+                site: site.clone(),
+                local,
+                expansion: Expansion {
+                    nodes: self.mount.nodes.len()..self.mount.nodes.len(),
+                    frames: self.mount.instances.len()..self.mount.instances.len(),
+                    branches: self.branches.len()..self.branches.len(),
+                    loops: self.loop_dags.len()..self.loop_dags.len(),
+                    scopes: scope..scope,
+                },
+            });
+            site.scope = Some(scope);
+        }
         site.depth += 1;
         match tag {
             rom::NODE => {
@@ -922,18 +1237,19 @@ impl Build<'_> {
                     instance: site.instance,
                     parent: site.parent,
                     theme_parent: site.theme_parent,
+                    scope: site.scope,
                     record: index,
                     selected: NO_REF,
                 };
-                let identity = self.mount.instances[site.instance].identity;
-                branch.selected =
-                    if let Some(&selected) = self.settled_branches.get(&(identity, index)) {
-                        selected
-                    } else {
-                        let image = self.mount.rom.clone();
-                        let owner = &image.owners[&self.mount.instances[site.instance].owner];
-                        branch.select(owner, |dag| self.condition(&site, dag))?
-                    };
+                branch.selected = if let Some(&selected) =
+                    self.settled_branches.get(&branch.selection_key(self.mount))
+                {
+                    selected
+                } else {
+                    let image = self.mount.rom.clone();
+                    let owner = &image.owners[&self.mount.instances[site.instance].owner];
+                    branch.select(owner, |dag| self.condition(&site, dag))?
+                };
                 self.branches.push(branch);
                 if branch.selected != NO_REF {
                     site.structural_branch = true;
@@ -1156,8 +1472,7 @@ impl Build<'_> {
                     )
                 {
                     self.mount.instances[site.instance]
-                        .handles
-                        .insert(handle.clone(), self.mount.nodes[index].node);
+                        .bind_handle(handle.clone(), self.mount.nodes[index].node);
                 }
             }
         }
@@ -1520,6 +1835,7 @@ impl Build<'_> {
             callee,
             instance,
             before,
+            first_scope: self.scopes.len(),
             body,
             handle,
             projects_directives,
@@ -1535,6 +1851,7 @@ impl Build<'_> {
             callee,
             instance,
             before,
+            first_scope,
             body,
             handle,
             projects_directives,
@@ -1563,7 +1880,14 @@ impl Build<'_> {
                 "component directive requires one retained root",
             ));
         }
-        self.link_call_parts(index, &site, instance, before)?;
+        self.link_call_parts(index, &site, instance, before, first_scope)?;
+        if handle.is_some() || body.is_some() {
+            // The caller binds its handle and wrapped events to the first
+            // retained root, including when the component currently has none.
+            for scope in &mut self.scopes[first_scope..] {
+                scope.local &= scope.expansion.nodes.start != before;
+            }
+        }
         if let Some(body) = body
             && self.mount.nodes.len() > before
             && self
@@ -1584,9 +1908,7 @@ impl Build<'_> {
         if let Some(handle) = handle
             && let Some(node) = self.mount.nodes.get(before)
         {
-            self.mount.instances[site.instance]
-                .handles
-                .insert(handle, node.node);
+            self.mount.instances[site.instance].bind_handle(handle, node.node);
         }
         Ok(())
     }
@@ -1752,9 +2074,10 @@ impl Build<'_> {
                 }
                 Some(SmolStr::new(role.as_ref()))
             }
-            _ => site
-                .parent
-                .and_then(|parent| self.mount.nodes[parent].input_role.clone()),
+            _ => site.parent.map_or_else(
+                || site.boundary_input_role.clone(),
+                |parent| self.mount.nodes[parent].input_role.clone(),
+            ),
         };
         let has_theme = props
             .iter()
@@ -1918,9 +2241,7 @@ impl Build<'_> {
             self.mount.refresh_theme(parent, self.store, self.tree)?;
         }
         if let Some(handle) = handle {
-            self.mount.instances[site.instance]
-                .handles
-                .insert(handle, node);
+            self.mount.instances[site.instance].bind_handle(handle, node);
         }
         Ok(body
             .filter(|_| !self.mount.dormant_children.contains(&identity))
@@ -1947,6 +2268,7 @@ impl Build<'_> {
         site: &Site,
         callee: usize,
         root: usize,
+        first_scope: usize,
     ) -> Result<(), BundleError> {
         let frame = &self.mount.instances[site.instance];
         let caller = frame.state_scope;
@@ -1967,6 +2289,17 @@ impl Build<'_> {
                     }))
             })
             .collect();
+        let links_parts = records.iter().any(|(_, record)| {
+            matches!(record.tag, rom::EXPORT_PART | rom::OVERRIDE_PART)
+                || record.tag == rom::PART && !owner.payload(record).is_empty()
+        });
+        if !records.is_empty() {
+            for scope in &mut self.scopes[first_scope..] {
+                // Forwarding and overrides can see any callee endpoint. A
+                // direct part or command context is attached to the root.
+                scope.local &= !links_parts && scope.expansion.nodes.start != root;
+            }
+        }
         for (index, record) in records {
             if record.tag == rom::COMMAND_CONTEXT {
                 if let Some(node) = self.mount.nodes.get_mut(root) {
@@ -2366,9 +2699,10 @@ impl Build<'_> {
             .instances
             .get(site.instance)
             .ok_or(rom::INVALID)?;
-        let parent = site
-            .parent
-            .map_or(outer.identity, |parent| self.mount.nodes[parent].identity);
+        let parent = site.parent.map_or_else(
+            || site.parent_identity.unwrap_or(outer.identity),
+            |parent| self.mount.nodes[parent].identity,
+        );
         let header = u64::from(lo) | u64::from(hi) << 32;
         let mut identity = fret_loader::Blake3Hasher::new();
         identity.update(&outer.identity.to_le_bytes());
@@ -2550,7 +2884,7 @@ impl Build<'_> {
             .instances
             .get(frame.site.instance)
             .ok_or(rom::INVALID)?;
-        let mut parameters = BTreeMap::new();
+        let mut parameters = rustc_hash::FxHashMap::default();
         if let Some(slot) = frame.item_slot {
             parameters.insert(slot, item);
         }
@@ -2825,6 +3159,23 @@ type AdmittedLoop = (
 );
 
 impl MountedBundle {
+    pub(super) fn link_structure(&mut self) -> Result<(), BundleError> {
+        let branch_dags: Vec<_> = self
+            .branches
+            .iter()
+            .flat_map(|branch| branch.dags(self).map(|dag| (branch.instance, dag)))
+            .collect();
+        self.has_structure = !self.branches.is_empty() || !self.loop_dags.is_empty();
+        let loops = std::mem::take(&mut self.loop_dags);
+        self.loop_reads =
+            self.collect_structure_reads(loops.iter().map(|read| (read.instance, read.dag)));
+        self.loop_dags = loops;
+        self.structural_reads = self.collect_structure_reads(branch_dags.iter().copied());
+        self.structural_reads.extend(&self.loop_reads);
+        self.branch_probe = super::ports::BranchProbe::new(self, &branch_dags)?;
+        Ok(())
+    }
+
     pub(super) fn check_virtual_item(&self, ty: u16, item: &UiValue) -> Result<(), BundleError> {
         if super::vm::accepts_ui(
             &self.bundle,

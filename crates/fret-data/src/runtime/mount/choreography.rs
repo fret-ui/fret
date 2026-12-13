@@ -33,6 +33,7 @@ use crate::{
 
 use super::{
     BundleError, MountedBundle, motion,
+    ports::{BranchProbe, ProbeValues},
     rom::{self, NO_REF},
     style::{self, Inputs},
     vm,
@@ -47,6 +48,7 @@ pub(super) struct Declaration {
     expression: [u32; 2],
     targets: BTreeMap<SmolStr, usize>,
     program: Arc<Program>,
+    probe: BranchProbe,
 }
 
 #[derive(Default)]
@@ -110,6 +112,43 @@ impl Store {
 }
 
 impl MountedBundle {
+    pub(super) fn admit_live_choreography(
+        &self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        environment: Option<crate::SurfaceEnvironment>,
+    ) -> Result<(), BundleError> {
+        let Some(playback) = store.bundle_choreography.0.get(&(self.tree, self.root)) else {
+            return Ok(());
+        };
+        let environment = environment.or(self.host_environment);
+        for declaration in &self.choreography {
+            let Some(player) = playback.players.get(&declaration.site) else {
+                continue;
+            };
+            declaration.probe.with_values(
+                self,
+                store,
+                &mut vm::Scratch::Live(tree),
+                environment,
+                |scratch, probe| -> Result<(), BundleError> {
+                    let Some(tree) = scratch.live() else {
+                        return Ok(());
+                    };
+                    let view = (environment, probe);
+                    let Some(observed) = declaration.observe(self, tree, store, view) else {
+                        return Ok(());
+                    };
+                    let mut targets = Targets::new(tree, false);
+                    targets.include_live(declaration, self, store, view);
+                    targets.prepare(&player.runtime, &declaration.program, &observed)?;
+                    Ok(())
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn admit_choreography(
         &self,
         previous: &Self,
@@ -141,7 +180,8 @@ impl MountedBundle {
             {
                 continue;
             }
-            let Some(observed) = declaration.observe(self, staging, store) else {
+            let view = (self.environment, None);
+            let Some(observed) = declaration.observe(self, staging, store, view) else {
                 continue;
             };
             let mut targets = Targets::new(tree, true);
@@ -168,7 +208,7 @@ impl MountedBundle {
                 targets.insert(
                     name,
                     node,
-                    target_visible(self, staging, store, index),
+                    target_visible(self, staging, store, index, view),
                     was_visible,
                 );
             }
@@ -308,7 +348,7 @@ impl MountedBundle {
                             rom::MOTION_TARGET => {
                                 let name = self.bundle.string(item.handle).ok_or(rom::INVALID)?;
                                 let target =
-                                    frame.handles.get(name).and_then(|&id| self.node_index(id));
+                                    frame.named_handle(name).and_then(|id| self.node_index(id));
                                 if let Some(target) = target {
                                     targets.insert(SmolStr::new(name), target);
                                 }
@@ -414,6 +454,15 @@ impl MountedBundle {
                     }
                 }
                 let name = self.bundle.string(record.symbol).ok_or(rom::INVALID)?;
+                let mut inputs = SmallVec::<[_; 8]>::from_slice(&[(instance, observer)]);
+                for &target in targets.values() {
+                    inputs.extend(
+                        std::iter::successors(Some(target), |&index| self.nodes[index].parent)
+                            .flat_map(|index| self.nodes[index].gates.iter())
+                            .map(|gate| (gate.instance, gate.dag)),
+                    );
+                }
+                let probe = BranchProbe::new(self, &inputs)?;
                 declarations.push(Declaration {
                     site: (frame.identity, name.into()),
                     instance,
@@ -421,6 +470,7 @@ impl MountedBundle {
                     expression: [lo, hi],
                     targets,
                     program,
+                    probe,
                 });
             }
         }
@@ -556,12 +606,6 @@ impl MountedBundle {
                 .map(|&index| self.nodes[index].node)
         })
     }
-
-    pub(super) fn choreography_observers(&self) -> impl Iterator<Item = (Option<usize>, u32)> + '_ {
-        self.choreography
-            .iter()
-            .map(|declaration| (Some(declaration.instance), declaration.observer))
-    }
 }
 
 impl Store {
@@ -582,6 +626,7 @@ impl Declaration {
         mount: &MountedBundle,
         tree: &mut UiTree,
         store: &DataStore,
+        (environment, probe): (Option<crate::SurfaceEnvironment>, Option<&ProbeValues>),
     ) -> Option<UiValue> {
         let frame = &mount.instances[self.instance];
         let input = Inputs::app(
@@ -590,7 +635,8 @@ impl Declaration {
             Some(self.instance),
             frame.theme_parent,
             Some(tree),
-        );
+        )
+        .with_structure_inputs(environment, probe);
         let ordinal =
             vm::evaluate_with(&mount.bundle, self.observer, &input, tree, |value, tree| {
                 let value = value.value();
@@ -600,7 +646,7 @@ impl Declaration {
                     .or_else(|| value.to_owned_value(tree, false).ok()?.as_u64())
             })
             .ok()??;
-        Some(ordinal_value(ordinal))
+        ordinal_value(ordinal)
     }
 }
 
@@ -619,9 +665,16 @@ fn target_visible(
     tree: &mut UiTree,
     store: &DataStore,
     index: usize,
+    (environment, probe): (Option<crate::SurfaceEnvironment>, Option<&ProbeValues>),
 ) -> bool {
-    std::iter::successors(Some(index), |&index| mount.nodes[index].parent)
-        .all(|index| style::gates_pass(mount, &mount.nodes[index].gates, store, tree, index))
+    std::iter::successors(Some(index), |&index| mount.nodes[index].parent).all(|index| {
+        let gates = &mount.nodes[index].gates;
+        gates.is_empty() || {
+            let inputs = Inputs::app(mount, store, None, Some(index), Some(tree))
+                .with_structure_inputs(environment, probe);
+            style::gates_pass_in(gates, inputs, &mut vm::Scratch::Live(tree))
+        }
+    })
 }
 
 impl Playback {
@@ -682,25 +735,20 @@ impl Playback {
             });
         }
         for declaration in &mount.choreography {
-            let Some(observed) = declaration.observe(mount, tree, store) else {
+            let view = (mount.environment, None);
+            let Some(observed) = declaration.observe(mount, tree, store, view) else {
                 continue;
             };
-            if !self.players.contains_key(&declaration.site) {
-                self.players.insert(
-                    declaration.site.clone(),
-                    Player {
-                        program: declaration.program.clone(),
-                        expression: declaration.expression,
-                        runtime: Runtime::default(),
-                        clock: ClockDomain::Real,
-                        playback_clock: ClockDomain::Real,
-                    },
-                );
-            }
             let player = self
                 .players
-                .get_mut(&declaration.site)
-                .expect("inserted choreography player");
+                .entry(declaration.site.clone())
+                .or_insert_with(|| Player {
+                    program: Arc::clone(&declaration.program),
+                    expression: declaration.expression,
+                    runtime: Runtime::default(),
+                    clock: ClockDomain::Real,
+                    playback_clock: ClockDomain::Real,
+                });
             let mut candidates = Targets::new(tree, false);
             if let Some((previous, false)) = previous
                 && let Some(prior) = previous
@@ -717,15 +765,7 @@ impl Playback {
                     }
                 }
             }
-            for (name, &index) in &declaration.targets {
-                let retained = &mount.nodes[index];
-                let id = retained.node;
-                if candidates.tree.kind(id).is_none() {
-                    continue;
-                }
-                let visible = target_visible(mount, candidates.tree, store, index);
-                candidates.insert(name, Some(id), visible, retained.visible);
-            }
+            candidates.include_live(declaration, mount, store, view);
             let next = candidates.prepare(&player.runtime, &declaration.program, &observed)?;
             drop(candidates);
             let changes_state = next.changes_state();
@@ -790,7 +830,7 @@ impl Playback {
     }
 }
 
-fn ordinal_value(mut ordinal: u64) -> UiValue {
+fn ordinal_value(mut ordinal: u64) -> Option<UiValue> {
     let mut bytes = [0u8; 20];
     let mut start = bytes.len();
     loop {
@@ -801,8 +841,7 @@ fn ordinal_value(mut ordinal: u64) -> UiValue {
             break;
         }
     }
-    let text = std::str::from_utf8(&bytes[start..]).expect("ascii digits");
-    UiValue::from(text)
+    std::str::from_utf8(&bytes[start..]).ok().map(UiValue::from)
 }
 
 struct TargetSite<'a> {
@@ -836,8 +875,10 @@ impl<'a> Targets<'a> {
                 .iter()
                 .find(|site| node.is_some() && site.node == node)
                 .map_or(Generation(self.sites.len() as u64), |site| site.generation)
+        } else if let Some(node) = node {
+            generation(node)
         } else {
-            generation(node.expect("live choreography target"))
+            return;
         };
         self.sites.push(TargetSite {
             name,
@@ -846,6 +887,22 @@ impl<'a> Targets<'a> {
             visible,
             was_visible,
         });
+    }
+
+    fn include_live(
+        &mut self,
+        declaration: &'a Declaration,
+        mount: &MountedBundle,
+        store: &DataStore,
+        view: (Option<crate::SurfaceEnvironment>, Option<&ProbeValues>),
+    ) {
+        for (name, &index) in &declaration.targets {
+            let retained = &mount.nodes[index];
+            if self.tree.kind(retained.node).is_some() {
+                let visible = target_visible(mount, self.tree, store, index, view);
+                self.insert(name, Some(retained.node), visible, retained.visible);
+            }
+        }
     }
 
     fn node(&self, generation: Generation) -> Option<NodeId> {
@@ -906,9 +963,10 @@ impl Candidate for Targets<'_> {
             .node(generation)
             .and_then(|id| self.tree.motion_sample(id, property))
             .and_then(Pose::new)
-            .unwrap_or_else(|| {
-                Pose::new(property.default_sample()).expect("finite default sample")
-            });
+            .or_else(|| Pose::new(property.default_sample()))
+            .ok_or_else(|| {
+                crate::blueprint::invalid(SourceSpan::default(), "non-finite choreography sample")
+            })?;
         Ok(Channel {
             current,
             resting: current,

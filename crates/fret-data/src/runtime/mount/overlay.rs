@@ -348,7 +348,21 @@ impl MountedBundle {
     }
 
     fn install_focus_scopes(&self, tree: &mut UiTree, store: &DataStore) {
-        for (index, node) in self.nodes.iter().enumerate().rev() {
+        self.refresh_focus_policies(tree, store, |_| true);
+    }
+
+    pub(super) fn refresh_focus_policies(
+        &self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        refresh_scope: impl Fn(NodeId) -> bool,
+    ) {
+        let indices = self.focus_policy_sites.iter().map(|&index| index as usize);
+        for index in indices.clone().rev() {
+            let node = &self.nodes[index];
+            if !refresh_scope(node.node) {
+                continue;
+            }
             let scope = self.directive(node, index, "@focus:scope", tree, store);
             let remember = self
                 .directive_property(node, "@focus:remember")
@@ -385,21 +399,29 @@ impl MountedBundle {
                 );
             }
         }
-        for (index, node) in self.nodes.iter().enumerate() {
+        for index in indices {
+            let node = &self.nodes[index];
             let block = self
                 .directive(node, index, "@focus:unavailable", tree, store)
                 .is_some_and(|(_, hash)| hash == blake3_64(b"block"));
+            let mut authored = false;
             let mut link = |name| {
-                let Some(target) = self.directive(node, index, name, tree, store) else {
+                let Some(prop) = self.directive_property(node, name) else {
                     return NavTarget::Auto;
                 };
-                if target.1 == blake3_64(b"auto") {
+                authored = true;
+                let Some(hash) =
+                    self.evaluate_directive(prop, index, tree, store, |value| value.as_u64())
+                else {
+                    return NavTarget::Auto;
+                };
+                if hash == blake3_64(b"auto") {
                     return NavTarget::Auto;
                 }
-                if target.1 == blake3_64(b"block") {
+                if hash == blake3_64(b"block") {
                     return NavTarget::Block;
                 }
-                match (self.find_handle(target), block) {
+                match (self.find_handle((prop.instance, hash)), block) {
                     (Some((_, target)), false) => NavTarget::Node(target.node),
                     (Some((_, target)), true) => NavTarget::NodeOrBlock(target.node),
                     (None, true) => NavTarget::Block,
@@ -413,8 +435,11 @@ impl MountedBundle {
                 right: link("@focus:right"),
                 ..NavNeighbors::default()
             };
-            if links != NavNeighbors::default() {
-                tree.set_nav_neighbors(node.node, Some(links));
+            if authored {
+                tree.set_nav_neighbors(
+                    node.node,
+                    (links != NavNeighbors::default()).then_some(links),
+                );
             }
         }
     }

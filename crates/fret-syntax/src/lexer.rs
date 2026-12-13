@@ -472,7 +472,9 @@ impl Lexer<'_> {
         }
         let start = self.pos;
         let s = self.tail();
-        let b = s.as_bytes()[0];
+        let Some(&b) = s.as_bytes().first() else {
+            return K::Eof;
+        };
         if s.starts_with("f\"") {
             if depth >= self.limits.depth() {
                 self.stop(Some((D::DepthLimitExceeded, "format depth limit exceeded")));
@@ -523,7 +525,9 @@ impl Lexer<'_> {
                 return self.emit(*kind, start + spelling.len());
             }
         }
-        let c = s.chars().next().unwrap();
+        let Some(c) = s.chars().next() else {
+            return K::Eof;
+        };
         let (code, message) =
             forbidden_control(c).unwrap_or((D::UnexpectedToken, "unexpected character"));
         self.error(code, start, start + c.len_utf8(), message);
@@ -536,7 +540,9 @@ impl Lexer<'_> {
             if starts_line_break(s) {
                 break;
             }
-            let c = s.chars().next().unwrap();
+            let Some(c) = s.chars().next() else {
+                break;
+            };
             match c {
                 '"' => {
                     self.emit(K::FmtClose, start + 1);

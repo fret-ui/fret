@@ -1101,6 +1101,47 @@ export component ModHost() {
     }
 
     #[test]
+    fn surface_reduced_motion_finishes_a_constant_mod_transition() -> Result<(), BundleError> {
+        use fret_core::{PseudoState, layout::ViewportMetrics};
+        use fret_data::SurfaceEnvironment;
+
+        let profile = MountProfile::default();
+        let archive = mod_archive(
+            r#"
+@mod override ModHost {
+    part card {
+        @transition(prop: .opacity, duration: 200ms, curve: .linear)
+        when .hover { opacity: 0.25 }
+    }
+}
+"#,
+            &profile,
+        )?;
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mount = mod_mount_host(MOD_HOST, &mut tree, &mut store, profile)?;
+        let card = mount.named_node("card").ok_or(BAD_FIXTURE)?;
+        let mut environment =
+            SurfaceEnvironment::new(ViewportMetrics::new([400.0, 300.0]), 1.0, 1.0);
+        environment.reduced_motion = Some(false);
+        store.set_surface_environment(&tree, mount.root(), environment);
+        mount.mount_mod(&archive, &mut tree, &mut store)?;
+        mount.flush(&mut tree, &mut store)?;
+        assert_eq!(mod_opacity(&tree, &mount, "card")?, 0.875);
+        tree.set_pseudo_state(card, PseudoState::HOVERED, true);
+        mount.flush(&mut tree, &mut store)?;
+        assert!(tree.tick_animations(0.1));
+        assert_eq!(mod_opacity(&tree, &mount, "card")?, 0.5625);
+
+        environment.reduced_motion = Some(true);
+        store.set_surface_environment(&tree, mount.root(), environment);
+        mount.flush(&mut tree, &mut store)?;
+        assert_eq!(mount.last_flush_node_count(), 1);
+        assert_eq!(mod_opacity(&tree, &mount, "card")?, 0.25);
+        assert!(!tree.has_active_animations());
+        Ok(())
+    }
+
+    #[test]
     fn mod_styles_forwarded_exports_on_each_retained_key() -> Result<(), BundleError> {
         let host = r#"@fret(1)
 component Items() {

@@ -3,13 +3,12 @@
 use std::num::NonZeroU32;
 
 use slotmap::SparseSecondaryMap;
-use taffy::prelude::Style;
 use taffy::style::{CalcHandle, Overflow};
-use taffy::{LayoutInput, MaybeResolve, ResolveOrZero};
+use taffy::{CoreStyle, LayoutInput, ResolveOrZero};
 
 use super::Direction;
 use super::node::BorderBoxConstraints;
-use super::solve::{LayoutFlags, LayoutNode, LayoutNodes};
+use super::solve::{LayoutFlags, LayoutNode, LayoutNodes, style::SolverStyle};
 use crate::runtime::{
     LayoutNodeFlags, SplitCachePool, SplitScopeConfig, SplitScopeFrame, css_clamp,
 };
@@ -235,7 +234,7 @@ pub(super) struct SplitFrame {
 impl SplitFrame {
     pub(super) fn enter(
         config: SplitScopeConfig,
-        style: &Style,
+        style: &SolverStyle,
         constraints: &BorderBoxConstraints,
         input: &mut LayoutInput,
         allow_available: bool,
@@ -265,18 +264,26 @@ impl SplitFrame {
         })
     }
 
-    pub(super) fn descend(self, style: &Style, calc: impl Fn(CalcHandle, f32) -> f32) -> Self {
+    pub(super) fn descend(
+        self,
+        style: &SolverStyle,
+        calc: impl Fn(CalcHandle, f32) -> f32,
+    ) -> Self {
         let start = self.margin_start(style, &calc)
-            + inline_start(self.direction, style.padding).resolve_or_zero(Some(0.0), &calc)
-            + inline_start(self.direction, style.border).resolve_or_zero(Some(0.0), &calc);
+            + inline_start(self.direction, style.padding()).resolve_or_zero(Some(0.0), &calc)
+            + inline_start(self.direction, style.border()).resolve_or_zero(Some(0.0), &calc);
         Self {
             frame: self.frame.descend(start),
             direction: Direction::from_taffy(style.direction),
         }
     }
 
-    pub(super) fn margin_start(self, style: &Style, calc: impl Fn(CalcHandle, f32) -> f32) -> f32 {
-        inline_start(self.direction, style.margin).resolve_or_zero(Some(0.0), calc)
+    pub(super) fn margin_start(
+        self,
+        style: &SolverStyle,
+        calc: impl Fn(CalcHandle, f32) -> f32,
+    ) -> f32 {
+        inline_start(self.direction, style.margin()).resolve_or_zero(Some(0.0), calc)
     }
 }
 
@@ -288,31 +295,31 @@ fn inline_start<T>(direction: Direction, edges: Edges<T>) -> T {
     }
 }
 
-pub(super) fn fixed_outer_width(style: &Style, calc: impl Fn(CalcHandle, f32) -> f32) -> f32 {
+pub(super) fn fixed_outer_width(style: &SolverStyle, calc: impl Fn(CalcHandle, f32) -> f32) -> f32 {
     // The linker admits only fixed lengths here. A zero percent basis also resolves
     // calc handles whose terms are exclusively absolute or viewport-relative.
     let width = style.size.width.resolve_or_zero(Some(0.0), &calc);
     let min = style
         .min_size
         .width
-        .maybe_resolve(0.0, &calc)
+        .maybe_resolve(Some(0.0), &calc)
         .unwrap_or(0.0);
     let max = style
         .max_size
         .width
-        .maybe_resolve(0.0, &calc)
+        .maybe_resolve(Some(0.0), &calc)
         .unwrap_or(f32::INFINITY);
     let padding = style
-        .padding
+        .padding()
         .resolve_or_zero(Some(0.0), &calc)
         .horizontal_axis_sum();
     let border = style
-        .border
+        .border()
         .resolve_or_zero(Some(0.0), &calc)
         .horizontal_axis_sum();
     css_clamp(min, width, max).max(padding + border)
         + style
-            .margin
+            .margin()
             .resolve_or_zero(Some(0.0), &calc)
             .horizontal_axis_sum()
 }

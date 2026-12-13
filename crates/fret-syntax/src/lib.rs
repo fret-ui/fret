@@ -1,6 +1,10 @@
 //! Lossless source-backed syntax for the Fret language.
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations)]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 pub mod ast;
 mod cst;

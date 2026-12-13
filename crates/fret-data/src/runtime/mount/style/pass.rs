@@ -5,9 +5,7 @@ use fret_core::{
     behaviors::MotionProperty,
     layout::{DisplayMode, LayoutDirection, Length},
 };
-use fret_loader::{
-    OP_LOAD_PSEUDO_STATE, OP_LOAD_TOKEN, TAINT_PUBLIC, blake3_64, schema::BuiltinProp,
-};
+use fret_loader::{OP_LOAD_PSEUDO_STATE, OP_LOAD_TOKEN, TAINT_PUBLIC, schema::BuiltinProp};
 
 use crate::{UiValue, motion::Effects, patch::configuration::DragConfig};
 
@@ -18,7 +16,7 @@ use super::super::{
     material, motion, paint, rom, tree_error, typography, vm,
 };
 use super::{
-    Image, Inputs, PixelUnits, ProjectedBinding, Projection, SkinCall, collect_skins,
+    Image, Inputs, PixelUnits, ProjectedBinding, Projection, PropKey, SkinCall, collect_skins,
     computed::{ComputedLengths, ComputedStyles},
     gates_pass, layout_direction,
     media::MediaProjection,
@@ -35,6 +33,7 @@ use super::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Refresh {
     Frame,
+    #[cfg(feature = "source")]
     Bindings,
 }
 
@@ -55,8 +54,7 @@ impl MountedBundle {
         std::iter::successors(self.instances.get(instance), |frame| {
             self.instances.get(frame.lexical_parent?)
         })
-        .flat_map(|frame| &frame.handles)
-        .find_map(|(name, &id)| (blake3_64(name.as_bytes()) == hash).then_some(id))
+        .find_map(|frame| frame.handles.get(&hash).map(|&(_, node)| node))
     }
 
     pub(in crate::runtime::mount) fn refresh_globals(
@@ -496,6 +494,7 @@ impl MountedBundle {
                 }
             }
         }
+        dirty.relink_mods(self, tree, store);
         dirty.collect(self, store, tree);
         self.queries.collect_matches(tree, &mut dirty);
         dirty.update_values(self, store, tree);
@@ -549,11 +548,7 @@ impl MountedBundle {
         mut dirty: Option<&mut Invalidation>,
         refresh: Refresh,
     ) -> Result<(), BundleError> {
-        for (layer, sample) in self.mods.iter().zip(usage.iter_mut()) {
-            *sample = ModFrameUsage::default();
-            sample.resources.font_atlas_bytes = u64::from(layer.summary.font_atlas_bytes);
-            sample.resources.texture_atlas_bytes = u64::from(layer.summary.texture_atlas_bytes);
-        }
+        self.prune_mod_usage(tree);
         let mut reads = PropertyReads::new();
         let mut next = 0;
         self.last_flush_nodes = 0;
@@ -593,14 +588,66 @@ impl MountedBundle {
                 if tree.authored_layout_direction(node.node) != previous_direction {
                     dirty.direction_changed(tree, node.node);
                 }
+                dirty.spacer_parent_changed(tree, node.node);
                 dirty.collect_pseudo(self, tree);
                 dirty.update_values(self, store, tree);
             }
         }
-        for (layer, &sample) in self.mods.iter().zip(usage.iter()) {
+        for layer in self.mods.iter_mut().filter(|layer| layer.active) {
+            let sample = *layer.usage.get_or_insert_with(|| {
+                let mut sample = ModFrameUsage::default();
+                sample.resources.font_atlas_bytes = u64::from(layer.summary.font_atlas_bytes);
+                sample.resources.texture_atlas_bytes = u64::from(layer.summary.texture_atlas_bytes);
+                for &node in layer.node_usage.values() {
+                    charge(&mut sample, node);
+                }
+                sample
+            });
             tree.record_mod_runtime_usage(layer.id, sample);
         }
         Ok(())
+    }
+
+    fn prune_mod_usage(&mut self, tree: &UiTree) {
+        if self.mods.is_empty() {
+            self.mod_removals = None;
+            return;
+        }
+        let cursor = self
+            .mod_removals
+            .get_or_insert_with(|| tree.removal_cursor());
+        match tree.drain_removals(cursor) {
+            Ok(removed) => {
+                for node in removed {
+                    for layer in &mut self.mods {
+                        if layer.node_usage.remove(&node).is_some() {
+                            layer.usage = None;
+                        }
+                    }
+                }
+            }
+            Err(_) => {
+                for layer in &mut self.mods {
+                    layer
+                        .node_usage
+                        .retain(|&node, _| tree.kind(node).is_some());
+                    layer.usage = None;
+                }
+            }
+        }
+    }
+
+    fn publish_mod_node_usage(&mut self, node: NodeId, usage: &[ModFrameUsage]) {
+        for (layer, &sample) in self.mods.iter_mut().zip(usage) {
+            let changed = if sample == ModFrameUsage::default() {
+                layer.node_usage.remove(&node).is_some()
+            } else {
+                layer.node_usage.insert(node, sample) != Some(sample)
+            };
+            if changed {
+                layer.usage = None;
+            }
+        }
     }
 
     fn refresh_one_node(
@@ -616,6 +663,7 @@ impl MountedBundle {
         refresh: Refresh,
     ) -> Result<(), BundleError> {
         let node = self.nodes.get(index).ok_or(rom::INVALID)?.node;
+        usage.fill(ModFrameUsage::default());
         #[cfg(feature = "source")]
         if let Some(changes) = self
             .binding_owner()
@@ -627,6 +675,7 @@ impl MountedBundle {
             return Ok(());
         }
         if tree.kind(node).is_none() {
+            self.publish_mod_node_usage(node, usage);
             self.publish_texture_sample(index, tree, store, Default::default());
             self.node_cursors.remove(&node);
             self.record_control_node(node, index, false);
@@ -658,6 +707,9 @@ impl MountedBundle {
         if hidden_by_parent
             && (retained.exiting || !super::super::resources::is_texture_primitive(&retained.tag))
         {
+            if !tree.is_exiting_snapshot(node) {
+                self.publish_mod_node_usage(node, usage);
+            }
             self.nodes[index].visible = false;
             self.node_cursors.remove(&node);
             self.record_control_node(node, index, true);
@@ -750,6 +802,7 @@ impl MountedBundle {
             properties,
             host_slot_style,
         } = result?;
+        self.publish_mod_node_usage(node, usage);
         self.publish_texture_sample(index, tree, store, textures);
         if ensure_visible.is_some() || self.scroll_reveals.contains_key(&node) {
             self.update_scroll_reveal(tree, node, ensure_visible);
@@ -882,7 +935,7 @@ impl MountedBundle {
         }
         let mut themes = smallvec::SmallVec::new();
         for prop in &node.props {
-            if self.bundle.string(prop.binding.name) != Some("@theme:apply")
+            if prop.binding.key != PropKey::Theme
                 || !gates_pass(self, &prop.guards, store, tree, index)
             {
                 continue;
@@ -1007,9 +1060,10 @@ impl MountedBundle {
                 .rev()
                 .filter(|prop| prop.guards.is_empty())
             {
-                let Some(flag) = bundle
-                    .string(property.binding.name)
-                    .and_then(BuiltinProp::from_name)
+                let Some(flag) = property
+                    .binding
+                    .key
+                    .builtin()
                     .and_then(authored_state)
                     .filter(|&flag| !seeded_mask.contains(flag))
                 else {
@@ -1054,7 +1108,7 @@ impl MountedBundle {
                 .props
                 .iter()
                 .enumerate()
-                .filter(|(_, prop)| bundle.string(prop.binding.name) == Some("skin"))
+                .filter(|(_, prop)| prop.binding.key == PropKey::Builtin(BuiltinProp::Skin))
             {
                 let (_, matched) = self.queries.projection(index, property, tree.tree());
                 let mut input = projection.projected_inputs(&scope, node, tree.tree());
@@ -1087,7 +1141,7 @@ impl MountedBundle {
             let mut input = projection.projected_inputs(&scope, node, tree.tree());
             if native_layout
                 || (node.features.has(Features::SKIN)
-                    && bundle.string(prop.binding.name) == Some("skin"))
+                    && prop.binding.key == PropKey::Builtin(BuiltinProp::Skin))
                 || !query_gates_pass(&prop.guards, input, tree, matched)
             {
                 continue;
@@ -1095,8 +1149,8 @@ impl MountedBundle {
             input.instance = Some(prop.instance);
             if let Some(record) = prop.directive
                 && matches!(
-                    bundle.string(prop.binding.name),
-                    Some("@transition:prop" | "@animation:track" | "@material:")
+                    prop.binding.key,
+                    PropKey::Transition | PropKey::Animation | PropKey::Material
                 )
             {
                 let owner = self
@@ -1217,7 +1271,7 @@ impl MountedBundle {
             && self.mods.is_empty()
             && !self.caller_styles.contains_key(&index)
             && retained.props.iter().all(|prop| {
-                prop.guards.is_empty() && self.bundle.string(prop.binding.name) != Some("skin")
+                prop.guards.is_empty() && prop.binding.key != PropKey::Builtin(BuiltinProp::Skin)
             })
             && let Some(path) = self.public_binding_path(node, name)
             && !store.is_diagnostic_redacted(path)
@@ -1303,7 +1357,7 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Result<(), BundleError> {
-        let mut samples = std::collections::BTreeMap::new();
+        let mut samples = rustc_hash::FxHashMap::default();
         let mut paint = Vec::new();
         if !self.pseudo_previews.is_empty() {
             for (index, node) in self.nodes.iter().enumerate() {
@@ -1507,10 +1561,10 @@ impl<'a> Projection<'a> {
                                 .instances
                                 .get(source.instance)
                                 .is_some_and(|instance| {
-                                    instance.handles.iter().any(|(name, id)| {
-                                        *id == *target
-                                            && blake3_64(name.as_bytes()) == source.target
-                                    })
+                                    instance
+                                        .handles
+                                        .get(&source.target)
+                                        .is_some_and(|&(_, id)| id == *target)
                                 })
                         })
                 })
@@ -1626,7 +1680,10 @@ impl<'a> Projection<'a> {
                 if !self.inspect_only
                     && self.staged_text.is_none()
                     && node.defaults.editor.is_some()
-                    && matches!(name, "text" | "value")
+                    && matches!(
+                        binding.key,
+                        PropKey::Builtin(BuiltinProp::Text | BuiltinProp::Value)
+                    )
                 {
                     let mut next_hash = self.projected_text_hash;
                     vm::evaluate_in_with(bundle, binding.dag, input, tree, |result, tree| {
@@ -1662,7 +1719,7 @@ impl<'a> Projection<'a> {
             }
             return Ok(());
         }
-        if name.starts_with('@') && name != "@split_scope:apply" {
+        if binding.key.is_directive() && binding.key != PropKey::SplitScope {
             return Ok(());
         }
         if !self.inspect_only
@@ -1673,8 +1730,16 @@ impl<'a> Projection<'a> {
         {
             return Ok(());
         }
-        let text_binding = matches!(name, "text" | "rich" | "rich_text" | "content" | "value")
-            && !node.secret
+        let text_binding = matches!(
+            binding.key,
+            PropKey::Builtin(
+                BuiltinProp::Text
+                    | BuiltinProp::Rich
+                    | BuiltinProp::RichText
+                    | BuiltinProp::Content
+                    | BuiltinProp::Value
+            )
+        ) && !node.secret
             && tree.tree().text_content(node.node).is_some();
         let evaluated = vm::evaluate_in_with(bundle, binding.dag, input, tree, |result, tree| {
             self.apply_bound_value(
@@ -1732,7 +1797,7 @@ impl<'a> Projection<'a> {
     ) -> Result<(), BundleError> {
         self.capture_value(name, binding, input, node, value, tree);
         if self.inspect_only {
-            if let Some(flag) = BuiltinProp::from_name(name).and_then(authored_state) {
+            if let Some(flag) = binding.key.builtin().and_then(authored_state) {
                 self.project_pseudo(flag, value.as_bool());
             }
             return Ok(());
@@ -1747,7 +1812,7 @@ impl<'a> Projection<'a> {
                     },
                 );
             }
-            if name == "backdrop_blur" {
+            if binding.key == PropKey::Builtin(BuiltinProp::BackdropBlur) {
                 if let Some(radius) = self.pixels(value) {
                     let density = self.units.density.max(f32::MIN_POSITIVE);
                     let radius_dp = (radius / density).clamp(0.0, layer.summary.max_blur_radius_dp);
@@ -1782,14 +1847,12 @@ impl<'a> Projection<'a> {
                 self.units,
             );
         }
-        if let Some(prop) = BuiltinProp::from_name(name)
-            .or_else(|| (name == "aria_description").then_some(BuiltinProp::A11yDescription))
-        {
+        if let Some(prop) = binding.key.builtin() {
             self.apply_builtin(prop, Some(binding), input, node, value, tree)?;
-        } else if name == "@split_scope:apply" {
+        } else if binding.key == PropKey::SplitScope {
             self.split = self.split_config(value);
-        } else if let Some(config) = &mut self.editor {
-            project_editor_config(config, name, value);
+        } else if let (PropKey::Editor(prop), Some(config)) = (binding.key, &mut self.editor) {
+            project_editor_config(config, prop, value);
         }
         Ok(())
     }
@@ -1803,7 +1866,7 @@ impl<'a> Projection<'a> {
         value: vm::ValueRef<'_>,
         tree: &vm::Scratch<'_>,
     ) {
-        if self.captures_values() && !name.starts_with('@') {
+        if self.captures_values() && !binding.key.is_directive() {
             let previous = self.control_properties.as_ref().and_then(|properties| {
                 properties
                     .iter()
@@ -1812,7 +1875,7 @@ impl<'a> Projection<'a> {
             });
             let public_value = (!node.secret)
                 .then(|| {
-                    if self.reduced_transparency && name == "scrim_blur" {
+                    if self.reduced_transparency && binding.key == PropKey::ScrimBlur {
                         Some(UiValue::F64(0.0))
                     } else {
                         let expect_vec2 =
@@ -1826,10 +1889,10 @@ impl<'a> Projection<'a> {
                                     prop.kind
                                         == crate::schema::PropType::Value(crate::ValueKind::Vec2)
                                 })
-                                || matches!(name, "placement_point" | "placement-point");
-                        let degree_scalar = node.tag == "radial_menu"
-                            && matches!(name, "start_angle" | "start-angle");
-                        control_keyword_value(name, value).or_else(|| {
+                                || binding.key == PropKey::PlacementPoint;
+                        let degree_scalar =
+                            node.tag == "radial_menu" && binding.key == PropKey::StartAngle;
+                        control_keyword_value(binding.key, value).or_else(|| {
                             super::super::events::controller_value(
                                 value,
                                 &input.mount.record_fields,

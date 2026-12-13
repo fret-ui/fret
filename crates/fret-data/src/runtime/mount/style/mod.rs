@@ -4,6 +4,7 @@ mod computed;
 mod media;
 mod pass;
 mod props;
+pub(in crate::runtime::mount) use props::PropKey;
 mod semantics;
 mod text_reveal;
 mod theme_selection;
@@ -32,7 +33,7 @@ pub(super) use computed::{ComputedStyles, PixelUnits};
 pub(super) use pass::PreparedNode;
 pub(super) use props::{
     container_layout, enum_value, is_query_layout, node_key, number, primitive, property_key,
-    property_matches, text_editor_config, validate_override, variant,
+    property_matches, spacer_parent_horizontal, text_editor_config, validate_override, variant,
 };
 
 impl MountedBundle {
@@ -766,7 +767,11 @@ pub(super) fn gates_pass(
     gates_pass_in(gates, inputs, &mut vm::Scratch::Live(tree))
 }
 
-fn gates_pass_in(gates: &[super::Guard], inputs: Inputs<'_>, tree: &mut vm::Scratch<'_>) -> bool {
+pub(super) fn gates_pass_in(
+    gates: &[super::Guard],
+    inputs: Inputs<'_>,
+    tree: &mut vm::Scratch<'_>,
+) -> bool {
     query_gates_pass(gates, inputs, tree, None)
 }
 

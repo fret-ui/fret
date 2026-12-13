@@ -96,28 +96,169 @@ pub(in crate::runtime::mount) fn text_editor_config(symbol: &str) -> Option<Text
     Some(TextEditConfig::default().with(|config| config.multiline = multiline))
 }
 
+/// A property dispatch key decoded once from the ROM binding's string ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::runtime::mount) enum PropKey {
+    Builtin(BuiltinProp),
+    Editor(EditorProp),
+    Keyword(ControlKeyword),
+    Theme,
+    SplitScope,
+    Transition,
+    Animation,
+    Material,
+    Portal,
+    PortalHost,
+    PortalOption,
+    PortalDirective,
+    Focus,
+    FocusScope,
+    CommandContext,
+    ScrimBlur,
+    PlacementPoint,
+    StartAngle,
+    Modal,
+    Directive,
+    Other,
+}
+
+impl PropKey {
+    pub(in crate::runtime::mount) fn read(name: &str) -> Self {
+        match name {
+            "@theme:apply" => Self::Theme,
+            "@split_scope:apply" => Self::SplitScope,
+            "@transition:prop" => Self::Transition,
+            "@animation:track" => Self::Animation,
+            "@material:" => Self::Material,
+            "@portal:to" => Self::Portal,
+            "@focus:request" => Self::Focus,
+            "scrim_blur" => Self::ScrimBlur,
+            "placement_point" | "placement-point" => Self::PlacementPoint,
+            "start_angle" | "start-angle" => Self::StartAngle,
+            "modal" => Self::Modal,
+            "aria_description" => Self::Builtin(BuiltinProp::A11yDescription),
+            "multiline" => Self::Editor(EditorProp::Multiline),
+            "select_all_on_focus" => Self::Editor(EditorProp::SelectAllOnFocus),
+            "deselect_on_focus_loss" => Self::Editor(EditorProp::DeselectOnFocusLoss),
+            "middle_mouse_paste" => Self::Editor(EditorProp::MiddleMousePaste),
+            "primary_enter_submit" => Self::Editor(EditorProp::PrimaryEnterSubmit),
+            "clear_on_escape" => Self::Editor(EditorProp::ClearOnEscape),
+            "max_length" => Self::Editor(EditorProp::MaxLength),
+            "caret_blink_ms" => Self::Editor(EditorProp::CaretBlinkMs),
+            "ime_purpose" => Self::Editor(EditorProp::ImePurpose),
+            "input_mode" => Self::Editor(EditorProp::InputMode),
+            "enter_key_hint" => Self::Editor(EditorProp::EnterKeyHint),
+            "orientation" => Self::Keyword(ControlKeyword::Orientation),
+            "collision" => Self::Keyword(ControlKeyword::Collision),
+            "activation" => Self::Keyword(ControlKeyword::Activation),
+            "visibility" => Self::Keyword(ControlKeyword::Visibility),
+            "pattern" => Self::Keyword(ControlKeyword::Pattern),
+            "selection_fallback" => Self::Keyword(ControlKeyword::SelectionFallback),
+            "keep_lifecycle" => Self::Keyword(ControlKeyword::KeepLifecycle),
+            "indicator_space" => Self::Keyword(ControlKeyword::IndicatorSpace),
+            "cue_haptic" => Self::Keyword(ControlKeyword::CueHaptic),
+            "side" => Self::Keyword(ControlKeyword::Side),
+            "swipe_direction" => Self::Keyword(ControlKeyword::SwipeDirection),
+            "selection_mode" => Self::Keyword(ControlKeyword::SelectionMode),
+            _ if name.starts_with("@portal_host:") => Self::PortalHost,
+            _ if name.starts_with("@focus:") => Self::FocusScope,
+            _ if name.starts_with("@portal:") || name.starts_with("@anchor_to:") => {
+                Self::PortalDirective
+            }
+            _ if name.starts_with("dismiss_on_") => Self::PortalOption,
+            _ if name.starts_with("@command_context:") || name.starts_with("@command_mask:") => {
+                Self::CommandContext
+            }
+            _ if name.starts_with('@') => Self::Directive,
+            _ => BuiltinProp::from_name(name).map_or(Self::Other, Self::Builtin),
+        }
+    }
+
+    pub(in crate::runtime::mount) fn builtin(self) -> Option<BuiltinProp> {
+        match self {
+            Self::Builtin(prop) => Some(prop),
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_directive(self) -> bool {
+        matches!(
+            self,
+            Self::Theme
+                | Self::SplitScope
+                | Self::Transition
+                | Self::Animation
+                | Self::Material
+                | Self::Portal
+                | Self::PortalHost
+                | Self::PortalDirective
+                | Self::Focus
+                | Self::FocusScope
+                | Self::CommandContext
+                | Self::Directive
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::runtime::mount) enum EditorProp {
+    Multiline,
+    SelectAllOnFocus,
+    DeselectOnFocusLoss,
+    MiddleMousePaste,
+    PrimaryEnterSubmit,
+    ClearOnEscape,
+    MaxLength,
+    CaretBlinkMs,
+    ImePurpose,
+    InputMode,
+    EnterKeyHint,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::runtime::mount) enum ControlKeyword {
+    Orientation,
+    Collision,
+    Activation,
+    Visibility,
+    Pattern,
+    SelectionFallback,
+    KeepLifecycle,
+    IndicatorSpace,
+    CueHaptic,
+    Side,
+    SwipeDirection,
+    SelectionMode,
+}
+
 pub(super) fn project_editor_config(
     config: &mut TextEditConfig,
-    name: &str,
+    prop: EditorProp,
     value: vm::ValueRef<'_>,
 ) {
-    match name {
-        "multiline" => config.multiline = value.as_bool().unwrap_or(config.multiline),
-        "select_all_on_focus" => config.select_all_on_focus = value.as_bool().unwrap_or_default(),
-        "deselect_on_focus_loss" => {
+    match prop {
+        EditorProp::Multiline => config.multiline = value.as_bool().unwrap_or(config.multiline),
+        EditorProp::SelectAllOnFocus => {
+            config.select_all_on_focus = value.as_bool().unwrap_or_default()
+        }
+        EditorProp::DeselectOnFocusLoss => {
             config.deselect_on_focus_loss =
                 value.as_bool().unwrap_or(config.deselect_on_focus_loss);
         }
-        "middle_mouse_paste" => config.middle_mouse_paste = value.as_bool().unwrap_or_default(),
-        "primary_enter_submit" => {
+        EditorProp::MiddleMousePaste => {
+            config.middle_mouse_paste = value.as_bool().unwrap_or_default()
+        }
+        EditorProp::PrimaryEnterSubmit => {
             config.submit_on_primary_enter = value.as_bool().unwrap_or_default()
         }
-        "clear_on_escape" => config.clear_on_escape = value.as_bool().unwrap_or_default(),
-        "max_length" => config.max_length = value.as_i64().and_then(|n| usize::try_from(n).ok()),
-        "caret_blink_ms" => {
+        EditorProp::ClearOnEscape => config.clear_on_escape = value.as_bool().unwrap_or_default(),
+        EditorProp::MaxLength => {
+            config.max_length = value.as_i64().and_then(|n| usize::try_from(n).ok())
+        }
+        EditorProp::CaretBlinkMs => {
             config.caret_blink_interval_ms = value.as_i64().and_then(|n| u32::try_from(n).ok());
         }
-        "ime_purpose" => {
+        EditorProp::ImePurpose => {
             config.ime_purpose = enum_value(
                 value,
                 &[
@@ -133,21 +274,20 @@ pub(super) fn project_editor_config(
             )
             .unwrap_or(config.ime_purpose);
         }
-        "input_mode" => {
+        EditorProp::InputMode => {
             config.input_mode = InputMode::AUTHORED_NAMES
                 .iter()
                 .copied()
                 .find(|name| variant(value, name))
                 .and_then(InputMode::named);
         }
-        "enter_key_hint" => {
+        EditorProp::EnterKeyHint => {
             config.enter_key_hint = EnterKeyHint::AUTHORED_NAMES
                 .iter()
                 .copied()
                 .find(|name| variant(value, name))
                 .and_then(EnterKeyHint::named);
         }
-        _ => {}
     }
 }
 
@@ -1142,15 +1282,13 @@ pub(in crate::runtime::mount) fn node_key<'a>(
         .or_else(|| value.as_i64().map(NodeKey::Signed))
 }
 
-pub(super) fn spacer_horizontal(node: NodeId, tree: &UiTree) -> bool {
-    use fret_core::layout::{ContainerTopology, LayoutAxis};
+pub(in crate::runtime::mount) fn spacer_horizontal(node: NodeId, tree: &UiTree) -> bool {
     tree.parent(node)
-        .and_then(|parent| tree.style(parent))
-        .is_some_and(|style| match style.topology {
-            Some(ContainerTopology::Col) => false,
-            Some(ContainerTopology::Flow) => style.flow_axis == LayoutAxis::X,
-            _ => true,
-        })
+        .is_some_and(|parent| spacer_parent_horizontal(tree, parent))
+}
+
+pub(in crate::runtime::mount) fn spacer_parent_horizontal(tree: &UiTree, parent: NodeId) -> bool {
+    tree.authored_flow_axis(parent) != Some(fret_core::layout::LayoutAxis::Y)
 }
 
 pub(in crate::runtime::mount) fn validate_override(
@@ -1197,17 +1335,17 @@ pub(in crate::runtime::mount) fn variant(value: vm::ValueRef<'_>, name: &str) ->
     value.as_u64() == Some(blake3_64(name.as_bytes()))
 }
 
-pub(super) fn control_keyword_value(name: &str, value: vm::ValueRef<'_>) -> Option<UiValue> {
-    let names: &'static [&'static str] = match name {
-        "orientation" => &["horizontal", "vertical"],
-        "collision" => &["none", "push", "swap"],
-        "activation" => &["automatic", "manual"],
-        "visibility" => &["always", "hover", "scrolling"],
-        "pattern" => &["numeric", "alphanumeric", "any"],
-        "selection_fallback" => &["adjacent", "recent"],
-        "keep_lifecycle" => &["keep", "release", "destroy"],
-        "indicator_space" => &["layout", "transformed"],
-        "cue_haptic" => &[
+pub(super) fn control_keyword_value(key: PropKey, value: vm::ValueRef<'_>) -> Option<UiValue> {
+    let names: &'static [&'static str] = match key {
+        PropKey::Keyword(ControlKeyword::Orientation) => &["horizontal", "vertical"],
+        PropKey::Keyword(ControlKeyword::Collision) => &["none", "push", "swap"],
+        PropKey::Keyword(ControlKeyword::Activation) => &["automatic", "manual"],
+        PropKey::Keyword(ControlKeyword::Visibility) => &["always", "hover", "scrolling"],
+        PropKey::Keyword(ControlKeyword::Pattern) => &["numeric", "alphanumeric", "any"],
+        PropKey::Keyword(ControlKeyword::SelectionFallback) => &["adjacent", "recent"],
+        PropKey::Keyword(ControlKeyword::KeepLifecycle) => &["keep", "release", "destroy"],
+        PropKey::Keyword(ControlKeyword::IndicatorSpace) => &["layout", "transformed"],
+        PropKey::Keyword(ControlKeyword::CueHaptic) => &[
             "none",
             "light",
             "medium",
@@ -1217,10 +1355,10 @@ pub(super) fn control_keyword_value(name: &str, value: vm::ValueRef<'_>) -> Opti
             "warning",
             "error",
         ],
-        "side" => &["top", "right", "bottom", "left"],
-        "align" => &["start", "center", "end"],
-        "swipe_direction" => &["left", "right", "up", "down"],
-        "selection_mode" => &["single", "multiple"],
+        PropKey::Keyword(ControlKeyword::Side) => &["top", "right", "bottom", "left"],
+        PropKey::Builtin(BuiltinProp::Align) => &["start", "center", "end"],
+        PropKey::Keyword(ControlKeyword::SwipeDirection) => &["left", "right", "up", "down"],
+        PropKey::Keyword(ControlKeyword::SelectionMode) => &["single", "multiple"],
         _ => return None,
     };
     authored_name(value, names).map(UiValue::from)

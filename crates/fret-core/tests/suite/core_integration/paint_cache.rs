@@ -1,3 +1,5 @@
+#[cfg(not(feature = "test-support"))]
+use crate as fret_core;
 use allocation_counter::measure;
 use fret_core::{
     ClipPath, DragPreview, FocusMode, InputDeviceId, NodeId, NodeKind, NodeStyle,
@@ -84,7 +86,6 @@ fn ten_thousand_nodes_reuse_clean_rows_and_rebuild_after_dirty_flags_are_cleared
         } else {
             assert_eq!(stats.subtree_hits, 98);
             assert_eq!(stats.subtree_misses(SubtreeMissReason::DirtyPaint), 1);
-            #[cfg(feature = "test-support")]
             assert_eq!(stats.subtree_probed_nodes(), 101);
             assert_eq!(damage, DamageRegion::from(tree.bounds(last).unwrap()));
         }
@@ -576,11 +577,9 @@ fn changing_one_rich_group_probes_only_its_sixteen_nodes() {
     };
     let first = extract(&tree);
     assert_eq!(first.subtree_misses(SubtreeMissReason::FirstExtraction), 50);
-    #[cfg(feature = "test-support")]
     assert_eq!(first.subtree_probed_nodes(), 50 * GROUP_NODES);
     let warm = extract(&tree);
     assert_eq!(warm.subtree_hits, 50);
-    #[cfg(feature = "test-support")]
     assert_eq!(warm.subtree_probed_nodes(), 0);
 
     color(&mut tree, groups[0].tile, Color::BLACK);
@@ -588,15 +587,7 @@ fn changing_one_rich_group_probes_only_its_sixteen_nodes() {
     let edited = extract(&tree);
     assert_eq!(edited.subtree_hits, 49);
     assert_eq!(edited.subtree_misses(SubtreeMissReason::DirtyPaint), 1);
-    #[cfg(feature = "test-support")]
-    {
-        assert_eq!(edited.subtree_probed_nodes(), GROUP_NODES);
-        println!(
-            "Rich subtree replay: {} clean hits, {} nodes probed in the edited group, uncached stream and damage matched",
-            edited.subtree_hits,
-            edited.subtree_probed_nodes(),
-        );
-    }
+    assert_eq!(edited.subtree_probed_nodes(), GROUP_NODES);
 
     assert!(tree.project_node_typography(
         root,

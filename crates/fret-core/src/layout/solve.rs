@@ -1,29 +1,25 @@
 //! Adapts the retained mirror to Taffy's layout algorithms for the duration of one solve.
 
 use std::{
-    cell::RefCell,
     hash::{BuildHasher, Hash, Hasher},
     iter::successors,
     ops::{Index, IndexMut},
-    sync::{Arc, Weak},
 };
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHasher};
 use slotmap::{Key, KeyData, SecondaryMap, SparseSecondaryMap};
 use smallvec::SmallVec;
 use taffy::geometry::{Rect as Edges, Size};
-use taffy::prelude::{Style, length};
 use taffy::style::{
-    CalcHandle, CompactLength, Contain, Dimension, Display as TaffyDisplay, LengthPercentage,
+    CalcHandle, Contain, Dimension, Display as TaffyDisplay, LengthPercentage,
     LengthPercentageAuto, Overflow,
 };
 use taffy::tree::ScrollableOverflow;
 use taffy::{
-    AvailableSpace, CacheTree, DetailedGridInfo, DetailedLayoutInfo, FlexWrap, Layout,
+    AvailableSpace, CacheTree, CoreStyle, DetailedGridInfo, DetailedLayoutInfo, FlexWrap, Layout,
     LayoutContainingBlock, LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput,
-    LayoutPartialTree, MaybeResolve, NodeId as TaffyId, ResolveOrZero, RunMode, SizingMode,
-    TraversePartialTree, compute_cached_layout, compute_flexbox_layout, compute_grid_layout,
-    compute_oof_layout,
+    LayoutPartialTree, NodeId as TaffyId, ResolveOrZero, RunMode, SizingMode, TraversePartialTree,
+    compute_cached_layout, compute_flexbox_layout, compute_grid_layout, compute_oof_layout,
 };
 
 use super::cache::{LayoutCache, NO_SLOT, Pool, normalize_available};
@@ -45,6 +41,9 @@ use crate::{
     },
 };
 
+pub(super) mod style;
+use style::{LengthData, SolverStyle as Style};
+
 const SCRATCH_STYLE: u32 = 1 << 31;
 // Bound the number of native flex/grid frames on a 1 MiB test thread stack.
 const LAYOUT_SEGMENT_DEPTH: u8 = 24;
@@ -61,107 +60,6 @@ impl Default for StyleId {
 impl StyleId {
     fn scratch(self) -> Option<u32> {
         (self.0 != NO_SLOT && self.0 & SCRATCH_STYLE != 0).then_some(self.0 & !SCRATCH_STYLE)
-    }
-}
-
-thread_local! {
-    static STYLE_ARENAS: RefCell<Vec<ResolvedStyles>> = const { RefCell::new(Vec::new()) };
-}
-
-/// The tree holds a portable lease, not Taffy's pointer-tagged styles. Taking the arena out
-/// before solving also lets user measurement callbacks lay out a different tree on this thread.
-#[derive(Debug, Default)]
-pub(super) struct StyleLease(Option<Arc<()>>);
-
-impl StyleLease {
-    pub(super) fn release_heap_columns(
-        self,
-        record: &mut dyn FnMut(&'static str, &mut dyn FnMut()),
-    ) {
-        let arena = STYLE_ARENAS
-            .try_with(|arenas| {
-                let mut arenas = arenas.borrow_mut();
-                let index = arenas.iter().position(|arena| self.owns(arena))?;
-                Some(arenas.swap_remove(index))
-            })
-            .ok()
-            .flatten();
-        if let Some(arena) = arena {
-            release_column(record, "layout.styles.interned", arena.styles.entries);
-            release_column(record, "layout.styles.buckets", arena.styles.buckets);
-            release_column(record, "layout.styles.scratch", arena.scratch);
-            release_column(record, "layout.styles.popups", arena.popups);
-            release_column(record, "layout.styles.calc_views", arena.calc_views);
-            release_column(record, "layout.styles.reveals", arena.reveals);
-            release_column(record, "layout.styles.split_leads", arena.split_leads);
-        }
-        release_column(record, "layout.styles.lease", self);
-    }
-
-    pub(super) fn checkout(&mut self) -> (ResolvedStyles, bool) {
-        let local = STYLE_ARENAS
-            .try_with(|arenas| {
-                let mut arenas = arenas.borrow_mut();
-                arenas.retain(|arena| arena.owner.strong_count() != 0);
-                let index = arenas.iter().position(|arena| self.owns(arena))?;
-                Some(arenas.swap_remove(index))
-            })
-            .ok()
-            .flatten();
-        if let Some(local) = local {
-            return (local, false);
-        }
-        let owner = self.0.insert(Arc::new(()));
-        (
-            ResolvedStyles {
-                owner: Arc::downgrade(owner),
-                ..ResolvedStyles::default()
-            },
-            true,
-        )
-    }
-
-    pub(super) fn remove(&mut self, node: NodeId, style: StyleId) {
-        if style == StyleId::default() || self.0.is_none() {
-            return;
-        }
-        let removed = STYLE_ARENAS
-            .try_with(|arenas| {
-                let mut arenas = arenas.borrow_mut();
-                if let Some(arena) = arenas.iter_mut().find(|arena| self.owns(arena)) {
-                    arena.release_style(style);
-                    arena.popups.remove(node);
-                    arena.calc_views.remove(&calc::node_index(node));
-                    arena.remove_reveal(node);
-                    arena.split_leads.remove(node);
-                    true
-                } else {
-                    false
-                }
-            })
-            .unwrap_or(false);
-        if !removed {
-            self.0 = None;
-        }
-    }
-
-    fn owns(&self, arena: &ResolvedStyles) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|owner| Arc::as_ptr(owner) == arena.owner.as_ptr())
-    }
-}
-
-impl Drop for StyleLease {
-    fn drop(&mut self) {
-        self.0 = None;
-        let _ = STYLE_ARENAS.try_with(|arenas| {
-            let mut arenas = arenas.borrow_mut();
-            arenas.retain(|arena| arena.owner.strong_count() != 0);
-            if arenas.is_empty() {
-                *arenas = Vec::new();
-            }
-        });
     }
 }
 
@@ -244,10 +142,9 @@ impl<Value: PartialEq> Interned<Value> {
     }
 }
 
-/// Identical non-grid styles share one copy. Only a generational index lives on each node.
+/// Identical non-grid styles share one copy. Each node stores a pool index.
 #[derive(Debug, Default)]
 pub(super) struct ResolvedStyles {
-    owner: Weak<()>,
     fallback: Style,
     styles: Interned<Style>,
     scratch: Pool<Style>,
@@ -304,20 +201,20 @@ impl ResolvedStyles {
         let intrinsic_reveal = std::array::from_fn::<_, 2, _>(|axis| {
             factors[axis] < 1.0 && Some(axis) != flex_allocation
         });
-        let zero = LengthPercentage::length(0.0);
+        let zero = LengthData::from(LengthPercentage::length(0.0));
         if intrinsic_reveal[0] {
-            outer.size.width = Dimension::max_content();
-            outer.min_size.width = LengthPercentageAuto::auto();
-            outer.max_size.width = LengthPercentageAuto::auto();
+            outer.size.width = Dimension::max_content().into();
+            outer.min_size.width = LengthPercentageAuto::auto().into();
+            outer.max_size.width = LengthPercentageAuto::auto().into();
             outer.padding.left = zero;
             outer.padding.right = zero;
             outer.border.left = zero;
             outer.border.right = zero;
         }
         if intrinsic_reveal[1] {
-            outer.size.height = Dimension::max_content();
-            outer.min_size.height = LengthPercentageAuto::auto();
-            outer.max_size.height = LengthPercentageAuto::auto();
+            outer.size.height = Dimension::max_content().into();
+            outer.min_size.height = LengthPercentageAuto::auto().into();
+            outer.max_size.height = LengthPercentageAuto::auto().into();
             outer.padding.top = zero;
             outer.padding.bottom = zero;
             outer.border.top = zero;
@@ -330,7 +227,7 @@ impl ResolvedStyles {
             outer.overflow.y = Overflow::Clip;
         }
         if main_axis.is_some_and(|axis| intrinsic_reveal[axis]) {
-            outer.flex_basis = Dimension::auto();
+            outer.flex_basis = Dimension::auto().into();
             outer.flex_grow = 0.0;
             outer.flex_shrink = 0.0;
         }
@@ -380,8 +277,25 @@ impl ResolvedStyles {
         })
     }
 
-    pub(super) fn checkin(self) {
-        let _ = STYLE_ARENAS.try_with(|arenas| arenas.borrow_mut().push(self));
+    pub(super) fn release_heap_columns(
+        self,
+        record: &mut dyn FnMut(&'static str, &mut dyn FnMut()),
+    ) {
+        release_column(record, "layout.styles.interned", self.styles.entries);
+        release_column(record, "layout.styles.buckets", self.styles.buckets);
+        release_column(record, "layout.styles.scratch", self.scratch);
+        release_column(record, "layout.styles.popups", self.popups);
+        release_column(record, "layout.styles.calc_views", self.calc_views);
+        release_column(record, "layout.styles.reveals", self.reveals);
+        release_column(record, "layout.styles.split_leads", self.split_leads);
+    }
+
+    pub(super) fn remove(&mut self, node: NodeId, style: StyleId) {
+        self.release_style(style);
+        self.popups.remove(node);
+        self.calc_views.remove(&calc::node_index(node));
+        self.remove_reveal(node);
+        self.split_leads.remove(node);
     }
 
     pub(super) fn sync(
@@ -417,11 +331,7 @@ impl ResolvedStyles {
             return StyleId(self.scratch.insert(style) | SCRATCH_STYLE);
         }
         StyleId(self.styles.replace(old.0, style, |style| {
-            (style.grid_template_rows.is_empty()
-                && style.grid_template_columns.is_empty()
-                && style.grid_auto_rows.is_empty()
-                && style.grid_auto_columns.is_empty())
-            .then(|| style_fingerprint(style))
+            style.grid.is_none().then(|| style_fingerprint(style))
         }))
     }
 
@@ -467,7 +377,10 @@ impl ResolvedStyles {
         id: StyleId,
         width: Option<f32>,
     ) -> bool {
-        let width = width.map_or_else(|| self.style(id).size.width, Dimension::length);
+        let width = width.map_or_else(
+            || self.style(id).size.width,
+            |width| Dimension::length(width).into(),
+        );
         let Some(lead) = self.split_leads.get_mut(node) else {
             return false;
         };
@@ -511,7 +424,9 @@ impl ResolvedStyles {
         }) else {
             return self.popups.remove(node).is_some();
         };
-        let limits = cap_sizes(base, caps, |handle, basis| self.calc(calcs, handle, basis));
+        let limits = cap_sizes(base.min_size(), base.max_size(), caps, |handle, basis| {
+            self.calc(calcs, handle, basis)
+        });
         let Some(entry) = self.popups.entry(node) else {
             return false;
         };
@@ -525,12 +440,15 @@ impl ResolvedStyles {
         }
         (entry.caps, entry.width) = (caps, width);
         let style = &mut entry.style;
-        (style.min_size, style.max_size) = limits;
+        (style.min_size, style.max_size) = (
+            limits.0.map(LengthData::from),
+            limits.1.map(LengthData::from),
+        );
         style.size.width = base.size.width;
         if let Some(width) = width {
-            style.min_size.width = length(width);
-            style.max_size.width = length(width);
-            style.size.width = length(width);
+            style.min_size.width = LengthPercentageAuto::length(width).into();
+            style.max_size.width = LengthPercentageAuto::length(width).into();
+            style.size.width = Dimension::length(width).into();
         }
         true
     }
@@ -576,20 +494,20 @@ impl ResolvedStyles {
 }
 
 pub(super) fn cap_sizes(
-    base: &Style,
+    min_size: Size<LengthPercentageAuto>,
+    max_size: Size<LengthPercentageAuto>,
     caps: Size<Option<f32>>,
     calc: impl Fn(CalcHandle, f32) -> f32,
 ) -> (Size<LengthPercentageAuto>, Size<LengthPercentageAuto>) {
     (
-        base.min_size.zip_map(caps, |min, cap| {
+        min_size.zip_map(caps, |min, cap| {
             if min.is_auto() {
                 min
             } else {
                 constrain(min, cap, &calc)
             }
         }),
-        base.max_size
-            .zip_map(caps, |max, cap| constrain(max, cap, &calc)),
+        max_size.zip_map(caps, |max, cap| constrain(max, cap, &calc)),
     )
 }
 
@@ -606,35 +524,21 @@ fn constrain(
 
 fn style_fingerprint(style: &Style) -> u64 {
     let mut hash = FxHasher::default();
-    let mut write = |value: CompactLength| {
-        hash.write_usize(value.tag());
-        if value.tag() == CompactLength::CALC_TAG {
-            hash.write_u64(value.calc_value().to_bits());
-        } else {
-            hash.write_u32(value.value().to_bits());
-        }
-    };
     for value in [
-        style.size.width.into_raw(),
-        style.size.height.into_raw(),
-        style.min_size.width.into_raw(),
-        style.min_size.height.into_raw(),
-        style.max_size.width.into_raw(),
-        style.max_size.height.into_raw(),
-        style.gap.width.into_raw(),
-        style.border.left.into_raw(),
-        style.flex_basis.into_raw(),
+        style.size.width,
+        style.size.height,
+        style.min_size.width,
+        style.min_size.height,
+        style.max_size.width,
+        style.max_size.height,
+        style.gap.width,
+        style.border.left,
+        style.flex_basis,
     ] {
-        write(value);
+        value.hash(&mut hash);
     }
-    for edges in [
-        style.inset.map(LengthPercentageAuto::into_raw),
-        style.margin.map(LengthPercentageAuto::into_raw),
-        style.padding.map(LengthPercentage::into_raw),
-    ] {
-        for value in [edges.left, edges.right, edges.top, edges.bottom] {
-            write(value);
-        }
+    for edges in [style.inset, style.margin, style.padding] {
+        [edges.left, edges.right, edges.top, edges.bottom].hash(&mut hash);
     }
     (
         style.display as u8,
@@ -727,19 +631,15 @@ impl LayoutNode {
     }
 
     pub(super) fn reads_parent(&mut self, style: &Style) {
-        let depends = |length: CompactLength| length.uses_percentage() || length.has_calc();
-        let width = [
-            style.size.width.into_raw(),
-            style.min_size.width.into_raw(),
-            style.max_size.width.into_raw(),
-        ];
+        let depends = LengthData::uses_percentage;
+        let width = [style.size.width, style.min_size.width, style.max_size.width];
         let height = [
-            style.size.height.into_raw(),
-            style.min_size.height.into_raw(),
-            style.max_size.height.into_raw(),
+            style.size.height,
+            style.min_size.height,
+            style.max_size.height,
         ];
-        let padding = style.padding.map(LengthPercentage::into_raw);
-        let border = style.border.map(LengthPercentage::into_raw);
+        let padding = style.padding;
+        let border = style.border;
         // Edge percentages, including block-axis padding, use the inline basis.
         let width = width
             .into_iter()
@@ -927,12 +827,6 @@ impl LayoutNodes {
     pub(super) fn remove(&mut self, id: NodeId) -> Option<LayoutNode> {
         let row = self.0.get_mut(id)?;
         (row.0 == id).then(|| std::mem::take(row).1)
-    }
-
-    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = (NodeId, &mut LayoutNode)> {
-        self.0
-            .iter_mut()
-            .filter_map(|(id, row)| (!id.is_null()).then_some((*id, row)))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -1246,8 +1140,8 @@ impl Solve<'_> {
             })
             .unwrap_or_default();
         let direction = entry.direction.unwrap_or_default();
-        let (mut style, mut units) = self.authored.to_taffy(
-            node,
+        let (mut style, mut units, shared_tracks) = self.authored.to_taffy(
+            (node, self.styles.style(entry.style)),
             direction,
             self.viewport,
             gutters(entry.measured),
@@ -1275,6 +1169,7 @@ impl Solve<'_> {
         let after = self.split.contribution(node, row);
         self.split
             .update_parents(self.nodes, entry.parent, before, after);
+        let style = Style::from_layout(style, shared_tracks);
         let row = &mut self.nodes[node];
         row.reads_parent(&style);
         let (id, changed) = self.styles.sync(node, row.style, style, true);
@@ -1364,14 +1259,9 @@ impl Solve<'_> {
         let available = [input.available_space.width, input.available_space.height]
             .map(AvailableSpace::into_option);
         let mut axes = std::array::from_fn(|axis| {
-            let percent = size[axis].into_raw().uses_percentage()
-                || size[axis].into_raw().has_calc()
-                || [style.min_size.width, style.min_size.height][axis]
-                    .into_raw()
-                    .uses_percentage()
-                || [style.max_size.width, style.max_size.height][axis]
-                    .into_raw()
-                    .uses_percentage();
+            let percent = size[axis].uses_percentage()
+                || [style.min_size.width, style.min_size.height][axis].uses_percentage()
+                || [style.max_size.width, style.max_size.height][axis].uses_percentage();
             let pending_fraction = main == Some(axis)
                 && style.flex_grow > 0.0
                 && !style.flex_basis.is_auto()
@@ -1381,26 +1271,24 @@ impl Solve<'_> {
             if pending_fraction {
                 return false;
             }
-            if let Some(sizing) = sizing[axis] {
-                if sizing.is_fractional() && parent.is_none() && supplied && known[axis].is_none() {
-                    let resolved = constraints.dimension(axis, None, available[axis]);
-                    if axis == 0 {
-                        input.known_dimensions.width = resolved;
-                    } else {
-                        input.known_dimensions.height = resolved;
-                    }
+            let sizing = sizing[axis];
+            let fractional = sizing.is_some_and(AxisSizing::is_fractional);
+            if fractional && parent.is_none() && supplied && known[axis].is_none() {
+                let resolved = constraints.dimension(axis, None, available[axis]);
+                if axis == 0 {
+                    input.known_dimensions.width = resolved;
+                } else {
+                    input.known_dimensions.height = resolved;
                 }
-                (constraints.preferred[axis].is_some()
-                    && sizing.is_extrinsic(parent_axes[axis], |_| percent))
-                    || sizing.is_fractional() && supplied
-                    || sizing == AxisSizing::Auto
-                        && supplied
-                        && definite[axis]
-                        && known[axis].is_some()
-            } else {
-                constraints.preferred[axis].is_some() && (!percent || parent_axes[axis])
-                    || known[axis].is_some() && definite[axis]
             }
+            let extrinsic = sizing.map_or(!percent || parent_axes[axis], |sizing| {
+                sizing.is_extrinsic(parent_axes[axis], |_| percent)
+            });
+            let accepts_definite =
+                sizing.is_none_or(|sizing| sizing == AxisSizing::Auto && supplied);
+            constraints.preferred[axis].is_some() && extrinsic
+                || fractional && supplied
+                || accepts_definite && definite[axis] && known[axis].is_some()
         });
         let derived = self
             .authored
@@ -1571,8 +1459,12 @@ impl Solve<'_> {
         if run_mode == RunMode::PerformLayout && self.work.deferred.is_none() {
             let style = self.style(node);
             let calc = |handle, basis| self.resolve_calc_value(handle, basis);
-            let padding = style.padding.resolve_or_zero(input.parent_size.width, calc);
-            let border = style.border.resolve_or_zero(input.parent_size.width, calc);
+            let padding = style
+                .padding()
+                .resolve_or_zero(input.parent_size.width, calc);
+            let border = style
+                .border()
+                .resolve_or_zero(input.parent_size.width, calc);
             let natural = RevealBox {
                 size: result.size,
                 padding,
@@ -1857,7 +1749,7 @@ impl Solve<'_> {
                 let calc = |handle, basis| self.resolve_calc_value(handle, basis);
                 let padding = self
                     .style(node)
-                    .padding
+                    .padding()
                     .resolve_or_zero(input.parent_size.width, calc);
                 if let Some((_, slot)) = self.query_paddings.iter_mut().find(|(id, _)| *id == node)
                 {

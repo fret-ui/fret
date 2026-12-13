@@ -11,7 +11,7 @@ use fret_loader::blake3_64;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use super::{BundleError, DataStore, MountedBundle, NodeId};
+use super::{BundleError, DataStore, MountedBundle, NodeId, dirty::Features};
 use crate::{
     patch::{InstanceId, MountDelta, TagSpec},
     store::next_id,
@@ -256,10 +256,31 @@ impl MountedBundle {
 
     pub(super) fn reindex_nodes(&mut self) {
         let nodes = &mut self.control_changes.nodes;
+        self.focus_policy_sites.clear();
         for (index, node) in self.nodes.iter().enumerate() {
             let entry = nodes.entry(node.node).or_default();
             *entry = (*entry & LIVE) | index as u32;
+            if node.features.has(Features::FOCUS_POLICY) {
+                self.focus_policy_sites.push(index as u32);
+            }
         }
+    }
+
+    pub(super) fn remove_scoped_control(&mut self, node: NodeId, host_children: bool) {
+        let changes = &mut self.control_changes;
+        let was_live = changes
+            .nodes
+            .remove(&node)
+            .is_some_and(|index| index & LIVE != 0);
+        if changes.cancel_unobserved_spawn(node) && !host_children {
+            changes.structure.cancel_unpublished_removal(node);
+        } else if was_live {
+            changes.removed.insert(node);
+        }
+        if host_children {
+            changes.removed_host_attachments.insert(node);
+        }
+        changes.authored_ranks.clear();
     }
 
     pub(super) fn retire_control_nodes(&mut self) {
