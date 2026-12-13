@@ -329,13 +329,10 @@ impl SubmitReceipt {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "source"))]
 mod tests {
     use super::*;
-    use crate::patch::{
-        MountOptions,
-        test_support::{BlueprintFixture, annotation, arg, node, prop, template},
-    };
+    use crate::{PathPrivacy, parse_blueprint, patch::MountOptions};
     use fret_core::{ChangeSource, UiAction};
 
     struct Form {
@@ -353,45 +350,27 @@ mod tests {
             let mut store = DataStore::new();
             let path = store.path("draft");
             assert!(store.set(path, "first".into()));
-            let mount = BlueprintFixture::default()
-                .finish([
-                    node(
-                        "extern",
-                        [arg("draft"), arg("string"), prop("@secret", true)],
-                        [],
-                    ),
-                    node("action", [arg("save")], []),
-                    template(
-                        "Main",
-                        [
-                            node(
-                                "text_input",
-                                [
-                                    prop("key", "editor"),
-                                    prop("secret", true),
-                                    prop("value", "first"),
-                                ],
-                                [],
-                            ),
-                            node(
-                                "button",
-                                [prop("key", "submit")],
-                                [node(
-                                    "on",
-                                    [arg("click")],
-                                    [node("emit", [annotation(arg("save"), "@emit-bare")], [])],
-                                )],
-                            ),
-                            node("host_slot", [prop("key", "attachment")], []),
-                        ],
-                    ),
-                ])
-                .compile(&[])
-                .unwrap()
-                .mount(&mut tree, &mut store, "Main", MountOptions::default())
-                .unwrap();
-            let editor = tree.find_by_key(mount.root(), "editor").unwrap();
-            let submit = tree.find_by_key(mount.root(), "submit").unwrap();
+            assert!(store.set_privacy(path, PathPrivacy::Secret));
+            let mount = parse_blueprint(
+                r#"@fret(1)
+extern secret draft: String
+action save()
+export component Main() {
+    col {
+        text_input &editor(value <=> draft, w: 180dp, h: 32dp)
+        button &submit { on click => emit save() }
+        host_slot(key: "attachment")
+    }
+}
+"#,
+            )
+            .unwrap()
+            .compile(&[])
+            .unwrap()
+            .mount(&mut tree, &mut store, "Main", MountOptions::default())
+            .unwrap();
+            let editor = mount.named_node("editor").unwrap();
+            let submit = mount.named_node("submit").unwrap();
             Self {
                 tree,
                 store,
@@ -524,15 +503,9 @@ mod tests {
     #[test]
     fn derived_secret_attributes_require_current_mount_owned_grants() {
         let mut form = Form::new();
-        let slot = form
-            .tree
-            .find_by_key(form.mount.root(), "attachment")
-            .unwrap();
-        let nested = BlueprintFixture::default()
-            .finish([template(
-                "Main",
-                [node("text", [prop("key", "nested")], [])],
-            )])
+        let slot = form.mount.host_slot("attachment").unwrap();
+        let nested = parse_blueprint("@fret(1)\nexport component Main() { text(\"Nested\") }")
+            .unwrap()
             .compile(&[])
             .unwrap()
             .mount(

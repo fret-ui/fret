@@ -7,25 +7,13 @@ use fret_core::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
-use smol_str::SmolStr;
 
-use super::{
-    CompiledModule,
-    submit::{SubmitPermit, SubmitReceiptError, SubmitStamp},
-};
-use crate::expr::{CompiledExpr, PathAccess, TypedPattern};
+use super::submit::{SubmitPermit, SubmitReceiptError, SubmitStamp};
 use crate::frame::{
     AuthoredEdit, ConfirmationRequest, EditSettlement, PublishedAction, SettlementOutcome,
 };
-use crate::lowering::types::LinkedType;
 use crate::runtime::mount::events::BundleEventRoute;
-use crate::sandbox::{Checked, SandboxLimit};
-use crate::store::{DataStore, MountToken, StagedEvalError, StagedWrites, next_id};
-use crate::{BlueprintEntry, BlueprintNode, PathId, PathOrigin, PathPrivacy, SourceSpan};
-use crate::{
-    action_wire::PayloadKind,
-    blueprint::{Parsed, PropExpr, SpanCheck, invalid},
-};
+use crate::store::{DataStore, MountToken, StagedWrites, next_id};
 
 /// The route selected for an event on a live mounted node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,399 +75,8 @@ impl EventRoute {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::patch::{
-        CustomTagSpec, MountOptions,
-        test_support::{BlueprintFixture, annotation, arg, node, prop, template},
-    };
-    use fret_core::{ChangeReason, ChangeSource, SeatId};
-
-    #[test]
-    fn authored_edits_keep_the_skin_record_and_share_the_intent_transaction() {
-        let tag = CustomTagSpec::new("axis_edit", &[]).with_value_events(&[("change", "Sample")]);
-        let fixture = BlueprintFixture::default();
-        let sample = node(
-            "@struct",
-            [arg("Sample")],
-            [
-                node("@member", [arg("channel"), prop("@type", "Int")], []),
-                node("@member", [arg("value"), prop("@type", "Number")], []),
-            ],
-        );
-        let emit = fixture.typed(
-            node(
-                "emit",
-                [
-                    annotation(arg("changed"), "@emit-bare"),
-                    fixture.read("arg", "sample"),
-                ],
-                [],
-            ),
-            "Sample",
-        );
-        let write = node(
-            "write-intent",
-            [
-                fixture.target("host_value"),
-                fixture.expression(None, fixture.path("sample").project("value")),
-            ],
-            [],
-        );
-        let handler = fixture.typed(
-            node(
-                "on",
-                [arg("change"), prop("@event-binder", "sample")],
-                [write, emit],
-            ),
-            "Sample",
-        );
-        let action = fixture.typed(node("action", [arg("changed")], []), "Sample");
-        let program = fixture
-            .finish([
-                sample,
-                node("extern", [arg("host_value"), arg("float")], []),
-                action,
-                template(
-                    "Main",
-                    [node("axis_edit", [prop("key", "editor")], [handler])],
-                ),
-            ])
-            .compile(&[tag])
-            .unwrap();
-        let mut tree = UiTree::new();
-        let mut store = DataStore::new();
-        let path = store.path("host_value");
-        assert!(store.set(path, UiValue::F64(10.0)));
-        let mut mount = program
-            .mount(&mut tree, &mut store, "Main", MountOptions::default())
-            .unwrap();
-        let node = tree.find_by_key(mount.root(), "editor").unwrap();
-        let event = EventKind::named("change");
-        let route = mount.event_route(&tree, node, &event).unwrap();
-        let payload = UiValue::from(std::collections::BTreeMap::from([
-            ("channel".into(), UiValue::I64(2)),
-            ("value".into(), UiValue::F64(13.5)),
-        ]));
-        let tx = TransactionId::allocate();
-        let surface = tree.surface_origin(mount.root());
-        for phase in [
-            EditPhase::Begin,
-            EditPhase::Live,
-            EditPhase::Commit,
-            EditPhase::Cancel,
-        ] {
-            let edit = AuthoredEdit {
-                mode: EditMode::RelativeDelta(3.5),
-                phase,
-                reason: ChangeReason::Drag,
-                tx,
-            };
-            assert!(route.dispatch_edit(
-                &mut tree,
-                node,
-                node,
-                &event,
-                AuthoredEventInput {
-                    source_kind: ChangeSource::Mouse,
-                    seat: SeatId::PRIMARY,
-                    surface,
-                    tx,
-                    point: None,
-                    command_context: None,
-                    payload: Some(payload.clone()),
-                },
-                edit.clone()
-            ));
-            let actions = store
-                .publish_frame(&mut tree, [&mut mount])
-                .unwrap()
-                .actions;
-            let [intent, trigger] = actions.as_slice() else {
-                panic!("expected an intent and trigger, got {actions:?}")
-            };
-            assert_eq!(intent.edit.as_ref(), Some(&edit));
-            assert_eq!(trigger.edit.as_ref(), Some(&edit));
-            assert!(matches!(intent.action, UiAction::SetPath {
-                path: target, mode: EditMode::RelativeDelta(3.5), phase: actual, reason: ChangeReason::Drag, tx: id, ..
-            } if target == path && actual == phase && id == tx));
-            assert!(
-                matches!(&trigger.action, UiAction::Trigger { payload: Some(value), tx: id, .. } if value == &payload && *id == tx)
-            );
-            assert_eq!(store.get(path), Some(&UiValue::F64(10.0)));
-        }
-    }
-}
-
-#[derive(Debug, PartialEq)]
-pub(super) struct Handler {
-    pub event: EventKind,
-    pub blocks: SmallVec<[Vec<Operation>; 1]>,
-    pub action_target: Option<UiValue>,
-}
-
-impl Handler {
-    pub(super) fn validate_public_effects(&self, store: &DataStore) -> Checked<()> {
-        let mut captures = FxHashSet::default();
-        for block in &self.blocks {
-            validate_public_effects(store, block, false, &mut captures)?;
-        }
-        Ok(())
-    }
-
-    fn reads(&self) -> SmallVec<[&CompiledExpr; 8]> {
-        let mut reads = SmallVec::new();
-        for operation in self.blocks.iter().flatten() {
-            operation.visit_reads(&mut reads);
-        }
-        reads
-    }
-
-    pub(super) fn append(handlers: &mut Vec<Self>, event: EventKind, ops: Vec<Operation>) {
-        if let Some(handler) = handlers.iter_mut().find(|handler| handler.event == event) {
-            handler.blocks.push(ops);
-        } else {
-            handlers.push(Self {
-                event,
-                blocks: smallvec::smallvec![ops],
-                action_target: None,
-            });
-        }
-    }
-
-    pub(super) fn append_checked(
-        handlers: &mut Vec<Self>,
-        event: EventKind,
-        ops: Vec<Operation>,
-        span: SourceSpan,
-    ) -> Checked<()> {
-        span.ensure(
-            !handlers.iter().any(|handler| handler.event == event),
-            "duplicate event writer",
-        )?;
-        Self::append(handlers, event, ops);
-        Ok(())
-    }
-}
-
-fn validate_public_effects(
-    store: &DataStore,
-    operations: &[Operation],
-    private_control: bool,
-    captures: &mut FxHashSet<PathId>,
-) -> Checked<()> {
-    for op in operations {
-        let private = |expr: &CompiledExpr| {
-            expr.dependencies()
-                .any(|path| captures.contains(&path) || store.is_diagnostic_redacted(path))
-        };
-        match op {
-            Operation::Let {
-                path: Some(path),
-                value,
-                ..
-            }
-            | Operation::ForwardPayload {
-                bindings: Some(PayloadBindings::Positional(path)),
-                value,
-                ..
-            } => {
-                if private_control || private(value) {
-                    captures.insert(*path);
-                }
-            }
-            Operation::ForwardPayload {
-                bindings: Some(PayloadBindings::Fields(fields)),
-                value,
-                ..
-            } => {
-                if private_control || private(value) {
-                    captures.extend(fields.iter().map(|(_, path)| *path));
-                }
-            }
-            Operation::If { test, yes, no, .. } => {
-                let private_control = private_control || private(test);
-                validate_public_effects(store, yes, private_control, captures)?;
-                validate_public_effects(store, no, private_control, captures)?;
-            }
-            Operation::Match { tests, arms, .. } => {
-                let private_control = private_control || tests.iter().any(private);
-                for arm in arms {
-                    if private_control {
-                        captures.extend(arm.captures.iter().copied());
-                    }
-                    validate_public_effects(store, &arm.operations, private_control, captures)?;
-                }
-            }
-            Operation::Set {
-                target,
-                value,
-                span,
-                ..
-            } => span.ensure(
-                !private_control && !private(value) && !store.is_diagnostic_redacted(target.base),
-                "secret expression cannot control a public state write",
-            )?,
-            Operation::Emit {
-                action,
-                payload,
-                span,
-                ..
-            } => span.ensure(
-                !private_control && !private(action) && !payload.expression().is_some_and(private),
-                "secret expression cannot control a public action",
-            )?,
-            Operation::Payload { .. }
-            | Operation::ForwardPayload { bindings: None, .. }
-            | Operation::Let { path: None, .. } => {}
-        }
-    }
-    Ok(())
-}
-
-#[derive(Debug, PartialEq)]
-pub(super) enum Operation {
-    Payload {
-        bindings: Option<PayloadBindings>,
-        ty: LinkedType,
-        codec: Option<crate::action_wire::WireCodec>,
-        span: SourceSpan,
-    },
-    ForwardPayload {
-        bindings: Option<PayloadBindings>,
-        ty: LinkedType,
-        value: CompiledExpr,
-        span: SourceSpan,
-    },
-    Let {
-        path: Option<PathId>,
-        value: CompiledExpr,
-        span: SourceSpan,
-    },
-    Set {
-        target: PathAccess<PathId>,
-        value: CompiledExpr,
-        span: SourceSpan,
-        host_intent: Option<bool>,
-    },
-    Emit {
-        action: CompiledExpr,
-        dynamic: bool,
-        payload: EmitPayload,
-        payload_type: Option<LinkedType>,
-        span: SourceSpan,
-    },
-    If {
-        test: CompiledExpr,
-        yes: Vec<Self>,
-        no: Vec<Self>,
-        span: SourceSpan,
-    },
-    Match {
-        tests: Box<[CompiledExpr]>,
-        arms: Box<[MatchArm]>,
-        span: SourceSpan,
-    },
-}
-
-#[derive(Debug, PartialEq)]
-pub(super) enum EmitPayload {
-    Absent,
-    Positional(Box<CompiledExpr>),
-    NamedFields(Box<CompiledExpr>),
-}
-
-impl EmitPayload {
-    pub(super) fn into_expression(self) -> Option<CompiledExpr> {
-        match self {
-            Self::Absent => None,
-            Self::Positional(value) | Self::NamedFields(value) => Some(*value),
-        }
-    }
-
-    fn expression(&self) -> Option<&CompiledExpr> {
-        match self {
-            Self::Absent => None,
-            Self::Positional(value) | Self::NamedFields(value) => Some(value),
-        }
-    }
-
-    fn kind(&self) -> PayloadKind {
-        match self {
-            Self::Absent => PayloadKind::Absent,
-            Self::Positional(_) => PayloadKind::Value,
-            Self::NamedFields(_) => PayloadKind::Fields,
-        }
-    }
-}
-
-#[derive(Debug, PartialEq)]
-pub(super) enum PayloadBindings {
-    Positional(PathId),
-    Fields(Box<[(SmolStr, PathId)]>),
-}
-
-impl PayloadBindings {
-    pub(super) fn contains(&self, path: PathId) -> bool {
-        match self {
-            Self::Positional(binding) => *binding == path,
-            Self::Fields(fields) => fields.iter().any(|(_, binding)| *binding == path),
-        }
-    }
-
-    fn capture(
-        &self,
-        value: &UiValue,
-        locals: &mut StagedWrites,
-        captures: &mut SmallVec<[PathId; 4]>,
-        span: SourceSpan,
-    ) -> Checked<()> {
-        match self {
-            Self::Positional(path) => {
-                locals.capture(*path, value.clone());
-                captures.push(*path);
-            }
-            Self::Fields(fields) => {
-                let object = value
-                    .as_object()
-                    .ok_or_else(|| invalid(span, "expected a named event payload"))?;
-                for (field, path) in fields {
-                    let value = object.get(field.as_str()).ok_or_else(|| {
-                        invalid(span, format!("event payload is missing field `{field}`"))
-                    })?;
-                    locals.capture(*path, value.clone());
-                    captures.push(*path);
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, PartialEq)]
-pub(super) struct MatchArm {
-    pub pattern: TypedPattern,
-    pub captures: Box<[PathId]>,
-    pub operations: Vec<Operation>,
-}
-
-pub(super) fn target(node: &BlueprintNode) -> Parsed<BlueprintEntry> {
-    let entry = node.require_arg(0)?;
-    let name = entry.require_text("expected a writable path")?;
-    Ok(BlueprintEntry {
-        name: Some("bind:value".into()),
-        value: PropExpr::WriteTarget(name.into()),
-        annotation: None,
-        span: entry.span,
-    })
-}
-
-#[derive(Debug)]
 pub(crate) struct RegisteredEvents {
     pub mount: MountToken,
-    program: Option<Arc<CompiledModule>>,
-    handlers: Vec<(u64, Arc<Handler>)>,
     bundle_routes: Vec<(u64, Arc<BundleEventRoute>)>,
     retired_epoch: Option<u64>,
     submit_permits: Vec<Weak<SubmitPermit>>,
@@ -504,89 +101,6 @@ fn publish_bundle_event_handlers(
         })
         .collect();
     tree.set_scoped_authored_event_handlers(node, &ids, Arc::downgrade(lifetime), input);
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum RouteInstall {
-    Update,
-    Restyle,
-    Reset,
-}
-
-impl RegisteredEvents {
-    pub(super) fn retain_for_completion(&mut self, epoch: u64) {
-        self.retired_epoch = Some(epoch);
-    }
-}
-
-impl Operation {
-    fn delivers(&self) -> bool {
-        match self {
-            Self::Set { .. } => true,
-            Self::Emit { action, .. } => action
-                .constant()
-                .is_none_or(|value| *value != UiValue::Null && value.as_str() != Some("")),
-            Self::If { test, yes, no, .. } => match test.constant().and_then(UiValue::as_bool) {
-                Some(true) => yes.iter().any(Self::delivers),
-                Some(false) => no.iter().any(Self::delivers),
-                None => yes.iter().chain(no).any(Self::delivers),
-            },
-            Self::Match { tests, arms, .. } => {
-                let constants = tests
-                    .iter()
-                    .map(|test| test.constant().cloned())
-                    .collect::<Option<SmallVec<[UiValue; 8]>>>();
-                let delivers = |arm: &MatchArm| arm.operations.iter().any(Self::delivers);
-                if let Some(values) = constants {
-                    arms.iter()
-                        .find(|arm| arm.pattern.select_product(&values).is_some())
-                        .is_some_and(delivers)
-                } else {
-                    arms.iter().any(delivers)
-                }
-            }
-            _ => false,
-        }
-    }
-
-    fn span(&self) -> SourceSpan {
-        match self {
-            Self::Payload { span, .. }
-            | Self::ForwardPayload { span, .. }
-            | Self::Let { span, .. }
-            | Self::Set { span, .. }
-            | Self::Emit { span, .. }
-            | Self::If { span, .. }
-            | Self::Match { span, .. } => *span,
-        }
-    }
-
-    fn visit_reads<'a>(&'a self, reads: &mut SmallVec<[&'a CompiledExpr; 8]>) {
-        match self {
-            Self::Payload { .. } => (),
-            Self::Set { value, .. }
-            | Self::Let { value, .. }
-            | Self::ForwardPayload { value, .. } => reads.push(value),
-            Self::Emit {
-                action, payload, ..
-            } => {
-                reads.push(action);
-                reads.extend(payload.expression());
-            }
-            Self::If { test, yes, no, .. } => {
-                reads.push(test);
-                for op in yes.iter().chain(no) {
-                    op.visit_reads(reads);
-                }
-            }
-            Self::Match { tests, arms, .. } => {
-                reads.extend(tests.iter());
-                for op in arms.iter().flat_map(|arm| &arm.operations) {
-                    op.visit_reads(reads);
-                }
-            }
-        }
-    }
 }
 
 impl PublishedAction {
@@ -898,78 +412,16 @@ fn local_edit_groups<'a>(
 }
 
 impl DataStore {
-    pub(super) fn install_events(
-        &mut self,
-        tree: &mut UiTree,
+    pub(crate) fn bundle_route_generations(
+        &self,
+        tree: TreeId,
         node: NodeId,
-        (mount, lifetime): (MountToken, &Arc<()>),
-        program: &Arc<CompiledModule>,
-        handlers: Option<Box<[Handler]>>,
-        mode: RouteInstall,
-    ) -> bool {
-        let key = (tree.id(), node);
-        let Some(handlers) = handlers else {
-            return self.retire_node_events(tree, node);
-        };
-        if mode != RouteInstall::Reset
-            && let Some(previous) = self.events.get_mut(&key)
-        {
-            let existing = || {
-                previous
-                    .handlers
-                    .iter()
-                    .map(|(_, handler)| handler.as_ref())
-            };
-            if previous
-                .program
-                .as_ref()
-                .is_some_and(|prior| Arc::ptr_eq(prior, program))
-                && existing().eq(handlers.iter())
-            {
-                return false;
-            }
-            if mode == RouteInstall::Restyle
-                && existing()
-                    .map(|handler| (&handler.event, &handler.action_target))
-                    .eq(handlers
-                        .iter()
-                        .map(|handler| (&handler.event, &handler.action_target)))
-            {
-                previous.program = Some(Arc::clone(program));
-                for ((_, old), updated) in previous.handlers.iter_mut().zip(handlers) {
-                    *old = Arc::new(updated);
-                }
-                return false;
-            }
-        }
-        let handlers: Vec<_> = handlers
+    ) -> SmallVec<[u64; 2]> {
+        self.events
+            .get(&(tree, node))
             .into_iter()
-            .map(|handler| (next_id(), Arc::new(handler)))
-            .collect();
-        let ids: SmallVec<[_; 1]> = handlers
-            .iter()
-            .map(|(id, handler)| (handler.event.clone(), *id))
-            .collect();
-        let input = handlers
-            .iter()
-            .filter_map(|(id, handler)| {
-                self.authored_input_route(mount, handler.reads())
-                    .map(|route| (*id, route))
-            })
-            .collect();
-        tree.set_scoped_authored_event_handlers(node, &ids, Arc::downgrade(lifetime), input);
-        self.events.insert(
-            key,
-            RegisteredEvents {
-                mount,
-                program: Some(program.clone()),
-                handlers,
-                bundle_routes: Vec::new(),
-                retired_epoch: None,
-                submit_permits: Vec::new(),
-            },
-        );
-        true
+            .flat_map(|events| events.bundle_routes.iter().map(|(id, _)| *id))
+            .collect()
     }
 
     pub(crate) fn bundle_route_fingerprints(
@@ -1021,8 +473,6 @@ impl DataStore {
             (tree.id(), node),
             RegisteredEvents {
                 mount,
-                program: None,
-                handlers: Vec::new(),
                 bundle_routes,
                 retired_epoch: None,
                 submit_permits: Vec::new(),
@@ -1073,41 +523,6 @@ impl DataStore {
         publish_bundle_event_handlers(tree, node, lifetime, &events.bundle_routes, Some(route));
     }
 
-    pub(super) fn retain_exit_handlers(
-        &mut self,
-        tree: &mut UiTree,
-        node: NodeId,
-        lifetime: &Arc<()>,
-    ) {
-        if let Some(routes) = self.events.get_mut(&(tree.id(), node)) {
-            routes.submit_permits.clear();
-            routes
-                .handlers
-                .retain(|(_, handler)| is_exit_completion(&handler.event));
-            let ids: SmallVec<[_; 2]> = routes
-                .handlers
-                .iter()
-                .map(|(id, handler)| (handler.event.clone(), *id))
-                .collect();
-            let routes = &self.events[&(tree.id(), node)];
-            let input = routes
-                .handlers
-                .iter()
-                .filter_map(|(id, handler)| {
-                    self.authored_input_route(routes.mount, handler.reads())
-                        .map(|route| (*id, route))
-                })
-                .collect();
-            tree.set_scoped_authored_event_handlers(node, &ids, Arc::downgrade(lifetime), input);
-        }
-    }
-
-    pub(super) fn has_node_handlers(&self, tree: fret_core::TreeId, node: NodeId) -> bool {
-        self.events
-            .get(&(tree, node))
-            .is_some_and(|routes| !(routes.handlers.is_empty() && routes.bundle_routes.is_empty()))
-    }
-
     /// Whether a mounted event has a deliverable operation after template forwarding.
     pub fn has_deliverable_event(&self, tree: &UiTree, node: NodeId, event: &EventKind) -> bool {
         tree.authored_handler(node, event)
@@ -1117,10 +532,6 @@ impl DataStore {
                         .bundle_routes
                         .iter()
                         .any(|(id, route)| *id == generation && route.delivers())
-                        || routes.handlers.iter().any(|(id, handler)| {
-                            *id == generation
-                                && handler.blocks.iter().flatten().any(Operation::delivers)
-                        })
                 })
             })
     }
@@ -1618,44 +1029,24 @@ impl DataStore {
             }
         }
         let mount = routes.mount;
-        let bundle_route = routes
+        let Some(route) = routes
             .bundle_routes
             .iter()
-            .find(|(id, _)| *id == event.handler)
-            .map(|(_, route)| Arc::clone(route));
-        let prepared = if let Some(route) = &bundle_route {
-            route
-                .prepare(tree, self, event)
-                .map(|(locals, actions, faults)| {
-                    let confirmations = self.bundle_action_confirmations(mount, &actions);
-                    Prepared {
-                        locals,
-                        actions,
-                        confirmations,
-                        faults,
-                    }
-                })
-        } else {
-            let Some((_, handler)) = routes.handlers.iter().find(|(id, _)| *id == event.handler)
-            else {
-                return;
-            };
-            let Some(program) = routes.program.clone() else {
-                return;
-            };
-            let handler = Arc::clone(handler);
-            self.with_event_action_checkpoint(|store| {
-                Prepared::evaluate(
-                    store,
-                    tree,
-                    &program,
-                    (&handler.blocks, handler.action_target.as_ref()),
-                    event,
-                    mount,
-                )
-            })
-            .ok()
+            .find_map(|(id, route)| (*id == event.handler).then(|| Arc::clone(route)))
+        else {
+            return;
         };
+        let prepared = route
+            .prepare(tree, self, event)
+            .map(|(locals, actions, faults)| {
+                let confirmations = self.bundle_action_confirmations(mount, &actions);
+                Prepared {
+                    locals,
+                    actions,
+                    confirmations,
+                    faults,
+                }
+            });
         let first_action = staged.actions.len();
         let first_settlement = staged.settlements.len();
         let mut readback = None;
@@ -1676,16 +1067,7 @@ impl DataStore {
                 let changed_readback =
                     edit.and_then(|edit| edit.readback_prop)
                         .is_some_and(|prop| {
-                            if let Some(route) = &bundle_route {
-                                route.changes_request_readback(self, &prepared.locals, event, prop)
-                            } else {
-                                self.changes_request_readback(
-                                    &prepared.locals,
-                                    event.source,
-                                    prop,
-                                    (mount, tree, event.seat, event.surface.root),
-                                )
-                            }
+                            route.changes_request_readback(self, &prepared.locals, event, prop)
                         });
                 readback = self
                     .publish_staged_write_revisions(prepared.locals)
@@ -1751,350 +1133,9 @@ impl DataStore {
     }
 }
 
-pub(super) fn is_exit_completion(event: &EventKind) -> bool {
-    matches!(event, EventKind::AnimationEnd | EventKind::TransitionEnd)
-}
-
 struct Prepared {
     locals: StagedWrites,
     actions: SmallVec<[UiAction; 4]>,
     confirmations: SmallVec<[(ActionId, smol_str::SmolStr); 2]>,
     faults: SmallVec<[FrameDiagnosticRecord; 1]>,
-}
-
-impl Prepared {
-    fn evaluate(
-        store: &mut DataStore,
-        tree: &UiTree,
-        program: &CompiledModule,
-        (blocks, action_target): (&[Vec<Operation>], Option<&UiValue>),
-        event: &AuthoredEvent,
-        mount: MountToken,
-    ) -> Checked<Self> {
-        {
-            let mut captures = FxHashSet::default();
-            for block in blocks {
-                validate_public_effects(store, block, false, &mut captures)?;
-            }
-        }
-        let mut locals = StagedWrites::default();
-        let mut captures = SmallVec::<[_; 4]>::new();
-        let mut hosts = StagedWrites::default();
-        let mut actions = SmallVec::new();
-        let mut host_writes = FxHashSet::default();
-        let mut confirmations = SmallVec::<[_; 2]>::new();
-        let max = program
-            .sandbox
-            .as_ref()
-            .map_or(usize::MAX, |sandbox| sandbox.policy.limits.max_string_bytes);
-        let limits = program
-            .sandbox
-            .as_ref()
-            .map(|sandbox| sandbox.policy.limits);
-        let mut count = 0;
-
-        let mut top_level = blocks.iter().flatten();
-        let mut branches = SmallVec::<[std::slice::Iter<'_, Operation>; 4]>::new();
-        loop {
-            let op = if let Some(branch) = branches.last_mut() {
-                let Some(op) = branch.next() else {
-                    branches.pop();
-                    continue;
-                };
-                op
-            } else if let Some(op) = top_level.next() {
-                op
-            } else {
-                break;
-            };
-            count += 1;
-            if let Some(limits) = limits {
-                limits.check(SandboxLimit::EventOps, count, op.span())?;
-            }
-            let mut evaluate = |expr: &CompiledExpr, span| {
-                for path in expr.dependencies() {
-                    access(store, program, mount, path, false, span)?;
-                }
-                let value = store
-                    .evaluate_staged(
-                        expr,
-                        &locals,
-                        &host_writes,
-                        (max, Default::default()),
-                        (mount, tree, event.seat, event.surface.root),
-                    )
-                    .map_err(|error| match error {
-                        StagedEvalError::HostReadAfterWrite => {
-                            invalid(span, "handler reads a host path after writing it").into()
-                        }
-                        StagedEvalError::StringLimit(limit) => {
-                            SandboxLimit::StringBytes.issue(limit, span)
-                        }
-                        StagedEvalError::NonFinite => {
-                            invalid(span, "computed event value must be finite").into()
-                        }
-                        StagedEvalError::InexactUnsigned => {
-                            invalid(span, crate::expr::EvalError::InexactUnsigned.to_string())
-                                .into()
-                        }
-                        StagedEvalError::InvalidOperand => {
-                            invalid(span, crate::expr::EvalError::InvalidOperand.to_string()).into()
-                        }
-                        StagedEvalError::ListScanLimit => {
-                            invalid(span, crate::expr::EvalError::ListScanLimit.to_string()).into()
-                        }
-                        StagedEvalError::Arithmetic(fault) => crate::store::eval_issue(
-                            crate::expr::EvalError::Arithmetic(fault),
-                            max,
-                            span,
-                        ),
-                    })?;
-                span.ensure(value.strings_fit(max), "event value exceeds string limit")?;
-                Ok::<_, crate::ValidationIssue>(value)
-            };
-            match op {
-                Operation::Payload {
-                    bindings,
-                    ty,
-                    codec,
-                    span,
-                } => {
-                    let mismatch =
-                        || invalid(*span, "snapshot payload does not match its event type");
-                    let value = event.payload.as_ref().ok_or_else(mismatch)?;
-                    let decoded;
-                    let value = if let Some(codec) = codec
-                        && *value != UiValue::Null
-                    {
-                        decoded = codec.decode(value).ok_or_else(mismatch)?;
-                        &decoded
-                    } else {
-                        value
-                    };
-                    span.ensure(
-                        ty.accepts(value),
-                        "snapshot payload does not match its event type",
-                    )?;
-                    span.ensure(value.strings_fit(max), "event payload exceeds string limit")?;
-                    if let Some(bindings) = bindings {
-                        bindings.capture(value, &mut locals, &mut captures, *span)?;
-                    }
-                }
-                Operation::ForwardPayload {
-                    bindings,
-                    ty,
-                    value,
-                    span,
-                } => {
-                    let value = evaluate(value, *span)?;
-                    span.ensure(
-                        ty.accepts(&value),
-                        "forwarded payload does not match its event type",
-                    )?;
-                    if let Some(bindings) = bindings {
-                        bindings.capture(&value, &mut locals, &mut captures, *span)?;
-                    }
-                }
-                Operation::Let { path, value, span } => {
-                    let value = evaluate(value, *span)?;
-                    if let Some(path) = *path {
-                        locals.capture(path, value);
-                        captures.push(path);
-                    }
-                }
-                Operation::Set {
-                    target,
-                    value,
-                    span,
-                    host_intent,
-                } => {
-                    let span = *span;
-                    let value = evaluate(value, span)?;
-                    let path = target.base;
-                    let (base, origin) = access(store, program, mount, path, true, span)?;
-                    let host = matches!(
-                        store.writer_authority(path),
-                        fret_core::WriterAuthority::HostPath(_)
-                            | fret_core::WriterAuthority::ProjectedHostPath { .. }
-                    );
-                    if let Some(host_intent) = host_intent {
-                        span.ensure(
-                            if *host_intent {
-                                host
-                            } else {
-                                origin == PathOrigin::Local && !host
-                            },
-                            "set requires a UI-local route and write_intent requires a host route",
-                        )?;
-                    }
-                    let rejected = |_| invalid(span, "event target rejects the value");
-                    if host {
-                        let proposal = store
-                            .stage_event_write(&mut hosts, *target, value.clone())
-                            .map_err(rejected)?
-                            .cloned()
-                            .unwrap_or(value);
-                        host_writes.insert(base);
-                        actions.push(event.path_edit(target.base, proposal, target.channel));
-                    } else {
-                        store
-                            .stage_event_write(&mut locals, *target, value)
-                            .map_err(rejected)?;
-                    }
-                }
-                Operation::Emit {
-                    action,
-                    dynamic,
-                    payload,
-                    payload_type,
-                    span,
-                } => {
-                    let span = *span;
-                    let value = evaluate(action, span)?;
-                    span.ensure(
-                        action_target.is_none_or(|target| *target == value),
-                        "event action route changed after arming",
-                    )?;
-                    if value == UiValue::Null || value.as_str() == Some("") {
-                        continue;
-                    }
-                    let signature = value
-                        .as_str()
-                        .and_then(|name| program.action_signatures.get(name));
-                    if let Some(signature) = signature {
-                        span.ensure(
-                            signature.accepts_call(payload.kind(), *dynamic),
-                            "action payload shape does not match its signature",
-                        )?;
-                    }
-                    let payload = payload
-                        .expression()
-                        .map(|arg| evaluate(arg, span))
-                        .transpose()?;
-                    let payload = if let Some(value) = payload.as_ref()
-                        && fret_core::layout::CalcLengths::has_expression_tag(value)
-                    {
-                        let text = fret_core::layout::CalcLengths::expression_text(value)
-                            .ok_or_else(|| invalid(span, "invalid action length calculation"))?;
-                        program.check_limit(
-                            crate::sandbox::SandboxLimit::StringBytes,
-                            text.len(),
-                            span,
-                        )?;
-                        Some(UiValue::from(text))
-                    } else {
-                        payload
-                    };
-                    if let Some(ty) = payload_type {
-                        span.ensure(
-                            payload.as_ref().is_some_and(|payload| ty.accepts(payload)),
-                            "action payload does not match its linked type",
-                        )?;
-                    }
-                    if let Some(signature) = signature {
-                        span.ensure(
-                            signature.accepts(payload.as_ref()),
-                            "action payload does not match its signature",
-                        )?;
-                    }
-                    if let Some((action, required)) = program.resolve_action(store, &value, span)? {
-                        if required {
-                            let prompt = program
-                                .sandbox
-                                .as_ref()
-                                .and_then(|sandbox| {
-                                    sandbox.confirmation(store.action_interner().resolve(action)?)
-                                })
-                                .ok_or_else(|| {
-                                    invalid(span, "action confirmation is unavailable")
-                                })?;
-                            confirmations.push((action, smol_str::SmolStr::new(prompt)));
-                        }
-                        actions.push(UiAction::Trigger {
-                            source: event.origin,
-                            action,
-                            payload,
-                            source_kind: event.source_kind,
-                            seat: event.seat,
-                            surface: event.surface,
-                            tx: event.tx,
-                            point: event.point,
-                            command_context: event.command_context.clone(),
-                        });
-                    }
-                }
-                Operation::If {
-                    test,
-                    yes,
-                    no,
-                    span,
-                } => {
-                    let UiValue::Bool(condition) = evaluate(test, *span)? else {
-                        return Err(invalid(*span, "event condition must be a boolean").into());
-                    };
-                    branches.push(if condition { yes.iter() } else { no.iter() });
-                }
-                Operation::Match { tests, arms, span } => {
-                    let snapshot = tests
-                        .iter()
-                        .map(|test| evaluate(test, *span))
-                        .collect::<Checked<SmallVec<[UiValue; 8]>>>()?;
-                    let (arm, selected) = arms
-                        .iter()
-                        .find_map(|arm| Some((arm, arm.pattern.select_product(&snapshot)?)))
-                        .ok_or_else(|| invalid(*span, "event match did not select an arm"))?;
-                    for (&path, value) in arm.captures.iter().zip(selected.values) {
-                        locals.capture(path, value.clone());
-                        captures.push(path);
-                    }
-                    branches.push(arm.operations.iter());
-                }
-            }
-        }
-        locals.discard_captures(&captures);
-        blocks
-            .iter()
-            .flatten()
-            .next()
-            .map_or_else(SourceSpan::default, Operation::span)
-            .ensure(
-                actions.iter().all(|action| tree.accepts_action(action)),
-                "event output is unavailable",
-            )?;
-        Ok(Self {
-            locals,
-            actions,
-            confirmations,
-            faults: SmallVec::new(),
-        })
-    }
-}
-
-fn access(
-    store: &DataStore,
-    program: &CompiledModule,
-    mount: MountToken,
-    path: PathId,
-    write: bool,
-    span: SourceSpan,
-) -> Checked<(PathId, PathOrigin)> {
-    let base = store.row_source_path(path);
-    let origin = store
-        .origin(base)
-        .ok_or_else(|| invalid(span, "event path no longer exists"))?;
-    span.ensure(
-        store.privacy(base) != Some(PathPrivacy::Secret)
-            && store.privacy(path) != Some(PathPrivacy::Secret)
-            && (!store.is_diagnostic_redacted(path)),
-        "event path is private",
-    )?;
-    if let Some(sandbox) = &program.sandbox
-        && let Some(name) = store.resolve_path(base)
-    {
-        let namespace = store
-            .mount_namespace(mount)
-            .ok_or_else(|| invalid(span, "event mount is no longer live"))?;
-        sandbox.access_in(store, namespace, name, origin, write, span)?;
-    }
-    Ok((base, origin))
 }

@@ -2,19 +2,29 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use fret_core::{ChangeSource, EventKind, UiAction};
 
-use super::*;
-use crate::{
+use fret_core::{NodeKind, UiTree};
+use fret_data::{
+    DataStore, ReadScopedPath, UiValue, VirtualRowPool,
+    patch::CompiledModule,
+    runtime::{BundleMountOptions, FretBundle},
+};
+
+use super::mount::{DIALOG, IMAGE};
+use fret_data::{
     MountId, MountProfile, SandboxPolicy, VirtualRowPoolError,
     patch::{BundleHostBindings, BundleRowTemplate, CompiledBundleOptions, RowPoolTemplate},
 };
 
-const RENAMED: &[u8] = include_bytes!("../binary_fixtures/row-renamed.fretb");
-const RETYPED: &[u8] = include_bytes!("../binary_fixtures/row-retyped.fretb");
-const ADDED_STATE: &[u8] = include_bytes!("../binary_fixtures/row-added-state.fretb");
-const CHANGED_DEFAULT: &[u8] = include_bytes!("../binary_fixtures/row-changed-default.fretb");
-const BINDINGS: &[u8] = include_bytes!("../binary_fixtures/bindings.fretb");
-const BINDINGS_RELOAD: &[u8] = include_bytes!("../binary_fixtures/bindings-reload.fretb");
-const SCOPES: &[u8] = include_bytes!("../binary_fixtures/scopes.fretb");
+const RENAMED: &[u8] = include_bytes!("../../src/runtime/binary_fixtures/row-renamed.fretb");
+const RETYPED: &[u8] = include_bytes!("../../src/runtime/binary_fixtures/row-retyped.fretb");
+const ADDED_STATE: &[u8] =
+    include_bytes!("../../src/runtime/binary_fixtures/row-added-state.fretb");
+const CHANGED_DEFAULT: &[u8] =
+    include_bytes!("../../src/runtime/binary_fixtures/row-changed-default.fretb");
+const BINDINGS: &[u8] = include_bytes!("../../src/runtime/binary_fixtures/bindings.fretb");
+const BINDINGS_RELOAD: &[u8] =
+    include_bytes!("../../src/runtime/binary_fixtures/bindings-reload.fretb");
+const SCOPES: &[u8] = include_bytes!("../../src/runtime/binary_fixtures/scopes.fretb");
 
 fn load(bytes: &[u8]) -> FretBundle {
     FretBundle::from_fretb(bytes, &Default::default()).unwrap()
@@ -27,8 +37,9 @@ fn runtime_module(bytes: &[u8], options: CompiledBundleOptions) -> Arc<CompiledM
 #[cfg(feature = "source")]
 #[test]
 fn reload_fixtures_match_compiler_output() {
-    let original = include_str!("../binary_runtime.fret").replace("\r\n", "\n");
-    let bindings = include_str!("../binary_fixtures/bindings.fret").replace("\r\n", "\n");
+    let original = include_str!("../../src/runtime/binary_runtime.fret").replace("\r\n", "\n");
+    let bindings =
+        include_str!("../../src/runtime/binary_fixtures/bindings.fret").replace("\r\n", "\n");
     let original_state = "state label: String = \"\"";
     for (source, image) in [
         (
@@ -64,7 +75,7 @@ fn reload_fixtures_match_compiler_output() {
             BINDINGS_RELOAD,
         ),
     ] {
-        let module = crate::parse_blueprint(&source)
+        let module = fret_data::parse_blueprint(&source)
             .unwrap()
             .compile(&[DIALOG])
             .unwrap();
@@ -75,19 +86,19 @@ fn reload_fixtures_match_compiler_output() {
     for (name, contents) in [
         (
             "fret.toml",
-            include_str!("../binary_fixtures/scopes/fret.toml"),
+            include_str!("../../src/runtime/binary_fixtures/scopes/fret.toml"),
         ),
         (
             "src/main.fret",
-            include_str!("../binary_fixtures/scopes/src/main.fret"),
+            include_str!("../../src/runtime/binary_fixtures/scopes/src/main.fret"),
         ),
         (
             "src/left.fret",
-            include_str!("../binary_fixtures/scopes/src/left.fret"),
+            include_str!("../../src/runtime/binary_fixtures/scopes/src/left.fret"),
         ),
         (
             "src/right.fret",
-            include_str!("../binary_fixtures/scopes/src/right.fret"),
+            include_str!("../../src/runtime/binary_fixtures/scopes/src/right.fret"),
         ),
     ] {
         files.insert_text(name, contents.replace("\r\n", "\n"));
@@ -220,10 +231,17 @@ fn binary_pool_reload_checks_the_pinned_host_schema() {
         },
         ..Default::default()
     };
-    let original = runtime_module(IMAGE, options.clone());
+    let original = runtime_module(IMAGE, options);
     let replacement = runtime_module(BINDINGS, Default::default());
     assert_ne!(hash, load(BINDINGS).header().binding_hash);
-    assert_atomic_admission_failure(original, replacement, "E609");
+    assert_atomic_admission_failure(
+        Arc::clone(&original),
+        None,
+        Arc::clone(&replacement),
+        "E609",
+    );
+    let unpinned = runtime_module(IMAGE, Default::default());
+    assert_atomic_admission_failure(original, Some(unpinned), replacement, "E609");
 }
 
 #[test]
@@ -242,11 +260,12 @@ fn binary_pool_reload_rejects_a_candidate_over_sandbox_budget() {
     };
     let original = make(policy.clone());
     policy.limits.max_nodes = 0;
-    assert_atomic_admission_failure(original, make(policy), "Limit(Nodes)");
+    assert_atomic_admission_failure(original, None, make(policy), "Limit(Nodes)");
 }
 
 fn assert_atomic_admission_failure(
     original: Arc<CompiledModule>,
+    intermediate: Option<Arc<CompiledModule>>,
     replacement: Arc<CompiledModule>,
     message: &str,
 ) {
@@ -262,6 +281,13 @@ fn assert_atomic_admission_failure(
     .unwrap();
     let token = pool.slot_token(&1).unwrap();
     let path = pool.row_path(&1, "label").unwrap();
+    let live = if let Some(module) = intermediate {
+        pool.reload_module(&mut tree, &mut store, Arc::clone(&module))
+            .unwrap();
+        module
+    } else {
+        original
+    };
     let error = pool
         .reload_module(&mut tree, &mut store, replacement)
         .unwrap_err();
@@ -272,14 +298,14 @@ fn assert_atomic_admission_failure(
     assert_eq!(pool.slot_token(&1), Some(token));
     assert_eq!(pool.row_path(&1, "label"), Some(path));
     assert_eq!(store.get(path), Some(&"Admitted".into()));
-    assert!(Arc::ptr_eq(pool.row_mount(&1).unwrap().module(), &original));
+    assert!(Arc::ptr_eq(pool.row_mount(&1).unwrap().module(), &live));
 }
 
 #[test]
 fn verified_binary_mount_and_pool_reload_bind_externs_actions_records_and_tokens() {
     let initial = load(BINDINGS);
-    let externs = initial.public_extern_types().unwrap();
-    let [(_, ty)] = externs.as_slice() else {
+    let externs = initial.externs().unwrap();
+    let &[fret_data::runtime::BundleExtern { type_id: ty, .. }] = externs.as_slice() else {
         panic!("expected one public extern")
     };
     let options = CompiledBundleOptions {
@@ -287,7 +313,7 @@ fn verified_binary_mount_and_pool_reload_bind_externs_actions_records_and_tokens
             externs: vec!["host.contact".into()],
             actions: vec!["host.choose".into()],
             token_schemas: vec!["Palette".into()],
-            record_fields: BTreeMap::from([(*ty, vec!["name".into(), "count".into()])]),
+            record_fields: BTreeMap::from([(ty, vec!["name".into(), "count".into()])]),
             host_schema_hash: Some(initial.header().binding_hash),
         },
         ..Default::default()
@@ -296,7 +322,7 @@ fn verified_binary_mount_and_pool_reload_bind_externs_actions_records_and_tokens
         CompiledModule::from_verified_bundle_with_options(initial, &[], options.clone()).unwrap();
     assert_eq!(
         module.public_bundle_externs().unwrap(),
-        [("host.contact", true, *ty)]
+        [("host.contact", true, ty)]
     );
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let contact = store.path("host.contact");
@@ -320,14 +346,14 @@ fn verified_binary_mount_and_pool_reload_bind_externs_actions_records_and_tokens
     .unwrap();
     let assert_bindings = |tree: &mut UiTree,
                            store: &mut DataStore,
-                           mount: &crate::patch::MountedBlueprint,
+                           mount: &fret_data::patch::MountedBlueprint,
                            caption: &str,
                            payload: &str| {
         let node = mount.named_node("caption").unwrap();
         assert_eq!(tree.text_content(node).unwrap().as_str(), caption);
         let row = mount.named_node("row").unwrap();
-        let token = mount
-            .design_token_path(store, row, "$Palette.background", None)
+        let token = ReadScopedPath::<UiValue>::token("$Palette.background", None)
+            .id_at(store, mount, row)
             .unwrap();
         let color = store.get(token).unwrap().clone();
         assert!(matches!(color, UiValue::Color(_)));

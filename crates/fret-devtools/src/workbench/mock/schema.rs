@@ -266,6 +266,7 @@ impl MockExtern {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MockAction {
     pub name: SmolStr,
+    /// Unit actions have no payload. Unavailable payload shapes use [`MockInput::Other`].
     pub payload: Option<MockInput>,
 }
 
@@ -282,22 +283,20 @@ pub(super) fn scan(
         })
         .collect();
     externs.sort_unstable_by(|left, right| left.path.cmp(&right.path));
-    let actions: BTreeMap<_, _> = module
-        .documents()
-        .declarations("action")
-        .filter_map(|node| {
-            let name = node.arg(0)?.as_str()?;
-            let payload = module
-                .bundle_action_type(name)
-                .map(|ty| MockInput::linked(module, ty));
-            Some((
-                name,
-                MockAction {
-                    name: name.into(),
-                    payload,
-                },
-            ))
+    let mut actions: Vec<_> = module
+        .bundle_actions()
+        .into_iter()
+        .filter_map(|action| {
+            Some(MockAction {
+                name: action.name?.into(),
+                payload: (action.descriptor.payload_layout_hash != 0).then(|| {
+                    action
+                        .payload_type
+                        .map_or(MockInput::Other, |ty| MockInput::linked(module, ty))
+                }),
+            })
         })
         .collect();
-    Ok((externs, actions.into_values().collect()))
+    actions.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    Ok((externs, actions))
 }

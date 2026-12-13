@@ -2,7 +2,6 @@
 
 use fret_base::BaseRuntime;
 use fret_core::{CursorIcon, NodeId, SurfaceWakeDemand, UiTree, WakeDemand};
-use fret_data::DataStore;
 
 /// A synchronous operation on the window presenting the current input or frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -32,24 +31,19 @@ impl IntoIterator for PlatformEffects {
 }
 
 impl super::HostSessionDriver {
-    /// Combines retained UI, layout feedback, and controller timers for one presenting root.
+    /// Combines retained UI wake requests and controller timers for one presenting root.
     pub fn wake_demand(
         tree: &UiTree,
-        store: &DataStore,
         controls: &BaseRuntime,
         root: NodeId,
         monotonic_ns: u64,
     ) -> SurfaceWakeDemand {
         let mut wake = tree.surface_wake_demand(root, monotonic_ns);
-        if tree.kind(root).is_some() && store.has_pending_layout_feedback(tree, root) {
-            wake.demand = WakeDemand::ContinuousFrame;
-        } else {
-            wake.demand = wake.demand.combine(
-                controls
-                    .surface_timer_wake_demand(tree, root, monotonic_ns)
-                    .demand,
-            );
-        }
+        wake.demand = wake.demand.combine(
+            controls
+                .surface_timer_wake_demand(tree, root, monotonic_ns)
+                .demand,
+        );
         wake
     }
 

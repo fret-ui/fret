@@ -524,17 +524,6 @@ impl MountedBundle {
             .is_none_or(|ty| self.accepts_row_value(ty, value))
     }
 
-    pub(crate) fn row_root_locals(&self) -> impl Iterator<Item = (&str, PathId)> {
-        self.instances
-            .first()
-            .into_iter()
-            .flat_map(|instance| self.row_states(instance.owner))
-            .filter_map(|(name, slot, _)| {
-                let path = self.diagnostic_target_path(WriteTarget::State { instance: 0, slot })?;
-                Some((name, path))
-            })
-    }
-
     pub(crate) fn bind_row_scope(
         &mut self,
         tree: &mut UiTree,

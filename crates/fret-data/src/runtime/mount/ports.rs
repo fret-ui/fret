@@ -538,7 +538,13 @@ impl ValueStep {
             }
             (None, Value::Live(LiveBinding::Value { binding, .. })) => {
                 let input = style::Inputs::app(mount, store, None, None, Some(tree));
-                let next = style::owned(&mount.bundle, binding, &input, tree).unwrap_or_default();
+                let sample = style::owned_result(
+                    &mount.bundle,
+                    binding.dag,
+                    &input,
+                    &mut vm::Scratch::Live(tree),
+                );
+                let next = style::global_sample(sample, slot, &mut mount.computed_faults);
                 mount.globals.insert(slot, next);
                 mount.computed_readbacks_dirty.push(slot);
             }

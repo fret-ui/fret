@@ -245,60 +245,6 @@ impl DataStore {
         Some((base, channel))
     }
 
-    pub(crate) fn project_channel(
-        &mut self,
-        base: PathId,
-        channel: VectorChannel,
-    ) -> Option<PathId> {
-        let origin = self.origin(base)?;
-        let owner = self.journal.as_ref()?.mount;
-        let value = self
-            .public_value(base)
-            .and_then(|value| channel.project(value));
-        let readers = self.state.channel_readers.entry(base).or_default();
-        let path = if let Some(&path) = readers.get(&(channel, owner)) {
-            path
-        } else {
-            let (path, slot) = self.state.interner.insert_anonymous();
-            readers.insert((channel, owner), path);
-            self.state.channels.insert(path, (base, channel, owner));
-            self.init_path_slot(
-                path,
-                slot,
-                PathState {
-                    origin,
-                    initialized: true,
-                    ..Default::default()
-                },
-                value.unwrap_or(Null),
-            );
-            path
-        };
-        self.journal.as_mut()?.projected.insert(path);
-        Some(path)
-    }
-
-    /// Releases projections that the mount's completed expansion no longer references.
-    pub(crate) fn finish_rows(&mut self, tree: &UiTree, token: MountToken) {
-        let Some(mount) = self.mounts.get_mut(&token) else {
-            return;
-        };
-        let next = mem::take(&mut mount.next_projections);
-        let previous = mem::replace(&mut mount.projected, next);
-        let retired: SmallVec<[_; 4]> = previous.difference(&mount.projected).copied().collect();
-        if retired.is_empty() {
-            return;
-        }
-        let pending = self.queued_projections(tree);
-        for path in retired {
-            if pending.contains(&path) {
-                self.hold_projection(tree.id(), path);
-            } else {
-                self.retire_projection(path);
-            }
-        }
-    }
-
     /// Keeps only projections still needed to deliver edits queued by unmounting.
     pub(crate) fn preserve_unmount_edits(&mut self, tree: &UiTree, token: MountToken) {
         let pending = self.queued_projections(tree);
@@ -473,10 +419,6 @@ impl DataStore {
                 return false;
             };
             let Some(edited) = edited else {
-                let base = self.state.row_source_path(projection.list);
-                if let Some(index) = self.state.interner.index(base) {
-                    self.mark_state_edited(base, index);
-                }
                 return false;
             };
             if self.state.projections.contains_key(&projection.list) {
@@ -497,19 +439,7 @@ impl DataStore {
                 .chain(watched_keys)
                 .any(|field| row_key(row, field) != row_key(&edited, field));
             let slot = self.state.interner.index(list).expect("live row list");
-            let state = &self.state.paths[slot];
-            if !state
-                .extern_refs
-                .as_ref()
-                .and_then(|(contract, _)| contract.linked.as_ref())
-                .into_iter()
-                .chain(&state.local_type)
-                .all(|ty| ty.accepts_list_item(&edited))
-            {
-                return false;
-            }
             self.touch(list);
-            self.mark_state_edited(list, slot);
             let Some(UiValue::List(rows)) = self.state.values.dynamic_mut(slot) else {
                 return false;
             };

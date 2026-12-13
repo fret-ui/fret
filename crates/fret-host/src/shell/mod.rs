@@ -513,13 +513,7 @@ impl HostedSurface {
 
     /// Samples redraw work using the same monotonic nanosecond domain as the frame clock.
     pub fn wake_demand(&self, monotonic_ns: u64) -> SurfaceWakeDemand {
-        HostSessionDriver::wake_demand(
-            &self.tree,
-            &self.store,
-            &self.controls,
-            self.root,
-            monotonic_ns,
-        )
+        HostSessionDriver::wake_demand(&self.tree, &self.controls, self.root, monotonic_ns)
     }
 
     fn instant_at_deadline(&self, demand: WakeDemand) -> Option<Instant> {

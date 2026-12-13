@@ -353,36 +353,26 @@ mod tests {
         assert_eq!(tree.style(node).unwrap().opacity, 1.0);
     }
 
+    #[cfg(feature = "source")]
     #[test]
     fn scrub_revokes_faulted_input_even_when_the_last_good_value_is_unchanged() {
-        use crate::expr::tests::divide;
-        use crate::patch::test_support::{BlueprintFixture, arg, node, prop, template};
-
         let mut tree = UiTree::new();
         let mut store = DataStore::new();
         let divisor = store.path("divisor");
         assert!(store.set(divisor, 2.0.into()));
-        let fixture = BlueprintFixture::default();
-        let computed = node(
-            "computed",
-            [
-                arg("progress"),
-                fixture.expression(None, divide(1.0, fixture.path("divisor"))),
-                prop("type", "float"),
-            ],
-            [],
-        );
-        let mut mount = fixture
-            .finish([
-                node("extern", [arg("divisor"), arg("float")], []),
-                computed,
-                template("Main", [node("box", [prop("key", "meter")], [])]),
-            ])
-            .compile(&[])
-            .unwrap()
-            .mount(&mut tree, &mut store, "Main", Default::default())
-            .unwrap();
-        let node = tree.find_by_key(mount.root(), "meter").unwrap();
+        let mut mount = crate::parse_blueprint(
+            r#"@fret(1)
+extern readonly divisor: Number
+computed progress: Number = 1.0 / divisor
+export component Main() { frame &meter }
+"#,
+        )
+        .unwrap()
+        .compile(&[])
+        .unwrap()
+        .mount(&mut tree, &mut store, "Main", Default::default())
+        .unwrap();
+        let node = mount.named_node("meter").unwrap();
         let input = mount.module_local_path(&store, node, "progress").unwrap();
         let mut scrub = store
             .bind_scrubbed_keyframes(&mut tree, node, input, opacity_track(), TIMING)

@@ -1,15 +1,5 @@
 use fret_core::text::TextEffect;
-use fret_core::{NodeId, NodeKind, UiTree};
 use smallvec::SmallVec;
-
-use crate::UiValue;
-
-pub(super) fn parse(value: &UiValue) -> Option<Option<TextEffect>> {
-    if *value == UiValue::Null {
-        return Some(None);
-    }
-    parse_str(value.as_str()?)
-}
 
 pub(crate) fn parse_str(source: &str) -> Option<Option<TextEffect>> {
     let source = source.trim();
@@ -54,22 +44,4 @@ pub(crate) fn parse_str(source: &str) -> Option<Option<TextEffect>> {
         ("jitter", &[amplitude, rate_hz]) if rate_hz >= 0.0 => Jitter { amplitude, rate_hz },
         _ => return None,
     }))
-}
-
-pub(super) fn patch(tree: &mut UiTree, id: NodeId, value: &UiValue) -> bool {
-    let Some(effect) = parse(value) else {
-        return false;
-    };
-    if tree.kind(id).and_then(NodeKind::text_content).is_none() {
-        return false;
-    }
-    let current = tree.text_style(id);
-    if current.and_then(|style| style.text_effect) == effect {
-        return false;
-    }
-    let mut style = current.cloned().unwrap_or_default();
-    style.text_effect = effect;
-    tree.node_mut(id)
-        .and_then(|mut node| node.set_text_style(Some(style)))
-        .is_ok()
 }

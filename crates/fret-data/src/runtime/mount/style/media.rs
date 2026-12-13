@@ -239,7 +239,7 @@ impl MediaProjection {
                     ],
                 );
             }
-            _ => unreachable!("only icon properties reach icon projection"),
+            _ => {}
         }
     }
 

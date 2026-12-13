@@ -3,10 +3,8 @@
 mod attribution;
 pub(crate) mod bundle_changes;
 mod columns;
-mod compat;
 mod computed;
 mod diagnostics;
-mod direct;
 mod edits;
 mod eval;
 mod format;
@@ -33,23 +31,22 @@ pub use eval::EvaluationFaultCounts;
 pub use subscriptions::{BindingExpr, FlushStats};
 pub use types::{StoreError, StoreId};
 
-pub(crate) use eval::{Computed, StagedEvalError, eval_issue};
-pub(crate) use journal::{MountNotifications, OverlayRelease, StagedWrites};
-pub(crate) use mounts::{Definitions, DroppedMounts, MountSources};
+pub(crate) use eval::Computed;
+pub(crate) use journal::{OverlayRelease, StagedWrites};
+pub(crate) use mounts::DroppedMounts;
 pub(crate) use projections::{RowWatches, ValueField};
-pub(crate) use subscriptions::{BindingEffect, EffectRead, in_closing_layer};
-pub(crate) use types::{Extern, LocalKind, MountToken, PathState, next_id};
+pub(crate) use subscriptions::in_closing_layer;
+pub(crate) use types::{Extern, MountToken, PathState, next_id};
 
 use edits::{LocalAddress, LocalEdit};
 use eval::{ParkedReaders, Topology};
 use inputs::{Environment, MountInput, PublishedSurfaceEnvironment, SurfaceRemovals};
-use journal::{Journal, MountPublication, PublicationBatch, TouchedPaths};
+use journal::{Journal, PublicationBatch, TouchedPaths};
 use mounts::MountRuntime;
 use projections::{
     ProjectionUpdates, RowKeyFields, RowLists, RowProjection, ValueLens, edit_row_field,
 };
-use subscriptions::{Binding, BindingId, Forced, TreeSubscriptions};
-use types::decode_extern;
+use subscriptions::{BindingId, TreeSubscriptions};
 
 use attribution::{AttributionUndo, Attributions};
 use columns::SavedValue;
@@ -64,33 +61,29 @@ use crate::{
         MaterialResolution,
     },
     environment::{NAMES as SURFACE_ENV_NAMES, SurfaceEnvironment},
-    expr::{
-        CompiledExpr as Expr, EvalError, EvalFault, EvalScratch, NodeMetrics, PathAccess,
-        VectorChannel,
-    },
+    expr::{CompiledExpr as Expr, EvalError, EvalFault, EvalScratch, PathAccess, VectorChannel},
     frame::{ConfirmationRequest, PublishedAction, SettlementOutcome},
     i18n::Localizer,
     macros::{accessors, data_records},
     patch::{
         GpuAdmissionBudget, MountChanges, PublicationStage, PublishBatchId,
-        events::RegisteredEvents, valid_compositing_binding,
+        events::RegisteredEvents,
     },
     sandbox::{Checked, GpuAdmissionLimits, SandboxLimit, ValidationIssue},
     value::{
-        INPUT_DEVICE_PATH, MountId, PathId, PathInterner, PathKey, PathOrigin,
+        MountId, PathId, PathInterner, PathKey, PathOrigin,
         PathOrigin::{Asset, Host, Local, Token},
-        PathPrivacy, REDUCED_MOTION_PATH, UiValue, UiValueCodec, ValueKey, ValueKind, ValueSlots,
-        borrow_stored_scalar, borrow_stored_text, computed_values_equal, is_asset_path,
-        is_system_token, replace_row_field, row_field, row_key, token_path, unique_row_index,
-        value_at, value_is_finite, values_equal,
+        PathPrivacy, UiValue, UiValueCodec, ValueKey, ValueKind, ValueSlots, borrow_stored_scalar,
+        borrow_stored_text, computed_values_equal, is_asset_path, is_system_token,
+        replace_row_field, row_field, row_key, token_path, unique_row_index, value_at,
+        value_is_finite, values_equal,
     },
 };
 use UiValue::{Bool, I64, Null, Str};
 use fret_core::{
     ActionInterner, CoreEditProposal, EditMode, EditPhase, FrameDiagnosticRecord,
     MaterialPaintLease, NodeId, NodeKind, OccupantId, PseudoState, RemovalCursor, SeatId,
-    TransactionId, TreeId, UiAction, UiTree, WakeDemand, WakeReason, WriterAuthority,
-    behaviors::{OpeningId, PlacementStatus, wake::ScopedWakeLease},
+    TransactionId, TreeId, UiAction, UiTree, WriterAuthority,
     input::{AuthoredInputRoute, InputRoleBinding},
     layout::Direction,
 };
@@ -176,18 +169,15 @@ pub struct DataStore {
     attributions: Option<Attributions>,
     journal: Option<Journal>,
     touched_path_buffers: Vec<TouchedPaths>,
-    publication: Option<MountPublication>,
     batch: Option<PublicationBatch>,
     batch_buffer: PublicationBatch,
     pub(crate) mount_workspaces: Vec<crate::patch::MountWorkspace>,
-    choreography_wakes: FxHashMap<(TreeId, MountToken), (NodeId, ScopedWakeLease)>,
     retired_deltas: FxHashMap<MountToken, crate::patch::MountDelta>,
     mounts: FxHashMap<MountToken, MountRuntime>,
     mount_roots: FxHashMap<(TreeId, NodeId), MountToken>,
     watches: FxHashMap<PathId, FxHashSet<MountToken>>,
     row_watches: FxHashMap<PathId, FxHashMap<MountToken, RowKeyFields>>,
     dropped_mounts: Arc<DroppedMounts>,
-    pub(crate) choreography: crate::patch::choreography::Store,
     pub(crate) bundle_choreography: crate::runtime::mount::choreography::Store,
 }
 impl Default for DataStore {
@@ -195,14 +185,13 @@ impl Default for DataStore {
         fn default() -> Self = Self {
             id: StoreId(next_id()), value_revision: 0, privacy_generation: 0, evaluation_faults: EvaluationFaultCounts::default(), trees: FxHashMap::default(), surface_env: BTreeMap::new(), surface_removals: FxHashMap::default(), scratch: EvalScratch::default(),
             formatted: String::new(), parked_readers: ParkedReaders::default(), projection_work: SmallVec::new(), ingress: None, attributions: None, bundle_changes: Default::default(), compiled_texture_inputs: FxHashMap::default(),
-            journal: None, publication: None, batch: None, choreography_wakes: FxHashMap::default(), retired_deltas: FxHashMap::default(), mounts: FxHashMap::default(), mount_roots: FxHashMap::default(), watches: FxHashMap::default(),
+            journal: None, batch: None, retired_deltas: FxHashMap::default(), mounts: FxHashMap::default(), mount_roots: FxHashMap::default(), watches: FxHashMap::default(),
             row_watches: FxHashMap::default(), dropped_mounts: Arc::default(), local_edits: FxHashMap::default(), value_lenses: FxHashMap::default(), nested_vector_readers: FxHashMap::default(),
             retiring_projections: FxHashMap::default(), events: FxHashMap::default(),
             touched_path_buffers: Vec::new(), batch_buffer: PublicationBatch::default(), mount_workspaces: Vec::new(),
             published_begins: FxHashMap::default(), confirmation_decisions: Vec::new(),
             deferred_frame_actions: FxHashMap::default(),
             local_receipts: FxHashMap::default(),
-            choreography: Default::default(),
             bundle_choreography: Default::default(),
             materials: Default::default(), material_sources: FxHashMap::default(), material_paint_revisions: FxHashMap::default(),
             gpu_device_limits: None, gpu_surface_limits: FxHashMap::default(),
@@ -409,14 +398,7 @@ impl DataStore {
                     .subs
                     .paths
                     .get(&affected_path)
-                    .map(|readers| {
-                        readers
-                            .direct
-                            .iter()
-                            .chain(readers.selectors.values().flatten())
-                            .map(|&(id, _)| id)
-                            .collect()
-                    })
+                    .map(|readers| readers.iter().map(|&(id, _)| id).collect())
                     .unwrap_or_default();
                 for id in ids {
                     let Some(binding) = tree.subs.bindings.get_mut(id) else {
@@ -427,10 +409,6 @@ impl DataStore {
                         if privacy == PathPrivacy::Secret {
                             mount.changes.privacy_dirty = true;
                         }
-                    }
-                    if privacy == PathPrivacy::Secret && binding.is_focus_request() {
-                        tree.subs.focus_requests.remove(&binding.node);
-                        binding.enqueue(id, &mut tree.subs.work, Forced);
                     }
                 }
             }
@@ -557,21 +535,9 @@ impl DataStore {
             self.touch(path);
             let slot = &mut self.state.paths[index];
             slot.initialized = false;
-            slot.state_default = None;
-            slot.state_edited = false;
             let cleared = slot.fault.take().is_some() && slot.secret.is_none();
             if !self.write(path, Null) && cleared { self.value_changed(path, None, None); }
         };
-        pub(crate) fn set_local_kind(&mut self, path: PathId, kind: Option<LocalKind>) -> () = {
-            let Some(index) = self.state.interner.index(path) else { return; };
-            if self.state.paths[index].local_kind != kind { self.touch(path); self.state.paths[index].local_kind = kind; }
-        };
-        pub(crate) fn set_local_type(&mut self, path: PathId, ty: Option<crate::lowering::types::LinkedType>) -> () = {
-            let Some(index) = self.state.interner.index(path) else { return; };
-            if self.state.paths[index].local_type != ty { self.touch(path); self.state.paths[index].local_type = ty; }
-        };
-        pub(crate) fn local_type(&self, path: PathId) -> Option<&crate::lowering::types::LinkedType> =
-            self.slot(path)?.local_type.as_ref();
         pub(crate) fn can_set_value(&self, path: PathId, value: &UiValue) -> bool = {
             if let Some(lens) = self.value_lenses.get(&path) {
                 return self.public_value(lens.base)
@@ -583,41 +549,9 @@ impl DataStore {
         pub(crate) fn path_kind(&self, path: PathId) -> Option<ValueKind> = {
             let index = self.state.interner.index(path)?;
             let slot = &self.state.paths[index];
-            slot.declared_kind().or_else(|| {
-                if slot.secret.is_some() { return None; }
-                let kind = self.state.values.kind(index);
-                (kind != ValueKind::Null).then_some(kind)
-            })
-        };
-        pub(crate) fn register_extern(&mut self, name: &str, contract: Extern) -> Result<PathId, StoreError> = {
-            let path = self.path(name);
-            if contract.linked.as_ref().is_some_and(crate::lowering::types::LinkedType::contains_node_ref) {
-                return Err(StoreError::Extern(path));
-            }
-            let value = self.get(path).expect("interned extern path");
-            let decoded = if let Some(codec) = contract.codec && *value != Null {
-                Some(decode_extern(codec, value).ok_or(StoreError::Extern(path))?)
-            } else {
-                None
-            };
-            let value = decoded.as_ref().unwrap_or(value);
-            let valid = *value == Null || contract.accepts_value(value);
-            self.touch(path);
-            let index = self.state.interner.index(path).expect("interned extern path");
-            let slot = &mut self.state.paths[index];
-            let conflict = slot.extern_refs.as_ref().is_some_and(|(active, _)| *active != contract);
-            if !valid || conflict || slot.origin != Host || slot.computed.is_some() { return Err(StoreError::Extern(path)); }
-            let secret = contract.secret;
-            slot.extern_refs.get_or_insert((contract, 0)).1 += 1;
-            if let Some(value) = decoded { self.write(path, value); }
-            if secret && self.state.paths[index].secret.is_none() {
-                let value = self.state.values[index].clone();
-                self.write(path, Null);
-                self.state.paths[index].secret = Some(value);
-                self.clear_derived_cache(self.path_dependents(path).collect());
-                self.privacy_generation = self.privacy_generation.wrapping_add(1);
-            }
-            Ok(path)
+            if slot.secret.is_some() { return None; }
+            let kind = self.state.values.kind(index);
+            (kind != ValueKind::Null).then_some(kind)
         };
         pub(crate) fn release_extern(&mut self, path: PathId) -> () = {
             let Some(index) = self.state.interner.index(path) else { return; };
@@ -626,16 +560,12 @@ impl DataStore {
             if let Some((_, refs)) = external { *refs -= 1; if *refs == 0 { *external = None; } }
         };
         fn accepts(&self, path: PathId, kind: ValueKind) -> bool = self.slot(path).is_some_and(|slot|
-            slot.extern_refs.as_ref().is_none_or(|(contract, _)| contract.accepts_kind(kind))
-                && slot.local_type.as_ref().map_or_else(|| slot.local_kind.is_none_or(|local| local.accepts(kind)), |ty| ty.accepts_kind(kind)));
-        fn extern_codec(&self, path: PathId) -> Option<crate::action_wire::WireCodec> =
-            self.slot(path)?.extern_refs.as_ref()?.0.codec;
+            slot.extern_refs.as_ref().is_none_or(|(contract, _)| contract.accepts_kind(kind)));
         fn accepts_value(&self, path: PathId, value: &UiValue) -> bool =
             (!fret_core::layout::CalcLengths::has_expression_tag(value) || fret_core::layout::CalcLengths::is_expression(value))
             && !matches!(value, UiValue::Length(fret_core::layout::Length::Calc(_)))
             && self.slot(path).is_some_and(|slot|
-            slot.extern_refs.as_ref().is_none_or(|(contract, _)| contract.accepts_value(value))
-                && slot.local_type.as_ref().map_or_else(|| slot.local_kind.is_none_or(|local| local.accepts(crate::expr::value_kind(value))), |ty| ty.accepts(value)));
+            slot.extern_refs.as_ref().is_none_or(|(contract, _)| contract.accepts_value(value)));
         /// Interns a fully qualified path and declares its origin.
         pub fn path_with_origin(&mut self, path: &str, origin: PathOrigin) -> PathId = {
             self.reap_dropped_mounts();
@@ -692,8 +622,6 @@ impl DataStore {
         self.mounts
             .get_mut(&token)
             .expect("active mount")
-            .sources
-            .definitions
             .externs
             .push(path);
     }
@@ -706,61 +634,14 @@ impl DataStore {
         if !value_is_finite(&value) {
             return Err(InspectionWriteError::NonFinite);
         }
-        let rejected = |value: &UiValue| {
-            let actual = crate::expr::value_kind(value);
-            self.slot(path)
-                .and_then(PathState::declared_kind)
-                .filter(|&expected| expected != actual)
-                .map_or(InspectionWriteError::InvalidProjection, |expected| {
-                    InspectionWriteError::TypeMismatch { expected, actual }
-                })
-        };
-        let value = if let Some(codec) = self.extern_codec(path)
-            && *value != Null
-        {
-            Cow::Owned(decode_extern(codec, &value).ok_or_else(|| rejected(&value))?)
-        } else {
-            value
-        };
         if !self.accepts_value(path, &value) {
-            return Err(rejected(&value));
+            return Err(InspectionWriteError::InvalidProjection);
         }
         Ok(value)
     }
 
-    pub(crate) fn needs_state_default(&self, path: PathId, expr: &Expr) -> bool {
-        let Some(slot) = self.slot(path) else {
-            return false;
-        };
-        !slot.initialized
-            || !slot.state_edited && slot.state_default.as_deref().is_some_and(|old| old != expr)
-            || self
-                .get(path)
-                .is_some_and(|value| !self.can_set_value(path, value))
-    }
-
-    pub(crate) fn initialize_state(&mut self, path: PathId, expr: Expr, value: UiValue) {
-        let index = self
-            .state
-            .interner
-            .index(path)
-            .expect("authored state slot");
-        self.touch(path);
-        let slot = &mut self.state.paths[index];
-        if slot.state_default.as_deref() != Some(&expr) {
-            slot.state_default = Some(Arc::new(expr));
-        }
-        slot.initialized = true;
-        slot.state_edited = false;
-        self.write(path, value);
-    }
-
     pub(crate) fn restore_pooled_default(&mut self, path: PathId, value: UiValue) {
-        if let Some(index) = self.state.interner.index(path) {
-            self.touch(path);
-            self.state.paths[index].state_edited = false;
-            self.write(path, value);
-        }
+        self.write(path, value);
     }
 
     fn init_path_slot(&mut self, path: PathId, index: usize, slot: PathState, value: UiValue) {
@@ -848,7 +729,6 @@ impl DataStore {
         value: UiValue,
         cause: Option<WriteAttribution>,
     ) -> bool {
-        self.mark_state_edited(path, index);
         if !self.state.paths[index].initialized {
             self.touch(path);
             self.state.paths[index].initialized = true;
@@ -856,14 +736,6 @@ impl DataStore {
         self.write_from(path, value, cause)
     }
 
-    fn mark_state_edited(&mut self, path: PathId, index: usize) {
-        let slot = &self.state.paths[index];
-        if slot.state_default.is_some() && !slot.state_edited {
-            // An explicit write owns the slot even when equality cuts off notifications.
-            self.touch(path);
-            self.state.paths[index].state_edited = true;
-        }
-    }
     fn write(&mut self, path: PathId, value: UiValue) -> bool {
         self.write_from(path, value, None)
     }

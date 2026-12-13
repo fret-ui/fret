@@ -84,9 +84,8 @@ impl PreviewProbe<'_> {
         let observed =
             WakeObservation::capture(self.runtime.tree, root, repainted, frame.motion_busy)
                 .with_layout_feedback(
-                    self.runtime
-                        .store
-                        .has_pending_layout_feedback(self.runtime.tree, root),
+                    self.mounted
+                        .has_pending_container_feedback(self.runtime.tree, root),
                 );
         // As on-demand hosts do, consume the request after presentation. The
         // observation must keep the request even though the tree no longer does.

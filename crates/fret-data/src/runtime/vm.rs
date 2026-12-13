@@ -443,12 +443,10 @@ pub(super) fn evaluate_with<'a, R>(
         inputs,
         &mut Scratch::Live(tree),
         |view, scratch| {
-            let tree = scratch
-                .live()
-                .expect("live scratch passed to evaluate_with");
-            map(view, tree)
+            let tree = scratch.live().ok_or(VmFault::InvalidDag)?;
+            Ok(map(view, tree))
         },
-    )
+    )?
 }
 
 #[inline(never)]

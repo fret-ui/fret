@@ -739,28 +739,6 @@ fn valid_event_key(key: &str) -> bool {
         })
 }
 
-#[cfg(test)]
-#[test]
-fn event_key_validation_matches_v1_property_keys() {
-    for (key, accepted) in [
-        ("toggle", true),
-        ("item_2", true),
-        ("_0", true),
-        ("true", false),
-        ("false", false),
-        ("null", false),
-        ("0", false),
-        ("Upper", false),
-        ("two__words", false),
-        ("trailing_", false),
-        ("", false),
-    ] {
-        assert_eq!(valid_event_key(key), accepted, "{key}");
-        #[cfg(feature = "source")]
-        assert_eq!(fret_syntax::is_value_name(key), accepted, "{key}");
-    }
-}
-
 fn valid_kind(kind: &str, descriptor: &TagDescriptor) -> bool {
     valid_kind_at_depth(kind, descriptor, 0)
 }
@@ -2319,5 +2297,27 @@ impl TagSpec {
             },
             canonical_input: CanonicalInput::default(),
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn event_key_validation_matches_v1_property_keys() {
+    for (key, accepted) in [
+        ("toggle", true),
+        ("item_2", true),
+        ("_0", true),
+        ("true", false),
+        ("false", false),
+        ("null", false),
+        ("0", false),
+        ("Upper", false),
+        ("two__words", false),
+        ("trailing_", false),
+        ("", false),
+    ] {
+        assert_eq!(valid_event_key(key), accepted, "{key}");
+        #[cfg(feature = "source")]
+        assert_eq!(fret_syntax::is_value_name(key), accepted, "{key}");
     }
 }

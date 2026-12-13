@@ -53,7 +53,7 @@ fn cells_per_row() -> impl Iterator<Item = usize> {
 }
 
 fn span_count(node: &BlueprintNode) -> usize {
-    1 + node.entries.len() + node.children.iter().map(span_count).sum::<usize>()
+    1 + node.entries.len()
 }
 
 fn assert_core_fixture(tree: &UiTree, root: NodeId) {

@@ -18,9 +18,9 @@ use super::super::{
 use super::{
     Image, Inputs, PixelUnits, ProjectedBinding, Projection, PropKey, SkinCall, collect_skins,
     computed::{ComputedLengths, ComputedStyles},
-    gates_pass, layout_direction,
+    gates_pass, global_sample, layout_direction,
     media::MediaProjection,
-    owned, projected_pseudo, projected_pseudo_from,
+    owned, owned_result, projected_pseudo, projected_pseudo_from,
     props::{
         authored_state, control_keyword_value, project_editor_config, property_key,
         property_matches, spacer_horizontal,
@@ -73,7 +73,13 @@ impl MountedBundle {
                     && (declaration.tag != rom::STATE || !self.globals.contains_key(&slot))
                 {
                     let inputs = Inputs::app(self, store, None, None, Some(tree));
-                    let value = owned(&self.bundle, binding, &inputs, tree).unwrap_or_default();
+                    let sample = owned_result(
+                        &self.bundle,
+                        binding.dag,
+                        &inputs,
+                        &mut vm::Scratch::Live(tree),
+                    );
+                    let value = global_sample(sample, slot, &mut self.computed_faults);
                     self.globals.insert(slot, value);
                 }
             }

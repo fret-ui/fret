@@ -663,6 +663,19 @@ pub(super) fn owned(
     owned_dag(bundle, binding.dag, inputs, tree)
 }
 
+pub(super) fn global_sample(
+    result: vm::VmResult<UiValue>,
+    slot: u16,
+    faults: &mut rustc_hash::FxHashMap<u16, crate::expr::EvalFault>,
+) -> UiValue {
+    if matches!(result, Err(vm::VmFault::ZeroDivisor)) {
+        faults.insert(slot, crate::expr::EvalFault::ZeroDivisor);
+    } else {
+        faults.remove(&slot);
+    }
+    result.unwrap_or_default()
+}
+
 type SkinCall = (u32, smallvec::SmallVec<[(usize, UiValue); 8]>);
 
 fn collect_skins(
@@ -736,11 +749,18 @@ pub(super) fn owned_in(
     inputs: &Inputs<'_>,
     tree: &mut vm::Scratch<'_>,
 ) -> Option<UiValue> {
+    owned_result(bundle, dag, inputs, tree).ok()
+}
+
+pub(super) fn owned_result(
+    bundle: &FretBundle,
+    dag: u32,
+    inputs: &Inputs<'_>,
+    tree: &mut vm::Scratch<'_>,
+) -> vm::VmResult<UiValue> {
     vm::evaluate_in_with(bundle, dag, inputs, tree, |result, tree| {
-        result.value().to_owned_value(tree, true).ok()
-    })
-    .ok()
-    .flatten()
+        result.value().to_owned_value(tree, true)
+    })?
 }
 
 pub(super) fn container_condition(bundle: &FretBundle, dag: u32) -> bool {

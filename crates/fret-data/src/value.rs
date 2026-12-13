@@ -17,7 +17,6 @@ use thiserror::Error;
 const LOCALE_REV_NAME: &str = "$locale.rev";
 const TEMPORARY_PATH: u32 = 1 << 31;
 pub(crate) const INPUT_DEVICE_PATH: &str = "ui.input.device";
-pub(crate) const REDUCED_MOTION_PATH: &str = "$env.reduced-motion";
 
 accessors! {
     pub(crate) fn value_at(values: ValueSlots<'_>, path: PathId) -> &UiValue =
@@ -75,11 +74,6 @@ impl<'a> ValueSlots<'a> {
                 SlotValues::Dense(values) => (path.0 as usize) < values.len(),
                 SlotValues::Interned(interner, _, _) => interner.index(path).is_some(),
             }
-    }
-
-    pub(crate) fn with_staged(mut self, staged: &'a FxHashMap<PathId, UiValue>) -> Self {
-        self.staged = Some(staged);
-        self
     }
 
     pub(crate) fn read(self, path: PathId) -> Result<&'a UiValue, crate::expr::EvalError> {
@@ -495,16 +489,6 @@ macro_rules! value_kinds {
                 }
             }
 
-            pub(crate) const fn storage_name(self) -> &'static str {
-                match self { $(Self::$kind => $storage),+ }
-            }
-
-            pub(crate) fn named(name: &str) -> Option<Self> {
-                match name {
-                    $($storage $(| $alias)* => Some(Self::$kind),)+
-                    _ => None,
-                }
-            }
         }
     };
 }
@@ -730,19 +714,5 @@ impl TryFrom<&UiValue> for ValueKey {
             UiValue::Texture(value) => Self::Texture(*value),
             _ => return Err(ValueKeyError(value.into())),
         })
-    }
-}
-
-impl ValueKey {
-    pub(crate) fn selector_key(value: &UiValue) -> Result<Self, ValueKeyError> {
-        match value {
-            UiValue::U64(value) => Ok(i64::try_from(*value).map_or(Self::U64(*value), Self::I64)),
-            UiValue::F64(value)
-                if (9223372036854775808.0..18446744073709551616.0).contains(value) =>
-            {
-                Ok(Self::U64(*value as u64))
-            }
-            _ => Self::try_from(value),
-        }
     }
 }

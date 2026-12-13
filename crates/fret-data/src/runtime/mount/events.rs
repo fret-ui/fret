@@ -103,13 +103,6 @@ pub(super) struct PreparedEvents {
     actions: BTreeMap<u64, (ActionId, ActionDesc)>,
 }
 
-impl PreparedEvents {
-    #[cfg(feature = "hot-reload")]
-    pub(super) fn has_route(&self, node: usize) -> bool {
-        self.sites.contains_key(&node)
-    }
-}
-
 pub(super) struct EventSurvivors<'a> {
     scope: &'a Scope,
     frames: SurvivingFrames<'a>,
@@ -1092,17 +1085,19 @@ impl MountedBundle {
                     if let Some(slot) = binding.slot
                         && let Some(value) = self.globals.get(&slot)
                     {
+                        let fault = self.computed_faults.get(&slot).copied();
                         let path = if let Some(scope) = prior_computed
                             && let Some(&path) = scope.image.global_computed.get(&slot)
                             && store.transfer_bundle_state(scope.registration.token, token, path)
                         {
-                            if store.get(path) != Some(value) {
+                            if fault.is_none() && store.get(path) != Some(value) {
                                 store.set_bundle_sample_slot(path, Some(value.clone()));
                             }
                             path
                         } else {
                             store.allocate_bundle_readback(token, value.clone())
                         };
+                        store.set_path_fault(path, fault);
                         global_computed.insert(slot, path);
                     }
                 }
@@ -1457,7 +1452,10 @@ impl MountedBundle {
             let paths = &scope.image.global_computed;
             let changed = |slot: u16| paths.get(&slot).map(|&path| (slot, path));
             let mut publish = |(slot, path)| {
-                if let Some(value) = self.globals.get(&slot)
+                let fault = self.computed_faults.get(&slot).copied();
+                store.set_path_fault(path, fault);
+                if fault.is_none()
+                    && let Some(value) = self.globals.get(&slot)
                     && store.get(path) != Some(value)
                 {
                     store.set_bundle_sample_slot(path, Some(value.clone()));

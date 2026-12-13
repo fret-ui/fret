@@ -3,6 +3,7 @@ use std::{fmt, sync::Arc};
 use smol_str::SmolStr;
 
 use super::{SourceSnapshot, SourceSpan};
+use crate::sandbox::ValidationKind;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// A source-located compiler or validation diagnostic.
@@ -90,7 +91,7 @@ pub struct BlueprintError {
     pub message: String,
     /// Additional source-located diagnostics.
     pub diagnostics: Vec<Diagnostic>,
-    pub(crate) control: Option<Box<crate::schema::ControlAttachError>>,
+    pub(crate) kind: ValidationKind,
 }
 
 impl BlueprintError {
@@ -100,13 +101,16 @@ impl BlueprintError {
             span,
             message: message.into(),
             diagnostics: Vec::new(),
-            control: None,
+            kind: ValidationKind::Blueprint,
         }
     }
 
     /// Returns the structured controller attachment error, when present.
     pub fn control_attachment(&self) -> Option<crate::schema::ControlAttachError> {
-        self.control.as_deref().copied()
+        match &self.kind {
+            ValidationKind::ControlAttachment(error) => Some(**error),
+            _ => None,
+        }
     }
 
     pub(crate) fn with_source(mut self, source: Arc<SourceSnapshot>) -> Self {
@@ -123,14 +127,17 @@ impl BlueprintError {
 impl From<crate::schema::ControlAttachError> for BlueprintError {
     fn from(error: crate::schema::ControlAttachError) -> Self {
         let mut diagnostic = Self::new(error.span, error.to_string());
-        diagnostic.control = Some(Box::new(error));
+        diagnostic.kind = ValidationKind::ControlAttachment(Box::new(error));
         diagnostic
     }
 }
 
 impl std::error::Error for BlueprintError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.control.as_deref().map(|error| error as _)
+        match &self.kind {
+            ValidationKind::ControlAttachment(error) => Some(error.as_ref()),
+            _ => None,
+        }
     }
 }
 

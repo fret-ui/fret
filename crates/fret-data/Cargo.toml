@@ -48,6 +48,10 @@ name = "heap_gate"
 required-features = ["source"]
 
 [[test]]
+name = "binary"
+path = "tests/binary/main.rs"
+
+[[test]]
 name = "integration"
 path = "tests/integration/main.rs"
 required-features = ["hot-reload"]

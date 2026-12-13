@@ -438,3 +438,191 @@ fn bundle_with_legacy_fit_shortcuts(source: &str) -> FretBundle {
     bytes[48..64].copy_from_slice(&digest);
     FretBundle::from_fretb(&bytes, &profile).unwrap()
 }
+
+fn object<const N: usize>(fields: [(&str, UiValue); N]) -> UiValue {
+    UiValue::Object(
+        fields
+            .into_iter()
+            .map(|(key, value)| (key.into(), value))
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into(),
+    )
+}
+
+#[test]
+fn round_trips_canonical_host_id_and_all_payload_states() {
+    let mut interner = ActionInterner::default();
+    let action = interner.intern("host.save");
+    for (payload, wire) in [
+        (None, r#"{"action":"host.save","payload":"absent"}"#),
+        (
+            Some(UiValue::Null),
+            r#"{"action":"host.save","payload":{"value":null}}"#,
+        ),
+        (
+            Some(UiValue::U64(u64::MAX)),
+            r#"{"action":"host.save","payload":{"value":{"$u64":"18446744073709551615"}}}"#,
+        ),
+    ] {
+        let envelope = ActionWireEnvelope::from_action(&interner, action, payload).unwrap();
+        assert_eq!(envelope.to_json().unwrap(), wire);
+        assert_eq!(ActionWireEnvelope::from_json(wire).unwrap(), envelope);
+    }
+    for malformed in [
+        r#"{"action":"host.save","payload":null}"#,
+        r#"{"action":"host.save"}"#,
+        r#"{"action":"host.save","payload":{"value":null,"value":1}}"#,
+        r#"{"action":"host.save","payload":{"value":{"$u64":"01"}}}"#,
+        r#"{"action":"host.save","payload":{"value":null,"extra":1}}"#,
+    ] {
+        assert!(ActionWireEnvelope::from_json(malformed).is_err());
+    }
+}
+
+#[test]
+fn only_canonical_unsigned_wrappers_are_valid_in_dynamic_and_unsigned_positions() {
+    let module =
+        parse_blueprint("@fret(1)\naction unsigned(u64?)\nexport component Main() { row }")
+            .unwrap()
+            .compile(&[])
+            .unwrap();
+    for wrapped in [
+        r#"{"$u64":"01"}"#,
+        r#"{"$u64":"+1"}"#,
+        r#"{"$u64":"18446744073709551616"}"#,
+        r#"{"$u64":1}"#,
+        r#"{"$u64":"1","other":0}"#,
+    ] {
+        let typed = format!(r#"{{"action":"unsigned","payload":{{"value":{wrapped}}}}}"#);
+        let dynamic = format!(r#"{{"action":"dynamic","payload":{{"value":[{wrapped}]}}}}"#);
+        assert!(
+            ActionWireEnvelope::from_json_with_schema(&typed, &module).is_err(),
+            "{typed}"
+        );
+        for json in [typed, dynamic] {
+            assert!(ActionWireEnvelope::from_json(&json).is_err(), "{json}");
+        }
+    }
+    for (action, value, payload) in [
+        (
+            "unsigned",
+            r#"{"$u64":"18446744073709551615"}"#,
+            UiValue::U64(u64::MAX),
+        ),
+        ("unsigned", "null", UiValue::Null),
+    ] {
+        let json = format!(r#"{{"action":"{action}","payload":{{"value":{value}}}}}"#);
+        let expected = ActionWireEnvelope {
+            action: action.into(),
+            payload: ActionWirePayload::Payload(payload),
+        };
+        assert_eq!(
+            ActionWireEnvelope::from_json_with_schema(&json, &module).unwrap(),
+            expected,
+        );
+        assert_eq!(expected.to_json_with_schema(&module).unwrap(), json);
+    }
+    let forged = ActionWireEnvelope {
+        action: "dynamic".into(),
+        payload: ActionWirePayload::Payload(UiValue::List([object([("$u64", "1".into())])].into())),
+    };
+    let dynamic = r#"{"action":"dynamic","payload":{"value":[{"$u64":"1"}]}}"#;
+    let envelope = ActionWireEnvelope::from_json(dynamic).unwrap();
+    assert_eq!(
+        envelope.payload,
+        ActionWirePayload::Payload(UiValue::List([UiValue::U64(1)].into()))
+    );
+    assert_eq!(envelope.to_json().unwrap(), dynamic);
+    assert!(matches!(
+        forged.to_json(),
+        Err(ActionWireError::InvalidValue)
+    ));
+    for invalid in [
+        r#"{"action":"unsigned","payload":{"value":1}}"#,
+        r#"{"action":"unsigned","payload":"absent"}"#,
+    ] {
+        assert!(ActionWireEnvelope::from_json_with_schema(invalid, &module).is_err());
+    }
+}
+
+#[test]
+fn length_text_round_trips_every_portable_length_variant() {
+    for (length, text) in [
+        (Length::Auto, "auto"),
+        (Length::Px(10.25), "10.25px"),
+        (Length::Percent(37.5), "37.5%"),
+        (Length::Vw(3.0), "3vw"),
+        (Length::Vh(3.0), "3vh"),
+        (Length::Vmin(3.0), "3vmin"),
+        (Length::Vmax(3.0), "3vmax"),
+        (Length::Rem(3.0), "3rem"),
+    ] {
+        let logical = UiValue::Length(length);
+        let encoded =
+            ActionWireEnvelope::encode_payload_with_codec("length-text", logical).unwrap();
+        assert_eq!(encoded.as_str(), Some(text));
+        assert_eq!(
+            ActionWireEnvelope::decode_payload_with_codec("length-text", &encoded),
+            Some(UiValue::Length(length)),
+        );
+    }
+    assert!(
+        ActionWireEnvelope::encode_payload_with_codec(
+            "length-text",
+            UiValue::Length(Length::Px(f32::INFINITY)),
+        )
+        .is_none(),
+    );
+    for (length, text) in [
+        (Length::MinContent, "min-content"),
+        (Length::MaxContent, "max-content"),
+        (
+            Length::SafeInset(fret_core::layout::SafeEdge::Top, 0.0),
+            "safe-top+0",
+        ),
+        (
+            Length::SafeInset(fret_core::layout::SafeEdge::Top, 2.0),
+            "safe-top+2",
+        ),
+        (
+            Length::SafeInset(fret_core::layout::SafeEdge::InlineEnd, -0.5),
+            "safe-end-0.5",
+        ),
+    ] {
+        let logical = UiValue::Length(length);
+        assert!(
+            ActionWireEnvelope::encode_payload_with_codec("length-text", logical.clone()).is_none()
+        );
+        assert!(ActionWireEnvelope::decode_payload_with_codec("length-text", &logical).is_none());
+        assert!(
+            ActionWireEnvelope::decode_payload_with_codec("length-text", &UiValue::from(text))
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn layout_calculations_are_rejected_in_both_action_length_domains() {
+    const CALC: &str = "calc(25% + 12px)";
+    let mut style = fret_core::NodeStyle::default();
+    let length = style.calc_length(CALC).unwrap();
+    assert!(matches!(length, Length::Calc(_)));
+    let module = parse_blueprint(
+        "@fret(1)\naction length(Length)\naction size(Size)\nexport component Main() { row }",
+    )
+    .unwrap()
+    .compile(&[])
+    .unwrap();
+    for (action, allow_auto) in [("length", false), ("size", true)] {
+        let json = format!(r#"{{"action":"{action}","payload":{{"value":"{CALC}"}}}}"#);
+        assert!(ActionWireEnvelope::from_json_with_schema(&json, &module).is_err());
+        for value in [UiValue::from(CALC), UiValue::Length(length)] {
+            assert!(ActionWireEnvelope::decode_length_payload(&value, allow_auto).is_none());
+            let envelope = ActionWireEnvelope {
+                action: action.into(),
+                payload: ActionWirePayload::Payload(value),
+            };
+            assert!(envelope.to_json_with_schema(&module).is_err());
+        }
+    }
+}

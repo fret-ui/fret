@@ -175,8 +175,9 @@ fn scope_markers<'a>(
         {
             marker.push('_');
         }
-        use std::fmt::Write;
-        writeln!(source, "\ncomputed {marker}: Bool = false").expect("writing to String");
+        source.push_str("\ncomputed ");
+        source.push_str(&marker);
+        source.push_str(": Bool = false\n");
         probe.insert_text(path, source);
         markers.insert(marker, path);
     }

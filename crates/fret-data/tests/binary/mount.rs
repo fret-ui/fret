@@ -3,7 +3,7 @@ use fret_core::{
     behaviors::{Layer, LayerKind},
 };
 
-use crate::{
+use fret_data::{
     DataStore, UiValue, VirtualRowPool,
     frame::EditSettlement,
     patch::{
@@ -12,11 +12,9 @@ use crate::{
     schema::{ControlPortSpec, PartSpec, PortKind, PortPhase, PropSpec, PropType},
 };
 
-use super::{BundleMountOptions, FretBundle, MountedBundle};
+use fret_data::runtime::{BundleMountOptions, FretBundle, MountedBundle};
 
-mod reload;
-
-const IMAGE: &[u8] = include_bytes!("binary_runtime.fretb");
+pub(super) const IMAGE: &[u8] = include_bytes!("../../src/runtime/binary_runtime.fretb");
 
 fn bundle() -> FretBundle {
     FretBundle::from_fretb(IMAGE, &Default::default()).unwrap()
@@ -25,8 +23,8 @@ fn bundle() -> FretBundle {
 #[cfg(feature = "source")]
 #[test]
 fn fixture_matches_its_source() {
-    let source = include_str!("binary_runtime.fret");
-    let module = crate::parse_blueprint(source)
+    let source = include_str!("../../src/runtime/binary_runtime.fret");
+    let module = fret_data::parse_blueprint(source)
         .unwrap()
         .compile(&[DIALOG])
         .unwrap();
@@ -90,7 +88,7 @@ fn bundle_frame_settles_dormant_children_before_publication() {
     assert_eq!(tree.text_content(detail).unwrap().as_str(), "Ready");
 }
 
-const DIALOG: CustomTagSpec = CustomTagSpec::new("dialog", &[])
+pub(super) const DIALOG: CustomTagSpec = CustomTagSpec::new("dialog", &[])
     .with_properties(&[PropSpec::new("open", PropType::Bool)])
     .with_parts(&[PartSpec::required("content")])
     .with_control_metadata(

@@ -1,22 +1,25 @@
-//! Bounded, transactional edits to declarative UI sources.
+//! Admission policies and resource quotas for declarative UI.
+
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 use crate::ParseLimits;
+#[cfg(feature = "source")]
+use crate::patch::{MountOptions, mount_internal};
 use crate::{
-    BlueprintEntry, BlueprintError, BlueprintNode as Node, DataStore, MountId, PathOrigin,
-    PathPrivacy, PropExpr, SourceSpan as Span, SymbolKind, UiBlueprint, UiValue,
+    BlueprintError, DataStore, MountId, PathOrigin, PathPrivacy, SourceSpan as Span, UiBlueprint,
+    UiValue,
     asset::{AssetUri, PackageRoots, binding_uri, valid_scheme},
-    blueprint::{SourceSpanWire, invalid, namespace_segment},
+    blueprint::{invalid, namespace_segment},
     macros::{accessors, data_records},
-    patch::{
-        CompiledModule, CustomTagSpec, MountOptions, MountedBlueprint, canonical_property, is_flow,
-        mount_internal, patch_draft,
-    },
+    patch::{CompiledModule, CustomTagSpec, MountedBlueprint},
     schema::builtin_tag,
-    value::{is_asset_path, is_system_token, token_path},
+    value::is_system_token,
 };
 use fret_core::UiTree;
 use rustc_hash::{FxHashMap, FxHashSet};
-use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 use std::{fmt, num::NonZeroU32, ops::BitOr, sync::Arc};
 
@@ -72,7 +75,7 @@ data_records! {
     }
     #[non_exhaustive]
     [Clone, PartialEq, Eq] pub enum ValidationKind {
-        Limit(SandboxLimit), Namespace, Tag, ReadPath, WritePath, Action, Asset, Address, StaleDraft, Unmounted, MissingNode, Blueprint,
+        Limit(SandboxLimit), Namespace, Tag, ReadPath, WritePath, Action, Asset, StaleDraft, Unmounted, MissingNode, Blueprint,
         Arithmetic(crate::expr::EvalFault),
         GpuLimit(GpuAdmissionResource), GpuBoundsUnproved,
         ControlAttachment(Box<crate::schema::ControlAttachError>),
@@ -107,20 +110,7 @@ data_records! {
         /// Untrusted or restricted mount enforced by the supplied [`SandboxPolicy`].
         Sandboxed(Box<SandboxPolicy>),
     }
-    [Clone, PartialEq, Eq, Serialize, Deserialize] pub enum NodeAddress {
-        Template(SmolStr), Key(SmolStr), SourceSpan(#[serde(with = "SourceSpanWire")] Span),
-        Anchor { file_id: u32, name: SmolStr },
-    }
-    #[non_exhaustive]
-    [Clone, PartialEq, Serialize, Deserialize] pub enum PatchOp {
-        UpsertNode { parent: NodeAddress, node: Node },
-        UpdateProps { target: NodeAddress, props: Vec<BlueprintEntry> },
-        RemoveNode { target: NodeAddress },
-        UpsertStyle { style: Node },
-        SetLocalState { path: SmolStr, value: UiValue },
-        SetComputed { path: SmolStr, expression: SmolStr },
-    }
-    /// An editable source snapshot. A successful batch advances it to the new mounted source.
+    /// A pinned source snapshot for restricted mounts and policy changes.
     [Clone] pub struct BlueprintDraft { source: Arc<UiBlueprint>, }
     [Clone, PartialEq] pub(crate) struct Sandbox { pub policy: Arc<SandboxPolicy>, pub namespace: MountId, }
 }
@@ -149,17 +139,17 @@ impl SandboxLimit {
 }
 impl From<BlueprintError> for ValidationIssue {
     fn from(error: BlueprintError) -> Self {
-        let kind = error
-            .control
-            .map_or(ValidationKind::Blueprint, ValidationKind::ControlAttachment);
-        issue(kind, error.span, error.message)
+        issue(error.kind, error.span, error.message)
     }
 }
 impl From<ValidationIssue> for BlueprintError {
     fn from(issue: ValidationIssue) -> Self {
         match issue.kind {
             ValidationKind::ControlAttachment(error) => (*error).into(),
-            _ => invalid(issue.span, issue.message),
+            kind => BlueprintError {
+                kind,
+                ..invalid(issue.span, issue.message)
+            },
         }
     }
 }
@@ -333,6 +323,7 @@ impl SandboxPolicy {
         self
     }
 
+    #[cfg(feature = "source")]
     pub(crate) fn parse_limits(&self) -> ParseLimits {
         ParseLimits {
             max_depth: self.parse_limits.max_depth.min(self.limits.max_depth),
@@ -849,112 +840,75 @@ impl Sandbox {
             self.namespace.contains(name).then_some(())?;
             self.policy.action_prompts.matching(name, '.').map(SmolStr::as_str)
         };
-        pub(crate) fn validate_source(&self, source: &UiBlueprint, custom_tags: &[CustomTagSpec],
-            entry_template: Option<&str>, resolved: Option<&dyn Fn(&Node) -> bool>) -> Checked<()> = {
-            let policy = &self.policy;
-            let computed = source.declarations("computed").count();
-            policy.limits.check(SandboxLimit::Computed, computed, Span::default())?;
-            let reachable = entry_template.and_then(|entry| reachable_template_indices(source, entry));
-            let mut scan = Scan {
-                limits: policy.limits, tags: policy.allowed_tags, custom_tags, resolved,
-                nodes: 0, metadata_nodes: 0, bindings: 0, styles: 0, keyframes: 0, attribute_owners: 0,
-            };
-            for (index, node) in source.declarations.iter().enumerate() {
-                if node.tag == "template"
-                    && node.span.file_id != 0
-                    && reachable
-                        .as_ref()
-                        .is_some_and(|set| !set.contains(&index))
-                {
-                    continue;
-                }
-                scan.node(node, 1, ScanScope::File)?;
-            }
-            Ok(())
+    }
+
+    pub(crate) fn validate_module(
+        &self,
+        module: &CompiledModule,
+        store: &DataStore,
+    ) -> Checked<()> {
+        let bus = module
+            .bundle()
+            .and_then(|bundle| bundle.host_bus())
+            .ok_or_else(|| {
+                issue(
+                    ValidationKind::ReadPath,
+                    Span::default(),
+                    "compiled bundle is missing host bus bindings",
+                )
+            })?;
+        let externs = module.bundle_binding_names("extern", |bindings| &bindings.externs);
+        let actions = module.bundle_binding_names("action", |bindings| &bindings.actions);
+        let find = |names: &[&str], hash| {
+            names
+                .iter()
+                .position(|name| fret_loader::blake3_64(name.as_bytes()) == hash)
         };
-        pub(crate) fn validate_module(&self, module: &CompiledModule, store: &DataStore, template: &str) -> Checked<()> = {
-            let source = module.documents();
-            if let Some(bundle) = module.bundle() {
-                let Some(bus) = bundle.host_bus() else {
-                    return Err(issue(
+        for index in 0..bus.header.extern_count as usize {
+            let Some(desc) = bus.extern_slot(index) else {
+                return Err(issue(
+                    ValidationKind::ReadPath,
+                    Span::default(),
+                    "invalid compiled extern descriptor",
+                ));
+            };
+            let name = find(&externs, desc.key_hash)
+                .map(|idx| externs[idx])
+                .ok_or_else(|| {
+                    issue(
                         ValidationKind::ReadPath,
                         Span::default(),
-                        "compiled bundle is missing host bus bindings",
-                    ));
-                };
-                let extern_decls: std::collections::BTreeMap<u64, (&str, Span)> = source
-                    .declarations("extern")
-                    .filter_map(|node| {
-                        let name = node.name().ok()?;
-                        Some((fret_loader::blake3_64(name.as_bytes()), (name, node.span)))
-                    })
-                    .collect();
-                for index in 0..bus.header.extern_count as usize {
-                    let Some(desc) = bus.extern_slot(index) else {
-                        return Err(issue(
-                            ValidationKind::ReadPath,
-                            Span::default(),
-                            "invalid compiled extern descriptor",
-                        ));
-                    };
-                    let Some(&(name, span)) = extern_decls.get(&desc.key_hash) else {
-                        return Err(issue(
-                            ValidationKind::ReadPath,
-                            Span::default(),
-                            "compiled bundle extern is missing from source declarations",
-                        ));
-                    };
-                    let writable = desc.flags & fret_loader::EXTERN_FLAG_READONLY == 0;
-                    self.access(store, name, PathOrigin::Host, writable, span)?;
-                }
-                let action_decls: std::collections::BTreeMap<u64, (&str, Span)> = source
-                    .declarations("action")
-                    .filter_map(|node| {
-                        let name = node.name().ok()?;
-                        Some((fret_loader::blake3_64(name.as_bytes()), (name, node.span)))
-                    })
-                    .collect();
-                for index in 0..bus.header.action_count as usize {
-                    let Some(desc) = bus.action(index) else {
-                        return Err(issue(
-                            ValidationKind::Action,
-                            Span::default(),
-                            "invalid compiled action descriptor",
-                        ));
-                    };
-                    let Some(&(name, span)) = action_decls.get(&desc.key_hash) else {
-                        return Err(issue(
-                            ValidationKind::Action,
-                            Span::default(),
-                            "compiled bundle action is missing from source declarations",
-                        ));
-                    };
-                    self.action(name, span)?;
-                }
-                return Ok(());
-            }
-            for node in source.declarations("extern") {
-                self.access(store, node.name()?, PathOrigin::Host, false, node.span)?;
-            }
-            let locals = source.declarations.iter().filter(|node| is_definition(node))
-                .map(|node| source.qualified(node).map(std::borrow::Cow::into_owned)).collect::<Result<FxHashSet<_>, _>>()?;
-            let manifest = module.manifest(template)?;
-            for (paths, write) in [(&manifest.read_paths, false), (&manifest.write_paths, true)] {
-                for entry in paths {
-                    if entry.instance_local { continue; } // The mount range is checked after instance resolution.
-                    use PathOrigin::*;
-                    let name = entry.name.as_str();
-                    let origin = if is_asset_path(name) { Asset } else if token_path(name) { Token } else if locals.contains(name) { Local } else { Host };
-                    let scoped = (matches!(origin, Local | Token) && !is_system_token(name)).then(|| self.namespace.qualify(name));
-                    self.access(store, scoped.as_deref().unwrap_or(name), origin, write, entry.span)?;
-                }
-            }
-            for entry in manifest.actions { self.action(&entry.name, entry.span)?; }
-            for entry in manifest.assets {
-                self.policy.check_asset(&entry.name, entry.span)?;
-            }
-            Ok(())
-        };
+                        "missing host name for compiled extern",
+                    )
+                })?;
+            self.access(
+                store,
+                name,
+                PathOrigin::Host,
+                desc.flags & fret_loader::EXTERN_FLAG_READONLY == 0,
+                Span::default(),
+            )?;
+        }
+        for index in 0..bus.header.action_count as usize {
+            let Some(desc) = bus.action(index) else {
+                return Err(issue(
+                    ValidationKind::Action,
+                    Span::default(),
+                    "invalid compiled action descriptor",
+                ));
+            };
+            let name = find(&actions, desc.key_hash)
+                .map(|idx| actions[idx])
+                .ok_or_else(|| {
+                    issue(
+                        ValidationKind::Action,
+                        Span::default(),
+                        "missing host name for compiled action",
+                    )
+                })?;
+            self.action(name, Span::default())?;
+        }
+        Ok(())
     }
 }
 
@@ -973,527 +927,55 @@ pub(crate) fn intersect_parse_limits(left: ParseLimits, right: ParseLimits) -> P
         max_errors: left.max_errors.min(right.max_errors),
     }
 }
-#[derive(Clone, Copy)]
-enum ScanScope {
-    File,
-    Theme,
-    Layer,
-    Timeline,
-    Template,
-    /// Non-UI metadata declarations (`tokens`, `style` properties, `at` keyframe properties, `import`).
-    /// Still enforces `Depth`, `StringBytes`, `Bindings`, `StyleRules`, `Keyframes`, and `material`/`Texture` guards.
-    Metadata,
-    Other,
-}
-
-fn reachable_template_indices(source: &UiBlueprint, entry: &str) -> Option<FxHashSet<usize>> {
-    let mut by_span = FxHashMap::default();
-    let mut by_qualified = FxHashMap::default();
-    let mut by_raw_name: FxHashMap<SmolStr, Vec<usize>> = FxHashMap::default();
-    for (index, node) in source.declarations.iter().enumerate() {
-        if node.tag != "template" {
-            continue;
-        }
-        by_span.insert(node.span, index);
-        if let Ok(qualified) = source.qualified(node) {
-            by_qualified.insert(SmolStr::from(qualified.as_ref()), index);
-        }
-        if let Ok(name) = node.name() {
-            by_raw_name
-                .entry(SmolStr::from(name))
-                .or_default()
-                .push(index);
-        }
-    }
-    let mut visible_cache: FxHashMap<u32, FxHashMap<SmolStr, Span>> = FxHashMap::default();
-    let mut resolve_visible = |file_id: u32, spelling: &str| -> Option<usize> {
-        let map = visible_cache.entry(file_id).or_insert_with(|| {
-            source
-                .visible_bindings(file_id)
-                .into_iter()
-                .filter(|binding| binding.kind == SymbolKind::Template)
-                .map(|binding| (SmolStr::from(binding.spelling), binding.declaration))
-                .collect()
-        });
-        map.get(spelling)
-            .and_then(|span| by_span.get(span).copied())
-    };
-
-    let mut queue = Vec::new();
-    let mut reachable = FxHashSet::default();
-    let enqueue = |index: usize, queue: &mut Vec<usize>, reachable: &mut FxHashSet<usize>| {
-        if reachable.insert(index) {
-            queue.push(index);
-        }
-    };
-
-    if let Some(index) = resolve_visible(0, entry) {
-        enqueue(index, &mut queue, &mut reachable);
-    }
-    if let Some(&index) = by_qualified.get(entry) {
-        enqueue(index, &mut queue, &mut reachable);
-    }
-    for (index, node) in source.declarations.iter().enumerate() {
-        if node.tag == "template" && node.span.file_id == 0 && node.name().ok() == Some(entry) {
-            enqueue(index, &mut queue, &mut reachable);
-        }
-    }
-    if queue.is_empty() {
-        return None;
-    }
-
-    while let Some(index) = queue.pop() {
-        let mut stack: Vec<&Node> = source.declarations[index].children.iter().collect();
-        while let Some(node) = stack.pop() {
-            let tag = node.tag.as_str();
-            if matches!(
-                tag,
-                "tokens"
-                    | "style"
-                    | "on"
-                    | "state"
-                    | "param"
-                    | "computed"
-                    | "out"
-                    | "let"
-                    | "event"
-                    | "@root"
-                    | "@choreography"
-                    | "@style-let"
-                    | "provide"
-                    | "consume"
-            ) {
-                continue;
-            }
-            if tag == "use" {
-                if let Ok(target) = node.name() {
-                    let base = target.split("::<").next().unwrap_or(target);
-                    if let Some(callee) = resolve_visible(node.span.file_id, base) {
-                        enqueue(callee, &mut queue, &mut reachable);
-                    }
-                    if let Some(indices) = by_raw_name.get(target) {
-                        for &callee in indices {
-                            enqueue(callee, &mut queue, &mut reachable);
-                        }
-                    }
-                }
-            } else if !is_flow(tag) && tag != "match-arm" {
-                let base = tag.split("::<").next().unwrap_or(tag);
-                if let Some(callee) = resolve_visible(node.span.file_id, base) {
-                    enqueue(callee, &mut queue, &mut reachable);
-                }
-                if let Some(indices) = by_raw_name.get(tag) {
-                    for &callee in indices {
-                        if source.declarations[callee].span.file_id == node.span.file_id
-                            || tag.starts_with("$spec$")
-                            || source.module_scope(node.span.file_id).is_none()
-                        {
-                            enqueue(callee, &mut queue, &mut reachable);
-                        }
-                    }
-                }
-            }
-            stack.extend(node.children.iter());
-        }
-    }
-    Some(reachable)
-}
-
-fn is_zero_ui_node_declaration(scope: ScanScope, tag: &str) -> bool {
-    use ScanScope::*;
-    matches!(
-        (scope, tag),
-        (Metadata, _)
-            | (
-                File,
-                "theme" | "layer" | "keyframes" | "tokens" | "style" | "import"
-            )
-            | (Theme, "layer" | "tokens" | "style" | "import")
-            | (Layer, "tokens" | "style")
-            | (Timeline, "at")
-            | (Template, "tokens" | "style")
-    )
-}
-
-struct Scan<'a> {
-    limits: SandboxLimits,
-    tags: SandboxTags,
-    custom_tags: &'a [CustomTagSpec],
-    resolved: Option<&'a dyn Fn(&Node) -> bool>,
-    nodes: usize,
-    metadata_nodes: usize,
-    bindings: usize,
-    styles: usize,
-    keyframes: usize,
-    attribute_owners: usize,
-}
-
-impl Scan<'_> {
-    fn nodes(&mut self, nodes: &[Node], depth: usize, scope: ScanScope) -> Checked<()> {
-        for node in nodes {
-            self.node(node, depth, scope)?;
-        }
-        Ok(())
-    }
-
-    fn node(&mut self, node: &Node, depth: usize, scope: ScanScope) -> Checked<()> {
-        let span = node.span;
-        let zero_ui = is_zero_ui_node_declaration(scope, node.tag.as_str());
-        if zero_ui {
-            self.metadata_nodes = self.metadata_nodes.saturating_add(1 + node.entries.len());
-            let metadata_limit = self.limits.max_nodes.saturating_mul(8).max(32_768);
-            if self.metadata_nodes > metadata_limit {
-                return Err(SandboxLimit::Nodes.issue(metadata_limit, span));
-            }
-            self.limits.check(SandboxLimit::Depth, depth, span)?;
-        } else {
-            self.visit(1 + node.entries.len(), depth, span)?;
-        }
-        self.string(&node.tag, span)?;
-        if node
-            .entries
-            .iter()
-            .any(|entry| entry.field().starts_with("@fact:"))
-        {
-            self.attribute_owners += 1;
-            self.limits
-                .check(SandboxLimit::AttributeOwners, self.attribute_owners, span)?;
-        }
-        let children = self.declaration(node, scope)?;
-        for entry in node.entries.iter() {
-            self.entry(entry, depth)?;
-        }
-        self.nodes(&node.children, depth + 1, children)
-    }
-
-    fn declaration(&mut self, node: &Node, scope: ScanScope) -> Checked<ScanScope> {
-        use ScanScope::*;
-        let tag = node.tag.as_str();
-        let span = node.span;
-        Ok(match (scope, tag) {
-            (File, "theme") => Theme,
-            (File | Theme, "layer") => Layer,
-            (File, "keyframes") => Timeline,
-            (File, "template") => Template,
-            (File | Theme | Layer | Template | Metadata, "tokens") | (File | Theme, "import") => {
-                Metadata
-            }
-            (File | Theme | Layer | Template | Metadata, "style") => {
-                self.styles += 1;
-                self.limits
-                    .check(SandboxLimit::StyleRules, self.styles, span)?;
-                if node
-                    .children
-                    .iter()
-                    .any(|prop| canonical_property("", &prop.tag) == "material")
-                {
-                    self.tags.require_material(span)?;
-                }
-                Metadata
-            }
-            (Timeline, "at") => {
-                self.keyframes += 1;
-                self.limits
-                    .check(SandboxLimit::Keyframes, self.keyframes, span)?;
-                Metadata
-            }
-            (Metadata, _) => Metadata,
-            (
-                Template,
-                "on" | "state" | "param" | "computed" | "out" | "let" | "event" | "@root"
-                | "@choreography",
-            ) => Other,
-            (Template, "match-arm") => Template,
-            (Template, tag) => {
-                if !is_flow(tag) {
-                    if self.resolved.is_some_and(|resolved| !resolved(node)) {
-                        self.require_tag(tag, span)?;
-                    }
-                    if node
-                        .entries
-                        .iter()
-                        .any(|entry| canonical_property(tag, entry.field()) == "material")
-                    {
-                        self.tags.require_material(span)?;
-                    }
-                }
-                Template
-            }
-            _ => Other,
-        })
-    }
-
-    fn require_tag(&self, tag: &str, span: Span) -> Checked<()> {
-        let builtin = builtin_tag(tag);
-        let custom = self.custom_tags.iter().find(|spec| spec.tag == tag);
-        if (builtin.is_some() || custom.is_some())
-            && builtin
-                .into_iter()
-                .chain(custom)
-                .all(|spec| self.tags.contains(spec.sandbox_tag))
-        {
-            Ok(())
-        } else {
-            Err(issue(
-                ValidationKind::Tag,
-                span,
-                format!("tag `{tag}` is not allowed"),
-            ))
-        }
-    }
-
-    accessors! {
-        fn visit(&mut self, count: usize, depth: usize, span: Span) -> Checked<()> = {
-            self.nodes = self.nodes.saturating_add(count);
-            self.limits.check(SandboxLimit::Nodes, self.nodes, span)?;
-            self.limits.check(SandboxLimit::Depth, depth, span)
-        };
-        fn string(&self, text: &str, span: Span) -> Checked<()> =
-            self.limits.check(SandboxLimit::StringBytes, text.len(), span);
-        fn entry(&mut self, entry: &BlueprintEntry, depth: usize) -> Checked<()> = {
-            let span = entry.span;
-            for text in [&entry.name, &entry.annotation].into_iter().flatten() {
-                self.string(text, span)?;
-            }
-            let text = match &entry.value {
-                PropExpr::Literal(value) => return self.value(value, depth, span),
-                PropExpr::Asset(uri) => uri.as_str(),
-                PropExpr::WriteTarget(text) | PropExpr::Expression(text) | PropExpr::Token(text) => {
-                    self.bindings += 1;
-                    self.limits.check(SandboxLimit::Bindings, self.bindings, span)?;
-                    text.as_str()
-                }
-            };
-            self.string(text, span)
-        };
-        fn value(&mut self, value: &UiValue, depth: usize, span: Span) -> Checked<()> = match value {
-            UiValue::Texture(_) => Err(issue(ValidationKind::Asset, span, "texture literals require a host binding")),
-            UiValue::Str(text) => self.string(text, span),
-            UiValue::List(values) => self.values(values.iter(), depth + 1, span),
-            UiValue::Object(fields) => {
-                self.limits.check(SandboxLimit::Nodes, fields.len(), span)?;
-                for key in fields.keys() { self.string(key, span)?; }
-                self.values(fields.values(), depth + 1, span)
-            }
-            _ => Ok(()),
-        };
-        fn values<'a>(&mut self, mut values: impl Iterator<Item = &'a UiValue>, depth: usize, span: Span) -> Checked<()> =
-            values.try_for_each(|value| { self.visit(1, depth, span)?; self.value(value, depth, span) });
-    }
-}
-
 impl BlueprintDraft {
     accessors! {
         pub fn new(source: UiBlueprint) -> Self = Self { source: Arc::new(source) };
         pub fn from_mounted(mounted: &MountedBlueprint) -> Self = Self { source: mounted.source().clone() };
         pub fn source(&self) -> &UiBlueprint = &self.source;
+        #[cfg(feature = "source")]
         /// Validates and mounts this draft without tracking deltas.
         pub fn mount(&self, tree: &mut UiTree, store: &mut DataStore, template: &str, namespace: Option<MountId>, policy: &SandboxPolicy) -> Result<MountedBlueprint, Vec<ValidationIssue>> =
             self.mount_with_options(tree, store, template, MountOptions { namespace, ..Default::default() }, policy);
+        #[cfg(feature = "source")]
         /// Validates and mounts this draft with the requested namespace and optional delta tracking.
         pub fn mount_with_options(&self, tree: &mut UiTree, store: &mut DataStore, template: &str, options: MountOptions, policy: &SandboxPolicy) -> Result<MountedBlueprint, Vec<ValidationIssue>> =
             self.mount_with_tags(tree, store, template, options, policy, &[]);
+        #[cfg(feature = "source")]
         /// Validates and mounts this draft with the host's registered extension tags.
         pub fn mount_with_tags(&self, tree: &mut UiTree, store: &mut DataStore, template: &str, options: MountOptions,
             policy: &SandboxPolicy, custom_tags: &[CustomTagSpec]) -> Result<MountedBlueprint, Vec<ValidationIssue>> =
             Sandbox::new(policy, options.namespace.as_ref()).and_then(|sandbox| {
                 mount_internal(tree, store, self.source.clone(), template, options, custom_tags, sandbox)
             }).map_err(|issue| vec![issue]);
+        #[cfg(feature = "source")]
         /// Validates and mounts this draft under an explicit [`MountProfile`].
         pub fn mount_with_profile(&self, tree: &mut UiTree, store: &mut DataStore, template: &str, options: MountOptions,
             profile: &MountProfile, custom_tags: &[CustomTagSpec]) -> Result<MountedBlueprint, Vec<ValidationIssue>> = {
             let policy = profile.to_sandbox_policy();
             self.mount_with_tags(tree, store, template, options, &policy, custom_tags)
         };
-        /// Applies a transactional patch batch under an explicit [`MountProfile`].
-        /// A sandboxed mount never weakens back to [`MountProfile::Trusted`].
-        pub fn apply_with_profile(&mut self, tree: &mut UiTree, store: &mut DataStore, mounted: &mut MountedBlueprint,
-            profile: &MountProfile, ops: impl IntoIterator<Item = PatchOp>) -> Result<(), Vec<ValidationIssue>> = {
-            let policy = profile.to_sandbox_policy();
-            self.apply(tree, store, mounted, &policy, ops)
+        /// Applies a policy change atomically under an explicit [`MountProfile`].
+        pub fn apply_with_profile(&self, tree: &mut UiTree, store: &mut DataStore, mounted: &mut MountedBlueprint,
+            profile: &MountProfile) -> Result<(), Vec<ValidationIssue>> = {
+            self.apply(tree, store, mounted, &profile.to_sandbox_policy())
         };
-        pub fn apply(&mut self, tree: &mut UiTree, store: &mut DataStore, mounted: &mut MountedBlueprint,
-            policy: &SandboxPolicy, ops: impl IntoIterator<Item = PatchOp>) -> Result<(), Vec<ValidationIssue>> = {
-            let stage = || -> Checked<()> {
+        /// Tightens the policy of a mount for this draft's source revision.
+        pub fn apply(&self, tree: &mut UiTree, store: &mut DataStore, mounted: &mut MountedBlueprint,
+            policy: &SandboxPolicy) -> Result<(), Vec<ValidationIssue>> = {
+            let mut stage = || -> Checked<()> {
                 mounted.ensure_mounted(store)?;
                 if !Arc::ptr_eq(&self.source, mounted.source()) {
                     return Err(issue(ValidationKind::StaleDraft, Span::default(), "draft source has changed"));
                 }
-                let sandbox = match mounted.sandbox() {
-                    Some(sandbox) => Some(sandbox.tightened(policy)?),
-                    None => Sandbox::new(policy, Some(mounted.namespace()))?,
-                };
-                let mut ops = ops.into_iter().enumerate().peekable();
-                if ops.peek().is_none() {
-                    if sandbox.as_ref() != mounted.sandbox() {
-                        patch_draft(tree, store, mounted, self.source.clone(), sandbox, &FxHashSet::default())?;
-                    }
-                    return Ok(());
+                let sandbox = Sandbox::for_bundle(mounted.sandbox(), Some(policy), Some(mounted.namespace()))?;
+                if sandbox.as_ref() != mounted.sandbox() {
+                    let mut program = CompiledModule::clone(mounted.module());
+                    program.set_sandbox(sandbox);
+                    mounted.reload_module(tree, store, Arc::new(program))?;
                 }
-                let mut candidate = self.source.as_ref().clone();
-                let mut writes = FxHashSet::default();
-                let parse_limits = sandbox.as_ref().map_or_else(
-                    || policy.parse_limits,
-                    |sandbox| sandbox.policy.parse_limits(),
-                );
-                for (index, op) in ops {
-                    if let Some(sandbox) = &sandbox {
-                        sandbox.policy.limits.check(SandboxLimit::PatchOpsPerBatch, index + 1, Span::default())?;
-                    }
-                    edit(&mut candidate, op, &mut writes, parse_limits)?;
-                }
-                let candidate = Arc::new(candidate);
-                patch_draft(tree, store, mounted, candidate.clone(), sandbox, &writes)?;
-                self.source = candidate;
                 Ok(())
             };
             stage().map_err(|issue| vec![issue])
         };
     }
-}
-
-fn edit(
-    source: &mut UiBlueprint,
-    op: PatchOp,
-    writes: &mut FxHashSet<SmolStr>,
-    _parse_limits: ParseLimits,
-) -> Checked<()> {
-    match op {
-        PatchOp::UpsertNode { parent, node } => {
-            let path = find(source, &parent)?;
-            let (name, span) = (node.key().map(SmolStr::new), node.span);
-            let existing = |old: &Node| {
-                name.as_deref()
-                    .map_or(span != Span::default() && old.span == span, |keyed| {
-                        old.key() == Some(keyed)
-                    })
-            };
-            let siblings = children(&mut source.declarations, &path);
-            let index = siblings.iter().position(existing);
-            put(siblings, index, node);
-        }
-        PatchOp::UpdateProps { target, props } => {
-            let path = find(source, &target)?;
-            let (&index, parents) = path.split_last().expect("node address");
-            let node = &mut children(&mut source.declarations, parents)[index];
-            let tag = &node.tag;
-            let mut names = FxHashSet::default();
-            let mut merged: Vec<_> = props
-                .iter()
-                .rev()
-                .filter(|&entry| names.insert(prop_key(tag, entry)))
-                .cloned()
-                .collect();
-            merged.extend(
-                node.entries
-                    .iter()
-                    .rev()
-                    .filter(|entry| !names.contains(&prop_key(tag, entry)))
-                    .cloned(),
-            );
-            merged.reverse();
-            node.entries = merged.into();
-        }
-        PatchOp::RemoveNode { target } => {
-            let path = find(source, &target)?;
-            let (&index, parents) = path.split_last().expect("node address");
-            children(&mut source.declarations, parents).remove(index);
-        }
-        PatchOp::UpsertStyle { style } => {
-            return Err(invalid(
-                style.span,
-                "Style edits require recompiling the source document",
-            )
-            .into());
-        }
-        PatchOp::SetLocalState { path, value } => {
-            writes.insert(path.clone());
-            definition(source, &path, "state", PropExpr::Literal(value))?;
-        }
-        PatchOp::SetComputed { path, expression } => {
-            writes.remove(&path);
-            definition(source, &path, "computed", PropExpr::Expression(expression))?;
-        }
-    }
-    Ok(())
-}
-
-accessors! {
-    fn is_definition(node: &Node) -> bool = matches!(node.tag.as_str(), "state" | "computed");
-    fn prop_key<'a>(tag: &str, entry: &'a BlueprintEntry) -> Option<&'a str> =
-        if is_flow(tag) { entry.name.as_deref() } else { Some(canonical_property(tag, entry.field())) };
-}
-
-accessors! {
-    fn find(source: &UiBlueprint, target: &NodeAddress) -> Checked<Vec<usize>> = {
-        let mut found: Option<Vec<usize>> = None;
-        let mut path: Vec<usize> = Vec::new();
-        let mut stack: Vec<(&[Node], usize)> = vec![(&source.declarations, 0)];
-        while let Some((nodes, next_index)) = stack.last_mut() {
-            if *next_index >= nodes.len() {
-                stack.pop();
-                path.pop();
-                continue;
-            }
-            let index = *next_index;
-            *next_index += 1;
-            let node = &nodes[index];
-            let declaration = stack.len() == 1;
-            path.push(index);
-            let matches = match target {
-                NodeAddress::Template(name) => {
-                    declaration
-                        && node.tag == "template"
-                        && source.qualified(node)?.as_ref() == name.as_str()
-                }
-                NodeAddress::Key(name) => !declaration && node.tag != "for" && node.text("key") == Some(name),
-                NodeAddress::Anchor { file_id, name } => node.span.file_id == *file_id && node.text("@anchor") == Some(name),
-                NodeAddress::SourceSpan(span) => !declaration && *span == node.span,
-            };
-            if matches && found.replace(path.clone()).is_some() {
-                return Err(issue(ValidationKind::Address, node.span, "ambiguous node address"));
-            }
-            if (!declaration || node.tag == "template") && !node.children.is_empty() {
-                stack.push((&node.children, 0));
-            } else {
-                path.pop();
-            }
-        }
-        let span = match target { NodeAddress::SourceSpan(span) => *span, _ => Span::default() };
-        found.ok_or_else(|| issue(ValidationKind::Address, span, "unknown node address"))
-    };
-    fn children<'a>(nodes: &'a mut Vec<Node>, path: &[usize]) -> &'a mut Vec<Node> =
-        path.iter().fold(nodes, |nodes, &index| &mut nodes[index].children);
-    fn put(nodes: &mut Vec<Node>, index: Option<usize>, node: Node) -> () = {
-        if let Some(index) = index { nodes[index] = node; } else { nodes.push(node); }
-    };
-    fn definition(source: &mut UiBlueprint, path: &str, tag: &str, value: PropExpr) -> Checked<()> = {
-        let valid = path.split("::").flat_map(|part| part.split('.')).all(namespace_segment);
-        if !valid || token_path(path) {
-            return Err(invalid(Span::default(), "expected a local path name").into());
-        }
-        let existing = source.declarations.iter().position(|node| {
-            is_definition(node) && source.qualified(node).is_ok_and(|name| name == path)
-        });
-        if let Some(index) = existing {
-            let node = &mut source.declarations[index];
-            let mut args = Arc::make_mut(&mut node.entries).iter_mut().filter(|entry| entry.name.is_none());
-            let entry = args.nth(1).ok_or_else(|| invalid(node.span, "missing argument 2"))?;
-            entry.value = value;
-            entry.annotation = None;
-            node.tag = tag.into();
-            return Ok(());
-        }
-        let (file_id, name) = path.rsplit_once("::").and_then(|(namespace, name)| {
-            let file = source.dependencies.iter().find(|file| file.namespace == namespace)?;
-            Some((file.file_id, name))
-        }).unwrap_or((0, path));
-        let span = Span { file_id, ..Span::default() };
-        let entry = |value| BlueprintEntry { name: None, value, annotation: None, span };
-        source.declarations.push(Node {
-            tag: tag.into(), entries: Arc::from([entry(PropExpr::Literal(UiValue::Str(name.into()))), entry(value)]),
-            children: Vec::new(), span, exported: false, has_block: false,
-        });
-        Ok(())
-    };
 }

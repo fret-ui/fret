@@ -1,37 +1,3 @@
-use fret_data::BlueprintNode;
-
-#[test]
-fn deep_blueprint_equality_uses_the_debug_stack_budget() {
-    std::thread::Builder::new()
-        .stack_size(2 * 1024 * 1024)
-        .spawn(|| {
-            fn chain(leaf: &str) -> BlueprintNode {
-                let node = |tag: &str, children| BlueprintNode {
-                    tag: tag.into(),
-                    children,
-                    entries: Default::default(),
-                    span: Default::default(),
-                    exported: false,
-                    has_block: true,
-                };
-                (0..8192).fold(node(leaf, Vec::new()), |child, _| node("col", vec![child]))
-            }
-            let original = chain("text");
-            let same = chain("text");
-            let changed = chain("image");
-            assert!(original == same);
-            assert!(original != changed);
-            for mut root in [original, same, changed] {
-                while let Some(child) = root.children.pop() {
-                    root = child;
-                }
-            }
-        })
-        .unwrap()
-        .join()
-        .unwrap();
-}
-
 #[cfg(feature = "hot-reload")]
 #[test]
 fn deep_blocks_compile_expand_and_revalidate_live_parts_on_a_debug_stack() {

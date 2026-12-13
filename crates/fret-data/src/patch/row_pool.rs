@@ -15,20 +15,17 @@ use smallvec::SmallVec;
 use smol_str::SmolStr;
 use thiserror::Error;
 
-use super::instances::{InstanceId, Instances};
 use super::reconcile::pool::{
     PreparedNewPoolSlot, PreparedPoolSlot, RowTemplateCandidate, pool_reload,
 };
 use super::virtual_adapter::{
-    VirtualAdapterError, VirtualItemKey, VirtualOccupancy, VirtualRowLease, VirtualWindowItem,
+    VirtualAdapterError, VirtualItemKey, VirtualRowLease, VirtualWindowItem,
 };
 use super::{CompiledModule, MountedBlueprint, PublicationStage, PublishBatchId, ThemeStack};
 use crate::runtime::mount::row_pool::RetainedRowLayout;
 use crate::{
-    BlueprintError, DataStore, MountId, PathId, UiValue,
-    blueprint::{SourceSpan, invalid},
+    BlueprintError, DataStore, PathId, SourceSpan, UiValue,
     expr::PathAccess,
-    sandbox::Checked,
     store::{MountToken, StoreId, next_id},
 };
 
@@ -307,24 +304,6 @@ impl VirtualWriteScope {
     }
 }
 
-impl VirtualOccupancy {
-    pub(super) fn write_scope(
-        &self,
-        store: &DataStore,
-        node: NodeId,
-        binding_generation: u64,
-        path: PathId,
-    ) -> Option<VirtualWriteScope> {
-        VirtualWriteScope::capture(
-            store,
-            self.lease,
-            &self.row.key,
-            &self.row.fields,
-            (node, binding_generation, path),
-        )
-    }
-}
-
 /// Identifies a physical slot within a particular pool lifetime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SlotId {
@@ -415,71 +394,21 @@ struct Slot<K> {
 
 pub(super) type RowDefault = (PathId, UiValue);
 
-pub(super) struct InitialRowSeed<'values> {
-    pub(super) names: &'values [SmolStr],
-    pub(super) values: &'values [UiValue],
-    pub(super) fields: Vec<PathId>,
-    pub(super) before: SmallVec<[RowDefault; 4]>,
-    pub(super) error: Option<VirtualRowPoolError>,
-    pub(super) fallback: Option<(usize, &'values UiValue)>,
+pub(super) struct InitialRowSeed<'a> {
+    pub(super) names: &'a [SmolStr],
+    pub(super) values: &'a [UiValue],
+    pub(super) fallback: Option<(usize, &'a UiValue)>,
     pub(super) used_fallback: bool,
 }
 
-impl<'values> InitialRowSeed<'values> {
-    fn new(names: &'values [SmolStr], values: &'values [UiValue]) -> Self {
+impl<'a> InitialRowSeed<'a> {
+    fn new(names: &'a [SmolStr], values: &'a [UiValue]) -> Self {
         Self {
             names,
             values,
-            fields: Vec::with_capacity(names.len()),
-            before: SmallVec::new(),
-            error: None,
             fallback: None,
             used_fallback: false,
         }
-    }
-
-    pub(super) fn stage(
-        &mut self,
-        store: &mut DataStore,
-        instances: &Instances,
-        root: Option<InstanceId>,
-        namespace: &MountId,
-    ) -> Checked<()> {
-        let mut values = SmallVec::<[&UiValue; 4]>::new();
-        for (index, (name, value)) in self.names.iter().zip(self.values).enumerate() {
-            let default = root
-                .and_then(|root| instances.get(root, name).map(|(_, path)| path))
-                .or_else(|| store.find_path(&namespace.qualify(name)))
-                .filter(|&path| store.is_local_state(path) && store.is_writable(path))
-                .and_then(|path| Some((path, store.public_value(path)?.clone())));
-            let Some((path, default)) = default else {
-                return Err(self.fail(VirtualRowPoolError::UnknownField(name.clone())));
-            };
-            let value = if store.can_set_value(path, value) {
-                value
-            } else if let Some((field, alternate)) = self.fallback
-                && field == index
-                && store.can_set_value(path, alternate)
-            {
-                self.used_fallback = true;
-                alternate
-            } else {
-                return Err(self.fail(VirtualRowPoolError::InvalidValue(name.clone())));
-            };
-            self.fields.push(path);
-            self.before.push((path, default));
-            values.push(value);
-        }
-        for (&path, value) in self.fields.iter().zip(values) {
-            let _ = store.set(path, value.clone());
-        }
-        Ok(())
-    }
-
-    fn fail(&mut self, error: VirtualRowPoolError) -> crate::ValidationIssue {
-        let issue = invalid(SourceSpan::default(), error.to_string()).into();
-        self.error = Some(error);
-        issue
     }
 }
 
@@ -772,13 +701,8 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
     }
 
     #[doc(hidden)]
-    pub fn has_theme_overrides(&self, store: &DataStore, themes: &[SmolStr]) -> bool {
+    pub fn has_theme_overrides(&self, _store: &DataStore, themes: &[SmolStr]) -> bool {
         self.themes.as_slice() == themes
-            && self.slots.first().is_none_or(|slot| {
-                slot.mount
-                    .next_theme_stack(&self.module, store, themes)
-                    .is_none()
-            })
     }
 
     /// Counts mounted slots, including parked slots that are hidden and ready to reuse.
@@ -1281,11 +1205,9 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                     .fields
                     .iter()
                     .any(|&path| store.staged_path_changed(path));
-                let mut plan = slot.mount.prepare_pool_update(
-                    tree,
-                    store,
-                    (slot.current_key.is_none(), rebind || values_changed),
-                )?;
+                let mut plan =
+                    slot.mount
+                        .prepare_pool_update(tree, store, rebind || values_changed)?;
                 let (openings, releases) =
                     plan.parent_overlay_changes(&slot.mount, tree, store, rebind);
                 overlays = overlays.saturating_add(openings);
@@ -1399,7 +1321,6 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 self.live.remove(&key);
             }
             slot.mount.record_session_reset(store);
-            slot.mount.queue_focus_configuration(store);
         }
 
         let mut ordered = SmallVec::<[usize; 32]>::new();
@@ -1422,7 +1343,6 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                     }
                     slot.mount.publish_pool_slot(tree, store, plan)?;
                     if rebind {
-                        slot.mount.bind_visuals(tree);
                         self.live.insert(key.clone(), index);
                         slot.current_key = Some(key);
                     }
@@ -1585,7 +1505,6 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         let index = self.slots.len();
         self.roots.insert(root, index);
         if let Some(key) = &key {
-            mount.bind_visuals(tree);
             self.live.insert(key.clone(), index);
         } else {
             mount.suspend_pool_slot(tree, store);
@@ -1757,11 +1676,11 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         }
         let mut slots: Vec<_> = (0..self.slots.len()).map(|_| None).collect();
         for index in dirty {
-            slots[index] = Some(self.slots[index].mount.prepare_pool_update(
-                tree,
-                store,
-                (false, false),
-            )?);
+            slots[index] = Some(
+                self.slots[index]
+                    .mount
+                    .prepare_pool_update(tree, store, false)?,
+            );
         }
         Ok(Some(PreparedRowPoolReload {
             batch,
@@ -1892,9 +1811,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 if !slot.mount.pool_needs_frame_projection(tree, &store) {
                     return Ok(());
                 }
-                let plan = slot
-                    .mount
-                    .prepare_pool_update(tree, &mut store, (false, false))?;
+                let plan = slot.mount.prepare_pool_update(tree, &mut store, false)?;
                 self.flush_plans.push((index, plan));
                 Ok::<_, VirtualRowPoolError>(())
             })
@@ -2040,34 +1957,11 @@ fn set_visible(tree: &mut UiTree, root: NodeId, visible: bool) -> Result<(), Tre
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "source"))]
 mod tests {
     use super::*;
-    use crate::patch::test_support::{BlueprintFixture, annotation, node, prop, state, template};
-    use crate::{DataSnapshot, PathOrigin};
-    use fret_core::{
-        ActionId, ChangeReason, ChangeSource, CoreEditProposal, EditMode, EditPhase, EventKind,
-        FrameDiagnosticRecord, FrameDiagnosticSink, FrameStage, NodeKind, NodeStyle, SeatId,
-        TransactionId, WriterAuthority,
-    };
-    use std::sync::Mutex;
+    use fret_core::{NodeKind, NodeStyle};
 
-    #[derive(Default)]
-    struct Diagnostics(Mutex<Vec<FrameDiagnosticRecord>>);
-
-    impl FrameDiagnosticSink for Diagnostics {
-        fn on_stage_boundary(
-            &self,
-            _: TreeId,
-            _: u64,
-            _: FrameStage,
-            records: &[FrameDiagnosticRecord],
-        ) {
-            self.0.lock().unwrap().extend_from_slice(records);
-        }
-    }
-
-    #[cfg(feature = "source")]
     #[test]
     fn staged_windows_share_the_parent_overlay_quota() {
         let module = crate::parse_blueprint(
@@ -2112,636 +2006,5 @@ component Row() {
             .reconcile(&mut tree, &mut store, second, [(2, &[][..])])
             .unwrap();
         assert_eq!(tree.layers().paint_order().count(), 1);
-    }
-
-    #[test]
-    fn invalid_window_cannot_grow_the_pool_or_claim_ownership() {
-        let fixture = BlueprintFixture::default();
-        let row = template(
-            "Row",
-            [
-                state("name", "string", "default"),
-                node("text", [fixture.read("value", "name")], []),
-            ],
-        );
-        let program = fixture.finish([row]).compile(&[]).unwrap();
-        let mut pool = VirtualRowPool::new(program, "Row", 2, ["name"]);
-        let mut tree = UiTree::new();
-        let mut store = DataStore::new();
-        let first = tree.spawn(NodeKind::Box, NodeStyle::default());
-        let second = tree.spawn(NodeKind::Box, NodeStyle::default());
-        let valid = ["one".into()];
-        let invalid = [UiValue::I64(2)];
-
-        assert!(matches!(
-            pool.reconcile(
-                &mut tree,
-                &mut store,
-                first,
-                [(1, valid.as_slice()), (2, invalid.as_slice())],
-            ),
-            Err(VirtualRowPoolError::InvalidValue(field)) if field == "name"
-        ));
-        assert_eq!(tree.len(), 2);
-        assert_eq!(pool.resident_slots(), 0);
-        assert!(tree.children(first).is_empty());
-        pool.reconcile(&mut tree, &mut store, second, [(1, valid.as_slice())])
-            .unwrap();
-
-        let token = pool.slot_token(&1).unwrap();
-        let path = pool.row_path(&1, "name").unwrap();
-        assert!(matches!(
-            pool.reconcile(
-                &mut tree,
-                &mut store,
-                second,
-                [(2, valid.as_slice()), (3, invalid.as_slice())],
-            ),
-            Err(VirtualRowPoolError::InvalidValue(_))
-        ));
-        assert_eq!(pool.resident_slots(), 1);
-        assert_eq!(tree.children(second), [token.occupant().node]);
-        assert!(pool.accepts_slot_token_in(&tree, token));
-        assert_eq!(store.get(path), Some(&valid[0]));
-    }
-
-    #[test]
-    fn authoritative_refresh_keeps_the_occupant_and_other_locals() {
-        use fret_core::InputEvent;
-
-        let fixture = BlueprintFixture::default();
-        let row = template(
-            "Row",
-            [
-                state("title", "string", ""),
-                state("count", "int", 0),
-                state("draft", "string", ""),
-                node("text", [fixture.read("value", "title")], []),
-                node(
-                    "text_input",
-                    [annotation(
-                        fixture.write("bind:value", "draft", fixture.path("draft")),
-                        "enter",
-                    )],
-                    [],
-                ),
-            ],
-        );
-        let program = fixture.finish([row]).compile(&[]).unwrap();
-        let mut pool = VirtualRowPool::new(program, "Row", 1, ["title", "count"]);
-        let mut store = DataStore::new();
-        let mut tree = UiTree::new();
-        let container = tree.spawn(NodeKind::Box, NodeStyle::default());
-        pool.reconcile(
-            &mut tree,
-            &mut store,
-            container,
-            [(1, &["old".into(), 1.into()][..])],
-        )
-        .unwrap();
-        let token = pool.slot_token(&1).unwrap();
-        let root = token.occupant().node;
-        let [label, editor]: [_; 2] = tree.children(root).try_into().unwrap();
-        let draft = pool
-            .row_mount(&1)
-            .unwrap()
-            .write_binding(editor, "value")
-            .unwrap()
-            .path;
-        assert!(pool.set_guarded(&tree, &mut store, token, draft, "draft".into()));
-        pool.flush(&mut tree, &mut store).unwrap();
-        tree.set_focus(Some(editor));
-        let _ = tree.dispatch(
-            container,
-            InputEvent::TextCommit(" local".into()),
-            Default::default(),
-        );
-        assert_eq!(tree.text_edit(editor).unwrap().draft(), "draft local");
-
-        assert!(matches!(
-            pool.refresh_guarded(&tree, &mut store, token, &["invalid".into(), false.into()]),
-            Err(VirtualRowPoolError::InvalidValue(field)) if field == "count"
-        ));
-        assert_eq!(
-            store.get(pool.row_path(&1, "title").unwrap()),
-            Some(&"old".into())
-        );
-        assert!(
-            pool.refresh_guarded(&tree, &mut store, token, &["new".into(), 2.into()])
-                .unwrap()
-        );
-        pool.reconcile_authoritative(
-            &mut tree,
-            &mut store,
-            container,
-            [(1, &["newest".into(), 3.into()][..])],
-        )
-        .unwrap();
-        assert_eq!(store.get(draft), Some(&"draft".into()));
-        assert_eq!(tree.text_edit(editor).unwrap().draft(), "draft local");
-        assert_eq!(tree.focused(), Some(editor));
-        assert_eq!(tree.kind(label), Some(&NodeKind::Text("newest".into())));
-        assert_eq!(pool.slot_token(&1), Some(token));
-        assert!(pool.accepts_slot_token_in(&tree, token));
-
-        tree.detach_subtree(root).unwrap();
-        assert!(!pool.set_guarded(&tree, &mut store, token, draft, "detached".into()));
-        tree.append_child(container, root).unwrap();
-        tree.retire_occupant(root).unwrap();
-        assert!(!pool.set_guarded(&tree, &mut store, token, draft, "retired".into()));
-        assert!(
-            !pool
-                .refresh_guarded(&tree, &mut store, token, &["stale".into(), 4.into()])
-                .unwrap()
-        );
-        assert_eq!(store.get(draft), Some(&"draft".into()));
-        assert_eq!(
-            store.get(pool.row_path(&1, "title").unwrap()),
-            Some(&"newest".into())
-        );
-    }
-
-    #[test]
-    fn guarded_operations_reject_a_removed_presenting_surface() {
-        let fixture = BlueprintFixture::default();
-        let row = template(
-            "Row",
-            [
-                state("title", "string", ""),
-                node("text", [fixture.read("value", "title")], []),
-            ],
-        );
-        let program = fixture.finish([row]).compile(&[]).unwrap();
-        let mut tree = UiTree::new();
-        let mut store = DataStore::new();
-        let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
-        let container = tree.spawn(NodeKind::Box, NodeStyle::default());
-        tree.append_child(surface, container).unwrap();
-        let mut pool =
-            VirtualRowPool::new(program, "Row", 1, ["title"]).with_presenting_surface(surface);
-        pool.reconcile(&mut tree, &mut store, container, [(1, &["old".into()][..])])
-            .unwrap();
-        let token = pool.slot_token(&1).unwrap();
-        let path = pool.row_path(&1, "title").unwrap();
-        assert!(pool.accepts_slot_token_in(&tree, token));
-
-        tree.detach_subtree(container).unwrap();
-        assert!(tree.remove_subtree(surface));
-        assert!(token.occupant().is_live_in(&tree));
-        assert_eq!(tree.parent(token.root), Some(container));
-        assert!(!pool.accepts_slot_token_in(&tree, token));
-        assert!(!pool.set_guarded(&tree, &mut store, token, path, "late write".into()));
-        assert!(
-            !pool
-                .refresh_guarded(&tree, &mut store, token, &["late refresh".into()])
-                .unwrap()
-        );
-        assert_eq!(store.get(path), Some(&"old".into()));
-    }
-
-    #[test]
-    fn presentation_reload_updates_resident_slots_and_preserves_row_credentials() {
-        let compile = |opacity: f64, extra_node: bool| {
-            let fixture = BlueprintFixture::default();
-            let mut children = vec![
-                state("title", "string", ""),
-                node(
-                    "text",
-                    [prop("opacity", opacity), fixture.read("value", "title")],
-                    [],
-                ),
-            ];
-            if extra_node {
-                children.insert(0, node("button", [], []));
-            }
-            fixture
-                .finish([template("Row", children)])
-                .compile(&[])
-                .unwrap()
-        };
-        let mut pool = VirtualRowPool::new(compile(0.5, false), "Row", 2, ["title"]);
-        let mut store = DataStore::new();
-        let mut tree = UiTree::new();
-        let container = tree.spawn(NodeKind::Box, NodeStyle::default());
-        pool.reconcile(
-            &mut tree,
-            &mut store,
-            container,
-            [(1, &["one".into()][..]), (2, &["two".into()][..])],
-        )
-        .unwrap();
-        let tokens = [pool.slot_token(&1).unwrap(), pool.slot_token(&2).unwrap()];
-        let paths = [
-            pool.row_path(&1, "title").unwrap(),
-            pool.row_path(&2, "title").unwrap(),
-        ];
-        let labels = tokens.map(|token| tree.children(token.occupant().node)[0]);
-
-        pool.reload_module(&mut tree, &mut store, compile(0.25, false))
-            .unwrap();
-        let incompatible = compile(0.75, true);
-        assert!(matches!(
-            pool.reload_module(&mut tree, &mut store, incompatible),
-            Err(VirtualRowPoolError::IncompatibleTemplate)
-        ));
-        for (index, ((token, path), label)) in tokens.into_iter().zip(paths).zip(labels).enumerate()
-        {
-            let key = index + 1;
-            assert_eq!(pool.slot_token(&key), Some(token));
-            assert!(pool.accepts_slot_token_in(&tree, token));
-            assert_eq!(pool.row_path(&key, "title"), Some(path));
-            assert_eq!(tree.children(token.occupant().node), [label]);
-            assert_eq!(tree.style(label).unwrap().opacity, 0.25);
-        }
-    }
-
-    #[test]
-    fn a_recycled_row_reinstalls_unchanged_focus_policies_for_the_new_occupant() {
-        use fret_core::{ScopeKind, behaviors::NavTrap};
-
-        let program = BlueprintFixture::default()
-            .finish([template(
-                "Row",
-                [node(
-                    "box",
-                    [
-                        prop("focus-scope", "trap"),
-                        prop("trap-pointer", true),
-                        prop("nav-trap", "vertical"),
-                    ],
-                    [node("button", [], [])],
-                )],
-            )])
-            .compile(&[])
-            .unwrap();
-        let mut tree = UiTree::new();
-        let mut store = DataStore::new();
-        let container = tree.spawn(NodeKind::Box, NodeStyle::default());
-        let mut pool = VirtualRowPool::new(program, "Row", 1, std::iter::empty::<&str>());
-        let mut previous = None;
-        for key in [Some("A"), None, Some("B"), Some("A")] {
-            pool.reconcile(
-                &mut tree,
-                &mut store,
-                container,
-                key.map(|key| (key, [].as_slice())),
-            )
-            .unwrap();
-            if let Some((_, old_scope)) = previous {
-                assert!(tree.scope_record(old_scope).is_none());
-            }
-            let Some(key) = key else { continue };
-            let token = pool.slot_token(&key).unwrap();
-            let row = tree.children(token.root)[0];
-            let button = tree.children(row)[0];
-            let scope = tree
-                .scope_tree()
-                .scope_for(row, ScopeKind::FocusScope)
-                .unwrap();
-            let record = tree.scope_record(scope).unwrap();
-            if let Some((slot, old_scope)) = previous {
-                assert_eq!(row, slot);
-                assert_ne!(scope, old_scope);
-            }
-            assert_eq!(record.occupant, tree.occupant_epoch(row).unwrap());
-            assert_eq!(tree.navigation_scope(button), row);
-            assert!(record.active);
-            assert!(record.policy.traps_tab);
-            assert!(record.policy.pointer);
-            assert_eq!(record.policy.dir_nav, NavTrap::VERTICAL);
-            previous = Some((row, scope));
-        }
-    }
-
-    #[test]
-    fn recycled_slot_rotates_its_occupant_and_semantic_identity_once() {
-        let program = BlueprintFixture::default()
-            .finish([template("Row", [node("text", [prop("value", "row")], [])])])
-            .compile(&[])
-            .unwrap();
-        let mut tree = UiTree::new();
-        let mut store = DataStore::new();
-        let diagnostics = Arc::new(Diagnostics::default());
-        tree.set_diagnostic_sink(Some(diagnostics.clone()));
-        let container = tree.spawn(NodeKind::Box, NodeStyle::default());
-        let mut pool = VirtualRowPool::new(program, "Row", 1, std::iter::empty::<&str>());
-        let mut tokens = Vec::new();
-        let mut identities = Vec::new();
-        for key in ["A", "B", "A"] {
-            pool.reconcile(&mut tree, &mut store, container, [(key, [].as_slice())])
-                .unwrap();
-            let token = pool.slot_token(&key).unwrap();
-            assert!(pool.accepts_slot_token_in(&tree, token));
-            for &previous in &tokens {
-                assert!(!pool.accepts_slot_token_in(&tree, previous));
-                assert!(previous.generation < token.generation);
-            }
-            tokens.push(token);
-            identities.push(tree.semantics_id(token.root));
-        }
-        assert!(
-            tokens
-                .iter()
-                .all(|token| token.slot == tokens[0].slot && token.root == tokens[0].root)
-        );
-        assert_eq!(identities.into_iter().collect::<FxHashSet<_>>().len(), 3);
-        tree.flush_diagnostics(1, FrameStage::Publication);
-        let records = diagnostics.0.lock().unwrap();
-        let rotations: Vec<_> = records
-            .iter()
-            .filter_map(|record| match *record {
-                FrameDiagnosticRecord::OccupantRetired {
-                    node,
-                    old_epoch,
-                    new_epoch,
-                } if node == tokens[0].root => Some((old_epoch, new_epoch)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            rotations,
-            [
-                (tokens[0].generation, tokens[1].generation),
-                (tokens[1].generation, tokens[2].generation)
-            ]
-        );
-        drop(records);
-        pool.unmount(&mut tree, &mut store).unwrap();
-        assert!(!pool.accepts_slot_token(tokens[2]));
-    }
-
-    fn row_template(field: &str, kind: &str, default: UiValue) -> Arc<CompiledModule> {
-        BlueprintFixture::default()
-            .finish([template(
-                "Row",
-                [
-                    state(field, kind, default),
-                    node("box", [prop("key", "row")], []),
-                ],
-            )])
-            .compile(&[])
-            .unwrap()
-    }
-
-    #[test]
-    fn row_pool_preserves_survivors_and_revokes_deferred_work_when_reusing_a_slot() {
-        let fixture = BlueprintFixture::default();
-        let draft = fixture.write("bind:value", "draft", fixture.path("draft"));
-        let module = fixture
-            .finish([template(
-                "Row",
-                [
-                    state("label", "string", ""),
-                    state("draft", "string", "initial"),
-                    node("text_input", [draft], []),
-                ],
-            )])
-            .compile(&[])
-            .unwrap();
-        let mut tree = UiTree::new();
-        let mut store = DataStore::new();
-        let container = tree.spawn(NodeKind::Box, Default::default());
-        let mut pool = VirtualRowPool::new(module, "Row", 2, ["label"]);
-        let [alpha, bravo, charlie] =
-            ["Alpha", "Bravo", "Charlie"].map(|label| [UiValue::from(label)]);
-        pool.reconcile(
-            &mut tree,
-            &mut store,
-            container,
-            [(1, &alpha[..]), (2, &bravo[..])],
-        )
-        .unwrap();
-        let first = pool.row_mount(&1).unwrap();
-        let first_root = first.root();
-        let first_node = tree.children(first_root)[0];
-        let first_label = pool.row_path(&1, "label").unwrap();
-        let draft = first.write_binding(first_node, "value").unwrap().path;
-        let second_root = pool.row_mount(&2).unwrap().root();
-        let first_token = pool.slot_token(&1).unwrap();
-        let second_token = pool.slot_token(&2).unwrap();
-        assert!(pool.set_guarded(&tree, &mut store, first_token, draft, "Edited".into()));
-        assert_eq!(store.get(draft), Some(&"Edited".into()));
-
-        tree.emit_path_edit(
-            first_node,
-            first_label,
-            EditMode::Absolute("Late".into()),
-            EditPhase::Commit,
-            ChangeSource::Programmatic,
-        );
-        let edit = tree.drain_actions().next().unwrap();
-        let deferred = pool.guard_action(&tree, &store, edit.clone()).unwrap();
-        assert!(
-            pool.validate_action(&tree, pool.guard_action(&tree, &store, edit).unwrap())
-                .is_some()
-        );
-
-        let bad_label = [UiValue::Bool(false)];
-        assert!(matches!(
-            pool.reconcile_authoritative(
-                &mut tree,
-                &mut store,
-                container,
-                [(2, &charlie[..]), (1, &bad_label[..])]
-            ),
-            Err(VirtualRowPoolError::InvalidValue(_))
-        ));
-        assert_eq!(tree.children(container), [first_root, second_root]);
-        assert_eq!(
-            store.get(pool.row_path(&2, "label").unwrap()),
-            Some(&bravo[0])
-        );
-        assert_eq!(store.get(draft), Some(&"Edited".into()));
-        assert!(pool.accepts_slot_token_in(&tree, first_token));
-
-        pool.reconcile_authoritative(
-            &mut tree,
-            &mut store,
-            container,
-            [(2, &bravo[..]), (1, &charlie[..])],
-        )
-        .unwrap();
-        assert_eq!(tree.children(container), [second_root, first_root]);
-        assert_eq!(store.get(first_label), Some(&charlie[0]));
-        assert_eq!(store.get(draft), Some(&"Edited".into()));
-        assert!(pool.accepts_slot_token_in(&tree, first_token));
-
-        let occupant = tree.occupant_id(first_node).unwrap();
-        let host_path = store.path("host.value");
-        assert!(store.set(host_path, 4.0.into()));
-        let tx = TransactionId::allocate();
-        let surface = tree.surface_origin(container);
-        let queue = |tree: &mut UiTree, tx, phase, delta, began_session| {
-            let mut proposal = CoreEditProposal::relative(
-                tx,
-                phase,
-                delta,
-                ChangeReason::Drag,
-                SeatId::PRIMARY,
-                surface,
-            )
-            .with_occupant(occupant);
-            proposal.writer = Some(WriterAuthority::HostPath(host_path));
-            assert!(tree.queue_path_proposal(
-                occupant,
-                host_path,
-                None,
-                ChangeSource::Mouse,
-                proposal,
-                began_session,
-            ));
-        };
-        queue(&mut tree, tx, EditPhase::Begin, 0.0, false);
-        let published = store.publish_frame(&mut tree, []).unwrap();
-        let [begin] = published.actions.as_slice() else {
-            panic!("expected one Begin: {published:?}");
-        };
-        assert_eq!(begin.edit_phase(), Some(EditPhase::Begin));
-        assert_eq!(begin.occupant, Some(occupant));
-        assert_eq!(begin.writer, Some(WriterAuthority::HostPath(host_path)));
-
-        queue(&mut tree, tx, EditPhase::Commit, 1.0, true);
-        queue(
-            &mut tree,
-            TransactionId::allocate(),
-            EditPhase::Commit,
-            2.0,
-            false,
-        );
-        tree.set_click_action(first_node, Some(ActionId(1)));
-        assert!(tree.trigger(first_node, &EventKind::Click, ChangeSource::Mouse));
-        assert_eq!(tree.pending_actions().len(), 3);
-
-        pool.reconcile(
-            &mut tree,
-            &mut store,
-            container,
-            [(2, &bravo[..]), (3, &alpha[..])],
-        )
-        .unwrap();
-        let published = store.publish_frame(&mut tree, []).unwrap();
-        let [cancel] = published.actions.as_slice() else {
-            panic!("expected one Cancel: {published:?}");
-        };
-        assert!(matches!(cancel.action,
-            UiAction::SetPath { source, path, tx: actual, phase: EditPhase::Cancel, mode: EditMode::RelativeDelta(delta), .. }
-            if (source, path, actual, delta) == (first_node, host_path, tx, 0.0)
-        ));
-        assert_eq!(cancel.occupant, Some(occupant));
-        assert_eq!(cancel.writer, Some(WriterAuthority::HostPath(host_path)));
-        assert!(cancel.is_deliverable_in(&tree));
-        assert!(!occupant.is_live_in(&tree));
-        assert_eq!(store.get(host_path), Some(&4.0.into()));
-        assert!(
-            store
-                .publish_frame(&mut tree, [])
-                .unwrap()
-                .actions
-                .is_empty()
-        );
-        assert_eq!(pool.resident_slots(), 2);
-        assert_eq!(pool.row_mount(&3).unwrap().root(), first_root);
-        assert_eq!(tree.children(first_root), [first_node]);
-        assert_eq!(pool.row_path(&3, "label"), Some(first_label));
-        assert_eq!(store.get(first_label), Some(&alpha[0]));
-        assert_eq!(store.get(draft), Some(&"initial".into()));
-        assert!(pool.accepts_slot_token_in(&tree, second_token));
-        assert!(!pool.accepts_slot_token_in(&tree, first_token));
-        assert!(!pool.set_guarded(&tree, &mut store, first_token, first_label, "Late".into()));
-        assert!(pool.validate_action(&tree, deferred).is_none());
-        let recycled = pool.slot_token(&3).unwrap();
-        pool.reconcile(&mut tree, &mut store, container, [(2, &bravo[..])])
-            .unwrap();
-        assert!(!pool.accepts_slot_token_in(&tree, recycled));
-        assert_eq!(pool.resident_slots(), 2);
-        pool.unmount(&mut tree, &mut store).unwrap();
-        assert!(tree.children(container).is_empty());
-    }
-
-    #[test]
-    fn pooled_row_recycling_revokes_the_old_occupant() {
-        let mut tree = UiTree::new();
-        let mut store = DataStore::new();
-        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
-        let module = row_template("selected", "bool", false.into());
-        let mut pool = VirtualRowPool::new(module, "Row", 1, ["selected"]);
-        pool.reconcile(&mut tree, &mut store, root, [("old", &[true.into()][..])])
-            .unwrap();
-        let old = pool.slot_token(&"old").unwrap();
-        let path = pool.row_path(&"old", "selected").unwrap();
-        assert_eq!(store.get(path), Some(&true.into()));
-        pool.reconcile(&mut tree, &mut store, root, [("new", &[false.into()][..])])
-            .unwrap();
-        let new = pool.slot_token(&"new").unwrap();
-        assert_eq!(old.occupant().node, new.occupant().node);
-        assert!(!pool.accepts_slot_token_in(&tree, old));
-        assert!(pool.accepts_slot_token_in(&tree, new));
-        assert_eq!(pool.row_path(&"new", "selected"), Some(path));
-        assert_eq!(store.get(path), Some(&false.into()));
-        pool.reconcile(&mut tree, &mut store, root, std::iter::empty())
-            .unwrap();
-        assert!(!pool.accepts_slot_token_in(&tree, new));
-    }
-
-    #[test]
-    fn invalid_first_row_leaves_no_resident_slot() {
-        let mut tree = UiTree::new();
-        let mut store = DataStore::new();
-        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
-        let mut pool = VirtualRowPool::new(
-            row_template("selected", "bool", true.into()),
-            "Row",
-            1,
-            ["selected"],
-        );
-        assert!(matches!(
-            pool.reconcile(&mut tree, &mut store, root, [("bad", &["invalid".into()][..])]),
-            Err(VirtualRowPoolError::InvalidValue(field)) if field == "selected"
-        ));
-        assert_eq!(pool.resident_slots(), 0);
-        assert!(tree.children(root).is_empty());
-        pool.reconcile(
-            &mut tree,
-            &mut store,
-            root,
-            [("valid", &[false.into()][..])],
-        )
-        .unwrap();
-        let path = pool.row_path(&"valid", "selected").unwrap();
-        assert_eq!(store.get(path), Some(&false.into()));
-    }
-
-    #[test]
-    fn recycled_row_sources_are_excluded_from_capture_and_hydration() {
-        let module = row_template("title", "string", "".into());
-        let mut tree = UiTree::new();
-        let mut store = DataStore::new();
-        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
-        let mut pool = VirtualRowPool::new(module, "Row", 1, ["title"]);
-        pool.reconcile(
-            &mut tree,
-            &mut store,
-            root,
-            [("first", &["old row".into()][..])],
-        )
-        .unwrap();
-        let path = pool.row_path(&"first", "title").unwrap();
-        assert_eq!(store.get(path), Some(&"old row".into()));
-        let captured = store.snapshot();
-        let mut incoming = DataStore::new();
-        let saved = incoming.path_with_origin(store.resolve_path(path).unwrap(), PathOrigin::Local);
-        assert!(incoming.set(saved, "saved under the same name".into()));
-
-        pool.reconcile(
-            &mut tree,
-            &mut store,
-            root,
-            [("second", &["new row".into()][..])],
-        )
-        .unwrap();
-        assert_eq!(pool.row_path(&"second", "title"), Some(path));
-        assert_eq!(store.hydrate(&incoming.snapshot()), 0);
-        assert_eq!(store.get(path), Some(&"new row".into()));
-        assert_eq!(captured, DataSnapshot::default());
     }
 }

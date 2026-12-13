@@ -3,39 +3,33 @@ mod admission;
 pub use admission::GpuAdmissionBudget;
 mod analysis;
 mod attachments;
-#[path = "../motion/choreography/mount.rs"]
-pub(crate) mod choreography;
 pub(crate) mod configuration;
 pub use attachments::DecoratorAttachment;
 pub(crate) use configuration::{FocusRequest, settle_focus};
 pub(crate) mod events;
 pub use events::EventRoute;
-mod expand;
 mod instances;
 pub(crate) mod keymap;
 mod manifest;
+mod module;
 mod parts;
-mod portal;
 mod reconcile;
 mod row_pool;
-mod semantics;
 mod style;
+mod text_config;
 pub(crate) use style::{
     gpu::parse_color_matrix, text_effect::parse_str as parse_text_effect, valid_filter,
 };
-#[cfg(test)]
-pub(crate) mod test_support;
-mod text_config;
-mod theme_scope;
 mod validation;
 mod virtual_adapter;
 
 pub use crate::handles::{LocalChannelPath, LocalPath, UntypedLocalPath};
 pub use crate::schema::canonical_property;
-pub(crate) use crate::schema::is_text_tag;
 pub use analysis::StaticAnalysis;
 pub use instances::InstanceId;
 pub use reconcile::HostTypeView;
+#[cfg(feature = "source")]
+pub(crate) use reconcile::mount_internal;
 #[cfg(feature = "hot-reload")]
 pub use reconcile::patch_blueprint;
 pub use reconcile::pool::{RowTemplateCandidate, RowTemplatePart};
@@ -44,14 +38,13 @@ pub use reconcile::{
     MountedBlueprint, ResidentMountCandidate, SubtreeBindings,
 };
 pub(crate) use reconcile::{MountChanges, MountWorkspace};
+#[cfg(feature = "source")]
 pub use reconcile::{mount_blueprint, mount_blueprint_with_tags};
-pub(crate) use reconcile::{mount_internal, patch_draft};
 pub use row_pool::{
     GuardedRowAction, GuardedVirtualDrop, PreparedRowPoolMount, PreparedRowPoolReload,
     PreparedRowWindow, RowPoolTemplate, SlotId, SlotToken, VirtualRowPool, VirtualRowPoolError,
 };
 pub use row_pool::{VirtualFieldSource, VirtualWriteScope};
-pub(crate) use style::{coerce_kind, valid_compositing_binding, valid_edge_length};
 pub use virtual_adapter::{
     VirtualAdapterError, VirtualAdapterSnapshot, VirtualAdapters, VirtualKeyLease, VirtualRowLease,
     VirtualRowSize,
@@ -65,25 +58,20 @@ pub use virtual_adapter::window::{
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use fret_core::text::TextEditConfig;
-use fret_core::{NodeId, NodeKind, OccupantId, WriteBinding};
+use fret_core::{NodeId, NodeKind, OccupantId};
 use fret_core::{layout::Overflow, semantics::SemanticsNode};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
-use self::style::Theme;
-use crate::blueprint::{BlueprintEntry as Entry, SourceSpan as Span, UiBlueprint};
-use crate::expr::CompiledExpr as Expr;
-use crate::macros::{accessors, data_records};
-use crate::motion::{Effect, Effects};
+use crate::blueprint::{SourceSpan as Span, UiBlueprint};
+use crate::macros::data_records;
 use crate::sandbox::{Sandbox, SandboxTags};
 use crate::schema::{
     ControlMetadata, ControlPortSpec, PartSpec, ProjectionSpec, PropSpec, PropType,
 };
-use crate::store::{BindingExpr, Extern};
-use crate::value::{PathId, PathInterner, UiValue, ValueKind};
+use crate::value::{PathId, ValueKind};
 use crate::{DataStore, PathOrigin, SurfaceEnvironment};
 
 pub(crate) mod rich_text;
@@ -238,36 +226,17 @@ fn serialize_optional_reload_span<S: serde::Serializer>(
 
 data_records! {
     /// Validated, store-independent declarations and expressions shared by mounted trees.
-    [Default] pub struct CompiledModule {
-        source: Arc<UiBlueprint>, authored_source: Option<Arc<UiBlueprint>>, sandbox: Option<Sandbox>, symbols: PathInterner,
-        templates: FxHashMap<SmolStr, Template>, base: Theme, themes: FxHashMap<SmolStr, Theme>,
-        visible: Arc<[FxHashSet<u32>]>, named_templates: FxHashMap<(u32, SmolStr), SmolStr>,
-        entry_template_spellings: FxHashMap<usize, SmolStr>,
-        theme_declarations: FxHashMap<Span, SmolStr>, theme_references: FxHashMap<Span, Arc<[SmolStr]>>,
-        sites: Option<instances::AuthoredSites>,
-        keymaps: Vec<keymap::AuthoredKeyBinding>,
-        color_schemes: [Option<SmolStr>; 2], high_contrast: Option<SmolStr>, anchors: bool,
-        local: FxHashSet<SmolStr>, definitions: Vec<instances::Definition>,
-        externs: FxHashMap<SmolStr, (Extern, Span)>, actions: FxHashSet<SmolStr>, custom_tags: Vec<CustomTagSpec>,
-        expressions: FxHashMap<(ExprMode, SmolStr, Span), Expr>,
-        path_kinds: FxHashMap<SmolStr, ValueKind>,
-        extern_aliases: FxHashMap<(u32, SmolStr), SmolStr>,
-        parts: parts::PublicParts,
-        attachments: attachments::Topology,
+    [Clone, Default] pub struct CompiledModule {
+        source: Arc<UiBlueprint>,
+        sandbox: Option<Sandbox>,
+        custom_tags: Vec<CustomTagSpec>,
         type_tables: Arc<crate::lowering::types::TypeGraph>,
-        virtual_sites: virtual_adapter::VirtualSites,
-        action_signatures: FxHashMap<SmolStr, crate::action_wire::ActionSignature>,
-        manifest: manifest::ManifestGraph,
-        choreography: choreography::Compiled,
-        has_compositing: bool,
         bundle: Option<crate::runtime::FretBundle>,
         bundle_entries: std::collections::BTreeMap<SmolStr, Span>,
         bundle_bindings: Option<BundleHostBindings>,
         bundle_row_templates: FxHashMap<(u16, u32), BTreeMap<SmolStr, SmolStr>>,
         internal_row_entries: FxHashSet<SmolStr>,
     }
-    [] enum Template { Source(usize), Checking, Compiled(usize) }
-    [Clone, Copy, PartialEq, Eq, Hash] enum ExprMode { Target, Value }
 }
 
 data_records! {
@@ -352,11 +321,6 @@ data_records! {
 }
 
 data_records! {
-    [Clone] enum PropertyValue { Literal(UiValue), Bound(BindingExpr), Declaration(Arc<[Entry]>, Effect), }
-    [PartialEq, Eq, Hash, Clone] struct Identity {
-        group: SmolStr, key: SmolStr, ordinal: Option<usize>, key_kind: IdentityKeyKind,
-    }
-    [PartialEq, Eq, Hash, Clone, Copy] enum IdentityKeyKind { Derived, Text, Signed, Unsigned }
     /// Source-level properties and widget parts for an authored tag.
     #[non_exhaustive]
     [Clone, Copy] pub struct TagSpec {
@@ -418,33 +382,6 @@ data_records! {
         /// Host-owned child attached outside the declared blueprint structure.
         pub child: NodeId
     }
-    [] struct Desired {
-        node: MountedNode, seeds: Vec<Option<UiValue>>, children: Vec<Self>, positional: bool,
-        conditional_children: bool, controller_children_mounted: Option<bool>,
-        publication_anchor: std::sync::OnceLock<ControllerAnchor>,
-        link_scope: usize, public_key: Option<SmolStr>, has_links: bool,
-        visual: Option<semantics::VisualLink>,
-        attachment_endpoint: Option<Box<attachments::Endpoint>>,
-        portal_endpoint: Option<Box<portal::Endpoint>>,
-        handlers: Option<Box<[events::Handler]>>, instance: Option<InstanceId>,
-        virtual_viewport: Option<virtual_adapter::ViewportOwner>,
-        virtual_row: Option<Box<virtual_adapter::VirtualRow>>,
-        choreography_site: Option<choreography::Site>,
-    }
-    [] struct MountedNode {
-        identity: Identity, owner: Option<InstanceId>, tag: SmolStr, span: Span, props: Vec<Property>,
-        input_role: Option<SmolStr>,
-        focus_request: Option<Box<crate::store::EffectRead>>,
-        style: NodeStyleState,
-        active: Vec<Property>, effects: Option<Box<Effects>>,
-        text_edit: Option<TextEditConfig>, text_selectable: bool, max_string_bytes: Option<usize>, writes: WriteBindings, host_container: bool,
-        button_container: bool, presence: Option<PresenceProperties>,
-        controller_outputs: Box<[(SmolStr, PathId)]>,
-    }
-    [Clone, Copy, PartialEq, Eq] struct PresenceProperties { primary: &'static str, default: Option<&'static str>, }
-    [Clone, Default, PartialEq] struct NodeStyleState {
-        theme: theme_scope::ThemeScope, handle: Option<SmolStr>, part: Option<SmolStr>,
-    }
     /// Configures instance-local state without mutating the compiled module.
     [Default] pub struct MountOptions {
         /// An optional local namespace. A unique namespace is generated by default.
@@ -463,127 +400,17 @@ data_records! {
     }
 }
 
-/// Canonical host path values pinned by a caller for the lifetime of a mount.
-#[derive(Debug, Default)]
-pub struct PinnedConstants(BTreeMap<SmolStr, UiValue>);
-
-impl<S: Into<SmolStr>> FromIterator<(S, UiValue)> for PinnedConstants {
-    fn from_iter<T: IntoIterator<Item = (S, UiValue)>>(values: T) -> Self {
-        Self(
-            values
-                .into_iter()
-                .map(|(path, value)| (path.into(), value))
-                .collect(),
-        )
-    }
-}
-
-/// A host wire contract and compatibility values for its removed read-only paths.
-#[derive(Debug)]
-pub struct SchemaCompatPolicy {
-    host: Arc<CompiledModule>,
-    deprecated: FxHashSet<SmolStr>,
-    defaults: BTreeMap<SmolStr, CompatDefault>,
-}
-
-#[derive(Debug)]
-enum CompatDefault {
-    Value(UiValue),
-    Fault(crate::expr::EvalFault),
-}
-
-impl SchemaCompatPolicy {
-    /// Uses the host's current linked `extern` and `action` declarations.
-    pub fn new(host: Arc<CompiledModule>) -> Self {
-        Self {
-            host,
-            deprecated: FxHashSet::default(),
-            defaults: BTreeMap::new(),
-        }
-    }
-
-    /// Applies the compatibility policy to a read-only path the host still declares.
-    pub fn with_deprecated(mut self, path: impl Into<SmolStr>) -> Self {
-        self.deprecated.insert(path.into());
-        self
-    }
-
-    /// Supplies a fallback value for a missing compatible schema path.
-    pub fn with_default(mut self, path: impl Into<SmolStr>, value: UiValue) -> Self {
-        self.defaults
-            .insert(path.into(), CompatDefault::Value(value));
-        self
-    }
-
-    /// Delivers a recoverable fault to an older mount reading a removed scalar.
-    pub fn with_fault(mut self, path: impl Into<SmolStr>, fault: crate::expr::EvalFault) -> Self {
-        self.defaults
-            .insert(path.into(), CompatDefault::Fault(fault));
-        self
-    }
-}
-
-/// Describes the fallback used by this mount for a removed or deprecated path.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SchemaCompatWarning {
-    /// Path missing from the currently admitted schema.
-    pub path: SmolStr,
-    /// Source location of the read that requires a fallback.
-    pub span: Span,
-    /// Behavior taken for the read.
-    pub fallback: SchemaCompatFallback,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Fallback used when an optional compatibility read cannot resolve its original path.
-pub enum SchemaCompatFallback {
-    /// The read yields null.
-    Null,
-    /// The read yields the explicitly configured value.
-    Value,
-    /// The fallback expression encountered an arithmetic fault.
-    Fault(crate::expr::EvalFault),
-}
-
-/// Opt-in specialization of mount admission for a host schema and pinned values.
+/// Mount configuration with host material bindings.
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct MountAdmissionOptions {
     /// Configuration used by the retained mount.
     pub mount: MountOptions,
-    /// Optional host-provided values fixed during mount admission.
-    pub pinned_constants: Option<Arc<PinnedConstants>>,
-    /// Optional compatibility policy for schema reads.
-    pub schema_compat: Option<Arc<SchemaCompatPolicy>>,
     /// Host material bindings for the compiled App.
     pub materials: Vec<crate::runtime::BundleMaterialBinding>,
 }
 
 impl MountOptions {
-    /// Freezes the supplied host constants for this mount.
-    pub fn with_pinned_constants(
-        self,
-        pins: impl Into<Arc<PinnedConstants>>,
-    ) -> MountAdmissionOptions {
-        MountAdmissionOptions {
-            mount: self,
-            pinned_constants: Some(pins.into()),
-            ..Default::default()
-        }
-    }
-
-    /// Supplies a policy for reads absent from the current schema.
-    pub fn with_schema_compat(
-        self,
-        policy: impl Into<Arc<SchemaCompatPolicy>>,
-    ) -> MountAdmissionOptions {
-        MountAdmissionOptions {
-            mount: self,
-            schema_compat: Some(policy.into()),
-            ..Default::default()
-        }
-    }
-
     /// Supplies the host's reflected `@material` bindings for this mount.
     pub fn with_materials(
         self,
@@ -598,18 +425,6 @@ impl MountOptions {
 }
 
 impl MountAdmissionOptions {
-    /// Replaces the constants considered during reload admission.
-    pub fn with_pinned_constants(mut self, pins: impl Into<Arc<PinnedConstants>>) -> Self {
-        self.pinned_constants = Some(pins.into());
-        self
-    }
-
-    /// Replaces the policy used to admit reads on reload.
-    pub fn with_schema_compat(mut self, policy: impl Into<Arc<SchemaCompatPolicy>>) -> Self {
-        self.schema_compat = Some(policy.into());
-        self
-    }
-
     /// Mounts a compiled module with this host admission configuration.
     pub fn mount(
         self,
@@ -620,21 +435,6 @@ impl MountAdmissionOptions {
     ) -> crate::blueprint::Parsed<MountedBlueprint> {
         program.mount_with_admission(tree, store, template, self)
     }
-}
-
-#[derive(Debug, PartialEq)]
-pub(crate) enum AdmittedRead {
-    Pinned(UiValue),
-    Default(UiValue),
-    Fault(crate::expr::EvalFault, ValueKind),
-}
-
-#[derive(Debug)]
-pub(crate) struct MountSchemaAdmission {
-    pins: Option<Arc<PinnedConstants>>,
-    schema: Option<Arc<SchemaCompatPolicy>>,
-    pub(crate) reads: BTreeMap<SmolStr, AdmittedRead>,
-    warnings: Vec<SchemaCompatWarning>,
 }
 
 impl MountDelta {
@@ -763,6 +563,7 @@ impl TagSpec {
         self
     }
 
+    #[cfg(feature = "source")]
     pub(super) fn qualify(mut self, package: &'static str) -> Self {
         self.package = Some(package);
         self
@@ -867,11 +668,6 @@ impl TagSpec {
             .copied()
     }
 
-    pub(crate) fn runtime_property<'a>(&self, name: &'a str) -> &'a str {
-        self.property_coercion(name)
-            .map_or(name, |spec| spec.runtime)
-    }
-
     pub(crate) fn authored_property_kind(&self, name: &str) -> Option<PropType> {
         self.property_coercion(name)
             .map(|spec| spec.conversion.source_kind())
@@ -892,15 +688,6 @@ impl TagSpec {
             .iter()
             .find(|domain| domain.port == name)
             .copied()
-    }
-
-    pub(crate) fn is_row_key_property(&self, name: &str) -> bool {
-        self.ports.iter().any(|port| {
-            (port.name == name || port.default_prop == Some(name))
-                && self
-                    .port_domain(port.name)
-                    .is_some_and(|domain| domain.row_key)
-        })
     }
 
     /// Registers properties that refer to checked template declarations.
@@ -1075,26 +862,4 @@ impl TagSpec {
         }
         self.default_semantics.map(|make| make())
     }
-}
-#[derive(Debug, Clone)]
-struct Property(SmolStr, PropertyValue, Option<Span>);
-impl PartialEq for Property {
-    fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0 && self.1 == other.1
-    }
-}
-impl PartialEq for PropertyValue {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Literal(left), Self::Literal(right)) => left == right,
-            (Self::Bound(left), Self::Bound(right)) => left == right,
-            (Self::Declaration(_, left), Self::Declaration(_, right)) => left == right,
-            _ => false,
-        }
-    }
-}
-type WriteBindings = SmallVec<[(SmolStr, WriteBinding); 1]>;
-
-accessors! {
-    pub(crate) fn is_flow(tag: &str) -> bool = matches!(tag, "if" | "else-if" | "else" | "for" | "virtual-for" | "match" | "match-arm" | "slot" | "use");
 }

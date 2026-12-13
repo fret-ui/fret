@@ -1,5 +1,6 @@
 use super::*;
 use crate::runtime::mount::BundleCandidate;
+use fret_core::NodeStyle;
 
 /// Controller integration at the two sides of mount admission.
 /// `stage` runs against journaled values. `commit` installs controller state after admission.
@@ -144,13 +145,10 @@ pub trait MountAdmission {
     );
 }
 
-pub(super) type RetainedCandidatePaths = FxHashMap<NodeId, SmallVec<[usize; 8]>>;
-
 #[doc(hidden)]
 pub struct ResidentMountCandidate<'a> {
     pub(super) mount: &'a MountedBlueprint,
     pub(super) program: &'a Arc<CompiledModule>,
-    pub(super) candidate: Option<(&'a [Desired], RetainedCandidatePaths)>,
     pub(super) bundle: Option<BundleCandidate<'a>>,
     pub(super) reloading: bool,
 }
@@ -170,10 +168,7 @@ impl ResidentMountCandidate<'_> {
     }
 
     pub fn has_tree(&self) -> bool {
-        if self.bundle.is_some_and(BundleCandidate::is_rebuilt) {
-            return true;
-        }
-        self.candidate.is_some()
+        self.bundle.is_some_and(BundleCandidate::is_rebuilt)
     }
 
     pub fn program(&self) -> &Arc<CompiledModule> {
@@ -181,26 +176,10 @@ impl ResidentMountCandidate<'_> {
     }
 
     pub fn retains(&self, node: NodeId) -> bool {
-        if let Some(bundle) = self.bundle {
-            return bundle.staged(node).is_some();
-        }
-        self.candidate.as_ref().map_or_else(
+        self.bundle.map_or_else(
             || self.mount.is_live_node(node),
-            |(_, paths)| paths.contains_key(&node),
+            |bundle| bundle.staged(node).is_some(),
         )
-    }
-
-    fn node(&self, id: NodeId) -> Option<&MountedNode> {
-        match &self.candidate {
-            Some((roots, paths)) => {
-                let (&first, rest) = paths.get(&id)?.split_first()?;
-                let desired = rest
-                    .iter()
-                    .fold(&roots[first], |node, &index| &node.children[index]);
-                Some(&desired.node)
-            }
-            None => self.mount.nodes.get(id),
-        }
     }
 
     pub fn property(
@@ -210,12 +189,8 @@ impl ResidentMountCandidate<'_> {
         id: NodeId,
         name: &str,
     ) -> Option<UiValue> {
-        if let Some(bundle) = self.bundle_view(tree) {
-            return bundle.property(store, bundle.staged(id)?, name);
-        }
-        let node = self.node(id)?;
-        let (_, Property(_, value, _)) = node.properties().rfind(|(_, prop)| prop.0 == name)?;
-        Some(value.evaluate(store, node.max_string_bytes))
+        let bundle = self.bundle_view(tree)?;
+        bundle.property(store, bundle.staged(id)?, name)
     }
 
     pub fn resolve_entry_template(&self, id: NodeId, name: &str) -> Option<&str> {
@@ -227,24 +202,18 @@ impl ResidentMountCandidate<'_> {
                 name,
             );
         }
-        if self.mount.mounted_bundle.is_some() {
-            return self.mount.resolve_entry_template(id, name);
-        }
-        resolve_row_template(self.program, self.node(id)?, name)
+        self.mount.resolve_entry_template(id, name)
     }
 
     pub fn row_themes(&self, id: NodeId, module: &CompiledModule) -> ThemeStack {
-        if let Some(bundle) = self.bundle {
-            return bundle
-                .staged(id)
-                .map_or_else(ThemeStack::new, |id| bundle.mount().row_theme_names(id));
-        }
-        if self.mount.mounted_bundle.is_some() {
-            return self.mount.row_theme_overrides(id, module);
-        }
-        self.node(id).map_or_else(ThemeStack::new, |node| {
-            self.mount.row_themes_for_scope(&node.style.theme, module)
-        })
+        self.bundle.map_or_else(
+            || self.mount.row_theme_overrides(id, module),
+            |bundle| {
+                bundle
+                    .staged(id)
+                    .map_or_else(ThemeStack::new, |id| bundle.mount().row_theme_names(id))
+            },
+        )
     }
 
     pub fn controllers<'a>(
@@ -253,34 +222,13 @@ impl ResidentMountCandidate<'_> {
         tag: &'a str,
     ) -> impl Iterator<Item = ControllerCandidate<'a>> {
         let mut pending: SmallVec<[_; 16]> = self
-            .candidate
-            .iter()
-            .flat_map(|(nodes, _)| {
-                ControllerCandidate::siblings(
-                    tree,
-                    self.mount,
-                    self.program,
-                    nodes,
-                    (Some(self.mount.root()), self.mount.root()),
-                    &[],
-                )
-                .rev()
-            })
+            .bundle_view(tree)
+            .into_iter()
+            .flat_map(|bundle| ControllerCandidate::bundle_roots(bundle, Some(self.program)).rev())
             .collect();
-        if let Some(bundle) = self.bundle_view(tree) {
-            pending.extend(ControllerCandidate::bundle_roots(bundle, Some(self.program)).rev());
-        }
         std::iter::from_fn(move || {
             while let Some(node) = pending.pop() {
-                let mounted = node.desired().is_none_or(|desired| {
-                    desired.controller_children_mounted.unwrap_or_else(|| {
-                        node.previous
-                            .is_none_or(|id| !self.mount.dormant_children.contains(&id))
-                    })
-                });
-                if mounted {
-                    pending.extend(node.children(tree, self.mount).rev());
-                }
+                pending.extend(node.children().rev());
                 if node.tag() == tag {
                     return Some(node);
                 }
@@ -302,64 +250,15 @@ impl ResidentMountCandidate<'_> {
     /// admitting a nested mount.
     pub fn effective_rtl(
         &self,
-        tree: &UiTree,
-        store: &mut DataStore,
+        _tree: &UiTree,
+        _store: &mut DataStore,
         node: &ControllerCandidate<'_>,
     ) -> bool {
-        if let CandidateSite::Bundle(bundle, id) = node.site {
-            return bundle.tree().resolved_layout_direction(id).is_rtl();
-        }
-        let fallback = store
-            .locale_direction()
-            .unwrap_or_else(|| tree.root_direction())
-            .is_rtl();
-        let mut rtl = style::inherited_rtl(tree, Some(self.mount.root()), fallback);
-        if let Some((roots, _)) = &self.candidate {
-            let mut siblings = *roots;
-            for &index in &node.path {
-                let desired = &siblings[index];
-                let node = &desired.node;
-                if let Some(Property(_, direction, _)) = node
-                    .props
-                    .iter()
-                    .rfind(|Property(name, ..)| name == "direction")
-                {
-                    rtl = match direction.evaluate(store, node.max_string_bytes).as_str() {
-                        Some("rtl") => true,
-                        Some("ltr") => false,
-                        _ => rtl,
-                    };
-                }
-                siblings = &desired.children;
-            }
-        }
-        rtl
+        node.bundle
+            .tree()
+            .resolved_layout_direction(node.id)
+            .is_rtl()
     }
-}
-
-pub(super) fn resolve_row_template<'a>(
-    program: &'a CompiledModule,
-    node: &MountedNode,
-    name: &str,
-) -> Option<&'a str> {
-    let span = node
-        .properties()
-        .rfind(|(_, Property(property, ..))| property == "row-template")
-        .and_then(|(_, Property(_, _, span))| *span)
-        .unwrap_or(node.span);
-    resolve_scoped_row_template(program, span.file_id, name)
-}
-
-fn resolve_scoped_row_template<'a>(
-    program: &'a CompiledModule,
-    file: u32,
-    name: &str,
-) -> Option<&'a str> {
-    program.scoped_entry_template_name(file, name).or_else(|| {
-        (file != 0 && name.contains("::"))
-            .then(|| program.scoped_entry_template_name(0, name))
-            .flatten()
-    })
 }
 
 pub(super) fn resolve_bundle_row_template<'a>(
@@ -409,11 +308,11 @@ fn bundle_source_span(
 
 #[doc(hidden)]
 pub struct ControllerCandidate<'a> {
-    pub(super) site: CandidateSite<'a>,
+    bundle: BundleCandidate<'a>,
+    id: NodeId,
     pub(super) previous: Option<NodeId>,
     retained_ancestor: NodeId,
     program: Option<&'a CompiledModule>,
-    pub(super) path: SmallVec<[usize; 8]>,
 }
 
 impl std::fmt::Debug for ControllerCandidate<'_> {
@@ -423,12 +322,6 @@ impl std::fmt::Debug for ControllerCandidate<'_> {
             .field("previous", &self.previous)
             .finish_non_exhaustive()
     }
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum CandidateSite<'a> {
-    Desired(&'a Desired),
-    Bundle(BundleCandidate<'a>, NodeId),
 }
 
 /// The live node assigned to a prepared controller or part in Phase B.
@@ -443,76 +336,6 @@ impl ControllerAnchor {
 }
 
 impl<'a> ControllerCandidate<'a> {
-    pub(super) fn siblings(
-        tree: &'a UiTree,
-        mount: &'a MountedBlueprint,
-        program: &'a CompiledModule,
-        nodes: &'a [Desired],
-        (parent, retained_parent): (Option<NodeId>, NodeId),
-        path: &[usize],
-    ) -> impl DoubleEndedIterator<Item = Self> + 'a + use<'a> {
-        let siblings = parent.map_or(&[][..], |parent| tree.children(parent));
-        let find_node = move |id| mount.nodes.get(id).filter(|_| mount.is_live_node(id));
-        let by_identity: Option<FxHashMap<_, _>> =
-            (nodes.len() > 16 && siblings.len() > 16).then(|| {
-                siblings
-                    .iter()
-                    .filter_map(|&id| Some((&find_node(id)?.identity, id)))
-                    .collect()
-            });
-        let parent_path = SmallVec::<[usize; 8]>::from_slice(path);
-        nodes.iter().enumerate().map(move |(index, node)| {
-            let matches = |old: &MountedNode| {
-                let next = &node.node;
-                if old.identity != next.identity || old.owner != next.owner {
-                    return false;
-                }
-                if old.tag == next.tag {
-                    return true;
-                }
-                // Traverse retained wrappers after a retag. Matching controller tags
-                // also protects the state read through `previous()` during preparation.
-                old.tag != "host_slot"
-                    && (mount.program.custom_tag(&old.tag).is_none()
-                        || program.custom_tag(&next.tag).is_none())
-                    && (next.identity.key_kind != crate::patch::IdentityKeyKind::Derived
-                        || old
-                            .style
-                            .handle
-                            .as_ref()
-                            .zip(next.style.handle.as_ref())
-                            .is_none_or(|(old, next)| old == next))
-            };
-            let previous = if let Some(by_identity) = &by_identity {
-                by_identity
-                    .get(&node.node.identity)
-                    .copied()
-                    .filter(|&id| find_node(id).is_some_and(matches))
-            } else {
-                siblings
-                    .iter()
-                    .copied()
-                    .find(|&id| find_node(id).is_some_and(matches))
-            };
-            let mut path = parent_path.clone();
-            path.push(index);
-            Self {
-                site: CandidateSite::Desired(node),
-                previous,
-                retained_ancestor: previous.unwrap_or(retained_parent),
-                program: Some(program),
-                path,
-            }
-        })
-    }
-
-    pub(super) fn desired(&self) -> Option<&'a Desired> {
-        match self.site {
-            CandidateSite::Desired(node) => Some(node),
-            CandidateSite::Bundle(..) => None,
-        }
-    }
-
     pub(super) fn bundle_roots(
         bundle: BundleCandidate<'a>,
         program: Option<&'a CompiledModule>,
@@ -539,27 +362,21 @@ impl<'a> ControllerCandidate<'a> {
             .map(move |&id| {
                 let previous = bundle.previous(id);
                 Self {
-                    site: CandidateSite::Bundle(bundle, id),
+                    bundle,
+                    id,
                     previous,
                     retained_ancestor: previous.unwrap_or(retained_parent),
                     program,
-                    path: SmallVec::new(),
                 }
             })
     }
 
     pub fn tag(&self) -> &str {
-        match self.site {
-            CandidateSite::Desired(node) => &node.node.tag,
-            CandidateSite::Bundle(bundle, id) => bundle.mount().tag(id).expect("staged node"),
-        }
+        self.bundle.mount().tag(self.id).unwrap_or_default()
     }
 
     pub fn key(&self) -> Option<&str> {
-        match self.site {
-            CandidateSite::Desired(node) => node.public_key.as_deref(),
-            CandidateSite::Bundle(bundle, id) => bundle.tree().key(id),
-        }
+        self.bundle.tree().key(self.id)
     }
 
     pub fn is_part(&self, part: &str) -> bool {
@@ -567,35 +384,25 @@ impl<'a> ControllerCandidate<'a> {
     }
 
     fn part(&self) -> Option<&str> {
-        match self.site {
-            CandidateSite::Desired(node) => node.node.style.part.as_deref(),
-            CandidateSite::Bundle(bundle, id) => bundle.mount().part(id),
-        }
+        self.bundle.mount().part(self.id)
     }
 
     /// Authored parts in presentation order, stopping at nested controller and host boundaries.
     pub fn owned_parts<'b>(
         &'b self,
-        tree: &'a UiTree,
-        mount: &'a MountedBlueprint,
+        _tree: &'a UiTree,
+        _mount: &'a MountedBlueprint,
     ) -> impl Iterator<Item = Self> + 'b {
-        self.parts(Some((tree, mount)))
+        self.bundle_parts()
     }
 
     #[doc(hidden)]
     pub fn bundle_parts(&self) -> impl Iterator<Item = Self> + '_ {
-        self.parts(None)
-    }
-
-    fn parts(
-        &self,
-        source: Option<(&'a UiTree, &'a MountedBlueprint)>,
-    ) -> impl Iterator<Item = Self> + '_ {
-        let mut pending: SmallVec<[_; 8]> = self.children_in(source).rev().collect();
+        let mut pending: SmallVec<[_; 8]> = self.children().rev().collect();
         std::iter::from_fn(move || {
             while let Some(part) = pending.pop() {
                 if part.tag() != "host_slot" && !part.is_part_boundary() {
-                    pending.extend(part.children_in(source).rev());
+                    pending.extend(part.children().rev());
                 }
                 if part.part().is_some() {
                     return Some(part);
@@ -606,72 +413,21 @@ impl<'a> ControllerCandidate<'a> {
     }
 
     fn is_part_boundary(&self) -> bool {
-        if let CandidateSite::Bundle(bundle, _) = self.site {
-            return bundle
-                .mount()
-                .registered_tags()
-                .iter()
-                .any(|tag| tag.tag == self.tag() && tag.is_part_boundary());
-        }
-        self.source_program()
-            .custom_tag(self.tag())
-            .is_some_and(|tag| tag.is_part_boundary())
+        self.bundle
+            .mount()
+            .registered_tags()
+            .iter()
+            .any(|tag| tag.tag == self.tag() && tag.is_part_boundary())
     }
 
-    pub(super) fn source_program(&self) -> &'a CompiledModule {
-        self.program.expect("source candidate program")
-    }
-
-    pub(super) fn children(
-        &self,
-        tree: &'a UiTree,
-        mount: &'a MountedBlueprint,
-    ) -> impl DoubleEndedIterator<Item = Self> + 'a + use<'a> {
-        self.children_in(Some((tree, mount)))
-    }
-
-    fn children_in(
-        &self,
-        source: Option<(&'a UiTree, &'a MountedBlueprint)>,
-    ) -> impl DoubleEndedIterator<Item = Self> + 'a + use<'a> {
-        let desired = self
-            .desired()
-            .zip(source)
-            .map(|(node, (tree, mount))| {
-                Self::siblings(
-                    tree,
-                    mount,
-                    self.source_program(),
-                    &node.children,
-                    (self.previous, self.retained_ancestor),
-                    &self.path,
-                )
-            })
-            .into_iter()
-            .flatten();
-        desired.chain(
-            match self.site {
-                CandidateSite::Bundle(bundle, id) => Some(Self::bundle_children(
-                    bundle,
-                    self.program,
-                    id,
-                    self.retained_ancestor,
-                )),
-                CandidateSite::Desired(_) => None,
-            }
-            .into_iter()
-            .flatten(),
-        )
+    fn children(&self) -> impl DoubleEndedIterator<Item = Self> + 'a + use<'a> {
+        Self::bundle_children(self.bundle, self.program, self.id, self.retained_ancestor)
     }
 
     pub fn span(&self) -> Span {
-        match self.site {
-            CandidateSite::Desired(node) => node.node.span,
-            CandidateSite::Bundle(bundle, id) => self
-                .program
-                .and_then(|program| bundle_source_span(program, bundle.mount(), id))
-                .unwrap_or_default(),
-        }
+        self.program
+            .and_then(|program| bundle_source_span(program, self.bundle.mount(), self.id))
+            .unwrap_or_default()
     }
 
     pub fn previous(&self) -> Option<NodeId> {
@@ -684,49 +440,28 @@ impl<'a> ControllerCandidate<'a> {
     }
 
     pub fn anchor(&self) -> ControllerAnchor {
-        match self.site {
-            CandidateSite::Desired(node) => node
-                .publication_anchor
-                .get_or_init(Default::default)
-                .clone(),
-            CandidateSite::Bundle(bundle, id) => ControllerAnchor(bundle.anchor(id)),
-        }
+        ControllerAnchor(self.bundle.anchor(self.id))
     }
 
     pub fn is_host_container(&self) -> bool {
-        match self.site {
-            CandidateSite::Desired(node) => node.node.host_container,
-            CandidateSite::Bundle(bundle, id) => bundle.mount().is_host_container(id),
-        }
+        self.bundle.mount().is_host_container(self.id)
     }
 
     pub fn resolve_entry_template(&self, name: &str) -> Option<&str> {
-        match self.site {
-            CandidateSite::Desired(node) => {
-                resolve_row_template(self.source_program(), &node.node, name)
-            }
-            CandidateSite::Bundle(bundle, id) => {
-                resolve_bundle_row_template(self.program?, bundle.mount(), id, name)
-            }
-        }
+        resolve_bundle_row_template(self.program?, self.bundle.mount(), self.id, name)
     }
 
-    pub fn row_themes(&self, mount: &MountedBlueprint, module: &CompiledModule) -> ThemeStack {
-        match self.site {
-            CandidateSite::Desired(node) => {
-                mount.row_themes_for_scope(&node.node.style.theme, module)
-            }
-            CandidateSite::Bundle(bundle, id) => bundle.mount().row_theme_names(id),
-        }
+    pub fn row_themes(&self, _mount: &MountedBlueprint, _module: &CompiledModule) -> ThemeStack {
+        self.bundle.mount().row_theme_names(self.id)
     }
 
     /// Returns the nearest scroll viewport and its candidate height on the path to a part.
     pub fn vertical_scroll_viewport(
         &self,
         part: &Self,
-        tree: &'a UiTree,
-        mount: &'a MountedBlueprint,
-        store: &mut DataStore,
+        _tree: &'a UiTree,
+        _mount: &'a MountedBlueprint,
+        _store: &mut DataStore,
     ) -> Option<(Option<NodeId>, Option<fret_core::layout::AxisSizing>)> {
         let resolve_percent =
             |height: Option<fret_core::layout::AxisSizing>, parent: Option<&NodeStyle>| {
@@ -759,171 +494,56 @@ impl<'a> ControllerCandidate<'a> {
                 let inner = (parent_height - border - padding).max(0.0);
                 Some(AxisSizing::Fixed(Length::Px(inner * (percent / 100.0))))
             };
-        if let CandidateSite::Bundle(bundle, root) = self.site {
-            let CandidateSite::Bundle(_, part) = part.site else {
-                return None;
-            };
-            return std::iter::successors(Some(part), |&id| {
-                (id != root).then(|| bundle.tree().parent(id)).flatten()
-            })
-            .find_map(|id| {
-                let style = bundle.tree().style(id)?;
-                (style.overflow_y == fret_core::layout::Overflow::Scroll).then(|| {
-                    let parent = bundle
-                        .tree()
-                        .parent(id)
-                        .and_then(|p| bundle.tree().style(p));
-                    let raw = style.h.or_else(|| {
-                        (style.height != fret_core::layout::Length::Auto)
-                            .then_some(fret_core::layout::AxisSizing::Fixed(style.height))
-                    });
-                    (bundle.previous(id), resolve_percent(raw, parent.as_ref()))
-                })
-            });
-        }
-        let path = part.path.strip_prefix(self.path.as_slice())?;
-        let mut current = Self {
-            site: self.site,
-            previous: self.previous,
-            retained_ancestor: self.retained_ancestor,
-            program: self.program,
-            path: self.path.clone(),
-        };
-        let mut viewport = None;
-        let mut parent_style: Option<NodeStyle> = None;
-        for index in path.iter().copied().map(Some).chain([None]) {
-            let desired = current.desired()?;
-            let mut style = NodeStyle::default();
-            style.overflow_y = style::default_overflow(self.source_program(), current.tag())
-                .map(|[_, vertical]| vertical)
-                .unwrap_or_default();
-            for (_, Property(key, value, _)) in desired.node.properties() {
-                if matches!(
-                    key.as_str(),
-                    "overflow"
-                        | "overflow-y"
-                        | "height"
-                        | "h"
-                        | "border-width"
-                        | "padding"
-                        | "padding-top"
-                        | "padding-bottom"
-                        | "pad"
-                        | "pad-y"
-                ) {
-                    let value = value.evaluate(store, desired.node.max_string_bytes);
-                    style::apply_node_style_property(&mut style, key, &value);
-                }
-            }
-            if style.overflow_y == fret_core::layout::Overflow::Scroll {
+        let bundle = self.bundle;
+        let root = self.id;
+        std::iter::successors(Some(part.id), |&id| {
+            (id != root).then(|| bundle.tree().parent(id)).flatten()
+        })
+        .find_map(|id| {
+            let style = bundle.tree().style(id)?;
+            (style.overflow_y == fret_core::layout::Overflow::Scroll).then(|| {
+                let parent = bundle
+                    .tree()
+                    .parent(id)
+                    .and_then(|p| bundle.tree().style(p));
                 let raw = style.h.or_else(|| {
                     (style.height != fret_core::layout::Length::Auto)
                         .then_some(fret_core::layout::AxisSizing::Fixed(style.height))
                 });
-                viewport = Some((
-                    current.previous,
-                    resolve_percent(raw, parent_style.as_ref()),
-                ));
-            }
-            parent_style = Some(style);
-            if let Some(index) = index {
-                current = Self::siblings(
-                    tree,
-                    mount,
-                    self.source_program(),
-                    &desired.children,
-                    (current.previous, current.retained_ancestor),
-                    &current.path,
-                )
-                .nth(index)?;
-            }
-        }
-        viewport
-    }
-
-    pub fn has_output(&self, name: &str) -> bool {
-        if let CandidateSite::Bundle(bundle, id) = self.site {
-            return bundle.mount().has_controller_output(id, name);
-        }
-        self.desired().is_some_and(|node| {
-            node.node
-                .controller_outputs
-                .iter()
-                .any(|(key, _)| key == name)
+                (bundle.previous(id), resolve_percent(raw, parent.as_ref()))
+            })
         })
     }
 
+    pub fn has_output(&self, name: &str) -> bool {
+        self.bundle.mount().has_controller_output(self.id, name)
+    }
+
     pub fn write_binding(&self, name: &str) -> Option<fret_core::WriteBinding> {
-        if let CandidateSite::Bundle(bundle, id) = self.site {
-            return bundle.mount().node_write_binding(id, name);
-        }
-        self.desired()?
-            .node
-            .writes
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, write)| *write)
+        self.bundle.mount().node_write_binding(self.id, name)
     }
 
     pub fn read_binding(&self, name: &str) -> Option<&BindingExpr> {
-        if let CandidateSite::Bundle(bundle, id) = self.site {
-            return bundle.mount().read_binding(id, name);
-        }
-        match self
-            .desired()?
-            .node
-            .properties()
-            .rfind(|(_, Property(key, ..))| key == name)?
-            .1
-        {
-            Property(_, PropertyValue::Bound(binding), _) => Some(binding),
-            _ => None,
-        }
+        self.bundle.mount().read_binding(self.id, name)
     }
 
     pub fn property_is_bound(&self, name: &str) -> bool {
-        if let CandidateSite::Bundle(bundle, id) = self.site {
-            return bundle.mount().property_is_bound(id, name);
-        }
-        self.read_binding(name).is_some()
+        self.bundle.mount().property_is_bound(self.id, name)
     }
 
     pub fn evaluated_properties(&self, store: &mut DataStore) -> SmallVec<[(&str, UiValue); 16]> {
-        if let CandidateSite::Bundle(bundle, id) = self.site {
-            return bundle.evaluated_properties(store, id);
-        }
-        let Some(node) = self.desired() else {
-            return SmallVec::new();
-        };
-        node.node
-            .properties()
-            .map(|(_, Property(key, value, _))| {
-                (
-                    key.as_str(),
-                    value.evaluate(store, node.node.max_string_bytes),
-                )
-            })
-            .collect()
+        self.bundle.evaluated_properties(store, self.id)
     }
 
     pub fn property(&self, store: &mut DataStore, name: &str) -> Option<UiValue> {
-        if let CandidateSite::Bundle(bundle, id) = self.site {
-            return bundle.property(store, id, name);
-        }
-        let node = &self.desired()?.node;
-        let (_, Property(_, value, _)) = node
-            .properties()
-            .rfind(|(_, Property(key, ..))| key == name)?;
-        Some(value.evaluate(store, node.max_string_bytes))
+        self.bundle.property(store, self.id, name)
     }
 }
 
 #[doc(hidden)]
 pub struct ControllerProjections<'a> {
-    pub(super) site: CandidateSite<'a>,
-    pub(super) outputs: &'a mut SmallVec<[(PathId, UiValue); 4]>,
-    pub(super) overrides: &'a mut FxHashMap<SmallVec<[usize; 8]>, bool>,
-    pub(super) path: &'a [usize],
+    bundle: BundleCandidate<'a>,
+    id: NodeId,
     pub(super) bundle_overrides: &'a mut FxHashMap<u64, bool>,
     pub(super) bundle_outputs: &'a mut SmallVec<[(NodeId, SmolStr, UiValue); 4]>,
 }
@@ -931,63 +551,42 @@ pub struct ControllerProjections<'a> {
 impl std::fmt::Debug for ControllerProjections<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ControllerProjections")
-            .field("path", &self.path)
+            .field("node", &self.id)
             .finish_non_exhaustive()
     }
 }
 
 impl ControllerProjections<'_> {
     pub fn value(&mut self, name: &str, value: UiValue) {
-        if let CandidateSite::Bundle(bundle, id) = self.site {
-            if bundle.mount().has_controller_output(id, name) {
-                self.bundle_outputs.push((id, name.into(), value));
-            }
-            return;
-        }
-        if let CandidateSite::Desired(node) = self.site
-            && let Some((_, path)) = node
-                .node
-                .controller_outputs
-                .iter()
-                .find(|(key, _)| key == name)
-        {
-            self.outputs.push((*path, value));
+        if self.bundle.mount().has_controller_output(self.id, name) {
+            self.bundle_outputs.push((self.id, name.into(), value));
         }
     }
 
     pub fn children_mounted(&mut self, mounted: bool) {
-        self.set_children_mounted(self.site, self.path, mounted, false);
+        self.set_children_mounted(self.bundle, self.id, mounted, false);
     }
 
     /// Releases a previous owner's override unless the current owner staged a decision.
     pub fn children_mounted_if_unset(&mut self, mounted: bool) {
-        self.set_children_mounted(self.site, self.path, mounted, true);
+        self.set_children_mounted(self.bundle, self.id, mounted, true);
     }
 
     pub fn children_mounted_for(&mut self, candidate: &ControllerCandidate<'_>, mounted: bool) {
-        self.set_children_mounted(candidate.site, &candidate.path, mounted, false);
+        self.set_children_mounted(candidate.bundle, candidate.id, mounted, false);
     }
 
     fn set_children_mounted(
         &mut self,
-        site: CandidateSite<'_>,
-        path: &[usize],
+        bundle: BundleCandidate<'_>,
+        id: NodeId,
         mounted: bool,
         if_unset: bool,
     ) {
-        if let CandidateSite::Bundle(bundle, id) = site {
-            let Some(identity) = bundle.identity(id) else {
-                return;
-            };
-            let entry = self.bundle_overrides.entry(identity);
-            if if_unset {
-                entry.or_insert(!mounted);
-            } else {
-                entry.insert_entry(!mounted);
-            }
+        let Some(identity) = bundle.identity(id) else {
             return;
-        }
-        let entry = self.overrides.entry(SmallVec::from_slice(path));
+        };
+        let entry = self.bundle_overrides.entry(identity);
         if if_unset {
             entry.or_insert(!mounted);
         } else {
@@ -1014,16 +613,14 @@ impl crate::runtime::mount::PreparedReload {
                 .rev()
                 .collect();
         while let Some(candidate) = pending.pop() {
-            pending.extend(candidate.children_in(None).rev());
-            let site = candidate.site;
+            pending.extend(candidate.children().rev());
+            let (bundle, id) = (candidate.bundle, candidate.id);
             prepare(
                 store,
                 candidate,
                 &mut ControllerProjections {
-                    site,
-                    path: &[],
-                    outputs: &mut SmallVec::new(),
-                    overrides: &mut FxHashMap::default(),
+                    bundle,
+                    id,
                     bundle_overrides: &mut overrides,
                     bundle_outputs: &mut outputs,
                 },

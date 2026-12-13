@@ -449,7 +449,6 @@ impl Hud {
         let monotonic_ns = self.tree.frame_monotonic_ns();
         let demand = HostSessionDriver::wake_demand(
             &self.tree,
-            &self.store,
             &self.controls,
             self.mounted.root(),
             monotonic_ns,

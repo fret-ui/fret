@@ -1,36 +1,22 @@
 //! Links authored value declarations before the retained compiler consumes their storage kinds.
 
+#[cfg(feature = "source")]
 use std::collections::BTreeMap;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use std::sync::Arc;
 
 use crate::{
-    BlueprintNode as Node, PropExpr, SourceSpan, UiValue,
+    SourceSpan, UiValue,
     blueprint::{Diagnostic, Parsed, SpanCheck, invalid, need},
 };
 
-use crate::{
-    ValueKind,
-    action_wire::MAX_WIRE_DEPTH,
-    expr::{EnumCase, ExprType, MatchDomain, TypedPattern},
-    patch::CustomTagSpec,
-};
+use crate::{ValueKind, action_wire::MAX_WIRE_DEPTH, patch::CustomTagSpec};
 use fret_core::layout::Length;
 use smol_str::SmolStr;
 
 mod wire;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct ContextId(pub(crate) u32);
-
-pub(crate) fn context_id(node: &Node) -> Option<ContextId> {
-    let PropExpr::Literal(UiValue::U64(value)) = node.prop("@context-id")?.value else {
-        return None;
-    };
-    Some(ContextId(u32::try_from(value).ok()?))
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 /// Opaque type identifier scoped to one linked type graph.
@@ -95,126 +81,13 @@ pub struct TypeGraph {
     nominal_qualified: FxHashMap<usize, SmolStr>,
     nominal_arguments: FxHashMap<usize, Vec<TypeId>>,
     declarations: FxHashMap<SourceSpan, TypeId>,
-    event_codecs: FxHashMap<SourceSpan, crate::action_wire::WireCodec>,
-    patterns: FxHashMap<SourceSpan, TypedPattern>,
-    match_columns: FxHashMap<SourceSpan, Vec<Option<TypeId>>>,
-    material_layouts: FxHashMap<SmolStr, crate::asset::material::MaterialLayoutDigest>,
-    controller_outputs: FxHashMap<(SourceSpan, SmolStr), TypeId>,
-    authored_spans: BTreeMap<(u32, usize), SourceSpan>,
-    context_defaults: Vec<Option<UiValue>>,
     warnings: Vec<Diagnostic>,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct LinkedType {
-    pub(crate) graph: Arc<TypeGraph>,
-    pub(crate) id: TypeId,
-}
-
-impl PartialEq for LinkedType {
-    fn eq(&self, other: &Self) -> bool {
-        self.graph.same(self.id, &other.graph, other.id)
-    }
-}
-impl Eq for LinkedType {}
-
-impl LinkedType {
-    pub(crate) fn accepts(&self, value: &UiValue) -> bool {
-        self.graph.accepts(self.id, value, 0)
-    }
-
-    pub(crate) fn storage(&self) -> (Option<ValueKind>, bool) {
-        let (name, nullable) = self.graph.storage(self.id);
-        (ValueKind::named(name), nullable)
-    }
-
-    pub(crate) fn is_row_key(&self) -> bool {
-        self.graph.types[self.graph.nonnull(self.id).0] == Type::RowKey
-    }
-
-    pub(crate) fn accepts_kind(&self, kind: ValueKind) -> bool {
-        self.graph.accepts_kind(self.id, kind)
-    }
-
-    pub(crate) fn accepts_list_item(&self, value: &UiValue) -> bool {
-        match self.graph.types[self.graph.nonnull(self.id).0] {
-            Type::List(item) => self.graph.accepts(item, value, 1),
-            Type::Value | Type::Scalar(_, ValueKind::List) => {
-                crate::action_wire::valid_dynamic_payload(value, 1)
-            }
-            _ => false,
-        }
-    }
-
-    pub(crate) fn field(&self, name: &str) -> Option<Self> {
-        let Type::PayloadFields(fields) = self.graph.get_type(self.id)? else {
-            return None;
-        };
-        let &(_, id) = fields.iter().find(|(field, _)| field == name)?;
-        Some(Self {
-            graph: Arc::clone(&self.graph),
-            id,
-        })
-    }
-
-    pub(crate) fn contains_node_ref(&self) -> bool {
-        let mut pending = vec![self.id];
-        let mut seen = FxHashSet::default();
-        while let Some(id) = pending.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            match &self.graph.types[id.0] {
-                Type::NodeRef => return true,
-                Type::List(item)
-                | Type::Map(item)
-                | Type::Nullable(item)
-                | Type::Consensus(item) => {
-                    pending.push(*item);
-                }
-                Type::Nominal(index) => pending.extend(member_types(&self.graph.nominal[*index].1)),
-                Type::Tuple(items) => pending.extend(items.iter().copied()),
-                Type::PayloadFields(fields) | Type::Record(fields) => {
-                    pending.extend(fields.iter().map(|(_, ty)| *ty))
-                }
-                _ => {}
-            }
-        }
-        false
-    }
-
-    pub(crate) fn contains_nominal(&self) -> bool {
-        self.graph
-            .type_contains(self.id, |ty| matches!(ty, Type::Nominal(_)))
-    }
 }
 
 impl TypeGraph {
     /// Non-fatal source diagnostics emitted while linking this module.
     pub fn warnings(&self) -> &[Diagnostic] {
         &self.warnings
-    }
-
-    pub(crate) fn authored_span(&self, span: SourceSpan) -> SourceSpan {
-        if let Some((&(file, start), authored)) = self
-            .authored_spans
-            .range(..=(span.file_id, span.start))
-            .next_back()
-            && file == span.file_id
-        {
-            let offset = span.start - start;
-            if offset <= authored.len && span.len <= authored.len - offset {
-                return SourceSpan {
-                    start: authored.start + offset,
-                    ..span
-                };
-            }
-        }
-        span
-    }
-
-    pub(crate) fn context_default(&self, id: ContextId) -> Option<&UiValue> {
-        self.context_defaults.get(id.0 as usize)?.as_ref()
     }
 
     /// Returns the linked type of a declaration, including its source projection.
@@ -236,80 +109,6 @@ impl TypeGraph {
         Some((name, members))
     }
 
-    pub(crate) fn accepts_controller_output(
-        &self,
-        span: SourceSpan,
-        name: &str,
-        value: &UiValue,
-    ) -> bool {
-        self.controller_outputs
-            .get(&(span, name.into()))
-            .is_some_and(|&ty| self.accepts(ty, value, 0))
-    }
-
-    pub(crate) fn material_layout(
-        &self,
-        tag: &str,
-    ) -> Option<&crate::asset::material::MaterialLayoutDigest> {
-        self.material_layouts.get(tag)
-    }
-
-    pub(crate) fn event_codec(&self, span: SourceSpan) -> Option<crate::action_wire::WireCodec> {
-        self.event_codecs.get(&span).copied()
-    }
-
-    pub(crate) fn get(self: &Arc<Self>, span: SourceSpan) -> Option<LinkedType> {
-        Some(LinkedType {
-            graph: Arc::clone(self),
-            id: self.declaration_type(span)?,
-        })
-    }
-
-    pub(crate) fn pattern(&self, span: SourceSpan) -> Option<&TypedPattern> {
-        self.patterns.get(&span)
-    }
-
-    pub(crate) fn match_columns(&self, span: SourceSpan) -> &[Option<TypeId>] {
-        self.match_columns.get(&span).map_or(&[], Vec::as_slice)
-    }
-
-    pub(crate) fn stable_type_name(&self, id: TypeId) -> String {
-        let wrap = |name, inner| format!("{name}<{}>", self.stable_type_name(inner));
-        match &self.types[id.0] {
-            Type::Nominal(index) => {
-                let name = self.nominal[*index].0.split('<').next().unwrap_or_default();
-                let module = self.nominal_modules.get(index);
-                let mut name = format!("{module:?}::{name}");
-                if let Some(arguments) = self.nominal_arguments.get(index) {
-                    name.push('<');
-                    name.push_str(
-                        &arguments
-                            .iter()
-                            .map(|&ty| self.stable_type_name(ty))
-                            .collect::<Vec<_>>()
-                            .join(","),
-                    );
-                    name.push('>');
-                }
-                name
-            }
-            Type::List(inner) => wrap("List", *inner),
-            Type::Map(inner) => wrap("Map", *inner),
-            Type::Consensus(inner) => wrap("Consensus", *inner),
-            Type::Action(Some(inner)) => wrap("Action", *inner),
-            Type::Nullable(inner) => format!("{}?", self.stable_type_name(*inner)),
-            Type::Tuple(items) => format!(
-                "({})",
-                items
-                    .iter()
-                    .map(|&ty| self.stable_type_name(ty))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            _ => self.type_spelling(id).unwrap_or_default(),
-        }
-    }
-
     pub(crate) fn nonnull(&self, id: TypeId) -> TypeId {
         match self.types[id.0] {
             Type::Nullable(inner) => inner,
@@ -321,182 +120,9 @@ impl TypeGraph {
         matches!(&self.types[self.nonnull(id).0], Type::Scalar(name, _) if name.starts_with(TYPE_PARAMETER))
     }
 
-    pub(crate) fn member_type(&self, id: TypeId, field: &str) -> Option<TypeId> {
-        match &self.types[id.0] {
-            Type::Nominal(index) => match &self.nominal[*index].1 {
-                Members::Struct(fields) => fields
-                    .iter()
-                    .find_map(|(name, ty, _)| (name == field).then_some(*ty)),
-                _ => None,
-            },
-            Type::Record(fields) | Type::PayloadFields(fields) => fields
-                .iter()
-                .find_map(|(name, ty)| (name == field).then_some(*ty)),
-            _ => None,
-        }
-    }
-
-    fn type_contains(&self, id: TypeId, predicate: impl Fn(&Type) -> bool) -> bool {
-        let mut pending = vec![id];
-        let mut seen = FxHashSet::default();
-        while let Some(id) = pending.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            let ty = &self.types[id.0];
-            if predicate(ty) {
-                return true;
-            }
-            match ty {
-                Type::List(inner)
-                | Type::Map(inner)
-                | Type::Nullable(inner)
-                | Type::Consensus(inner) => {
-                    pending.push(*inner);
-                }
-                Type::Nominal(index) => {
-                    pending.extend(member_types(&self.nominal[*index].1));
-                    pending.extend(
-                        self.nominal_arguments
-                            .get(index)
-                            .into_iter()
-                            .flatten()
-                            .copied(),
-                    );
-                }
-                Type::Tuple(items) => pending.extend(items.iter().copied()),
-                Type::PayloadFields(fields) | Type::Record(fields) => {
-                    pending.extend(fields.iter().map(|(_, ty)| *ty));
-                }
-                _ => {}
-            }
-        }
-        false
-    }
-
-    fn same(&self, left: TypeId, other: &Self, right: TypeId) -> bool {
-        if std::ptr::eq(self, other) {
-            return left == right;
-        }
-        self.same_inner(left, other, right, &mut FxHashSet::default())
-    }
-
-    fn same_inner(
-        &self,
-        left: TypeId,
-        other: &Self,
-        right: TypeId,
-        visited: &mut FxHashSet<(TypeId, TypeId)>,
-    ) -> bool {
-        if !visited.insert((left, right)) {
-            return true;
-        }
-        match (&self.types[left.0], &other.types[right.0]) {
-            (Type::List(a), Type::List(b))
-            | (Type::Map(a), Type::Map(b))
-            | (Type::Nullable(a), Type::Nullable(b))
-            | (Type::Consensus(a), Type::Consensus(b))
-            | (Type::Action(Some(a)), Type::Action(Some(b))) => {
-                self.same_inner(*a, other, *b, visited)
-            }
-            (Type::Tuple(a), Type::Tuple(b)) => {
-                a.len() == b.len()
-                    && a.iter()
-                        .zip(b)
-                        .all(|(&a, &b)| self.same_inner(a, other, b, visited))
-            }
-            (Type::PayloadFields(a), Type::PayloadFields(b))
-            | (Type::Record(a), Type::Record(b)) => {
-                a.len() == b.len()
-                    && a.iter().zip(b).all(|((name, a), (other_name, b))| {
-                        name == other_name && self.same_inner(*a, other, *b, visited)
-                    })
-            }
-            (Type::Nominal(a), Type::Nominal(b)) => {
-                let (left, members) = &self.nominal[*a];
-                let (right, other_members) = &other.nominal[*b];
-                left == right
-                    && self.nominal_modules.get(a) == other.nominal_modules.get(b)
-                    && match (
-                        self.nominal_arguments.get(a),
-                        other.nominal_arguments.get(b),
-                    ) {
-                        (Some(a), Some(b)) => {
-                            a.len() == b.len()
-                                && a.iter()
-                                    .zip(b)
-                                    .all(|(&a, &b)| self.same_inner(a, other, b, visited))
-                        }
-                        (None, None) => true,
-                        _ => false,
-                    }
-                    && match (members, other_members) {
-                        (Members::Enum(a), Members::Enum(b)) => {
-                            a.len() == b.len()
-                                && a.iter().zip(b).all(|((a, ty), (b, other_ty))| {
-                                    a == b
-                                        && match (ty, other_ty) {
-                                            (Some(a), Some(b)) => {
-                                                self.same_inner(*a, other, *b, visited)
-                                            }
-                                            (None, None) => true,
-                                            _ => false,
-                                        }
-                                })
-                        }
-                        (Members::Struct(a), Members::Struct(b)) => {
-                            a.len() == b.len()
-                                && a.iter().zip(b).all(
-                                    |((a, ty, req), (b, other_ty, other_req))| {
-                                        a == b
-                                            && req == other_req
-                                            && self.same_inner(*ty, other, *other_ty, visited)
-                                    },
-                                )
-                        }
-                        (Members::Tagged(tag, a), Members::Tagged(other_tag, b)) => {
-                            tag == other_tag
-                                && a.len() == b.len()
-                                && a.iter().zip(b).all(|((name, ty), (other_name, other_ty))| {
-                                    name == other_name
-                                        && self.same_inner(*ty, other, *other_ty, visited)
-                                })
-                        }
-                        _ => false,
-                    }
-            }
-            (a, b) => a == b,
-        }
-    }
-
-    fn storage(&self, id: TypeId) -> (&'static str, bool) {
-        let id_ = self.nonnull(id);
-        let base = match &self.types[id_.0] {
-            Type::Scalar(name, _) if name.starts_with(TYPE_PARAMETER) => "any",
-            Type::Scalar(name, _) if name == "RichText" => "any",
-            Type::Scalar(_, kind) => kind.storage_name(),
-            Type::Action(_) => "action",
-            Type::Union(_) | Type::NodeRef => "string",
-            Type::List(_) | Type::Tuple(_) => "list",
-            Type::Map(_) | Type::Record(_) | Type::PayloadFields(_) => "object",
-            Type::Auto => "length",
-            Type::Size | Type::TrackSize => "any",
-            Type::Nominal(index) => match &self.nominal[*index].1 {
-                Members::Enum(cases) if cases.iter().all(|(_, payload)| payload.is_none()) => {
-                    "string"
-                }
-                Members::Enum(_) => "any",
-                Members::Struct(_) | Members::Tagged(..) => "object",
-            },
-            Type::Value | Type::RowKey | Type::Consensus(_) => "any",
-            Type::Nullable(_) => unreachable!("nullable type is normalized"),
-        };
-        (base, id != id_)
-    }
-
     pub(crate) fn case(&self, id: TypeId, name: &str) -> Option<Option<TypeId>> {
-        match &self.types[self.nonnull(id).0] {
-            Type::Nominal(index) => match &self.nominal[*index].1 {
+        match self.get_type(self.nonnull(id))? {
+            Type::Nominal(index) => match &self.nominal.get(*index)?.1 {
                 Members::Enum(cases) => cases
                     .iter()
                     .find_map(|(case, ty)| (case == name).then_some(*ty)),
@@ -564,10 +190,6 @@ impl TypeGraph {
             Type::Consensus(_) => matches!(kind, ValueKind::Str | ValueKind::Object),
             Type::Nullable(_) => false,
         }
-    }
-
-    pub(crate) fn accepts(&self, id: TypeId, value: &UiValue, depth: usize) -> bool {
-        self.accepts_value(id, value, depth, false)
     }
 
     pub(crate) fn accepts_action(&self, id: TypeId, value: &UiValue) -> bool {
@@ -732,7 +354,6 @@ struct Linker {
     graph: TypeGraph,
     interned: FxHashMap<Type, TypeId>,
     names: FxHashMap<(u32, SmolStr), (TypeId, bool)>,
-    module_scopes: Arc<[crate::asset::ModuleScope]>,
     module_names: Vec<SmolStr>,
     adapters: FxHashMap<SmolStr, crate::schema::AdapterDescriptor>,
     cells: FxHashMap<TypeId, TypeId>,
@@ -848,14 +469,11 @@ impl Linker {
     }
 
     fn nominal(&self, file: u32, name: &str) -> Option<TypeId> {
-        visible_symbol(
-            &self.names,
-            &self.module_scopes,
-            file,
-            name,
-            crate::asset::SymbolKind::Type,
-        )
-        .map(|(id, _)| *id)
+        let name = SmolStr::new(name);
+        self.names
+            .get(&(file, name.clone()))
+            .or_else(|| self.names.get(&(u32::MAX, name)))
+            .map(|(id, _)| *id)
     }
 
     fn qualify_descriptor_type(&mut self, index: usize, package: &str, name: &str) {
@@ -1004,53 +622,6 @@ pub(crate) fn bundle_types(
             linker.graph.declarations.insert(declaration.span, id);
         }
     }
-    Ok(Arc::new(linker.graph))
-}
-
-#[cfg(test)]
-pub(crate) fn fixture_types(
-    tags: &[CustomTagSpec],
-    source: &crate::UiBlueprint,
-    types: &FxHashMap<SourceSpan, SmolStr>,
-) -> Parsed<Arc<TypeGraph>> {
-    let mut linker = Linker::default();
-    link_registered_types(&mut linker, tags)?;
-    let nominal = source
-        .declarations
-        .iter()
-        .filter(|node| matches!(node.tag.as_str(), "@struct" | "@enum"))
-        .map(|node| {
-            Ok((
-                linker.reserve(node.span, node.name()?, node.exported)?,
-                node,
-            ))
-        })
-        .collect::<Parsed<Vec<_>>>()?;
-    for (index, node) in nominal {
-        let mut members = Vec::new();
-        for field in &node.children {
-            let ty = field
-                .text("@type")
-                .map(|name| linker.read_metadata(field.span, name))
-                .transpose()?;
-            members.push((SmolStr::new(field.name()?), ty));
-        }
-        linker.graph.nominal[index].1 = if node.tag == "@enum" {
-            Members::Enum(members)
-        } else {
-            Members::Struct(
-                members
-                    .into_iter()
-                    .map(|(name, ty)| (name, ty.expect("typed fixture field"), true))
-                    .collect(),
-            )
-        };
-    }
-    for (&span, spelling) in types {
-        let ty = linker.read_metadata(span, spelling)?;
-        linker.graph.declarations.insert(span, ty);
-    }
-    verify_acyclic(&linker.graph, SourceSpan::default())?;
     Ok(Arc::new(linker.graph))
 }
 
@@ -1247,15 +818,6 @@ fn link_descriptor_types<'a>(
 
 const TYPE_PARAMETER: &str = "@type-parameter:";
 
-pub(crate) const SPECIALIZED_TEMPLATE: &str = "@instance:";
-
-pub(crate) fn template_origin(name: &str) -> &str {
-    if name.starts_with(SPECIALIZED_TEMPLATE) {
-        return name.split_once('<').map_or(name, |(base, _)| base);
-    }
-    name
-}
-
 fn canonical_module_name(module: &str) -> String {
     use std::fmt::Write as _;
 
@@ -1279,69 +841,6 @@ fn canonical_module_name(module: &str) -> String {
         .join("::")
 }
 
-impl TypeGraph {
-    fn type_spelling(&self, id: TypeId) -> Option<String> {
-        match &self.types[id.0] {
-            Type::Nullable(inner) => Some(format!("{}?", self.type_spelling(*inner)?)),
-            Type::Scalar(name, _) => Some(name.to_string()),
-            Type::Size => Some("Size".into()),
-            Type::TrackSize => Some("TrackSize".into()),
-            Type::List(inner) => Some(format!("List<{}>", self.type_spelling(*inner)?)),
-            Type::Tuple(items) => {
-                let items = items
-                    .iter()
-                    .map(|&ty| self.type_spelling(ty))
-                    .collect::<Option<Vec<_>>>()?;
-                let comma = if items.len() == 1 { "," } else { "" };
-                Some(format!("({}{comma})", items.join(", ")))
-            }
-            Type::Map(inner) => Some(format!("Map<{}>", self.type_spelling(*inner)?)),
-            Type::Consensus(inner) => Some(format!("Consensus<{}>", self.type_spelling(*inner)?)),
-            Type::Action(Some(inner)) => Some(format!("Action<{}>", self.type_spelling(*inner)?)),
-            Type::Action(None) => Some("Action".into()),
-            Type::Value => Some("Value".into()),
-            Type::RowKey => Some("RowKey".into()),
-            Type::NodeRef => Some("NodeRef".into()),
-            Type::Nominal(index) if self.nominal[*index].0 == "VirtualCell" => {
-                let value = *self.nominal_arguments.get(index)?.first()?;
-                Some(format!("VirtualCell<{}>", self.type_spelling(value)?))
-            }
-            Type::Nominal(index) => Some(self.nominal[*index].0.to_string()),
-            Type::Union(values) => Some(
-                values
-                    .iter()
-                    .map(|value| {
-                        let mut text = String::from("\"");
-                        for ch in value.chars() {
-                            match ch {
-                                '\'' => text.push(ch),
-                                ch if ch.is_ascii_control() => text.extend(ch.escape_unicode()),
-                                ch => text.extend(ch.escape_default()),
-                            }
-                        }
-                        text.push('"');
-                        text
-                    })
-                    .collect::<Vec<_>>()
-                    .join("|"),
-            ),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn expr_type(&self, id: TypeId) -> Option<ExprType> {
-        let base = self.nonnull(id);
-        let (kind, nullable) = self.storage(id);
-        let kind = match self.types[base.0] {
-            Type::Auto => return Some(ExprType::auto(nullable)),
-            Type::Size => return Some(ExprType::size(nullable)),
-            Type::TrackSize => ValueKind::Str,
-            _ => ValueKind::named(kind)?,
-        };
-        Some(ExprType::new(kind, nullable))
-    }
-}
-
 impl Linker {
     fn descriptor_fields(
         &mut self,
@@ -1362,62 +861,4 @@ impl Linker {
             .collect::<Parsed<_>>()?;
         Ok(self.intern(Type::PayloadFields(fields)))
     }
-}
-
-impl TypeGraph {
-    pub(crate) fn choreography_domain(&self, span: SourceSpan) -> Option<MatchDomain> {
-        let id = *self.declarations.get(&span)?;
-        let (name, Members::Enum(cases)) = self.nominal_type(self.nonnull(id))? else {
-            return None;
-        };
-        Some(MatchDomain::Enum {
-            name: name.into(),
-            cases: cases
-                .iter()
-                .map(|(name, ty)| EnumCase {
-                    name: name.clone(),
-                    payload: ty.map(|ty| {
-                        self.expr_type(ty)
-                            .unwrap_or(ExprType::new(ValueKind::Object, false))
-                    }),
-                })
-                .collect(),
-            nullable: self.nonnull(id) != id,
-        })
-    }
-}
-
-/// Collects retained handles in a lexical block, including handles under structural branches.
-pub(crate) fn block_handles(nodes: &[Node]) -> Vec<(&Node, bool)> {
-    let mut pending =
-        smallvec::SmallVec::<[_; 8]>::from_iter(nodes.iter().rev().map(|node| (node, false)));
-    let mut handles = Vec::new();
-    while let Some((node, conditional)) = pending.pop() {
-        if node.text("@handle").is_some() {
-            handles.push((node, conditional));
-        }
-        if matches!(
-            node.tag.as_str(),
-            "if" | "else-if" | "else" | "match" | "match-arm"
-        ) {
-            pending.extend(node.children.iter().rev().map(|child| (child, true)));
-        }
-    }
-    handles
-}
-
-fn visible_symbol<'a, T>(
-    symbols: &'a FxHashMap<(u32, SmolStr), (T, bool)>,
-    scopes: &[crate::asset::ModuleScope],
-    file: u32,
-    name: &str,
-    kind: crate::asset::SymbolKind,
-) -> Option<&'a (T, bool)> {
-    symbols
-        .get(&(file, name.into()))
-        .or_else(|| {
-            let symbol = scopes.get(file as usize)?.resolve(kind, name)?;
-            symbols.get(&(symbol.span.file_id, symbol.name.clone()))
-        })
-        .or_else(|| symbols.get(&(u32::MAX, name.into())))
 }

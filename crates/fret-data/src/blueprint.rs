@@ -1,4 +1,9 @@
-//! Lowered blueprints and source provenance for declarative `.fret` assets.
+//! Blueprint declarations and source provenance for declarative `.fret` assets.
+
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 mod diagnostics;
 mod source;
@@ -37,21 +42,15 @@ impl Default for ParseLimits {
 }
 
 use crate::{
-    asset::{
-        AssetDependency, AssetRef, AssetUri, ModuleScope, PackageRoots, TokenLinks, Visibility,
-    },
+    asset::{AssetDependency, PackageRoots, Visibility},
     expr::{LocalizationProfile, VectorChannel},
     macros::{accessors, data_records},
-    schema::PropSchema,
-    value::{PathOrigin, UiValue, is_asset_path, is_system_token, token_path},
+    value::{UiValue, is_system_token},
 };
 use PropExpr::*;
 use UiValue as V;
+use fret_core::layout::{Length, SafeEdge};
 pub use fret_core::semantics::SourceSpan;
-use fret_core::{
-    CommitPolicy,
-    layout::{Length, SafeEdge},
-};
 use fret_render::Color;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -67,31 +66,25 @@ pub(crate) struct SourceSpanWire {
 }
 
 data_records! {
-    /// One property or positional argument in the lowered blueprint.
+    /// A named value or positional argument with its source location.
     [Clone, PartialEq, Serialize, Deserialize] pub struct BlueprintEntry {
         /// Property name, or `None` for a positional argument.
         pub name: Option<SmolStr>,
-        /// Lowered value or binding of the entry.
+        /// The fixed value of the entry.
         pub value: PropExpr,
-        /// Lowered annotation attached to the entry, when present.
-        pub annotation: Option<SmolStr>,
         /// Location of the entry in its source module.
         #[serde(with = "SourceSpanWire")] pub span: SourceSpan,
     }
-    /// A source declaration or element in the lowered blueprint tree.
-    [Clone, Serialize, Deserialize] pub struct BlueprintNode {
-        /// Lowered node tag or declaration kind.
+    /// Metadata for a top-level source declaration.
+    [Clone, PartialEq, Serialize, Deserialize] pub struct BlueprintNode {
+        /// Declaration kind.
         pub tag: SmolStr,
         /// Properties and positional arguments in source order.
         pub entries: Arc<[BlueprintEntry]>,
-        /// Child nodes in source order.
-        pub children: Vec<BlueprintNode>,
-        /// Location of the node in its source module.
+        /// Location of the declaration in its source module.
         #[serde(with = "SourceSpanWire")] pub span: SourceSpan,
         /// Whether the declaration is exported by its module.
         pub exported: bool,
-        /// Whether the source supplied a block, including an empty block.
-        pub has_block: bool,
     }
     /// Lowered declarations and their source provenance before mounting.
     [Clone, PartialEq, Default] pub struct UiBlueprint {
@@ -105,10 +98,6 @@ data_records! {
         pub package_roots: PackageRoots,
         /// Host-supplied localization profiles indexed by the declaring file's projection ID.
         pub localization: FxHashMap<u32, Arc<LocalizationProfile>>,
-        pub(crate) module_scopes: Arc<[ModuleScope]>,
-        pub(crate) token_links: Arc<TokenLinks>,
-        #[cfg(test)]
-        pub(crate) fixture_bindings: Option<Box<crate::patch::test_support::FixtureBindings>>,
         #[cfg(feature = "source")]
         pub(crate) load_config: Arc<crate::asset::LoadProvenance>,
         #[cfg(feature = "source")]
@@ -142,38 +131,10 @@ data_records! {
         /// Host seat roles declared by reachable templates and retained sites.
         pub input_roles: Vec<ManifestEntry>,
     }
-    /// Lowered value or binding of an authored entry.
+    /// Value metadata retained for the authoring tools.
     [Clone, PartialEq, Serialize, Deserialize] pub enum PropExpr {
         /// A fixed runtime value.
         Literal(UiValue),
-        /// A writable path supplied by the author.
-        WriteTarget(SmolStr),
-        /// A token reference resolved in the source scope.
-        Token(SmolStr),
-        /// An asset reference resolved against the source module.
-        Asset(AssetRef),
-        /// An expression to be evaluated by the binding runtime.
-        Expression(SmolStr),
-    }
-}
-
-impl PartialEq for BlueprintNode {
-    fn eq(&self, other: &Self) -> bool {
-        let mut pending = smallvec::SmallVec::<[_; 8]>::new();
-        pending.push((self, other));
-        while let Some((left, right)) = pending.pop() {
-            if left.tag != right.tag
-                || left.entries != right.entries
-                || left.span != right.span
-                || left.exported != right.exported
-                || left.has_block != right.has_block
-                || left.children.len() != right.children.len()
-            {
-                return false;
-            }
-            pending.extend(left.children.iter().zip(&right.children).rev());
-        }
-        true
     }
 }
 
@@ -187,32 +148,15 @@ impl SpanCheck for SourceSpan {
 }
 impl BlueprintEntry {
     accessors! {
-        /// Returns the spelling of a fixed string or asset reference.
+        /// Returns the spelling of a fixed string.
         pub fn as_str(&self) -> Option<&str> = match &self.value {
             Literal(V::Str(text)) => Some(text),
-            Asset(uri) => Some(uri.as_str()),
             _ => None,
         };
-        pub(crate) fn literal(&self) -> Option<UiValue> = match &self.value {
-            Literal(value) => Some(value.clone()),
-            _ => self.as_str().map(|text| V::Str(text.into())),
-        };
-        pub(crate) fn field(&self) -> &str = self.name.as_deref().unwrap_or("value");
         pub(crate) fn require_text(&self, message: &'static str) -> Parsed<&str> = self.need(self.as_str(), message);
         pub(crate) fn need<T>(&self, value: Option<T>, message: &'static str) -> Parsed<T> = need(value, self.span, message);
     }
 }
-accessors! {
-    pub(crate) fn call_root_property(entry: &BlueprintEntry) -> bool =
-        entry.annotation.as_deref() == Some("@call-root");
-    pub(crate) fn use_argument(entry: &BlueprintEntry) -> Option<&str> = entry.name.as_deref()
-        .filter(|name| !call_root_property(entry) && !name.starts_with('@') && !matches!(*name, "id" | "key" | "theme" | "fallback" | "when"));
-}
-
-pub(crate) fn parameter_name(argument: &str) -> &str {
-    argument.strip_prefix("bind:").unwrap_or(argument)
-}
-
 impl BlueprintNode {
     accessors! {
         /// Source declaration visibility, including the package cap on a re-export.
@@ -231,65 +175,11 @@ impl BlueprintNode {
         pub(crate) fn args(&self) -> impl Iterator<Item = &BlueprintEntry> =
             self.entries.iter().filter(|entry| entry.name.is_none());
         pub(crate) fn text(&self, name: &str) -> Option<&str> = self.prop(name)?.as_str();
-        pub(crate) fn authored_id(&self) -> Option<&str> = match self.tag.as_str() {
-            "render-slot" | "host_slot" => self.text("@handle"),
-            _ => self.text("@handle").or_else(|| self.text("id")),
-        };
-        pub(crate) fn key(&self) -> Option<&str> = if self.tag == "host_slot" {
-            self.host_slot_key()
-        } else {
-            self.text("@site-key").or_else(|| self.text("key").filter(|_| self.tag != "for")).or_else(|| self.authored_id())
-        };
         pub(crate) fn require_arg(&self, index: usize) -> Parsed<&BlueprintEntry> = self.arg(index)
             .ok_or_else(|| invalid(self.span, format!("missing argument {}", index + 1)));
-        pub(crate) fn name(&self) -> Parsed<&str> = match self.arg(0) {
-            None if self.tag == "slot" => Ok("default"),
-            _ => self.require_arg(0)?.require_text("expected a name"),
-        };
+        pub(crate) fn name(&self) -> Parsed<&str> = self.require_arg(0)?.require_text("expected a name");
         pub(crate) fn flag(&self, name: &str) -> bool = self.prop(name)
             .is_some_and(|entry| matches!(entry.value, Literal(V::Bool(true))));
-        pub(crate) fn slot_input(&self) -> bool = self.tag == "slot" && self.has_block;
-        pub(crate) fn import_uri(&self) -> Parsed<&AssetRef> = {
-            let entry = self.require_arg(0)?;
-            match &entry.value { Asset(uri) => Ok(uri), _ => fail(entry.span, "expected an import URI") }
-        };
-        pub(crate) fn loop_inputs(&self) -> Parsed<(&BlueprintEntry, &str, &str)> = {
-            let inputs = || Some((self.prop("in")?, self.text("item")?, self.text("key")?));
-            need(inputs(), self.span, "`for` requires an item, key and source")
-        };
-    }
-
-    /// Returns the public attachment key of a `host_slot` with a non-empty string literal key.
-    pub fn host_slot_key(&self) -> Option<&str> {
-        if self.tag == "host_slot"
-            && let PropExpr::Literal(UiValue::Str(key)) = &self.prop("key")?.value
-            && !key.is_empty()
-        {
-            Some(key)
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn validate_host_slot(&self) -> Parsed<()> {
-        if self.tag != "host_slot" {
-            return Ok(());
-        }
-        let binding = self.prop("bind:key");
-        binding
-            .or_else(|| self.prop("key"))
-            .map_or(self.span, |entry| entry.span)
-            .ensure(
-                binding.is_none() && self.host_slot_key().is_some(),
-                "`host_slot` requires a non-empty literal `key`",
-            )?;
-        if let Some(id) = self.prop("id").or_else(|| self.prop("bind:id")) {
-            return fail(
-                id.span,
-                "`host_slot` uses `key` for attachment identity. Remove `id`",
-            );
-        }
-        Ok(())
     }
 }
 impl UiBlueprint {
@@ -303,12 +193,6 @@ impl UiBlueprint {
         }
     }
 
-    /// Supplies localization options for a source file or one of its projections.
-    pub fn with_localization(mut self, file_id: u32, profile: LocalizationProfile) -> Self {
-        self.localization.insert(file_id, Arc::new(profile));
-        self
-    }
-
     accessors! {
         /// Iterates over top-level declarations of the given kind.
         pub fn declarations(&self, tag: &str) -> impl Iterator<Item = &BlueprintNode> =
@@ -320,91 +204,13 @@ impl UiBlueprint {
             self.diagnostic_snapshot(file_id).map(Arc::as_ref);
         /// Returns the import namespace of the indicated source projection.
         pub fn namespace(&self, file: u32) -> &str = self.source(file).map_or("", |dep| dep.namespace.as_str());
-        pub(crate) fn asset_uri(&self, span: SourceSpan, reference: &AssetRef) -> Parsed<AssetUri> = self.source(span.file_id)
-            .map_or_else(|| self.package_roots.resolve(reference.as_str()), |source| self.package_roots.resolve_ref(&source.uri, reference))
-            .map_err(|error| invalid(span, error.to_string()));
-        pub(crate) fn qualified<'a>(&self, node: &'a BlueprintNode) -> Parsed<Cow<'a, str>> = {
-            let name = node.name()?;
-            let file = node.span.file_id;
-            Ok(if matches!(node.tag.as_str(), "state" | "computed") && !node.exported {
-                self.private_local_name(file, name).unwrap_or_else(|| self.canonical_name(file, name))
-            } else {
-                self.canonical_name(file, name)
-            })
-        };
         /// Qualifies a declaration or a reference in its source namespace.
         pub fn canonical_name<'a>(&self, file_id: u32, name: &'a str) -> Cow<'a, str> =
             qualify(self.namespace(file_id), "", name, name);
-        /// Returns the canonical `DataStore` path for a linked token, or the qualified spelling.
-        pub fn canonical_token<'a>(&self, file_id: u32, token: &'a str) -> Cow<'a, str> =
-            self.token_reference(file_id, token).map(|path| Cow::Owned(path.into_owned()))
-                .unwrap_or_else(|| self.qualified_token(file_id, token));
-        pub(crate) fn qualified_token<'a>(&self, file_id: u32, token: &'a str) -> Cow<'a, str> = token
+        /// Returns the namespace-qualified spelling of a token reference.
+        pub fn canonical_token<'a>(&self, file_id: u32, token: &'a str) -> Cow<'a, str> = token
             .strip_prefix('$').filter(|_| !is_system_token(token))
             .map_or(Cow::Borrowed(token), |name| qualify(self.namespace(file_id), "$", name, token));
-        pub(crate) fn path_name<'a>(
-            &self, file: u32, name: &'a str, is_local: impl Fn(&str) -> bool,
-        ) -> (Cow<'a, str>, PathOrigin) = {
-            if is_asset_path(name) { return (Cow::Borrowed(name), PathOrigin::Asset); }
-            if token_path(name) {
-                return (self.canonical_token(file, name), PathOrigin::Token);
-            }
-            if let Some(local) = self.local_name(file, name, is_local) {
-                (local, PathOrigin::Local)
-            } else {
-                (Cow::Borrowed(name), PathOrigin::Host)
-            }
-        };
-    }
-
-    fn private_local_name(&self, file: u32, name: &str) -> Option<Cow<'static, str>> {
-        let source = self.source(file).filter(|_| file != 0)?;
-        let projection = &source.projection;
-        let activation = projection.activation.and_then(|span| {
-            self.declarations
-                .iter()
-                .find(|node| node.span == span && node.tag == "theme")
-        });
-        let activation = activation.and_then(|theme| {
-            Some((
-                self.source(theme.span.file_id)?.uri.as_str(),
-                self.qualified(theme).ok()?,
-            ))
-        });
-        Some(Cow::Owned(format!(
-            "@local:{:?}:{:?}:{activation:?}::{name}",
-            source.uri.as_str(),
-            source.namespace
-        )))
-    }
-
-    pub(crate) fn local_name<'a>(
-        &self,
-        file: u32,
-        name: &'a str,
-        exists: impl Fn(&str) -> bool,
-    ) -> Option<Cow<'a, str>> {
-        self.private_local_name(file, name)
-            .filter(|private| exists(private))
-            .or_else(|| {
-                let qualified = self.canonical_name(file, name);
-                exists(&qualified).then_some(qualified)
-            })
-    }
-
-    /// Stable owner name for instance-local state. Imported private templates include
-    /// their source URI because several files may declare the same private name.
-    pub fn template_owner<'a>(&self, template: &'a BlueprintNode) -> Option<Cow<'a, str>> {
-        if template.tag != "template" {
-            return None;
-        }
-        let name = self.qualified(template).ok()?;
-        match self.source(template.span.file_id) {
-            Some(source) if !template.exported && source.file_id != 0 => {
-                Some(Cow::Owned(format!("{}#{name}", source.uri)))
-            }
-            _ => Some(name),
-        }
     }
 
     fn diagnostic_snapshot(&self, file_id: u32) -> Option<&Arc<SourceSnapshot>> {
@@ -445,17 +251,6 @@ accessors! {
     pub(crate) fn source_span(file_id: u32, start: usize, len: usize) -> SourceSpan = SourceSpan { file_id, start, len };
 }
 
-accessors! {
-    pub(crate) fn commit_policy(text: &str) -> Option<CommitPolicy> = match text {
-        "change" => Some(CommitPolicy::Change),
-        "blur" => Some(CommitPolicy::Blur),
-        "enter" => Some(CommitPolicy::Enter),
-        _ => None,
-    };
-}
-accessors! {
-    pub(crate) fn typed_property(name: &str) -> bool = PropSchema::lookup("", name).kind.coerces_literal();
-}
 accessors! {
     pub(crate) fn namespace_segment(text: &str) -> bool =
         !text.is_empty() && text.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_'));
@@ -525,7 +320,4 @@ impl UiBlueprint {
     ) -> Parsed<BlueprintManifest> {
         self.clone().compile(tags)?.manifest_all()
     }
-}
-accessors! {
-    pub(crate) fn path_head(path: &str) -> &str = path.split_once('.').map_or(path, |(head, _)| head);
 }

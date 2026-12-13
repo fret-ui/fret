@@ -64,10 +64,6 @@ pub enum PropType {
 }
 
 impl PropType {
-    pub(crate) fn coerces_literal(self) -> bool {
-        matches!(self, Self::Color | Self::Length | Self::Scalar)
-    }
-
     pub(crate) fn value_kind(self) -> Option<ValueKind> {
         match self {
             Self::Bool => Some(ValueKind::Bool),
@@ -244,19 +240,6 @@ impl PropertyCoercion {
             Self::LengthPxToF64 => "Length",
         }
     }
-
-    pub(crate) fn convert(self, value: &crate::UiValue) -> Option<crate::UiValue> {
-        use crate::UiValue;
-        use fret_core::layout::Length;
-        let number = match (self, value) {
-            (_, UiValue::Null) => return Some(UiValue::Null),
-            (Self::LengthPxToF64, UiValue::Length(Length::Px(value))) => f64::from(*value),
-            (_, UiValue::I64(value)) => *value as f64,
-            (_, UiValue::F64(value)) => *value,
-            _ => return None,
-        };
-        (number.is_finite() && number >= 0.0).then_some(UiValue::F64(number))
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -343,24 +326,6 @@ pub enum VirtualSourcePolicy {
         /// Property defining the rows of the inline source.
         rows: &'static str,
     },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FocusScopePolicy {
-    Remember,
-    Trap,
-    Roving,
-}
-
-impl FocusScopePolicy {
-    pub(crate) fn named(name: &str) -> Option<Self> {
-        Some(match name {
-            "remember" => Self::Remember,
-            "trap" => Self::Trap,
-            "roving" => Self::Roving,
-            _ => return None,
-        })
-    }
 }
 
 /// A static reset proof published by a controller registration.
@@ -942,25 +907,6 @@ pub fn property_aliases<'a>(
     .filter(move |&alias| alias != canonical && canonical_property(tag, alias) == canonical)
 }
 
-pub(crate) fn replacement_for(name: &str) -> Option<&'static str> {
-    match name {
-        "pointer-events" | "input-shield" => Some("pointer-filter"),
-        "overflow" | "overflow-x" | "overflow-y" => Some("clip-children or scroll-axis"),
-        "object-fit" => Some("fit"),
-        "isolation" => Some("isolate-layer"),
-        "tabular-nums" => Some("font-variant-numeric"),
-        "border-top-left-radius" => Some("radius-top-left"),
-        "border-top-right-radius" => Some("radius-top-right"),
-        "border-bottom-right-radius" => Some("radius-bottom-right"),
-        "border-bottom-left-radius" => Some("radius-bottom-left"),
-        "border-start-start-radius" => Some("radius-top-start"),
-        "border-start-end-radius" => Some("radius-top-end"),
-        "border-end-end-radius" => Some("radius-bottom-end"),
-        "border-end-start-radius" => Some("radius-bottom-start"),
-        _ => None,
-    }
-}
-
 pub(crate) fn is_text_tag(tag: &str) -> bool {
     matches!(
         tag,
@@ -999,62 +945,4 @@ fn edge_axis(name: &str) -> Option<bool> {
         "padding-y" | "margin-y" | "inset-y" => Some(false),
         _ => None,
     }
-}
-
-fn scalar_edges(name: &str) -> Option<(&'static str, &'static [&'static str])> {
-    let (group, sides): (_, &[_]) = match name.split('-').next()? {
-        "border" => (
-            "border-width",
-            &[
-                "border-start-width",
-                "border-end-width",
-                "border-top-width",
-                "border-bottom-width",
-                "border-left-width",
-                "border-right-width",
-            ],
-        ),
-        "radius" => (
-            "radius",
-            &[
-                "radius-top-start",
-                "radius-top-end",
-                "radius-bottom-end",
-                "radius-bottom-start",
-                "radius-top-left",
-                "radius-top-right",
-                "radius-bottom-right",
-                "radius-bottom-left",
-            ],
-        ),
-        _ => return None,
-    };
-    (name == group
-        || (group == "radius" && matches!(name, "radius-start" | "radius-end"))
-        || sides.contains(&name))
-    .then_some((group, sides))
-}
-
-/// Expands a canonical property to its longhands, with their group index and physical-clear flag.
-pub(crate) fn edge_targets(
-    name: &str,
-) -> Option<(&str, impl Iterator<Item = (usize, &'static str, bool)> + '_)> {
-    let (group, sides): (_, &[_]) = match edges(name) {
-        Some((group, sides)) => (group, sides),
-        None => scalar_edges(name)?,
-    };
-    let axis = edge_axis(name);
-    let targets = sides.iter().enumerate().filter_map(move |(index, &side)| {
-        if group == "radius" {
-            let matches = name == group
-                || name == side
-                || (name == "radius-start" && matches!(index, 0 | 3))
-                || (name == "radius-end" && matches!(index, 1 | 2));
-            return matches.then_some((index, side, false));
-        }
-        let horizontal = !matches!(index, 2 | 3);
-        let shorthand = name == group || axis == Some(horizontal);
-        (shorthand || name == side).then_some((index, side, shorthand && index >= 4))
-    });
-    Some((group, targets))
 }

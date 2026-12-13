@@ -1,7 +1,10 @@
 //! Verified ABI v1 bundles and retained, hostless mounting.
 
-#[cfg(test)]
-mod binary_runtime_tests;
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
 mod bundle;
 pub(crate) mod mount;
 mod vm;
@@ -9,5 +12,8 @@ mod vm;
 pub use bundle::{BundleError, FretBundle, ModArchive};
 pub use fret_core::behaviors::PortalSpec;
 pub(crate) use mount::ExternType;
-pub use mount::{BundleMaterialBinding, BundleMountOptions, ModMount, MountedBundle};
+pub use mount::{
+    BundleAction, BundleEntryPort, BundleExtern, BundleMaterialBinding, BundleMountOptions,
+    ModMount, MountedBundle,
+};
 pub(crate) use vm::is_portable_length;

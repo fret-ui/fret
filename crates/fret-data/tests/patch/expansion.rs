@@ -289,7 +289,6 @@ fn position_indexes_expressions_and_state_initializers_read_settled_computed_val
             for entry in Arc::make_mut(&mut node.entries) {
                 entry.span = SourceSpan::default();
             }
-            erase_locations(&mut node.children);
         }
     }
 

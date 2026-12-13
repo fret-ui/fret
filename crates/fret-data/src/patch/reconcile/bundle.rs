@@ -3,7 +3,7 @@ use super::*;
 use crate::blueprint::{SourceSnapshot, source_compile};
 use crate::patch::BundleHostBindings;
 use crate::runtime::{
-    BundleError, BundleMountOptions, FretBundle,
+    BundleAction, BundleEntryPort, BundleError, BundleMountOptions, FretBundle,
     mount::{BundleReconcile, PreparedBundleUpdate, ReconcileAdmission},
 };
 #[cfg(feature = "source")]
@@ -134,10 +134,7 @@ impl CompiledModule {
         &self,
         next: &CompiledModule,
     ) -> std::result::Result<(), BundleError> {
-        if let Some(expected) = self
-            .bundle_bindings
-            .as_ref()
-            .and_then(|bindings| bindings.host_schema_hash)
+        if let Some(expected) = self.host_schema_pin()
             && next.bundle().map(|bundle| bundle.header().binding_hash) != Some(expected)
         {
             return Err(fret_loader::LoadError::BindingOrVersionMismatch.into());
@@ -145,43 +142,59 @@ impl CompiledModule {
         Ok(())
     }
 
+    fn host_schema_pin(&self) -> Option<[u8; 16]> {
+        self.bundle_bindings.as_ref()?.host_schema_hash
+    }
+
     /// Resolves public host keys, read-only flags, and exact types from the verified App bus.
     pub fn public_bundle_externs(&self) -> Result<Vec<(&str, bool, u16)>> {
         let Some(bundle) = self.bundle() else {
             return Ok(Vec::new());
         };
+        Ok(bundle
+            .externs()
+            .map_err(|error| invalid(Span::default(), error.to_string()))?
+            .into_iter()
+            .filter(|external| !external.is_secret())
+            .map(|external| (external.name, external.is_read_only(), external.type_id))
+            .collect())
+    }
+
+    /// Reflects the verified action table with available host keys and payload types.
+    pub fn bundle_actions(&self) -> Vec<BundleAction<'_>> {
+        let Some(bundle) = self.bundle() else {
+            return Vec::new();
+        };
         let names: BTreeMap<_, _> = self
-            .bundle_binding_names("extern", |bindings| &bindings.externs)
+            .bundle_binding_names("action", |bindings| &bindings.actions)
             .into_iter()
             .map(|name| (blake3_64(name.as_bytes()), name))
             .collect();
-        if names.is_empty() {
-            return Ok(Vec::new());
+        let mut actions = bundle.actions();
+        for action in &mut actions {
+            action.name = names
+                .get(&action.descriptor.key_hash)
+                .copied()
+                .or(action.name);
+            if let Some(name) = action.name {
+                action.payload_type = self.bundle_action_type(name);
+            }
         }
-        let externs = bundle
-            .public_extern_types()
-            .map_err(|error| invalid(Span::default(), error.to_string()))?;
-        Ok(externs
-            .into_iter()
-            .filter_map(|(record, ty)| {
-                let name = *names.get(&record.key_hash)?;
-                Some((
-                    name,
-                    record.flags & fret_loader::EXTERN_FLAG_READONLY != 0,
-                    ty,
-                ))
-            })
-            .collect())
+        actions
     }
 
     /// Returns the bundle-local type of a named action payload.
     pub fn bundle_action_type(&self, name: &str) -> Option<u16> {
         #[cfg(feature = "source")]
-        if let Some(compilation) = &self.source.compilation {
-            return compilation.host_types.actions.get(name).copied();
+        if let Some(ty) = self
+            .source
+            .compilation
+            .as_ref()
+            .and_then(|source| source.host_types.actions.get(name))
+        {
+            return Some(*ty);
         }
-        let _ = name;
-        None
+        self.bundle()?.action_type(name)
     }
 
     /// Looks up the public shape of a host bus type, with authored names when available.
@@ -208,6 +221,13 @@ impl CompiledModule {
             nonnull: (ty != base).then_some(base),
             scalar,
             kind,
+            bundle,
+            base,
+            record_fields: self
+                .bundle_bindings
+                .as_ref()
+                .and_then(|bindings| bindings.record_fields.get(&base))
+                .map(Vec::as_slice),
             element: if kind == Some(NominalTypeKind::List) {
                 bundle.child_type(base, 0)
             } else {
@@ -230,7 +250,7 @@ impl CompiledModule {
         Some(view)
     }
 
-    fn bundle_binding_names(
+    pub(crate) fn bundle_binding_names(
         &self,
         tag: &'static str,
         select: impl FnOnce(&BundleHostBindings) -> &[SmolStr],
@@ -256,11 +276,41 @@ pub struct HostTypeView<'a> {
     /// Storage kind for the scalar types supported by the host editor.
     pub scalar: Option<crate::ValueKind>,
     kind: Option<NominalTypeKind>,
+    bundle: &'a FretBundle,
+    base: u16,
+    record_fields: Option<&'a [String]>,
     element: Option<u16>,
     nominal: Option<(&'a str, &'a HostMembers)>,
 }
 
 impl HostTypeView<'_> {
+    /// Shape of a nominal type from the verified TypeTable.
+    pub fn kind(&self) -> Option<NominalTypeKind> {
+        self.kind
+    }
+
+    /// Number of children or enum cases in ABI ordinal order.
+    pub fn child_count(&self) -> Option<u16> {
+        self.bundle.child_count(self.base)
+    }
+
+    /// Type for a child or the payload of an enum case. Unit cases have no payload.
+    pub fn child_type(&self, ordinal: u16) -> Option<u16> {
+        self.bundle.child_type(self.base, ordinal)
+    }
+
+    /// Explicit field or case name supplied by the authoring toolchain or host.
+    pub fn child_name(&self, ordinal: u16) -> Option<&str> {
+        self.nominal
+            .and_then(|(_, members)| members.get(ordinal as usize))
+            .map(|(name, _)| name.as_str())
+            .or_else(|| {
+                self.record_fields?
+                    .get(ordinal as usize)
+                    .map(String::as_str)
+            })
+    }
+
     /// Returns the authored nominal type name, if non-empty.
     pub fn name(&self) -> Option<&str> {
         let (name, _) = self.nominal?;
@@ -302,22 +352,26 @@ impl HostTypeView<'_> {
 }
 
 impl MountedBlueprint {
-    pub(crate) fn set_bundle_choreography_clock(
+    /// Selects the clock for future choreography edges in a live template instance.
+    #[must_use]
+    pub fn set_choreography_clock_domain(
         &self,
         tree: &UiTree,
         store: &mut DataStore,
         instance: InstanceId,
         name: &str,
         clock: fret_core::ClockDomain,
-    ) -> Option<bool> {
-        Some(self.mounted_bundle.as_ref()?.set_choreography_clock_domain(
-            tree,
-            store,
-            self.root_instance(),
-            instance,
-            name,
-            clock,
-        ))
+    ) -> bool {
+        self.mounted_bundle.as_ref().is_some_and(|mount| {
+            mount.set_choreography_clock_domain(
+                tree,
+                store,
+                self.root_instance(),
+                instance,
+                name,
+                clock,
+            )
+        })
     }
     pub(super) fn bundle_instance(&self, node: NodeId) -> Option<InstanceId> {
         self.is_live_node(node).then_some(())?;
@@ -445,7 +499,9 @@ impl MountedBlueprint {
             let presence =
                 self.publish_bundle_update(tree, &mut publication, replacement, prepared)?;
             publication.commit_publication_inputs();
-            let stats = self.flush_changes(tree, &mut publication, derived);
+            let stats = publication
+                .flush_bindings(tree, derived, Some(self.token))
+                .0;
             if let Some(settle) = settle {
                 settle(tree, &mut publication, self, &presence);
             }
@@ -588,7 +644,7 @@ impl MountedBlueprint {
                 .check_replacement_host_schema(replacement)
                 .map_err(|error| self.bundle_runtime_issue(&replacement.source, &error))?;
             if let Some(sandbox) = &replacement.sandbox {
-                sandbox.validate_module(replacement, store, &self.template)?;
+                sandbox.validate_module(replacement, store)?;
             }
             let roles = store.mount_input_roles(self.token);
             let materials: Vec<_> = mount.material_bindings().cloned().collect();
@@ -752,6 +808,24 @@ impl MountedBlueprint {
         self.bundle_projection_error.as_ref()
     }
 
+    /// The retained binary mount for runtime inspection, if still live.
+    pub fn mounted_bundle(&self) -> Option<&MountedBundle> {
+        self.mounted_bundle.as_ref()
+    }
+
+    /// The host ABI fingerprint of the mounted image, if still live.
+    pub fn host_schema_hash(&self) -> Option<[u8; 16]> {
+        self.mounted_bundle().map(MountedBundle::host_schema_hash)
+    }
+
+    /// Names and type information for the mounted entry's ABI ports.
+    pub fn reflected_entry_ports(
+        &self,
+    ) -> std::result::Result<Vec<BundleEntryPort<'_>>, BundleError> {
+        self.mounted_bundle()
+            .map_or_else(|| Ok(Vec::new()), MountedBundle::reflected_entry_ports)
+    }
+
     /// Returns the parameters, events, and outputs declared by the mounted entry component.
     pub fn entry_ports(&self) -> &[EntryPortDesc] {
         self.mounted_bundle
@@ -787,41 +861,20 @@ impl MountedBlueprint {
         replacement: Option<Arc<CompiledModule>>,
         prepared: Option<PreparedBundleUpdate>,
     ) -> Checked<SmallVec<[NodeId; 4]>> {
-        #[cfg(feature = "hot-reload")]
-        let impact = replacement
-            .as_ref()
-            .zip(prepared.as_ref().and_then(PreparedBundleUpdate::structure))
-            .map(|(next, prepared)| {
-                prepared.impact(
-                    self.mounted_bundle.as_ref().expect("mounted bundle"),
-                    |key| {
-                        self.program
-                            .source
-                            .compilation
-                            .as_ref()?
-                            .node_sources
-                            .get(key)
-                    },
-                    |key| next.source.compilation.as_ref()?.node_sources.get(key),
-                )
-            });
-        #[cfg(feature = "hot-reload")]
-        let unchanged = (replacement.is_some()
-            && prepared
-                .as_ref()
-                .and_then(PreparedBundleUpdate::structure)
-                .is_none())
-        .then(|| {
-            self.mounted_bundle
-                .as_ref()
-                .expect("mounted bundle")
-                .reload_evidence()
-                .map(|(node, evidence)| {
-                    (node, (self.source_span(node).unwrap_or_default(), evidence))
-                })
-                .collect()
+        let mount = self
+            .mounted_bundle
+            .as_mut()
+            .ok_or_else(|| invalid(Span::default(), "mount has retired"))?;
+        let impact = replacement.as_ref().map(|next| {
+            crate::runtime::mount::ReloadImpact::prepare(
+                mount,
+                prepared.as_ref(),
+                tree,
+                store,
+                |key| self.program.source.compiled_node_span(key),
+                |key| next.source.compiled_node_span(key),
+            )
         });
-        let mount = self.mounted_bundle.as_mut().expect("mounted bundle");
         let generation = mount.structure_generation();
         mount.update_input_seats(
             tree,
@@ -861,7 +914,9 @@ impl MountedBlueprint {
         store.mount_changes_mut(self.token).structural_dirty = false;
         mount.publish_sandbox_surface(store, tree, surface);
         if let Some(program) = replacement {
-            mount.refresh_source_metadata(program.bundle.as_ref().expect("source bundle"));
+            if let Some(bundle) = program.bundle() {
+                mount.refresh_source_metadata(bundle);
+            }
             self.program = program;
         }
         let presence = mount.take_presence_changes();
@@ -870,26 +925,14 @@ impl MountedBlueprint {
             mount.bind_event_input(tree, store, self.token);
             store.watch(self.token, mount.structural_paths().collect());
         }
+        if let Some(impact) = impact {
+            self.reload_impact = Some(impact.finish(mount, store));
+        }
         if changed {
             self.prune_bundle_nodes(store);
             self.track_bundle_nodes(store);
         }
         self.record_bundle_updates(store);
-        #[cfg(feature = "hot-reload")]
-        if let Some(mut impact) = impact {
-            let retained: FxHashSet<_> = impact
-                .survivors
-                .iter()
-                .filter_map(|entry| entry.current)
-                .collect();
-            impact
-                .entering
-                .extend(self.live_nodes().filter(|id| !retained.contains(id)));
-            impact.entering.sort_unstable();
-            self.reload_impact = Some(impact);
-        } else if let Some(unchanged) = unchanged {
-            self.publish_reload_impact(unchanged, &FxHashMap::default(), &FxHashSet::default());
-        }
         Ok(presence)
     }
 
@@ -1053,9 +1096,7 @@ pub(super) fn with_options<T>(
                 .bundle_binding_names("tokens", |bindings| &bindings.token_schemas),
             tags: program.custom_tags(),
             record_fields: &record_fields,
-            host_schema_hash: bindings
-                .and_then(|bindings| bindings.host_schema_hash)
-                .or(options.host_schema_hash),
+            host_schema_hash: program.host_schema_pin().or(options.host_schema_hash),
             #[cfg(feature = "source")]
             icons,
             sandbox: program

@@ -1,0 +1,29 @@
+@fret(1)
+export struct Contact { name: String, count: Int }
+struct Bounds { width: Size }
+extern readonly contact: Contact = "host.contact"
+extern enabled: Bool = "host.enabled"
+extern readonly secret credential: String = "host.credential"
+action choose(Int?) = "host.choose"
+action unused(Contact) = "host.unused"
+action fault(Bounds) = "host.fault"
+
+export component Main(limit: Int = 2, inout selected: Bool = false) {
+    event selection(name: String, count: Int)
+    out total: Int = contact.count + limit
+    state draft: String = "initial"
+    state width: Size = .fit
+    col &page {
+        frame &accent(bg: #102030)
+        text &caption(contact.name)
+        text_input &editor(value <=> draft)
+        text &obsolete("Old")
+        button &choose { on click => emit choose(contact.count) }
+        button &fault {
+            on click => {
+                let value: Bounds = { width: width }
+                emit fault(value)
+            }
+        }
+    }
+}

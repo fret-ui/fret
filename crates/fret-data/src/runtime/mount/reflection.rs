@@ -1,0 +1,314 @@
+//! Host ABI reflection using verified tables and ROM declaration records.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use fret_loader::{
+    ActionDesc, BUILTIN_TYPE_LIMIT, BundleRole, EXTERN_FLAG_CONTAINS_SECRET,
+    EXTERN_FLAG_IS_OUTER_SECRET, EXTERN_FLAG_READONLY, EntryPortDesc, EntryPortKind,
+    ExternSlotDesc, NULLABLE_TYPE_BIT, OP_LOAD_PARAM, blake3_64, is_valid_builtin_base,
+};
+use smol_str::SmolStr;
+
+use super::{BundleError, FretBundle, MountedBundle, Templates, extern_declarations, rom};
+
+/// A host extern declaration and its exact bundle-local type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BundleExtern<'a> {
+    /// Host key hash, storage layout, and access and privacy flags.
+    pub descriptor: ExternSlotDesc,
+    /// Host key stored on the ROM declaration.
+    pub name: &'a str,
+    /// Exact type ID, including nullability and secret wrappers.
+    pub type_id: u16,
+}
+
+impl BundleExtern<'_> {
+    /// Whether the declaration grants only read access.
+    pub fn is_read_only(&self) -> bool {
+        self.descriptor.flags & EXTERN_FLAG_READONLY != 0
+    }
+
+    /// Whether this slot or any of its fields contains secret data.
+    pub fn is_secret(&self) -> bool {
+        self.descriptor.flags & (EXTERN_FLAG_IS_OUTER_SECRET | EXTERN_FLAG_CONTAINS_SECRET) != 0
+    }
+
+    /// Whether a public host binding can receive authored writeback.
+    pub fn allows_writeback(&self) -> bool {
+        self.descriptor.flags == 0
+    }
+}
+
+/// A host action from the verified ABI table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BundleAction<'a> {
+    /// Host key hash, dispatch ID, and payload layout and privacy flags.
+    pub descriptor: ActionDesc,
+    /// Host key if a unique matching spelling is present in the string table.
+    pub name: Option<&'a str>,
+    /// Payload type when available. The binary ABI hash can identify built-in types.
+    /// Unit actions have no payload type.
+    pub payload_type: Option<u16>,
+}
+
+/// An entry port and the additional information available from its ROM declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleEntryPort<'a> {
+    /// Port kind, ID, type layout hash, and required and inout flags.
+    pub descriptor: EntryPortDesc,
+    /// Port name, if present in the entry's declaration.
+    pub name: Option<&'a str>,
+    /// Type ID when recoverable from the ABI hash or the entry's ROM bindings.
+    pub type_id: Option<u16>,
+    /// Event's encoded fields in payload order, with names for named fields.
+    pub event_fields: Vec<(Option<&'a str>, u16)>,
+}
+
+impl FretBundle {
+    /// Host schema fingerprint of an App. Mods use their header hash for the target package ID.
+    pub fn host_schema_hash(&self) -> Option<[u8; 16]> {
+        let header = self.header();
+        (header.role == BundleRole::App).then_some(header.binding_hash)
+    }
+
+    /// Public entry names from TemplateRom, including exported aliases.
+    pub fn entry_names(&self) -> Result<Vec<SmolStr>, BundleError> {
+        Ok(self.entries()?.into_keys().collect())
+    }
+
+    /// All extern descriptors and corresponding ROM declarations in ABI table order.
+    pub fn externs(&self) -> Result<Vec<BundleExtern<'_>>, BundleError> {
+        self.reflect_externs(&Templates::read(self)?)
+    }
+
+    fn reflect_externs(&self, rom: &Templates) -> Result<Vec<BundleExtern<'_>>, BundleError> {
+        let bus = self.host_bus().ok_or(rom::INVALID)?;
+        let declarations = extern_declarations(self, rom)?;
+        (0..bus.header.extern_count as usize)
+            .map(|index| {
+                let descriptor = bus.extern_slot(index).ok_or(rom::INVALID)?;
+                let id = u16::try_from(descriptor.slot_id).map_err(|_| rom::INVALID)?;
+                let &(name, type_id) = declarations
+                    .get(&id)
+                    .filter(|(name, _)| blake3_64(name.as_bytes()) == descriptor.key_hash)
+                    .ok_or(rom::INVALID)?;
+                Ok(BundleExtern {
+                    descriptor,
+                    name,
+                    type_id,
+                })
+            })
+            .collect()
+    }
+
+    /// All host action descriptors, with any matching spellings in the verified image.
+    pub fn actions(&self) -> Vec<BundleAction<'_>> {
+        let Some(bus) = self.host_bus() else {
+            return Vec::new();
+        };
+        if bus.header.action_count == 0 {
+            return Vec::new();
+        }
+        let mut names: BTreeMap<_, _> = (0..bus.header.action_count as usize)
+            .filter_map(|index| Some((bus.action(index)?.key_hash, None)))
+            .collect();
+        let mut ambiguous = BTreeSet::new();
+        for name in (0..self.symbol_count()).filter_map(|index| self.string(index)) {
+            let hash = blake3_64(name.as_bytes());
+            if let Some(previous) = names.get_mut(&hash)
+                && previous.replace(name).is_some_and(|before| before != name)
+            {
+                ambiguous.insert(hash);
+            }
+        }
+        (0..bus.header.action_count as usize)
+            .filter_map(|index| {
+                let descriptor = bus.action(index)?;
+                Some(BundleAction {
+                    name: names
+                        .get(&descriptor.key_hash)
+                        .copied()
+                        .flatten()
+                        .filter(|_| !ambiguous.contains(&descriptor.key_hash)),
+                    payload_type: action_type(descriptor),
+                    descriptor,
+                })
+            })
+            .collect()
+    }
+
+    /// Looks up a host action by its key. The spelling is matched against the ABI hash.
+    pub fn action_descriptor(&self, key: &str) -> Option<ActionDesc> {
+        let bus = self.host_bus()?;
+        let hash = blake3_64(key.as_bytes());
+        (0..bus.header.action_count as usize)
+            .find_map(|index| bus.action(index).filter(|action| action.key_hash == hash))
+    }
+
+    /// Returns the built-in payload type of an action when it can be recovered from the ABI hash.
+    pub fn action_type(&self, key: &str) -> Option<u16> {
+        action_type(self.action_descriptor(key)?)
+    }
+
+    /// Describes the exported ports of a named entry, including event field types.
+    pub fn entry_ports(&self, entry: &str) -> Result<Vec<BundleEntryPort<'_>>, BundleError> {
+        self.reflect_ports(&Templates::read(self)?, entry)
+    }
+
+    fn reflect_ports(
+        &self,
+        rom: &Templates,
+        entry: &str,
+    ) -> Result<Vec<BundleEntryPort<'_>>, BundleError> {
+        let owner = rom
+            .entry(self, entry)
+            .ok_or_else(|| super::mount_error("E408", "entry component is missing"))?;
+        let bus = self.host_bus().ok_or(rom::INVALID)?;
+        let hash = blake3_64(entry.as_bytes());
+        let matches =
+            |name: &str, port: EntryPortDesc| blake3_64(name.as_bytes()) == port.port_name_hash;
+        let parameters = super::build::parameters(self, owner)?;
+        let mut output = Vec::new();
+        for descriptor in (0..bus.header.entry_port_count as usize)
+            .filter_map(|index| bus.entry_port(index))
+            .filter(|port| port.comp_name_hash == hash)
+        {
+            let mut port = BundleEntryPort {
+                descriptor,
+                name: None,
+                type_id: builtin_type(descriptor.type_layout_hash),
+                event_fields: Vec::new(),
+            };
+            if descriptor.port_kind == EntryPortKind::CompParam {
+                if let Some(&(slot, name, default, _)) = parameters
+                    .iter()
+                    .find(|&&(_, name, _, _)| matches(name, descriptor))
+                {
+                    port.name = Some(name);
+                    port.type_id = port
+                        .type_id
+                        .or_else(|| {
+                            owner.bindings.iter().find_map(|binding| {
+                                self.dag(binding.dag)?
+                                    .sources()
+                                    .find(|source| {
+                                        source.opcode == OP_LOAD_PARAM && source.a == slot
+                                    })
+                                    .map(|source| source.ty)
+                            })
+                        })
+                        .or_else(|| Some(self.dag(default?.dag)?.result_ty));
+                }
+            } else {
+                for (_, record) in owner
+                    .children(0)
+                    .filter(|(_, body)| body.tag == rom::COMPONENT_BODY)
+                    .flat_map(|(body, _)| owner.children(body))
+                {
+                    match (descriptor.port_kind, record.tag) {
+                        (EntryPortKind::Out, rom::OUT) => {
+                            if let Some((name, binding)) = owner.refs(record).find_map(|binding| {
+                                let name = self.string(binding.name)?;
+                                matches(name, descriptor).then_some((name, binding))
+                            }) {
+                                port.name = Some(name);
+                                port.type_id = port
+                                    .type_id
+                                    .or_else(|| Some(self.dag(binding.dag)?.result_ty));
+                                break;
+                            }
+                        }
+                        (EntryPortKind::Event, rom::EVENT) => {
+                            let Some(name) = self
+                                .string(record.symbol)
+                                .filter(|name| matches(name, descriptor))
+                            else {
+                                continue;
+                            };
+                            port.name = Some(name);
+                            let (fields, remainder) = owner.payload(record).as_chunks::<2>();
+                            if !remainder.is_empty() {
+                                return Err(rom::INVALID.into());
+                            }
+                            for &[name, ty] in fields {
+                                let ty = u16::try_from(ty).map_err(|_| rom::INVALID)?;
+                                port.event_fields.push((self.string(name), ty));
+                            }
+                            if let [(None, ty)] = port.event_fields.as_slice() {
+                                port.type_id = Some(*ty);
+                            }
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            output.push(port);
+        }
+        Ok(output)
+    }
+}
+
+impl MountedBundle {
+    /// The current verified image, including its descriptor and type tables.
+    pub fn bundle(&self) -> &FretBundle {
+        &self.bundle
+    }
+
+    /// Name of the mounted entry.
+    pub fn entry_name(&self) -> &str {
+        &self.entry.name
+    }
+
+    /// The App's host ABI fingerprint.
+    pub fn host_schema_hash(&self) -> [u8; 16] {
+        self.bundle.header().binding_hash
+    }
+
+    /// All declared externs, regardless of whether the host bound their paths.
+    pub fn externs(&self) -> Result<Vec<BundleExtern<'_>>, BundleError> {
+        self.bundle.reflect_externs(&self.rom)
+    }
+
+    /// All declared actions, regardless of whether the host registered them.
+    pub fn actions(&self) -> Vec<BundleAction<'_>> {
+        let mut actions = self.bundle.actions();
+        for action in &mut actions {
+            if action.name.is_none() {
+                action.name = self.bus.action_keys.keys().find_map(|key| {
+                    (blake3_64(key.as_bytes()) == action.descriptor.key_hash)
+                        .then_some(key.as_str())
+                });
+            }
+        }
+        actions
+    }
+
+    /// Names and type information for the mounted entry's port descriptors.
+    pub fn reflected_entry_ports(&self) -> Result<Vec<BundleEntryPort<'_>>, BundleError> {
+        self.bundle.reflect_ports(&self.rom, self.entry_name())
+    }
+}
+
+fn action_type(action: ActionDesc) -> Option<u16> {
+    (action.flags == 0)
+        .then(|| builtin_type(action.payload_layout_hash))
+        .flatten()
+}
+
+fn builtin_type(layout_hash: u64) -> Option<u16> {
+    // Built-ins hash their nullability byte followed by the little-endian base ID.
+    // Nominal hashes also include authored names and cannot be inverted from the type table.
+    if layout_hash == 0 {
+        return None;
+    }
+    [false, true].into_iter().find_map(|nullable| {
+        (0..BUILTIN_TYPE_LIMIT)
+            .filter(|&ty| is_valid_builtin_base(ty))
+            .find_map(|base| {
+                let [lo, hi] = base.to_le_bytes();
+                (blake3_64(&[u8::from(nullable), lo, hi]) == layout_hash)
+                    .then_some(base | if nullable { NULLABLE_TYPE_BIT } else { 0 })
+            })
+    })
+}
