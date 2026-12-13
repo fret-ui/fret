@@ -15,8 +15,7 @@ use fret_core::{
     text::{Blob, GenericFamily},
 };
 use fret_data::{
-    BlueprintDraft, DataStore, MountId, PathPrivacy, SandboxPolicy, SurfaceEnvironment,
-    UiBlueprint, UiValue,
+    BlueprintDraft, DataStore, MountId, PathPrivacy, SandboxPolicy, UiBlueprint, UiValue,
     asset::{AssetBytes, AssetProvider, AssetStatus, PackageRoots},
     patch::{CustomTagSpec, MountOptions},
 };
@@ -37,6 +36,14 @@ mod accessibility;
 mod app_gallery;
 #[path = "registries/component_behavior.rs"]
 mod component_behavior;
+#[path = "fixtures/craft_harness.rs"]
+pub mod craft_harness;
+
+use craft_harness::{
+    APP_FONTS, color_contrast, composite_over, contrast_over, key_down as key, luminance,
+    mount_tracked, only, publish_environment, record, register_fonts, surface_environment,
+};
+
 #[path = "fixtures/cpu_preview.rs"]
 mod cpu_preview;
 #[cfg(not(target_arch = "wasm32"))]
@@ -98,20 +105,9 @@ fn mount_registry_blueprint(
     size: (f32, f32),
     store: DataStore,
 ) -> FretTester {
-    let mut tester = FretTester::mount_with_options(
-        blueprint,
-        entry,
-        size,
-        &tags(),
-        store,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let mut tester = mount_tracked(blueprint, entry, size, &tags(), store);
     if registry == "app" {
-        register_app_fonts(&mut tester);
+        register_fonts(&mut tester, APP_FONTS);
     }
     tester
 }
@@ -332,9 +328,6 @@ export component TreeOutlinerRow() {
 }
 
 const MONO: &[u8] = include_bytes!("../../fret-test/tests/fixtures/FiraMono-subset.ttf");
-const INTER: &[u8] = include_bytes!("../assets/fret-ui-app/fonts/InterVariable.ttf");
-const JETBRAINS_MONO: &[u8] =
-    include_bytes!("../assets/fret-ui-app/fonts/JetBrainsMonoVariable.ttf");
 const TOKENS: [&str; 36] = [
     "surface.base",
     "surface.raised",
@@ -461,15 +454,6 @@ fn path(name: &str) -> PathBuf {
 
 fn text(value: &str) -> UiValue {
     UiValue::Str(Arc::from(value))
-}
-
-fn record(values: impl IntoIterator<Item = (&'static str, UiValue)>) -> UiValue {
-    UiValue::Object(Arc::new(
-        values
-            .into_iter()
-            .map(|(key, value)| (key.into(), value))
-            .collect(),
-    ))
 }
 
 fn set_list(store: &mut DataStore, name: &str, items: impl IntoIterator<Item = UiValue>) {
@@ -853,18 +837,13 @@ export component Story() {
     let mut store = gallery_data();
     let scheme = store.path("dark_scheme");
     assert!(store.set(scheme, true.into()));
-    let mut tester = FretTester::mount_with_options(
+    let mut tester = mount_tracked(
         source,
         "Story",
         (DUAL_SIZE[0] as f32, DUAL_SIZE[1] as f32),
         &tags(),
         store,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    );
     attach_outliner(&mut tester);
     register_mono(&mut tester);
     tester.pump(Duration::ZERO).unwrap();
@@ -1133,17 +1112,6 @@ fn catalogs_parse_every_file_and_include_the_canonical_tokens() {
     }
 }
 
-fn key(tester: &mut FretTester, key: KeyCode) {
-    tester.dispatch(InputEvent::KeyDown {
-        stroke: KeyStroke {
-            physical_key: None,
-            key,
-            modifiers: Default::default(),
-        },
-        repeat: false,
-    });
-}
-
 fn assert_trigger(tester: &FretTester, actions: &[UiAction], node: NodeId, name: &str) {
     assert!(
         matches!(actions, [UiAction::Trigger { source, action, .. }]
@@ -1180,17 +1148,6 @@ fn register_mono(tester: &mut FretTester) {
     }
 }
 
-fn register_app_fonts(tester: &mut FretTester) {
-    for bytes in [INTER, JETBRAINS_MONO] {
-        assert_eq!(
-            tester
-                .text_cache()
-                .register_font_blob(Blob::new(Arc::new(bytes))),
-            1
-        );
-    }
-}
-
 #[test]
 fn studio_gallery_monospace_label_paints_fira_mono_for_both_generics() {
     let mut pack = RegistryFixture::read("studio");
@@ -1221,11 +1178,7 @@ fn studio_gallery_monospace_label_paints_fira_mono_for_both_generics() {
 
 #[track_caller]
 fn keyed(tester: &FretTester, key: &str) -> NodeId {
-    let found = Finder::Key(key).find(&tester.snapshot());
-    let [node] = found.as_slice() else {
-        panic!("expected one {key}, found {found:?}");
-    };
-    *node
+    only(tester, Finder::Key(key))
 }
 
 #[track_caller]
@@ -1664,10 +1617,10 @@ fn prepare_gallery(
     });
     register_mono(&mut tester);
     if app {
-        register_app_fonts(&mut tester);
+        register_fonts(&mut tester, APP_FONTS);
     }
     if rtl {
-        tester.store.set_system_locale(Some("ar"), Direction::Rtl);
+        craft_harness::set_fixture_locale(&mut tester.store, Direction::Rtl);
     }
     tester
 }
@@ -2220,26 +2173,6 @@ export component Fixture() {{
     move |name: &str| colors[name.trim_start_matches('$').replace('-', "_").as_str()]
 }
 
-fn luminance(color: Color) -> f32 {
-    0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
-}
-
-fn composite_over(foreground: Color, background: Color) -> Color {
-    let alpha = foreground.a;
-    Color::from_linear(
-        foreground.r * alpha + background.r * (1.0 - alpha),
-        foreground.g * alpha + background.g * (1.0 - alpha),
-        foreground.b * alpha + background.b * (1.0 - alpha),
-        1.0,
-    )
-}
-
-fn contrast_over(foreground: Color, background: Color) -> f32 {
-    let ink = luminance(composite_over(foreground, background));
-    let ground = luminance(background);
-    (ink.max(ground) + 0.05) / (ink.min(ground) + 0.05)
-}
-
 #[test]
 fn registry_palettes_separate_resting_borders_from_contrast_affordances() {
     for registry in ["app", "studio"] {
@@ -2583,18 +2516,7 @@ export component Fixture() {
         assert!(store.set(path, true.into()));
     }
     let source = pack.load("winner.fret");
-    let mut tester = FretTester::mount_with_options(
-        source,
-        "Fixture",
-        (240., 200.),
-        &tags(),
-        store,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let mut tester = mount_tracked(source, "Fixture", (240., 200.), &tags(), store);
     tester.pump(Duration::ZERO).unwrap();
     let checkbox = keyed(&tester, "checkbox");
     let switch = keyed(&tester, "switch");
@@ -2716,18 +2638,7 @@ export component Fixture() {
     let rename = store
         .action_interner_mut()
         .intern("fret-ui-studio.outliner.rename");
-    let mut ui = FretTester::mount_with_options(
-        source,
-        "Fixture",
-        (888., 648.),
-        &tags(),
-        store,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let mut ui = mount_tracked(source, "Fixture", (888., 648.), &tags(), store);
     attach_outliner(&mut ui);
     ui.tree
         .commands_mut()
@@ -3274,18 +3185,13 @@ export component Main() {
         let path = store.path(name);
         store.set_default(path, UiValue::Null);
     }
-    let mut tester = FretTester::mount_with_options(
+    let mut tester = mount_tracked(
         pack.load("matrix.fret"),
         "Main",
         (120.0, 48.0),
         &[DATA_GRID_TAG],
         store,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    );
     tester.pump(Duration::ZERO).unwrap();
     let mut grids = GridMounts::default();
     tester
@@ -3382,18 +3288,13 @@ export component Fixture() {
             ])
         }),
     );
-    let mut ui = FretTester::mount_with_options(
+    let mut ui = mount_tracked(
         pack.load("select_fixture.fret"),
         "Fixture",
         (260.0, 220.0),
         &tags(),
         store,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    );
     ui.pump(Duration::ZERO).unwrap();
     let trigger = keyed(&ui, "select_trigger");
     ui.click(&Finder::Key("select_trigger"), true).unwrap();
@@ -3691,18 +3592,13 @@ fn mount_studio_component(body: &str, store: DataStore) -> FretTester {
             "#,
         ),
     );
-    let mut tester = FretTester::mount_with_options(
+    let mut tester = mount_tracked(
         pack.load("component.fret"),
         "Fixture",
         (560.0, 280.0),
         &tags(),
         store,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    );
     tester.pump(Duration::ZERO).unwrap();
     tester
 }
@@ -5436,8 +5332,6 @@ fn studio_toggle_button_click_action_accompanies_each_activation() {
 
 #[test]
 fn studio_high_contrast_theme_matches_the_surface_preference_and_contrast_targets() {
-    use fret_core::layout::ViewportMetrics;
-
     let size = [160, 32];
     let mut pack = RegistryFixture::read("studio");
     pack.replace(
@@ -5456,12 +5350,9 @@ export component Fixture() {
     let mut tester = mount_gallery(pack.load("contrast.fret"), size, false);
     let panel = keyed(&tester, "panel");
     let dark = tester.tree.style(panel).unwrap().background;
-    let mut environment =
-        SurfaceEnvironment::new(ViewportMetrics::new(size.map(|p| p as f32)), 1.0, 1.0);
+    let mut environment = surface_environment(size.map(|p| p as f32));
     environment.high_contrast = true;
-    tester
-        .store
-        .set_surface_environment(&tester.tree, tester.root(), environment);
+    publish_environment(&mut tester, environment);
     tester.pump(Duration::ZERO).unwrap();
     let paint = registry_palette("studio", "high-contrast");
     assert_ne!(tester.tree.style(panel).unwrap().background, dark);
@@ -5469,11 +5360,8 @@ export component Fixture() {
         tester.tree.style(panel).unwrap().background,
         paint("$surface.raised")
     );
-    let luminosity = |color: Color| 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
-    let contrast = |foreground: &str, background: &str| {
-        let (fg, bg) = (luminosity(paint(foreground)), luminosity(paint(background)));
-        (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05)
-    };
+    let contrast =
+        |foreground: &str, background: &str| color_contrast(paint(foreground), paint(background));
     for surface in [
         "$surface.base",
         "$surface.raised",
@@ -5820,4 +5708,4 @@ fn studio_goldens_use_srgb() {
 }
 
 #[path = "fixtures/packages.rs"]
-mod package_fixtures;
+pub mod package_fixtures;

@@ -1,14 +1,10 @@
-#![allow(
-    dead_code,
-    reason = "Shared by integration test binaries with different entry points"
-)]
-
 use std::{path::Path, sync::OnceLock};
 
 use fret_core::NodeId;
 use fret_data::{
-    UiBlueprint,
+    DataStore, UiBlueprint,
     asset::{AssetBytes, AssetProvider, AssetStatus, AssetUri},
+    patch::CustomTagSpec,
 };
 use fret_test::{FretTester, matrix::MemoryFixtureAssets};
 use fret_tooling::project::{EmbeddedPackages, ProjectCompilation};
@@ -59,6 +55,17 @@ pub fn fixture_with_files(source: &str, files: &[(&str, &str)]) -> UiBlueprint {
         .with_packages(packages())
         .load("src/main.fret")
         .unwrap()
+}
+
+#[track_caller]
+pub fn mount(
+    source: &str,
+    entry: &str,
+    size: (f32, f32),
+    tags: &[CustomTagSpec],
+    store: DataStore,
+) -> FretTester {
+    FretTester::mount_with_store(fixture(source), entry, size, tags, store).unwrap()
 }
 
 #[track_caller]

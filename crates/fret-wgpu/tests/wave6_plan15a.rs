@@ -1,9 +1,11 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+#[path = "support/gpu_harness.rs"]
+pub mod gpu_harness;
+
 use skrifa::MetadataProvider;
 use std::{
     num::NonZeroU32,
-    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -20,6 +22,11 @@ use fret_wgpu::{
     atlas::GlyphAtlasBudget,
 };
 use wgpu::{TextureFormat, TextureUsages as Usage};
+
+use gpu_harness::{
+    GpuContext, copy_pixels, headless_gpu_or_noop, isolated_gpu_or_noop, read_pixels, texture,
+    wait_for_submission, write_texture,
+};
 
 const SDR: TextureFormat = TextureFormat::Rgba8Unorm;
 const HDR: TextureFormat = TextureFormat::Rgba16Float;
@@ -40,22 +47,10 @@ struct Gpu {
 
 impl Gpu {
     fn new() -> Self {
-        let adapter =
-            pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))
-                .unwrap_or_else(|error| {
-                    eprintln!(
-                        "GPU unavailable ({error}); running resource and command validation on NOOP"
-                    );
-                    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-                    desc.backends = wgpu::Backends::NOOP;
-                    desc.backend_options.noop = wgpu::NoopBackendOptions::enabled();
-                    pollster::block_on(
-                        wgpu::Instance::new(desc).request_adapter(&Default::default()),
-                    )
-                    .expect("NOOP adapter")
-                });
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        Self::from_context(headless_gpu_or_noop())
+    }
+
+    fn from_context((adapter, device, queue): GpuContext) -> Self {
         Self {
             renderer: WgpuUiRenderer::new(&device, &adapter).unwrap(),
             device,
@@ -70,20 +65,7 @@ impl Gpu {
         format: TextureFormat,
         usage: Usage,
     ) -> wgpu::Texture {
-        self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Plan 15a fixture"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage,
-            view_formats: &[],
-        })
+        texture(&self.device, width, height, format, usage)
     }
 
     fn encoder(&self) -> wgpu::CommandEncoder {
@@ -91,16 +73,7 @@ impl Gpu {
     }
 
     fn write<T: bytemuck::Pod>(&self, texture: &wgpu::Texture, data: &[T]) {
-        self.queue.write_texture(
-            texture.as_image_copy(),
-            bytemuck::cast_slice(data),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(texture.width() * std::mem::size_of::<T>() as u32),
-                rows_per_image: None,
-            },
-            texture.size(),
-        );
+        write_texture(&self.queue, texture, bytemuck::cast_slice(data));
     }
 
     fn record(
@@ -149,60 +122,20 @@ impl Gpu {
         mut encoder: wgpu::CommandEncoder,
         output: &wgpu::Texture,
     ) -> (wgpu::SubmissionIndex, Option<Vec<T>>) {
-        let row = output.width() * std::mem::size_of::<T>() as u32;
-        let stride =
-            row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let readback = self.pixels.then(|| {
             assert_eq!(
                 output.format().block_copy_size(None),
                 Some(std::mem::size_of::<T>() as u32)
             );
-            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Plan 15a pixels"),
-                size: u64::from(stride) * u64::from(output.height()),
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            encoder.copy_texture_to_buffer(
-                output.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(stride),
-                        rows_per_image: None,
-                    },
-                },
-                output.size(),
-            );
-            buffer
+            copy_pixels(&self.device, &mut encoder, output)
         });
         let submission = self.queue.submit([encoder.finish()]);
-        let (send, recv) = mpsc::sync_channel(1);
-        if let Some(buffer) = &readback {
-            buffer.map_async(wgpu::MapMode::Read, .., move |result| {
-                send.send(result).unwrap()
-            });
-        }
-        self.device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission.clone()),
-                timeout: Some(Duration::from_secs(10)),
-            })
-            .unwrap();
-        let pixels = readback.map(|buffer| {
-            recv.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
-            buffer
-                .get_mapped_range(..)
-                .unwrap()
-                .chunks_exact(stride as usize)
-                .flat_map(|bytes| {
-                    bytemuck::cast_slice::<u8, T>(&bytes[..row as usize])
-                        .iter()
-                        .copied()
-                })
-                .collect()
-        });
+        let pixels = if let Some(readback) = readback {
+            Some(read_pixels(&self.device, submission.clone(), &readback))
+        } else {
+            wait_for_submission(&self.device, submission.clone());
+            None
+        };
         (submission, pixels)
     }
 }
@@ -489,7 +422,7 @@ fn static_viewport_redraw_and_replacement_keep_ui_geometry() {
 
 #[test]
 fn static_quad_layer_skips_a_real_pass_after_submit_confirmation() {
-    let mut gpu = Gpu::new();
+    let mut gpu = Gpu::from_context(isolated_gpu_or_noop());
     let mut state = gpu.renderer.create_pass_state();
     let mut list = DrawList::new();
     let rect = Rect::new(8.0, 8.0, 32.0, 32.0);

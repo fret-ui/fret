@@ -1,3 +1,4 @@
+use super::gpu_harness::{capture_parity_artifacts, channel_deltas};
 use fret_render::{
     AxisStretchMode, BorderColors, BorderWidths, Color, DamageRegion, DrawCmd, DrawList,
     NineSliceInsets, NineSliceStyle, QuadDecoration, QuadPaint, Rect, SpriteRadialFill, TextureFit,
@@ -628,9 +629,9 @@ fn write_diff(name: &str, gpu: &[[u8; 4]], cpu: &[[u8; 4]]) {
         let diff: Vec<_> = gpu
             .iter()
             .zip(cpu)
-            .map(|(a, b)| std::array::from_fn(|i| a[i].abs_diff(b[i])))
+            .map(|(a, b)| channel_deltas(*a, *b))
             .collect();
-        super::paint_slots::write_parity_artifacts(name, gpu, cpu, &diff);
+        capture_parity_artifacts([SIDE; 2], name, gpu, cpu, &diff);
     }
 }
 
@@ -757,9 +758,9 @@ fn rendering_hooks_match_cpu_and_gpu_at_atlas_edges_and_border_miters() {
     let diff: Vec<[u8; 4]> = gpu
         .iter()
         .zip(cpu)
-        .map(|(a, b)| std::array::from_fn(|i| a[i].abs_diff(b[i])))
+        .map(|(a, b)| channel_deltas(*a, *b))
         .collect();
-    super::paint_slots::write_parity_artifacts("render-hooks", &gpu, cpu, &diff);
+    capture_parity_artifacts([SIDE; 2], "render-hooks", &gpu, cpu, &diff);
 
     for ([x, y], color) in [
         ([13, 35], RED),

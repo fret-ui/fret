@@ -1,5 +1,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+#[path = "support/gpu_harness.rs"]
+pub mod gpu_harness;
+
 #[path = "support/golden.rs"]
 mod golden;
 #[path = "support/headless.rs"]

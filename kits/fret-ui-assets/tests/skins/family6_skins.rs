@@ -1,3 +1,5 @@
+use crate::craft_harness::{keyed, mount_tracked};
+
 use std::{collections::HashMap, time::Duration};
 
 use accesskit_consumer::{NodeRef, Tree, common_filter};
@@ -14,7 +16,7 @@ use fret_core::{
     semantics::{SemanticActionRequest, SemanticsActions, SemanticsFlags},
     text::TextLayoutCache,
 };
-use fret_data::{DataStore, patch::MountOptions};
+use fret_data::DataStore;
 use fret_grid::{
     Cell, DATA_GRID_TAG, Grid, GridItem, GridLayout, GridMounts, GridSection, GridSlot,
 };
@@ -37,24 +39,7 @@ fn mount_with_store(source: &'static str, store: DataStore) -> FretTester {
         .copied()
         .chain([DATA_TABLE_TAG, DATA_GRID_TAG])
         .collect();
-    FretTester::mount_with_options(
-        blueprint,
-        "Main",
-        (320.0, 240.0),
-        &tags,
-        store,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
-    )
-    .unwrap()
-}
-
-fn keyed(ui: &FretTester, key: &str) -> NodeId {
-    ui.tree
-        .find_by_key(ui.root(), key)
-        .unwrap_or_else(|| panic!("missing fixture node {key}"))
+    mount_tracked(blueprint, "Main", (320.0, 240.0), &tags, store)
 }
 
 fn key(code: KeyCode) -> InputEvent {

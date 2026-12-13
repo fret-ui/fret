@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    BLUE, GREEN, RED, SIDE, SURFACE, TARGET, assert_no_upload, at, headless_gpu, positioned_glyph,
+    projection, regular_font, render_pixels,
+};
+use fret_render::{Color, DrawList, font_resolver};
+use fret_wgpu::{UiPassState, WgpuUiRenderer};
 
 #[test]
 fn glyph_shadow_and_stroke_share_the_atlas_batch_and_paint_in_pass_order() {

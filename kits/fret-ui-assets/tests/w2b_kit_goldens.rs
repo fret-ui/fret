@@ -1,15 +1,17 @@
 #![cfg(feature = "registry-goldens")]
 
+#[path = "fixtures/craft_harness.rs"]
+pub mod craft_harness;
+
+use craft_harness::{APP_FONTS, pin_fonts, save_capture, set_fixture_locale};
+
 use std::{
     env,
     path::{Path, PathBuf},
-    sync::Arc,
     time::Duration,
 };
 
-use fret_core::{
-    InputEvent, KeyCode, KeyStroke, Modifiers, layout::Direction, paint::PaintCache, text::Blob,
-};
+use fret_core::{InputEvent, KeyCode, KeyStroke, Modifiers, layout::Direction, paint::PaintCache};
 use fret_data::DataStore;
 use fret_game::{
     materials::UI_PARTICLES,
@@ -27,9 +29,6 @@ use fret_tooling::{
     standard_tags,
 };
 
-const INTER: &[u8] = include_bytes!("../assets/fret-ui-app/fonts/InterVariable.ttf");
-const MONO: &[u8] = include_bytes!("../assets/fret-ui-app/fonts/JetBrainsMonoVariable.ttf");
-
 fn maybe_save_artifact(name: &str, image: &RgbaImage) {
     let Ok(dir) = env::var("FRET_SAVE_W2_ARTIFACTS") else {
         return;
@@ -38,7 +37,7 @@ fn maybe_save_artifact(name: &str, image: &RgbaImage) {
         return;
     }
     let path: PathBuf = Path::new(&dir).join(format!("{name}.png"));
-    image.save_png(&path).expect("save golden artifact PNG");
+    save_capture(image, &path);
 }
 
 fn mount_story(
@@ -50,14 +49,7 @@ fn mount_story(
 ) -> FretTester {
     let blueprint = crate::package_fixtures::fixture(source);
     let mut store = store;
-    store.set_system_locale(
-        Some(if direction == Direction::Rtl {
-            "ar"
-        } else {
-            "en-US"
-        }),
-        direction,
-    );
+    set_fixture_locale(&mut store, direction);
     let tags = standard_tags();
     let mut ui = FretTester::mount_with_store(
         blueprint,
@@ -67,14 +59,7 @@ fn mount_story(
         store,
     )
     .unwrap();
-    ui.text_cache().font_collection_mut().clear();
-    for bytes in [INTER, MONO] {
-        assert_eq!(
-            ui.text_cache()
-                .register_font_blob(Blob::new(Arc::new(bytes))),
-            1
-        );
-    }
+    pin_fonts(&mut ui, APP_FONTS);
     ui.set_scale_factor(dpi).unwrap();
     ui.set_screen_overlay(true);
     ui
@@ -807,4 +792,4 @@ export component Scene() {
 }
 
 #[path = "fixtures/packages.rs"]
-mod package_fixtures;
+pub mod package_fixtures;

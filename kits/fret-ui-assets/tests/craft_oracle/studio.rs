@@ -1,0 +1,786 @@
+#[track_caller]
+fn accept_write(ui: &mut FretTester, target: PathId, expected: &UiValue) -> Vec<UiAction> {
+    let output = ui.take_output();
+    let commits: Vec<_> = output
+        .actions
+        .iter()
+        .filter(|action| {
+            matches!(
+                action,
+                UiAction::SetPath {
+                    phase: EditPhase::Commit,
+                    ..
+                }
+            )
+        })
+        .collect();
+    let [
+        action @ UiAction::SetPath {
+            path,
+            mode: EditMode::Absolute(value),
+            ..
+        },
+    ] = commits.as_slice()
+    else {
+        panic!(
+            "expected one absolute write to {target:?}, got {:?}",
+            output.actions
+        );
+    };
+    assert_eq!((*path, value), (target, expected));
+    assert!(ui.store.set(target, expected.clone()));
+    let revision = ui.store.revision(target).unwrap();
+    assert!(ui.acknowledge_base_write(
+        action,
+        WriteOutcome::Accepted {
+            canonical: expected.clone(),
+            revision
+        }
+    ));
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(ui.store.get(target), Some(expected));
+    output.actions
+}
+
+#[test]
+fn studio_coordinate_order_and_disabled_link_follow_direction_and_theme() {
+    CraftMatrix::new(&[MatrixCase::new([780, 180]).direction(Direction::Rtl)]).run(
+        &[("studio_dark", 0.5), ("studio_high_contrast", 1.0)],
+        |theme, _| {
+            format!(
+                r#"@fret(1)
+import {{ Vec3Row, {theme} }} from "@fret_ui/studio"
+export component Scene() {{
+    col(w: 100%, h: 100%, pad: 16dp) @theme(apply: {theme}) {{
+        Vec3Row(label: "Position", read_only: true, show_link: true)
+    }}
+}}
+"#
+            )
+        },
+        |&opacity, _, ui, theme| {
+            let axes = ["X", "Y", "Z"].map(|name| find_plain_text(&ui.tree, name).unwrap());
+            let bounds = axes.map(|axis| {
+                assert_eq!(ui.tree.resolved_layout_direction(axis), Direction::Ltr);
+                ui.tree.visual_bounds(axis).unwrap()
+            });
+            for pair in bounds.windows(2) {
+                let [before, after] = [pair[0], pair[1]];
+                assert!(after.y > before.y + 1.0 || after.x > before.x, "{bounds:?}");
+            }
+            let link = only(
+                &ui,
+                Finder::Label("Link Position axes").and(Finder::Role(SemanticsRole::Button)),
+            );
+            assert!(
+                ui.tree
+                    .semantic_flags(link)
+                    .contains(SemanticsFlags::DISABLED)
+            );
+            assert_eq!(ui.tree.style(link).unwrap().opacity, opacity, "{theme}");
+        },
+    );
+}
+
+#[test]
+fn devtools_element_actions_have_distinct_focus_and_activation_in_rtl() {
+    let source = r#"@fret(1)
+import { DevTools, studio_dark } from "@fret_ui/studio"
+export component Scene() {
+    state selected: Bool = false
+    state expanded: Bool = false
+    col(w: 100%, h: 100%) @theme(apply: studio_dark) {
+        DevTools(elements: [{ id: 1u64, label: "Transforms", branch: true, expanded: expanded }]) {
+            on select_element(key) => set selected = key == 1u64
+            on toggle_branch(key) => set expanded = key == 1u64 && !expanded
+        }
+        if selected { text("Selected element") }
+    }
+}
+"#;
+    let mut ui = SceneBuilder::new(source, [620, 400])
+        .direction(Direction::Rtl)
+        .mount();
+    let button = |name| Finder::Label(name).and(Finder::Role(SemanticsRole::Button));
+    let item = only(&ui, button("Transforms"));
+    let expand = only(&ui, button("Expand Transforms"));
+    assert_eq!(ui.tree.parent(item), ui.tree.parent(expand));
+    for control in Finder::Role(SemanticsRole::Button).find(&ui.snapshot()) {
+        assert!(
+            std::iter::successors(ui.tree.parent(control), |node| ui.tree.parent(*node)).all(
+                |node| ui
+                    .tree
+                    .semantic_node(node)
+                    .is_none_or(|semantics| semantics.role != SemanticsRole::Button)
+            )
+        );
+    }
+    let icon = ui.tree.children(expand)[0];
+    assert!(ui.tree.style(icon).unwrap().mirror_rtl);
+    assert_eq!(ui.tree.resolved_layout_direction(icon), Direction::Rtl);
+    assert!(ui.tree.set_focus_in(ui.root(), item));
+    key_down(&mut ui, KeyCode::Tab);
+    assert_eq!(ui.tree.focused(), Some(expand));
+    key_down(&mut ui, KeyCode::Enter);
+    assert!(find_plain_text(&ui.tree, "Selected element").is_none());
+    let collapse = only(&ui, button("Collapse Transforms"));
+    assert!(
+        !ui.tree
+            .style(ui.tree.children(collapse)[0])
+            .unwrap()
+            .mirror_rtl
+    );
+    ui.click(&button("Collapse Transforms"), true).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    only(&ui, button("Expand Transforms"));
+    ui.click(&button("Transforms"), true).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(find_plain_text(&ui.tree, "Selected element").is_some());
+}
+
+#[test]
+fn recycled_workbench_outliner_rows_use_live_keys_actions_and_disclosure() {
+    let source = r#"@fret(1)
+import { WorkbenchOutliner } from "@fret_ui/studio"
+
+export component Scene() {
+    col(w: 100%, h: 100%, pad: 12dp) {
+        WorkbenchOutliner(w: 100%, h: 150dp)
+    }
+}
+"#;
+    let first_key = RowKey::Uint(9_007_199_254_740_999);
+    let replacement_key = RowKey::Int(-7);
+    let cases = CraftMatrix::product(&[[360, 180]], &[Direction::Ltr, Direction::Rtl], &[1.0]);
+    CraftMatrix::new(&cases).run(
+        &[("pooled workbench outliner", ())],
+        |_, _| source,
+        |_, case, mut ui, label| {
+            let direction = case.direction;
+            let outline = only(&ui, Finder::Key("outline"));
+            let control = ui.base.control(outline).unwrap();
+            let set_rows = |ui: &mut FretTester, rows: Vec<TreeRow<RowKey>>| {
+                ui.with_mount(|tree, store, base, _| {
+                    base.set_tree_view_rows_by_key(tree, store, control, rows)
+                })
+                .unwrap()
+                .unwrap();
+                ui.pump(Duration::ZERO).unwrap();
+            };
+            let row = |ui: &FretTester, key| {
+                ui.base
+                    .tree_view(control)
+                    .unwrap()
+                    .row_node_by_key(key)
+                    .unwrap()
+            };
+            let mut child = TreeRow::new_typed("first-child", "First child");
+            child.parent = Some(first_key.clone());
+            set_rows(
+                &mut ui,
+                vec![TreeRow::new_typed(first_key.clone(), "Mesh"), child],
+            );
+            let slot = row(&ui, &first_key);
+            let old_occupant = ui.tree.occupant_id(slot).unwrap();
+            let chevron = ui.tree.find_by_key(slot, "disclosure-chevron").unwrap();
+            let trigger = ui.tree.parent(chevron).unwrap();
+            let assert_chevron = |ui: &FretTester, open| {
+                required_bounds(ui, chevron);
+                let [x, y, ..] = ui.tree.world_affine(chevron).unwrap().to_cols_array();
+                assert!(ui.tree.style(chevron).unwrap().mirror_rtl);
+                assert_eq!(ui.tree.resolved_layout_direction(chevron), direction);
+                assert_eq!(
+                    ui.tree.pseudo_state(trigger).contains(PseudoState::OPEN),
+                    open
+                );
+                if open {
+                    let down = if direction == Direction::Rtl {
+                        -1.0
+                    } else {
+                        1.0
+                    };
+                    assert!(x.abs() < 1e-5 && (y - down).abs() < 1e-5);
+                } else {
+                    assert_eq!([x, y], [1.0, 0.0]);
+                }
+            };
+            assert_chevron(&ui, false);
+            for expanded in [true, false, true] {
+                assert!(
+                    ui.with_mount(|tree, store, base, _| {
+                        base.set_tree_row_expanded(
+                            tree,
+                            store,
+                            control,
+                            &first_key.focus_key(),
+                            expanded,
+                        )
+                    })
+                    .unwrap()
+                    .unwrap()
+                );
+                ui.pump(Duration::ZERO).unwrap();
+                assert_chevron(&ui, expanded);
+            }
+
+            let hide = Finder::Label("Hide Mesh").and(Finder::Role(SemanticsRole::Button));
+            ui.click(&hide, true).unwrap();
+            ui.pump(Duration::ZERO).unwrap();
+            assert_action(
+                &mut ui,
+                "studio.outliner.visibility",
+                Some(UiValue::from(first_key.focus_key())),
+            );
+
+            set_rows(&mut ui, vec![]);
+            let mut child = TreeRow::new_typed("replacement-child", "Replacement child");
+            child.parent = Some(replacement_key.clone());
+            set_rows(
+                &mut ui,
+                vec![TreeRow::new_typed(replacement_key.clone(), "Camera"), child],
+            );
+            assert_eq!(
+                row(&ui, &replacement_key),
+                slot,
+                "the test must reuse a slot"
+            );
+            assert!(!old_occupant.is_live_in(&ui.tree));
+            assert_chevron(&ui, false);
+
+            let view = ui.base.tree_view(control).unwrap();
+            let mount = view.row_mount(&replacement_key.focus_key()).unwrap();
+            let projection = mount.state_path(None, "projection").unwrap();
+            let publish =
+                |ui: &mut FretTester, key: &RowKey, visible, locked, available: [bool; 3]| {
+                    let [visibility, lock, layers] = available;
+                    let actions = UiValue::Object(Arc::new(
+                        [
+                            ("visible".into(), UiValue::Bool(visible)),
+                            ("locked".into(), UiValue::Bool(locked)),
+                            ("can_toggle_visibility".into(), UiValue::Bool(visibility)),
+                            ("can_toggle_lock".into(), UiValue::Bool(lock)),
+                            ("can_change_layer".into(), UiValue::Bool(layers)),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    ));
+                    let value = UiValue::Object(Arc::new(
+                        [
+                            ("key".into(), UiValue::from(key.focus_key())),
+                            ("actions".into(), actions),
+                            ("disabled".into(), UiValue::Bool(false)),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    ));
+                    assert!(ui.store.set(projection, value));
+                    ui.pump(Duration::ZERO).unwrap();
+                };
+            let visibility = ui.tree.find_by_key(slot, "visibility").unwrap();
+            let glyph = ui.tree.children(visibility)[0];
+            let eye = ui.tree.kind(glyph).unwrap().clone();
+            assert!(matches!(&eye, NodeKind::Icon { .. }));
+            publish(&mut ui, &first_key, false, true, [false; 3]);
+            only(&ui, Finder::Label("Hide Camera"));
+            publish(&mut ui, &replacement_key, false, true, [true, true, false]);
+            assert!(
+                Finder::Label("Change layer for Camera")
+                    .find(&ui.snapshot())
+                    .is_empty()
+            );
+            let show = Finder::Label("Show Camera").and(Finder::Role(SemanticsRole::Button));
+            assert_eq!(
+                only(
+                    &ui,
+                    Finder::Label("Show Camera").and(Finder::Role(SemanticsRole::Button))
+                ),
+                visibility
+            );
+            assert!(matches!(ui.tree.kind(glyph), Some(NodeKind::Icon { .. })));
+            assert!(
+                ui.tree.kind(glyph).unwrap() != &eye,
+                "the live visibility glyph must switch"
+            );
+            ui.click(&show, true).unwrap();
+            ui.pump(Duration::ZERO).unwrap();
+            assert_action(
+                &mut ui,
+                "studio.outliner.visibility",
+                Some(UiValue::from(replacement_key.focus_key())),
+            );
+            only(&ui, Finder::Label("Show Camera"));
+
+            let unlock = only(
+                &ui,
+                Finder::Label("Unlock Camera").and(Finder::Role(SemanticsRole::Button)),
+            );
+            assert!(ui.tree.set_focus_in(ui.root(), unlock));
+            key_down(&mut ui, KeyCode::Enter);
+            ui.dispatch(InputEvent::KeyUp {
+                stroke: KeyStroke::logical(KeyCode::Enter, Modifiers::default()),
+            });
+            ui.pump(Duration::ZERO).unwrap();
+            assert_action(
+                &mut ui,
+                "studio.outliner.lock",
+                Some(UiValue::from(replacement_key.focus_key())),
+            );
+
+            publish(&mut ui, &replacement_key, true, false, [false, false, true]);
+            for label in ["Hide Camera", "Lock Camera"] {
+                assert!(Finder::Label(label).find(&ui.snapshot()).is_empty());
+            }
+            publish(&mut ui, &replacement_key, true, false, [true; 3]);
+            only(&ui, Finder::Label("Hide Camera"));
+            only(&ui, Finder::Label("Lock Camera"));
+            ui.by_role(Role::Button, "Change layer for Camera")
+                .invoke()
+                .unwrap();
+            ui.pump(Duration::ZERO).unwrap();
+            assert_action(
+                &mut ui,
+                "studio.outliner.layer",
+                Some(UiValue::from(replacement_key.focus_key())),
+            );
+            assert_layout_clean(&mut ui, case.viewport, case.text_scale, label);
+            if direction == Direction::Ltr {
+                capture_fixture(&mut ui, "studio-outliner-recycled.png");
+            }
+        },
+    );
+}
+
+#[test]
+fn studio_collections_switch_from_loading_to_empty_to_rows() {
+    let source = r#"@fret(1)
+import { DataTable, TreeOutliner, WorkbenchOutliner } from "@fret_ui/studio"
+
+extern readonly loading: Bool
+extern readonly empty: Bool
+action visibility(RowKey)
+
+export component Scene() {
+    col(w: 100%, h: 100%, gap: 8dp) {
+        DataTable(loading: loading, empty: empty, viewport_height: 64dp,
+            rows: [{ id: 1u64, cells: [{ id: 1u64, label: "Stale file" }] }])
+        WorkbenchOutliner(loading: loading, empty: empty, h: 128dp, projected_items: [
+            { item: { id: 2u64, label: "Stale mesh" }, actions: { visible: false, locked: true, can_change_layer: false } },
+        ]) {
+            on visibility(id) => emit visibility(id)
+        }
+        TreeOutliner(label: "Virtual outline", loading: loading, empty: empty,
+            view_height: 64dp, loading_label: "Loading hierarchy", empty_label: "No hierarchy")
+    }
+}
+"#;
+    let mut store = DataStore::new();
+    let loading = store.path("loading");
+    let empty = store.path("empty");
+    assert!(store.set(loading, false.into()));
+    assert!(store.set(empty, false.into()));
+    let size = [360, 340];
+    let mut ui = SceneBuilder::new(source, [360, 340]).store(store).mount();
+    let outline = only(
+        &ui,
+        Finder::Label("Virtual outline").and(Finder::Role(SemanticsRole::Tree)),
+    );
+    let control = ui.base.control(outline).unwrap();
+    ui.with_mount(|tree, store, base, _| {
+        base.set_tree_view_rows_by_key(
+            tree,
+            store,
+            control,
+            [TreeRow::new_typed(3u64, "Stale branch")],
+        )
+    })
+    .unwrap()
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    for caption in ["Stale file", "Stale mesh", "Stale branch"] {
+        required_text(&ui, caption);
+    }
+
+    let show = Finder::Label("Show Stale mesh").and(Finder::Role(SemanticsRole::Button));
+    only(&ui, Finder::Label("Unlock Stale mesh"));
+    assert!(
+        Finder::Label("Change layer for Stale mesh")
+            .find(&ui.snapshot())
+            .is_empty()
+    );
+    let actions = ["Loading entries…", "Loading objects…", "Loading hierarchy"];
+    let empty_labels = ["No entries", "No objects", "No hierarchy"];
+    assert!(ui.store.set(loading, true.into()));
+    assert!(ui.store.set(empty, true.into()));
+    for (loading, active, absent) in [
+        (true, actions, empty_labels),
+        (false, empty_labels, actions),
+    ] {
+        if !loading {
+            let loading_path = ui.store.path("loading");
+            assert!(ui.store.set(loading_path, false.into()));
+        }
+        ui.pump(Duration::ZERO).unwrap();
+        assert!(show.find(&ui.snapshot()).is_empty());
+        for caption in active {
+            required_text(&ui, caption);
+        }
+        for caption in absent
+            .into_iter()
+            .chain(["Stale file", "Stale mesh", "Stale branch"])
+        {
+            assert!(
+                find_plain_text(&ui.tree, caption).is_none(),
+                "unexpected {caption}"
+            );
+        }
+        assert_layout_clean(&mut ui, size, 1.0, "studio collection feedback");
+    }
+    assert!(ui.store.set(empty, false.into()));
+    ui.pump(Duration::ZERO).unwrap();
+    ui.click(&show, true).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    assert_action(&mut ui, "visibility", Some(2u64.into()));
+}
+
+#[test]
+fn suspended_outliner_blocks_keyboard_row_operations_and_keeps_search_usable() {
+    let source = r#"@fret(1)
+import { WorkbenchOutliner } from "@fret_ui/studio"
+extern readonly loading: Bool
+extern readonly empty: Bool
+extern selected: List<RowKey>
+extern query: String
+action deleted(List<RowKey>)
+action selected_rows(List<RowKey>)
+
+export component Scene() {
+    WorkbenchOutliner(loading: loading, empty: empty, selection <=> selected, query <=> query,
+        w: 360dp, h: 160dp) {
+        on delete(keys) => emit deleted(keys)
+        on select(keys) => emit selected_rows(keys)
+    }
+}
+"#;
+    for keys in [vec![], vec![2u64.into()]] {
+        let mut store = DataStore::new();
+        let loading = store.path("loading");
+        let empty = store.path("empty");
+        let selection = store.path("selected");
+        let query = store.path("query");
+        let selected = UiValue::List(keys.into_iter().collect());
+        assert!(store.set(loading, false.into()));
+        assert!(store.set(empty, false.into()));
+        assert!(store.set(selection, selected.clone()));
+        assert!(store.set(query, "".into()));
+        let mut ui = SceneBuilder::new(source, [360, 200]).store(store).mount();
+        let outline = only(&ui, Finder::Key("outline"));
+        let control = ui.base.control(outline).unwrap();
+        ui.with_mount(|tree, store, base, _| {
+            base.set_tree_view_rows_by_key(
+                tree,
+                store,
+                control,
+                [
+                    TreeRow::new_typed(1u64, "Mesh"),
+                    TreeRow::new_typed(2u64, "Camera"),
+                ],
+            )
+        })
+        .unwrap()
+        .unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        for suspended in [loading, empty] {
+            assert!(ui.tree.set_focus_in(ui.root(), outline));
+            assert!(ui.store.set(suspended, true.into()));
+            ui.pump(Duration::ZERO).unwrap();
+            assert_eq!(ui.tree.focused(), Some(outline));
+            assert!(find_plain_text(&ui.tree, "Mesh").is_none());
+            key_down(&mut ui, KeyCode::Delete);
+            key_down(&mut ui, KeyCode::Enter);
+            ui.dispatch(InputEvent::KeyDown {
+                stroke: KeyStroke::logical(
+                    KeyCode::Character("a".into()),
+                    Modifiers {
+                        ctrl: true,
+                        ..Modifiers::default()
+                    },
+                ),
+                repeat: false,
+            });
+            for modifiers in [
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::default()
+                },
+                Modifiers {
+                    alt: true,
+                    ..Modifiers::default()
+                },
+            ] {
+                ui.dispatch(InputEvent::KeyDown {
+                    stroke: KeyStroke::logical(KeyCode::Arrow(NavDirection::Down), modifiers),
+                    repeat: false,
+                });
+            }
+            ui.pump(Duration::ZERO).unwrap();
+            assert!(ui.take_output().actions.is_empty());
+            assert_eq!(ui.store.get(selection), Some(&selected));
+
+            let search = only(&ui, Finder::Label("Search objects"));
+            ui.click(&Finder::Id(search), true).unwrap();
+            assert_eq!(ui.tree.focused(), Some(search));
+            key_down(&mut ui, KeyCode::End);
+            let input = if suspended == loading { "m" } else { "e" };
+            assert!(ui.dispatch(InputEvent::TextCommit(input.into())).consumed);
+            ui.pump(Duration::ZERO).unwrap();
+            let expected: UiValue = if suspended == loading { "m" } else { "me" }.into();
+            let actions = ui.take_output().actions;
+            assert!(actions.iter().any(|action| matches!(action,
+                UiAction::SetPath { path, mode: EditMode::Absolute(value), phase: EditPhase::Commit, .. }
+                if *path == query && *value == expected
+            )), "expected search write {expected:?}, got {actions:?}");
+            assert!(ui.store.set(query, expected));
+            assert!(ui.store.set(suspended, false.into()));
+            ui.pump(Duration::ZERO).unwrap();
+            ui.pump(Duration::ZERO).unwrap();
+            required_text(&ui, "Mesh");
+        }
+        assert!(ui.tree.set_focus_in(ui.root(), outline));
+        key_down(&mut ui, KeyCode::Delete);
+        let key = if selected.as_list().unwrap().is_empty() {
+            1u64
+        } else {
+            2u64
+        };
+        assert_action(
+            &mut ui,
+            "deleted",
+            Some(UiValue::List([key.into()].into_iter().collect())),
+        );
+    }
+}
+
+#[test]
+fn projected_outliner_rows_support_controlled_selection_and_independent_accessories() {
+    let source = r#"@fret(1)
+import { WorkbenchOutliner } from "@fret_ui/studio"
+extern selected: List<RowKey>
+action selected_rows(List<RowKey>)
+action hide(RowKey)
+action lock(RowKey)
+action layer(RowKey)
+
+export component Scene() {
+    WorkbenchOutliner(w: 360dp, h: 180dp, selection <=> selected, projected_items: [
+        { item: { id: 17u64, label: "Mesh" } },
+        { item: { id: 23u64, label: "Camera" } },
+        { item: { id: 91u64, label: "Light" } },
+    ]) {
+        on select(keys) => emit selected_rows(keys)
+        on visibility(key) => emit hide(key)
+        on lock(key) => emit lock(key)
+        on layer(key) => emit layer(key)
+    }
+}
+"#;
+    let mut store = DataStore::new();
+    let selection = store.path("selected");
+    assert!(store.set(selection, UiValue::List(Default::default())));
+    let mut ui = SceneBuilder::new(source, [360, 200]).store(store).mount();
+    ui.click(
+        &Finder::Label("Mesh").and(Finder::Role(SemanticsRole::Option)),
+        true,
+    )
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let mesh_selection = UiValue::List([17u64.into()].into_iter().collect());
+    let actions = accept_write(&mut ui, selection, &mesh_selection);
+    assert!(actions.iter().any(|action| matches!(action, UiAction::Trigger { action, payload: Some(keys), .. }
+        if ui.store.action_interner().resolve(*action) == Some("selected_rows") && *keys == mesh_selection)), "{actions:?}");
+
+    key_down(&mut ui, KeyCode::Arrow(NavDirection::Down));
+    let list = only(&ui, Finder::Role(SemanticsRole::ListBox));
+    let camera = only(
+        &ui,
+        Finder::Label("Camera").and(Finder::Role(SemanticsRole::Option)),
+    );
+    assert_eq!(
+        ui.tree.semantic_node(list).unwrap().active_descendant,
+        Some(camera)
+    );
+    ui.dispatch(InputEvent::KeyDown {
+        stroke: KeyStroke::logical(
+            KeyCode::Arrow(NavDirection::Down),
+            Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        ),
+        repeat: false,
+    });
+    ui.pump(Duration::ZERO).unwrap();
+    let range = UiValue::List([17u64, 23, 91].into_iter().map(UiValue::from).collect());
+    let actions = accept_write(&mut ui, selection, &range);
+    assert!(
+        actions.iter().any(
+            |action| matches!(action, UiAction::Trigger { action, payload: Some(keys), .. }
+        if ui.store.action_interner().resolve(*action) == Some("selected_rows") && *keys == range)
+        ),
+        "{actions:?}"
+    );
+    for (label, action) in [
+        ("Hide Mesh", "hide"),
+        ("Lock Mesh", "lock"),
+        ("Change layer for Mesh", "layer"),
+    ] {
+        ui.click(&Finder::Label(label), true).unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        assert_action(&mut ui, action, Some(17u64.into()));
+        assert_eq!(ui.store.get(selection), Some(&range));
+    }
+}
+
+#[test]
+fn standalone_outliner_row_uses_action_state_unless_explicitly_overridden() {
+    let ui = SceneBuilder::new(r#"@fret(1)
+import { WorkbenchOutlinerRow } from "@fret_ui/studio/components/workbench_outliner.fret"
+
+export component Scene() {
+    col(w: 360dp) {
+        WorkbenchOutlinerRow(item: { id: 1u64, label: "Mesh" }, actions: { visible: false, locked: true })
+        WorkbenchOutlinerRow(item: { id: 2u64, label: "Camera" }, actions: { visible: false, locked: true },
+            visible: true, locked: false)
+    }
+}
+"#, [360, 120]).mount();
+    for label in ["Show Mesh", "Unlock Mesh", "Hide Camera", "Lock Camera"] {
+        only(
+            &ui,
+            Finder::Label(label).and(Finder::Role(SemanticsRole::Button)),
+        );
+    }
+}
+
+#[test]
+fn workbench_inspector_projects_mixed_values_and_reset_capability_independently() {
+    let source = r#"@fret(1)
+import { WorkbenchInspector } from "@fret_ui/studio"
+export component Scene() {
+    WorkbenchInspector(w: 100%, h: 100%, model: { targets: [1u64, 2u64], groups: [{
+        id: 1u64, label: "Selection", fields: [
+            { id: 1u64, label: "Mixed only", path: "mixed", value: .Number(null), status: { mixed: true } },
+            { id: 2u64, label: "Overridden", path: "override", value: .Number(2.0), status: { overridden: true } },
+            { id: 3u64, label: "Mixed override", path: "partial", value: .Number(null), status: { overridden: true, mixed: true } },
+            { id: 4u64, label: "No reset path", value: .Number(4.0), status: { overridden: true } },
+        ],
+    }] })
+}
+"#;
+    let size = [464, 360];
+    let mut ui = SceneBuilder::new(source, size).mount();
+    assert_layout_clean(&mut ui, size, 1.0, "WorkbenchInspector");
+    for (label, overridden, reset) in [
+        ("Mixed only", false, false),
+        ("Overridden", true, true),
+        ("Mixed override", true, true),
+        ("No reset path", true, false),
+    ] {
+        let parent = ui.tree.parent(required_text(&ui, label)).unwrap();
+        let column = ui.tree.style(parent).unwrap();
+        let marker = column.border_inline_colors[0].unwrap_or(column.border_color);
+        assert_eq!(marker.a > 0.0, overridden, "{label}");
+        let revert = format!("Revert {label}");
+        let buttons = Finder::Label(&revert)
+            .and(Finder::Role(SemanticsRole::Button))
+            .find(&ui.snapshot());
+        assert_eq!(buttons.len(), usize::from(reset), "{label}");
+    }
+    for label in ["Mixed only: Mixed values", "Mixed override: Mixed values"] {
+        let status = only(
+            &ui,
+            Finder::Label(label).and(Finder::Role(SemanticsRole::Status)),
+        );
+        required_bounds(&ui, status);
+    }
+}
+
+#[test]
+fn color_picker_dual_stroke_is_visible_over_the_gradient_and_matching_swatch() {
+    let size = [450, 500];
+    let surfaces = [
+        (
+            r#"ColorPickerPopover(
+                w: 248dp, open: true,
+                picker_view: { linear: $StudioTokens.border.focus, plane_color: $StudioTokens.border.focus,
+                    plane_x: 50%, plane_y: 50% },
+            )"#,
+            Finder::Key("color-picker-sv"),
+            &[0.2, 0.8][..],
+            "plane",
+        ),
+        (
+            r#"ColorPickerPalette(w: 248dp, swatches: { saved: [{ id: 1u64, label: "Focus match",
+                display: $StudioTokens.border.focus, color: $StudioTokens.border.focus }] })"#,
+            Finder::Label("Focus match").and(Finder::Role(SemanticsRole::Button)),
+            &[0.5][..],
+            "swatch",
+        ),
+    ];
+    let palettes = ["studio_light", "studio_dark", "studio_high_contrast"];
+    let fixtures = palettes.map(|palette| (palette, palette));
+    for (body, finder, sample, name) in surfaces {
+        CraftMatrix::new(&[MatrixCase::new(size)]).run(
+            &fixtures,
+            |palette, _| {
+                format!(
+                    r#"@fret(1)
+import {{ ColorPickerPalette, ColorPickerPopover, StudioTokens, {palette} }} from "@fret_ui/studio"
+export component Scene() {{
+    col(w: 100%, h: 100%, pad: 16dp, bg: $StudioTokens.surface.panel) @theme(apply: {palette}) {{
+        {body}
+    }}
+}}
+"#
+                )
+            },
+            |&palette, _, mut ui, label| {
+                let target = only(&ui, &finder);
+                let stroke = ui.tree.find_by_key(target, "picker-focus-stroke").unwrap();
+                assert_eq!(ui.tree.style(stroke).unwrap().opacity, 0.0);
+                assert_eq!(
+                    ui.tree.style(stroke).unwrap().pointer_filter,
+                    PointerFilter::IgnoreTree
+                );
+                let rect = required_bounds(&ui, stroke);
+                let mut renderer = CpuGoldenRenderer::default();
+                let rest = renderer.capture(&ui).unwrap().image;
+                assert!(ui.tree.set_focus_in(ui.root(), target));
+                key_down(&mut ui, KeyCode::Character("q".into()));
+                assert!(
+                    ui.tree
+                        .pseudo_state(target)
+                        .contains(PseudoState::FOCUS_VISIBLE)
+                );
+                assert_eq!(ui.tree.style(stroke).unwrap().opacity, 1.0);
+                let focused = renderer.capture(&ui).unwrap().image;
+                assert_eq!(required_bounds(&ui, stroke), rect);
+                for &position in sample {
+                    let x = (rect.x + rect.width * position) as u32;
+                    for y in [
+                        rect.y.ceil() as u32,
+                        (rect.y + rect.height).floor() as u32 - 5,
+                    ] {
+                        let mut cue: f32 = 0.0;
+                        for y in y..y + 5 {
+                            let after = pixel_luminance(focused.pixel(x, y).unwrap());
+                            let before = pixel_luminance(rest.pixel(x, y).unwrap());
+                            cue = cue.max(contrast_ratio(before, after));
+                        }
+                        assert!(cue >= 3.0, "{label} {name} ({x}, {y}): {cue:.2}:1");
+                    }
+                }
+                save_fixture_capture(&focused, &format!("color-picker-{name}-{palette}.png"));
+            },
+        );
+    }
+}

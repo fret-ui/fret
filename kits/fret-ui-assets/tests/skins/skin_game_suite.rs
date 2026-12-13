@@ -1,3 +1,5 @@
+use crate::craft_harness::{publish_environment, surface_environment};
+
 use std::time::Duration;
 
 use fret_base::CONTROL_TAGS;
@@ -180,7 +182,7 @@ fn combat_and_rpg_story_mounts_without_optional_kits_and_passes_a11y() {
     check_a11y_invariants(&ui.snapshot()).unwrap();
 
     // Verify reduced-motion & high-contrast toggles keep clean topology and layout.
-    let mut env = SurfaceEnvironment::new(ViewportMetrics::new([912.0, 810.0]), 1.0, 1.0);
+    let mut env = surface_environment([912.0, 810.0]);
     env.high_contrast = true;
     env.reduced_motion = Some(true);
     ui.store.set_surface_metrics(&ui.tree, ui.root(), env);
@@ -233,8 +235,7 @@ fn game_stories_keep_party_members_and_touch_controls_reachable_at_double_text_s
         let mut ui = mount_game_story(story, viewport.size.into());
         let environment = SurfaceEnvironment::new(viewport, 1.0, 1.0).with_font_scale(2.0);
         ui.set_viewport(environment.viewport);
-        ui.store
-            .set_surface_environment(&ui.tree, ui.root(), environment);
+        publish_environment(&mut ui, environment);
         ui.pump(Duration::ZERO).unwrap();
         let scroll = ui.tree.find_by_key(ui.root(), scroll_key).unwrap();
         let limits = ui.tree.scroll_limit(scroll);

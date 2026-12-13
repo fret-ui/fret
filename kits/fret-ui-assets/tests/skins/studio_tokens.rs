@@ -1,3 +1,5 @@
+use crate::craft_harness::{color_contrast, luminance};
+
 use std::{fmt::Write, time::Duration};
 
 use fret_core::layout::{Length, ViewportMetrics};
@@ -197,14 +199,9 @@ fn density(ui: &FretTester, name: &str) -> f32 {
         .height
 }
 
-fn luminance(color: Color) -> f32 {
-    0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
-}
-
 fn contrast(ink: Color, ground: Color) -> f32 {
     assert_eq!([ink.a, ground.a], [1.0, 1.0]);
-    let (ink, ground) = (luminance(ink), luminance(ground));
-    (ink.max(ground) + 0.05) / (ink.min(ground) + 0.05)
+    color_contrast(ink, ground)
 }
 
 fn oklab(color: Color) -> [f64; 3] {

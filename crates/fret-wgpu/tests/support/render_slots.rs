@@ -1,3 +1,4 @@
+use super::gpu_harness::{capture_parity_artifacts, channel_deltas};
 use fret_core::{
     NodeKind, NodeStyle, UiTree,
     behaviors::{Curve, MotionProperty, TransitionSpec},
@@ -240,23 +241,12 @@ fn backdrop_replays_only_the_slot_prefix_and_preserves_scissor_and_scene_source(
         } else {
             assert_eq!(edge_blue, 0);
         }
-        if let Some(dir) = std::env::var_os("FRET_GOLDEN_ARTIFACT_DIR") {
-            let dir = std::path::Path::new(&dir);
-            std::fs::create_dir_all(dir).unwrap();
-            let name = if scene.is_some() {
-                "slot-backdrop-copy.png"
-            } else {
-                "slot-backdrop-clear.png"
-            };
-            let mut png =
-                png::Encoder::new(std::fs::File::create(dir.join(name)).unwrap(), SIDE, SIDE);
-            png.set_color(png::ColorType::Rgba);
-            png.set_depth(png::BitDepth::Eight);
-            png.write_header()
-                .unwrap()
-                .write_image_data(pixels.as_flattened())
-                .unwrap();
-        }
+        let name = if scene.is_some() {
+            "slot-backdrop-copy.png"
+        } else {
+            "slot-backdrop-clear.png"
+        };
+        super::gpu_harness::capture_artifact(name, [SIDE; 2], &pixels);
     }
     assert_eq!(
         captured
@@ -380,9 +370,9 @@ fn backdrop_preserves_live_slot_color_on_single_and_multi_sample_targets() {
         let diff: Vec<_> = single
             .iter()
             .zip(&multi)
-            .map(|(a, b)| std::array::from_fn(|i| a[i].abs_diff(b[i])))
+            .map(|(a, b)| channel_deltas(*a, *b))
             .collect();
-        super::paint_slots::write_parity_artifacts("live-slot-backdrop", &single, &multi, &diff);
+        capture_parity_artifacts([SIDE; 2], "live-slot-backdrop", &single, &multi, &diff);
     }
 }
 
@@ -648,16 +638,7 @@ fn world_space_primitives_rotated_into_yz_plane_survive_camera_projection() {
     use fret_render::{DrawCmd, TextureId, UvRect};
     use fret_wgpu::{AlphaMode, ColorTransfer, ExternalTextureDesc, TextureSamplerDesc};
 
-    let adapter =
-        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))
-            .unwrap_or_else(|_| {
-                let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-                desc.backends = wgpu::Backends::NOOP;
-                desc.backend_options.noop = wgpu::NoopBackendOptions::enabled();
-                pollster::block_on(wgpu::Instance::new(desc).request_adapter(&Default::default()))
-                    .unwrap()
-            });
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let (adapter, device, queue) = super::gpu_harness::headless_gpu_or_noop();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut state = renderer.create_pass_state();
     let mut list = DrawList::new();
@@ -669,12 +650,7 @@ fn world_space_primitives_rotated_into_yz_plane_survive_camera_projection() {
         wgpu::TextureFormat::Rgba8Unorm,
         wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
     );
-    queue.write_texture(
-        texture.as_image_copy(),
-        &[255; 4],
-        Default::default(),
-        texture.size(),
-    );
+    super::put(&queue, &texture, &[255; 4]);
     let id = TextureId(1);
     renderer
         .register_external_texture(
