@@ -432,6 +432,10 @@ fn page_budget_counts_cleared_pages_until_recorded_draws_finish() {
         (deferred.glyph_instances, deferred.deferred_glyph_rasters),
         (0, 1)
     );
+    assert_eq!(
+        replacement.glyph_atlas_pressure(),
+        fret_wgpu::GlyphAtlasPressure::AwaitingSubmit
+    );
 
     let pixels = read_pixels(&device, queue.submit([encoder.finish()]), &readback);
     assert_eq!(at(&pixels, 16, 16), [0, 0, 255, 255]);
@@ -440,6 +444,57 @@ fn page_budget_counts_cleared_pages_until_recorded_draws_finish() {
         .unwrap();
     assert_eq!(stats.glyph_instances, 1);
     assert_eq!(renderer.glyph_atlas_page_count(), 1);
+}
+
+#[test]
+fn stationary_prepared_peer_defers_retries_until_its_page_releases() {
+    use fret_wgpu::GlyphAtlasPressure;
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
+        max_pages: 1,
+        max_bytes: 64 * 64,
+    });
+    let mut stationary = renderer.create_pass_state();
+    let mut waiting = renderer.create_pass_state();
+    let first = filled_icon(62.0, super::BLUE);
+    let second = filled_icon(48.0, super::RED);
+    renderer
+        .prepare(&mut stationary, &queue, &first, TARGET, super::SURFACE)
+        .unwrap();
+
+    for _ in 0..4 {
+        let stats = renderer
+            .prepare(&mut waiting, &queue, &second, TARGET, super::SURFACE)
+            .unwrap();
+        assert_eq!(
+            waiting.glyph_atlas_pressure(),
+            GlyphAtlasPressure::PinnedByPeer
+        );
+        assert_eq!(
+            (
+                stats.glyph_instances,
+                stats.deferred_glyph_rasters,
+                stats.glyph_evictions
+            ),
+            (0, 1, 0)
+        );
+    }
+    drop(stationary);
+    let stats = renderer
+        .prepare(&mut waiting, &queue, &second, TARGET, super::SURFACE)
+        .unwrap();
+    assert_eq!(waiting.glyph_atlas_pressure(), GlyphAtlasPressure::None);
+    assert_eq!(
+        (stats.glyph_instances, stats.deferred_glyph_rasters),
+        (1, 0)
+    );
+    assert_no_upload(
+        renderer
+            .prepare(&mut waiting, &queue, &second, TARGET, super::SURFACE)
+            .unwrap(),
+    );
 }
 
 #[test]

@@ -6,10 +6,11 @@ use fret_cpu::{
 use fret_render::{
     Affine2d, AxisStretchMode, BgImagePayloadIndex, BgImageRomTemplate, BlendMode, BorderColors,
     BorderWidths, ClipPolygon, ClipShape, Color, ColorMatrix, Corners, DamageRegion, DrawCmd,
-    DrawList, GpuGradientPayload, Gradient, GradientColorSpace, GradientRomTemplate, GradientStop,
-    MAX_GRADIENT_STOPS, MaterialId, NineSliceInsets, NineSliceStyle, PaintInkRef, PaintTemplateId,
-    PaintThemeContextId, QuadDecoration, QuadPaint, Rect, SpriteRadialFill, TextureFit, TextureId,
-    TexturePaint, TextureSampling, UvRect, font_resolver, premultiply_linear_rgba,
+    DrawList, GpuBgImagePayload, GpuGradientPayload, Gradient, GradientColorSpace,
+    GradientPayloadIndex, GradientRomTemplate, GradientStop, MAX_GRADIENT_STOPS, MaterialId,
+    NineSliceInsets, NineSliceStyle, PaintInkRef, PaintTemplateId, PaintThemeContextId,
+    QuadDecoration, QuadPaint, Rect, SpriteRadialFill, TextureFit, TextureId, TexturePaint,
+    TextureSampling, UvRect, font_resolver, premultiply_linear_rgba,
 };
 
 const RED: Color = Color::from_linear(1.0, 0.0, 0.0, 1.0);
@@ -1089,6 +1090,8 @@ fn unsupported_resources_are_counted_and_a_material_can_supply_cpu_samples() {
         Color::WHITE,
         Default::default(),
     );
+    list.push_material(bounds, MaterialId(8), &[], 1.0, 0);
+    list.push_material(bounds, MaterialId(7), &[], 1.0, 0);
     let mut projective = Affine2d::IDENTITY.matrix();
     projective[0][3] = 0.01;
     list.push_transform(projective);
@@ -1127,4 +1130,94 @@ fn malformed_scope_does_not_modify_the_target() {
     );
     assert_eq!(error, Err(CpuRenderError::InvalidDrawList));
     assert_eq!(pixels, [93; 16]);
+}
+
+#[test]
+fn missing_paint_rows_are_rejected_even_outside_the_target() {
+    let bounds = Rect::new(20.0, 20.0, 2.0, 2.0);
+    let mut foreign = DrawList::new();
+    let decoration = foreign.push_decoration(&QuadDecoration::default());
+    let paint = QuadPaint {
+        decoration: Some(decoration),
+        ..Default::default()
+    };
+    foreign.push_quad(bounds, BLUE, BorderWidths::default(), 1.0, paint);
+    foreign.push_sprite(
+        bounds,
+        TextureId(1),
+        UvRect::FULL,
+        Color::WHITE,
+        TexturePaint {
+            corners: Corners::all(1.0),
+            ..Default::default()
+        },
+    );
+
+    let mut renderer = CpuUiRenderer::new();
+    for (case, list) in [
+        "quad paint",
+        "texture paint",
+        "decoration",
+        "gradient",
+        "background image",
+    ]
+    .into_iter()
+    .zip([
+        {
+            let mut list = DrawList::new();
+            list.push(foreign.commands()[0].clone());
+            list
+        },
+        {
+            let mut list = DrawList::new();
+            list.push(foreign.commands()[1].clone());
+            list
+        },
+        {
+            let mut list = DrawList::new();
+            list.push_quad(bounds, BLUE, BorderWidths::default(), 1.0, paint);
+            list
+        },
+        {
+            let mut list = DrawList::new();
+            list.push_gradient_quad(
+                bounds,
+                GradientPayloadIndex(0),
+                Default::default(),
+                1.0,
+                Default::default(),
+            );
+            list
+        },
+        {
+            let mut list = DrawList::new();
+            let image = list
+                .paint_payloads_mut()
+                .push_dynamic_bg_image(GpuBgImagePayload::default())
+                .unwrap();
+            assert!(list.push_bg_image(bounds, image, Corners::default(), 1.0, false));
+            list.paint_payloads_mut().begin_frame();
+            list
+        },
+    ]) {
+        let mut pixels = [93; 16];
+        assert_eq!(
+            renderer.render(
+                &list,
+                CpuTarget {
+                    pixels: &mut pixels,
+                    width: 2,
+                    height: 2,
+                    stride: 8,
+                    format: CpuPixelFormat::Rgba8Srgb,
+                    scale_factor: 1.0,
+                },
+                DamageRegion::FULL,
+                &font_resolver(|_| None),
+            ),
+            Err(CpuRenderError::InvalidDrawList),
+            "{case}"
+        );
+        assert_eq!(pixels, [93; 16], "{case}");
+    }
 }

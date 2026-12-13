@@ -11,8 +11,7 @@ use super::instances::{
     GlyphInstance, ImageInstance, MaterialInstance, QuadInstance, unit_opacity,
 };
 use super::snap::{
-    glyph_distance, glyph_raster, icon_raster_bounds, material_scissor, screen_snap,
-    visible_projected_bounds,
+    glyph_distance, glyph_raster, material_scissor, screen_snap, visible_projected_bounds,
 };
 use super::{
     BackdropDraw, BatchKey, Bounds, ClipState, FrameStats, Geometry, GpuAdmissionResource,
@@ -589,8 +588,7 @@ impl WgpuUiRenderer {
                             }
                         }
                         GlyphSource::Icon(icon, bounds) => {
-                            let icon_bounds =
-                                icon_raster_bounds(icon.fit_rect(bounds), snap, raster);
+                            let icon_bounds = raster.icon_bounds(icon.fit_rect(bounds), snap);
                             let mut clipped = None;
                             let eviction_limit = pass
                                 .signature

@@ -5,6 +5,36 @@ use notify::event::{CreateKind, DataChange, ModifyKind, RenameMode};
 
 use super::*;
 
+#[test]
+fn rescan_flags_and_path_overflow_refresh_unreported_assets() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("asset.fret");
+    fs::write(&path, b"first").unwrap();
+    let (mut assets, send) = injected(&root);
+    ready(&mut assets, "asset.fret", b"first");
+
+    let rescan = Event::new(EventKind::Any)
+        .add_path(root.join("different.fret"))
+        .set_flag(notify::event::Flag::Rescan);
+    let overflow = (0..=MAX_WATCH_PATHS).fold(Event::new(EventKind::Any), |event, i| {
+        event.add_path(root.join(format!("untracked-{i}")))
+    });
+    for (event, bytes) in [
+        (rescan, b"second".as_slice()),
+        (overflow, b"third".as_slice()),
+    ] {
+        fs::write(&path, bytes).unwrap();
+        send.send(Ok(event)).unwrap();
+        assert_eq!(
+            assets.poll_changes().changed,
+            [AssetUri::new("asset.fret").unwrap()]
+        );
+        ready(&mut assets, "asset.fret", bytes);
+        assert!(assets.watch_paths.len() <= MAX_WATCH_PATHS);
+    }
+}
+
 fn injected(root: &Path) -> (FsAssetProvider, Sender<notify::Result<Event>>) {
     let mut assets = FsAssetProvider::with_watcher::<notify::NullWatcher>(root, || {}).unwrap();
     let (send, receive) = mpsc::channel();

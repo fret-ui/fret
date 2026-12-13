@@ -1,10 +1,11 @@
 use crate::driver_core::Instant;
 
+use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{
-    Arc, Mutex, MutexGuard, PoisonError,
-    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, MutexGuard, PoisonError, Weak,
+    atomic::{AtomicU8, Ordering},
 };
 use std::time::Duration;
 
@@ -20,7 +21,8 @@ type DeviceWake = dyn Fn(Arc<DeviceErrorState>, Arc<str>, bool) + Send + Sync;
 struct DeviceStatus {
     latest: Option<Arc<str>>,
     pending: Option<(Arc<str>, bool)>,
-    wake: Option<Arc<DeviceWake>>,
+    wakes: BTreeMap<u64, Arc<DeviceWake>>,
+    next_wake: u64,
 }
 
 impl std::fmt::Debug for DeviceStatus {
@@ -32,8 +34,33 @@ impl std::fmt::Debug for DeviceStatus {
 /// A per-device observer shared between the native host and an embedding engine.
 #[derive(Default)]
 pub struct DeviceErrorState {
-    lost: AtomicBool,
+    termination: AtomicU8,
     status: Mutex<DeviceStatus>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum DeviceTermination {
+    Live,
+    RecoverableLoss,
+    Destroyed,
+}
+
+/// Keeps one device wake callback registered. Dropping it removes that callback.
+#[must_use = "dropping the subscription unregisters its callback"]
+#[derive(Debug)]
+pub struct DeviceWakeSubscription {
+    device: Weak<DeviceErrorState>,
+    id: u64,
+}
+
+impl Drop for DeviceWakeSubscription {
+    fn drop(&mut self) {
+        if let Some(device) = self.device.upgrade() {
+            let callback = device.lock_status().wakes.remove(&self.id);
+            drop(callback);
+        }
+    }
 }
 
 impl std::fmt::Debug for DeviceErrorState {
@@ -50,7 +77,17 @@ impl DeviceErrorState {
     }
 
     pub fn is_lost(&self) -> bool {
-        self.lost.load(Ordering::Acquire)
+        self.termination.load(Ordering::Acquire) != DeviceTermination::Live as u8
+    }
+
+    /// Whether the device owner intentionally destroyed the device.
+    pub fn is_destroyed(&self) -> bool {
+        self.termination.load(Ordering::Acquire) == DeviceTermination::Destroyed as u8
+    }
+
+    /// Whether the device stopped accepting work and may be recovered automatically.
+    pub fn needs_recovery(&self) -> bool {
+        self.termination.load(Ordering::Acquire) == DeviceTermination::RecoverableLoss as u8
     }
 
     pub fn if_live<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
@@ -66,7 +103,8 @@ impl DeviceErrorState {
     pub fn report_loss(self: &Arc<Self>, reason: wgpu::DeviceLostReason, message: &str) {
         if reason == wgpu::DeviceLostReason::Destroyed {
             let mut status = self.lock_status();
-            self.lost.store(true, Ordering::Release);
+            self.termination
+                .store(DeviceTermination::Destroyed as u8, Ordering::Release);
             status.pending = None;
         } else {
             self.report(format!("device lost ({reason:?}): {message}").into(), true);
@@ -84,22 +122,42 @@ impl DeviceErrorState {
             return;
         }
         status.latest = Some(error.clone());
-        self.lost.store(lost, Ordering::Release);
-        if let Some(wake) = status.wake.clone() {
-            drop(status);
-            wake(Arc::clone(self), error, lost);
-        } else {
+        if lost {
+            self.termination
+                .store(DeviceTermination::RecoverableLoss as u8, Ordering::Release);
+        }
+        if status.wakes.is_empty() {
             status.pending = Some((error, lost));
+            return;
+        }
+        let wakes: Vec<_> = status.wakes.values().cloned().collect();
+        drop(status);
+        for wake in wakes {
+            if self.is_destroyed() {
+                break;
+            }
+            wake(Arc::clone(self), Arc::clone(&error), lost);
         }
     }
 
-    pub fn attach(self: &Arc<Self>, wake: Arc<DeviceWake>) {
+    /// Subscribes to device errors and delivers any pending diagnostic on attachment.
+    pub fn attach(self: &Arc<Self>, wake: Arc<DeviceWake>) -> DeviceWakeSubscription {
         let mut status = self.lock_status();
-        status.wake = Some(wake.clone());
+        let id = status.next_wake;
+        status.next_wake = id
+            .checked_add(1)
+            .expect("device wake registration space exhausted");
+        status.wakes.insert(id, wake.clone());
         let pending = status.pending.take();
         drop(status);
-        if let Some((error, lost)) = pending {
+        if let Some((error, lost)) = pending
+            && !self.is_destroyed()
+        {
             wake(Arc::clone(self), error, lost);
+        }
+        DeviceWakeSubscription {
+            device: Arc::downgrade(self),
+            id,
         }
     }
 
@@ -195,15 +253,17 @@ pub(super) async fn checked_surface_configuration(
 
 #[test]
 fn explicit_destruction_does_not_turn_a_pending_diagnostic_into_recovery() {
+    use std::sync::atomic::AtomicBool;
     let errors = Arc::new(DeviceErrorState::default());
     errors.report_error("validation failure");
     errors.report_loss(wgpu::DeviceLostReason::Destroyed, "explicit destroy");
     let delivered = Arc::new(AtomicBool::new(false));
     let observed = Arc::clone(&delivered);
-    errors.attach(Arc::new(move |_, _, _| {
+    let _wake = errors.attach(Arc::new(move |_, _, _| {
         observed.store(true, Ordering::Release)
     }));
     assert!(errors.is_lost());
+    assert!(errors.is_destroyed());
     assert_eq!(errors.latest().as_deref(), Some("validation failure"));
     assert!(!delivered.load(Ordering::Acquire));
 }
@@ -352,6 +412,7 @@ impl GpuOwnership {
 /// ```
 #[derive(Debug)]
 pub struct SharedGpuContext {
+    wake: Option<DeviceWakeSubscription>,
     /// Reusable, 512-byte-aligned uploads owned by this device generation.
     pub staging: StagingRing,
     /// Device backing the renderer, queue, and synchronized textures.
@@ -386,13 +447,13 @@ impl WindowSubmissions {
     }
 }
 
-impl Drop for SharedGpuContext {
-    fn drop(&mut self) {
-        self.errors.lock_status().wake = None;
-    }
-}
-
 impl SharedGpuContext {
+    /// Registers this context's event-loop wake alongside any other device observers.
+    pub fn set_error_wake(&mut self, wake: Arc<DeviceWake>) {
+        self.wake = None;
+        self.wake = Some(self.errors.attach(wake));
+    }
+
     /// Drives staging remaps and completion callbacks. An unusable ring retires its device.
     pub fn recall_staging(&mut self) -> bool {
         if !self.errors.is_lost() && self.staging.recall().is_err() {
@@ -408,8 +469,13 @@ impl SharedGpuContext {
     /// Publishes new texture views and queues changed pixels before frame preparation.
     /// Use [`Self::sync_uploads_async`] when the backend validates views asynchronously.
     pub fn sync_uploads(&mut self, uploads: &TextureUploads) -> Result<(), TextureUploadError> {
-        self.textures
-            .sync(uploads, &self.device, &self.queue, &mut self.renderer)
+        self.textures.sync(
+            uploads,
+            &self.device,
+            &self.queue,
+            &mut self.renderer,
+            |error| self.errors.report_error(error.to_string()),
+        )
     }
 
     /// Replays retained uploads, awaiting view validation on browser WebGPU.
@@ -418,7 +484,13 @@ impl SharedGpuContext {
         uploads: &TextureUploads,
     ) -> Result<(), TextureUploadError> {
         self.textures
-            .sync_async(uploads, &self.device, &self.queue, &mut self.renderer)
+            .sync_async(
+                uploads,
+                &self.device,
+                &self.queue,
+                &mut self.renderer,
+                |error| self.errors.report_error(error.to_string()),
+            )
             .await
     }
 
@@ -522,6 +594,7 @@ impl SharedGpuContext {
             errors,
             submissions: WindowSubmissions::default(),
             textures: Default::default(),
+            wake: None,
         }))
     }
 
@@ -638,6 +711,9 @@ impl GpuRecovery {
         now: Instant,
         reason: &str,
     ) -> Result<(), GpuError> {
+        if device.is_destroyed() {
+            return Ok(());
+        }
         if self.attempts == GPU_RECOVERY_ATTEMPTS {
             return Err(gpu_error(format!(
                 "GPU recovery exhausted after {GPU_RECOVERY_ATTEMPTS} attempts: {reason}"
@@ -648,11 +724,19 @@ impl GpuRecovery {
     }
 
     pub fn deadline(&self) -> Option<Instant> {
-        self.pending.as_ref().map(|(_, at)| *at)
+        self.pending
+            .as_ref()
+            .filter(|(device, _)| !device.is_destroyed())
+            .map(|(_, at)| *at)
     }
 
     pub fn take_due(&mut self, now: Instant) -> Option<Arc<DeviceErrorState>> {
-        let (device, _) = self.pending.take_if(|(_, at)| now >= *at)?;
+        let (device, _) = self
+            .pending
+            .take_if(|(device, at)| device.is_destroyed() || now >= *at)?;
+        if device.is_destroyed() {
+            return None;
+        }
         self.attempts += 1;
         Some(device)
     }

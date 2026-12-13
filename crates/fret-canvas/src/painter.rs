@@ -180,6 +180,7 @@ impl CanvasTriangle {
 #[derive(Debug, Default)]
 pub struct Painter2D {
     commands: Vec<CanvasCmd>,
+    recycled_polylines: Vec<Vec<Point>>,
     stroke: Mutex<StrokeScratch>,
 }
 
@@ -188,6 +189,13 @@ struct StrokeScratch {
     points: Vec<Point>,
     polyline: PolylineScratch,
     paths: PathCache,
+    polygon: PolygonScratch,
+}
+
+#[derive(Debug, Default)]
+struct PolygonScratch {
+    outline: Vec<Point>,
+    triangles: Vec<[Point; 3]>,
 }
 
 #[derive(Debug, Default)]
@@ -309,6 +317,23 @@ impl Painter2D {
         self.commands.push(command);
     }
 
+    /// Records a polyline using point storage retained from the previous frame when available.
+    pub fn push_polyline(
+        &mut self,
+        points: impl IntoIterator<Item = Point>,
+        stroke: Stroke,
+        closed: bool,
+    ) {
+        let mut storage = self.recycled_polylines.pop().unwrap_or_default();
+        storage.extend(points);
+        self.push(CanvasCmd::Polyline {
+            points: storage,
+            stroke_width: stroke.width,
+            color: stroke.color,
+            closed,
+        });
+    }
+
     /// Recorded commands in paint order.
     pub fn commands(&self) -> &[CanvasCmd] {
         &self.commands
@@ -317,7 +342,15 @@ impl Painter2D {
     /// Removes all commands and retains storage for typical strokes. Unusually large
     /// stroke-union scratch buffers are trimmed.
     pub fn clear(&mut self) {
-        self.commands.clear();
+        let reserve = self.commands.capacity();
+        for command in self.commands.drain(..).rev() {
+            if let CanvasCmd::Polyline { mut points, .. } = command
+                && self.recycled_polylines.len() < reserve
+            {
+                points.clear();
+                self.recycled_polylines.push(points);
+            }
+        }
         let scratch = self
             .stroke
             .get_mut()
@@ -367,6 +400,7 @@ impl Painter2D {
             points,
             polyline,
             paths,
+            polygon,
         } = &mut *scratch;
         let effective_tolerance = tolerance_or_default(tolerance);
         if paths.tolerance != effective_tolerance {
@@ -381,8 +415,9 @@ impl Painter2D {
                     clipped_fill(out, clip, color);
                 } else {
                     paths.emit(&mut next, out, color, |previous| {
-                        let outline = polygon_outline(points);
-                        if let Some(clip) = ClipPolygon::new(&outline) {
+                        let outline = &mut polygon.outline;
+                        polygon_outline(points, outline);
+                        if let Some(clip) = ClipPolygon::new(outline) {
                             Some(PathGeometry::Clip(clip))
                         } else if outline.len() >= 3 {
                             path_mask(std::iter::once(outline.as_slice()), previous)
@@ -436,7 +471,10 @@ impl Painter2D {
     fn visit_triangles(&self, tolerance: f32, mut visit: impl FnMut(CanvasTriangle, Rect)) {
         let mut scratch = self.stroke.lock().unwrap_or_else(PoisonError::into_inner);
         let StrokeScratch {
-            points, polyline, ..
+            points,
+            polyline,
+            polygon,
+            ..
         } = &mut *scratch;
         self.walk(tolerance, points, polyline, |shape| {
             let mut emit = |mut points: [Point; 3], color| {
@@ -458,7 +496,9 @@ impl Painter2D {
                     emit([first, third, fourth], segment.color);
                 }
                 Shape::Polygon(points, color) => {
-                    for triangle in polygon_triangles(points) {
+                    polygon_outline(points, &mut polygon.outline);
+                    polygon_triangles(&mut polygon.outline, &mut polygon.triangles);
+                    for &triangle in &polygon.triangles {
                         emit(triangle, color);
                     }
                 }

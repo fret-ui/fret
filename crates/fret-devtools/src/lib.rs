@@ -1165,7 +1165,7 @@ impl Session {
         if let Some(mut observed) = self.observed() {
             observed.paused = picking;
             if picking {
-                observed.hierarchy_candidates.clear();
+                observed.finish_hierarchy_changes(|_| false);
                 observed.recent_invalidations.clear();
             } else {
                 observed.hierarchy_revision = observed.hierarchy_revision.wrapping_add(1);
@@ -1319,13 +1319,7 @@ impl Session {
             .unwrap_or_default();
         let reset_scroll = if let Some(sample) = &self.sample {
             let mut observed = sample.lock().unwrap_or_else(PoisonError::into_inner);
-            let candidates = std::mem::take(&mut observed.hierarchy_candidates);
-            if candidates
-                .into_iter()
-                .any(|node| is_subject(tree, self.surface, node))
-            {
-                observed.hierarchy_revision = observed.hierarchy_revision.wrapping_add(1);
-            }
+            observed.finish_hierarchy_changes(|node| is_subject(tree, self.surface, node));
             let selected = observed.selected.filter(|owner| owner.is_live_in(tree));
             self.elements.sync(
                 tree,

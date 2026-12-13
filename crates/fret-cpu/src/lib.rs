@@ -400,7 +400,10 @@ fn native_bands(
     dirty: &[PixelRect],
     requested: usize,
 ) -> usize {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     const PIXELS_PER_BAND: usize = 65_536;
     let count = requested.min(
@@ -432,35 +435,51 @@ fn native_bands(
         format,
         ..
     } = band;
-    let mut remaining = &mut pixels[region.y0 * stride..];
+    let jobs = Mutex::new((
+        region.y0,
+        &mut pixels[region.y0 * stride..],
+        workers[..count - 1]
+            .iter_mut()
+            .chain(std::iter::once(scratch)),
+    ));
     let touched = AtomicUsize::new(0);
-    std::thread::scope(|scope| {
-        let mut y = region.y0;
-        for worker in &mut workers[..count - 1] {
-            let (pixels, rest) = remaining.split_at_mut(rows * stride);
-            remaining = rest;
-            let band = Band {
-                pixels,
-                y0: y,
-                y1: y + rows,
-                stride,
-                format,
+    let render_bands = || {
+        loop {
+            let (scratch, band) = {
+                let mut jobs = jobs.lock().unwrap_or_else(PoisonError::into_inner);
+                let (y, remaining, workers) = &mut *jobs;
+                let Some(scratch) = workers.next() else { break };
+                let y0 = *y;
+                let y1 = (y0 + rows).min(region.y1);
+                let length = ((y1 - y0) * stride).min(remaining.len());
+                let (pixels, rest) = std::mem::take(remaining).split_at_mut(length);
+                *remaining = rest;
+                *y = y1;
+                (
+                    scratch,
+                    Band {
+                        pixels,
+                        y0,
+                        y1,
+                        stride,
+                        format,
+                    },
+                )
             };
-            let touched = &touched;
-            scope.spawn(move || {
-                let count = frame.render_band(worker, band, dirty);
-                touched.fetch_add(count, Ordering::Relaxed);
-            });
-            y += rows;
+            touched.fetch_add(frame.render_band(scratch, band, dirty), Ordering::Relaxed);
         }
-        let band = Band {
-            pixels: remaining,
-            y0: y,
-            y1: region.y1,
-            stride,
-            format,
-        };
-        touched.fetch_add(frame.render_band(scratch, band, dirty), Ordering::Relaxed);
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..count {
+            if std::thread::Builder::new()
+                .spawn_scoped(scope, render_bands)
+                .is_err()
+            {
+                // The caller and any workers already running finish the unclaimed bands.
+                break;
+            }
+        }
+        render_bands();
     });
     touched.into_inner()
 }

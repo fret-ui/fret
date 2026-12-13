@@ -1,6 +1,8 @@
 //! Screen-space snapping, transform bounds, and glyph raster coordinates.
 
-use fret_render::{Affine2d, Homography2d, PixelSnap, Rect};
+#[cfg(test)]
+use fret_render::Rect;
+use fret_render::{Affine2d, Homography2d, PixelSnap};
 
 use crate::atlas::{GlyphDistance, GlyphRaster};
 
@@ -158,27 +160,6 @@ pub(super) fn glyph_distance(transform: Matrix, world_space: bool) -> GlyphDista
     }
 }
 
-pub(super) fn icon_raster_bounds(
-    fitted: Rect,
-    snap: Option<PixelSnap>,
-    raster: GlyphRaster,
-) -> (Rect, Rect, [f32; 2]) {
-    let Some(snap) = snap else {
-        return (fitted, fitted, [raster.scale * raster.zoom; 2]);
-    };
-    let placement = snap.rect(fitted);
-    let density = snap.density();
-    if density == [raster.scale; 2] {
-        (placement, placement, density)
-    } else {
-        (
-            fitted,
-            placement,
-            density.map(|axis| raster.scale * GlyphRaster::zoom_bucket(axis / raster.scale)),
-        )
-    }
-}
-
 #[cfg(test)]
 #[test]
 fn icon_zoom_buckets_do_not_change_final_screen_snapping_or_resting_dpr() {
@@ -197,7 +178,7 @@ fn icon_zoom_buckets_do_not_change_final_screen_snapping_or_resting_dpr() {
             transform[1][1] = zoom;
             let snap = screen_snap(dpr, transform, [0.0; 2]).unwrap();
             let (raster, placement, density) =
-                icon_raster_bounds(fitted, Some(snap), glyph_raster(dpr, transform, false));
+                glyph_raster(dpr, transform, false).icon_bounds(fitted, Some(snap));
             assert_eq!(placement, snap.rect(fitted));
             let size = IconRasterSize::new(&icon, raster, density, 2048)
                 .unwrap()

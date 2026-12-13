@@ -269,6 +269,18 @@ impl Clone for PaintPayloadBuffer {
 }
 
 impl PaintPayloadBuffer {
+    pub(crate) fn dynamic_cursor(&self) -> [(usize, usize); 2] {
+        [
+            (self.gradients.len, self.gradients.used_reusable_slots),
+            (self.bg_images.len, self.bg_images.used_reusable_slots),
+        ]
+    }
+
+    pub(crate) fn restore_dynamic_cursor(&mut self, [gradients, bg_images]: [(usize, usize); 2]) {
+        (self.gradients.len, self.gradients.used_reusable_slots) = gradients;
+        (self.bg_images.len, self.bg_images.used_reusable_slots) = bg_images;
+    }
+
     /// Creates an empty paint payload buffer.
     #[must_use]
     pub fn new() -> Self {

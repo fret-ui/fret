@@ -902,19 +902,15 @@ impl<A: HostApp> Driver<A> {
         if let Some(window) = self.session.windows.get_mut(&owner) {
             sync_in_tree_popups(window, &mut self.session.surfaces, false);
         }
-        let popups: Vec<_> = self
-            .session
-            .windows
-            .iter()
-            .filter_map(|(&id, window)| {
-                window
-                    .popup
-                    .as_ref()
-                    .filter(|popup| popup.request.owner == owner && !window.retiring)?;
-                Some(id)
-            })
-            .collect();
-        for id in popups {
+        let mut popups = std::mem::take(&mut self.window_ids);
+        popups.extend(self.session.windows.iter().filter_map(|(&id, window)| {
+            window
+                .popup
+                .as_ref()
+                .filter(|popup| popup.request.owner == owner && !window.retiring)?;
+            Some(id)
+        }));
+        for id in popups.drain(..) {
             if self.sync_popup(event_loop, id, true)
                 && let Some(window) = self.session.windows.get(&id)
                 && (window.extracted.is_none()
@@ -934,6 +930,7 @@ impl<A: HostApp> Driver<A> {
                 window.request_redraw();
             }
         }
+        self.window_ids = popups;
     }
 
     pub(super) fn sync_popup(

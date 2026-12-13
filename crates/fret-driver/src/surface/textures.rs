@@ -73,6 +73,8 @@ pub struct TextureUploads {
     entries: HashMap<TextureId, TextureUpload>,
     revision: u64,
     last_retirement: u64,
+    #[cfg(feature = "backend-wgpu")]
+    gpu_limit: Option<u32>,
 }
 
 struct TextureUpload {
@@ -91,6 +93,11 @@ impl fmt::Debug for TextureUploads {
 }
 
 impl TextureUploads {
+    #[cfg(feature = "backend-wgpu")]
+    pub(super) fn set_gpu_limit(&mut self, limit: Option<u32>) {
+        self.gpu_limit = limit;
+    }
+
     /// Retains tightly packed, straight-alpha sRGB RGBA8 pixels in top-to-bottom row order.
     ///
     /// Reserve `id` for this upload registry across the session's renderers. Reusing it
@@ -111,6 +118,10 @@ impl TextureUploads {
             .and_then(|row| (row as usize).checked_mul(height as usize))
             .filter(|&len| len != 0)
             .ok_or(TextureUploadError::InvalidExtent { width, height })?;
+        #[cfg(feature = "backend-wgpu")]
+        if let Some(limit) = self.gpu_limit {
+            check_gpu_extent(id, [width, height], limit)?;
+        }
         if rgba.len() != expected {
             return Err(TextureUploadError::ByteLength {
                 expected,
@@ -210,6 +221,7 @@ pub(super) struct GpuTextureCache {
     entries: HashMap<TextureId, GpuTexture>,
     applied_revision: u64,
     encoded: Vec<u8>,
+    missing: Option<wgpu::Texture>,
 }
 
 #[cfg(feature = "backend-wgpu")]
@@ -217,6 +229,7 @@ pub(super) struct GpuTextureCache {
 struct GpuTexture {
     texture: wgpu::Texture,
     revision: u64,
+    missing: bool,
 }
 
 #[cfg(feature = "backend-wgpu")]
@@ -230,8 +243,9 @@ impl GpuTextureCache {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         renderer: &mut WgpuUiRenderer,
+        report: impl FnMut(TextureUploadError),
     ) -> Result<(), TextureUploadError> {
-        let operation = self.sync_async(uploads, device, queue, renderer);
+        let operation = self.sync_async(uploads, device, queue, renderer, report);
         match std::pin::pin!(operation).poll(&mut Context::from_waker(Waker::noop())) {
             Poll::Ready(result) => result,
             Poll::Pending => Err(fret_wgpu::RenderError::AsyncTextureValidation.into()),
@@ -244,6 +258,7 @@ impl GpuTextureCache {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         renderer: &mut WgpuUiRenderer,
+        mut report: impl FnMut(TextureUploadError),
     ) -> Result<(), TextureUploadError> {
         if self.applied_revision == uploads.revision {
             return Ok(());
@@ -275,45 +290,40 @@ impl GpuTextureCache {
             {
                 continue;
             }
-            let [width, height] = upload.size;
-            if width > limit || height > limit {
-                return Err(TextureUploadError::GpuExtent {
-                    id,
-                    width,
-                    height,
-                    limit,
-                });
+            if let Err(error) = check_gpu_extent(id, upload.size, limit) {
+                use std::collections::hash_map::Entry;
+                match self.entries.entry(id) {
+                    Entry::Occupied(mut entry) => entry.get_mut().revision = upload.revision,
+                    Entry::Vacant(entry) => {
+                        // A shared clear texel represents missing data on the replacement device.
+                        let texture = self.missing.get_or_insert_with(|| {
+                            create_texture(device, "Fret missing RGBA8 upload", [1, 1])
+                        });
+                        register_upload(renderer, id, texture).await?;
+                        entry.insert(GpuTexture {
+                            texture: texture.clone(),
+                            revision: upload.revision,
+                            missing: true,
+                        });
+                    }
+                }
+                report(error);
+                continue;
             }
 
+            let [width, height] = upload.size;
             let size = wgpu::Extent3d {
                 width,
                 height,
                 depth_or_array_layers: 1,
             };
             let texture = match self.entries.get(&id) {
-                Some(current) if current.texture.size() == size => current.texture.clone(),
+                Some(current) if !current.missing && current.texture.size() == size => {
+                    current.texture.clone()
+                }
                 _ => {
-                    let texture = device.create_texture(&wgpu::TextureDescriptor {
-                        label: Some("Fret RGBA8 upload"),
-                        size,
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                        view_formats: &[],
-                    });
-                    renderer
-                        .register_external_texture_async(
-                            id,
-                            ExternalTextureDesc::from_texture(
-                                texture.clone(),
-                                ColorTransfer::Linear,
-                                AlphaMode::Premultiplied,
-                                TextureSamplerDesc::LINEAR,
-                            ),
-                        )
-                        .await?;
+                    let texture = create_texture(device, "Fret RGBA8 upload", upload.size);
+                    register_upload(renderer, id, &texture).await?;
                     texture
                 }
             };
@@ -334,12 +344,67 @@ impl GpuTextureCache {
                 GpuTexture {
                     texture,
                     revision: upload.revision,
+                    missing: false,
                 },
             );
         }
         self.applied_revision = uploads.revision;
         Ok(())
     }
+}
+
+#[cfg(feature = "backend-wgpu")]
+fn check_gpu_extent(
+    id: TextureId,
+    [width, height]: [u32; 2],
+    limit: u32,
+) -> Result<(), TextureUploadError> {
+    if width.max(height) > limit {
+        return Err(TextureUploadError::GpuExtent {
+            id,
+            width,
+            height,
+            limit,
+        });
+    }
+    Ok(())
+}
+
+#[cfg(feature = "backend-wgpu")]
+fn create_texture(device: &wgpu::Device, label: &str, [width, height]: [u32; 2]) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+#[cfg(feature = "backend-wgpu")]
+async fn register_upload(
+    renderer: &mut WgpuUiRenderer,
+    id: TextureId,
+    texture: &wgpu::Texture,
+) -> Result<(), fret_wgpu::RenderError> {
+    renderer
+        .register_external_texture_async(
+            id,
+            ExternalTextureDesc::from_texture(
+                texture.clone(),
+                ColorTransfer::Linear,
+                AlphaMode::Premultiplied,
+                TextureSamplerDesc::LINEAR,
+            ),
+        )
+        .await
 }
 
 /// Matches the CPU and static sprite paths' linear-premultiplied, sRGB-encoded texels.
@@ -519,16 +584,26 @@ mod tests {
         let mut cache = GpuTextureCache::default();
 
         uploads.upload_rgba8(TILE, 1, 1, &[16; 4]).unwrap();
-        pollster::block_on(cache.sync_async(&uploads, &device, &queue, &mut renderer)).unwrap();
+        cache
+            .sync(&uploads, &device, &queue, &mut renderer, |error| {
+                panic!("{error}")
+            })
+            .unwrap();
         let original = cache.entries[&TILE].texture.clone();
         uploads.upload_rgba8(TILE, 1, 1, &[32; 4]).unwrap();
-        pollster::block_on(cache.sync_async(&uploads, &device, &queue, &mut renderer)).unwrap();
+        cache
+            .sync(&uploads, &device, &queue, &mut renderer, |error| {
+                panic!("{error}")
+            })
+            .unwrap();
         assert_eq!(cache.entries[&TILE].texture, original);
         assert_eq!(cache.entries[&TILE].revision, uploads.revision());
 
         uploads.upload_rgba8(TILE, 2, 1, &[64; 8]).unwrap();
         cache
-            .sync(&uploads, &device, &queue, &mut renderer)
+            .sync(&uploads, &device, &queue, &mut renderer, |error| {
+                panic!("{error}")
+            })
             .unwrap();
         assert_ne!(cache.entries[&TILE].texture, original);
         assert_eq!(cache.entries[&TILE].texture.width(), 2);
@@ -538,7 +613,9 @@ mod tests {
         let (device, queue, mut renderer) = make_renderer(&adapter().unwrap());
         let mut replacement = GpuTextureCache::default();
         replacement
-            .sync(&uploads, &device, &queue, &mut renderer)
+            .sync(&uploads, &device, &queue, &mut renderer, |error| {
+                panic!("{error}")
+            })
             .unwrap();
         assert_eq!(renderer.external_texture_count(), 1);
         let new = &replacement.entries[&TILE];
@@ -551,13 +628,27 @@ mod tests {
         uploads
             .upload_rgba8(TILE, width, 1, &vec![0; width as usize * 4])
             .unwrap();
-        assert!(matches!(
-            replacement.sync(&uploads, &device, &queue, &mut renderer),
-            Err(TextureUploadError::GpuExtent { id: TILE, .. })
-        ));
-        assert!(uploads.remove(TILE).unwrap());
-        pollster::block_on(replacement.sync_async(&uploads, &device, &queue, &mut renderer))
+        let valid = replacement.entries[&TILE].texture.clone();
+        let mut errors = Vec::new();
+        replacement
+            .sync(&uploads, &device, &queue, &mut renderer, |error| {
+                errors.push(error)
+            })
             .unwrap();
+        assert!(matches!(
+            errors.as_slice(),
+            [TextureUploadError::GpuExtent { id: TILE, .. }]
+        ));
+        assert_eq!(replacement.entries[&TILE].texture, valid);
+        assert!(uploads.remove(TILE).unwrap());
+        pollster::block_on(replacement.sync_async(
+            &uploads,
+            &device,
+            &queue,
+            &mut renderer,
+            |error| panic!("{error}"),
+        ))
+        .unwrap();
         assert!(replacement.entries.is_empty());
         assert_eq!(renderer.external_texture_count(), 0);
         assert_eq!(replacement.applied_revision, uploads.revision());

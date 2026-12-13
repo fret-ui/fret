@@ -22,23 +22,25 @@ const STRAIGHT_SPRITE: [u8; 8] = [255, 0, 0, 255, 0, 255, 0, 0];
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 fn shared_device() -> Option<SharedGpuConfig> {
-    shared_device_with_limits(wgpu::Limits::default())
+    shared_device_with_limits(wgpu::Limits::default(), wgpu::Backends::all())
 }
 
-fn shared_device_with_limits(required_limits: wgpu::Limits) -> Option<SharedGpuConfig> {
+fn shared_device_with_limits(
+    required_limits: wgpu::Limits,
+    backends: wgpu::Backends,
+) -> Option<SharedGpuConfig> {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = backends;
     let GpuContext {
         instance,
         adapter,
         device,
         queue,
-    } = isolated_gpu_with(
-        wgpu::InstanceDescriptor::new_without_display_handle(),
-        |adapter| wgpu::DeviceDescriptor {
-            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
-            required_limits: required_limits.clone(),
-            ..Default::default()
-        },
-    )
+    } = isolated_gpu_with(descriptor, |adapter| wgpu::DeviceDescriptor {
+        required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+        required_limits: required_limits.clone(),
+        ..Default::default()
+    })
     .ok()?;
     let required_features = device.features();
     Some(SharedGpuConfig {
@@ -215,10 +217,18 @@ impl HostApp for Engine {
 }
 
 fn present_pixel(gpu: &mut SharedGpuContext) -> [u8; 4] {
+    present_texture_pixel(gpu, TILE, wgpu::Color::BLACK)
+}
+
+fn present_texture_pixel(
+    gpu: &mut SharedGpuContext,
+    texture: TextureId,
+    clear: wgpu::Color,
+) -> [u8; 4] {
     let mut list = DrawList::new();
     list.push_sprite(
         Rect::new(0.0, 0.0, 1.0, 1.0),
-        TILE,
+        texture,
         UvRect::FULL,
         Color::WHITE,
         Default::default(),
@@ -269,7 +279,7 @@ fn present_pixel(gpu: &mut SharedGpuContext) -> [u8; 4] {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: wgpu::LoadOp::Clear(clear),
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -435,7 +445,7 @@ fn already_lost_shared_startup_waits_for_the_engines_replacement() {
 fn shared_recovery_rejects_reported_loss_and_weaker_device_limits() {
     let (Some(config), Some(weaker)) = (
         shared_device(),
-        shared_device_with_limits(wgpu::Limits::downlevel_defaults()),
+        shared_device_with_limits(wgpu::Limits::downlevel_defaults(), wgpu::Backends::all()),
     ) else {
         return;
     };
@@ -645,6 +655,30 @@ fn live_windows_recreate_surfaces_and_can_open_during_device_loss() {
                 present_pixel(driver.session.rendering.gpu.as_mut().unwrap()),
                 INK
             );
+            let gpu = driver.session.rendering.gpu.as_ref().unwrap();
+            gpu.device.destroy();
+            let _ = gpu.device.poll(wgpu::PollType::Poll);
+            assert!(gpu.errors.is_destroyed());
+            driver.recover_gpu(Instant::now()).unwrap();
+            for id in ids {
+                let window = &driver.session.windows[&id];
+                driver.window_event(
+                    event_loop,
+                    window.window.id(),
+                    winit::event::WindowEvent::RedrawRequested,
+                );
+            }
+            driver.about_to_wait(event_loop);
+            assert!(driver.gpu_recovery.deadline().is_none());
+            assert_eq!(driver.app.purged, 1);
+            assert!(!driver.session.exiting && driver.session.fatal.is_none());
+            for id in ids.into_iter().chain([waiting]) {
+                assert!(!driver.session.windows[&id].retiring);
+            }
+            driver.session.suspend_graphics(&mut driver.app);
+            driver.session.resume_graphics(&mut driver.app).unwrap();
+            assert!(driver.session.rendering.gpu.is_none());
+            assert!(driver.session.lost_gpu().unwrap().is_destroyed());
             event_loop.exit();
         }
 
@@ -666,6 +700,149 @@ fn live_windows_recreate_surfaces_and_can_open_during_device_loss() {
     assert!(smoke.0.is_none());
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+#[ignore = "requires a native desktop session and GPU"]
+fn oversized_unused_upload_cannot_block_two_windows_after_gpu_replacement() {
+    use fret_core::behaviors::KeepLifecycle;
+    use winit::application::ApplicationHandler;
+    use winit::event::WindowEvent;
+    use winit::event_loop::{ActiveEventLoop, EventLoop, run_on_demand::EventLoopExtRunOnDemand};
+    #[cfg(target_os = "windows")]
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    #[cfg(target_os = "linux")]
+    use winit::platform::x11::EventLoopBuilderExtX11;
+    use winit::window::WindowId;
+
+    use crate::session::{
+        HostEventProxy,
+        window::{WindowOptions, window_attributes},
+    };
+    use crate::{HostWindowId, SurfaceId};
+
+    const LIMIT: u32 = 2048;
+    const OVERSIZED: TextureId = TextureId(91);
+    const RGBA: [u8; 4] = [255, 128, 0, 255];
+
+    struct Smoke(Option<HostEventProxy>);
+
+    impl ApplicationHandler for Smoke {
+        fn can_create_surfaces(&mut self, events: &dyn ActiveEventLoop) {
+            let proxy = self.0.take().unwrap();
+            // Exercise native DXGI swapchains on Windows. Vulkan WSI can use D3D12
+            // interop whose driver-owned work outlives a simulated device reset.
+            let backends = if cfg!(target_os = "windows") {
+                wgpu::Backends::DX12
+            } else {
+                wgpu::Backends::all()
+            };
+            let mut initial = shared_device_with_limits(wgpu::Limits::default(), backends)
+                .expect("initial hardware device");
+            let limits = wgpu::Limits {
+                max_texture_dimension_2d: LIMIT,
+                ..wgpu::Limits::default()
+            };
+            let replacement = shared_device_with_limits(limits.clone(), backends)
+                .expect("replacement hardware device");
+            initial.required_limits = limits;
+            let errors = Arc::clone(&initial.errors);
+            let old_device = initial.device.clone();
+            let old_queue = initial.queue.clone();
+            let mut session = hosted(initial).unwrap();
+            session.config.width = 128;
+            session.config.height = 96;
+            session.proxy = Some(proxy);
+            let attributes = window_attributes(&session.config);
+            let options = WindowOptions::from(&session.config);
+            let ids = [HostWindowId::PRIMARY, HostWindowId(2)];
+            let surfaces = [SurfaceId::ROOT, SurfaceId(2)];
+            session.surfaces.insert(
+                surfaces[1],
+                (Box::new(primary_surface()), KeepLifecycle::Destroy),
+            );
+            let native = ids.map(|id| {
+                session
+                    .open(events, id, attributes.clone(), options)
+                    .unwrap();
+                session.windows[&id].window.id()
+            });
+            for (id, surface) in ids.into_iter().zip(surfaces) {
+                session.windows.get_mut(&id).unwrap().pending = Some(surface);
+            }
+
+            let uploads = &mut session.rendering.uploads;
+            uploads.upload_rgba8(TILE, 1, 1, &RGBA).unwrap();
+            let large = vec![255; (LIMIT as usize + 1) * 4];
+            uploads
+                .upload_rgba8(OVERSIZED, LIMIT + 1, 1, &large)
+                .unwrap();
+            let revision = uploads.revision();
+            let mut driver = driver(
+                session,
+                Engine {
+                    replacement: Some(replacement),
+                    ..Default::default()
+                },
+            );
+
+            errors.report_loss(wgpu::DeviceLostReason::Unknown, "switch to a smaller GPU");
+            let retry = schedule_loss(&mut driver);
+            driver.recover_gpu(retry).unwrap();
+            assert_eq!(driver.app.recovered, 1);
+            assert!(
+                driver
+                    .session
+                    .rendering
+                    .uploads
+                    .upload_rgba8(TILE, LIMIT + 1, 1, &large)
+                    .is_err()
+            );
+            assert_eq!(driver.session.rendering.uploads.revision(), revision);
+            for (id, native) in ids.into_iter().zip(native) {
+                driver.window_event(events, native, WindowEvent::RedrawRequested);
+                let window = &driver.session.windows[&id];
+                assert_eq!(window.window.id(), native);
+                assert!(!window.retiring);
+                assert_eq!(window.texture_revision, revision);
+            }
+            let gpu = driver.session.rendering.gpu.as_mut().unwrap();
+            assert!(!gpu.errors.is_lost());
+            assert!(
+                gpu.errors
+                    .latest()
+                    .unwrap()
+                    .contains("exceeds the GPU's 2D texture limit")
+            );
+            assert_eq!(gpu.renderer.external_texture_count(), 2);
+            assert_eq!(present_pixel(gpu), RGBA);
+            assert_eq!(
+                present_texture_pixel(gpu, OVERSIZED, wgpu::Color::TRANSPARENT),
+                [0; 4]
+            );
+            // The loss is synthetic. The engine owns the original queue and device
+            // until the host has detached their swapchains and the queue has drained.
+            let submission = old_queue.submit([]);
+            crate::session::native_backend_tests::gpu_pool::wait_for_submission(
+                &old_device,
+                Some(submission),
+                TIMEOUT,
+            );
+            old_device.destroy();
+            events.exit();
+        }
+
+        fn window_event(&mut self, _: &dyn ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+    }
+
+    let mut builder = EventLoop::builder();
+    builder.with_any_thread(true);
+    let mut events = builder.build().unwrap();
+    let (proxy, _receiver) = HostEventProxy::channel(events.create_proxy());
+    let mut smoke = Smoke(Some(proxy));
+    events.run_app_on_demand(&mut smoke).unwrap();
+    assert!(smoke.0.is_none());
+}
+
 #[test]
 fn injected_device_keeps_its_callbacks_and_destruction_is_quiet() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -676,7 +853,7 @@ fn injected_device_keeps_its_callbacks_and_destruction_is_quiet() {
     let errors = Arc::clone(&config.errors);
     let woke = Arc::new(AtomicBool::new(false));
     let woke_flag = Arc::clone(&woke);
-    errors.attach(Arc::new(move |_, _, _| {
+    let _wake = errors.attach(Arc::new(move |_, _, _| {
         woke_flag.store(true, Ordering::Release);
     }));
     let observer = Arc::clone(&errors);
@@ -694,9 +871,62 @@ fn injected_device_keeps_its_callbacks_and_destruction_is_quiet() {
         rx.recv_timeout(TIMEOUT).unwrap(),
         wgpu::DeviceLostReason::Destroyed
     );
-    assert!(errors.is_lost());
+    let mut driver = driver(session, Engine::default());
+    driver.recover_gpu(Instant::now()).unwrap();
+    assert!(driver.gpu_recovery.deadline().is_none());
+    assert_eq!(driver.app.purged, 0);
+    assert!(
+        driver
+            .session
+            .rendering
+            .gpu
+            .as_ref()
+            .unwrap()
+            .errors
+            .if_live(|| ())
+            .is_none()
+    );
+    assert!(errors.is_destroyed());
     assert!(errors.latest().is_none());
     assert!(!woke.load(Ordering::Acquire));
+}
+
+#[test]
+fn dropping_shared_gpu_contexts_only_unsubscribes_their_own_wake() {
+    let Some(config) = shared_device() else {
+        return;
+    };
+    let observer = Arc::clone(&config.errors);
+    let (send, received) = mpsc::channel();
+    let context = |id| {
+        let mut context = SharedGpuContext::from_shared(&config).unwrap().unwrap();
+        let send = send.clone();
+        context.set_error_wake(Arc::new(move |_, message, lost| {
+            send.send((id, message, lost)).unwrap()
+        }));
+        context
+    };
+    let first = context(1);
+    let second = context(2);
+    observer.report_error("both");
+    assert_eq!(
+        received.try_iter().map(|event| event.0).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    drop(first);
+    let third = context(3);
+    observer.report_error("live pair");
+    assert_eq!(
+        received.try_iter().map(|event| event.0).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    drop(third);
+    observer.report_loss(wgpu::DeviceLostReason::Unknown, "terminal");
+    let (id, message, lost) = received.try_recv().unwrap();
+    assert_eq!(id, 2);
+    assert!(lost && message.ends_with("terminal"));
+    assert!(received.try_recv().is_err());
+    drop(second);
 }
 
 #[test]

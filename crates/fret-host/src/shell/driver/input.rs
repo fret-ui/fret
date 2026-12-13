@@ -3604,13 +3604,25 @@ impl<A: HostApp> Driver<A> {
                 ..Default::default()
             };
         }
-        let mut response = dispatch_stamped_input(ui, &event, origin, stamp, |write| match write {
-            Some(text) => host.clipboard.set_text(text).ok().map(|()| String::new()),
-            None => host
-                .clipboard
-                .get_text_limited(super::super::clipboard::TEXT_INPUT_LIMIT)
-                .ok(),
+        let mut clipboard_error = None;
+        let mut response = dispatch_stamped_input(ui, &event, origin, stamp, |write| {
+            let result = match write {
+                Some(text) => host.clipboard.set_text(text).map(|()| String::new()),
+                None => host
+                    .clipboard
+                    .get_text_limited(super::super::clipboard::TEXT_INPUT_LIMIT),
+            };
+            match result {
+                Ok(text) => Some(text),
+                Err(error) => {
+                    clipboard_error = Some(error);
+                    None
+                }
+            }
         });
+        if let Some(error) = clipboard_error {
+            self.app.on_error(id, &error.to_string());
+        }
         if response.suppressed {
             response.consumed |= intercepted;
             ui.tree
@@ -4051,19 +4063,20 @@ impl<A: HostApp> Driver<A> {
     }
 
     pub(super) fn dispatch_file_batch(&mut self, event_loop: &dyn ActiveEventLoop) -> bool {
-        let windows: Vec<_> = self
-            .session
-            .windows
-            .iter()
-            .filter(|(id, window)| {
-                !window.retiring
-                    && window.files.pending()
-                    && (window.active.is_some()
-                        || **id == HostWindowId::PRIMARY && self.session.dock.is_some())
-            })
-            .map(|(&id, _)| id)
-            .collect();
-        for id in windows {
+        let mut windows = std::mem::take(&mut self.window_ids);
+        windows.extend(
+            self.session
+                .windows
+                .iter()
+                .filter(|(id, window)| {
+                    !window.retiring
+                        && window.files.pending()
+                        && (window.active.is_some()
+                            || **id == HostWindowId::PRIMARY && self.session.dock.is_some())
+                })
+                .map(|(&id, _)| id),
+        );
+        for id in windows.drain(..) {
             while let Some((target, paths)) = live_window(&mut self.session.windows, id)
                 .and_then(|window| window.files.take_drop())
             {
@@ -4104,13 +4117,19 @@ impl<A: HostApp> Driver<A> {
                         );
                     }
                     if let Some(hit) = hit {
-                        self.dispatch_surface(event_loop, id, hit.surface, event.into());
+                        self.dispatch_surface(
+                            event_loop,
+                            id,
+                            hit.surface,
+                            event.into_event().into(),
+                        );
                     }
                 } else {
-                    self.dispatch(event_loop, id, event);
+                    self.dispatch(event_loop, id, event.into_event());
                 }
             }
         }
+        self.window_ids = windows;
         self.session
             .windows
             .values()

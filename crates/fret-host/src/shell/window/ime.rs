@@ -242,13 +242,21 @@ impl ImeEscape {
 }
 
 #[derive(Default)]
+enum ImePlatformState {
+    #[default]
+    Disabled,
+    Enabled,
+    PendingDisable,
+    Draining,
+}
+
+#[derive(Default)]
 pub(super) struct ImeCache {
-    last_ime_allowed: bool,
+    platform: ImePlatformState,
     events: ImeEventState,
     target: Option<ImeTarget>,
     occupant: Option<OccupantId>,
     ime_session_epoch: u64,
-    draining: bool,
     last_sent_ime_area: Option<ImeArea>,
     surrounding: Option<SurroundingSnapshot>,
     escape: ImeEscape,
@@ -269,8 +277,10 @@ impl ImeCache {
                 .is_some_and(|query| query.purpose != ImePurpose::Password)
         });
         if self.target != target {
-            self.ime_session_epoch += 1;
-            self.sync(None, 1.0, &mut send);
+            self.retire(&mut send);
+            if self.replacement_blocked() {
+                return;
+            }
             self.target = target;
         }
         self.sync_for_window(query, mapping, send);
@@ -290,17 +300,29 @@ impl ImeCache {
         self.sync(query, mapping.dpi(), send);
     }
 
+    fn replacement_blocked(&self) -> bool {
+        matches!(
+            self.platform,
+            ImePlatformState::PendingDisable | ImePlatformState::Draining
+        )
+    }
+
+    fn confirm_disable(&mut self, send: impl FnOnce(ImeUpdate) -> bool) -> bool {
+        if matches!(self.platform, ImePlatformState::PendingDisable) && send(ImeUpdate::Disable) {
+            self.platform = ImePlatformState::Draining;
+            return true;
+        }
+        false
+    }
+
     fn sync(&mut self, query: Option<ImeQuery>, dpi: f32, mut send: impl FnMut(ImeUpdate) -> bool) {
         let Some(query) = query.filter(|query| query.purpose != ImePurpose::Password) else {
-            self.events = ImeEventState::AwaitingEnable;
-            self.escape.ending = None;
-            if std::mem::take(&mut self.last_ime_allowed) {
-                send(ImeUpdate::Disable);
-            }
-            self.invalidate_cursor_area();
-            self.surrounding = None;
+            self.retire(send);
             return;
         };
+        if self.replacement_blocked() {
+            return;
+        }
         let rect = query.cursor_area;
         let area = ImeArea {
             physical: [rect.x, rect.y, rect.width, rect.height.max(1.0)],
@@ -313,9 +335,9 @@ impl ImeCache {
                 ..
             }
         );
-        if reopen || !self.last_ime_allowed {
+        if reopen || matches!(self.platform, ImePlatformState::Disabled) {
             if send(ImeUpdate::Enable(area.window_logical())) {
-                self.last_ime_allowed = true;
+                self.platform = ImePlatformState::Enabled;
                 self.last_sent_ime_area = Some(area);
                 self.surrounding = None;
                 if let ImeEventState::Disabled { needs_reenable, .. } = &mut self.events {
@@ -392,7 +414,7 @@ impl ImeCache {
     }
 
     fn accepts_event(&mut self, event: &Ime) -> bool {
-        if !self.last_ime_allowed || self.draining {
+        if !matches!(self.platform, ImePlatformState::Enabled) {
             return false;
         }
         let next = match (self.events, event) {
@@ -433,8 +455,7 @@ impl ImeCache {
         let target = self.target?;
         let occupant = self.occupant?;
         let doc_revision = ui.tree.text_edit(target.node)?.doc_revision();
-        (!self.draining
-            && self.last_ime_allowed
+        (matches!(self.platform, ImePlatformState::Enabled)
             && occupant.node == target.node
             && occupant.tree == target.tree
             && occupant.is_live_in(&ui.tree)
@@ -457,14 +478,19 @@ impl ImeCache {
         self.accepts_event(event).then_some(stamp)
     }
 
-    fn retire(&mut self, mut send: impl FnMut(ImeUpdate) -> bool) {
-        self.draining |= self.last_ime_allowed;
+    fn retire(&mut self, send: impl FnOnce(ImeUpdate) -> bool) {
+        if matches!(self.platform, ImePlatformState::Enabled) {
+            self.platform = ImePlatformState::PendingDisable;
+        }
         if self.target.take().is_some() {
             self.ime_session_epoch += 1;
         }
         self.occupant = None;
+        self.events = ImeEventState::AwaitingEnable;
         self.escape.ending = None;
-        self.sync(None, 1.0, &mut send);
+        self.invalidate_cursor_area();
+        self.surrounding = None;
+        self.confirm_disable(send);
     }
 
     fn validate_target(
@@ -472,11 +498,13 @@ impl ImeCache {
         active: Option<(SurfaceId, &mut HostedSurface)>,
         send: impl FnMut(ImeUpdate) -> bool,
     ) -> bool {
-        if self.target.is_none()
-            || active
-                .as_ref()
-                .is_some_and(|(surface, ui)| self.stamp(*surface, ui).is_some())
-        {
+        let Some(target) = self.target else {
+            return self.confirm_disable(send);
+        };
+        if active.as_ref().is_some_and(|(surface, ui)| {
+            ImeTarget::current(*surface, ui) == Some(target)
+                && self.occupant.is_some_and(|id| id.is_live_in(&ui.tree))
+        }) {
             return false;
         }
         if let Some((_, ui)) = active {
@@ -494,7 +522,7 @@ impl ImeCache {
         mapping: SurfaceMapping,
         platform: &(impl PlatformWindowSeam + ?Sized),
     ) {
-        if self.draining {
+        if self.replacement_blocked() {
             return;
         }
         let target = active.and_then(|(surface, ui)| ImeTarget::current(surface, ui));
@@ -502,8 +530,8 @@ impl ImeCache {
         if target.is_some() && target == self.target && query.is_none() {
             return;
         }
-        self.occupant = active.and_then(|(_, ui)| ui.tree.occupant_id(target?.node));
         self.sync_target(target, query, mapping, |update| platform.ime_update(update));
+        self.occupant = active.and_then(|(_, ui)| ui.tree.occupant_id(self.target?.node));
         if platform.supports_surrounding_text()
             && let Some((surface, ui)) = active
         {
@@ -514,7 +542,11 @@ impl ImeCache {
     fn finish_event_batch(&mut self) -> bool {
         // Winit events carry no IME serial. Drain the disabled input context
         // before enabling a replacement target on a subsequent redraw.
-        std::mem::take(&mut self.draining)
+        if matches!(self.platform, ImePlatformState::Draining) {
+            self.platform = ImePlatformState::Disabled;
+            return true;
+        }
+        false
     }
 
     pub(super) fn discard_retired_preedit(&self, ui: &mut HostedSurface) {
@@ -958,6 +990,41 @@ mod ime_session_tests {
     }
 
     #[test]
+    fn failed_disable_fences_old_events_until_retry_and_drain() {
+        let (mut ui, mut text, [_, second]) = editors();
+        let mut cache = ImeCache::default();
+        settle(&mut cache, &ui, &mut text);
+        enable(&mut cache, &mut ui);
+        assert!(ui.tree.set_focus_in(ui.root, second));
+        let mut attempts = 0;
+        assert!(cache.validate_target(Some((SURFACE, &mut ui)), |update| {
+            assert_eq!(update, ImeUpdate::Disable);
+            attempts += 1;
+            false
+        }));
+        assert!(!cache.finish_event_batch());
+        assert!(settle(&mut cache, &ui, &mut text).is_empty());
+        let late = Ime::Commit("retired".into());
+        for event in [&Ime::Enabled, &late, &Ime::Disabled] {
+            assert!(cache.admit_event(SURFACE, &ui, event).is_none());
+        }
+        assert!(cache.validate_target(Some((SURFACE, &mut ui)), |update| {
+            assert_eq!(update, ImeUpdate::Disable);
+            attempts += 1;
+            true
+        }));
+        assert_eq!(attempts, 2);
+        assert!(settle(&mut cache, &ui, &mut text).is_empty());
+        assert!(cache.finish_event_batch());
+        assert!(matches!(
+            settle(&mut cache, &ui, &mut text).first(),
+            Some(ImeUpdate::Enable(_))
+        ));
+        assert!(cache.admit_event(SURFACE, &ui, &late).is_none());
+        assert_eq!(enable(&mut cache, &mut ui).occupant.node, second);
+    }
+
+    #[test]
     fn recycled_editor_slot_rejects_its_previous_occupants_commit() {
         let (mut ui, mut text, [node, _]) = editors();
         let mut cache = ImeCache::default();
@@ -1023,7 +1090,7 @@ impl NativeWindow {
         text: &mut fret_core::text::TextLayoutCache,
     ) {
         self.validate_ime_session(ui.as_deref_mut());
-        if self.ime.draining {
+        if self.ime.replacement_blocked() {
             return;
         }
         let active = self.active.zip(ui.as_deref()).filter(|_| !self.retiring);
@@ -1072,6 +1139,10 @@ impl NativeWindow {
         if self.ime.finish_event_batch() && self.active.is_some() {
             self.request_redraw();
         }
+    }
+
+    pub(in crate::session) fn ime_disable_pending(&self) -> bool {
+        matches!(self.ime.platform, ImePlatformState::PendingDisable)
     }
 
     pub(in crate::session) fn clear_ime_escape_handoff(&mut self) {

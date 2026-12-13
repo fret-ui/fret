@@ -129,6 +129,8 @@ fn single_tab_floating_pane_paints_its_title_and_offers_close() {
             floating: &frame.layout().contained,
             scale: mapping.scale(),
             palette: DockPalette::from_environment(None, false),
+            #[cfg(feature = "backend-cpu")]
+            chrome: None,
             pane: |_: fret_dockspace::PanePlacement, _: &mut DrawList, _: &mut TextLayoutCache| {
                 Ok(())
             },

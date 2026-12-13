@@ -111,6 +111,8 @@ pub(super) struct DockContainer {
     #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     presentation_epoch: u64,
     pub(super) list: DrawList,
+    #[cfg(feature = "backend-cpu")]
+    pub(super) cpu_damage: super::driver::dock_damage::DockDamage,
     #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     pub(super) titles: TabTextNodes,
     pub(super) swallowed_release: HashSet<DockContact>,
@@ -181,6 +183,8 @@ impl DockContainer {
             #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
             presentation_epoch: 0,
             list: DrawList::new(),
+            #[cfg(feature = "backend-cpu")]
+            cpu_damage: Default::default(),
             #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
             titles: TabTextNodes::new(),
             swallowed_release: HashSet::new(),

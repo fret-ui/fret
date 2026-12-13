@@ -1,7 +1,7 @@
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_render::Color;
 #[cfg(feature = "backend-wgpu")]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use winit::{dpi::PhysicalSize, event::SurfaceSizeWriter, window::Theme};
 
 use super::super::HostConfig;
@@ -81,6 +81,8 @@ pub(in crate::session) struct SurfaceSchedule {
     pub(in crate::session) retry_at: Option<Instant>,
     pub(in crate::session) reconfigure_at: Option<Instant>,
     pub(in crate::session) configuration_rejected: bool,
+    glyph_due: Option<Instant>,
+    glyph_peer_retries: u32,
 }
 
 // WindowGpu currently flattens wgpu's scoped error into GpuError and broadcasts it.
@@ -99,6 +101,28 @@ pub(in crate::session) fn configuration_error_was_reported(error: &HostError) ->
 
 #[cfg(feature = "backend-wgpu")]
 impl SurfaceSchedule {
+    pub(in crate::session) fn defer_glyphs(
+        &mut self,
+        pressure: fret_wgpu::GlyphAtlasPressure,
+        now: Instant,
+    ) -> bool {
+        use fret_wgpu::GlyphAtlasPressure;
+
+        if pressure != GlyphAtlasPressure::PinnedByPeer {
+            self.glyph_peer_retries = 0;
+        }
+        self.glyph_due = match pressure {
+            GlyphAtlasPressure::None | GlyphAtlasPressure::WorkQuota => None,
+            GlyphAtlasPressure::AwaitingSubmit => Some(now + Duration::from_millis(16)),
+            GlyphAtlasPressure::PinnedByPeer => {
+                let delay = Duration::from_millis(16 << self.glyph_peer_retries);
+                self.glyph_peer_retries = (self.glyph_peer_retries + 1).min(4);
+                Some(now + delay)
+            }
+        };
+        pressure == GlyphAtlasPressure::WorkQuota
+    }
+
     pub(in crate::session) fn finish_configuration<T>(
         &mut self,
         result: Result<Option<T>, GpuError>,
@@ -142,13 +166,18 @@ impl SurfaceSchedule {
             self.retry_at = None;
             request();
         }
-        if let Some(at) = self.reconfigure_at {
-            if at > now {
-                return Some(at);
-            }
+        if self.reconfigure_at.is_some_and(|at| at <= now) {
             request();
         }
-        None
+        if self.glyph_due.is_some_and(|at| at <= now) {
+            self.glyph_due = None;
+            request();
+        }
+        self.reconfigure_at
+            .filter(|&at| at > now)
+            .into_iter()
+            .chain(self.glyph_due)
+            .min()
     }
 
     pub(in crate::session) fn advance(
@@ -185,6 +214,32 @@ impl SurfaceSchedule {
         }
         action
     }
+}
+
+#[cfg(all(test, feature = "backend-wgpu"))]
+#[test]
+fn peer_pinned_glyphs_schedule_bounded_retries() {
+    use fret_wgpu::GlyphAtlasPressure;
+
+    let mut schedule = SurfaceSchedule::default();
+    let mut now = Instant::now();
+    for millis in [16, 32, 64, 128, 256, 256] {
+        assert!(!schedule.defer_glyphs(GlyphAtlasPressure::PinnedByPeer, now));
+        let due = now + Duration::from_millis(millis);
+        assert_eq!(schedule.wake(now, || panic!("early redraw")), Some(due));
+        let mut requested = false;
+        assert_eq!(schedule.wake(due, || requested = true), None);
+        assert!(requested);
+        now = due;
+    }
+    assert!(schedule.defer_glyphs(GlyphAtlasPressure::WorkQuota, now));
+    assert!(!schedule.defer_glyphs(GlyphAtlasPressure::PinnedByPeer, now));
+    assert_eq!(
+        schedule.wake(now, || panic!("early redraw")),
+        Some(now + Duration::from_millis(16))
+    );
+    assert!(!schedule.defer_glyphs(GlyphAtlasPressure::None, now));
+    assert_eq!(schedule.wake(now, || panic!("unexpected redraw")), None);
 }
 
 impl NativeWindow {

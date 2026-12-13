@@ -207,6 +207,7 @@ impl ReadTarget<'_> {
 
 #[derive(Debug)]
 pub(crate) struct FieldSnapshot {
+    pub(crate) refresh_revision: u64,
     pub(crate) meta: FieldMeta,
     pub(crate) samples: Vec<Sample>,
     pub(crate) children: Vec<SmolStr>,

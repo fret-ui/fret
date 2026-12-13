@@ -486,7 +486,7 @@ struct PreparedPass {
     awaiting_staging_submission: bool,
     reuse: PrepareReuseOutcome,
     unresolved_font: bool,
-    deferred_glyphs: bool,
+    glyph_pressure: crate::GlyphAtlasPressure,
     atlas_revision: u64,
     consulted_atlas: bool,
     viewport_size: [f32; 2],
@@ -578,6 +578,7 @@ impl UiPassState {
 
     fn clear_glyph_pins(&mut self) {
         if let Some(pins) = Arc::get_mut(&mut self.glyph_pins) {
+            pins.release_prepared();
             pins.pages.clear();
         } else {
             self.glyph_pins.retire();
@@ -612,9 +613,16 @@ impl UiPassState {
 
     /// Whether another prepare is needed to finish glyph work for the current frame.
     pub fn has_deferred_glyphs(&self) -> bool {
+        self.glyph_atlas_pressure() != crate::GlyphAtlasPressure::None
+    }
+
+    /// Reports the strongest blocker for deferred glyphs in the latest prepared frame.
+    pub fn glyph_atlas_pressure(&self) -> crate::GlyphAtlasPressure {
         self.prepared
             .as_ref()
-            .is_some_and(|frame| frame.deferred_glyphs)
+            .map_or(crate::GlyphAtlasPressure::None, |frame| {
+                frame.glyph_pressure
+            })
     }
 
     /// Sets the multiplier for linear RGB on `Rgba16Float`, `Rgba32Float`, and `Rgb10a2Unorm`.

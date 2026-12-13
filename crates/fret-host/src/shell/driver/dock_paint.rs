@@ -8,12 +8,14 @@ use fret_core::text::TextLayoutCache;
 use fret_dockspace::dockspace_chrome::SolvedTabStrip;
 use fret_dockspace::{DockPainter, PanePlacement, SolvedOpenPopup, TabLabelMeasurer, TabTextNodes};
 use fret_render::{
-    BorderWidths, BoxShadow, ClipShape, Color, Corners, DrawCmd, DrawList, GlyphRunSource,
-    Gradient, GradientView, QuadDecoration, QuadPaint, Rect, SurfaceMapping,
+    Affine2d, BorderWidths, BoxShadow, ClipShape, Color, Corners, DrawCmd, DrawList,
+    QuadDecoration, QuadDecorationView, QuadPaint, Rect, SnapMode, SurfaceMapping,
 };
 use winit::window::Theme;
 
 use super::super::{HostError, docking::chrome_text_style};
+#[cfg(feature = "backend-cpu")]
+use super::dock_damage::{ChromeFrame, ChromePaint};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct DockPalette {
@@ -119,6 +121,8 @@ pub(super) struct Painter<'a, F> {
     pub(super) scale: f32,
     pub(super) palette: DockPalette,
     pub(super) pane: F,
+    #[cfg(feature = "backend-cpu")]
+    pub(super) chrome: Option<&'a mut ChromeFrame>,
 }
 
 fn rect(bounds: LogicalRect) -> Rect {
@@ -222,41 +226,71 @@ static RIGHT: LazyLock<fret_render::Icon> = LazyLock::new(|| line_icon("M 9 5 L 
 static MENU: LazyLock<fret_render::Icon> = LazyLock::new(|| line_icon("M 5 8 L 12 15 L 19 8"));
 
 impl<F> Painter<'_, F> {
+    fn quad(
+        &mut self,
+        bounds: Rect,
+        color: Color,
+        border: BorderWidths,
+        mut paint: QuadPaint,
+        shadow: Option<BoxShadow>,
+    ) {
+        #[cfg(feature = "backend-cpu")]
+        if let Some(chrome) = &mut self.chrome {
+            let pad = shadow.map_or(0.0, BoxShadow::outer_outset);
+            chrome.draw(
+                Rect::new(
+                    bounds.x - pad,
+                    bounds.y - pad,
+                    bounds.width + 2.0 * pad,
+                    bounds.height + 2.0 * pad,
+                ),
+                ChromePaint::Quad(bounds, color, border, paint, shadow),
+            );
+        }
+        if let Some(shadow) = shadow {
+            paint.decoration = Some(self.list.push_decoration_view(QuadDecorationView {
+                shadows: std::slice::from_ref(&shadow),
+                ..QuadDecoration::default().as_view()
+            }));
+        }
+        self.list.push_quad(bounds, color, border, 1.0, paint);
+    }
+
     fn fill(&mut self, bounds: LogicalRect, color: Color) {
-        self.list.push_quad(
+        self.quad(
             rect(bounds),
             color,
             Default::default(),
-            1.0,
             QuadPaint::default(),
+            None,
         );
     }
 
     fn fill_framed(&mut self, bounds: LogicalRect, color: Color, border: Color) {
-        self.list.push_quad(
+        self.quad(
             rect(bounds),
             color,
             BorderWidths::all(1.0),
-            1.0,
             QuadPaint {
                 border_color: border,
                 corners: Corners::all(4.0),
                 decoration: None,
             },
+            None,
         );
     }
 
     fn fill_preview(&mut self, bounds: LogicalRect) {
-        self.list.push_quad(
+        self.quad(
             rect(bounds),
             self.palette.preview,
             BorderWidths::all(1.5),
-            1.0,
             QuadPaint {
                 border_color: self.palette.preview_border,
                 corners: Corners::all(4.0),
                 decoration: None,
             },
+            None,
         );
     }
 
@@ -270,6 +304,10 @@ impl<F> Painter<'_, F> {
         if let Some(clip) = clip {
             self.list
                 .push(DrawCmd::PushClip(ClipShape::rect(rect(clip))));
+        }
+        #[cfg(feature = "backend-cpu")]
+        if let Some(chrome) = &mut self.chrome {
+            chrome.clip = clip.map(rect);
         }
         for preview in [overlay.drop_preview, overlay.floating_preview]
             .into_iter()
@@ -304,6 +342,10 @@ impl<F> Painter<'_, F> {
         }
         if clip.is_some() {
             self.list.push(DrawCmd::PopClip);
+        }
+        #[cfg(feature = "backend-cpu")]
+        if let Some(chrome) = &mut self.chrome {
+            chrome.clip = None;
         }
     }
 
@@ -348,51 +390,46 @@ impl<F> Painter<'_, F> {
         };
 
         let face = shrink_rect(button, 1.5_f32.min(button.width.min(button.height) * 0.25));
-        let shadow = self.list.push_decoration(&QuadDecoration {
-            shadows: std::iter::once(BoxShadow {
+        self.quad(
+            face,
+            fill,
+            BorderWidths::all(if active { 1.75 } else { 1.0 }),
+            QuadPaint {
+                border_color,
+                corners: Corners::all(6.0),
+                decoration: None,
+            },
+            Some(BoxShadow {
                 offset: [0.0, 1.0],
                 blur: 4.0,
                 spread: 0.0,
                 color: self.palette.guide_shadow,
                 inset: false,
-            })
-            .collect(),
-            ..Default::default()
-        });
-        self.list.push_quad(
-            face,
-            fill,
-            BorderWidths::all(if active { 1.75 } else { 1.0 }),
-            1.0,
-            QuadPaint {
-                border_color,
-                corners: Corners::all(6.0),
-                decoration: Some(shadow),
-            },
+            }),
         );
 
         let (cue_rect, emphasis_rect) = describe_guide_cue(zone, button);
-        self.list.push_quad(
+        self.quad(
             cue_rect,
             Color::TRANSPARENT,
             BorderWidths::all(1.0),
-            1.0,
             QuadPaint {
                 border_color: cue_color,
                 corners: Corners::all(2.0),
                 decoration: None,
             },
+            None,
         );
-        self.list.push_quad(
+        self.quad(
             emphasis_rect,
             cue_color,
             BorderWidths::default(),
-            1.0,
             QuadPaint {
                 border_color: Color::TRANSPARENT,
                 corners: Corners::all(1.0),
                 decoration: None,
             },
+            None,
         );
     }
 
@@ -401,13 +438,15 @@ impl<F> Painter<'_, F> {
             TabLabelMeasurer::new(self.text, self.titles, chrome_text_style(), self.scale);
         let bounds = rect(bounds);
         let glyphs = measurer.glyphs_with_width(member, Some(bounds.width));
+        let origin = [bounds.x, bounds.y + (bounds.height - 16.0).max(0.0) * 0.5];
+        #[cfg(feature = "backend-cpu")]
+        if let Some(chrome) = &mut self.chrome {
+            chrome.label(rect(clip), origin, self.palette.ink, glyphs);
+        }
         self.list
             .push(DrawCmd::PushClip(ClipShape::rect(rect(clip))));
-        self.list.push_glyph_run_at(
-            glyphs,
-            self.palette.ink,
-            (bounds.x, bounds.y + (bounds.height - 16.0).max(0.0) * 0.5),
-        );
+        self.list
+            .push_glyph_run_at(glyphs, self.palette.ink, (origin[0], origin[1]));
         self.list.push(DrawCmd::PopClip);
     }
 
@@ -420,6 +459,10 @@ impl<F> Painter<'_, F> {
             size,
             size,
         );
+        #[cfg(feature = "backend-cpu")]
+        if let Some(chrome) = &mut self.chrome {
+            chrome.draw(bounds, ChromePaint::Icon(icon.id(), self.palette.ink));
+        }
         self.list.push_icon(icon, bounds, self.palette.ink);
     }
 }
@@ -519,6 +562,10 @@ where
     }
 
     fn paint_pane(&mut self, placement: PanePlacement) -> Result<(), HostError> {
+        #[cfg(feature = "backend-cpu")]
+        if let Some(chrome) = &mut self.chrome {
+            chrome.advance_pane();
+        }
         (self.pane)(placement, self.list, self.text)
     }
 
@@ -571,42 +618,6 @@ fn line_icon(path: &'static str) -> fret_render::Icon {
     )])
 }
 
-fn own_gradient(gradient: GradientView<'_>) -> Gradient {
-    match gradient {
-        GradientView::Linear {
-            angle,
-            stops,
-            color_space,
-        } => Gradient::Linear {
-            angle,
-            stops: stops.iter().copied().collect(),
-            color_space,
-        },
-        GradientView::Radial {
-            center,
-            radius,
-            stops,
-            color_space,
-        } => Gradient::Radial {
-            center,
-            radius,
-            stops: stops.iter().copied().collect(),
-            color_space,
-        },
-        GradientView::Conic {
-            center,
-            start_angle,
-            stops,
-            color_space,
-        } => Gradient::Conic {
-            center,
-            start_angle,
-            stops: stops.iter().copied().collect(),
-            color_space,
-        },
-    }
-}
-
 pub(super) fn compose_surface(
     list: &mut DrawList,
     mapping: SurfaceMapping,
@@ -634,201 +645,14 @@ pub(super) fn compose_pane(
     destination: &mut DrawList,
     source: &DrawList,
     pane: PanePlacement,
-    mut place_slot: impl FnMut(u32) -> u32,
+    place_slot: impl FnMut(u32) -> u32,
 ) -> Result<(), HostError> {
-    if source.font_scope() != destination.font_scope() && !source.glyphs().is_empty() {
-        return Err(HostError::InvalidDockDrawList);
-    }
     destination.push(DrawCmd::PushClip(ClipShape::rect(pane.clip)));
-    destination.push_transform([
-        [1.0, 0.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0],
-        [pane.layout_bounds.x, pane.layout_bounds.y, 0.0, 1.0],
-    ]);
-    let GlyphRunSource::Text {
-        start: glyph_offset,
-        ..
-    } = destination.append_glyphs_at(source.glyphs(), [0.0; 2])
-    else {
-        unreachable!()
-    };
-    for command in source.commands() {
-        match *command {
-            DrawCmd::SdfQuad {
-                bounds,
-                fill,
-                border_width,
-                paint,
-                opacity,
-            } => {
-                let mut paint = paint
-                    .and_then(|id| source.quad_paint(id))
-                    .copied()
-                    .unwrap_or_default();
-                paint.decoration =
-                    paint
-                        .decoration
-                        .and_then(|id| source.decoration(id))
-                        .map(|view| {
-                            destination.push_decoration(&QuadDecoration {
-                                ring_width: view.ring_width,
-                                ring_offset: view.ring_offset,
-                                ring_color: view.ring_color,
-                                shadows: view.shadows.iter().copied().collect(),
-                                gradient: view.gradient.map(own_gradient),
-                                border_style: view.border_style,
-                                border_colors: view.border_colors,
-                                background_clip: view.background_clip,
-                            })
-                        });
-                destination.push_quad(bounds, fill, border_width, opacity, paint);
-            }
-            DrawCmd::Sprite {
-                bounds,
-                texture,
-                uv,
-                tint,
-                paint,
-            }
-            | DrawCmd::ExternalTexture {
-                bounds,
-                texture,
-                uv,
-                tint,
-                paint,
-            } => {
-                let fit = paint
-                    .and_then(|id| source.texture_fit(id))
-                    .unwrap_or_default();
-                let paint = paint
-                    .and_then(|id| source.texture_paint(id))
-                    .copied()
-                    .unwrap_or_default();
-                destination.push_fitted_sprite(bounds, texture, uv, tint, paint, fit);
-                if matches!(command, DrawCmd::ExternalTexture { .. }) {
-                    let last = destination
-                        .commands_mut()
-                        .last_mut()
-                        .expect("just appended sprite");
-                    let DrawCmd::Sprite { paint, .. } = *last else {
-                        unreachable!()
-                    };
-                    *last = DrawCmd::ExternalTexture {
-                        bounds,
-                        texture,
-                        uv,
-                        tint,
-                        paint,
-                    };
-                }
-            }
-            DrawCmd::GlyphRun {
-                source: glyphs,
-                color,
-                offset,
-                stroke_width,
-                tint_color_glyphs,
-            } => {
-                let glyphs = match glyphs {
-                    GlyphRunSource::Text { start, count } => GlyphRunSource::Text {
-                        start: start + glyph_offset,
-                        count,
-                    },
-                    GlyphRunSource::PrivateText { start, count } => GlyphRunSource::PrivateText {
-                        start: start + glyph_offset,
-                        count,
-                    },
-                    GlyphRunSource::Icon { index, bounds } => {
-                        let mapped = GlyphRunSource::Icon {
-                            index: destination.icons().len() as u32,
-                            bounds,
-                        };
-                        destination.push_icon(
-                            source
-                                .icons()
-                                .get(index as usize)
-                                .ok_or(HostError::InvalidDockDrawList)?,
-                            bounds,
-                            color,
-                        );
-                        *destination
-                            .commands_mut()
-                            .last_mut()
-                            .expect("just appended icon") = DrawCmd::GlyphRun {
-                            source: mapped,
-                            color,
-                            offset,
-                            stroke_width,
-                            tint_color_glyphs,
-                        };
-                        continue;
-                    }
-                };
-                destination.push(DrawCmd::GlyphRun {
-                    source: glyphs,
-                    color,
-                    offset,
-                    stroke_width,
-                    tint_color_glyphs,
-                });
-            }
-            DrawCmd::CustomMaterial {
-                bounds,
-                material,
-                payload,
-                opacity,
-                vertex_count,
-            } => {
-                destination.push_material(
-                    bounds,
-                    material,
-                    source
-                        .material_payload(payload)
-                        .ok_or(HostError::InvalidDockDrawList)?,
-                    opacity,
-                    vertex_count,
-                );
-            }
-            DrawCmd::PushClip(ClipShape::Polygon(id)) => destination.push_clip_polygon(
-                source
-                    .clip_polygon(id)
-                    .ok_or(HostError::InvalidDockDrawList)?
-                    .clone(),
-            ),
-            DrawCmd::PushTransform(id) => destination
-                .push_transform(*source.transform(id).ok_or(HostError::InvalidDockDrawList)?),
-            DrawCmd::PushLayer {
-                opacity,
-                blend_mode,
-                bounds,
-                color_matrix,
-            } => {
-                let color_matrix = color_matrix
-                    .and_then(|id| source.color_matrix(id))
-                    .map(|matrix| destination.push_color_matrix(*matrix));
-                destination.push(DrawCmd::PushLayer {
-                    opacity,
-                    blend_mode,
-                    bounds,
-                    color_matrix,
-                });
-            }
-            DrawCmd::PushClip(_)
-            | DrawCmd::PopClip
-            | DrawCmd::PopTransform
-            | DrawCmd::PopLayer
-            | DrawCmd::BackdropBlur { .. } => destination.push(command.clone()),
-            DrawCmd::RenderSlot { id, bounds } => destination.push(DrawCmd::RenderSlot {
-                id: place_slot(id),
-                bounds,
-            }),
-            _ => return Err(HostError::InvalidDockDrawList),
-        }
-    }
-    destination.push(DrawCmd::PopTransform);
+    let transform = Affine2d::translation([pane.layout_bounds.x, pane.layout_bounds.y]).matrix();
+    let result =
+        destination.append_remapped(source, Some((transform, SnapMode::Pixel)), place_slot);
     destination.push(DrawCmd::PopClip);
-    Ok(())
+    result.map_err(|_| HostError::InvalidDockDrawList)
 }
 
 #[cfg(test)]
@@ -901,6 +725,8 @@ fn dock_overlay_marks_only_legal_gaps_and_clips_dwell_to_the_floating_strip() {
         floating: &solved.layout().contained,
         scale: 1.0,
         palette: DockPalette::dark(),
+        #[cfg(feature = "backend-cpu")]
+        chrome: None,
         pane: |_: PanePlacement, _: &mut DrawList, _: &mut TextLayoutCache| Ok(()),
     };
     painter.paint_overlay(surface, &overlay).unwrap();
@@ -1005,6 +831,8 @@ fn dock_composition_uses_the_content_origin_and_clip_at_native_scale() {
                 floating: &solved.layout().contained,
                 scale: mapping.scale(),
                 palette: DockPalette::dark(),
+                #[cfg(feature = "backend-cpu")]
+                chrome: None,
                 pane: |pane: PanePlacement, list: &mut DrawList, _: &mut TextLayoutCache| {
                     let [red, green, blue] = pane_ink(pane.item);
                     let mut source = DrawList::new();
@@ -1141,6 +969,8 @@ fn drop_guide_renders_five_way_directional_cues_in_dark_and_light() {
             floating: &[],
             scale: 1.0,
             palette,
+            #[cfg(feature = "backend-cpu")]
+            chrome: None,
             pane: |_: PanePlacement, _: &mut DrawList, _: &mut TextLayoutCache| {
                 Ok::<(), HostError>(())
             },

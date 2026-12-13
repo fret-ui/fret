@@ -11,9 +11,9 @@ pub(super) use crate::surface::{GpuOwnership, GpuRecovery};
 use super::window::WindowGpu;
 use super::{HostApp, HostBackend, HostError, HostEvent, HostEventProxy, HostSession};
 
-fn observe_gpu(proxy: Option<&HostEventProxy>, errors: &Arc<DeviceErrorState>) {
+fn observe_gpu(proxy: Option<&HostEventProxy>, gpu: &mut SharedGpuContext) {
     if let Some(proxy) = proxy.cloned() {
-        errors.attach(Arc::new(move |device, error, lost| {
+        gpu.set_error_wake(Arc::new(move |device, error, lost| {
             let _ = proxy.send_event(HostEvent::GpuError {
                 device,
                 error,
@@ -55,9 +55,9 @@ impl HostSession {
     ) -> Result<(), HostError> {
         let prefer_hardware = self.prefers_hardware_gpu();
         if self.rendering.ensure_gpu(surface, prefer_hardware)?
-            && let Some(gpu) = &self.rendering.gpu
+            && let Some(gpu) = &mut self.rendering.gpu
         {
-            observe_gpu(self.proxy.as_ref(), &gpu.errors);
+            observe_gpu(self.proxy.as_ref(), gpu);
         }
         Ok(())
     }
@@ -66,9 +66,9 @@ impl HostSession {
         self.rendering.lost_gpu()
     }
 
-    fn install_gpu(&mut self, gpu: SharedGpuContext) {
-        observe_gpu(self.proxy.as_ref(), &gpu.errors);
-        self.rendering.gpu = Some(gpu);
+    fn install_gpu(&mut self, mut gpu: SharedGpuContext) {
+        observe_gpu(self.proxy.as_ref(), &mut gpu);
+        self.rendering.install_gpu(gpu);
     }
 
     pub(super) fn recover_gpu(
@@ -76,6 +76,9 @@ impl HostSession {
         app: &mut impl HostApp,
         lost: &DeviceErrorState,
     ) -> Result<(), HostError> {
+        if lost.is_destroyed() {
+            return Ok(());
+        }
         self.rebuild_gpu(app, Some(lost))
     }
 
@@ -97,6 +100,9 @@ impl HostSession {
             return Ok(());
         }
         let lost = self.lost_gpu().cloned();
+        if lost.as_ref().is_some_and(|device| device.is_destroyed()) {
+            return Ok(());
+        }
         self.rebuild_gpu(app, lost.as_deref())?;
         self.rendering.gpu_suspended = false;
         Ok(())
@@ -139,7 +145,6 @@ impl HostSession {
                 let config = startup
                     .as_ref()
                     .ok_or_else(|| gpu_error("engine resume GPU is unavailable"))?;
-                observe_gpu(self.proxy.as_ref(), &config.errors);
                 self.rendering.recovery_observer = Some(Arc::clone(&config.errors));
                 config.requirements().validate(&config.device)?;
                 requirements.validate(&config.device)?;
@@ -179,6 +184,7 @@ impl HostSession {
         } else {
             return Err(gpu_error("replacement GPU ownership is unavailable"));
         };
+        self.rendering.recovery_observer = Some(Arc::clone(&gpu.errors));
         let windows = surfaces
             .into_iter()
             .map(|(id, size, surface, policy)| {

@@ -1227,7 +1227,8 @@ fn inspector_attachment_publishes_flat_rows_for_an_authored_skin() {
     let mut parts = InspectorParts::attach(&tree, &store, &mount, panel).unwrap();
     let mut controller = InspectorController::default();
     controller.set_selection(DOCUMENT, [A]);
-    controller.refresh(&Entries(BTreeMap::from([(target(A), Entry::new())])));
+    let mut entries = Entries(BTreeMap::from([(target(A), Entry::new())]));
+    controller.refresh(&entries);
     parts
         .publish(&mut controller, &mut tree, &mut store, &mut mount)
         .unwrap();
@@ -1241,4 +1242,37 @@ fn inspector_attachment_publishes_flat_rows_for_an_authored_skin() {
         row.get("path").and_then(UiValue::as_str) == Some("tint")
             && row.get("color_value") == Some(&Color::from_linear(2.0, 0.5, 0.25, 0.4).into())
     }));
+
+    let previous = rows.to_vec();
+    assert!(
+        entries
+            .resolve_mut(target(A))
+            .unwrap()
+            .set_field("title", "Updated".into())
+    );
+    controller.refresh(&entries);
+    parts
+        .publish(&mut controller, &mut tree, &mut store, &mut mount)
+        .unwrap();
+    let rows = store.get(parts.rows).and_then(UiValue::as_list).unwrap();
+    assert_eq!(previous.len(), rows.len());
+    let mut changed = 0;
+    for (old, new) in previous.iter().zip(rows) {
+        let (UiValue::Object(old), UiValue::Object(new)) = (old, new) else {
+            panic!("expected inspector row objects");
+        };
+        assert_eq!(old["id"], new["id"]);
+        if old == new {
+            assert!(
+                std::sync::Arc::ptr_eq(old, new),
+                "{}",
+                new["id"].as_str().unwrap()
+            );
+        } else {
+            assert_eq!(new["path"].as_str(), Some("title"));
+            assert_eq!(new["editor"].as_str(), Some("Updated"));
+            changed += 1;
+        }
+    }
+    assert_eq!(changed, 1);
 }

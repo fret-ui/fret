@@ -912,7 +912,7 @@ impl WgpuUiRenderer {
                 reuse.unwrap_or(PrepareFallbackReason::NoPreviousFrame),
             ),
             unresolved_font: false,
-            deferred_glyphs: false,
+            glyph_pressure: crate::GlyphAtlasPressure::None,
             viewport_size,
             pixel_extent,
             max_texture_dimension: self
@@ -1094,12 +1094,12 @@ impl WgpuUiRenderer {
             .atlas(&device, atlas)
             .inspect_err(|_| pins.clear())?;
         stats.deferred_glyph_rasters = atlas.deferred;
-        pass.deferred_glyphs = atlas.deferred != 0;
+        pass.glyph_pressure = atlas.pressure;
         if let Some(private) = private {
             uploads
                 .atlas(&device, private)
                 .inspect_err(|_| pins.clear())?;
-            pass.deferred_glyphs |= private.deferred != 0;
+            pass.glyph_pressure = pass.glyph_pressure.max(private.pressure);
         }
         self.pipelines
             .entry(target)
@@ -1284,6 +1284,9 @@ impl WgpuUiRenderer {
         }
         state.pipeline_pins = [Some(target), layer_target]
             .map(|key| key.map(|key| Arc::clone(self.pipeline_owners.entry(key).or_default())));
+        Arc::get_mut(&mut state.glyph_pins)
+            .expect("unique frame glyph pins")
+            .mark_prepared();
         state.prepared = Some(pass);
         state.last_stats = stats;
         state.observe_retained_capacity(&self.device);
@@ -1415,7 +1418,7 @@ impl WgpuUiRenderer {
             Reason::StagingNotSubmitted
         } else if frame.unresolved_font {
             Reason::UnresolvedFont
-        } else if frame.deferred_glyphs {
+        } else if state.has_deferred_glyphs() {
             Reason::DeferredGlyphs
         } else if frame.queue.as_ref() != uploads.queue() {
             Reason::UploadPathChanged

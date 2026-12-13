@@ -72,6 +72,20 @@ pub struct GlyphAtlasBudget {
     pub max_bytes: u64,
 }
 
+/// What must happen before retrying glyph work deferred by the latest prepare.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GlyphAtlasPressure {
+    /// All visible glyph work completed.
+    #[default]
+    None,
+    /// The next prepare has a fresh raster or eviction allowance.
+    WorkQuota,
+    /// Recorded draws must release their page leases after GPU submission or cancellation.
+    AwaitingSubmit,
+    /// Another prepared state retains required capacity until it is reprepared, purged, or dropped.
+    PinnedByPeer,
+}
+
 impl Default for GlyphAtlasBudget {
     fn default() -> Self {
         Self {
@@ -165,6 +179,7 @@ impl Tile {
 pub(crate) struct GlyphPins {
     pub pages: Vec<GlyphPagePin>,
     retired: AtomicBool,
+    prepared: AtomicBool,
 }
 
 #[derive(Debug)]
@@ -175,7 +190,23 @@ pub(crate) struct GlyphPagePin {
 }
 
 impl GlyphPins {
+    pub fn mark_prepared(&mut self) {
+        for pin in &self.pages {
+            pin.page.acquire_prepared();
+        }
+        *self.prepared.get_mut() = true;
+    }
+
+    pub fn release_prepared(&self) {
+        if self.prepared.swap(false, Ordering::Relaxed) {
+            for pin in &self.pages {
+                pin.page.release_prepared();
+            }
+        }
+    }
+
     pub fn retire(&self) {
+        self.release_prepared();
         for pin in &self.pages {
             pin.page.retire();
         }
@@ -214,6 +245,7 @@ pub(crate) struct GlyphAtlas {
     revision: u64,
     pub(crate) rasterizations: u32,
     pub(crate) deferred: u32,
+    pub(crate) pressure: GlyphAtlasPressure,
     pub(crate) evictions: u32,
     pub(crate) max_new_glyphs: u32,
     pub(crate) max_evictions: u32,
@@ -261,6 +293,7 @@ impl GlyphAtlas {
             revision: 0,
             rasterizations: 0,
             deferred: 0,
+            pressure: GlyphAtlasPressure::None,
             evictions: 0,
             max_new_glyphs: DEFAULT_NEW_GLYPHS,
             max_evictions: DEFAULT_MAX_EVICTIONS,
@@ -279,6 +312,7 @@ impl GlyphAtlas {
         self.serial += 1;
         self.rasterizations = 0;
         self.deferred = 0;
+        self.pressure = GlyphAtlasPressure::None;
         self.evictions = 0;
     }
 
@@ -296,11 +330,16 @@ impl GlyphAtlas {
 
     pub(super) fn request_raster(&mut self) -> bool {
         if self.rasterizations >= self.max_new_glyphs {
-            self.deferred = self.deferred.saturating_add(1);
+            self.defer(GlyphAtlasPressure::WorkQuota);
             return false;
         }
         self.rasterizations += 1;
         true
+    }
+
+    fn defer(&mut self, pressure: GlyphAtlasPressure) {
+        self.deferred = self.deferred.saturating_add(1);
+        self.pressure = self.pressure.max(pressure);
     }
 
     pub fn clear(&mut self) {
@@ -726,7 +765,6 @@ impl GlyphAtlas {
         );
         let Some((page, array_layer, allocation)) = self.allocate(device, extent, size, kind)?
         else {
-            self.deferred = self.deferred.saturating_add(1);
             return Ok(None);
         };
         let min = allocation.rectangle.min;
@@ -854,38 +892,14 @@ impl GlyphAtlas {
         };
         self.trim_page_slots();
         if initial_extent == 0 {
-            // Retired leases, older pinned pages, and this frame's eviction allowance can
-            // clear on retry. With eviction disabled every resident page remains charged.
-            let (pages, bytes) = self
-                .pages
-                .iter()
-                .flatten()
-                .filter(|page| self.max_evictions == 0 || page.used == self.serial)
-                .fold((0, 0_u64), |(pages, bytes), page| {
-                    (pages + 1, bytes + page.byte_len())
-                });
-            let remaining = self.budget.max_bytes.saturating_sub(bytes);
-            let has_reclaimable = !self.retired_pages.is_empty()
-                || (self.max_evictions > 0
-                    && self
-                        .pages
-                        .iter()
-                        .flatten()
-                        .any(|page| page.used != self.serial));
-            let can_recycle_after_reclaim = pages < self.budget.max_pages
-                && self
-                    .page_extent(device, kind)
-                    .min(extent_for_bytes(remaining, kind, device))
-                    >= min_extent;
-            if let Some(delta) = grow_needed_bytes {
-                if !has_reclaimable || (delta > remaining && !can_recycle_after_reclaim) {
-                    return Err(RenderError::GlyphAtlasFull);
-                }
-                return Ok(None);
-            }
-            if !can_recycle_after_reclaim {
-                return Err(RenderError::GlyphAtlasFull);
-            }
+            let pressure = self.allocation_pressure(|pages, bytes| {
+                let remaining = self.budget.max_bytes.saturating_sub(bytes);
+                grow_needed_bytes.is_some_and(|delta| delta <= remaining)
+                    || (pages < self.budget.max_pages
+                        && min_extent <= extent
+                        && new_page_bytes <= remaining)
+            })?;
+            self.defer(pressure);
             return Ok(None);
         }
         let mut page = Page::new(initial_extent, kind, kind.layers(device));
@@ -904,6 +918,54 @@ impl GlyphAtlas {
             pages[kind as usize] = Some(index);
         }
         Ok(Some((index, layer, allocation)))
+    }
+
+    fn allocation_pressure(
+        &self,
+        fits: impl Fn(usize, u64) -> bool,
+    ) -> Result<GlyphAtlasPressure, RenderError> {
+        use GlyphAtlasPressure::{AwaitingSubmit, None, PinnedByPeer, WorkQuota};
+
+        // Charge pages used by this frame throughout the retry. Other pages are
+        // reclaimable in order of eviction quota, recorded leases, and prepared peers.
+        let mut usage = [(0_usize, 0_u64); 4];
+        let mut account = |pressure: GlyphAtlasPressure, bytes| {
+            let (pages, used_bytes) = &mut usage[pressure as usize];
+            *pages += 1;
+            *used_bytes += bytes;
+        };
+        for page in self.pages.iter().flatten() {
+            let pressure = if self.max_evictions == 0 || page.used == self.serial {
+                None
+            } else if page.pin.is_prepared() {
+                PinnedByPeer
+            } else if page.is_pinned() {
+                AwaitingSubmit
+            } else {
+                WorkQuota
+            };
+            account(pressure, page.byte_len());
+        }
+        for (pin, bytes) in &self.retired_pages {
+            let pressure = if pin.upgrade().is_some_and(|pin| pin.is_prepared()) {
+                PinnedByPeer
+            } else {
+                AwaitingSubmit
+            };
+            account(pressure, *bytes);
+        }
+        let (mut pages, mut bytes) = usage
+            .into_iter()
+            .fold((0, 0), |(pages, bytes), (p, b)| (pages + p, bytes + b));
+        for pressure in [WorkQuota, AwaitingSubmit, PinnedByPeer] {
+            let (reclaimed, released) = usage[pressure as usize];
+            pages -= reclaimed;
+            bytes -= released;
+            if reclaimed != 0 && fits(pages, bytes) {
+                return Ok(pressure);
+            }
+        }
+        Err(RenderError::GlyphAtlasFull)
     }
 
     pub fn flush(

@@ -18,7 +18,9 @@ use crate::{
     visual::GradientData,
 };
 
+mod replay;
 pub use crate::types::GlyphModulation;
+pub use replay::DrawListReplayError;
 
 static DRAW_LIST_IDS: AtomicU64 = AtomicU64::new(0);
 static FONT_NAMESPACES: AtomicU64 = AtomicU64::new(1);
@@ -182,6 +184,26 @@ pub struct MaterialPayload {
     offset: u32,
     len: u16,
 }
+
+/// Rejection of a custom material instance before any draw data was stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaterialPayloadError {
+    /// The instance contains more than the 64 bytes supported by the material ABI.
+    TooLarge,
+    /// The draw list cannot address another material payload.
+    Capacity,
+}
+
+impl std::fmt::Display for MaterialPayloadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::TooLarge => "custom material payload exceeds 64 bytes",
+            Self::Capacity => "draw list material payload space exhausted",
+        })
+    }
+}
+
+impl std::error::Error for MaterialPayloadError {}
 
 /// Matrix index inside its draw list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,6 +378,7 @@ pub struct DrawList {
 struct ThemedPaint {
     payloads: PaintPayloadBuffer,
     active: bool,
+    replay: replay::IndexedRemap,
 }
 
 /// Identifies the font cache and its current database revision.
@@ -832,7 +855,8 @@ impl DrawList {
             .then(|| TexturePaintId(push_side_record(&mut self.texture_paint, record)))
     }
 
-    /// Records a draw with up to 64 bytes of custom shader data.
+    /// Records a draw with up to 64 bytes of custom shader data, truncating excess bytes.
+    /// Use [`Self::try_push_material`] to reject oversized instances.
     pub fn push_material(
         &mut self,
         bounds: Rect,
@@ -841,14 +865,26 @@ impl DrawList {
         opacity: f32,
         vertex_count: u32,
     ) {
-        let len = bytes.len().min(64);
-        let offset =
-            u32::try_from(self.material_bytes.len()).expect("material payload space exhausted");
-        self.material_bytes.extend_from_slice(&bytes[..len]);
-        let payload = MaterialPayload {
-            offset,
-            len: len as u16,
-        };
+        self.try_push_material(
+            bounds,
+            material,
+            &bytes[..bytes.len().min(64)],
+            opacity,
+            vertex_count,
+        )
+        .expect("material payload space exhausted");
+    }
+
+    /// Records a custom material draw. Rejection leaves the list and its revision intact.
+    pub fn try_push_material(
+        &mut self,
+        bounds: Rect,
+        material: MaterialId,
+        bytes: &[u8],
+        opacity: f32,
+        vertex_count: u32,
+    ) -> Result<(), MaterialPayloadError> {
+        let payload = self.store_material_payload(bytes)?;
         self.push(DrawCmd::CustomMaterial {
             bounds,
             material,
@@ -856,6 +892,38 @@ impl DrawList {
             opacity,
             vertex_count,
         });
+        Ok(())
+    }
+
+    fn store_material_payload(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<MaterialPayload, MaterialPayloadError> {
+        if bytes.len() > 64 {
+            return Err(MaterialPayloadError::TooLarge);
+        }
+        let offset =
+            u32::try_from(self.material_bytes.len()).map_err(|_| MaterialPayloadError::Capacity)?;
+        self.material_bytes.extend_from_slice(bytes);
+        Ok(MaterialPayload {
+            offset,
+            len: bytes.len() as u16,
+        })
+    }
+
+    /// Appends a balanced draw stream and relocates its frame-local references.
+    ///
+    /// An optional outer transform places the source geometry in destination coordinates.
+    /// Snapping uses the destination's pixel origin and inherits the caller's transform scope.
+    /// Text must share the destination font scope. `map_slot` is called in paint order.
+    /// On error the existing draw stream is preserved. Calls to `map_slot` may have occurred.
+    pub fn append_remapped(
+        &mut self,
+        source: &Self,
+        transform: Option<([[f32; 4]; 4], SnapMode)>,
+        map_slot: impl FnMut(u32) -> u32,
+    ) -> Result<(), DrawListReplayError> {
+        self.replay(source, transform, map_slot)
     }
 
     /// Pushes a column-major transform for subsequent draws.
@@ -1445,6 +1513,195 @@ fn hash_texture(
 mod tests {
     use super::*;
     use crate::{Gradient, GradientColorSpace, types::GlyphKey};
+
+    #[test]
+    fn material_payload_limit_is_checked_before_append() {
+        let mut list = DrawList::new();
+        for len in [63, 64, 65] {
+            let before = list.cache_key();
+            let bytes = [len as u8; 65];
+            let result =
+                list.try_push_material(Rect::default(), MaterialId(4), &bytes[..len], 1.0, 3);
+            if len == 65 {
+                assert_eq!(result, Err(MaterialPayloadError::TooLarge));
+                assert_eq!(list.cache_key(), before);
+                assert_eq!(list.material_bytes.len(), 127);
+            } else {
+                result.unwrap();
+                let DrawCmd::CustomMaterial { payload, .. } = *list.commands().last().unwrap()
+                else {
+                    panic!("missing material")
+                };
+                assert_eq!(list.material_payload(payload), Some(&bytes[..len]));
+            }
+        }
+        assert_eq!(list.commands().len(), 2);
+    }
+
+    #[test]
+    fn replay_relocates_indexed_paint_and_preserves_scopes_and_glyph_traits() {
+        use crate::{Affine2d, GpuBgImagePayload, GpuGradientPayload};
+
+        let rect = Rect::new(1.0, 2.0, 3.0, 4.0);
+        let fill = GpuGradientPayload {
+            center_x: 0.5,
+            ..Default::default()
+        };
+        let picture = GpuBgImagePayload {
+            asset_id: 42,
+            ..Default::default()
+        };
+        let mut source = DrawList::new();
+        let gradient = source
+            .paint_payloads_mut()
+            .push_dynamic_gradient(fill)
+            .unwrap();
+        let image = source
+            .paint_payloads_mut()
+            .push_dynamic_bg_image(picture)
+            .unwrap();
+        let decoration = source.push_decoration(&QuadDecoration {
+            ring_width: 1.5,
+            ring_color: Color::BLACK,
+            ..Default::default()
+        });
+        let preserved = Affine2d::translation([0.25, -0.5]).matrix();
+        source.push_transform_with_snap(preserved, SnapMode::Preserve);
+        for _ in 0..2 {
+            source.push_gradient_quad(
+                rect,
+                gradient,
+                BorderWidths::default(),
+                0.8,
+                QuadPaint {
+                    decoration: Some(decoration),
+                    ..Default::default()
+                },
+            );
+            assert!(source.push_bg_image(rect, image, Corners::all(2.0), 0.75, true));
+        }
+        let glyph = PositionedGlyph {
+            key: GlyphKey {
+                font_id: 0,
+                glyph_id: 5,
+                size_px_q4: 64,
+            },
+            x: 2.0,
+            y: 3.0,
+        };
+        source.push_glyph_run(&[glyph], Color::WHITE);
+        source.glyph_modulations.push(GlyphModulation {
+            color_scale: [0.5; 4],
+        });
+        let DrawCmd::GlyphRun { source: run, .. } = source.commands.last_mut().unwrap() else {
+            unreachable!()
+        };
+        *run = GlyphRunSource::PrivateText { start: 0, count: 1 };
+        source.push(DrawCmd::RenderSlot {
+            id: 7,
+            bounds: rect,
+        });
+        source.push(DrawCmd::PopTransform);
+
+        let mut destination = DrawList::new();
+        destination.set_font_scope(source.font_scope());
+        destination.push_glyph_run(&[glyph], Color::BLACK);
+        let old_gradient = destination
+            .paint_payloads_mut()
+            .push_dynamic_gradient(Default::default())
+            .unwrap();
+        let old_image = destination
+            .paint_payloads_mut()
+            .push_dynamic_bg_image(Default::default())
+            .unwrap();
+        let placement = Affine2d::translation([20.0, 30.0]).matrix();
+        destination
+            .append_remapped(&source, Some((placement, SnapMode::Pixel)), |slot| {
+                slot + 10
+            })
+            .unwrap();
+
+        let commands = destination.commands();
+        let [
+            DrawCmd::PushTransform(outer),
+            DrawCmd::PushTransform(inner),
+            ..,
+        ] = &commands[1..]
+        else {
+            panic!("missing transforms")
+        };
+        assert_eq!(destination.transform(*outer), Some(&placement));
+        assert_eq!(destination.transform(*inner), Some(&preserved));
+        assert_eq!(destination.transform_snap(*inner), Some(SnapMode::Preserve));
+        let mut gradients = Vec::new();
+        let mut images = Vec::new();
+        for pair in commands[3..7].as_chunks::<2>().0 {
+            let [
+                DrawCmd::SdfQuad {
+                    paint: Some(quad), ..
+                },
+                DrawCmd::Sprite {
+                    paint: Some(sprite),
+                    ..
+                },
+            ] = *pair
+            else {
+                panic!("missing indexed paint")
+            };
+            let quad_paint = destination.quad_paint(quad).unwrap();
+            assert_eq!(
+                destination.decoration(quad_paint.decoration.unwrap()),
+                source.decoration(decoration)
+            );
+            gradients.push(destination.quad_gradient(quad).unwrap());
+            let bg = destination.texture_bg_image(sprite).unwrap();
+            assert!(bg.rtl);
+            assert_eq!(bg.opacity, 0.75);
+            images.push(bg.index);
+        }
+        assert_eq!(gradients[0], gradients[1]);
+        assert_eq!(images[0], images[1]);
+        assert_ne!(gradients[0], old_gradient);
+        assert_ne!(images[0], old_image);
+        let payloads = destination.paint_payloads().unwrap();
+        assert_eq!(payloads.gradient(gradients[0]), Some(&fill));
+        assert_eq!(payloads.bg_image(images[0]), Some(&picture));
+        let DrawCmd::GlyphRun { source: run, .. } = commands[7] else {
+            panic!("missing glyph run")
+        };
+        assert_eq!(run, GlyphRunSource::PrivateText { start: 1, count: 1 });
+        assert_eq!(
+            destination.glyph_modulations(run),
+            Some(source.glyph_modulations.as_slice())
+        );
+        assert!(matches!(commands[8], DrawCmd::RenderSlot { id: 17, .. }));
+        assert_eq!(
+            commands[9..],
+            [DrawCmd::PopTransform, DrawCmd::PopTransform]
+        );
+
+        let before = destination.cache_key();
+        let paint_before = destination.paint_payloads().unwrap().dynamic_cursor();
+        source.push(DrawCmd::PushTransform(TransformId(u32::MAX)));
+        assert_eq!(
+            destination.append_remapped(&source, None, |slot| slot),
+            Err(DrawListReplayError::InvalidReference)
+        );
+        assert_eq!(destination.cache_key(), before);
+        assert_eq!(
+            destination.paint_payloads().unwrap().dynamic_cursor(),
+            paint_before
+        );
+
+        source.clear();
+        source.push(DrawCmd::PopTransform);
+        source.push_transform(preserved);
+        assert_eq!(
+            destination.append_remapped(&source, Some((placement, SnapMode::Pixel)), |slot| slot),
+            Err(DrawListReplayError::UnbalancedScopes)
+        );
+        assert_eq!(destination.cache_key(), before);
+    }
 
     #[test]
     fn command_hash_tracks_glyph_contents_and_scope_across_side_table_relocation() {

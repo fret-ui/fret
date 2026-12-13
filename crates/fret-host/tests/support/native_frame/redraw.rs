@@ -128,7 +128,7 @@ fn static_gpu_redraw_publishes_recorded_stats_until_glyphs_settle() {
         }
         queue.submit([encoder.finish()]);
         let mut redraw = false;
-        let stats = recorded_frame(&pass_state, &mut redraw);
+        let stats = recorded_frame(&pass_state, &mut Default::default(), &mut redraw);
         assert_eq!(redraw, expect_redraw);
         assert_eq!((stats.layer_pass_count, stats.filter_pass_count), (2, 2));
         assert!(stats.backdrop_copy_bytes > 0);

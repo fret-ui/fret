@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use super::super::HostSession;
 use super::super::driver::FileDropTarget;
@@ -103,17 +104,38 @@ records! {
 struct FileOffer {
     id: DataTransferId,
     serial: AsyncRequestSerial,
-    paths: Option<Vec<PathBuf>>,
+    paths: Option<Arc<[PathBuf]>>,
 }
 
 impl FileOffer {
     fn receive(&mut self, paths: impl FnOnce() -> std::io::Result<Vec<PathBuf>>) -> bool {
         match paths() {
-            Ok(paths) if !paths.is_empty() => self.paths = Some(paths),
+            Ok(paths) if !paths.is_empty() => self.paths = Some(paths.into()),
             Err(error) if error.kind() == ErrorKind::WouldBlock => {}
             _ => return false,
         }
         true
+    }
+}
+
+#[derive(Debug)]
+pub(in crate::session) enum FileHover {
+    Move {
+        paths: Arc<[PathBuf]>,
+        point: [f32; 2],
+    },
+    Leave,
+}
+
+impl FileHover {
+    pub(in crate::session) fn into_event(self) -> InputEvent {
+        match self {
+            Self::Move { paths, point } => InputEvent::ExternalFileHover {
+                paths: paths.to_vec(),
+                point,
+            },
+            Self::Leave => InputEvent::ExternalFileLeave,
+        }
     }
 }
 
@@ -237,23 +259,17 @@ impl FileDrag {
         let (offer, target) = self.submitted.remove(index)?;
         // Core clears file hover while delivering a drop. Re-publish any newer hover.
         self.invalidate_hover();
-        Some((target, offer.paths?))
+        Some((target, offer.paths?.to_vec()))
     }
 
-    pub(in crate::session) fn drain_hover(
-        &mut self,
-        point: Option<[f32; 2]>,
-    ) -> Option<InputEvent> {
+    pub(in crate::session) fn drain_hover(&mut self, point: Option<[f32; 2]>) -> Option<FileHover> {
         let Some(point) = point.filter(|_| self.is_hovering()) else {
-            return self
-                .published_at
-                .take()
-                .map(|_| InputEvent::ExternalFileLeave);
+            return self.published_at.take().map(|_| FileHover::Leave);
         };
         let changed = self.published_at.replace(point) != Some(point);
         if std::mem::take(&mut self.hover_changed) || changed {
-            let paths = self.hover.as_ref()?.0.paths.as_ref()?.clone();
-            return Some(InputEvent::ExternalFileHover { paths, point });
+            let paths = Arc::clone(self.hover.as_ref()?.0.paths.as_ref()?);
+            return Some(FileHover::Move { paths, point });
         }
         None
     }

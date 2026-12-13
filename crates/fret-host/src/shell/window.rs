@@ -52,7 +52,7 @@ pub(super) use pointer::{
 };
 pub(super) use presenter::WindowOptions;
 #[cfg(feature = "backend-wgpu")]
-pub(super) use presenter::{WindowGpu, configuration_error_was_reported};
+pub(super) use presenter::{SurfaceSchedule, WindowGpu, configuration_error_was_reported};
 use window_seam::CaretClock;
 pub use window_seam::CursorGrab;
 pub(super) use window_seam::PlatformWindowSeam;
@@ -518,8 +518,7 @@ impl NativeWindow {
             return !request;
         }
         if !request {
-            self.set_lock(LockOwner::None);
-            return true;
+            return self.set_lock(LockOwner::None);
         }
         if self.scrub_mapping.is_some() && self.lock == LockOwner::None {
             return true;
@@ -548,21 +547,23 @@ impl NativeWindow {
         self.invalidate_ime_session();
     }
 
+    pub(super) fn retry_capture_release(&mut self) -> bool {
+        self.continuous_grab.release_pending() && !self.set_lock(LockOwner::None)
+    }
+
     fn set_lock_with_cursor(&mut self, owner: LockOwner, hide_widget_cursor: bool) -> bool {
         let cursor = self.effective_cursor();
         if owner == LockOwner::None {
             self.scrub_mapping = None;
             self.scrub_press = None;
             self.lock_cursor_visible = true;
-            if self.continuous_grab.is_active() {
-                if let Some(restored) = self.continuous_grab.end(
-                    |mode| self.window.grab(mode),
-                    |pos| {
-                        self.window
-                            .warp_cursor(PhysicalPosition::new(pos[0], pos[1]))
-                    },
-                ) {
-                    self.cursor = Some(PhysicalPosition::new(restored[0], restored[1]));
+            if self.continuous_grab.needs_release() {
+                if !self
+                    .continuous_grab
+                    .end_in_window(self.window.as_ref(), &mut self.cursor)
+                {
+                    self.window.cursor_visible(true);
+                    return false;
                 }
                 self.lock = LockOwner::None;
                 self.window.cursor_visible(cursor != CursorIcon::None);
@@ -571,6 +572,11 @@ impl NativeWindow {
             return self
                 .window
                 .release_pointer_capture(&mut self.lock, cursor != CursorIcon::None);
+        }
+        if self.continuous_grab.release_pending()
+            && !self.set_lock_with_cursor(LockOwner::None, true)
+        {
+            return false;
         }
         if owner == LockOwner::FretWidget && self.lock == LockOwner::None {
             let mode = self.continuous_grab.begin(

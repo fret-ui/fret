@@ -6,7 +6,9 @@
 //! always comes from exactly one source, and restores the original cursor
 //! position on release, Escape cancel, or window blur.
 
-use super::window_seam::CursorGrab;
+use winit::dpi::PhysicalPosition;
+
+use super::window_seam::{CursorGrab, PlatformWindowSeam};
 
 const DEFAULT_EDGE_MARGIN: f64 = 32.0;
 const WARP_ECHO_TOLERANCE_PX: f64 = 1.5;
@@ -34,6 +36,8 @@ pub struct ContinuousGrab {
     mode: ContinuousGrabMode,
     origin: Option<[f64; 2]>,
     last_cursor: Option<[f64; 2]>,
+    captured: bool,
+    release_pending: bool,
     bounds: [f64; 2],
     margin: f64,
 }
@@ -49,6 +53,14 @@ impl ContinuousGrab {
 
     pub fn is_active(&self) -> bool {
         !matches!(self.mode, ContinuousGrabMode::Inactive)
+    }
+
+    pub(super) fn needs_release(&self) -> bool {
+        self.is_active() || self.release_pending
+    }
+
+    pub(super) fn release_pending(&self) -> bool {
+        self.release_pending
     }
 
     /// Returns true only when `DeviceEvent::PointerMotion` should supply scrub deltas.
@@ -82,6 +94,9 @@ impl ContinuousGrab {
         mut grab: impl FnMut(CursorGrab) -> bool,
         mut set_cursor_pos: impl FnMut([f64; 2]) -> bool,
     ) -> ContinuousGrabMode {
+        if self.release_pending {
+            return ContinuousGrabMode::Inactive;
+        }
         let valid_origin = origin.filter(|pos| pos.iter().all(|v| v.is_finite()));
         self.origin = valid_origin;
         self.last_cursor = valid_origin;
@@ -89,11 +104,12 @@ impl ContinuousGrab {
         self.margin = compute_margin(self.bounds);
 
         if grab(CursorGrab::Lock) {
+            self.captured = true;
             self.mode = ContinuousGrabMode::Locked;
             return self.mode;
         }
 
-        let confined = grab(CursorGrab::Confine);
+        self.captured = grab(CursorGrab::Confine);
         if let Some(anchor) = safe_anchor(self.bounds)
             && set_cursor_pos(anchor)
         {
@@ -107,7 +123,7 @@ impl ContinuousGrab {
             return self.mode;
         }
 
-        if confined {
+        if self.captured {
             self.mode = ContinuousGrabMode::Confined;
         } else {
             self.mode = ContinuousGrabMode::Inactive;
@@ -199,24 +215,37 @@ impl ContinuousGrab {
         ((delta[0] != 0.0) || (delta[1] != 0.0)).then_some(delta)
     }
 
-    /// Releases the grab and restores the cursor to the captured press origin.
+    /// Ends scrub motion and returns the press origin after a successful restore.
+    /// Call again to retry a failed native capture release.
     pub fn end(
         &mut self,
         mut grab: impl FnMut(CursorGrab) -> bool,
         mut set_cursor_pos: impl FnMut([f64; 2]) -> bool,
     ) -> Option<[f64; 2]> {
-        let was_active = self.is_active();
-        let origin = self.origin.take();
         self.mode = ContinuousGrabMode::Inactive;
         self.last_cursor = None;
-        if was_active {
-            let _ = grab(CursorGrab::Release);
-            if let Some(origin) = origin {
-                let _ = set_cursor_pos(origin);
-                return Some(origin);
-            }
+        self.release_pending = self.captured && !grab(CursorGrab::Release);
+        if self.release_pending {
+            return None;
         }
-        None
+        self.captured = false;
+        self.origin.take().filter(|origin| set_cursor_pos(*origin))
+    }
+
+    pub(super) fn end_in_window(
+        &mut self,
+        window: &(impl PlatformWindowSeam + ?Sized),
+        cursor: &mut Option<PhysicalPosition<f64>>,
+    ) -> bool {
+        let had_origin = self.origin.is_some();
+        let restored = self.end(
+            |mode| window.grab(mode),
+            |[x, y]| window.warp_cursor(PhysicalPosition::new(x, y)),
+        );
+        if had_origin {
+            *cursor = restored.map(|[x, y]| PhysicalPosition::new(x, y));
+        }
+        !self.release_pending
     }
 }
 

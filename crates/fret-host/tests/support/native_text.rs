@@ -82,6 +82,8 @@ fn native_ime_sends_only_changes_to_the_window() {
     );
     assert_eq!(sync(&mut cache, None, 2.0), [Disable]);
     assert!(sync(&mut cache, None, 2.0).is_empty());
+    assert!(sync(&mut cache, Some(query.clone()), 2.0).is_empty());
+    assert!(cache.finish_event_batch());
     assert_eq!(
         sync(&mut cache, Some(query.clone()), 2.0),
         [Enable([12.0, 16.0, 2.0, 24.0])]
@@ -306,13 +308,16 @@ fn native_ime_fences_events_when_the_editor_changes_in_the_same_pane() {
     assert!(cache.accepts_event(&Ime::Enabled));
     assert!(cache.accepts_event(&preedit));
 
-    assert_eq!(
-        sync(&mut cache, second, 4.0),
-        [ImeUpdate::Disable, ImeUpdate::Enable([4.0, 8.0, 1.0, 12.0])]
-    );
+    assert_eq!(sync(&mut cache, second, 4.0), [ImeUpdate::Disable]);
     assert!(!cache.accepts_event(&preedit));
     assert!(!cache.accepts_event(&commit));
     assert!(!cache.accepts_event(&Ime::Disabled));
+    assert!(!cache.accepts_event(&Ime::Enabled));
+    assert!(cache.finish_event_batch());
+    assert_eq!(
+        sync(&mut cache, second, 4.0),
+        [ImeUpdate::Enable([4.0, 8.0, 1.0, 12.0])]
+    );
     assert!(cache.accepts_event(&Ime::Enabled));
     assert!(cache.accepts_event(&preedit));
     assert!(sync(&mut cache, second, 4.0).is_empty());
@@ -518,7 +523,7 @@ fn native_ime_restores_the_same_candidate_area_after_refocus() {
     let (mut ui, mut text) = editor();
     assert!(ui.tree.set_text_selection_utf16(ui.root, [2, 5]));
     let mut cache = ImeCache::default();
-    let mut sync = |ui: &HostedSurface| {
+    let mut sync = |cache: &mut ImeCache, ui: &HostedSurface| {
         let mut calls = Vec::new();
         let query = ui.tree.ime_query(ui.root, &mut text);
         cache.sync(query, 1.0, |call| {
@@ -527,19 +532,20 @@ fn native_ime_restores_the_same_candidate_area_after_refocus() {
         });
         calls
     };
-    let first = sync(&ui);
+    let first = sync(&mut cache, &ui);
     assert!(matches!(first.as_slice(), [ImeUpdate::Enable(_)]));
 
     surface_input(&mut ui, &InputEvent::WindowFocus(false), |_| None);
-    assert_eq!(sync(&ui), [ImeUpdate::Disable]);
-    assert!(sync(&ui).is_empty());
+    assert_eq!(sync(&mut cache, &ui), [ImeUpdate::Disable]);
+    assert!(sync(&mut cache, &ui).is_empty());
     assert_eq!(
         ui.tree.selected_range_utf16(ui.root),
         Some(Utf16Range::new(2, 5))
     );
 
     surface_input(&mut ui, &InputEvent::WindowFocus(true), |_| None);
-    assert_eq!(sync(&ui), first);
+    assert!(cache.finish_event_batch());
+    assert_eq!(sync(&mut cache, &ui), first);
 }
 
 #[cfg(feature = "backend-cpu")]

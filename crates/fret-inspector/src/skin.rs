@@ -119,6 +119,9 @@ pub struct InspectorParts {
     pub query: PathId,
     pub rows: PathId,
     routes: HashMap<SmolStr, RowRoute>,
+    next_routes: HashMap<SmolStr, RowRoute>,
+    projected_rows: Vec<UiValue>,
+    row_fields: Vec<(&'static str, UiValue)>,
 }
 
 #[derive(Debug, Error)]
@@ -221,6 +224,9 @@ impl InspectorParts {
             query,
             rows,
             routes: HashMap::new(),
+            next_routes: HashMap::new(),
+            projected_rows: Vec::new(),
+            row_fields: Vec::new(),
         })
     }
 
@@ -249,10 +255,13 @@ impl InspectorParts {
         loop {
             self.query = filter_path(mount, store, self.root, self.filter)
                 .ok_or(InspectorSkinError::Port("query"))?;
+            self.next_routes.clear();
             let mut projection = Projection {
                 controller,
-                values: Vec::new(),
-                routes: HashMap::new(),
+                values: &mut self.projected_rows,
+                routes: &mut self.next_routes,
+                fields: &mut self.row_fields,
+                len: 0,
                 prefix: SmolStr::default(),
             };
             let view = controller.view();
@@ -278,27 +287,32 @@ impl InspectorParts {
                     }
                 }
             }
+            projection.values.truncate(projection.len);
             let focused_rows: Vec<_> = tree
                 .focused_seats()
                 .filter_map(|(seat, node)| {
                     let id = mount.active_prop(store, node, "inspector_row")?;
                     self.current_row(controller, id.as_str()?)?;
-                    projection.routes.get(id.as_str()?)?;
+                    self.next_routes.get(id.as_str()?)?;
                     within(tree, self.sections, node).then_some(())?;
                     Some((seat, tree.focus_surface(seat)?, tree.occupant_id(node)?, id))
                 })
                 .collect();
             set_port(store, self.query, controller.filter().into(), "query")?;
-            set_port(
-                store,
-                self.rows,
-                UiValue::List(projection.values.into()),
-                "rows",
-            )?;
+            if store.public_value(self.rows).and_then(UiValue::as_list)
+                != Some(self.projected_rows.as_slice())
+            {
+                set_port(
+                    store,
+                    self.rows,
+                    UiValue::List(self.projected_rows.as_slice().into()),
+                    "rows",
+                )?;
+            }
             mount.flush(tree, store)?;
             self.query = filter_path(mount, store, self.root, self.filter)
                 .ok_or(InspectorSkinError::Port("query"))?;
-            self.routes = projection.routes;
+            std::mem::swap(&mut self.routes, &mut self.next_routes);
             for (seat, surface, prior, id) in focused_rows {
                 if !prior.is_live_in(tree)
                     && (tree.focused_for_seat(seat).is_none()
@@ -656,8 +670,10 @@ fn set_port(
 
 struct Projection<'a> {
     controller: &'a InspectorController,
-    values: Vec<UiValue>,
-    routes: HashMap<SmolStr, RowRoute>,
+    values: &'a mut Vec<UiValue>,
+    routes: &'a mut HashMap<SmolStr, RowRoute>,
+    fields: &'a mut Vec<(&'static str, UiValue)>,
+    len: usize,
     prefix: SmolStr,
 }
 
@@ -676,27 +692,61 @@ impl Projection<'_> {
     ) {
         let generation = self.controller.row_generation(path);
         let id = format_smolstr!("{}/{}/{}{id}", generation.0, generation.1, self.prefix);
+        let index = self.len;
+        self.len += 1;
+        self.fields.clear();
+        self.fields.extend(data);
+        if !self.fields.iter().any(|(key, _)| *key == "editor") {
+            self.fields.push(("editor", "".into()));
+        }
+        self.fields.extend([
+            ("id", id.as_str().into()),
+            ("in_favorites", (!self.prefix.is_empty()).into()),
+        ]);
         self.routes.insert(
-            id.clone(),
+            id,
             RowRoute {
                 generation,
-                index: self.values.len(),
+                index,
                 row,
             },
         );
-        self.values.push(UiValue::Object(
+        if self
+            .values
+            .get(index)
+            .and_then(UiValue::as_object)
+            .is_some_and(|row| {
+                self.fields
+                    .iter()
+                    .all(|(key, value)| row.get(*key) == Some(value))
+                    && ROW_FIELDS.iter().all(|(key, _)| {
+                        row.get(*key) == Some(&UiValue::Null)
+                            || self.fields.iter().any(|(field, _)| field == key)
+                    })
+                    && ["role", "label"].into_iter().all(|key| {
+                        row.contains_key(key) == self.fields.iter().any(|(field, _)| *field == key)
+                    })
+            })
+        {
+            return;
+        }
+        let value = UiValue::Object(
             ROW_FIELDS
                 .iter()
                 .map(|&(key, _)| (key.into(), UiValue::Null))
-                .chain([("editor".into(), "".into())])
-                .chain(data.into_iter().map(|(key, value)| (key.into(), value)))
-                .chain([
-                    ("id".into(), id.as_str().into()),
-                    ("in_favorites".into(), (!self.prefix.is_empty()).into()),
-                ])
+                .chain(
+                    self.fields
+                        .drain(..)
+                        .map(|(key, value)| (key.into(), value)),
+                )
                 .collect::<std::collections::BTreeMap<_, _>>()
                 .into(),
-        ));
+        );
+        if let Some(slot) = self.values.get_mut(index) {
+            *slot = value;
+        } else {
+            self.values.push(value);
+        }
     }
 
     fn field(&mut self, field: &FieldView, depth: i64) {
