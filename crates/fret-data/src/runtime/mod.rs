@@ -1,5 +1,7 @@
 //! Verified ABI v1 bundles and retained, hostless mounting.
 
+#[cfg(test)]
+mod binary_runtime_tests;
 mod bundle;
 pub(crate) mod mount;
 mod vm;

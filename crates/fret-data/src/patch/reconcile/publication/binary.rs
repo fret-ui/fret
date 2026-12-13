@@ -129,11 +129,9 @@ impl BundlePlan {
         })?;
         let surface = mount.sandbox_presentation_surface(tree);
         let environment = mount.presentation_environment(tree, store, surface);
-        #[cfg(feature = "source")]
         let (mut dormant, mut outputs) =
             (None, crate::runtime::mount::ControllerOutputs::default());
         for _ in 0..96 {
-            #[cfg(feature = "source")]
             let reconcile = BundleReconcile {
                 force: dormant.is_some()
                     || !outputs.is_empty()
@@ -146,11 +144,6 @@ impl BundlePlan {
                 admission: ReconcileAdmission::Deferred,
                 ..Default::default()
             };
-            #[cfg(not(feature = "source"))]
-            let reconcile = BundleReconcile {
-                admission: ReconcileAdmission::Deferred,
-                ..Default::default()
-            };
             let (mut structure, _) = store.prepare_mount(owner, |store| {
                 mount
                     .prepare_structure(tree, store, None, environment, reconcile)
@@ -158,17 +151,14 @@ impl BundlePlan {
             })?;
             let mut closing_layers = SmallVec::new();
             if let Some(plan) = &mut structure {
-                #[cfg(feature = "source")]
-                {
-                    let (next, samples) =
-                        plan.prepare_controllers(mount, None, store, |store, candidate, edits| {
-                            controllers.prepare_bundle_controller(store, mount, candidate, edits);
-                        });
-                    if next.is_some() || samples != outputs {
-                        dormant = next.or(dormant);
-                        outputs = samples;
-                        continue;
-                    }
+                let (next, samples) =
+                    plan.prepare_controllers(mount, None, store, |store, candidate, edits| {
+                        controllers.prepare_bundle_controller(store, mount, candidate, edits);
+                    });
+                if next.is_some() || samples != outputs {
+                    dormant = next.or(dormant);
+                    outputs = samples;
+                    continue;
                 }
                 store.prepare_mount(owner, |store| {
                     plan.admit_overlays(mount, tree, store)
@@ -184,7 +174,6 @@ impl BundlePlan {
                         .admit_sandbox_surface(tree, store, surface, environment)
                         .map_err(bundle_issue)
                 })?;
-                #[cfg(feature = "source")]
                 mount.collect_closing_layers(tree, store, &mut closing_layers);
             }
             return Ok(Self {

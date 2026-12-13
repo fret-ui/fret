@@ -330,7 +330,6 @@ impl<'a> ActionWireSchema<'a> {
             .ok_or(ActionWireError::UnknownAction)?;
         let graph = module.type_graph();
         let payload = graph.declaration_type(declaration.span);
-        #[cfg(feature = "source")]
         if let Some(descriptor) = module.action_descriptor(action)
             && (descriptor.flags != 0 || (descriptor.payload_layout_hash != 0 && payload.is_none()))
         {
@@ -543,7 +542,6 @@ pub enum ActionWireError {
 
 impl CompiledModule {
     /// Looks up the compiler's ABI descriptor for a named host action.
-    #[cfg(feature = "source")]
     pub fn action_descriptor(&self, name: &str) -> Option<fret_loader::ActionDesc> {
         let bus = self.bundle()?.host_bus()?;
         let hash = fret_loader::blake3_64(name.as_bytes());
@@ -555,7 +553,6 @@ impl CompiledModule {
     /// Includes nested types, write authority, privacy and codecs. Source spans,
     /// declaration order, and presentation do not participate.
     pub fn host_schema_hash(&self) -> u64 {
-        #[cfg(feature = "source")]
         if let Some(bundle) = self.bundle() {
             let hash = bundle.header().binding_hash;
             return u64::from_le_bytes(hash[..8].try_into().expect("eight hash bytes"));

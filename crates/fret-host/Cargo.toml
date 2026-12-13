@@ -24,7 +24,7 @@ backend-wgpu = ["fret-driver/backend-wgpu", "dep:fret-wgpu", "dep:wgpu", "dep:po
 bundled-fonts = ["fret-core/bundled-fonts", "dep:ttf-noto-sans"]
 complex-scripts = ["fret-core/complex-scripts"]
 devtools = ["dep:fret-devtools"]
-hot-reload = ["dep:kqueue", "dep:notify"]
+hot-reload = ["dep:kqueue", "dep:notify", "fret-data/hot-reload"]
 system-fonts = ["fret-core/system-fonts", "dep:fontique", "dep:fonttide"]
 vello = ["backend-wgpu", "fret-wgpu/vello", "fret-driver/vello"]
 
@@ -61,7 +61,7 @@ fret-a11y = { workspace = true }
 fret-base = { workspace = true }
 fret-core = { workspace = true }
 fret-cpu = { workspace = true, optional = true }
-fret-data = { workspace = true, features = ["atlas"] }
+fret-data = { workspace = true, features = ["atlas", "source"] }
 fret-driver = { workspace = true }
 fret-render = { workspace = true }
 thiserror = { workspace = true }
@@ -115,6 +115,7 @@ windows-registry = "0.5"
 winsafe = { version = "0.0.29", default-features = false, features = ["user"] }
 
 [dev-dependencies]
+fret-data = { workspace = true, features = ["hot-reload"] }
 serde_json = "1"
 ttf-noto-sans = { workspace = true, features = ["bold", "bold_italic"] }
 

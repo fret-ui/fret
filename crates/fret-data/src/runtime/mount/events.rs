@@ -33,7 +33,6 @@ use super::{
 
 type Effects = SmallVec<[UiAction; 4]>;
 type Faults = SmallVec<[FrameDiagnosticRecord; 1]>;
-#[cfg(feature = "source")]
 type EmitSpans = Arc<[(u32, fret_core::semantics::SourceSpan)]>;
 type Cell = (usize, u8, u16);
 type Values = BTreeMap<Cell, UiValue>;
@@ -66,7 +65,6 @@ impl Scope {
         store.remove_mount(self.token());
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn refresh_emit_spans(&self, bundle: &FretBundle) {
         *self
             .image
@@ -165,7 +163,6 @@ impl<'a> EventSurvivors<'a> {
 #[derive(Debug)]
 struct Image {
     bundle: FretBundle,
-    #[cfg(feature = "source")]
     emit_spans: RwLock<EmitSpans>,
     rom: Arc<rom::Templates>,
     pools: Arc<Pools>,
@@ -174,7 +171,6 @@ struct Image {
     fields: Arc<BTreeMap<u16, Vec<SmolStr>>>,
     globals: RwLock<rustc_hash::FxHashMap<u16, UiValue>>,
     global_state: BTreeMap<u16, PathId>,
-    #[cfg(feature = "source")]
     global_computed: BTreeMap<u16, PathId>,
     state: BTreeMap<(usize, u16), PathId>,
     backing: BTreeMap<(usize, u16), PathId>,
@@ -653,7 +649,6 @@ impl MountedBundle {
     pub(crate) fn publication_owner(&self) -> Option<MountToken> {
         self.event_scope.as_ref().map(Scope::token)
     }
-    #[cfg(feature = "source")]
     pub(crate) fn state_path(
         &self,
         node: Option<NodeId>,
@@ -693,7 +688,6 @@ impl MountedBundle {
         self.global_path(module?, name, false)
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn public_binding_path(&self, node: NodeId, name: &str) -> Option<PathId> {
         let retained = &self.nodes[self.live_node_index(node)?];
         let property = crate::schema::canonical_property(&retained.tag, name);
@@ -711,7 +705,6 @@ impl MountedBundle {
         self.diagnostic_input_path(Some(declaration.instance), source.opcode, source.a)
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn read_binding(
         &self,
         node: NodeId,
@@ -744,6 +737,21 @@ impl MountedBundle {
             WriteTarget::Extern(path) => Some(path),
             _ => self.event_scope.as_ref()?.image.path(target),
         }
+    }
+
+    pub(super) fn row_lens_path(
+        &self,
+        base: PathId,
+        fields: &[crate::store::ValueField],
+    ) -> Option<PathId> {
+        let image = &self.event_scope.as_ref()?.image;
+        // Activation retains lenses by base path and field projection.
+        image
+            .lenses
+            .iter()
+            .rev()
+            .find(|(target, _)| image.path(**target) == Some(base))
+            .and_then(|(_, lenses)| lenses.get(fields).copied())
     }
 
     pub(super) fn diagnostic_input_path(
@@ -788,7 +796,6 @@ impl MountedBundle {
 
     pub(super) fn watch_structure_reads(&self, store: &mut DataStore) {
         if let Some(owner) = self.publication_owner() {
-            #[cfg(feature = "source")]
             if self.binding_mount.is_some() {
                 return;
             }
@@ -796,7 +803,6 @@ impl MountedBundle {
         }
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn bind_event_input(
         &mut self,
         tree: &mut UiTree,
@@ -830,12 +836,9 @@ impl MountedBundle {
         node: &super::Retained,
     ) {
         if let Some(scope) = &self.event_scope {
-            #[cfg(feature = "source")]
             let input = self
                 .binding_mount
                 .and_then(|owner| store.bundle_input_route(owner, node.input_role.as_deref()));
-            #[cfg(not(feature = "source"))]
-            let input = None;
             store.renew_bundle_events(tree, node.node, &scope._lifetime, input);
         }
     }
@@ -879,10 +882,7 @@ impl MountedBundle {
                 !matches!(write.target, WriteTarget::Extern(_)) || !write.fields.is_empty()
             })
         });
-        #[cfg(feature = "source")]
         let readbacks = self.bundle.has_source_scopes();
-        #[cfg(not(feature = "source"))]
-        let readbacks = false;
         let has_state = self
             .rom
             .globals
@@ -912,7 +912,7 @@ impl MountedBundle {
             || has_state
             || has_backing
             || self.port_schedule.has_native_outputs()
-            || self.has_scoped_token_readbacks()
+            || self.has_token_readbacks()
     }
 
     fn link_handlers(
@@ -995,7 +995,6 @@ impl MountedBundle {
         reset: bool,
         preserved: Option<&PreservedRoutes>,
     ) {
-        #[cfg(feature = "source")]
         self.direct_binding_exprs.take();
         let Some(PreparedEvents {
             registration,
@@ -1008,7 +1007,6 @@ impl MountedBundle {
         };
         let token = registration.token;
         store.set_bundle_publication_root(token, self.root);
-        #[cfg(feature = "source")]
         self.refresh_token_readbacks(store, token);
         store.set_bundle_action_confirmations(token, &self.bus.action_prompts);
         for external in self.bus.externs.values() {
@@ -1080,15 +1078,12 @@ impl MountedBundle {
             }
         }
         let mut global_state = BTreeMap::new();
-        #[cfg(feature = "source")]
         let mut global_computed = BTreeMap::new();
-        #[cfg(feature = "source")]
         let prior_computed =
             prior_scope.filter(|scope| self.bundle.same_image(&scope.image.bundle));
         for &id in &self.rom.globals {
             let owner = &self.rom.owners[&id];
             let declaration = &owner.records[0];
-            #[cfg(feature = "source")]
             if self.bundle.has_source_scopes() && declaration.tag == rom::COMPUTED {
                 for binding in owner
                     .refs(declaration)
@@ -1132,7 +1127,6 @@ impl MountedBundle {
         let has_handlers = !sites.is_empty();
         let mut image = Image {
             bundle: self.bundle.clone(),
-            #[cfg(feature = "source")]
             emit_spans: RwLock::new(self.bundle.emit_spans()),
             rom: self.rom.clone(),
             pools: self.pools.clone(),
@@ -1150,7 +1144,6 @@ impl MountedBundle {
                 Default::default()
             }),
             global_state,
-            #[cfg(feature = "source")]
             global_computed,
             state,
             backing,
@@ -1287,17 +1280,6 @@ impl MountedBundle {
         store.retain_published_mount(token);
     }
 
-    fn has_scoped_token_readbacks(&self) -> bool {
-        #[cfg(feature = "source")]
-        {
-            self.bundle.has_source_scopes() && !self.pools.token_names.is_empty()
-        }
-        #[cfg(not(feature = "source"))]
-        {
-            false
-        }
-    }
-
     pub(super) fn deactivate_events(&mut self, tree: &mut UiTree, store: &mut DataStore) {
         self.clear_event_routes(tree, store);
         self.retire_events(tree, store);
@@ -1311,7 +1293,6 @@ impl MountedBundle {
         }
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn preserve_event_edit_paths(&self, tree: &UiTree, store: &mut DataStore) {
         if let Some(scope) = &self.event_scope {
             store.preserve_bundle_edit_paths(tree, scope.registration.token);
@@ -1462,7 +1443,6 @@ impl MountedBundle {
         }
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn global_readback_path(&self, slot: u16) -> Option<PathId> {
         let image = &self.event_scope.as_ref()?.image;
         image
@@ -1472,7 +1452,6 @@ impl MountedBundle {
             .copied()
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn publish_computed_readbacks(&mut self, store: &mut DataStore, full: bool) {
         if let Some(scope) = &self.event_scope {
             let paths = &scope.image.global_computed;
@@ -1522,7 +1501,6 @@ impl MountedBundle {
         }
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn refresh_event_inherited_themes(&self) {
         if let Some(scope) = &self.event_scope {
             scope
@@ -1989,7 +1967,6 @@ impl<'a> Script<'a> {
             let value = match self.evaluate_with_privacy(frame, dag, projection, allows_secret) {
                 Ok(value) => value,
                 Err(fault) => {
-                    #[cfg(feature = "source")]
                     let span = {
                         let spans = self
                             .image
@@ -2001,8 +1978,6 @@ impl<'a> Script<'a> {
                             .ok()
                             .map(|index| spans[index].1)
                     };
-                    #[cfg(not(feature = "source"))]
-                    let span = None;
                     self.faults.push(FrameDiagnosticRecord::Fault {
                         node: self.event.source,
                         dag,

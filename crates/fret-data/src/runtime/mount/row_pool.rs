@@ -6,6 +6,7 @@ use fret_core::{
     Direction, NodeId, NodeKind, UiTree, semantics::SemanticsFlags, text::TextContent,
 };
 use fret_loader::{TAINT_PUBLIC, blake3_64};
+use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
@@ -13,8 +14,20 @@ use crate::{DataStore, PathId, UiValue, patch::VirtualRowPoolError, store::Mount
 
 use super::{
     BundleError, BundleMountOptions, FretBundle, MountedBundle, PreparedReload, WriteTarget,
-    events, mount_error, rom, tree_error, vm,
+    events, mount_error, reload::PriorState, rom, tree_error, vm,
 };
+
+pub(crate) struct RetainedRowLayout<'a> {
+    pub(crate) names: &'a [SmolStr],
+    pub(crate) fields: &'a [PathId],
+    pub(crate) defaults: &'a [(PathId, UiValue)],
+}
+
+struct RowState {
+    owner: u16,
+    ty: u16,
+    initializer: Option<u32>,
+}
 
 pub(crate) struct RowSeed<'a> {
     names: &'a [SmolStr],
@@ -77,7 +90,11 @@ impl<'a> RowSeed<'a> {
                 return Err(self.reject(VirtualRowPoolError::InvalidValue(name.clone())));
             };
             let target = WriteTarget::State {
-                instance: mount.instances[instance].state_scope,
+                instance: if global {
+                    usize::MAX
+                } else {
+                    mount.instances[instance].state_scope
+                },
                 slot,
             };
             self.defaults.push((target, default.clone()));
@@ -491,8 +508,15 @@ impl MountedBundle {
                     .map(move |(_, slot, ty)| (WriteTarget::State { instance, slot }, ty))
             })
             .chain(self.rom.globals.iter().flat_map(|&owner| {
-                self.row_states(owner)
-                    .map(|(_, slot, ty)| (WriteTarget::State { instance: 0, slot }, ty))
+                self.row_states(owner).map(|(_, slot, ty)| {
+                    (
+                        WriteTarget::State {
+                            instance: usize::MAX,
+                            slot,
+                        },
+                        ty,
+                    )
+                })
             }))
             .find_map(|(target, ty)| {
                 (self.diagnostic_target_path(target) == Some(path)).then_some(ty)
@@ -547,6 +571,197 @@ impl MountedBundle {
             })
     }
 
+    fn row_state_layout(&self) -> Option<BTreeMap<WriteTarget, RowState>> {
+        let mut states = BTreeMap::new();
+        let mut add_states =
+            |owner: u16, instance, values: &rustc_hash::FxHashMap<u16, UiValue>| {
+                let template = self.rom.owners.get(&owner)?;
+                for record in template
+                    .records
+                    .iter()
+                    .filter(|record| record.tag == rom::STATE)
+                {
+                    for binding in template.refs(record) {
+                        let slot = binding.slot?;
+                        if values.contains_key(&slot) {
+                            let state = RowState {
+                                owner,
+                                ty: template.state_type(&self.bundle, record, binding)?,
+                                initializer: Some(binding.dag),
+                            };
+                            if states
+                                .insert(WriteTarget::State { instance, slot }, state)
+                                .is_some()
+                            {
+                                return None;
+                            }
+                        }
+                    }
+                }
+                Some(())
+            };
+        for (index, instance) in self.instances.iter().enumerate() {
+            if instance.state_scope == index {
+                add_states(instance.owner, index, &instance.values)?;
+            }
+        }
+        for &owner in &self.rom.globals {
+            add_states(owner, usize::MAX, &self.globals)?;
+        }
+        for (index, instance) in self.instances.iter().enumerate() {
+            for (&slot, channel) in &instance.channels {
+                let target = WriteTarget::Backing {
+                    instance: index,
+                    slot,
+                };
+                if channel.target != target || !instance.parameters.contains_key(&slot) {
+                    continue;
+                }
+                let owner = self.rom.owners.get(&instance.owner)?;
+                let (_, _, default, _) = super::build::parameters(&self.bundle, owner)
+                    .ok()?
+                    .into_iter()
+                    .find(|&(param, ..)| param == slot)?;
+                states.insert(
+                    target,
+                    RowState {
+                        owner: instance.owner,
+                        ty: self.bundle.dag(default?.dag)?.result_ty,
+                        // The caller's argument can participate in initialization.
+                        initializer: None,
+                    },
+                );
+            }
+        }
+        Some(states)
+    }
+
+    pub(crate) fn row_layout_compatible(
+        &self,
+        prepared: &PreparedReload,
+        store: &DataStore,
+        layout: RetainedRowLayout<'_>,
+        same_initializers: bool,
+    ) -> bool {
+        self.validate_row_layout(prepared.candidate(), store, layout, same_initializers)
+            .is_some()
+    }
+
+    // Use the same survivor mapping as event activation so Phase B can retain the
+    // paths already recorded by the pool. The candidate's values may have been
+    // seeded from the live row, so defaults come from ROM initializers.
+    fn validate_row_layout(
+        &self,
+        next: &Self,
+        store: &DataStore,
+        layout: RetainedRowLayout<'_>,
+        same_initializers: bool,
+    ) -> Option<()> {
+        let old_layout = self.row_state_layout()?;
+        let new_layout = next.row_state_layout()?;
+        if old_layout.len() != new_layout.len() || layout.names.len() != layout.fields.len() {
+            return None;
+        }
+        let prior = PriorState::new(self);
+        let mut migrated = BTreeMap::new();
+        let mut used = FxHashSet::default();
+        for (target, state) in new_layout {
+            let old_target = match target {
+                WriteTarget::State {
+                    instance: usize::MAX,
+                    slot,
+                } => {
+                    // A changed image's local owner IDs cannot establish a global's module identity.
+                    if !same_initializers && next.bundle.global_module(state.owner).is_none() {
+                        return None;
+                    }
+                    WriteTarget::State {
+                        instance: usize::MAX,
+                        slot: prior.global_slot(next, state.owner, slot)?,
+                    }
+                }
+                WriteTarget::State { instance, slot } => {
+                    let (instance, slot) = prior.component_slot(next, instance, slot)?;
+                    WriteTarget::State { instance, slot }
+                }
+                WriteTarget::Backing { instance, slot } => {
+                    let (instance, slot) = prior.backing_slot(next, instance, slot)?;
+                    WriteTarget::Backing { instance, slot }
+                }
+                WriteTarget::Extern(_) => return None,
+            };
+            let before = old_layout.get(&old_target)?;
+            if !same_initializers
+                && !same_literal_initializer(
+                    (&self.bundle, before.initializer?),
+                    (&next.bundle, state.initializer?),
+                )
+            {
+                return None;
+            }
+            let path = self.diagnostic_target_path(old_target)?;
+            if !store.owns_bundle_state(self.publication_owner()?, path) || !used.insert(path) {
+                return None;
+            }
+            if next.bundle.taint(state.ty)? != TAINT_PUBLIC
+                && store.privacy(path) != Some(crate::PathPrivacy::Secret)
+            {
+                return None;
+            }
+            if let Some(value) = store.public_value(path) {
+                if !next.accepts_row_value(state.ty, value) {
+                    return None;
+                }
+                if let Ok(index) = layout
+                    .defaults
+                    .binary_search_by_key(&path.0, |(path, _)| path.0)
+                    && !next.accepts_row_value(state.ty, &layout.defaults[index].1)
+                {
+                    return None;
+                }
+            }
+            migrated.insert(target, path);
+        }
+        for (name, &path) in layout.names.iter().zip(layout.fields) {
+            let (global, slot, _) = next.row_field(0, name)?;
+            let instance = if global { usize::MAX } else { 0 };
+            if migrated.get(&WriteTarget::State { instance, slot }) != Some(&path) {
+                return None;
+            }
+        }
+        for channel in next
+            .nodes
+            .iter()
+            .flat_map(|node| node.writebacks.iter().map(|(_, channel)| channel))
+        {
+            if channel.fields.is_empty() || matches!(channel.target, WriteTarget::Extern(_)) {
+                continue;
+            }
+            let base = migrated
+                .get(&channel.target)
+                .or_else(|| match channel.target {
+                    WriteTarget::State { slot, .. } => migrated.get(&WriteTarget::State {
+                        instance: usize::MAX,
+                        slot,
+                    }),
+                    _ => None,
+                })?;
+            let lens = self.row_lens_path(*base, &channel.fields)?;
+            if !store.owns_bundle_state(self.publication_owner()?, lens) {
+                return None;
+            }
+            used.insert(lens);
+        }
+        used.retain(|&path| {
+            store.is_local_state(path)
+                && store.is_writable(path)
+                && store.public_value(path).is_some()
+        });
+        (used.len() == layout.defaults.len()
+            && layout.defaults.iter().all(|(path, _)| used.contains(path)))
+        .then_some(())
+    }
+
     pub(crate) fn suspend_row(&mut self, tree: &mut UiTree, store: &mut DataStore) {
         self.row_projection = None;
         self.preserve_event_edit_paths(tree, store);
@@ -589,6 +804,51 @@ impl MountedBundle {
         self.record_row_projection(tree, store);
         Ok(())
     }
+}
+
+fn literal_initializer(bundle: &FretBundle, dag: u32) -> Option<super::super::bundle::Constant> {
+    use fret_loader::*;
+
+    let dag = bundle.dag(dag)?;
+    let &[opcode, _, a0, a1, _, _, _, _] = dag.ops else {
+        return None;
+    };
+    if !matches!(opcode, OP_CONST_SCALAR | OP_CONST_COLOR) {
+        return None;
+    }
+    let constant = bundle.constant(
+        dag.const_base
+            .checked_add(u32::from(u16::from_le_bytes([a0, a1])))?,
+    )?;
+    // Asset IDs are image-local even if their numeric values coincide.
+    (!matches!(
+        constant.ty,
+        TY_ASSET_ICON_ID
+            | TY_ASSET_IMAGE_ID
+            | TY_ASSET_CUE_ID
+            | TY_ASSET_FONT_ID
+            | TY_ASSET_CURSOR_ID
+    ))
+    .then_some(constant)
+}
+
+fn same_literal_initializer(old: (&FretBundle, u32), new: (&FretBundle, u32)) -> bool {
+    use super::super::bundle::ConstantValue;
+
+    let compare = || {
+        let before = literal_initializer(old.0, old.1)?;
+        let after = literal_initializer(new.0, new.1)?;
+        let equal = match (before.value, after.value) {
+            (ConstantValue::String(a), ConstantValue::String(b)) => {
+                let a = a.byte_offset()..a.byte_offset().checked_add(a.len as usize)?;
+                let b = b.byte_offset()..b.byte_offset().checked_add(b.len as usize)?;
+                old.0.text_bytes().get(a)? == new.0.text_bytes().get(b)?
+            }
+            _ => before.value == after.value,
+        };
+        Some(before.ty == after.ty && equal)
+    };
+    compare() == Some(true)
 }
 
 pub(crate) fn theme_hashes(

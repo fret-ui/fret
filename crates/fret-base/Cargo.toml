@@ -26,4 +26,5 @@ unicode-segmentation = "1"
 
 [dev-dependencies]
 allocation-counter = "0.8"
+fret-data = { workspace = true, features = ["hot-reload"] }
 ttf-noto-sans.workspace = true

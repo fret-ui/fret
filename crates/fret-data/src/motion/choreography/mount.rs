@@ -230,7 +230,6 @@ impl MountedBlueprint {
         name: &str,
         clock: ClockDomain,
     ) -> bool {
-        #[cfg(feature = "source")]
         if let Some(result) = self.set_bundle_choreography_clock(tree, store, instance, name, clock)
         {
             return result;

@@ -32,7 +32,7 @@ wgpu = { workspace = true }
 [dev-dependencies]
 fret-core = { workspace = true }
 fret-cpu = { workspace = true }
-fret-data = { workspace = true }
+fret-data = { workspace = true, features = ["source"] }
 glam = "0.34"
 skrifa = { workspace = true }
 ttf-noto-sans = { workspace = true }

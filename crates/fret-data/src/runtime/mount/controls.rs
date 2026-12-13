@@ -295,7 +295,6 @@ impl MountedBundle {
         changes.authored_ranks.clear();
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn clear_control_nodes(&mut self) {
         self.control_changes.nodes.clear();
         self.control_changes.spawned.clear();
@@ -366,7 +365,6 @@ impl MountedBundle {
         )
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn take_structure_changes(&mut self) -> StructureChanges {
         std::mem::take(&mut self.control_changes.structure)
     }

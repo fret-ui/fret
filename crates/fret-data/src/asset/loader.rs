@@ -286,7 +286,7 @@ fn load(
         error,
         ..
     } = fs.state.into_inner();
-    let compilation = finish_compilation(output, |path| {
+    let compilation = finish_compilation(&output, output.fretb.as_deref(), |path| {
         let file = ready.get((*files.get(path)?)?)?;
         Some((file.dependency.file_id, &file.snapshot))
     });

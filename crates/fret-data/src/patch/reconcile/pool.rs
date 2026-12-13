@@ -2,19 +2,17 @@ use super::{
     ApplyMode, MountedBlueprint, PreparedApply, ReloadPlan, Span, ThemeOverrides,
     presentation_spans,
 };
-#[cfg(feature = "source")]
 use crate::BlueprintError;
 use crate::DataStore;
 use crate::patch::{
     CompiledModule, EnvironmentScope, MountOptions, ThemeStack, VirtualAdapters,
     row_pool::{InitialRowSeed, RowDefault, VirtualRowPoolError},
 };
-#[cfg(feature = "source")]
 use crate::runtime::{
     BundleMountOptions,
     mount::{
         BundleReconcile, PreparedReload, ReconcileAdmission,
-        row_pool::{PreparedRowMount, RowSeed, theme_hashes},
+        row_pool::{PreparedRowMount, RetainedRowLayout, RowSeed, theme_hashes},
     },
 };
 use fret_core::{NodeId, UiTree};
@@ -27,7 +25,6 @@ pub(in crate::patch) struct PreparedPoolSlot(PoolUpdate);
 
 enum PoolUpdate {
     Source(Box<PreparedApply>),
-    #[cfg(feature = "source")]
     Bundle {
         prepared: Option<Box<PreparedReload>>,
         environment: Option<crate::SurfaceEnvironment>,
@@ -44,7 +41,6 @@ impl PreparedPoolSlot {
     pub(in crate::patch) fn closing_layers(&self) -> &[NodeId] {
         match &self.0 {
             PoolUpdate::Source(plan) => plan.closing_layers.as_slice(),
-            #[cfg(feature = "source")]
             PoolUpdate::Bundle { .. } => &[],
         }
     }
@@ -56,7 +52,6 @@ impl PreparedPoolSlot {
         store: &DataStore,
         rebind: bool,
     ) -> (usize, &[NodeId]) {
-        #[cfg(feature = "source")]
         if let PoolUpdate::Bundle {
             prepared: Some(prepared),
             ..
@@ -65,8 +60,6 @@ impl PreparedPoolSlot {
         {
             return prepared.row_parent_overlay_changes(mount, tree, store, rebind);
         }
-        #[cfg(not(feature = "source"))]
-        let _ = (slot, tree, store, rebind);
         (0, &[])
     }
 }
@@ -81,7 +74,6 @@ enum NewPoolPlan {
         fields: Box<[crate::PathId]>,
         defaults: Box<[RowDefault]>,
     },
-    #[cfg(feature = "source")]
     Bundle(Box<PreparedRowMount>),
 }
 
@@ -99,7 +91,6 @@ impl PreparedNewPoolSlot {
                 roots: &plan.desired_tree().expect("initial row template").nodes.0,
                 program: plan.replacement.as_deref().expect("initial row program"),
             },
-            #[cfg(feature = "source")]
             NewPoolPlan::Bundle(mount) => RowTemplate::Bundle(mount),
         })
     }
@@ -107,7 +98,6 @@ impl PreparedNewPoolSlot {
     pub(in crate::patch) fn new_theme_scopes(&self) -> usize {
         match &self.0 {
             NewPoolPlan::Source { .. } => 0,
-            #[cfg(feature = "source")]
             NewPoolPlan::Bundle(mount) => mount.theme_scopes(),
         }
     }
@@ -115,7 +105,6 @@ impl PreparedNewPoolSlot {
     pub(in crate::patch) fn new_parent_overlays(&self) -> usize {
         match &self.0 {
             NewPoolPlan::Source { .. } => 0,
-            #[cfg(feature = "source")]
             NewPoolPlan::Bundle(mount) => mount.parent_overlays(),
         }
     }
@@ -123,7 +112,6 @@ impl PreparedNewPoolSlot {
     pub(in crate::patch) fn closing_layers(&self) -> &[NodeId] {
         match &self.0 {
             NewPoolPlan::Source { plan, .. } => plan.closing_layers.as_slice(),
-            #[cfg(feature = "source")]
             NewPoolPlan::Bundle(_) => &[],
         }
     }
@@ -140,7 +128,6 @@ enum RowTemplate<'a> {
         roots: &'a [crate::patch::Desired],
         program: &'a CompiledModule,
     },
-    #[cfg(feature = "source")]
     Bundle(&'a PreparedRowMount),
 }
 
@@ -155,7 +142,6 @@ enum RowPart<'a> {
         program: &'a CompiledModule,
         path: SmallVec<[usize; 8]>,
     },
-    #[cfg(feature = "source")]
     Bundle {
         mount: &'a PreparedRowMount,
         index: usize,
@@ -167,7 +153,6 @@ impl RowTemplateCandidate<'_> {
     pub fn parts(&self) -> impl Iterator<Item = RowTemplatePart<'_>> {
         let source = match &self.0 {
             RowTemplate::Source { roots, program } => Some((*roots, *program)),
-            #[cfg(feature = "source")]
             RowTemplate::Bundle(_) => None,
         };
         let mut pending: SmallVec<[_; 8]> = source
@@ -196,8 +181,7 @@ impl RowTemplateCandidate<'_> {
                 }
                 None
             });
-        #[cfg(feature = "source")]
-        let parts = parts.chain(
+        parts.chain(
             match self.0 {
                 RowTemplate::Source { .. } => None,
                 RowTemplate::Bundle(mount) => Some(mount),
@@ -208,8 +192,7 @@ impl RowTemplateCandidate<'_> {
                     RowTemplatePart(RowPart::Bundle { mount, index, name })
                 })
             }),
-        );
-        parts
+        )
     }
 }
 
@@ -217,7 +200,6 @@ impl RowTemplatePart<'_> {
     pub fn name(&self) -> &str {
         match &self.0 {
             RowPart::Source { node, .. } => node.style.part.as_deref().expect("authored part"),
-            #[cfg(feature = "source")]
             RowPart::Bundle { name, .. } => name,
         }
     }
@@ -227,7 +209,6 @@ impl RowTemplatePart<'_> {
             (RowPart::Source { path, .. }, RowPart::Source { path: parent, .. }) => {
                 path.starts_with(parent)
             }
-            #[cfg(feature = "source")]
             (
                 RowPart::Bundle { mount, index, .. },
                 RowPart::Bundle {
@@ -236,7 +217,6 @@ impl RowTemplatePart<'_> {
                     ..
                 },
             ) => std::ptr::eq(*mount, *outer) && mount.contains_part(*parent, *index),
-            #[cfg(feature = "source")]
             _ => false,
         }
     }
@@ -244,7 +224,6 @@ impl RowTemplatePart<'_> {
     pub fn is_unbound_text(&self, store: &mut DataStore) -> bool {
         let (node, program) = match &self.0 {
             RowPart::Source { node, program, .. } => (*node, *program),
-            #[cfg(feature = "source")]
             RowPart::Bundle { mount, index, .. } => return mount.is_unbound_text(*index),
         };
         let spec = program.custom_tag(&node.tag);
@@ -271,16 +250,34 @@ impl RowTemplatePart<'_> {
     }
 }
 
-pub(in crate::patch) fn pool_reload_spans(
+pub(in crate::patch) enum PoolReload {
+    Source(FxHashMap<Span, Span>),
+    Bundle { same_initializers: bool },
+}
+
+pub(in crate::patch) fn pool_reload(
     previous: &CompiledModule,
     next: &CompiledModule,
-) -> Option<FxHashMap<Span, Span>> {
+) -> Option<PoolReload> {
     if previous.sandbox.as_ref().map(|sandbox| &sandbox.namespace)
         != next.sandbox.as_ref().map(|sandbox| &sandbox.namespace)
     {
         return None;
     }
-    if previous.source == next.source {
+    match (previous.bundle(), next.bundle()) {
+        (Some(old), Some(new)) => {
+            let same_initializers = previous.bundle_bindings == next.bundle_bindings
+                && previous.sandbox == next.sandbox
+                && old
+                    .as_fretb()
+                    .zip(new.as_fretb())
+                    .is_some_and(|(old, new)| old == new);
+            return Some(PoolReload::Bundle { same_initializers });
+        }
+        (None, None) => {}
+        _ => return None,
+    }
+    let spans = if previous.source == next.source {
         Some(FxHashMap::default())
     } else {
         presentation_spans(&previous.source, &next.source, |node, entry| {
@@ -295,7 +292,8 @@ pub(in crate::patch) fn pool_reload_spans(
                     || next.custom_tag(&node.tag).is_some())
             })
         })
-    }
+    };
+    spans.map(PoolReload::Source)
 }
 
 impl MountedBlueprint {
@@ -304,7 +302,6 @@ impl MountedBlueprint {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) {
-        #[cfg(feature = "source")]
         if let Some(mount) = &mut self.mounted_bundle {
             let environment = store.surface_environment(self.tree, self.surface);
             self.bundle_projection_error = mount.update_row(tree, store, None, environment).err();
@@ -319,7 +316,6 @@ impl MountedBlueprint {
     }
 
     pub(in crate::patch) fn stage_pool_retirement(&self, tree: &UiTree, store: &mut DataStore) {
-        #[cfg(feature = "source")]
         if let Some(mount) = &self.mounted_bundle {
             mount.stage_row_retirement(tree, store);
             return;
@@ -364,7 +360,6 @@ impl MountedBlueprint {
         (container, inherited_rtl): (Option<NodeId>, Option<bool>),
         seed: &mut InitialRowSeed<'_>,
     ) -> Result<PreparedNewPoolSlot, VirtualRowPoolError> {
-        #[cfg(feature = "source")]
         if let Some(bundle) = self.program.bundle() {
             let inherited_row_themes = theme_hashes(self.theme_overrides.names(&self.program));
             let rtl = inherited_rtl.unwrap_or_else(|| {
@@ -407,8 +402,6 @@ impl MountedBlueprint {
             seed.used_fallback = row.used_fallback;
             return Ok(PreparedNewPoolSlot(NewPoolPlan::Bundle(Box::new(prepared))));
         }
-        #[cfg(not(feature = "source"))]
-        let _ = inherited_rtl;
         let plan = self.prepare_apply(
             tree,
             store,
@@ -463,17 +456,15 @@ impl MountedBlueprint {
         store: &mut DataStore,
         (was_parked, admit_projection): (bool, bool),
     ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
-        #[cfg(feature = "source")]
         if self.mounted_bundle.is_some() {
             return self.prepare_bundle_pool_update(
                 (tree, store),
                 &self.program,
                 self.theme_overrides.names(&self.program),
                 admit_projection.then_some(ReconcileAdmission::RowWindow),
+                None,
             );
         }
-        #[cfg(not(feature = "source"))]
-        let _ = admit_projection;
         let themes = self.next_theme_stack(
             &self.program,
             store,
@@ -507,7 +498,6 @@ impl MountedBlueprint {
         store: &mut DataStore,
         overrides: &[SmolStr],
     ) -> Result<Option<PreparedPoolSlot>, VirtualRowPoolError> {
-        #[cfg(feature = "source")]
         if self.mounted_bundle.is_some() {
             return self
                 .prepare_bundle_pool_update(
@@ -515,6 +505,7 @@ impl MountedBlueprint {
                     &self.program,
                     overrides,
                     Some(ReconcileAdmission::Standalone),
+                    None,
                 )
                 .map(Some);
         }
@@ -546,12 +537,9 @@ impl MountedBlueprint {
         if let Some(plan) = prepared {
             self.publish_pool_slot(tree, store, plan)?;
         }
-        #[cfg(feature = "source")]
         if self.mounted_bundle.is_some() {
             self.program = Arc::clone(program);
         }
-        #[cfg(not(feature = "source"))]
-        let _ = program;
         if !matches!(&self.theme_overrides, ThemeOverrides::Linked(current) if current.as_ref() == overrides)
         {
             self.theme_overrides = ThemeOverrides::Linked(overrides.into());
@@ -564,18 +552,22 @@ impl MountedBlueprint {
         tree: &mut UiTree,
         store: &mut DataStore,
         program: &Arc<CompiledModule>,
-        spans: &FxHashMap<Span, Span>,
+        reload: &PoolReload,
         overrides: &[SmolStr],
+        layout: RetainedRowLayout<'_>,
     ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
-        #[cfg(feature = "source")]
-        if self.mounted_bundle.is_some() {
-            return self.prepare_bundle_pool_update(
-                (tree, store),
-                program,
-                overrides,
-                Some(ReconcileAdmission::Standalone),
-            );
-        }
+        let spans = match reload {
+            PoolReload::Source(spans) => spans,
+            PoolReload::Bundle { same_initializers } => {
+                return self.prepare_bundle_pool_update(
+                    (tree, store),
+                    program,
+                    overrides,
+                    Some(ReconcileAdmission::Standalone),
+                    Some((layout, *same_initializers)),
+                );
+            }
+        };
         let themes = self.next_theme_stack(program, store, overrides);
         let mut plan = self
             .prepare_apply(
@@ -594,13 +586,13 @@ impl MountedBlueprint {
         Ok(PreparedPoolSlot(PoolUpdate::Source(Box::new(plan))))
     }
 
-    #[cfg(feature = "source")]
     fn prepare_bundle_pool_update(
         &self,
         (tree, store): (&mut UiTree, &mut DataStore),
         program: &CompiledModule,
         overrides: impl IntoIterator<Item = impl AsRef<str>>,
         admission: Option<ReconcileAdmission>,
+        retained: Option<(RetainedRowLayout<'_>, bool)>,
     ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
         let mount = self
             .mounted_bundle
@@ -624,6 +616,11 @@ impl MountedBlueprint {
                 ..Default::default()
             };
             let replacement = !std::ptr::eq(program, &*self.program);
+            if replacement {
+                self.program
+                    .check_replacement_host_schema(program)
+                    .map_err(|error| self.bundle_source_error(&program.source, error))?;
+            }
             let (prepared, _) = store
                 .prepare_mount(self.token, |store| {
                     super::bundle::with_options(program, store, options, |store, options| {
@@ -642,7 +639,11 @@ impl MountedBlueprint {
                     .map_err(|error| self.bundle_source_error(&program.source, error).into())
                 })
                 .map_err(BlueprintError::from)?;
-            if !mount.row_reload_compatible(&prepared) {
+            if !mount.row_reload_compatible(&prepared)
+                || retained.is_some_and(|(layout, same_initializers)| {
+                    !mount.row_layout_compatible(&prepared, store, layout, same_initializers)
+                })
+            {
                 return Err(VirtualRowPoolError::IncompatibleTemplate);
             }
             Some(prepared)
@@ -711,7 +712,6 @@ impl MountedBlueprint {
                 self.publish_apply(tree, store, *plan);
                 self.reap_frame_exits(tree, store, true);
             }
-            #[cfg(feature = "source")]
             PoolUpdate::Bundle {
                 prepared,
                 environment,
@@ -739,8 +739,6 @@ impl MountedBlueprint {
         (parent, active): (NodeId, bool),
         plan: PreparedNewPoolSlot,
     ) -> Result<PublishedRowFields, VirtualRowPoolError> {
-        #[cfg(not(feature = "source"))]
-        let _ = active;
         match plan.0 {
             NewPoolPlan::Source {
                 mut plan,
@@ -753,7 +751,6 @@ impl MountedBlueprint {
                 self.reap_frame_exits(tree, store, true);
                 Ok((fields, defaults))
             }
-            #[cfg(feature = "source")]
             NewPoolPlan::Bundle(prepared) => {
                 let published = prepared
                     .publish(tree, store, (parent, self.token), active)
@@ -782,14 +779,11 @@ impl MountedBlueprint {
         name: &str,
         value: &crate::UiValue,
     ) -> bool {
-        #[cfg(feature = "source")]
         if let Some(mount) = &self.mounted_bundle
             && !mount.accepts_row_field(name, value)
         {
             return false;
         }
-        #[cfg(not(feature = "source"))]
-        let _ = name;
         store.is_writable(path) && store.can_set_value(path, value)
     }
 
@@ -799,7 +793,6 @@ impl MountedBlueprint {
         path: crate::PathId,
         value: &crate::UiValue,
     ) -> bool {
-        #[cfg(feature = "source")]
         if let Some(mount) = &self.mounted_bundle
             && !mount.accepts_row_write(path, value)
         {
@@ -810,12 +803,9 @@ impl MountedBlueprint {
 
     pub(in crate::patch) fn suspend_pool_slot(&mut self, tree: &mut UiTree, store: &mut DataStore) {
         self.unbind_visuals(tree);
-        #[cfg(feature = "source")]
         if let Some(mount) = &mut self.mounted_bundle {
             mount.suspend_row(tree, store);
         }
-        #[cfg(not(feature = "source"))]
-        let _ = store;
     }
 
     pub(in crate::patch) fn pool_has_pending_projection(
@@ -823,7 +813,6 @@ impl MountedBlueprint {
         tree: &UiTree,
         store: &DataStore,
     ) -> bool {
-        #[cfg(feature = "source")]
         if let Some(mount) = &self.mounted_bundle {
             return mount.row_has_pending_projection(
                 tree,
@@ -841,12 +830,9 @@ impl MountedBlueprint {
         tree: &UiTree,
         store: &DataStore,
     ) -> bool {
-        #[cfg(feature = "source")]
         if self.mounted_bundle.is_some() && self.program.sandbox.is_none() {
             return self.pool_has_pending_projection(tree, store);
         }
-        #[cfg(not(feature = "source"))]
-        let _ = (tree, store);
         true
     }
 
@@ -855,13 +841,10 @@ impl MountedBlueprint {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) {
-        #[cfg(feature = "source")]
         if let Some(mount) = &mut self.mounted_bundle {
             mount.rebase_row_effects(tree);
             return;
         }
-        #[cfg(not(feature = "source"))]
-        let _ = tree;
         for id in self.nodes.keys() {
             store.rebase_effect_bindings(self.tree, id);
         }

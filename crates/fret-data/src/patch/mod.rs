@@ -35,6 +35,7 @@ pub use crate::schema::canonical_property;
 pub(crate) use crate::schema::is_text_tag;
 pub use analysis::StaticAnalysis;
 pub use instances::InstanceId;
+pub use reconcile::HostTypeView;
 #[cfg(feature = "hot-reload")]
 pub use reconcile::patch_blueprint;
 pub use reconcile::pool::{RowTemplateCandidate, RowTemplatePart};
@@ -68,7 +69,6 @@ use fret_core::text::TextEditConfig;
 use fret_core::{NodeId, NodeKind, OccupantId, WriteBinding};
 use fret_core::{layout::Overflow, semantics::SemanticsNode};
 use rustc_hash::{FxHashMap, FxHashSet};
-#[cfg(feature = "hot-reload")]
 use serde::Serialize;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
@@ -184,7 +184,47 @@ pub enum ContainerAxisProof {
 
 type ThemeStack = SmallVec<[SmolStr; 4]>;
 
-#[cfg(feature = "hot-reload")]
+/// The host names and record layouts used when mounting a verified `.fretb` image.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BundleHostBindings {
+    /// Host data keys matched against the verified extern table.
+    pub externs: Vec<SmolStr>,
+    /// Host action names matched against the verified action table.
+    pub actions: Vec<SmolStr>,
+    /// Token schema names matched against the token table.
+    pub token_schemas: Vec<SmolStr>,
+    /// Host record field names in ABI ordinal order, keyed by bundle-local type ID.
+    pub record_fields: BTreeMap<u16, Vec<String>>,
+    /// Expected HostSchemaHash from the host's bindings, if pinned.
+    pub host_schema_hash: Option<[u8; 16]>,
+}
+
+/// Resolves an authored row-template reference at a controller site to a ROM entry.
+#[derive(Debug, Clone)]
+pub struct BundleRowTemplate {
+    /// Template owner ID and preorder node record index in the verified image.
+    pub site: (u16, u32),
+    /// Row-template name as supplied to the controller.
+    pub reference: SmolStr,
+    /// Canonical entry name in the bundle's TemplateRom.
+    pub entry: SmolStr,
+}
+
+/// Host configuration for adapting a verified App to retained mounts and row pools.
+#[derive(Debug, Clone, Default)]
+pub struct CompiledBundleOptions {
+    /// Host names and schema pin retained by every mount of this module.
+    pub bindings: BundleHostBindings,
+    /// Authored row-template references with an explicit ROM entry at each site.
+    pub row_templates: Vec<BundleRowTemplate>,
+    /// Canonical entries dedicated to row pools and excluded from public entry lists.
+    pub internal_row_entries: Vec<SmolStr>,
+    /// Resource and capability policy for retained mounts of the image.
+    pub profile: crate::MountProfile,
+    /// Required namespace when the profile is sandboxed.
+    pub namespace: Option<crate::MountId>,
+}
+
 fn serialize_optional_reload_span<S: serde::Serializer>(
     span: &Option<Span>,
     serializer: S,
@@ -220,16 +260,16 @@ data_records! {
         manifest: manifest::ManifestGraph,
         choreography: choreography::Compiled,
         has_compositing: bool,
-        #[cfg(feature = "source")]
         bundle: Option<crate::runtime::FretBundle>,
-        #[cfg(feature = "source")]
         bundle_entries: std::collections::BTreeMap<SmolStr, Span>,
+        bundle_bindings: Option<BundleHostBindings>,
+        bundle_row_templates: FxHashMap<(u16, u32), BTreeMap<SmolStr, SmolStr>>,
+        internal_row_entries: FxHashSet<SmolStr>,
     }
     [] enum Template { Source(usize), Checking, Compiled(usize) }
     [Clone, Copy, PartialEq, Eq, Hash] enum ExprMode { Target, Value }
 }
 
-#[cfg(feature = "hot-reload")]
 data_records! {
     /// Why reconciliation resets retained state or an active interaction.
     #[derive(Serialize)]
@@ -516,7 +556,6 @@ pub struct MountAdmissionOptions {
     /// Optional compatibility policy for schema reads.
     pub schema_compat: Option<Arc<SchemaCompatPolicy>>,
     /// Host material bindings for the compiled App.
-    #[cfg(feature = "source")]
     pub materials: Vec<crate::runtime::BundleMaterialBinding>,
 }
 
@@ -546,7 +585,6 @@ impl MountOptions {
     }
 
     /// Supplies the host's reflected `@material` bindings for this mount.
-    #[cfg(feature = "source")]
     pub fn with_materials(
         self,
         materials: Vec<crate::runtime::BundleMaterialBinding>,

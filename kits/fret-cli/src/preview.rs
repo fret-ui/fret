@@ -759,7 +759,7 @@ pub(super) fn prepare_project<'a>(
         uri,
         project,
         compiled,
-        bundle: project.bundle.as_ref(),
+        bundle: project.bundle(),
         diagnostics,
     }
 }

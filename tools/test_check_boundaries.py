@@ -273,11 +273,12 @@ class BoundaryReportTests(unittest.TestCase):
                 raise subprocess.CalledProcessError(101, command, stderr=diagnostic)
             if command[1] == "tree":
                 self.assertIn("--locked", command)
-                self.assertEqual(command[command.index("--edges") + 1], "normal,build")
                 self.assertEqual(command[command.index("--color") + 1], "never")
+                edges = command[command.index("--edges") + 1]
+                self.assertIn(edges, {"normal", "normal,build"})
                 root = command[command.index("--package") + 1]
                 target = command[command.index("--target") + 1]
-                return trees.get((root, target), f"0 {root} v1.0.0\n")
+                return trees.get((root, target, edges), trees.get((root, target), f"0 {root} v1.0.0\n"))
 
             if manifest in {"crates/fret-host/Cargo.toml", "crates/fret-driver/Cargo.toml"}:
                 manifest = "Cargo.toml"
@@ -533,6 +534,61 @@ class BoundaryReportTests(unittest.TestCase):
         self.assertEqual({command[1] for command in commands}, {"metadata", "tree"})
         self.assertTrue(all("--offline" in command for command in commands))
 
+    def test_compiler_leakage_in_default_normal_dependencies_is_rejected(self):
+        target = "x86_64-pc-windows-msvc"
+        leaks = {
+            (root, platform, "normal"): tree
+            for root, tree in (
+                ("fret-data", "0 fret-data v0.1.0\n1 fret-syntax v0.1.0\n"),
+                ("fret-fluent", "0 fret-fluent v0.1.0\n1 fret-data v0.1.0\n2 toml v1.0.0\n"),
+                ("fret-ffi", "0 fret-ffi v0.1.0\n1 fret-base v0.1.0\n2 fret-compiler v0.1.0\n"),
+            )
+            for platform in ("all", target)
+        }
+        status, _, stderr, commands = self.report(trees=leaks)
+        self.assertEqual(status, 1)
+        for manifest, chain in (
+            ("Cargo.toml", "fret-data -> fret-syntax"),
+            ("kits/Cargo.toml", "fret-fluent -> fret-data -> toml"),
+            ("ffi/fret-ffi/Cargo.toml", "fret-ffi -> fret-base -> fret-compiler"),
+        ):
+            self.assertIn(f"{manifest}: compiler leakage in default normal dependencies for {target}: {chain}", stderr)
+        normal = [command for command in commands if "--edges" in command
+                  and command[command.index("--edges") + 1] == "normal"]
+        self.assertTrue(all("--all-features" not in command and "--no-default-features" not in command
+                            for command in normal))
+        self.assertEqual({
+            (command[command.index("--manifest-path") + 1], command[command.index("--package") + 1])
+            for command in normal
+        }, {
+            *(('Cargo.toml', root) for root in ('fret-data', 'fret-base', 'fret-driver', 'fret-devtools', 'fret-inspector')),
+            *(('kits/Cargo.toml', root) for root in ('fret-fluent', 'fret-dockspace', 'fret-grid', 'fret-table',
+                                                  'fret-datetime', 'fret-game', 'fret-graph', 'fret-timeline')),
+            ("ffi/fret-ffi/Cargo.toml", "fret-ffi"),
+        })
+
+    def test_compiler_leakage_ignores_edges_on_mutually_exclusive_platforms(self):
+        status, _, stderr, commands = self.report(trees={
+            ("fret-data", "all", "normal"): "0 fret-data v0.1.0\n1 shared v1.0.0\n2 toml v1.0.0\n",
+            ("fret-data", "x86_64-pc-windows-msvc", "normal"): "0 fret-data v0.1.0\n1 shared v1.0.0\n",
+            ("fret-data", "x86_64-unknown-linux-gnu", "normal"): "0 fret-data v0.1.0\n",
+        })
+        self.assertEqual(status, 0, stderr)
+        confirmed = {
+            command[command.index("--target") + 1]
+            for command in commands if "--package" in command and "--edges" in command
+            and command[command.index("--package") + 1] == "fret-data"
+            and command[command.index("--edges") + 1] == "normal"
+        }
+        self.assertTrue({"all", *check_boundaries.CI_TARGETS} <= confirmed)
+
+    def test_compiler_leakage_check_excludes_dev_and_build_dependencies(self):
+        status, _, stderr, _ = self.report(
+            dependencies={"fret-base": [{"name": "fret-compiler", "kind": "dev"}]},
+            trees={("fret-base", "all", "normal,build"): "0 fret-base v0.1.0\n1 toml v1.0.0\n"},
+        )
+        self.assertEqual(status, 0, stderr)
+
     def test_network_failure_retries_the_same_query_offline(self):
         for query, diagnostic in (
             ("metadata", "error: failed to get a dependency\n\nCaused by:\n  [6] Could not resolve hostname"),
@@ -703,7 +759,8 @@ class BoundaryReportTests(unittest.TestCase):
                 }}, trees={(root, "all"): f"0 {root} v1.0.0\n1 shared v1.0.0\n"})
                 self.assertEqual(status, 0, stderr)
                 self.assertEqual(
-                    {command[command.index("--package") + 1] for command in commands if command[1] == "tree"},
+                    {command[command.index("--package") + 1] for command in commands
+                     if command[1] == "tree" and command[command.index("--edges") + 1] == "normal,build"},
                     check_boundaries.MINIMAL_ROOTS | {"fret-lsp", "fret-tooling"},
                 )
 

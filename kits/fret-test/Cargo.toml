@@ -30,7 +30,7 @@ fret-a11y = { workspace = true, optional = true }
 fret-base = { workspace = true }
 fret-core.workspace = true
 fret-cpu = { workspace = true, optional = true }
-fret-data.workspace = true
+fret-data = { workspace = true, features = ["source"] }
 fret-render.workspace = true
 fret-tooling.workspace = true
 fret-wgpu = { workspace = true, optional = true }

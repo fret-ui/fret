@@ -33,7 +33,6 @@ use super::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Refresh {
     Frame,
-    #[cfg(feature = "source")]
     Bindings,
 }
 
@@ -413,7 +412,6 @@ impl MountedBundle {
         self.refresh_dirty_projection(tree, store, Refresh::Frame)
     }
 
-    #[cfg(feature = "source")]
     pub(in crate::runtime::mount) fn refresh_resumed_nodes(
         &mut self,
         tree: &mut UiTree,
@@ -422,7 +420,6 @@ impl MountedBundle {
         self.refresh_dirty_projection(tree, store, Refresh::Bindings)
     }
 
-    #[cfg(feature = "source")]
     pub(in crate::runtime::mount) fn refresh_transition_node(
         &mut self,
         tree: &mut UiTree,
@@ -451,7 +448,6 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         let Some(mut dirty) = self.invalidation.take() else {
             self.refresh_values(tree, store)?;
-            #[cfg(feature = "source")]
             self.publish_computed_readbacks(store, true);
             if refresh == Refresh::Frame {
                 self.update_choreography(tree, store, None)?;
@@ -472,7 +468,6 @@ impl MountedBundle {
                 false
             }
         });
-        #[cfg(feature = "source")]
         if let Some(owner) = self.binding_owner()
             && store
                 .mount_changes(owner)
@@ -511,7 +506,6 @@ impl MountedBundle {
             Ok(())
         })();
         self.invalidation = Some(dirty);
-        #[cfg(feature = "source")]
         if result.is_ok() {
             self.publish_computed_readbacks(store, false);
         }
@@ -664,7 +658,6 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         let node = self.nodes.get(index).ok_or(rom::INVALID)?.node;
         usage.fill(ModFrameUsage::default());
-        #[cfg(feature = "source")]
         if let Some(changes) = self
             .binding_owner()
             .and_then(|owner| store.mount_changes(owner))
@@ -1248,7 +1241,6 @@ impl MountedBundle {
         Ok(())
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn projected_property(
         &self,
         tree: &UiTree,

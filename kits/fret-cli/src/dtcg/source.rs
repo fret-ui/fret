@@ -161,8 +161,8 @@ pub(super) fn color_probe(
         }
         fs.insert_bytes(format!("probe/src/{name}"), text.into_bytes());
     }
-    let bundle =
-        compile_project(&fs, Path::new("probe"), |path| path.display().to_string())?.bundle?;
+    let project = compile_project(&fs, Path::new("probe"), |path| path.display().to_string())?;
+    let bundle = project.bundle()?;
     let mut tree = fret_core::UiTree::new();
     let mount = bundle
         .mount(

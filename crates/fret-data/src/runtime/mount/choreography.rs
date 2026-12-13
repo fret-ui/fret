@@ -217,7 +217,6 @@ impl MountedBundle {
         Ok(())
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn set_choreography_clock_domain(
         &self,
         tree: &UiTree,

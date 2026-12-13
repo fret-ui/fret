@@ -19,7 +19,6 @@ pub(super) use scalar::{
     TrackValue,
 };
 pub(super) use text::{LocaleRequest, Localized, ResolveText, Scratch, Text, TextScratch};
-#[cfg(feature = "source")]
 pub(super) use value::straight as straight_color;
 pub(super) use value::{Input, InputValue, RichSpan, ValueRef};
 

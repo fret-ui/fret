@@ -40,11 +40,7 @@ pub use blueprint::{parse_blueprint, parse_blueprint_document, parse_blueprint_w
 
 // Keep the source limit type used by the sandbox policy available to portable hosts.
 #[cfg(not(feature = "source"))]
-extern crate self as fret_syntax;
-#[cfg(not(feature = "source"))]
 pub use blueprint::ParseLimits;
-#[cfg(not(feature = "source"))]
-pub(crate) use blueprint::value_name as is_value_name;
 pub use environment::{Breakpoints, ColorScheme, SurfaceEnvironment};
 pub use fret_core::{ActionId, ActionInterner, UiAction};
 #[cfg(feature = "source")]

@@ -587,7 +587,6 @@ impl CompiledModule {
                 format!("unknown template `{template}`"),
             ));
         }
-        #[cfg(feature = "source")]
         if self.bundle.is_some() {
             let mut manifest = self.document_manifest();
             let span = self.bundle_entries[template];
@@ -605,11 +604,13 @@ impl CompiledModule {
         Ok(self.describe(reachable.into_iter(), ManifestScope::Entry(root)))
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn document_manifest(&self) -> BlueprintManifest {
         if self.bundle.is_some() {
+            #[cfg(feature = "source")]
             let mut manifest =
                 crate::blueprint::source_compile::document_capabilities(&self.source);
+            #[cfg(not(feature = "source"))]
+            let mut manifest = BlueprintManifest::default();
             for (name, &span) in &self.bundle_entries {
                 if !manifest
                     .templates
@@ -636,7 +637,6 @@ impl CompiledModule {
 
     /// Describes every compiled template, its default invocation, and all global declarations.
     pub fn manifest_all(&self) -> Result<BlueprintManifest, crate::BlueprintError> {
-        #[cfg(feature = "source")]
         if self.bundle.is_some() {
             return Ok(self.document_manifest());
         }

@@ -184,10 +184,7 @@ impl std::error::Error for BundleError {
 /// Host identity, scoped bindings, interpreted ROM and schema records, and cumulative
 /// admission are checked by the mount against its current host and resource grants.
 #[derive(Clone)]
-pub struct FretBundle(
-    Arc<OwnedBundle>,
-    #[cfg(feature = "source")] Option<Arc<SourceMetadata>>,
-);
+pub struct FretBundle(Arc<OwnedBundle>, Option<Arc<SourceMetadata>>);
 
 pub(super) struct BundleImage(Weak<OwnedBundle>);
 
@@ -203,15 +200,14 @@ struct OwnedBundle {
     verified: VerifiedBundle,
 }
 
-#[cfg(feature = "source")]
 struct SourceMetadata {
     globals: Option<std::collections::BTreeMap<u16, smol_str::SmolStr>>,
     standalone: bool,
     emit_spans: Arc<[(u32, fret_core::semantics::SourceSpan)]>,
 }
 
-#[cfg(feature = "source")]
 impl FretBundle {
+    #[cfg(feature = "source")]
     pub(crate) fn with_source_metadata(
         mut self,
         modules: std::collections::BTreeMap<u16, smol_str::SmolStr>,
@@ -244,7 +240,12 @@ impl FretBundle {
     }
 
     pub(super) fn global_module(&self, owner: u16) -> Option<&str> {
-        Some(self.1.as_ref()?.globals.as_ref()?.get(&owner)?.as_str())
+        let source = self.1.as_ref()?;
+        if source.standalone {
+            // A standalone document has one known scope without a module table.
+            return Some("");
+        }
+        Some(source.globals.as_ref()?.get(&owner)?.as_str())
     }
 
     pub(super) fn has_source_scopes(&self) -> bool {
@@ -387,9 +388,12 @@ impl FretBundle {
                 bundle,
                 verified,
             }),
-            #[cfg(feature = "source")]
             None,
         ))
+    }
+
+    pub(crate) fn as_fretb(&self) -> Option<&[u8]> {
+        self.0.bytes.get(self.0.bundle.clone())
     }
 
     /// Returns the verified container header, including the signature verification result.
@@ -409,8 +413,7 @@ impl FretBundle {
 
     /// Borrows a section from the verified envelope.
     pub fn section(&self, kind: SectionKind) -> Option<&[u8]> {
-        self.section_entry(kind)?
-            .slice(self.0.bytes.get(self.0.bundle.clone())?)
+        self.section_entry(kind)?.slice(self.as_fretb()?)
     }
 
     /// Recreates the loader's borrowed host bus view for cold App binding.

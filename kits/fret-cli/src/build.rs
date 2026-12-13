@@ -75,7 +75,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
         );
     }
     let bytes = project
-        .fretb
+        .into_fretb()
         .ok_or("this package does not emit a .fretb bundle")?;
     transaction::replace(&output.unwrap_or_else(|| PathBuf::from("ui.fretb")), bytes)?;
     Ok(true)

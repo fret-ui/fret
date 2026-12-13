@@ -1,6 +1,12 @@
 # fret-data
 
-`fret-data` connects declarative `.fret` documents to Fret's retained trees. It provides the `@fret(1)` compiler, reactive `DataStore`, in-place blueprint editing, and the `UiReflect` schema bridge.
+`fret-data` connects Fret's retained trees to reactive data and provides the `UiReflect` schema
+bridge. By default, verify a precompiled `.fretb` with `runtime::FretBundle::from_fretb` and mount
+an entry with `FretBundle::mount`. Use `patch::CompiledModule::from_verified_bundle` when
+supplying a verified row template to `VirtualRowPool`.
+
+Enable the `source` feature to compile `@fret(1)` documents in the host. The `hot-reload` feature
+includes source support and adds the live source reload APIs.
 
 1. Parse standalone source with `parse_blueprint`, or use `asset::load_blueprint` with an application-provided `AssetProvider` to load imports.
 2. Compile a `UiBlueprint` once and mount the resulting `CompiledModule` into one or more trees. Each mount retains its own runtime state.

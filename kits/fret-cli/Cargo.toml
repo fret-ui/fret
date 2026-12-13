@@ -35,7 +35,7 @@ wgpu = { workspace = true, optional = true }
 fluent-syntax = "0.12"
 fret-base.workspace = true
 fret-bindgen = { version = "0.1.0", path = "../fret-bindgen" }
-fret-data.workspace = true
+fret-data = { workspace = true, features = ["source"] }
 fret-ui-assets.workspace = true
 serde.workspace = true
 serde_json.workspace = true

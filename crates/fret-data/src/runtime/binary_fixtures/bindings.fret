@@ -1,0 +1,17 @@
+@fret(1)
+export struct Contact { name: String, count: Int }
+extern readonly contact: Contact = "host.contact"
+action choose(String) = "host.choose"
+export tokens Palette { background: Color = #102030 }
+
+export component Row() {
+    state label: String = ""
+    row &row(bg: $Palette.background) {
+        text &label(label)
+        text &caption(f"{contact.name}: {contact.count}")
+        button &choose {
+            on click => emit choose(contact.name)
+            text("Choose")
+        }
+    }
+}

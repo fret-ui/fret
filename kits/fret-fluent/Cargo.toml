@@ -35,4 +35,5 @@ thiserror = { workspace = true }
 unic-langid = "0.9"
 
 [dev-dependencies]
+fret-data = { workspace = true, features = ["source"] }
 allocation-counter = { workspace = true }

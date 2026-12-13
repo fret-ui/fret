@@ -196,6 +196,15 @@ MINIMAL_ROOTS = {
 CI_TARGETS = (
     "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin", "wasm32-unknown-unknown",
 )
+COMPILER_FREE_ROOTS = {
+    "Cargo.toml": {"fret-data", "fret-base", "fret-driver", "fret-devtools", "fret-inspector"},
+    "kits/Cargo.toml": {
+        "fret-fluent", "fret-dockspace", "fret-grid", "fret-table", "fret-datetime", "fret-game",
+        "fret-graph", "fret-timeline",
+    },
+    "ffi/fret-ffi/Cargo.toml": {"fret-ffi"},
+}
+COMPILER_DEPS = {"fret-compiler", "fret-syntax", "toml"}
 ENGINE_FAMILIES = {"bevy", "godot", "gdnative"}
 LSP_FORBIDDEN = {"winit", "fret-host", "fret-driver", "fret-wgpu", "fret-cpu", "fret-a11y"}
 LSP_FORBIDDEN_FAMILIES = {"wgpu", "accesskit"}
@@ -600,10 +609,11 @@ def check_workspace(cargo: CargoQueries, manifest: str, allowed: dict[str, set[s
 
 def first_dependency_chain(
     cargo: CargoQueries, manifest: str, root: str, target: str, forbidden: set[str], families: set[str],
+    *, edges: str = "normal,build",
 ) -> str | None:
     output = cargo.output(
         "tree", "--locked", "--manifest-path", manifest, "--package", root,
-        "--edges", "normal,build", "--target", target, "--prefix", "depth", "--format", " {p}",
+        "--edges", edges, "--target", target, "--prefix", "depth", "--format", " {p}",
     )
     chain: list[str] = []
     for line in output.splitlines():
@@ -624,17 +634,39 @@ def check_dependency_closures(cargo: CargoQueries, manifest: str, packages: set[
         ("headless tooling", {"fret-tooling"}, LSP_FORBIDDEN | {"png"}, LSP_FORBIDDEN_FAMILIES),
     ):
         for root in sorted(roots & packages):
-            # The all-target tree is a fast precheck, since it can combine edges
-            # from incompatible platforms. Concrete trees keep Cargo's host/target
-            # distinction for build dependencies and proc macros.
-            if first_dependency_chain(cargo, manifest, root, "all", forbidden, families) is None:
+            if violation := confirmed_dependency_chain(cargo, manifest, root, forbidden, families):
+                target, chain = violation
+                errors.append(f"{manifest}: forbidden {label} dependency chain for {target}: {chain}")
+
+
+def confirmed_dependency_chain(
+    cargo: CargoQueries, manifest: str, root: str, forbidden: set[str], families: set[str],
+    *, edges: str = "normal,build",
+) -> tuple[str, str] | None:
+    # The all-target tree may combine edges from incompatible platforms. Confirm
+    # on a concrete target, keeping Cargo's distinction between host and target.
+    if first_dependency_chain(cargo, manifest, root, "all", forbidden, families, edges=edges) is None:
+        return None
+    targets = subprocess.check_output(["rustc", "--print", "target-list"], cwd=ROOT, text=True)
+    for target in dict.fromkeys((*CI_TARGETS, *targets.split())):
+        if chain := first_dependency_chain(cargo, manifest, root, target, forbidden, families, edges=edges):
+            return target, chain
+    return None
+
+
+def check_compiler_leakage(cargo: CargoQueries, errors: list[str]) -> None:
+    for manifest, roots in COMPILER_FREE_ROOTS.items():
+        for root in sorted(roots):
+            try:
+                violation = confirmed_dependency_chain(
+                    cargo, manifest, root, COMPILER_DEPS, set(), edges="normal",
+                )
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                errors.append(f"{manifest}: could not check {root} for compiler leakage: {error}")
                 continue
-            targets = subprocess.check_output(["rustc", "--print", "target-list"], cwd=ROOT, text=True)
-            for target in dict.fromkeys((*CI_TARGETS, *targets.split())):
-                chain = first_dependency_chain(cargo, manifest, root, target, forbidden, families)
-                if chain:
-                    errors.append(f"{manifest}: forbidden {label} dependency chain for {target}: {chain}")
-                    break
+            if violation:
+                target, chain = violation
+                errors.append(f"{manifest}: compiler leakage in default normal dependencies for {target}: {chain}")
 
 
 def resolved_dependency_chain(
@@ -1261,6 +1293,7 @@ def main() -> int:
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             errors.append(f"{manifest}: could not check workspace dependencies: {error}")
 
+    check_compiler_leakage(cargo, errors)
     check_cpu_host(cargo, errors)
     host = ROOT / "crates" / "fret-host" / "src"
     check_host_sources({path: path.read_text(encoding="utf-8") for path in host.rglob("*.rs")}, errors)

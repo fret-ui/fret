@@ -1,0 +1,5 @@
+[package]
+name = "scopes"
+version = "1.0.0"
+role = "app"
+entry = "src/main.fret"

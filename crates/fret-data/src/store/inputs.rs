@@ -257,7 +257,6 @@ impl DataStore {
         Some(self.mount_input_role(token, name)?.binding.seat())
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn mount_input_roles(&self, token: MountToken) -> Vec<(SmolStr, SeatId)> {
         self.mounts
             .get(&token)
@@ -268,7 +267,6 @@ impl DataStore {
             .collect()
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn mount_input_role_stamps(&self, token: MountToken) -> Vec<(SmolStr, SeatId, u64)> {
         self.mounts
             .get(&token)
@@ -279,7 +277,6 @@ impl DataStore {
             .collect()
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn mount_presentation_seat_stamp(&self, token: MountToken) -> (SeatId, u64) {
         self.mounts
             .get(&token)
@@ -338,12 +335,10 @@ impl DataStore {
         }
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn mount_presentation_surface(&self, token: MountToken) -> Option<NodeId> {
         Some(self.mounts.get(&token)?.input.as_ref()?.surface)
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn bundle_input_route(
         &self,
         token: MountToken,

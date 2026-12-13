@@ -23,10 +23,8 @@ pub(crate) mod resources;
 #[cfg(all(test, feature = "source"))]
 mod retirement_tests;
 mod rom;
-#[cfg(feature = "source")]
 pub(crate) mod row_pool;
 mod style;
-#[cfg(feature = "source")]
 mod token_readback;
 mod typography;
 mod virtual_window;
@@ -64,11 +62,9 @@ use crate::{
 use crate::{MountId, PathOrigin, SourceSpan};
 
 use super::{BundleError, FretBundle, ModArchive, vm};
-#[cfg(feature = "source")]
 pub(crate) use controls::StructureChanges;
 pub use material::BundleMaterialBinding;
 use pools::Pools;
-#[cfg(feature = "source")]
 pub(crate) use ports::ControllerOutputs;
 pub(crate) use reload::{BundleReconcile, ReconcileAdmission};
 pub(crate) use reload::{PreparedReload, ThemeTopology};
@@ -76,7 +72,6 @@ pub(crate) use reload::{PreparedReload, ThemeTopology};
 pub(crate) fn theme_scope_quota() -> BundleError {
     rom::QUOTA.into()
 }
-#[cfg(feature = "source")]
 pub(crate) use reload::{BundleCandidate, PreparedBundleUpdate};
 use rom::{Binding, INVALID, QUOTA, Templates};
 
@@ -894,9 +889,7 @@ pub struct MountedBundle {
     exit_removals: Vec<NodeId>,
     closing_layers: SmallVec<[NodeId; 4]>,
     presence_changes: SmallVec<[NodeId; 4]>,
-    #[cfg(feature = "source")]
     computed_readbacks_dirty: SmallVec<[u16; 4]>,
-    #[cfg(feature = "source")]
     token_readbacks: token_readback::Readbacks,
     frozen_bindings: FxHashSet<NodeId>,
     capture_properties: bool,
@@ -923,9 +916,7 @@ pub struct MountedBundle {
     port_schedule: ports::Schedule,
     event_sites: Vec<events::Site>,
     event_scope: Option<events::Scope>,
-    #[cfg(feature = "source")]
     direct_binding_exprs: std::sync::OnceLock<FxHashMap<PathId, crate::store::BindingExpr>>,
-    #[cfg(feature = "source")]
     binding_mount: Option<MountToken>,
     structural_reads: BTreeSet<WriteTarget>,
     structural_theme_schemas: [u64; 4],
@@ -941,7 +932,6 @@ pub struct MountedBundle {
     loop_dags: Vec<build::LoopRead>,
     structure_environment: Option<SurfaceEnvironment>,
     structure_direction: fret_core::Direction,
-    #[cfg(feature = "source")]
     row_projection: Option<row_pool::RowProjection>,
     virtual_adapters: VirtualAdapters,
     virtual_sources: Arc<BTreeMap<u16, build::VirtualSource>>,
@@ -950,9 +940,7 @@ pub struct MountedBundle {
     virtual_placements: FxHashMap<NodeId, virtual_window::Placement>,
     virtual_scrolls: FxHashMap<NodeId, [f32; 2]>,
     structural_virtual_rows: BTreeSet<usize>,
-    #[cfg(feature = "source")]
     virtual_budgets: BTreeMap<usize, BTreeMap<SmolStr, crate::patch::WindowBudget>>,
-    #[cfg(feature = "source")]
     virtual_row_roots: BTreeMap<usize, build::VirtualRowRoot>,
     structure_generation: u64,
     entry: EntryInputs,
@@ -1039,11 +1027,31 @@ impl FretBundle {
         Ok(())
     }
 
-    #[cfg(feature = "source")]
-    pub(crate) fn source_entries(&self) -> Result<Vec<(SmolStr, u16)>, BundleError> {
-        Ok(Templates::read(self)?.entries.into_iter().collect())
+    pub(crate) fn entries(&self) -> Result<BTreeMap<SmolStr, u16>, BundleError> {
+        Ok(Templates::read(self)?.entries)
     }
-    #[cfg(feature = "source")]
+
+    pub(crate) fn validate_row_template_sites(
+        &self,
+        sites: impl IntoIterator<Item = (u16, u32)>,
+    ) -> Result<(), BundleError> {
+        let rom = Templates::read(self)?;
+        for (owner, record) in sites {
+            if !rom
+                .owners
+                .get(&owner)
+                .and_then(|owner| owner.records.get(record as usize))
+                .is_some_and(|record| record.tag == rom::NODE)
+            {
+                return Err(mount_error(
+                    "E410",
+                    "row-template mapping does not identify a ROM node",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn public_extern_types(&self) -> Result<Vec<(ExternSlotDesc, u16)>, BundleError> {
         let rom = Templates::read(self)?;
         let types = extern_types(self, &rom)?;
@@ -1149,14 +1157,7 @@ impl FretBundle {
         options: BundleMountOptions<'_>,
         previous: Option<(&MountedBundle, BundleReconcile<'_>)>,
     ) -> Result<MountedBundle, BundleError> {
-        self.mount_candidate_with_state(
-            entry,
-            (tree, store),
-            options,
-            previous,
-            #[cfg(feature = "source")]
-            None,
-        )
+        self.mount_candidate_with_state(entry, (tree, store), options, previous, None)
     }
 
     fn mount_candidate_with_state(
@@ -1165,7 +1166,7 @@ impl FretBundle {
         (tree, store): (&mut UiTree, &mut DataStore),
         options: BundleMountOptions<'_>,
         prior: Option<(&MountedBundle, BundleReconcile<'_>)>,
-        #[cfg(feature = "source")] row_seed: Option<&mut row_pool::RowSeed<'_>>,
+        row_seed: Option<&mut row_pool::RowSeed<'_>>,
     ) -> Result<MountedBundle, BundleError> {
         self.check_app_header(options)?;
         let previous = prior.map(|(mount, _)| mount);
@@ -1273,9 +1274,7 @@ impl FretBundle {
             exit_removals: Vec::new(),
             closing_layers: SmallVec::new(),
             presence_changes: SmallVec::new(),
-            #[cfg(feature = "source")]
             computed_readbacks_dirty: SmallVec::new(),
-            #[cfg(feature = "source")]
             token_readbacks: token_readback::Readbacks::default(),
             frozen_bindings: FxHashSet::default(),
             capture_properties: options.capture_properties,
@@ -1302,9 +1301,7 @@ impl FretBundle {
             port_schedule: ports::Schedule::default(),
             event_sites: Vec::new(),
             event_scope: None,
-            #[cfg(feature = "source")]
             direct_binding_exprs: Default::default(),
-            #[cfg(feature = "source")]
             binding_mount: None,
             structural_reads: BTreeSet::new(),
             structural_theme_schemas: [0; 4],
@@ -1328,7 +1325,6 @@ impl FretBundle {
             loop_dags: Vec::new(),
             structure_environment: options.environment,
             structure_direction: tree.root_direction(),
-            #[cfg(feature = "source")]
             row_projection: None,
             virtual_adapters: options.virtual_adapters.cloned().unwrap_or_default(),
             virtual_revisions: virtual_sources
@@ -1346,9 +1342,7 @@ impl FretBundle {
             virtual_placements: FxHashMap::default(),
             virtual_scrolls: FxHashMap::default(),
             structural_virtual_rows: BTreeSet::new(),
-            #[cfg(feature = "source")]
             virtual_budgets: BTreeMap::new(),
-            #[cfg(feature = "source")]
             virtual_row_roots: BTreeMap::new(),
             structure_generation: 0,
             entry: EntryInputs {
@@ -1425,7 +1419,6 @@ impl FretBundle {
                 options.parameters,
                 options.input_roles,
                 prior,
-                #[cfg(feature = "source")]
                 row_seed,
             )?;
             if previous.is_none() {
@@ -1730,7 +1723,6 @@ impl MountedBundle {
         Ok(())
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn virtual_row_budget(
         &self,
         parent: NodeId,
@@ -1742,12 +1734,10 @@ impl MountedBundle {
             .then_some((budget.rows.min(budget.cells), budget.overscan))
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn structural_paths(&self) -> impl Iterator<Item = PathId> + '_ {
         self.structural_paths.iter().copied()
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn reads_path(&self, path: PathId) -> bool {
         self.texture_inputs
             .as_ref()
@@ -1758,21 +1748,18 @@ impl MountedBundle {
                 .is_some_and(|invalidation| invalidation.reads_path(path))
     }
 
-    #[cfg(feature = "source")]
     /// Generation of the retained bundle topology.
     #[doc(hidden)]
     pub fn structure_generation(&self) -> u64 {
         self.structure_generation
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn tracked_nodes(&self) -> impl Iterator<Item = (NodeId, bool)> + '_ {
         self.nodes
             .iter()
             .map(|node| (node.node, node.host_container))
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn is_host_container(&self, id: NodeId) -> bool {
         self.node_index(id)
             .is_some_and(|index| self.nodes[index].host_container)
@@ -1899,7 +1886,6 @@ impl MountedBundle {
         &self.bus.materials
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn material_bindings(&self) -> impl Iterator<Item = &BundleMaterialBinding> {
         self.bus.material_bindings.values()
     }
@@ -1921,7 +1907,6 @@ impl MountedBundle {
         )
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn node_source_key(&self, node: NodeId) -> Option<(u16, u32)> {
         let retained = &self.nodes[self.node_index(node)?];
         Some((
@@ -1935,7 +1920,6 @@ impl MountedBundle {
         Some((self.instances.first()?.owner, 0))
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn instance_id(
         &self,
         root: crate::InstanceId,
@@ -1950,7 +1934,6 @@ impl MountedBundle {
         self.scoped_instance_id(root, scope)
     }
 
-    #[cfg(feature = "source")]
     fn scoped_instance_id(
         &self,
         root: crate::InstanceId,
@@ -1967,7 +1950,6 @@ impl MountedBundle {
         (id != root).then_some(id)
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn instance_state_path(
         &self,
         root: crate::InstanceId,
@@ -2006,7 +1988,6 @@ impl MountedBundle {
         })
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn refresh_source_metadata(&mut self, bundle: &FretBundle) {
         self.bundle.refresh_source_metadata(bundle);
         if let Some(scope) = &self.event_scope {
@@ -2014,7 +1995,6 @@ impl MountedBundle {
         }
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn global_path(&self, module: &str, name: &str, computed: bool) -> Option<PathId> {
         let mut slots = self
             .rom
@@ -2041,7 +2021,6 @@ impl MountedBundle {
         self.global_readback_path(slot)
     }
 
-    #[cfg(feature = "source")]
     fn public_state_slot(&self, owner: &rom::Owner, name: &str) -> Option<u16> {
         owner
             .records
@@ -2133,7 +2112,6 @@ impl MountedBundle {
             .unwrap_or(self.presentation_seat)
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn update_input_seats(
         &mut self,
         tree: &UiTree,
@@ -2193,7 +2171,6 @@ impl MountedBundle {
     }
 
     /// Admits controller-owned child subtrees before publishing refreshed bindings.
-    #[cfg(feature = "source")]
     #[doc(hidden)]
     pub fn flush_with_controllers(
         &mut self,
@@ -2297,7 +2274,6 @@ impl MountedBundle {
         if rolled_back != 0 {
             self.compact_mods(rolled_back)?;
         }
-        #[cfg(feature = "source")]
         if self.token_readbacks.dirty
             && let Some(owner) = self.publication_owner()
         {
@@ -2353,19 +2329,16 @@ impl MountedBundle {
                 .any(|&node| !tree.is_exiting_snapshot(node))
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn has_pending_selector_changes(&self, tree: &UiTree) -> bool {
         tree.has_pending_selector_changes(|node| self.node_index(*node).is_some())
     }
 
-    #[cfg(feature = "source")]
     fn binding_owner(&self) -> Option<MountToken> {
         self.binding_mount
             .or_else(|| self.event_scope.as_ref().map(events::Scope::token))
     }
 
     /// Overrides visibility-based binding delivery for a live bundle subtree.
-    #[cfg(feature = "source")]
     pub fn set_subtree_bindings(
         &self,
         store: &mut DataStore,
@@ -2382,7 +2355,6 @@ impl MountedBundle {
     }
 
     /// Projects bindings resumed by a controller after its panel became active.
-    #[cfg(feature = "source")]
     pub fn publish_resumed_bindings(
         &mut self,
         tree: &mut UiTree,
@@ -2398,7 +2370,6 @@ impl MountedBundle {
 
     /// Publishes the bindings exposed by an admitted controller change. Geometry,
     /// portal routing and motion admission run in the next mount publication.
-    #[cfg(feature = "source")]
     #[doc(hidden)]
     pub fn commit_resumed_bindings(&mut self, tree: &mut UiTree, store: &mut DataStore) -> bool {
         if self.check_owner(tree, store).is_err() || !self.needs_resumption(tree, store) {
@@ -2411,7 +2382,6 @@ impl MountedBundle {
         true
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn needs_resumption(&self, tree: &UiTree, store: &DataStore) -> bool {
         self.has_resumed_exit_bindings(tree)
             || self.has_pending_selector_changes(tree)
@@ -2544,7 +2514,6 @@ impl MountedBundle {
         if let Some(invalidation) = &mut self.invalidation {
             invalidation.mods_changed(&self.mods);
         }
-        #[cfg(feature = "source")]
         if let Some(owner) = self.publication_owner() {
             self.refresh_token_readbacks(store, owner);
         }
@@ -2662,7 +2631,6 @@ impl MountedBundle {
     }
 
     fn compact_mods(&mut self, mut removed: usize) -> Result<(), BundleError> {
-        #[cfg(feature = "source")]
         {
             self.token_readbacks.dirty = true;
         }

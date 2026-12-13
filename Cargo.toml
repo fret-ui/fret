@@ -64,7 +64,7 @@ fret-compiler = { version = "0.1.0", path = "crates/fret-compiler" }
 fret-render = { version = "0.1.0", path = "crates/fret-render" }
 fret-core = { version = "0.1.0", path = "crates/fret-core" }
 fret-cpu = { version = "0.1.0", path = "crates/fret-cpu" }
-fret-data = { version = "0.1.0", path = "crates/fret-data" }
+fret-data = { version = "0.1.0", path = "crates/fret-data", default-features = false }
 fret-base = { version = "0.1.0", path = "crates/fret-base" }
 fret-canvas = { version = "0.1.0", path = "crates/fret-canvas" }
 fret-inspector = { version = "0.1.0", path = "crates/fret-inspector" }

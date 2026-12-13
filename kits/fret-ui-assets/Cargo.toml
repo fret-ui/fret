@@ -30,6 +30,7 @@ fret-syntax.workspace = true
 fret-base.workspace = true
 fret-bindgen = { path = "../fret-bindgen" }
 fret-core = { path = "../../crates/fret-core" }
+fret-data = { workspace = true, features = ["hot-reload"] }
 fret-datetime = { path = "../fret-datetime" }
 fret-devtools.workspace = true
 fret-game = { path = "../fret-game" }

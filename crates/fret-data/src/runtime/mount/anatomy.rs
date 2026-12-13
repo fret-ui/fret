@@ -1,7 +1,6 @@
 //! Checks registered part contracts against authored and mounted topology.
 
 use std::collections::BTreeMap;
-#[cfg(feature = "source")]
 use std::collections::BTreeSet;
 
 use fret_core::semantics::SemanticsRole;
@@ -149,7 +148,6 @@ impl<'a> Anatomy<'a> {
         index
     }
 
-    #[cfg(feature = "source")]
     fn defer(&mut self, parent: Option<usize>) {
         if let Some(root) = parent.and_then(|parent| self.nodes[parent].boundary) {
             self.nodes[root].deferred = true;
@@ -486,7 +484,6 @@ impl MountedBundle {
     }
 }
 
-#[cfg(feature = "source")]
 impl FretBundle {
     pub(crate) fn validate_control_anatomy(
         &self,

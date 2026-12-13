@@ -317,7 +317,6 @@ impl MountedBlueprint {
             error
         })?;
         Ok(PreparedApply {
-            #[cfg(feature = "source")]
             bundle: None,
             replacement: replacement.map(|(program, _)| program),
             container_sites,
@@ -396,7 +395,6 @@ pub(super) fn validate_visual_subscribers(
 impl MountedBlueprint {
     /// The latest per-mount paint reservation for restricted content.
     pub fn gpu_admission_budget(&self) -> GpuAdmissionBudget {
-        #[cfg(feature = "source")]
         if let Some(mount) = &self.mounted_bundle {
             return mount.sandbox_gpu_budget();
         }

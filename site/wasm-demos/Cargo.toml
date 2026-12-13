@@ -28,7 +28,7 @@ bytemuck = { version = "1", features = ["derive"] }
 fret-syntax = { path = "../../crates/fret-syntax" }
 fret-render = { path = "../../crates/fret-render" }
 fret-core = { path = "../../crates/fret-core" }
-fret-data = { path = "../../crates/fret-data" }
+fret-data = { path = "../../crates/fret-data", default-features = false, features = ["hot-reload"] }
 fret-base = { path = "../../crates/fret-base" }
 fret-wgpu = { path = "../../crates/fret-wgpu" }
 fret-cpu = { path = "../../crates/fret-cpu" }

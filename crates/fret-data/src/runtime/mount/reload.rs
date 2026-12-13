@@ -82,7 +82,6 @@ pub(crate) enum ReconcileAdmission {
     #[default]
     Standalone,
     Deferred,
-    #[cfg(feature = "source")]
     RowWindow,
 }
 
@@ -94,7 +93,6 @@ pub(crate) struct BundleReconcile<'a> {
     pub(crate) inherited_themes: Option<&'a [u64]>,
     pub(crate) dormant_children: Option<&'a FxHashSet<u64>>,
     pub(crate) retained_output: Option<&'a RetainedOutput<'a>>,
-    #[cfg(feature = "source")]
     pub(crate) controller_outputs: Option<&'a super::ControllerOutputs>,
     pub(crate) admission: ReconcileAdmission,
     pub(crate) restricted_interaction: bool,
@@ -109,7 +107,6 @@ pub(crate) struct PreparedReload {
     staging: scoped::Staging,
     plan: ReloadPlan,
     events: Option<super::events::PreparedEvents>,
-    #[cfg(feature = "source")]
     anchors: std::sync::Mutex<BTreeMap<NodeId, Arc<std::sync::OnceLock<NodeId>>>>,
 }
 
@@ -164,19 +161,15 @@ impl ThemeTopology {
 pub(crate) enum PreparedBundleUpdate {
     Structure(Box<PreparedReload>),
     Presentation(super::presentation_reload::PresentationReload),
-    #[cfg(feature = "source")]
     Window(Box<PreparedVirtualUpdate>),
-    #[cfg(feature = "source")]
     Themes(ThemeUpdate),
 }
 
-#[cfg(feature = "source")]
 pub(crate) struct ThemeUpdate {
     names: SmallVec<[u64; 4]>,
     changed: SmallVec<[super::pools::Address; 8]>,
 }
 
-#[cfg(feature = "source")]
 impl PreparedBundleUpdate {
     pub(crate) fn structure(&self) -> Option<&PreparedReload> {
         match self {
@@ -358,7 +351,6 @@ impl PreparedReload {
     }
 }
 
-#[cfg(feature = "source")]
 impl PreparedReload {
     pub(crate) fn next_dormancy(
         &self,
@@ -414,7 +406,6 @@ impl PreparedReload {
     }
 }
 
-#[cfg(feature = "source")]
 #[derive(Clone, Copy)]
 pub(crate) struct BundleCandidate<'a> {
     prepared: Option<&'a PreparedReload>,
@@ -422,7 +413,6 @@ pub(crate) struct BundleCandidate<'a> {
     tree: &'a UiTree,
 }
 
-#[cfg(feature = "source")]
 impl<'a> BundleCandidate<'a> {
     pub(crate) fn retained(current: &'a MountedBundle, tree: &'a UiTree) -> Self {
         Self {
@@ -587,7 +577,6 @@ impl PreparedReload {
     }
 }
 
-#[cfg(feature = "source")]
 impl MountedBundle {
     pub(crate) fn set_children_mounted(&mut self, node: NodeId, mounted: bool) -> bool {
         let Some(index) = self.live_node_index(node) else {
@@ -762,7 +751,6 @@ pub(super) struct PriorState<'a> {
     instances: BTreeMap<u64, Option<usize>>,
     nodes: BTreeMap<u64, Option<usize>>,
     pub(super) retained_output: Option<&'a RetainedOutput<'a>>,
-    #[cfg(feature = "source")]
     pub(super) controller_outputs: Option<&'a super::ControllerOutputs>,
 }
 
@@ -808,7 +796,6 @@ impl<'a> PriorState<'a> {
             instances: unique_indices(mount.instances.iter().map(|instance| instance.identity)),
             nodes: unique_indices(mount.nodes.iter().map(|node| node.identity)),
             retained_output: None,
-            #[cfg(feature = "source")]
             controller_outputs: None,
         }
     }
@@ -830,7 +817,6 @@ impl<'a> PriorState<'a> {
             instances,
             nodes,
             retained_output: None,
-            #[cfg(feature = "source")]
             controller_outputs: None,
         }
     }
@@ -950,7 +936,6 @@ impl<'a> PriorState<'a> {
 
     pub(super) fn global_slot(&self, next: &MountedBundle, owner: u16, slot: u16) -> Option<u16> {
         let mut candidates = self.mount.rom.globals.iter().filter_map(|&old| {
-            #[cfg(feature = "source")]
             if self.mount.bundle.global_module(old) != next.bundle.global_module(owner) {
                 return None;
             }
@@ -1058,7 +1043,6 @@ impl MountedBundle {
         Ok(())
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn prepare_bundle_structure(
         &self,
         tree: &mut UiTree,
@@ -1106,7 +1090,6 @@ impl MountedBundle {
             .map(|plan| plan.map(PreparedBundleUpdate::Structure))
     }
 
-    #[cfg(feature = "source")]
     fn prepare_theme_update(&self, names: &[u64]) -> Option<ThemeUpdate> {
         let changed = self.pools.theme_delta(&self.inherited_row_themes, names);
         if changed.iter().any(|&(schema, _)| {
@@ -1125,7 +1108,6 @@ impl MountedBundle {
         })
     }
 
-    #[cfg(feature = "source")]
     pub(crate) fn publish_theme_update(
         &mut self,
         tree: &mut UiTree,
@@ -1518,7 +1500,6 @@ impl MountedBundle {
             .flatten()
             .zip(plan.windows)
         {
-            #[cfg(feature = "source")]
             for row in &update.rows {
                 for (_, metadata) in self.virtual_row_roots.range_mut(row.nodes.clone()) {
                     if metadata.frame == row.frames.start {
@@ -1761,7 +1742,6 @@ impl MountedBundle {
         .map(Some)
     }
 
-    #[cfg(feature = "source")]
     pub(super) fn structure_is_current(
         &self,
         tree: &mut UiTree,
@@ -1843,7 +1823,6 @@ impl MountedBundle {
                 tree.flush_observer_invalidations();
                 result
             }
-            #[cfg(feature = "source")]
             PreparedBundleUpdate::Window(_) | PreparedBundleUpdate::Themes(_) => {
                 Err(rom::INVALID.into())
             }
@@ -1941,7 +1920,6 @@ impl MountedBundle {
                     staging: scoped::Staging::owned(staging),
                     plan,
                     events: None,
-                    #[cfg(feature = "source")]
                     anchors: Default::default(),
                 });
                 if reconcile.admission != ReconcileAdmission::Deferred {
@@ -2717,7 +2695,6 @@ impl MountedBundle {
             staging,
             mut plan,
             events,
-            #[cfg(feature = "source")]
             anchors,
         }: PreparedReload,
         tree: &mut UiTree,
@@ -2726,7 +2703,6 @@ impl MountedBundle {
         let mut ids = BTreeMap::new();
         candidate.root = self.root;
         candidate.tree = self.tree;
-        #[cfg(feature = "source")]
         {
             candidate.binding_mount = self.binding_mount;
         }
@@ -2840,7 +2816,6 @@ impl MountedBundle {
             }
             ids.insert(staged_node, node.node);
         }
-        #[cfg(feature = "source")]
         for (staged, anchor) in anchors
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

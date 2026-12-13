@@ -13,7 +13,7 @@ pub(crate) fn compile_bundle(source: &str) -> FretBundle {
     let compiled =
         compile_project(&fs, Path::new("app"), |path| path.display().to_string()).unwrap();
     let bytes = compiled
-        .fretb
+        .fretb()
         .unwrap_or_else(|| panic!("{:?}", compiled.diagnostics));
-    FretBundle::from_fretb(&bytes, &fret_loader::MountProfile::default()).unwrap()
+    FretBundle::from_fretb(bytes, &fret_loader::MountProfile::default()).unwrap()
 }

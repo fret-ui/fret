@@ -427,7 +427,7 @@ export component Editor(count: Count = 5) {
     })
     .unwrap();
     assert!(project.diagnostics.is_empty(), "{:?}", project.diagnostics);
-    assert!(project.bundle.is_none());
+    assert!(project.bundle().is_none());
     let mut schema = ProjectSchema::new(&[]);
     schema.add_project(&project, None).unwrap();
     let schema: Value = serde_json::from_str(&schema.to_json().unwrap()).unwrap();
