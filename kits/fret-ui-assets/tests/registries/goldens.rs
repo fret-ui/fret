@@ -1,0 +1,152 @@
+use std::{path::PathBuf, time::Duration};
+
+use fret_data::UiValue;
+use fret_test::Finder;
+#[cfg(feature = "registry-goldens")]
+use fret_test::golden::{GoldenRenderer, GoldenTolerance};
+
+use crate::{
+    fixtures::{RegistryFixture, mounted_path},
+    gallery::{APP_SIZE, STUDIO_SIZE, mount_gallery, revision},
+};
+
+pub(super) fn path(name: &str) -> PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name)
+}
+
+fn compare_goldens(kind: &'static str, size: [u32; 2], cases: &[(&str, &str, bool)]) {
+    let mut renderer = GoldenRenderer::new().unwrap();
+    let mut pack = RegistryFixture::read(kind);
+    let prefix = format!("@fret_ui/{kind}/");
+    for &(case, theme, rtl) in cases {
+        let source = revision(&mut pack, theme, size, &prefix, false);
+        let tester = mount_gallery(source, size, rtl);
+        let glyphs = tester.draw_list().glyphs();
+        assert!(!glyphs.is_empty());
+        assert!(
+            glyphs.iter().all(|glyph| glyph.key.glyph_id != 0),
+            "{kind}/{case} contains a .notdef glyph"
+        );
+        let capture = renderer.capture(&tester, size).unwrap();
+        assert!(capture.stats.draw_calls > 0 && capture.stats.glyph_instances > 0);
+        capture
+            .assert_golden(
+                &path(&format!("../fret-test/tests/goldens/{kind}-{case}.png")),
+                GoldenTolerance {
+                    // Allows ±3 UNORM8 LSB variance between Apple Metal and Vulkan linear-to-sRGB ROP rounding.
+                    max_channel_delta: 3,
+                    max_differing_pixels: 32,
+                },
+            )
+            .unwrap();
+    }
+}
+
+pub(super) fn app_goldens_use_srgb_without_missing_glyphs() {
+    compare_goldens(
+        "app",
+        APP_SIZE,
+        &[
+            ("light", "light", false),
+            ("dark", "dark", false),
+            ("rtl", "light", true),
+            ("high-contrast", "high-contrast", false),
+        ],
+    );
+}
+
+pub(super) fn app_checkbox_states_and_toast_dismiss_render_visible_strokes() {
+    const SIZE: [u32; 2] = [320, 144];
+    let mut pack = RegistryFixture::read("app");
+    pack.replace(
+        "icon-states.fret",
+        r#"@fret(1)
+
+import { AppTokens, Checkbox, Toast } from "@fret_ui/app"
+
+export component Fixture() {
+    state checked: Bool? = false
+    col(w: 320px, h: 144px, pad: 8px, gap: 8px, bg: $AppTokens.surface.base) {
+        Checkbox(checked <=> checked)
+        Toast(open: true, show_dismiss: true)
+    }
+}
+"#
+        .into(),
+    );
+    let mut tester = mount_gallery(pack.load("icon-states.fret"), SIZE, false);
+    tester.set_scale_factor(2.0).unwrap();
+    let checked = mounted_path(&tester, "checked");
+    let [dismiss]: [_; 1] = Finder::Label("Dismiss notification")
+        .find(&tester.snapshot())
+        .try_into()
+        .expect("embedded Toast dismiss button");
+    let mut stack = vec![dismiss];
+    let mut close_icon = None;
+    while let Some(node) = stack.pop() {
+        if matches!(
+            tester.tree.kind(node),
+            Some(fret_core::NodeKind::Icon { .. })
+        ) {
+            close_icon = Some(node);
+            break;
+        }
+        stack.extend_from_slice(tester.tree.children(node));
+    }
+    let close_icon = close_icon.expect("Toast dismiss icon glyph");
+    let checkbox_glyph = tester
+        .tree
+        .find_by_key(tester.root(), "checkbox_glyph")
+        .expect("Checkbox decorative glyph node");
+    let checkbox_indicator = tester
+        .tree
+        .parent(checkbox_glyph)
+        .expect("Checkbox indicator frame");
+    let mut renderer = GoldenRenderer::new().unwrap();
+
+    for (state, stroke_y, background_y) in
+        [(UiValue::Bool(true), 8.0, 12.0), (UiValue::Null, 12.0, 8.0)]
+    {
+        assert!(tester.store.set(checked, state));
+        tester.pump(Duration::ZERO).unwrap();
+        let mark = tester
+            .tree
+            .children(checkbox_indicator)
+            .iter()
+            .copied()
+            .find(|&child| {
+                matches!(
+                    tester.tree.kind(child),
+                    Some(fret_core::NodeKind::Icon { .. })
+                ) && tester.tree.style(child).is_some_and(|s| s.opacity > 0.5)
+            })
+            .expect("visible Checkbox glyph for current state");
+        let capture = renderer
+            .capture(&tester, SIZE.map(|side| side * 2))
+            .unwrap();
+        let red_at = |node, x: f32, y: f32| {
+            let bounds = tester.tree.content_bounds(node).unwrap();
+            let x = 2.0 * (bounds.x + x * bounds.width / 24.0);
+            let y = 2.0 * (bounds.y + y * bounds.height / 24.0);
+            capture.image.pixel(x as u32, y as u32).unwrap()[0]
+        };
+        assert!(red_at(mark, 17.0, stroke_y) > 170);
+        assert!(red_at(mark, 17.0, background_y) < 40);
+        assert!(red_at(close_icon, 8.0, 8.0) < 175);
+        assert!(red_at(close_icon, 16.0, 8.0) < 175);
+        assert!(red_at(close_icon, 12.0, 6.0) >= 230);
+    }
+}
+
+pub(super) fn studio_goldens_use_srgb() {
+    compare_goldens(
+        "studio",
+        STUDIO_SIZE,
+        &[
+            ("light", "light", false),
+            ("dark", "dark", false),
+            ("rtl", "light", true),
+            ("hc", "high-contrast", false),
+        ],
+    );
+}

@@ -2,7 +2,11 @@
 
 use std::time::Duration;
 
-use super::{ExpectedWrite, accept_write, mount_registry_fixture, package_fixtures::part};
+use crate::{
+    fixtures::{ExpectedWrite, accept_write, mount_registry_fixture},
+    package_fixtures::part,
+};
+
 use fret_a11y::{
     Accessibility, GraftTarget,
     accesskit::{self, Action, Live, Orientation, Role, Toggled, TreeId, TreeUpdate},

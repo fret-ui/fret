@@ -5,9 +5,10 @@ use fret_data::{DataStore, i18n::PseudoLocalizer};
 use fret_render::DrawCmd;
 use fret_test::{Finder, FretTester};
 
-use super::{
-    craft_harness::{only, publish_environment, surface_environment},
-    gallery_data, gallery_section, mount_registry_blueprint, mount_registry_fixture, mounted_path,
+use crate::{
+    craft_harness::{key_down, only, publish_environment, surface_environment},
+    fixtures::{mount_registry_blueprint, mount_registry_fixture, mounted_path},
+    gallery::{gallery_data, gallery_section},
     package_fixtures,
 };
 
@@ -216,7 +217,7 @@ fn app_gallery_keyboard_switches_sections_and_projects_modal_focus() {
     let root = ui.root();
     assert!(ui.tree.set_focus_in(root, workspace));
     for (node, expected) in [(craft, 2u64), (data, 3)] {
-        super::key(&mut ui, KeyCode::Arrow(NavDirection::Right));
+        key_down(&mut ui, KeyCode::Arrow(NavDirection::Right));
         ui.pump(Duration::ZERO).unwrap();
         assert_eq!(ui.tree.focused(), Some(node));
         assert_eq!(ui.store.get(selected), Some(&expected.into()));
@@ -230,7 +231,7 @@ fn app_gallery_keyboard_switches_sections_and_projects_modal_focus() {
     }
 
     for _ in 0..2 {
-        super::key(&mut ui, KeyCode::Arrow(NavDirection::Left));
+        key_down(&mut ui, KeyCode::Arrow(NavDirection::Left));
         ui.pump(Duration::ZERO).unwrap();
     }
     assert_eq!(ui.tree.focused(), Some(workspace));
@@ -271,17 +272,17 @@ fn app_gallery_keyboard_switches_sections_and_projects_modal_focus() {
         std::iter::successors(focus.parent(), |node| node.parent())
             .any(|ancestor| ancestor.data().role() == Role::Dialog)
     );
-    super::key(&mut ui, KeyCode::Tab);
+    key_down(&mut ui, KeyCode::Tab);
     assert_eq!(ui.tree.focused(), Some(confirm));
-    super::key(&mut ui, KeyCode::Tab);
+    key_down(&mut ui, KeyCode::Tab);
     assert_eq!(ui.tree.focused(), Some(close));
     assert_eq!(
         ui.tree.semantic_node(close).unwrap().label.as_deref(),
         Some("Close")
     );
-    super::key(&mut ui, KeyCode::Tab);
+    key_down(&mut ui, KeyCode::Tab);
     assert_eq!(ui.tree.focused(), Some(cancel));
-    super::key(&mut ui, KeyCode::Escape);
+    key_down(&mut ui, KeyCode::Escape);
     let [attempt] = ui.tree.drain_dismiss_attempts().collect::<Vec<_>>()[..] else {
         panic!("expected one dismissal request from Escape");
     };

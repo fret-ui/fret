@@ -11,7 +11,10 @@ use fret_core::{
 use fret_data::{DataStore, UiValue};
 use fret_test::{Finder, FretTester};
 
-use super::{ExpectedWrite, accept_write, mount_registry_fixture, package_fixtures::part};
+use crate::{
+    fixtures::{ExpectedWrite, accept_write, mount_registry_fixture},
+    package_fixtures::part,
+};
 
 const SELECT: &str = r#"@fret(1)
 

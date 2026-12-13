@@ -6,9 +6,11 @@ use fret_data::DataStore;
 use fret_render::Color;
 use fret_test::Finder;
 
-use super::{
-    contrast_over, keyed, mount_registry_fixture, package_fixtures::part, record, registry_palette,
-    set_list, text,
+use crate::{
+    craft_harness::{contrast_over, record},
+    fixtures::{keyed, mount_registry_fixture, set_list, text},
+    package_fixtures::part,
+    palette::registry_palette,
 };
 
 #[test]

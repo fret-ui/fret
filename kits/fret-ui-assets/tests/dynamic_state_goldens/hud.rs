@@ -1,0 +1,488 @@
+use std::time::Duration;
+
+use fret_core::{
+    ActiveInputDevice, InputEvent, KeyCode, KeyStroke, Modifiers, PointerButton, PseudoState,
+    SeatId, UiAction, UiValue, input::PointerPhase, layout::Direction, semantics::SemanticsRole,
+};
+use fret_data::DataStore;
+use fret_render::BorderStyle;
+use fret_test::{
+    Finder, FretTester,
+    golden::{GoldenTolerance, RgbaImage},
+};
+
+use crate::{
+    craft_harness::{key_down, only as find},
+    fixtures::{
+        STATE_TOLERANCE, assert_gpu_and_cpu_parity, assert_pixel_color, mount_dynamic_scene,
+        mount_dynamic_scene_with_store, mouse,
+    },
+};
+
+#[test]
+fn gpu_dynamic_game_hud_combat_and_confirmation() {
+    let source = r#"@fret(1)
+
+import { GameTokens } from "@fret_ui/game/tokens.fret"
+
+import { AuraStrip } from "@fret_ui/game/components/aura_strip.fret"
+
+import { CastBar } from "@fret_ui/game/components/cast_bar.fret"
+
+import { VitalBar } from "@fret_ui/game/components/combat_vitals.fret"
+
+import { HoldAction } from "@fret_ui/hud_recipes/hold_action.fret"
+
+import { Hotbar } from "@fret_ui/hud_recipes/hotbar.fret"
+
+import { RadialWheel } from "@fret_ui/hud_recipes/radial_wheel.fret"
+
+import { hud_high_contrast } from "@fret_ui/game/themes/high_contrast.fret"
+
+extern readonly hold_progress: Number
+
+extern readonly hold_ready: Bool
+
+action extract()
+
+action use_slot(RowKey)
+
+export component Scene() {
+    col(w: 100%, h: 100%, pad: $GameTokens.space_lg, gap: $GameTokens.space_lg, bg: $GameTokens.curtain) {
+        row(gap: $GameTokens.space_lg, align_y: .start) {
+            col(w: $GameTokens.menu_width, gap: $GameTokens.space_md) {
+                HoldAction(label: "Hold to extract", hold_ms: 300, progress: hold_progress, ready: hold_ready) {
+                    on press => emit extract()
+                }
+                Hotbar(slots: [
+                    { id: 2u64, label: "Dash", cooldown: 0.65, binding: "X" },
+                    { id: 3u64, label: "Ward", insufficient_resource: true, binding: "Y" },
+                    { id: 4u64, label: "Recall", disabled: true, binding: "B" },
+                    { id: 5u64, label: "Tonic", binding: "A" },
+                ], current: 5u64) {
+                    on activate(id) => emit use_slot(id)
+                }
+                VitalBar(current: 0.2, shield: 0.45, segmented: true, readout: "20 / 100")
+                AuraStrip(effects: [
+                    { id: 6u64, label: "Haste", stacks: 3, remaining_seconds: 1.2, expiring: true },
+                    { id: 7u64, label: "Guard", remaining_seconds: 0 },
+                ])
+            }
+            RadialWheel(value: "ping", items: [
+                { id: "ping", label: "Ping" },
+                { id: "regroup", label: "Regroup" },
+                { id: "resupply", label: "Resupply", disabled: true },
+                { id: "mark", label: "Mark" },
+            ])
+        }
+        row(gap: $GameTokens.space_md) {
+            CastBar(spell: "Recall", status: .Interrupted, progress: 0.47, w: 1fr)
+            CastBar(spell: "Blink", status: .Failed, progress: 0.3, w: 1fr)
+            CastBar(spell: "Beacon", status: .Completed, progress: 0.93, w: 1fr)
+        }
+    }
+}
+"#;
+    const SIZE: [u32; 2] = [690, 460];
+    let mut store = DataStore::new();
+    let progress_path = store.path("hold_progress");
+    let ready_path = store.path("hold_ready");
+    assert!(store.set(progress_path, 0.0.into()));
+    assert!(store.set(ready_path, false.into()));
+    let mut ui = mount_dynamic_scene_with_store(source, SIZE, 1.0, Direction::Ltr, store, |env| {
+        env.high_contrast = true;
+    });
+    for label in [
+        "Dash, Cooldown",
+        "Ward, Insufficient resource",
+        "Recall, Disabled",
+    ] {
+        let id = find(
+            &ui,
+            Finder::Label(label).and(Finder::Role(SemanticsRole::Button)),
+        );
+        assert!(ui.tree.pseudo_state(id).contains(PseudoState::DISABLED));
+        mouse(&mut ui, PointerPhase::Down(PointerButton::Primary), id);
+        mouse(&mut ui, PointerPhase::Up(PointerButton::Primary), id);
+        assert!(ui.take_output().actions.is_empty());
+    }
+    ui.click(
+        &Finder::Label("Tonic").and(Finder::Role(SemanticsRole::Button)),
+        true,
+    )
+    .unwrap();
+    assert!(ui.take_output().actions.iter().any(|action| matches!(
+        action,
+        UiAction::Trigger {
+            payload: Some(UiValue::U64(5)),
+            ..
+        }
+    )));
+    let disabled = find(&ui, Finder::Label("Resupply"));
+    let enabled = find(&ui, Finder::Label("Regroup"));
+    let disabled = ui.tree.style(disabled).unwrap();
+    let enabled = ui.tree.style(enabled).unwrap();
+    assert_eq!(disabled.opacity, 1.0);
+    assert_ne!(disabled.background, enabled.background);
+    assert_eq!(
+        disabled.decoration.unwrap().border_style,
+        BorderStyle::Dashed
+    );
+
+    let vital =
+        || Finder::Label("Health, Critical").and(Finder::Role(SemanticsRole::ProgressIndicator));
+    let health = find(&ui, vital());
+    assert_eq!(
+        ui.tree
+            .semantic_node(health)
+            .unwrap()
+            .numeric
+            .unwrap()
+            .value,
+        20.0
+    );
+    let track_row = ui.tree.children(health)[1];
+    let segments = ui.tree.children(track_row).to_vec();
+    assert_eq!(segments.len(), 4);
+    for (segment, ratio) in segments.into_iter().zip([1.0f32, 0.8, 0.0, 0.0]) {
+        let style = ui.tree.style(segment).unwrap();
+        assert_eq!(style.decoration.unwrap().border_style, BorderStyle::Dashed);
+        let children = ui.tree.children(segment);
+        if ratio > 0.0 {
+            assert_eq!(
+                children.len(),
+                3,
+                "segment with shield must include shield overlay"
+            );
+            let shield = children[2];
+            let width = ui
+                .tree
+                .visual_bounds(shield)
+                .map_or(0.0, |bounds| bounds.width);
+            let full_width = ui.tree.local_bounds(shield).unwrap().width;
+            assert!(full_width > 0.0 && (width / full_width - ratio).abs() < 0.02);
+        } else {
+            assert_eq!(
+                children.len(),
+                2,
+                "segment with zero shield should omit shield overlay"
+            );
+        }
+    }
+
+    let cast_tracks = ["Recall, Interrupted", "Blink, Failed", "Beacon, Completed"].map(|label| {
+        let cast = find(&ui, Finder::Label(label));
+        let [_, track, _] = ui.tree.children(cast).try_into().unwrap();
+        let [fill] = ui.tree.children(track).try_into().unwrap();
+        (track, fill)
+    });
+    let cast_colors = cast_tracks.map(|(_, fill)| ui.tree.style(fill).unwrap().background);
+    assert_ne!(cast_colors[0], cast_colors[1]);
+    assert_ne!(cast_colors[1], cast_colors[2]);
+    assert_ne!(cast_colors[0], cast_colors[2]);
+    let (track, fill) = cast_tracks[2];
+    assert!(
+        (ui.tree.visual_bounds(fill).unwrap().width - ui.tree.visual_bounds(track).unwrap().width)
+            .abs()
+            < 0.01
+    );
+
+    let expiring = find(
+        &ui,
+        Finder::Label("Buff: Haste, 3 stacks, 1.2 seconds remaining, Expiring"),
+    );
+    let expired = find(
+        &ui,
+        Finder::Label("Buff: Guard, 1 stack, 0.0 seconds remaining, Expired"),
+    );
+    let expiring = ui.tree.style(expiring).unwrap();
+    let expired = ui.tree.style(expired).unwrap();
+    assert_ne!(expiring.border_color, expired.border_color);
+    assert_eq!(
+        expired.decoration.unwrap().border_style,
+        BorderStyle::Dashed
+    );
+
+    let hold = find(
+        &ui,
+        Finder::Label("Hold to extract").and(Finder::Role(SemanticsRole::Button)),
+    );
+    let hold_host = ui.tree.parent(hold).unwrap();
+    let hold_progress_track = ui.tree.children(hold_host)[1];
+    let hold_progress_fill = ui.tree.children(hold_progress_track)[0];
+    let progress_path = ui.store.path("hold_progress");
+    let ready_path = ui.store.path("hold_ready");
+    let sample_progress = |ui: &mut FretTester| {
+        let fraction = ui
+            .tree
+            .state_attr(hold, "data-progress")
+            .unwrap()
+            .parse::<f64>()
+            .unwrap();
+        let is_ready = ui.tree.state_attr(hold, "data-state") == Some("ready");
+        let _ = ui.store.set(progress_path, fraction.into());
+        let _ = ui.store.set(ready_path, is_ready.into());
+        ui.pump(Duration::ZERO).unwrap();
+        fraction
+    };
+    let root = ui.root();
+    assert!(ui.tree.set_focus_in(root, hold));
+    key_down(&mut ui, KeyCode::Enter);
+    for _ in 0..4 {
+        ui.pump(Duration::from_millis(50)).unwrap();
+    }
+    let held = sample_progress(&mut ui);
+    assert!((0.5..0.8).contains(&held));
+    assert_eq!(ui.tree.state_attr(hold, "data-state"), Some("holding"));
+    let fill_width = ui.tree.visual_bounds(hold_progress_fill).unwrap().width;
+    assert!(fill_width > 0.0);
+    ui.dispatch(InputEvent::KeyUp {
+        stroke: KeyStroke::logical(KeyCode::Enter, Modifiers::default()),
+    });
+    ui.pump(Duration::from_millis(50)).unwrap();
+    let decayed = sample_progress(&mut ui);
+    assert!(decayed > 0.0 && decayed < held);
+    assert!(
+        ui.tree.visual_bounds(hold_progress_fill).unwrap().width < fill_width,
+        "progress bar fill should shrink as hold decays"
+    );
+    let tolerance = GoldenTolerance {
+        max_channel_delta: 4,
+        max_differing_pixels: 1800,
+    };
+    let holding = assert_gpu_and_cpu_parity("dynamic_game_hud_holding", &mut ui, tolerance);
+    assert_eq!(holding.size(), SIZE);
+
+    let confirm = InputEvent::Confirm {
+        seat: SeatId::PRIMARY,
+        device: ActiveInputDevice::Gamepad,
+    };
+    ui.dispatch(confirm.clone());
+    for _ in 0..6 {
+        ui.pump(Duration::from_millis(50)).unwrap();
+    }
+    assert_eq!(sample_progress(&mut ui), 1.0);
+    assert_eq!(ui.tree.state_attr(hold, "data-state"), Some("ready"));
+    assert!(ui.take_output().actions.is_empty());
+    assert!(
+        ui.tree
+            .semantic_node(hold)
+            .unwrap()
+            .label
+            .unwrap()
+            .starts_with("Confirm again")
+    );
+    let ready = assert_gpu_and_cpu_parity("dynamic_game_hud_ready", &mut ui, tolerance);
+    assert_ne!(holding.bytes(), ready.bytes());
+    ui.dispatch(confirm);
+    let actions = ui.take_output().actions;
+    assert!(
+        matches!(actions.as_slice(), [UiAction::Trigger { action, .. }]
+        if ui.store.action_interner().resolve(*action) == Some("extract"))
+    );
+}
+
+#[test]
+fn gpu_z3_hotbar_keeps_the_selected_border_while_hovered() {
+    let source = r#"@fret(1)
+
+import { GameTokens } from "@fret_ui/game/tokens.fret"
+
+import { Hotbar } from "@fret_ui/hud_recipes/hotbar.fret"
+
+export component Scene() {
+    col(w: 100%, h: 100%, bg: $GameTokens.curtain, pad: 20px, align_x: .start) {
+        Hotbar(current: 2u64, slots: [
+            { id: 2u64, label: "Dash", binding: "X" },
+            { id: 5u64, label: "Tonic", binding: "A" },
+        ])
+    }
+}
+"#;
+    let mut ui = mount_dynamic_scene(source, [280, 124], 1.0, Direction::Ltr, |_| {});
+    let dash = find(
+        &ui,
+        Finder::Label("Dash").and(Finder::Role(SemanticsRole::Button)),
+    );
+    let tonic = find(
+        &ui,
+        Finder::Label("Tonic").and(Finder::Role(SemanticsRole::Button)),
+    );
+    let border = |ui: &FretTester, node| ui.tree.style(node).unwrap().border_color;
+    let accent = border(&ui, dash);
+    mouse(&mut ui, PointerPhase::Move([1.0, 0.0]), tonic);
+    ui.pump(Duration::ZERO).unwrap();
+    assert_ne!(border(&ui, tonic), accent);
+    mouse(&mut ui, PointerPhase::Move([-1.0, 0.0]), dash);
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(
+        ui.tree
+            .pseudo_state(dash)
+            .contains(PseudoState::SELECTED | PseudoState::HOVERED)
+    );
+    assert_eq!(border(&ui, dash), accent);
+    let image = assert_gpu_and_cpu_parity("z3_hotbar_selected_hovered", &mut ui, STATE_TOLERANCE);
+    let bounds = ui.tree.visual_bounds(dash).unwrap();
+    assert_pixel_color(
+        &image,
+        [bounds.x + bounds.width / 2.0, bounds.y + 0.5],
+        accent,
+    );
+}
+
+#[test]
+fn gpu_z3_vital_bars_fill_from_logical_start_in_rtl() {
+    let source = r#"@fret(1)
+
+import { GameTokens } from "@fret_ui/game/tokens.fret"
+
+import { VitalBar } from "@fret_ui/game/components/combat_vitals.fret"
+
+export component Scene() {
+    col(w: 100%, h: 100%, direction: .rtl, bg: $GameTokens.curtain, pad: 20px, gap: 14px) {
+        VitalBar(label: "Health", current: 0.36, ghost: 0.64, shield: 0.28, readout: "36 / 100", w: 100%)
+        VitalBar(label: "Ward", current: 0.36, ghost: 0.64, shield: 0.28, segmented: true, w: 100%)
+    }
+}
+"#;
+    let mut ui = mount_dynamic_scene(source, [440, 138], 1.0, Direction::Rtl, |_| {});
+    let image = assert_gpu_and_cpu_parity("z3_vital_bar_rtl", &mut ui, STATE_TOLERANCE);
+    let health = find(
+        &ui,
+        Finder::Label("Health").and(Finder::Role(SemanticsRole::ProgressIndicator)),
+    );
+    let ward = find(
+        &ui,
+        Finder::Label("Ward").and(Finder::Role(SemanticsRole::ProgressIndicator)),
+    );
+    let continuous_row = ui.tree.children(health)[1];
+    let continuous = ui.tree.children(continuous_row)[0];
+    let segmented = ui.tree.children(ward)[1];
+    let segments = ui.tree.children(segmented);
+    let visual = |node| ui.tree.visual_bounds(node).unwrap();
+    assert!(visual(segments[0]).x > visual(segments[1]).x);
+    for track in [continuous, segments[1]] {
+        let bounds = visual(track);
+        let fill = ui.tree.children(track)[1];
+        let painted = visual(fill);
+        assert!((painted.x + painted.width - bounds.x - bounds.width).abs() <= 1.0);
+        let y = bounds.y + bounds.height * 0.7;
+        assert_pixel_color(
+            &image,
+            [bounds.x + bounds.width * 0.8, y],
+            ui.tree.style(fill).unwrap().background,
+        );
+        assert_ne!(
+            image.pixel((bounds.x + bounds.width * 0.15) as u32, y as u32),
+            image.pixel((bounds.x + bounds.width * 0.8) as u32, y as u32)
+        );
+    }
+    let bounds = visual(continuous);
+    let [ghost, _, shield] = ui.tree.children(continuous).try_into().unwrap();
+    assert_pixel_color(
+        &image,
+        [
+            bounds.x + bounds.width * 0.5,
+            bounds.y + bounds.height * 0.7,
+        ],
+        ui.tree.style(ghost).unwrap().background,
+    );
+    let shield_bounds = visual(shield);
+    assert!((shield_bounds.y - (bounds.y + 1.0)).abs() <= 1.0);
+    assert_pixel_color(
+        &image,
+        [
+            bounds.x + bounds.width * 0.85,
+            shield_bounds.y + shield_bounds.height * 0.5,
+        ],
+        ui.tree.style(shield).unwrap().background,
+    );
+}
+
+#[test]
+fn gpu_dynamic_party_damage_and_timeline_track_states() {
+    let source = r#"@fret(1)
+
+import { StudioTokens } from "@fret_ui/studio/themes/dark.fret"
+
+import { TimelineEditor } from "@fret_ui/studio/components/timeline_editor.fret"
+
+import { PartyFrame } from "@fret_ui/game/components/party_frame.fret"
+
+extern readonly changed: Bool
+
+export component Scene() {
+    row(
+        w: 744px,
+        h: 270px,
+        align_y: .start,
+        pad: $StudioTokens.space.lg,
+        gap: $StudioTokens.space.lg,
+        bg: $StudioTokens.surface.base,
+    ) {
+        PartyFrame(members: [
+            { id: 9u64, name: "Avery", role_label: "Scout", health: 0.42,
+              ghost: changed == true ? 0.76 : null, leader: true, status: "Poisoned" },
+            { id: 10u64, name: "Mina", role_label: "Medic", health: 0.68,
+              ghost: 0.9, downed: changed == true },
+        ])
+        TimelineEditor(
+            track_width: 140px,
+            rows: [
+            { id: "position", label: "Position", top: 0px, height: 28px, group: false,
+              child: false, collapsed: false, muted: changed == true, locked: false, selected: false },
+            { id: "rotation", label: "Rotation", top: 28px, height: 28px, group: false,
+              child: false, collapsed: false, muted: false, locked: changed == true, selected: false },
+            { id: "lighting", label: "Lighting", top: 56px, height: 28px, group: true,
+              child: false, collapsed: changed == true, muted: false, locked: false, selected: false },
+        ],
+            w: 420px,
+            h: 222px,
+        )
+    }
+}
+"#;
+    let mut store = DataStore::new();
+    let changed_path = store.path("changed");
+    assert!(store.set(changed_path, false.into()));
+    let mut ui =
+        mount_dynamic_scene_with_store(source, [744, 270], 1.0, Direction::Ltr, store, |_| {});
+    let scout = find(
+        &ui,
+        Finder::Role(SemanticsRole::ProgressIndicator).within(Finder::Label("Avery")),
+    );
+    let track = ui.tree.bounds(ui.tree.children(scout)[1]).unwrap();
+    let trail = |image: &RgbaImage| {
+        image.pixel(
+            (track.x + track.width * 0.6) as u32,
+            (track.y + track.height * 0.5) as u32,
+        )
+    };
+    let before = assert_gpu_and_cpu_parity("dynamic_party_timeline_rest", &mut ui, STATE_TOLERANCE);
+    let changed = ui.store.path("changed");
+    assert!(ui.store.set(changed, true.into()));
+    ui.pump(Duration::ZERO).unwrap();
+    for label in [
+        "Downed",
+        "Position, muted",
+        "Rotation, locked",
+        "Lighting, collapsed",
+    ] {
+        find(&ui, Finder::Label(label));
+    }
+    let medic = find(
+        &ui,
+        Finder::Role(SemanticsRole::ProgressIndicator).within(Finder::Label("Mina")),
+    );
+    assert_eq!(
+        ui.tree.semantic_node(medic).unwrap().numeric.unwrap().value,
+        0.0
+    );
+    find(&ui, Finder::Label("Muted"));
+    find(&ui, Finder::Label("Locked"));
+    let after =
+        assert_gpu_and_cpu_parity("dynamic_party_timeline_changed", &mut ui, STATE_TOLERANCE);
+    assert_ne!(trail(&before), trail(&after));
+    let [red, green, blue, alpha] = trail(&after).unwrap();
+    assert!(red > green && red > blue && alpha == 255);
+}
