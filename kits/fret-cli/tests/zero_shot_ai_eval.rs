@@ -502,7 +502,7 @@ fn verify_contract(
         ..Default::default()
     };
     let bindings = fret_bindgen::generate(&blueprint, &options)?;
-    let entry_value = format!(": &str = {:?};", task.entry);
+    let entry_value = format!(": &::core::primitive::str = {:?};", task.entry);
     let generated_entry = bindings
         .code
         .split_once("impl Entries {")

@@ -102,7 +102,10 @@ fn labelled_role(ui: &FretTester, label: &str, role: SemanticsRole) -> NodeId {
         .live_nodes()
         .find(|&node| {
             ui.tree.semantic_node(node).is_some_and(|semantic| {
-                semantic.label.as_deref() == Some(label)
+                !semantic
+                    .flags
+                    .contains(fret_core::semantics::SemanticsFlags::HIDDEN)
+                    && semantic.label.as_deref() == Some(label)
                     && (role == SemanticsRole::Auto || semantic.role == role)
             })
         })

@@ -1284,6 +1284,17 @@ impl Range {
         }
     }
 
+    pub(crate) fn split_layout_stale(&self, tree: &UiTree) -> bool {
+        matches!(
+            &self.model,
+            Model::Split(split)
+                if split
+                    .layout
+                    .as_ref()
+                    .is_some_and(|layout| !layout.is_current(tree))
+        )
+    }
+
     pub fn project(&self, projector: &ControlProjector, tree: &mut UiTree, control: &ControlState) {
         let root = control.root;
         let mut projection = self.projection(control, None, self.axis);

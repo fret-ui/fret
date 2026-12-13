@@ -691,3 +691,222 @@ export component Main() {
     assert_eq!(layouts, 5);
     assert!(scene.tree.has_anim_frame_request());
 }
+
+#[test]
+fn typewriter_completion_keeps_wake_until_drained_and_parks_after_publish() {
+    use fret_base::WakeDemand;
+    use fret_core::{FrameClockSample, NodeId};
+    use fret_data::patch::MountedBlueprint;
+
+    let mount_case = |scene: &mut Scene| -> (MountedBlueprint, NodeId, NodeId) {
+        let rows = scene.store.path("rows");
+        assert!(scene.store.set(rows, UiValue::from(vec![1.into()])));
+        let app = parse_blueprint(
+            r#"@fret(1)
+extern readonly rows: List<Int>
+action done()
+export component Main() {
+    col {
+        typewriter &writer(text: "OK", speed: 2) {
+            on complete => emit done()
+            text &body("") as export part text
+        }
+        frame &peer(w: 8px, h: 8px)
+        for group in [0] key group {
+            for row in rows key row @bounded(max: 1) { frame() }
+        }
+    }
+}
+"#,
+        )
+        .unwrap();
+        let mut mount = scene
+            .controls
+            .mount(
+                &mut scene.tree,
+                &mut scene.store,
+                app,
+                "Main",
+                Default::default(),
+            )
+            .unwrap();
+        let root = mount.root();
+        let frame = SurfaceFrameInput::new(root, ViewportMetrics::new([100.0, 40.0]), 1.0, 0.0);
+        scene
+            .surface()
+            .step(
+                frame.with_clock(FrameClockSample {
+                    frame_epoch: 1,
+                    monotonic_ns: 0,
+                    dt_seconds: 0.0,
+                }),
+                [&mut mount],
+            )
+            .unwrap();
+        let writer = mount.named_node("writer").unwrap();
+        let peer = mount.named_node("peer").unwrap();
+        (mount, writer, peer)
+    };
+
+    for live_reduced_motion in [false, true] {
+        // 1. Non-draining `step` must keep a wake until the host drains `complete`.
+        {
+            let mut scene = Scene::default();
+            let (mut mount, writer, _) = mount_case(&mut scene);
+            let root = mount.root();
+            let done = mount.host_action("done").unwrap();
+            let dt = if live_reduced_motion {
+                scene.tree.set_reduced_motion(true);
+                0.0
+            } else {
+                2.0
+            };
+            let input = SurfaceFrameInput::new(root, ViewportMetrics::new([100.0, 40.0]), 1.0, dt)
+                .with_clock(FrameClockSample {
+                    frame_epoch: 2,
+                    monotonic_ns: (dt * 1e9) as u64,
+                    dt_seconds: dt,
+                });
+            let result = scene.surface().step(input, [&mut mount]).unwrap();
+            assert!(scene.tree.has_anim_frame_request());
+            assert_ne!(result.wake, WakeDemand::Parked);
+            let batch = scene
+                .surface()
+                .publish([&mut mount], |_, _, _, _| {})
+                .unwrap();
+            assert!(matches!(
+                batch.into_actions().collect::<Vec<_>>().as_slice(),
+                [UiAction::Trigger { source, action, .. }] if *source == writer && *action == done
+            ));
+            let idle_input =
+                SurfaceFrameInput::new(root, ViewportMetrics::new([100.0, 40.0]), 1.0, 0.0)
+                    .with_clock(FrameClockSample {
+                        frame_epoch: 3,
+                        monotonic_ns: (dt * 1e9) as u64,
+                        dt_seconds: 0.0,
+                    });
+            let idle = scene.surface().step(idle_input, [&mut mount]).unwrap();
+            assert_eq!(idle.wake, WakeDemand::Parked);
+            assert!(!scene.tree.has_anim_frame_request());
+        }
+
+        // 2. Same-frame `advance` + draining `publish` retires only the typewriter's wake,
+        // preserving unrelated requests on the same surface.
+        {
+            let mut scene = Scene::default();
+            let (mut mount, writer, peer) = mount_case(&mut scene);
+            let root = mount.root();
+            let done = mount.host_action("done").unwrap();
+            let dt = if live_reduced_motion {
+                scene.tree.set_reduced_motion(true);
+                0.0
+            } else {
+                2.0
+            };
+            let input = SurfaceFrameInput::new(root, ViewportMetrics::new([100.0, 40.0]), 1.0, dt)
+                .with_clock(FrameClockSample {
+                    frame_epoch: 2,
+                    monotonic_ns: (dt * 1e9) as u64,
+                    dt_seconds: dt,
+                });
+            scene.tree.request_anim_frame(peer);
+            let mut runtime = scene.surface();
+            runtime.set_frame_metrics(input);
+            runtime.advance(std::time::Duration::from_secs_f32(dt));
+            let batch = runtime.publish([&mut mount], |_, _, _, _| {}).unwrap();
+            assert!(matches!(
+                batch.into_actions().collect::<Vec<_>>().as_slice(),
+                [UiAction::Trigger { source, action, .. }] if *source == writer && *action == done
+            ));
+            let _ = runtime
+                .finish(input, |input, tree, text| {
+                    input.layout(tree, text);
+                    None
+                })
+                .unwrap();
+            assert!(!scene.tree.has_anim_frame_request_for(writer));
+            assert!(scene.tree.has_anim_frame_request_for(peer));
+            assert!(scene.tree.admit_anim_frame_requests(root));
+            assert!(!scene.tree.has_anim_frame_request());
+        }
+
+        // 3. A rejected `publish` must preserve the wake so the host retries and delivers once.
+        {
+            let mut scene = Scene::default();
+            let (mut mount, writer, _) = mount_case(&mut scene);
+            let root = mount.root();
+            let done = mount.host_action("done").unwrap();
+            let rows = scene.store.path("rows");
+            assert!(
+                scene
+                    .store
+                    .set(rows, UiValue::from(vec![1.into(), 2.into()]))
+            );
+            let dt = if live_reduced_motion {
+                scene.tree.set_reduced_motion(true);
+                0.0
+            } else {
+                2.0
+            };
+            let input = SurfaceFrameInput::new(root, ViewportMetrics::new([100.0, 40.0]), 1.0, dt)
+                .with_clock(FrameClockSample {
+                    frame_epoch: 2,
+                    monotonic_ns: (dt * 1e9) as u64,
+                    dt_seconds: dt,
+                });
+            let mut runtime = scene.surface();
+            runtime.set_frame_metrics(input);
+            runtime.advance(std::time::Duration::from_secs_f32(dt));
+            assert!(runtime.publish([&mut mount], |_, _, _, _| {}).is_err());
+            assert!(scene.tree.has_anim_frame_request_for(writer));
+            assert!(scene.store.set(rows, UiValue::from(vec![1.into()])));
+            let batch = scene
+                .surface()
+                .publish([&mut mount], |_, _, _, _| {})
+                .unwrap();
+            assert!(matches!(
+                batch.into_actions().collect::<Vec<_>>().as_slice(),
+                [UiAction::Trigger { source, action, .. }] if *source == writer && *action == done
+            ));
+            assert!(
+                scene
+                    .surface()
+                    .publish([&mut mount], |_, _, _, _| {})
+                    .unwrap()
+                    .actions
+                    .is_empty()
+            );
+        }
+
+        // 4. Standalone `BaseRuntime::advance_for_frame` keeps the wake so hosts drain pending actions.
+        {
+            let mut scene = Scene::default();
+            let (mut mount, writer, _) = mount_case(&mut scene);
+            let dt = if live_reduced_motion {
+                scene.tree.set_reduced_motion(true);
+                0.0
+            } else {
+                2.0
+            };
+            let clock = FrameClockSample {
+                frame_epoch: 2,
+                monotonic_ns: (dt * 1e9) as u64,
+                dt_seconds: dt,
+            };
+            scene.tree.sample_frame_time(clock.monotonic_ns);
+            scene
+                .controls
+                .advance_for_frame(&mut scene.tree, &mut scene.store, clock);
+            assert!(scene.tree.has_anim_frame_request_for(writer));
+            let done = mount.host_action("done").unwrap();
+            let batch = scene
+                .surface()
+                .publish([&mut mount], |_, _, _, _| {})
+                .unwrap();
+            assert!(matches!(
+                batch.into_actions().collect::<Vec<_>>().as_slice(),
+                [UiAction::Trigger { source, action, .. }] if *source == writer && *action == done
+            ));
+        }
+    }
+}

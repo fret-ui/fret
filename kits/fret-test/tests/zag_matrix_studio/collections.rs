@@ -222,7 +222,7 @@ AssetPickerPopover(open <=> shown, query <=> query, label: "Texture", can_clear:
             ui.tree.style(locked).unwrap().background,
             ui.tree.style(linen).unwrap().background
         );
-        let caption = |node| ui.tree.style(ui.tree.children(node)[0]).unwrap().text_color;
+        let caption = |node| ui.tree.node_foreground(ui.tree.children(node)[0]);
         assert_ne!(caption(locked), caption(linen));
 
         press(&mut ui, KeyCode::Tab);

@@ -474,7 +474,7 @@ impl Typewriter {
     }
 
     fn emit_programmatic_complete(
-        runtime: &BaseRuntime,
+        runtime: &mut BaseRuntime,
         tree: &mut UiTree,
         id: ControlId,
         root: fret_core::NodeId,
@@ -495,7 +495,14 @@ impl Typewriter {
             )
             .is_some()
         {
-            tree.request_anim_frame(surface);
+            let had_request = tree.has_anim_frame_request_for(root);
+            tree.request_anim_frame(root);
+            if runtime.defer_typewriter_wakes
+                && !had_request
+                && !runtime.deferred_typewriter_wakes.contains(&root)
+            {
+                runtime.deferred_typewriter_wakes.push(root);
+            }
         }
     }
 }

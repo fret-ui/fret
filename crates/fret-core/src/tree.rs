@@ -850,7 +850,13 @@ impl UiTree {
         }
     }
 
-    pub(crate) fn retire_anim_frame_request(&mut self, id: NodeId) {
+    #[doc(hidden)]
+    pub fn has_anim_frame_request_for(&self, id: NodeId) -> bool {
+        self.anim_frame_requests.contains(&id)
+    }
+
+    #[doc(hidden)]
+    pub fn retire_anim_frame_request(&mut self, id: NodeId) {
         self.anim_frame_requests.remove(&id);
     }
 
