@@ -168,6 +168,41 @@ impl BezierCurve {
         true
     }
 
+    /// Removes every key matching `should_delete` in a single linear pass, returning the count
+    /// of removed keys.
+    pub fn delete_keys_where(
+        &mut self,
+        mut should_delete: impl FnMut(CurveKeyId) -> bool,
+    ) -> usize {
+        let Some(first_removed) = self
+            .edit
+            .current
+            .keys
+            .iter()
+            .position(|key| should_delete(key.id))
+        else {
+            return 0;
+        };
+        let keys = &mut self.edit.current_mut().keys;
+        let before = keys.len();
+        self.indices.remove(&keys[first_removed].id);
+        let mut write = first_removed;
+        for read in (first_removed + 1)..before {
+            let id = keys[read].id;
+            if should_delete(id) {
+                self.indices.remove(&id);
+            } else {
+                if write != read {
+                    keys.swap(write, read);
+                }
+                write += 1;
+            }
+        }
+        keys.truncate(write);
+        self.reindex_from(first_removed);
+        before - write
+    }
+
     /// Clamps a single-precision edit to the domain and to representable positions between
     /// neighbors. Editing only the value preserves the key's exact abscissa.
     pub fn set_key_position(&mut self, id: CurveKeyId, [horizontal, value]: [f32; 2]) -> bool {
@@ -646,5 +681,70 @@ mod tests {
         let rounded = curve.keys()[1].position[0];
         assert!(curve.set_key_position(right, [rounded, 0.75]));
         assert_eq!(curve.sample_f64(start + 3.0 * step), 0.75);
+    }
+
+    #[test]
+    fn delete_keys_where_removes_front_half_and_interleaved_keys_in_one_pass() {
+        const TOTAL: usize = 4_000;
+        let mut curve = BezierCurve::new_f64(0.0..=TOTAL as f64, 0.0..=1.0).unwrap();
+        let ids: Vec<_> = (0..TOTAL)
+            .map(|i| curve.add_key_f64([i as f64, (i % 7) as f64 / 7.0]).unwrap())
+            .collect();
+
+        // Removing no keys leaves the curve untouched and visits each key once.
+        let mut visits = 0usize;
+        assert_eq!(
+            curve.delete_keys_where(|_| {
+                visits += 1;
+                false
+            }),
+            0
+        );
+        assert_eq!(visits, TOTAL);
+
+        // Delete the entire front half (worst case for repeated Vec::remove).
+        let cutoff = ids[TOTAL / 2].0;
+        let mut front_visits = 0usize;
+        assert_eq!(
+            curve.delete_keys_where(|id| {
+                front_visits += 1;
+                id.0 < cutoff
+            }),
+            TOTAL / 2
+        );
+        assert_eq!(front_visits, TOTAL);
+        assert_eq!(curve.keys().len(), TOTAL / 2);
+        for (expected_idx, &id) in ids[TOTAL / 2..].iter().enumerate() {
+            assert_eq!(curve.key_index(id), Some(expected_idx));
+        }
+        for &id in &ids[..TOTAL / 2] {
+            assert_eq!(curve.key_index(id), None);
+        }
+
+        // Delete every even surviving key (interleaved pattern) inside a gesture with rollback.
+        assert!(curve.begin_gesture());
+        let mut interleaved_visits = 0usize;
+        assert_eq!(
+            curve.delete_keys_where(|id| {
+                interleaved_visits += 1;
+                id.0 % 2 == 0
+            }),
+            TOTAL / 4
+        );
+        assert_eq!(interleaved_visits, TOTAL / 2);
+        assert_eq!(curve.keys().len(), TOTAL / 4);
+        let mut expected_idx = 0usize;
+        for &id in &ids[TOTAL / 2..] {
+            if id.0 % 2 == 0 {
+                assert_eq!(curve.key_index(id), None);
+            } else {
+                assert_eq!(curve.key_index(id), Some(expected_idx));
+                assert_eq!(curve.keys()[expected_idx].id, id);
+                expected_idx += 1;
+            }
+        }
+        assert!(curve.rollback_gesture());
+        assert_eq!(curve.keys().len(), TOTAL / 2);
+        assert_eq!(curve.key_index(ids[TOTAL / 2]), Some(0));
     }
 }

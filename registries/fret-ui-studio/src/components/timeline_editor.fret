@@ -285,7 +285,7 @@ export component TimelineEditor(
     ruler: List<TimelineRulerTick> = [],
     track_width: Length = 112dp,
     ...root: Props<Layout, Paint, A11y>,
-) wraps headless::TimelinePanes {
+) {
     event mode_change(mode: String)
     let loop_enabled = loop_region?.enabled ?? false
 

@@ -342,7 +342,6 @@ fn linked_studio_app_compiles_and_verifies() {
         "headless::Slider",
         "headless::TimelineCurveEditor",
         "headless::TimelineDopeSheet",
-        "headless::TimelinePanes",
         "headless::TreeView",
     ] {
         assert!(
