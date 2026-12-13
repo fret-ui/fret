@@ -7,7 +7,7 @@ use fret_host::{SurfaceId as PaneId, session::HostSession};
 
 use super::{CONSOLE, PREVIEW, Result, SCENE};
 
-pub(super) const SURFACE: SurfaceId = SurfaceId::new(1);
+pub(super) const SURFACE: SurfaceId = SurfaceId::const_new::<1>();
 const PANES: [(PaneId, &str, &str); 3] = [
     (SCENE, "scene", "Scene"),
     (CONSOLE, "console", "Console"),
@@ -53,7 +53,7 @@ pub(super) fn install_workspace(
     let layout = DockLayout::new([DockSurface::new(
         SURFACE,
         DockRoot::new(
-            RootId::new(1),
+            RootId::const_new::<1>(),
             DockNode::central_tabs([items.scene, items.console, items.preview]),
         ),
     )])?;

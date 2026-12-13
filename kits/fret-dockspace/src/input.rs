@@ -295,7 +295,7 @@ impl DockInputController {
                 auto_collapsed,
             } => {
                 chrome.close_popup();
-                // Respect dockspace v0.3.0 contract: never flip persisted open intent on auto-collapsed strips.
+                // Keep the persisted open intent when the strip is auto-collapsed.
                 if !auto_collapsed && dock.toggle_edge_dock(sid, side).is_ok() {
                     outcome.repaint = true;
                 }
@@ -477,7 +477,6 @@ impl DockInputController {
                                 tabs: tabs_node,
                                 key,
                             },
-                            sid,
                             grab_offset,
                             None,
                         )
@@ -492,7 +491,7 @@ impl DockInputController {
                     ..
                 } => {
                     if dock
-                        .begin_drag(DragSource::Tabs(tabs_node), sid, grab_offset, None)
+                        .begin_drag(DragSource::Tabs(tabs_node), grab_offset, None)
                         .is_err()
                     {
                         return Ok(outcome);
@@ -505,13 +504,8 @@ impl DockInputController {
                     size,
                 } => {
                     let started = if dock.policy().allow_docking && !dock.policy().locked {
-                        dock.begin_drag(
-                            DragSource::Floating(floating),
-                            sid,
-                            grab_offset,
-                            Some(size),
-                        )
-                        .is_ok()
+                        dock.begin_drag(DragSource::Floating(floating), grab_offset, Some(size))
+                            .is_ok()
                             || dock.begin_floating_move(sid, floating, origin).is_ok()
                     } else {
                         dock.begin_floating_move(sid, floating, origin).is_ok()

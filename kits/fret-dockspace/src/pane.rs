@@ -109,8 +109,8 @@ mod tests {
     #[test]
     fn clipped_allocation_preserves_origin_and_advances_a_shared_tree_once() {
         let placement = PanePlacement {
-            surface: SurfaceId::new(1),
-            item: ItemId::new(1),
+            surface: SurfaceId::const_new::<1>(),
+            item: ItemId::const_new::<1>(),
             layout_bounds: Rect::new(-20.0, 10.0, 100.0, 80.0),
             clip: Rect::new(0.0, 10.0, 70.0, 65.0),
         };

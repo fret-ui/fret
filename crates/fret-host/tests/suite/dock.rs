@@ -12,10 +12,10 @@ use fret_dockspace::{
     TabLabelMeasurer, TabTextNodes,
 };
 
-const PRIMARY: SurfaceId = SurfaceId::new(1);
-const DOCUMENT: ItemId = ItemId::new(1);
-const OTHER_TAB: ItemId = ItemId::new(2);
-const UTILITY: ItemId = ItemId::new(3);
+const PRIMARY: SurfaceId = SurfaceId::const_new::<1>();
+const DOCUMENT: ItemId = ItemId::const_new::<1>();
+const OTHER_TAB: ItemId = ItemId::const_new::<2>();
+const UTILITY: ItemId = ItemId::const_new::<3>();
 
 fn split_layout() -> DockLayout {
     DockLayout::single(

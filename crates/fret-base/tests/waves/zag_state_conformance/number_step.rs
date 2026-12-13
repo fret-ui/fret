@@ -80,6 +80,70 @@ fn assert_parked(scene: &Scene, ms: u64) {
 }
 
 #[test]
+fn drag_number_fill_survives_authored_style_publication() {
+    use fret_base::UiSurfaceRuntime;
+    use fret_core::{layout::ViewportMetrics, paint::PaintCache, text::TextLayoutCache};
+    use fret_data::frame::{SurfaceFrame, SurfaceFrameInput};
+    use fret_render::{Color, DrawList};
+
+    let mut scene = Scene::new(
+        r##"@fret(1)
+tokens Palette { fill: Color = #000000 }
+theme contrast for Palette { fill = #ffffff }
+extern high_contrast: Bool
+extern amount: Number
+export component Main() {
+    drag_number(value <=> amount, min: 0, max: 100)
+        @theme(apply: high_contrast ? contrast : Palette) {
+        stack(w: 120px, h: 30px) {
+            frame(key: "fill", h: 2px, anchor: .bottom_start, bg: $Palette.fill) as part fill {}
+            text_input(w: .fill) as part input
+        }
+    }
+}
+"##,
+        &[("high_contrast", false.into()), ("amount", 100.0.into())],
+    );
+    let fill = scene.node("fill");
+    let contrast = scene.store.path("high_contrast");
+    let amount = scene.store.path("amount");
+    let (mut text, mut paint_cache, mut draw_list) =
+        (TextLayoutCache::new(), PaintCache::new(), DrawList::new());
+    let input = SurfaceFrameInput::new(
+        scene.mount.root(),
+        ViewportMetrics::new([320.0, 240.0]),
+        1.0,
+        0.0,
+    );
+    for (width, color) in [
+        (120.0, Color::BLACK),
+        (120.0, Color::WHITE),
+        (30.0, Color::WHITE),
+    ] {
+        UiSurfaceRuntime::new(
+            SurfaceFrame {
+                tree: &mut scene.tree,
+                store: &mut scene.store,
+                text: &mut text,
+                paint_cache: &mut paint_cache,
+                draw_list: &mut draw_list,
+            },
+            &mut scene.base,
+        )
+        .step(input, [&mut scene.mount])
+        .unwrap();
+        assert_eq!(scene.node("fill"), fill);
+        assert_eq!(scene.tree.bounds(fill).unwrap().width, width);
+        assert_eq!(scene.tree.style(fill).unwrap().background, color);
+        if color == Color::BLACK {
+            assert!(scene.store.set(contrast, true.into()));
+        } else if width == 120.0 {
+            assert!(scene.store.set(amount, 25.0.into()));
+        }
+    }
+}
+
+#[test]
 fn drag_number_ctrl_arrows_snap_and_each_key_commits_once() {
     let source = r#"@fret(1)
 extern remote_count: Number

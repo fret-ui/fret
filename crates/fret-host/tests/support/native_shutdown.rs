@@ -104,15 +104,21 @@ fn layout(session: &mut HostSession) {
     session
         .set_dockspace(
             DockLayout::new([DockSurface::new(
-                DockSurfaceId::new(1),
+                DockSurfaceId::const_new::<1>(),
                 DockRoot::new(
-                    RootId::new(1),
-                    DockNode::tabs([ItemId::new(DOCUMENT.0), ItemId::new(INACTIVE.0)]),
+                    RootId::const_new::<1>(),
+                    DockNode::tabs([
+                        ItemId::try_new(DOCUMENT.0).unwrap(),
+                        ItemId::try_new(INACTIVE.0).unwrap(),
+                    ]),
                 ),
             )
             .with_floating(FloatingSpec::new(
-                FloatingId::new(1),
-                DockRoot::new(RootId::new(2), DockNode::pane(ItemId::new(FLOATING.0))),
+                FloatingId::const_new::<1>(),
+                DockRoot::new(
+                    RootId::const_new::<2>(),
+                    DockNode::pane(ItemId::try_new(FLOATING.0).unwrap()),
+                ),
                 LogicalRect::new(80.0, 60.0, 300.0, 200.0).unwrap(),
             ))])
             .unwrap(),
@@ -137,6 +143,141 @@ fn primary_close_plan_covers_hidden_tabs_and_contained_panes() {
     assert_eq!(plan.window(), PRIMARY);
     assert_eq!(plan.surfaces(), [DOCUMENT, INACTIVE, FLOATING]);
     assert_eq!(driver.session.window_for_surface(FLOATING), Some(PRIMARY));
+}
+
+#[test]
+fn dock_close_plan_settles_all_panes_in_its_scope() {
+    let mut session = HostSession::new_with_fonts(
+        HostConfig::default(),
+        surface(),
+        crate::FontPolicy::BundledOnly,
+    );
+    layout(&mut session);
+    let dock = session.dock.as_mut().unwrap();
+    let scope = dockspace::CloseScope::Root(RootId::const_new::<1>());
+    dock.request_close_scope(scope).unwrap();
+    let plan = dock.pending_closes.pop().unwrap();
+    assert_eq!(plan.pending_items.len(), 2);
+    dock.resolve_close_plan(plan.request_id, CloseDecision::Defer);
+    assert!(dock.dock.has_pending_closes());
+    dock.resolve_close_plan(plan.request_id, CloseDecision::Cancel);
+    assert!(!dock.dock.has_pending_closes());
+    assert!(dock.closing.is_empty());
+    assert_eq!(dock.open_surfaces(), [DOCUMENT, INACTIVE, FLOATING]);
+
+    dock.request_close_scope(scope).unwrap();
+    let plan = dock.pending_closes.pop().unwrap();
+    assert_eq!(plan.pending_items.len(), 2);
+    dock.resolve_close_plan(plan.request_id, CloseDecision::Allow);
+    assert!(!dock.dock.has_pending_closes());
+    assert_eq!(dock.closing, [DOCUMENT, INACTIVE].into_iter().collect());
+    assert_eq!(dock.open_surfaces(), [FLOATING]);
+}
+
+#[test]
+fn floating_a_pane_releases_an_invalidated_deferred_group_close() {
+    #[derive(Debug)]
+    struct NoWindows;
+
+    impl ActiveEventLoop for NoWindows {
+        fn create_proxy(&self) -> winit::event_loop::EventLoopProxy {
+            unreachable!()
+        }
+        fn create_window(
+            &self,
+            _: WindowAttributes,
+        ) -> Result<Box<dyn winit::window::Window>, winit::error::CreateWindowError> {
+            unreachable!()
+        }
+        fn create_custom_cursor(
+            &self,
+            _: winit::cursor::CustomCursorSource,
+        ) -> Result<winit::cursor::CustomCursor, winit::error::CustomCursorError> {
+            unreachable!()
+        }
+        fn available_monitors(&self) -> Box<dyn Iterator<Item = winit::monitor::MonitorHandle>> {
+            unreachable!()
+        }
+        fn primary_monitor(&self) -> Option<winit::monitor::MonitorHandle> {
+            unreachable!()
+        }
+        fn listen_device_events(&self, _: winit::event_loop::DeviceEvents) {
+            unreachable!()
+        }
+        fn system_theme(&self) -> Option<winit::window::Theme> {
+            unreachable!()
+        }
+        fn set_control_flow(&self, _: ControlFlow) {
+            unreachable!()
+        }
+        fn control_flow(&self) -> ControlFlow {
+            unreachable!()
+        }
+        fn exit(&self) {
+            unreachable!()
+        }
+        fn exiting(&self) -> bool {
+            unreachable!()
+        }
+        fn owned_display_handle(&self) -> winit::event_loop::OwnedDisplayHandle {
+            unreachable!()
+        }
+        fn rwh_06_handle(&self) -> &dyn raw_window_handle::HasDisplayHandle {
+            unreachable!()
+        }
+    }
+
+    #[derive(Default)]
+    struct App(Vec<ClosePlan>);
+    impl HostApp for App {
+        fn on_close(&mut self, plan: &ClosePlan, reason: CloseReason) -> CloseDecision {
+            assert_eq!(reason, CloseReason::Window);
+            self.0.push(plan.clone());
+            CloseDecision::Defer
+        }
+    }
+
+    let mut session = HostSession::new_with_fonts(
+        HostConfig::default(),
+        surface(),
+        crate::FontPolicy::BundledOnly,
+    );
+    layout(&mut session);
+    let mut driver = Driver::new(session, App::default());
+    driver
+        .session
+        .dock
+        .as_mut()
+        .unwrap()
+        .request_close_scope(dockspace::CloseScope::Root(RootId::const_new::<1>()))
+        .unwrap();
+    driver.approve_dock_closes(&NoWindows).unwrap();
+    let stale = driver.app.0[0].clone();
+    assert_eq!(stale.surfaces(), [DOCUMENT, INACTIVE]);
+
+    let dock = driver.session.dock.as_mut().unwrap();
+    dock.float(INACTIVE).unwrap();
+    assert!(!dock.dock.has_pending_closes());
+    driver.close_tab(&NoWindows, DOCUMENT).unwrap();
+    let [_, fresh] = driver.app.0.as_slice() else {
+        panic!("the remaining pane must get a new close plan");
+    };
+    assert_eq!(fresh.surfaces(), [DOCUMENT]);
+    let fresh = fresh.clone();
+    assert_eq!(driver.session.deferred_pane_close.len(), 1);
+
+    driver.close(&NoWindows, stale, CloseDecision::Allow);
+    let dock = driver.session.dock.as_ref().unwrap();
+    assert_eq!(dock.open_surfaces(), [DOCUMENT, FLOATING, INACTIVE]);
+    assert!(dock.closing.is_empty());
+    assert!(dock.dock.has_pending_closes());
+
+    driver.close(&NoWindows, fresh, CloseDecision::Allow);
+    let dock = driver.session.dock.as_ref().unwrap();
+    assert_eq!(dock.open_surfaces(), [FLOATING, INACTIVE]);
+    assert_eq!(dock.closing, [DOCUMENT].into_iter().collect());
+    assert!(driver.session.deferred_pane_close.is_empty());
+    assert!(!dock.dock.has_pending_closes());
 }
 
 #[test]
@@ -433,10 +574,10 @@ impl Driver<()> {
         }
         let layout = DockLayout::new([DOCUMENT, INACTIVE, FLOATING].map(|surface| {
             DockSurface::new(
-                DockSurfaceId::new(surface.0),
+                DockSurfaceId::try_new(surface.0).unwrap(),
                 DockRoot::new(
-                    RootId::new(surface.0),
-                    DockNode::pane(ItemId::new(surface.0)),
+                    RootId::try_new(surface.0).unwrap(),
+                    DockNode::pane(ItemId::try_new(surface.0).unwrap()),
                 ),
             )
         }))

@@ -122,6 +122,7 @@ struct Build<'a> {
     loop_dags: Vec<LoopRead>,
     ports: BTreeMap<(usize, u16), super::ports::Read>,
     controller_scopes: BTreeMap<usize, usize>,
+    slot_theme_roots: BTreeMap<usize, SlotThemeRoot>,
     public_parts: BTreeMap<(usize, u32), SmallVec<[usize; 1]>>,
     settled_branches: BTreeMap<(u64, usize), u32>,
     edit_pins: Option<&'a EditPins>,
@@ -278,6 +279,12 @@ struct Projection {
 }
 
 #[derive(Clone, Copy)]
+struct SlotThemeRoot {
+    first: usize,
+    parent: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
 struct Actual {
     value: Binding,
     flags: u16,
@@ -386,6 +393,7 @@ impl MountedBundle {
             loop_dags: Vec::new(),
             ports: BTreeMap::new(),
             controller_scopes: BTreeMap::new(),
+            slot_theme_roots: BTreeMap::new(),
             public_parts: BTreeMap::new(),
             settled_branches: BTreeMap::new(),
             edit_pins: previous.and_then(|(_, reconcile)| reconcile.edit_pins),
@@ -551,6 +559,7 @@ impl Build<'_> {
         self.branches.clear();
         self.loop_dags.clear();
         self.controller_scopes.clear();
+        self.slot_theme_roots.clear();
         self.public_parts.clear();
         Ok(())
     }
@@ -1169,7 +1178,7 @@ impl Build<'_> {
                 instance: caller,
                 caller: self.mount.instances[caller].caller,
                 projection: Some(Projection { identity, repeated }),
-                theme_parent: self.mount.instances[callee.state_scope].theme_parent,
+                theme_parent: self.slot_theme_parent(callee.state_scope, site.parent),
                 ..site.clone()
             };
             let caller_owner = self.owner(&caller_site)?;
@@ -1261,6 +1270,20 @@ impl Build<'_> {
             site: site.clone(),
             handle_provide: true,
         }))
+    }
+
+    fn slot_theme_parent(&self, callee: usize, parent: Option<usize>) -> Option<usize> {
+        // A call-site directive lives on the retained root. An entry that
+        // delegates its root also uses that retained node as its surface scope.
+        // Select the root of this branch so sibling roots keep independent themes.
+        let root = self.slot_theme_roots.get(&callee).and_then(|call| {
+            let nodes = &self.mount.nodes;
+            std::iter::successors(parent, |&index| nodes[index].parent)
+                .take_while(|&index| index >= call.first)
+                .find(|&index| nodes[index].parent == call.parent)
+                .filter(|&index| nodes[index].theme_scope.is_some())
+        });
+        root.or(self.mount.instances[callee].theme_parent)
     }
 
     fn project_instance(
@@ -1414,6 +1437,7 @@ impl Build<'_> {
         let before = self.mount.nodes.len();
         let caller = (site.instance, index);
         let mut root_directives = site.root_directives.clone();
+        let inherited_directives = root_directives.len();
         root_directives.extend(owner.children(index).filter_map(|(index, record)| {
             (record.tag == rom::DIRECTIVE_ATTACHMENT
                 && matches!(
@@ -1433,6 +1457,11 @@ impl Build<'_> {
                 ))
             .then_some((site.instance, index))
         }));
+        let projects_theme = root_directives[inherited_directives..]
+            .iter()
+            .any(|&(_, index)| {
+                self.mount.bundle.string(owner.records[index].symbol) == Some("theme")
+            });
         let projects_directives = !root_directives.is_empty();
         let ports = super::ports::decode(self.mount, callee, ports)?;
         let instance = self.instance(
@@ -1442,6 +1471,15 @@ impl Build<'_> {
             site.projection.map(|projection| projection.identity),
             &[],
         )?;
+        if projects_theme || site.parent.is_none() {
+            self.slot_theme_roots.insert(
+                instance,
+                SlotThemeRoot {
+                    first: before,
+                    parent: site.parent,
+                },
+            );
+        }
         for port in ports {
             if self
                 .ports

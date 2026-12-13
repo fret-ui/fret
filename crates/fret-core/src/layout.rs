@@ -922,7 +922,12 @@ impl StyleColumns {
 
     fn axis_sizing(&self, id: NodeId, query: ContainerQueryLayout) -> [Option<AxisSizing>; 2] {
         let axes = self.sizing.get(id);
-        let axes = [query.w.or(axes[0]), query.h.or(axes[1])];
+        let control_width = self
+            .control_widths
+            .get(id)
+            .copied()
+            .map(AxisSizing::Percent);
+        let axes = [control_width.or(query.w).or(axes[0]), query.h.or(axes[1])];
         if self.flags[id].topology.is_none() && axes == [None; 2] {
             return axes;
         }

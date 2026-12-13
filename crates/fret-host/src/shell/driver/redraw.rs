@@ -199,6 +199,7 @@ fn compose_dock<A: HostApp>(
                 text,
                 titles: &mut titles,
                 strips: surface.strips(),
+                floating: &surface.layout().contained,
                 scale: mapping.scale(),
                 palette,
                 pane: |pane: fret_dockspace::PanePlacement,
@@ -1651,7 +1652,7 @@ impl<A: HostApp> Driver<A> {
             return Ok(());
         };
         let dock = self.session.dock.as_mut().ok_or(HostError::Dock)?;
-        dock.commit_presentation(solved.clone(), mapping);
+        dock.commit_presentation(solved.clone(), mapping)?;
         let closing: Vec<_> = dock.closing.iter().copied().collect();
         let Some(window) = live_window(&mut self.session.windows, id) else {
             return Ok(());
@@ -1672,9 +1673,10 @@ impl<A: HostApp> Driver<A> {
                 && let Some(dock) = &mut self.session.dock
                 && dock.closing.contains(&surface)
             {
-                let item = dock.item(surface);
-                dock.titles
-                    .remove(&mut self.session.text, dockspace::TabKey::Item(item));
+                if let Some(item) = dock.bound_item(surface) {
+                    dock.titles
+                        .remove(&mut self.session.text, dockspace::TabKey::Item(item));
+                }
                 self.destroy_surface(event_loop, surface);
                 if !self.session.surfaces.contains_key(&surface)
                     && let Some(dock) = &mut self.session.dock

@@ -1683,6 +1683,18 @@ impl UiTree {
         let _ = self.write_style(id, style, false);
     }
 
+    /// Projects a controller-owned fraction of the available width onto a live part.
+    /// Finite fractions are clamped to `0..=1`. `None` restores authored sizing.
+    pub fn set_control_width_fraction(&mut self, id: NodeId, fraction: Option<f32>) {
+        let width = fraction
+            .filter(|fraction| fraction.is_finite())
+            .map(|fraction| fraction.clamp(0.0, 1.0) * 100.0);
+        if self.links.contains_key(id) && update_sparse(&mut self.styles.control_widths, id, width)
+        {
+            self.invalidate(id, STYLE_LAYOUT, InvalidationCause::Property);
+        }
+    }
+
     fn set_paint_property(
         &mut self,
         id: NodeId,

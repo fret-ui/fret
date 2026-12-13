@@ -414,12 +414,24 @@ impl FallbackStack<'_> {
         let emoji = FontFamilyName::Generic(GenericFamily::Emoji);
         let general = self.general.iter().map(|name| FontFamilyName::named(name));
         let regional = self.regional.iter().map(|name| FontFamilyName::named(name));
+        let is_ui_generic = |name: &FontFamilyName<'_>| {
+            matches!(
+                name,
+                FontFamilyName::Generic(
+                    GenericFamily::SansSerif | GenericFamily::SystemUi | GenericFamily::UiSansSerif
+                )
+            )
+        };
         if let Some(span) = span {
             let mut families: SmallVec<_> = parse_families(span).collect();
             if route == Route::Emoji {
                 families.push(emoji);
             } else if route == Route::Cjk {
-                families.extend(regional);
+                let slot = families
+                    .iter()
+                    .position(is_ui_generic)
+                    .unwrap_or(families.len());
+                families.insert_many(slot, regional);
             }
             families.extend(general);
             return families;
@@ -427,16 +439,7 @@ impl FallbackStack<'_> {
         let authored: SmallVec<[_; 4]> = parse_families(self.authored).collect();
         let general_slot = authored
             .iter()
-            .position(|name| {
-                matches!(
-                    name,
-                    FontFamilyName::Generic(
-                        GenericFamily::SansSerif
-                            | GenericFamily::SystemUi
-                            | GenericFamily::UiSansSerif
-                    )
-                )
-            })
+            .position(is_ui_generic)
             .unwrap_or(authored.len());
         let mut families = SmallVec::new();
         if route == Route::Emoji {

@@ -21,7 +21,7 @@ use super::super::docking::{
     },
 };
 use super::super::window::{WindowOptions, live_window, native_drop_target, window_attributes};
-use super::super::{HostApp, HostError, HostSession};
+use super::super::{HostApp, HostCommand, HostError, HostSession};
 use super::Driver;
 use crate::{HostWindowId, SurfaceId};
 
@@ -35,7 +35,7 @@ impl<A: HostApp> Driver<A> {
                 event_loop,
                 surface.id,
                 surface.viewport_placement,
-                None,
+                surface.main.as_ref().and_then(|root| root.title.as_deref()),
                 false,
             ) {
                 self.recover_dock_window(event_loop, surface.id, error);
@@ -110,6 +110,7 @@ impl<A: HostApp> Driver<A> {
         let mut config = host.config.clone();
         config.title = title
             .or_else(|| self.app.pane_title(surface))
+            .filter(|title| !title.contains('\0'))
             .unwrap_or(&host.config.title)
             .into();
         config.position = None;
@@ -167,7 +168,7 @@ impl<A: HostApp> Driver<A> {
         if dock.native.route_is_live(id) {
             return Ok(false);
         }
-        let item = dock.item(surface);
+        let item = dock.bound_item(surface).ok_or(HostError::Dock)?;
         let Some(binding) = dock.native.windows.get_mut(&id) else {
             return Err(HostError::Dock);
         };
@@ -374,8 +375,8 @@ impl<A: HostApp> Driver<A> {
                             })
                             .collect();
                         for (_, pending) in stale {
-                            let _ = dock.resolve_close(
-                                &pending.upstream,
+                            dock.resolve_close_plan(
+                                pending.upstream.request_id,
                                 super::super::CloseDecision::Cancel,
                             );
                         }
@@ -468,6 +469,25 @@ impl<A: HostApp> Driver<A> {
                                 window.window.set_maximized(true);
                             }
                         }
+                    }
+                }
+                DockEffect::UpdateSurfaceTitle { surface, title } => {
+                    let Some((id, binding)) = self.session.dock.as_ref().and_then(|dock| {
+                        let id = dock.native.window(surface)?;
+                        Some((id, dock.native.binding(id)?))
+                    }) else {
+                        continue;
+                    };
+                    let title = title.unwrap_or_else(|| {
+                        self.app
+                            .pane_title(binding.pane.0)
+                            .unwrap_or(&self.session.config.title)
+                            .to_owned()
+                    });
+                    if let Err(error) =
+                        self.command(event_loop, HostCommand::SetTitle { window: id, title })
+                    {
+                        self.app.on_error(id, &error.to_string());
                     }
                 }
                 DockEffect::SetSurfaceVisible { surface, visible } => {

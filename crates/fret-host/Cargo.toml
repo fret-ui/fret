@@ -71,9 +71,9 @@ unicode-segmentation = "1"
 accesskit = { workspace = true }
 accesskit_xplat = "0.2.2"
 arboard = { version = "3.7", features = ["wayland-data-control"] }
-dockspace = { version = "0.3.0", default-features = false, features = ["serde"] }
+dockspace = { version = "0.4.1", default-features = false, features = ["serde"] }
 fontique = { version = "0.14", default-features = false, features = ["std"], optional = true }
-fonttide = { version = "0.2.0", default-features = false, features = ["platform-query"], optional = true }
+fonttide = { version = "0.3.0", default-features = false, features = ["platform-query"], optional = true }
 fret-devtools = { workspace = true, optional = true }
 fret-dockspace = { version = "0.2.0", path = "../../kits/fret-dockspace" }
 fret-wgpu = { workspace = true, optional = true }

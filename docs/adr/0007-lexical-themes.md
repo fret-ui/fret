@@ -18,7 +18,10 @@ lexical context. When applied themes define the same schema, the rightmost
 entry wins.
 
 Projected slot content keeps caller scope and slot fallback keeps declaration
-scope. `@portal` changes the overlay's layout parent. Theme, direction, and
+scope. An `@theme` on a component call applies to its fills through the retained
+root. When a mount entry delegates a root to another component, that root's
+theme also scopes the entry's fills on that branch. `@portal` changes the
+overlay's layout parent. Theme, direction, and
 context follow lexical ownership through that move, and typography resets to
 the nearest scope's captured `theme_baseline`. [Language specification](../fret-language-spec.md)
 

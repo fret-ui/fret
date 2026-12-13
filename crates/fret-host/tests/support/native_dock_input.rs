@@ -35,7 +35,7 @@ fn pane() -> HostedSurface {
 }
 
 fn session(config: HostConfig) -> HostSession {
-    let [left, tab, right] = [LEFT, TAB, RIGHT].map(|id| ItemId::new(id.0));
+    let [left, tab, right] = [LEFT, TAB, RIGHT].map(|id| ItemId::try_new(id.0).unwrap());
     let mut host = HostSession::new_with_fonts(config, pane(), crate::FontPolicy::BundledOnly);
     for id in [TAB, RIGHT] {
         assert!(host.add_tab(id, pane(), KeepLifecycle::Keep));
@@ -54,7 +54,7 @@ fn present(host: &mut HostSession, mapping: SurfaceMapping) {
     let solved = dock
         .prepare(&(), &mut host.text, mapping.logical_size(), mapping.scale())
         .unwrap();
-    dock.commit_presentation(solved, mapping);
+    dock.commit_presentation(solved, mapping).unwrap();
 }
 
 fn pane_point(host: &HostSession, surface: SurfaceId) -> [f32; 2] {
@@ -81,7 +81,10 @@ impl Change {
     fn apply(self, dock: &mut DockContainer) {
         match self {
             Self::TabSwitch => dock.show(TAB).unwrap(),
-            Self::PaneClose => assert!(dock.dock.remove_item(dock.item(LEFT)).unwrap()),
+            Self::PaneClose => {
+                let item = dock.bound_item(LEFT).unwrap();
+                assert!(dock.dock.remove_item(item).unwrap());
+            }
             Self::Float => dock.float(LEFT).unwrap(),
         }
     }

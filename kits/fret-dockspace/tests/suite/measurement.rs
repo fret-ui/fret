@@ -17,7 +17,7 @@ fn title_style_font_revision_and_scale_reshape_the_same_node() {
     );
     text.track_reshapes(8);
     let mut nodes = TabTextNodes::new();
-    let item = ItemId::new(1);
+    let item = ItemId::const_new::<1>();
     let member = TabMemberInfo {
         key: TabKey::Item(item),
         item: Some(item),

@@ -672,7 +672,7 @@ impl crate::session::driver::Driver<()> {
         assert!(session.add_tab(RECEIVER, receiver, KeepLifecycle::Keep));
         let split = DockNode::equal_split(
             Axis::Horizontal,
-            [ORIGIN, RECEIVER].map(|surface| DockNode::pane(ItemId::new(surface.0))),
+            [ORIGIN, RECEIVER].map(|surface| DockNode::pane(ItemId::try_new(surface.0).unwrap())),
         )
         .unwrap();
         session.set_dockspace(DockLayout::single(split)).unwrap();
@@ -861,7 +861,7 @@ impl crate::session::driver::Driver<()> {
                 self.tab_point = frame
                     .tabs()
                     .iter()
-                    .find(|tab| tab.item == Some(ItemId::new(ORIGIN.0)))
+                    .find(|tab| tab.item == Some(ItemId::try_new(ORIGIN.0).unwrap()))
                     .map(|tab| [tab.bounds.x + 8.0, tab.bounds.y + tab.bounds.height * 0.5]);
             }
 
@@ -914,8 +914,8 @@ impl crate::session::driver::Driver<()> {
         assert!(session.add_tab(RECEIVER, surface(), KeepLifecycle::Keep));
         session
             .set_dockspace(DockLayout::single(DockNode::tabs([
-                ItemId::new(ORIGIN.0),
-                ItemId::new(RECEIVER.0),
+                ItemId::try_new(ORIGIN.0).unwrap(),
+                ItemId::try_new(RECEIVER.0).unwrap(),
             ])))
             .unwrap();
         let mut driver = Driver::open_native_test_window(session, App::default(), events, proxy);

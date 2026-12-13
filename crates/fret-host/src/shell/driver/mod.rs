@@ -921,10 +921,22 @@ impl<A: HostApp> Driver<A> {
         Ok(())
     }
 
+    fn prune_stale_pane_closes(&mut self) {
+        let dock = self.session.dock.as_ref();
+        self.session.deferred_pane_close.retain(|_, pending| {
+            pending
+                .upstream
+                .pending_items
+                .iter()
+                .any(|entry| dock.is_some_and(|dock| dock.dock.is_close_token_valid(entry.token)))
+        });
+    }
+
     pub(super) fn approve_dock_closes(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
     ) -> Result<(), HostError> {
+        self.prune_stale_pane_closes();
         let Some(dock) = &mut self.session.dock else {
             return Ok(());
         };
@@ -968,7 +980,7 @@ impl<A: HostApp> Driver<A> {
             plans.push((plan, surfaces));
         }
         for duplicate in duplicate_plans {
-            let _ = dock.resolve_close(&duplicate, CloseDecision::Cancel);
+            dock.resolve_close_plan(duplicate.request_id, CloseDecision::Cancel);
         }
         for (upstream, surfaces) in plans {
             let window = surfaces
@@ -1053,20 +1065,14 @@ impl<A: HostApp> Driver<A> {
             return;
         }
         let PaneClose {
-            plan,
-            upstream,
-            decision,
+            upstream, decision, ..
         } = pending.remove();
         let previous = host.active_document_context();
         if let Some(dock) = &mut host.dock {
-            match dock.resolve_close(&upstream, decision) {
-                Ok(()) => {
-                    self.run_dock_effects(event_loop, Vec::new());
-                    self.publish_document_change(previous);
-                    self.request_dock_redraw();
-                }
-                Err(error) => self.app.on_error(plan.window, &error.to_string()),
-            }
+            dock.resolve_close_plan(upstream.request_id, decision);
+            self.run_dock_effects(event_loop, Vec::new());
+            self.publish_document_change(previous);
+            self.request_dock_redraw();
         }
     }
 
@@ -1202,6 +1208,7 @@ impl<A: HostApp> Driver<A> {
             .and_then(|dock| dock.native.binding(id))
         {
             let scope = dockspace::CloseScope::Surface(binding.surface);
+            self.prune_stale_pane_closes();
             if self
                 .session
                 .deferred_pane_close

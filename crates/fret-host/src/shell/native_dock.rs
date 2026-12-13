@@ -508,7 +508,7 @@ mod tests {
         let binding = native
             .windows
             .entry(host)
-            .or_insert_with(|| DockWindowBinding::staging(SurfaceId::new(2), painted));
+            .or_insert_with(|| DockWindowBinding::staging(SurfaceId::const_new::<2>(), painted));
         assert!(!binding.admit((surface, UiTree::new().id(), root)));
         assert!(!native.route_is_live(host));
         let binding = native.windows.get_mut(&host).unwrap();

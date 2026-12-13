@@ -626,8 +626,8 @@ impl crate::session::driver::Driver<()> {
         assert!(session.add_tab(OTHER, editor().0, KeepLifecycle::Keep));
         session
             .set_dockspace(DockLayout::single(DockNode::tabs([
-                ItemId::new(DOCUMENT.0),
-                ItemId::new(OTHER.0),
+                ItemId::try_new(DOCUMENT.0).unwrap(),
+                ItemId::try_new(OTHER.0).unwrap(),
             ])))
             .unwrap();
         let mut driver = Driver::open_native_test_window(session, App, events, proxy);
