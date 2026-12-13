@@ -14,6 +14,7 @@ on:
 # MUST stay 100% identical to `.github/workflows/update-caches.yml` so read-only
 # Tier-1 cache restores hit Cargo fingerprints without recompiling third-party deps.
 env:
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
@@ -26,14 +27,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Stage 0: Run fast static checks before building the sandbox WASM input probe.
+  # Stage 0: Fast static checks shared by all build jobs.
   preflight:
     name: Preflight (Fmt, Boundaries, Metadata & Site)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
       code_changed: ${{ steps.changes.outputs.code_changed }}
-      wasm_bindgen_version: ${{ steps.wbg.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -42,40 +42,19 @@ jobs:
 
       - name: Detect whether Rust / registry / build inputs changed
         id: changes
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "code_changed=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          base_ref="${{ github.base_ref }}"
-          git fetch --no-tags --depth=1 origin "$base_ref" || true
-          changed=$(git diff --name-only "origin/${base_ref}...HEAD" || true)
-          echo "Changed files:"
-          echo "$changed"
-          if [ -z "$changed" ]; then
-            echo "code_changed=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # Skip heavy 3-OS Rust/GPU builds only when every touched file is strictly docs/static-site/markdown.
-          # WASM sources and authored site demos require the Rust checks.
-          if echo "$changed" | grep -qE '^site/(wasm-demos/|demos/.*\.fret$)' || echo "$changed" | grep -qvE '^(docs/|site/|README\.md$|CHANGELOG\.md$|LICENSE-|\.github/workflows/pages\.yml$)'; then
-            echo "code_changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Docs/site-only PR detected: skipping heavy Rust & GPU jobs."
-            echo "code_changed=false" >> "$GITHUB_OUTPUT"
-          fi
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 tools/check_ci_changes.py
 
       - uses: ./.github/actions/install-rust
         with:
           components: rustfmt
-          target: ${{ steps.changes.outputs.code_changed == 'true' && 'wasm32-unknown-unknown' || '' }}
 
       - name: Check formatting (workspaces, bridges, examples & tools)
         run: |
           cargo fmt --all -- --check
           cargo fmt --manifest-path kits/Cargo.toml --all -- --check
+          cargo fmt --manifest-path kits/fret-timeline/tests/offscreen/Cargo.toml --all -- --check
           cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check
           cargo fmt --manifest-path bridges/fret-bevy/Cargo.toml --all -- --check
           cargo fmt --manifest-path ffi/fret-ffi/Cargo.toml --all -- --check
@@ -87,11 +66,10 @@ jobs:
 
       - name: Check crate boundaries, manifests and budgets
         run: |
-          cargo metadata --locked --format-version 1 > /dev/null
-          cargo metadata --locked --manifest-path kits/Cargo.toml --format-version 1 > /dev/null
-          cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 > /dev/null
           python3 tools/check_boundaries.py
           python3 -m unittest tools/test_check_boundaries.py
+          python3 -m unittest tools/test_check_package.py
+          python3 -m unittest tools/test_check_ci_changes.py
 
       - name: Verify VS Code extension, CLDR data, docs links & static site assembly
         run: |
@@ -102,55 +80,6 @@ jobs:
           python3 tools/check_docs.py
           python3 site/build_site.py --out "${RUNNER_TEMP}/site-preflight"
           python3 site/verify_site.py --dist "${RUNNER_TEMP}/site-preflight"
-
-      - uses: ./.github/actions/restore-cargo-cache
-        if: steps.changes.outputs.code_changed == 'true'
-        with:
-          toolchain: stable
-          target: wasm32-unknown-unknown
-          workspaces: root-kits
-
-      - name: Read pinned wasm-bindgen version from lockfiles
-        id: wbg
-        if: steps.changes.outputs.code_changed == 'true'
-        run: |
-          version=$(python3 - <<'PY'
-          import re
-          from pathlib import Path
-
-          versions = {}
-          for lockfile in ("Cargo.lock", "site/wasm-demos/Cargo.lock"):
-              match = re.findall(
-                  r'^\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([0-9]+\.[0-9]+\.[0-9]+)"$',
-                  Path(lockfile).read_text(encoding="utf-8"),
-                  re.MULTILINE,
-              )
-              if len(match) != 1:
-                  raise SystemExit(f"Expected one wasm-bindgen version in {lockfile}")
-              versions[lockfile] = match[0]
-          if len(set(versions.values())) != 1:
-              raise SystemExit(f"wasm-bindgen versions differ: {versions}")
-          print(versions["Cargo.lock"])
-          PY
-          )
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-
-      - name: Install prebuilt wasm-bindgen-cli
-        if: steps.changes.outputs.code_changed == 'true'
-        uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-bindgen-cli@${{ steps.wbg.outputs.version }}
-
-      - name: Test sandbox gamepad and keyboard input
-        if: steps.changes.outputs.code_changed == 'true'
-        env:
-          FRET_SANDBOX_WASM_DIR: ${{ runner.temp }}/sandbox-gamepad
-        run: |
-          cargo build --release --locked --target wasm32-unknown-unknown -p fret-wgpu --example embedded_3d_sandbox
-          wasm-bindgen --target web --out-dir "$FRET_SANDBOX_WASM_DIR" \
-            target/wasm32-unknown-unknown/release/examples/embedded_3d_sandbox.wasm
-          printf '%s\n' '{"type":"module"}' > "$FRET_SANDBOX_WASM_DIR/package.json"
-          node --test examples/embedded_3d_sandbox_gamepad.test.mjs
 
   # Stage 1A: Clippy, Rustdoc & stdio LSP contract (Ubuntu, read-only Tier-1 cache)
   lint-and-docs:
@@ -165,10 +94,6 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/restore-cargo-cache
-        with:
-          toolchain: stable
-          target: native
-          workspaces: all
 
       - uses: ./.github/actions/install-rust
         with:
@@ -193,8 +118,6 @@ jobs:
           cargo check --locked -p fret-host --no-default-features
 
       - name: Check standalone bridges and tools
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           cargo clippy --locked --manifest-path ffi/fret-ffi/Cargo.toml --all-targets -- -D warnings
           cargo clippy --locked --manifest-path bridges/fret-bevy/Cargo.toml --all-targets -- -D warnings
@@ -214,7 +137,7 @@ jobs:
     needs: preflight
     if: needs.preflight.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
         with:
@@ -222,9 +145,7 @@ jobs:
 
       - uses: ./.github/actions/restore-cargo-cache
         with:
-          toolchain: stable
           target: wasm32-unknown-unknown
-          workspaces: root-kits
 
       - uses: ./.github/actions/install-rust
         with:
@@ -239,15 +160,49 @@ jobs:
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-game --features graph
 
       - name: Check all web player targets
-        run: cargo check --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --all-targets --target-dir "${RUNNER_TEMP}/wasm-e2e-target"
+        run: cargo check --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --all-targets
 
-      - name: Install prebuilt wasm-bindgen-cli
-        uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-bindgen-cli@${{ needs.preflight.outputs.wasm_bindgen_version }}
+      - uses: ./.github/actions/install-wasm-tools
 
       - name: Run real headless browser WASM E2E
-        run: python3 tools/verify_wasm_browser.py --target-dir "${RUNNER_TEMP}/wasm-e2e-target"
+        run: python3 tools/verify_wasm_browser.py --target-dir "$CARGO_TARGET_DIR"
+
+  wasm-sandbox:
+    name: Release WASM Budgets & Sandbox Input
+    needs: preflight
+    if: needs.preflight.outputs.code_changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/restore-cargo-cache
+        with:
+          target: wasm32-unknown-unknown
+
+      - uses: ./.github/actions/install-rust
+        with:
+          target: wasm32-unknown-unknown
+
+      - uses: ./.github/actions/install-wasm-tools
+        with:
+          site-build: 'true'
+
+      - name: Build and verify deployable WASM demos and their gzip budgets
+        run: |
+          python3 site/build_site.py --out "$RUNNER_TEMP/site-wasm" --with-wasm
+          python3 site/verify_site.py --dist "$RUNNER_TEMP/site-wasm" --require-wasm
+
+      - name: Test sandbox gamepad and keyboard input
+        env:
+          FRET_SANDBOX_WASM_DIR: ${{ runner.temp }}/sandbox-gamepad
+        run: |
+          mkdir -p "$FRET_SANDBOX_WASM_DIR"
+          cp "$RUNNER_TEMP/site-wasm/demos/sandbox/pkg/"{embedded_3d_sandbox.js,embedded_3d_sandbox_bg.wasm} "$FRET_SANDBOX_WASM_DIR/"
+          printf '%s\n' '{"type":"module"}' > "$FRET_SANDBOX_WASM_DIR/package.json"
+          node --test examples/embedded_3d_sandbox_gamepad.test.mjs
 
   # Stage 1C: 3-OS Test Matrix powered by prebuilt cargo-nextest + read-only Tier-1 caches
   # (MSRV is unified with pinned stable Rust 1.100.0; `fret-host` native & `fret-dockspace` wasm32 are verified in `test` and `wasm`.)
@@ -270,10 +225,6 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/restore-cargo-cache
-        with:
-          toolchain: stable
-          target: native
-          workspaces: all
 
       - uses: ./.github/actions/install-rust
 
@@ -299,31 +250,55 @@ jobs:
         env:
           FRET_GOLDEN_ARTIFACT_DIR: ${{ runner.temp }}/fret-golden-artifacts
         run: |
-          cargo nextest run --locked --manifest-path kits/Cargo.toml -p fret-datetime -p fret-dockspace -p fret-game -p fret-graph -p fret-table -p fret-timeline -p fret-grid -p fret-derive -p fret-bindgen -p fret-cli -p fret-fluent -p fret-lsp -p fret-tooling -p fret-ui-assets -p fret-test
+          cargo nextest run --locked --manifest-path kits/Cargo.toml --workspace
+          cargo nextest run --locked --manifest-path kits/Cargo.toml -p fret-game -p fret-ui-assets --features fret-game/graph,fret-ui-assets/app-core
           cargo nextest run --locked --manifest-path kits/Cargo.toml -p fret-test --features stateful --test stateful_t1
           cargo test --locked --doc --manifest-path kits/Cargo.toml --workspace
+
+      - uses: ./.github/actions/prepare-timeline-offscreen
+
+      - name: Test timeline offscreen pixels
+        run: cargo nextest run --manifest-path kits/fret-timeline/tests/offscreen/Cargo.toml --test pixels
 
       - name: Replay parser, sandbox & stateful fuzz corpus
         run: cargo test --manifest-path fuzz/Cargo.toml --locked --test corpus
 
-      - name: Test the Bevy bridge and settings starter, and check egui coexistence
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      - name: Check standalone Bevy targets and test Bevy, settings and egui consumers
         run: |
+          cargo check --manifest-path bridges/fret-bevy/Cargo.toml --locked --all-targets
           cargo test --locked --manifest-path bridges/fret-bevy/Cargo.toml
           cargo test --locked --manifest-path examples/settings-starter/Cargo.toml --no-default-features --features backend-cpu
           cargo check --locked --manifest-path examples/egui-coexistence/Cargo.toml
 
       - name: Test the C ABI
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
-        run: cargo test --locked --manifest-path ffi/fret-ffi/Cargo.toml
+        run: |
+          cargo test --locked --manifest-path ffi/fret-ffi/Cargo.toml
+          cargo build --locked --manifest-path ffi/fret-ffi/Cargo.toml --lib
 
-      - name: Check C99 and C++20 headers
+      - name: Check the C99 header and run the linked C++20 smoke test (Unix)
         if: runner.os != 'Windows'
         run: |
           cc -std=c99 -fsyntax-only -Wall -Wextra -Werror ffi/fret-ffi/include/fret.h
-          c++ -std=c++20 -fsyntax-only -Wall -Wextra -Werror -I ffi/fret-ffi/include ffi/fret-ffi/tests/cpp_smoke.cpp
+          lib_dir="$CARGO_TARGET_DIR/debug"
+          c++ -std=c++20 -Wall -Wextra -Werror -I ffi/fret-ffi/include ffi/fret-ffi/tests/cpp_smoke.cpp \
+            -L "$lib_dir" -lfret_ffi -Wl,-rpath,"$lib_dir" -o "$RUNNER_TEMP/cpp_smoke"
+          "$RUNNER_TEMP/cpp_smoke"
+
+      - name: Run the linked C++20 smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio with MSVC is required for the C++ smoke test' }
+          Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          $libDir = Join-Path $env:CARGO_TARGET_DIR 'debug'
+          $smoke = Join-Path $env:RUNNER_TEMP 'cpp_smoke.exe'
+          cl.exe /nologo /std:c++20 /EHsc /W4 /WX /I ffi/fret-ffi/include "/Fo$env:RUNNER_TEMP/cpp_smoke.obj" "/Fe$smoke" ffi/fret-ffi/tests/cpp_smoke.cpp /link "$libDir/fret_ffi.dll.lib"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PATH = "$libDir;$env:PATH"
+          & $smoke
 
       - uses: actions/upload-artifact@v7
         if: failure()
@@ -338,17 +313,13 @@ jobs:
     needs: preflight
     if: needs.preflight.outputs.code_changed == 'true'
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - uses: ./.github/actions/restore-cargo-cache
-        with:
-          toolchain: stable
-          target: native
-          workspaces: root-kits
 
       - uses: ./.github/actions/install-rust
 
@@ -379,6 +350,9 @@ jobs:
       - name: Run Phantom GPU preview test
         run: cargo test --locked --manifest-path kits/Cargo.toml -p fret-cli --features gpu --test preview phantom_renders_offscreen_around_the_unavailable_host_render_slot -- --exact
 
+      - name: Run graph Metal rendering and draw-budget tests
+        run: cargo test --locked --manifest-path kits/Cargo.toml -p fret-graph --features gpu-tests --test shader_graph
+
       - name: Run GPU-only Phantom stage and play-in-editor stress tests
         env:
           FRET_GOLDEN_ARTIFACT_DIR: ${{ runner.temp }}/fret-golden-artifacts
@@ -400,17 +374,13 @@ jobs:
     needs: preflight
     if: needs.preflight.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - uses: ./.github/actions/restore-cargo-cache
-        with:
-          toolchain: stable
-          target: native
-          workspaces: root-kits
 
       - uses: ./.github/actions/install-rust
 
@@ -419,12 +389,12 @@ jobs:
       - name: Build workspace and companion archives without compiling them
         id: archives
         run: |
-          cargo package --workspace --locked --no-verify --target-dir target/ci-package \
+          cargo package --workspace --locked --no-verify --target-dir "$CARGO_TARGET_DIR/ci-package" \
             --config 'patch.crates-io.fret-dockspace.path="kits/fret-dockspace"' \
             --config 'patch.crates-io.fret-driver.path="crates/fret-driver"'
           # Core crates and sibling kits are unpublished until release; resolve normalized manifests locally.
-          cargo package --manifest-path kits/Cargo.toml -p fret-datetime -p fret-derive -p fret-dockspace -p fret-fluent -p fret-game -p fret-graph -p fret-timeline -p fret-ui-assets -p fret-bindgen -p fret-cli -p fret-lsp -p fret-table -p fret-grid -p fret-test -p fret-tooling \
-            --locked --no-verify --target-dir target/ci-package-kits \
+          cargo package --manifest-path kits/Cargo.toml --workspace \
+            --locked --no-verify --target-dir "$CARGO_TARGET_DIR/ci-package-kits" \
             --config 'patch.crates-io.fret-base.path="crates/fret-base"' \
             --config 'patch.crates-io.fret-a11y.path="crates/fret-a11y"' \
             --config 'patch.crates-io.fret-compiler.path="crates/fret-compiler"' \
@@ -449,19 +419,17 @@ jobs:
             --config 'patch.crates-io.fret-ui-assets.path="kits/fret-ui-assets"'
 
       - name: Verify workspace archive contents
-        run: |
-          python3 -B -m unittest tools/test_check_package.py
-          python3 tools/check_package.py target/ci-package/package --kits-archive-dir target/ci-package-kits/package
+        run: python3 tools/check_package.py "$CARGO_TARGET_DIR/ci-package/package" --kits-archive-dir "$CARGO_TARGET_DIR/ci-package-kits/package"
 
-      - name: Run packaged LSP lifecycle, builtin and filesystem overlay consumers
+      - name: Check packaged libraries and binaries and run consumer smoke tests
         if: ${{ !cancelled() && steps.archives.outcome == 'success' }}
-        run: python3 -B tools/smoke_packaged_crates.py target/ci-package/package target/ci-package-kits/package --scratch-dir "$RUNNER_TEMP"
+        run: python3 -B tools/smoke_packaged_crates.py "$CARGO_TARGET_DIR/ci-package/package" "$CARGO_TARGET_DIR/ci-package-kits/package" --scratch-dir "$RUNNER_TEMP"
 
   # Stage 2: Single stable required check for GitHub Branch Protection
   # Succeeds cleanly when docs/site-only PRs skip heavy Rust jobs.
   ci-gate:
     name: CI Gate
-    needs: [preflight, lint-and-docs, wasm, test, gpu-goldens, package]
+    needs: [preflight, lint-and-docs, wasm, wasm-sandbox, test, gpu-goldens, package]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

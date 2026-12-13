@@ -19,3 +19,20 @@ wgpu = "30.0.2"
 
 [lints.rust]
 unsafe_code = "forbid"
+
+# Keep dependency optimization aligned with the root workspace.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = 0
+
+[profile.dev.package.taffy]
+opt-level = 3
+
+[profile.dev.package.fret-render]
+opt-level = 1
+
+[profile.dev.package.fret-core]
+opt-level = 1

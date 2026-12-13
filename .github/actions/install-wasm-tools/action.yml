@@ -1,0 +1,54 @@
+name: Install WASM Tools
+description: Install the pinned wasm-bindgen CLI and optionally the site build tools.
+
+inputs:
+  site-build:
+    description: Install wasm-opt and the WebP sprite encoder for building the site.
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Read wasm-bindgen version from both lockfiles
+      id: bindgen
+      shell: bash
+      run: |
+        python3 - <<'PY'
+        import os
+        import re
+        from pathlib import Path
+
+        versions = {}
+        for lockfile in ("Cargo.lock", "site/wasm-demos/Cargo.lock"):
+            matches = re.findall(
+                r'^\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([0-9]+\.[0-9]+\.[0-9]+)"$',
+                Path(lockfile).read_text(encoding="utf-8"),
+                re.MULTILINE,
+            )
+            if len(matches) != 1:
+                raise SystemExit(f"Expected one wasm-bindgen version in {lockfile}")
+            versions[lockfile] = matches[0]
+        if len(set(versions.values())) != 1:
+            raise SystemExit(f"wasm-bindgen versions differ: {versions}")
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print(f"version={versions['Cargo.lock']}", file=output)
+        PY
+
+    - name: Install prebuilt wasm-bindgen-cli
+      uses: taiki-e/install-action@v2
+      with:
+        tool: wasm-bindgen-cli@${{ steps.bindgen.outputs.version }}
+
+    - name: Install prebuilt wasm-opt
+      if: inputs.site-build == 'true'
+      uses: taiki-e/install-action@v2
+      with:
+        tool: wasm-opt
+
+    - name: Install WebP sprite encoder
+      if: inputs.site-build == 'true'
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install --no-install-recommends -y webp

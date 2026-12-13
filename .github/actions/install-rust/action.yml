@@ -51,7 +51,8 @@ runs:
         if [ -n "$TARGET" ]; then
           rustup target add "$TARGET" --toolchain "$toolchain"
         fi
-        rustup override set "$toolchain"
+        export RUSTUP_TOOLCHAIN="$toolchain"
+        echo "RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN" >> "$GITHUB_ENV"
         echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
         rustc -V
         cargo -V

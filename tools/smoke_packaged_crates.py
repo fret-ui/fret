@@ -15,13 +15,14 @@ import tarfile
 import tempfile
 from time import monotonic
 
-from check_package import KIT_PACKAGES, workspace_members
+from check_package import publishable_members
 
 DIRECT_DEPS = (
     "fret-base", "fret-core", "fret-data", "fret-dockspace", "fret-grid", "fret-host",
     "fret-table", "fret-test", "fret-tooling", "fret-ui-assets",
 )
 DIRECT_FEATURES = {"fret-host": ["hot-reload"], "fret-test": ["surface-audit"]}
+LIBRARY_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
 ACTIONS = {
     "app": {
         "FretUiAppCommandExportJpeg", "FretUiAppCommandExportPng", "GalleryApply",
@@ -60,15 +61,14 @@ def unpack(path: Path, destination: Path) -> Path:
     return package
 
 
-def workspace(root: Path, core: Path, kits: Path) -> None:
-    companion_packages = [
-        package for package in workspace_members("kits/Cargo.toml") if package["name"] in KIT_PACKAGES
-    ]
-    manifests = [(core, workspace_members("Cargo.toml")), (kits, companion_packages)]
+def workspace(root: Path, core: Path, kits: Path) -> list[dict]:
+    manifests = [(core, publishable_members("Cargo.toml")), (kits, publishable_members("kits/Cargo.toml"))]
     packages = {}
     for archive_dir, members in manifests:
         for pkg in members:
             name, version = pkg["name"], pkg["version"]
+            if name in packages:
+                raise ValueError(f"duplicate publishable crate name: {name}")
             path = unpack(archive_dir / f"{name}-{version}.crate", root / "unpacked")
             packages[name] = (version, path.relative_to(root).as_posix())
 
@@ -84,18 +84,22 @@ def workspace(root: Path, core: Path, kits: Path) -> None:
         '[package]', 'name = "fret-packaged-smoke"', 'version = "0.0.0"', 'edition = "2024"',
         '[workspace]', 'resolver = "2"', f"members = {json.dumps(members)}",
         '[profile.dev]', 'debug = 0',
+        '[profile.dev.package."*"]', 'opt-level = 2', 'debug = 0',
+        '[profile.dev.package.taffy]', 'opt-level = 3',
         '[dependencies]', *dependencies, '[patch.crates-io]', *patches, '',
     ]), encoding="utf-8")
     host_lock = root / packages["fret-host"][1] / "Cargo.lock"
     shutil.copyfile(host_lock, root / "Cargo.lock")
     shutil.copytree(Path(__file__).with_name("packaged_smoke"), root / "src" / "bin")
+    return sorted((pkg for _, members in manifests for pkg in members), key=lambda pkg: pkg["name"])
 
 
-def smoke(root: Path, mode: str) -> None:
+def smoke(root: Path, mode: str, packages: list[dict]) -> None:
     target_dir = root / os.environ.get("CARGO_TARGET_DIR", "target")
 
     def cargo(*args: str, capture: bool = False, stdin: str | bytes | None = None) -> str | None:
         command, *arguments = args
+        # Inherit RUSTUP_TOOLCHAIN from CI even when cwd is outside the checkout.
         result = subprocess.run(
             ["cargo", command, "--target-dir", target_dir, *arguments],
             cwd=root, check=True, text=not isinstance(stdin, bytes), stdout=subprocess.PIPE if capture else None,
@@ -104,7 +108,20 @@ def smoke(root: Path, mode: str) -> None:
         return result.stdout.decode("utf-8") if isinstance(result.stdout, bytes) else result.stdout
 
     assert not (root / "registries").exists()
-    cargo("check", "-p", "fret-derive", "-p", "fret-host", "-p", "fret-tooling")
+    cargo("check", "--workspace", "--lib", "--bins")
+    # A workspace build can compile a crate with features enabled only by another member.
+    for package in packages:
+        name = f"{package['name']}@{package['version']}"
+        kinds = {kind for target in package["targets"] for kind in target["kind"]}
+        targets = []
+        if not LIBRARY_KINDS.isdisjoint(kinds):
+            targets.append("--lib")
+        if "bin" in kinds:
+            targets.append("--bins")
+        if not targets:
+            raise ValueError(f"{name}: no library or binary target to check")
+        print(f"Checking packaged {name} on its own", flush=True)
+        cargo("check", "-p", name, *targets)
     docs = cargo("run", "--quiet", "-p", "fret-cli", "--bin", "fret", "--", "docs", "select", capture=True)
     if not docs or "data-active" not in docs or "Minimal Skin" not in docs:
         raise ValueError("packaged CLI could not query the shared control schema")
@@ -287,8 +304,8 @@ def main() -> int:
         args.scratch_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="fret-package-smoke-", dir=args.scratch_dir) as sandbox:
             root = Path(sandbox).resolve()
-            workspace(root, args.archive_dir, args.kits_archive_dir)
-            smoke(root, args.mode)
+            packages = workspace(root, args.archive_dir, args.kits_archive_dir)
+            smoke(root, args.mode, packages)
     except (OSError, ValueError, EOFError, tarfile.TarError, subprocess.CalledProcessError) as error:
         print(f"Packaged Fret smoke failed: {error}", file=sys.stderr)
         return 1
