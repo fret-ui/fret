@@ -7,9 +7,9 @@ use std::{
 };
 
 use fret_base::{
-    BaseRuntime, ControlEvent, ControlId, ControlInput, DismissAttempt, EditKey, FrameClockSample,
-    Toast, ToastTimer, UiSurfaceRuntime, WakeDemand, WakeReason, WriteOutcome, WriteRejection,
-    WriterAuthority,
+    BaseRuntime, ControlEvent, ControlId, ControlInput, DismissAttempt, DraftPhase, EditKey,
+    FrameClockSample, Toast, ToastTimer, UiSurfaceRuntime, WakeDemand, WakeReason, WriteOutcome,
+    WriteRejection, WriterAuthority,
 };
 use fret_core::{
     ChangeReason, ChangeSource, DirtyFlags, EditMode, EditPhase, FrameDiagnosticRecord,
@@ -21,6 +21,7 @@ use fret_core::{
     layout::{Direction, Display, LayoutPass, ViewportMetrics},
     observe::{CoreFrameStats, InvalidationCause, UiObserver},
     paint::PaintCache,
+    semantics::{SemanticActionRequest, SemanticsActions},
     text::TextLayoutCache,
 };
 use fret_data::{
@@ -1064,6 +1065,72 @@ fn queued_automatic_tab_activation_retires_with_its_header() {
         }
     ));
     assert_eq!(scene.value(tabs).as_str(), Some("b"));
+    assert!(scene.actions().is_empty());
+}
+
+#[test]
+fn accessibility_tab_selection_replaces_the_rejected_draft_for_another_occupant() {
+    let mut scene = Scene::new(TABS);
+    let root = scene.root();
+    let tabs = scene.control("tabs");
+    let b = scene.node("b");
+    let c = scene.node("c");
+    let first = scene.activate("b");
+    assert_eq!(scene.actions().len(), 1);
+    assert!(scene.acknowledge(
+        first,
+        WriteOutcome::Rejected(WriteRejection {
+            code: "veto".into(),
+            message: "B is unavailable".into(),
+        })
+    ));
+    assert_eq!(
+        scene.base.state(tabs).unwrap().draft_phase(),
+        Some(DraftPhase::Editing)
+    );
+    assert!(scene.actions().is_empty());
+
+    assert!(scene.tree.set_accessibility_focus(root, c));
+    let focus = SemanticActionRequest {
+        target: c,
+        semantics_id: scene.tree.semantics_id(c),
+        action: SemanticsActions::FOCUS,
+        numeric: None,
+    };
+    let dispatch = |scene: &mut Scene| {
+        scene.base.dispatch_semantic_detailed(
+            &mut scene.tree,
+            &mut scene.store,
+            root,
+            SeatId::PRIMARY,
+            focus,
+        )
+    };
+    let response = dispatch(&mut scene);
+    assert!(response.handled);
+    let second = response.edit_key.expect("focus submits C");
+    assert_ne!(first, second);
+    let actions = scene.actions();
+    assert!(
+        matches!(actions.as_slice(), [UiAction::Trigger { payload: Some(value), .. }] if value.as_str() == Some("c"))
+    );
+    assert_eq!(scene.base.edit_key_for_action(&actions[0]), Some(second));
+    let queued = dispatch(&mut scene);
+    assert!(queued.handled);
+    assert_eq!(queued.edit_key, None);
+    assert!(scene.actions().is_empty());
+
+    let old_b = scene.tree.occupant_id(b).unwrap();
+    scene.tree.retire_occupant(b).unwrap();
+    assert!(!old_b.is_live_in(&scene.tree));
+    assert!(scene.acknowledge(
+        second,
+        WriteOutcome::Accepted {
+            canonical: "c".into(),
+            revision: 10
+        }
+    ));
+    assert_eq!(scene.value(tabs).as_str(), Some("c"));
     assert!(scene.actions().is_empty());
 }
 

@@ -308,28 +308,25 @@ impl InputCapture {
                 press.surface != surface || !matches!(press.button,
                     CapturedButton::Pointer(device, pointer, _, _) if device == pointer_device && pointer == *id)
             });
-        } else if matches!(event, InputEvent::Cancel { .. }) {
-            runtime
-                .captured_presses
-                .retain(|press| press.surface != surface || press.seat != seat_stamp);
         }
         let edge = CapturedButton::from_event(event, pointer_device, sequence);
-        if let Some((button, edge)) = &edge
-            && let Some(index) = runtime.captured_presses.iter().position(|press| {
+        let captured = edge.as_ref().and_then(|(button, _)| {
+            runtime.captured_presses.iter().position(|press| {
                 press.surface == surface && press.seat == seat_stamp && press.button.matches(button)
             })
+        });
+        if let (Some(index), Some((_, edge))) = (captured, &edge)
+            && *edge != ButtonEdge::Press
         {
-            if *edge != ButtonEdge::Repeat {
+            if *edge == ButtonEdge::Release {
                 runtime.captured_presses.swap_remove(index);
             }
-            if *edge != ButtonEdge::Press {
-                return Some(InputResponse {
-                    consumed: true,
-                    seat,
-                    verdict: InputRoutingVerdict::ControlDefault,
-                    ..Default::default()
-                });
-            }
+            return Some(InputResponse {
+                consumed: true,
+                seat,
+                verdict: InputRoutingVerdict::ControlDefault,
+                ..Default::default()
+            });
         }
         let key = (surface, seat);
         let id = *runtime.armed_captures.get(&key)?;
@@ -357,6 +354,11 @@ impl InputCapture {
         };
 
         if !writable || !armed.is_live(tree, target, root) {
+            Self::disarm_and_cancel(runtime, tree, id, target, ChangeSource::Programmatic);
+            return None;
+        }
+
+        if tree.with_input_origin(surface, seat, |tree| tree.ime_owns_input(surface, event)) {
             Self::disarm_and_cancel(runtime, tree, id, target, ChangeSource::Programmatic);
             return None;
         }
@@ -468,7 +470,9 @@ impl InputCapture {
         if !consumed {
             return None;
         }
-        if let Some((button, ButtonEdge::Press)) = edge {
+        if captured.is_none()
+            && let Some((button, ButtonEdge::Press)) = edge
+        {
             runtime.captured_presses.push(CapturedPress {
                 surface,
                 seat: seat_stamp,

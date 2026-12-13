@@ -513,9 +513,11 @@ export component Scene() {
         @theme(apply: [light, GameTokens]) {
         Collapsible(label: "Disabled disclosure", disabled: true)
         Switch(label: "Disabled switch", disabled: true)
+        Switch(label: "Invalid disabled switch", disabled: true, aria_invalid: true)
         Input(label: "Disabled input", disabled: true, value: "Readout")
         HudButton(label: "Disabled HUD action", disabled: true)
         frame(key: "app-disabled-ink", color: $AppTokens.text.disabled)
+        frame(key: "app-danger-ink", color: $AppTokens.status.danger)
         frame(key: "hud-disabled-ink", color: $GameTokens.muted)
     }
 }
@@ -523,7 +525,11 @@ export component Scene() {
     let themed = source.replace("[light, GameTokens]", "[high_contrast, hud_high_contrast]");
     for (source, environment, capture) in [
         (source, true, "d2-disabled-high-contrast.png"),
-        (themed.as_str(), false, "d2-disabled-high-contrast-theme.png"),
+        (
+            themed.as_str(),
+            false,
+            "d2-disabled-high-contrast-theme.png",
+        ),
     ] {
         let mut ui = SceneBuilder::new(source, [480, 360])
             .high_contrast(environment)
@@ -531,9 +537,19 @@ export component Scene() {
         let input = only(&ui, Finder::Key("input_frame"));
         let app_color = ui.tree.node_foreground(keyed(&ui, "app-disabled-ink"));
         let game_color = ui.tree.node_foreground(keyed(&ui, "hud-disabled-ink"));
+        let switch = |label| {
+            only(
+                &ui,
+                Finder::Label(label).and(Finder::Role(SemanticsRole::Switch)),
+            )
+        };
+        let invalid_switch = switch("Invalid disabled switch");
+        let danger = ui.tree.node_foreground(keyed(&ui, "app-danger-ink"));
+        assert_eq!(ui.tree.style(invalid_switch).unwrap().border_color, danger);
         for (node, ink) in [
             (keyed(&ui, "collapsible_toggle"), app_color),
-            (keyed(&ui, "switch"), app_color),
+            (switch("Disabled switch"), app_color),
+            (invalid_switch, app_color),
             (input, app_color),
             (
                 ui.tree

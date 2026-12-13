@@ -1119,6 +1119,10 @@ fn studio_parts_keep_activation_projection_styling_and_tab_order() {
     let before = node(&ui, "before");
     let after = node(&ui, "after");
     let selected = part(&ui, "tabs", "tab", 2);
+    let dirty = part(&ui, "tabs", "dirty_indicator", 2);
+    for name in ["data-dirty", "data-closable"] {
+        assert_eq!(ui.tree.state_attr(dirty, name), Some("true"));
+    }
     assert!(Finder::Label("Close b").find(&ui.snapshot()).is_empty());
     focus(&mut ui, selected);
     ui.pump(Duration::ZERO).unwrap();

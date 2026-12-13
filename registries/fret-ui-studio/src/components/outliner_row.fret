@@ -134,6 +134,11 @@ export component OutlinerRow(
     }
 }
 
+// The virtual axis takes logical pixels. The Studio body uses 12px at 1× with 1.4× leading.
+export(package) fn outliner_pool_row_height(text_scale: Number) -> Length {
+    max($StudioDensityTokens.density.row, 16.8px * text_scale + 4px)
+}
+
 export(package) component OutlinerPoolRow(
     label: String = "Object",
     row_key: String = "",
@@ -142,7 +147,7 @@ export(package) component OutlinerPoolRow(
 ) {
     row(
         w: 1fr,
-        h: clamp($StudioDensityTokens.density.row, .fit, 64dp),
+        h: outliner_pool_row_height($view.text_a11y_scale),
         overflow: .clip,
         align_y: .center,
         skin: OutlinerRowSkin(compact: compact),
@@ -156,8 +161,7 @@ export(package) component OutlinerPoolRow(
         when .drop_target && drop_zone == "after" {
             box_shadow: { inset: true, offset_y: -1px, color: $StudioTokens.border.focus }
         }
-        host_slot(key: "indent-guides", h: $StudioDensityTokens.density.row, hit: .none)
-            as export part indent: Skin<Paint>
+        host_slot(key: "indent-guides", h: 1fr, hit: .none) as export part indent: Skin<Paint>
         frame(w: compact ? 16dp : 20dp, h: 1fr, hit: .passthrough) {
             row &trigger(
                 w: 1fr,
@@ -181,7 +185,7 @@ export(package) component OutlinerPoolRow(
             }
         }
         stack(w: 1fr, h: .fit) {
-            text(label, key: "label", w: 1fr, truncate: true, selectable: false)
+            text(label, key: "label", w: 1fr, truncate: true, max_lines: 1, selectable: false)
                 as export part label: Skin<Paint, Typography>
             text_input(
                 w: 1fr,

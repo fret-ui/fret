@@ -1448,6 +1448,22 @@ impl BaseRuntime {
         }
     }
 
+    pub(super) fn cancel_edit_for_changed_target(
+        &mut self,
+        tree: &mut UiTree,
+        id: ControlId,
+        target: NodeId,
+        reason: ChangeReason,
+    ) {
+        if self.controls[id]
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.phase == DraftPhase::Editing && draft.target != target)
+        {
+            self.cancel_edit(tree, id, false, reason);
+        }
+    }
+
     pub(super) fn begin_edit(
         &mut self,
         tree: &mut UiTree,

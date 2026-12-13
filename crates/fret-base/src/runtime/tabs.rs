@@ -484,21 +484,18 @@ impl BaseRuntime {
         id: ControlId,
         origin: EditOrigin,
         reason: ChangeReason,
-    ) {
-        let Some(value) = self.focused_tab_value(tree, id, origin) else {
-            return;
-        };
-        if let Some(key) = self.begin_edit(tree, id, origin, reason) {
-            let proposal = EditProposal::absolute(value, EditPhase::Commit, reason);
-            if self
-                .preview_edit(tree, id, proposal)
-                .and_then(|_| self.submit(tree, store, id))
-                .is_none()
-                && self.controls[id].edit_key() == Some(key)
-            {
-                self.cancel_edit(tree, id, false, reason);
-            }
+    ) -> Option<EditKey> {
+        let value = self.focused_tab_value(tree, id, origin)?;
+        self.cancel_edit_for_changed_target(tree, id, origin.target, reason);
+        let key = self.begin_edit(tree, id, origin, reason)?;
+        let proposal = EditProposal::absolute(value, EditPhase::Commit, reason);
+        let submitted = self
+            .preview_edit(tree, id, proposal)
+            .and_then(|_| self.submit(tree, store, id));
+        if submitted.is_none() && self.controls[id].edit_key() == Some(key) {
+            self.cancel_edit(tree, id, false, reason);
         }
+        submitted
     }
 
     fn focused_tab_value(
@@ -853,11 +850,7 @@ impl BaseRuntime {
             return None;
         }
         let reason = proposal.reason;
-        if control.draft.as_ref().is_some_and(|draft| {
-            draft.phase == DraftPhase::Editing && draft.target != origin.target
-        }) {
-            self.cancel_edit(tree, id, false, reason);
-        }
+        self.cancel_edit_for_changed_target(tree, id, origin.target, reason);
         let key = self.begin_edit(tree, id, origin, reason)?;
         self.preview_edit(tree, id, proposal)?;
         let value = self.controls[id].draft_value()?.clone();

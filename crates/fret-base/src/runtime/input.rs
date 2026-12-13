@@ -98,6 +98,16 @@ impl SemanticDispatch {
     }
 }
 
+fn input_device(
+    device: Option<InputDeviceId>,
+    sequence: Option<PointerSequenceKey>,
+) -> InputDeviceId {
+    sequence
+        .map(|key| key.device)
+        .or(device)
+        .unwrap_or_default()
+}
+
 pub(crate) enum NumberTextOutcome {
     Edited,
     Committed,
@@ -392,6 +402,19 @@ impl BaseRuntime {
         origin: InputOrigin,
         device: InputDeviceId,
     ) -> ControlInputSnapshot {
+        self.capture_input_with_sequence(tree, event, origin, (Some(device), None))
+    }
+
+    /// Captures pre-dispatch state for staged input using the same credentials as
+    /// [`Self::dispatch_core_input_for_pointer`]. The sequence supplies its own device.
+    pub fn capture_input_with_sequence(
+        &self,
+        tree: &UiTree,
+        event: &InputEvent,
+        origin: InputOrigin,
+        (device, sequence): (Option<InputDeviceId>, Option<PointerSequenceKey>),
+    ) -> ControlInputSnapshot {
+        let device = input_device(device, sequence);
         let seat = tree.seat_for_input(event, device);
         let focus = tree.focused_for_seat(seat);
         let capture = match *event {
@@ -409,7 +432,7 @@ impl BaseRuntime {
             action_start: tree.pending_actions().len(),
             physical_pointer: origin == InputOrigin::Real,
             pointer_device: device,
-            pointer_sequence: None,
+            pointer_sequence: sequence,
             composing: focus.is_some_and(|node| tree.marked_range_utf16(node).is_some()),
             ime_commit: matches!(event, InputEvent::TextCommit(_))
                 && focus.is_some_and(|node| tree.text_commit_is_ime(node)),
@@ -725,15 +748,7 @@ impl BaseRuntime {
     ) -> InputResponse {
         let sample = event.into();
         let event = &sample.event;
-        let (device, press) = pointer;
-        let device = press
-            .map(|press| press.device)
-            .or(device)
-            .unwrap_or_default();
-        let snapshot = ControlInputSnapshot {
-            pointer_sequence: press,
-            ..self.capture_input_for_device(tree, event, sample.origin, device)
-        };
+        let snapshot = self.capture_input_with_sequence(tree, event, sample.origin, pointer);
         if sample.origin != InputOrigin::TouchEmulated
             && let Some(response) =
                 self.prepare_input(tree, store, surface, event, options, snapshot)
@@ -775,8 +790,8 @@ impl BaseRuntime {
     }
 
     /// Dispatches native pointer input with the adapter's device and optional press credential.
-    /// Capture the pre-dispatch state with [`Self::capture_input_for_device`] using the press
-    /// credential's device, or the adapter's device when there is no press credential.
+    /// Capture the pre-dispatch state with [`Self::capture_input_with_sequence`] using the same
+    /// device and press credential.
     pub fn dispatch_core_input_for_pointer(
         &mut self,
         tree: &mut UiTree,
@@ -796,10 +811,7 @@ impl BaseRuntime {
             return response;
         }
         if sample.origin != InputOrigin::TouchEmulated {
-            let pointer_device = press
-                .map(|key| key.device)
-                .or(device)
-                .unwrap_or(InputDeviceId::DEFAULT);
+            let pointer_device = input_device(device, press);
             let seat = tree.seat_for_input(&sample.event, pointer_device);
             self.offer_number_wheel(tree, store, surface, seat, &sample.event, options);
         }
@@ -1463,10 +1475,10 @@ impl BaseRuntime {
                 (SemanticsActions::FOCUS, ControlKind::Tabs)
                     if self.part_owner(target).is_some_and(|part| part.part == TAB)
                         && tree.focused_for_seat(seat) == Some(target)
-                        && tree.focus_cause()
-                            == fret_core::behaviors::FocusCause::Accessibility =>
+                        && tree.focus_cause_for_seat(seat)
+                            == Some(fret_core::behaviors::FocusCause::Accessibility) =>
                 {
-                    self.select_focused_tab(
+                    let edit_key = self.select_focused_tab(
                         tree,
                         store,
                         id,
@@ -1480,6 +1492,7 @@ impl BaseRuntime {
                     );
                     return SemanticDispatch {
                         handled: true,
+                        edit_key,
                         ..Default::default()
                     };
                 }

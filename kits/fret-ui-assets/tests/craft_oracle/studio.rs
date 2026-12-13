@@ -839,6 +839,82 @@ export component Scene() {{
         }
     }
 }
+
+#[test]
+fn virtual_outliner_rows_contain_double_scale_text_without_overlapping() {
+    let source = r#"@fret(1)
+import { TreeOutliner, StudioTokens, studio_dark } from "@fret_ui/studio"
+export component Scene() {
+    col(w: 320px, h: 192px, pad: 8px, bg: $StudioTokens.surface.panel) @theme(apply: studio_dark) {
+        TreeOutliner(w: 304px, view_height: 144px)
+    }
+}
+"#;
+    let captions = ["Étage supérieur", "Gyroscope", "Pyramid light"];
+    let viewport = [320, 192];
+    let mut ui = SceneBuilder::new(source, viewport).mount();
+    let outline = keyed(&ui, "outline");
+    let control = ui.base.control(outline).unwrap();
+    let keys = [1, 2, 3].map(RowKey::Uint);
+    let rows = keys
+        .iter()
+        .cloned()
+        .zip(captions)
+        .map(|(key, label)| TreeRow::new_typed(key, label));
+    ui.with_mount(|tree, store, base, _| {
+        base.set_tree_view_rows_by_key(tree, store, control, rows)
+    })
+    .unwrap()
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let row_bounds = |ui: &FretTester| {
+        let view = ui.base.tree_view(control).unwrap();
+        keys.each_ref()
+            .map(|key| required_bounds(ui, view.row_node_by_key(key).unwrap()))
+    };
+    let normal = row_bounds(&ui);
+
+    let environment =
+        craft_harness::surface_environment(viewport.map(|size| size as f32)).with_font_scale(2.0);
+    ui.set_viewport(environment.viewport);
+    craft_harness::publish_environment(&mut ui, environment);
+    ui.pump(Duration::ZERO).unwrap();
+    capture_fixture(&mut ui, "d2-audit-virtual-outliner-2x.png");
+    let bounds = row_bounds(&ui);
+    let row_height = ui
+        .mounted()
+        .unwrap()
+        .active_prop(&ui.store, outline, "row-height");
+    for (i, row) in bounds.iter().enumerate() {
+        assert!(row.height > normal[i].height, "{row:?} vs {:?}", normal[i]);
+        if let Some(next) = bounds.get(i + 1) {
+            assert!(
+                (row.y + row.height - next.y).abs() <= 0.5,
+                "{row:?}, {next:?}, row-height: {row_height:?}"
+            );
+        }
+        let label = required_text(&ui, captions[i]);
+        let label_bounds = required_bounds(&ui, label);
+        let (tree, text) = ui.tree_and_text_cache();
+        let full = text.full_text_metrics(tree, label).unwrap();
+        assert_eq!(full.max_lines, Some(1));
+        assert_eq!(
+            full.lines, 1,
+            "{}: {full:?}, {label_bounds:?} in {row:?}",
+            captions[i]
+        );
+        assert!(
+            full.size[1] > 30.0 && full.size[1] <= label_bounds.height + 0.5,
+            "{full:?}, {label_bounds:?}"
+        );
+        assert!(
+            label_bounds.y >= row.y
+                && label_bounds.y + label_bounds.height <= row.y + row.height + 0.5,
+            "{label_bounds:?} escapes {row:?}"
+        );
+    }
+}
+
 #[test]
 fn studio_search_controls_forward_proposals_from_read_only_inputs() {
     for (component, view, arguments, label, event) in [

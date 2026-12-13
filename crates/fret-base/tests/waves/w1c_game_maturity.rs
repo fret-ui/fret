@@ -196,6 +196,53 @@ fn typewriter_continue_retries_after_veto_and_parks_without_projecting() {
 }
 
 #[test]
+fn nine_active_typewriters_do_not_allocate_during_steady_state_advance() {
+    let source = r#"@fret(1)
+    extern readonly line: String
+    export component Main() {
+        col {
+            for i in [1, 2, 3, 4, 5, 6, 7, 8, 9] key i {
+                typewriter(key: f"writer-{i}", text: line, speed: 2) {
+                    text("") as part text
+                }
+            }
+        }
+    }"#;
+    let mut store = DataStore::new();
+    let line = store.path("line");
+    assert!(store.set(line, "Hello!".into()));
+    let (mut tree, mut store, mut mount, mut runtime) = mount_base_with_store(source, store);
+    let roots: Vec<_> = (1..=9)
+        .map(|i| {
+            tree.find_by_key(mount.root(), &format!("writer-{i}"))
+                .unwrap()
+        })
+        .collect();
+    let check_progress = |tree: &UiTree, progress| {
+        for &root in &roots {
+            assert_eq!(tree.state_attr(root, "data-state"), Some("revealing"));
+            assert_eq!(tree.state_attr(root, "data-progress"), Some(progress));
+        }
+    };
+    // Exercise a previous line so Core has already interned these progress values.
+    runtime.advance(&mut tree, &mut store, 1, Duration::from_secs(1));
+    check_progress(&tree, "0.333");
+    assert!(store.set(line, "Again!".into()));
+    runtime.flush(&mut tree, &mut store, &mut mount).unwrap();
+    check_progress(&tree, "0.000");
+    runtime.advance(&mut tree, &mut store, 2, Duration::from_millis(500));
+    check_progress(&tree, "0.167");
+
+    let allocations = allocation_counter::measure(|| {
+        for frame in 3..=52 {
+            runtime.advance(&mut tree, &mut store, frame, Duration::from_millis(10));
+        }
+    });
+    assert_eq!(allocations.bytes_total, 0, "{allocations:?}");
+    check_progress(&tree, "0.333");
+}
+
+#[test]
 fn slot_transfer_uses_raw_numpad_enter_for_pickup_and_placement() {
     let source = r#"@fret(1)
     struct Transfer { from: String; to: String }

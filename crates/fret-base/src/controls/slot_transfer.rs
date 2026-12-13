@@ -128,6 +128,21 @@ impl ActivePick {
         self.drag_is_eligible(tree) && self.drag.is_none_or(|drag| drag.has_capture(tree))
     }
 
+    fn source_is_eligible(
+        &self,
+        tree: &UiTree,
+        keys: &FxHashMap<NodeId, RowKey>,
+        root: NodeId,
+    ) -> bool {
+        tree.is_seat_stamp_live(self.seat_stamp)
+            && self.source.is_current(tree, keys, root)
+            && SlotTransfer::slot_interactive(tree, self.surface, self.seat(), self.source.node())
+    }
+
+    fn is_live(&self, tree: &UiTree, keys: &FxHashMap<NodeId, RowKey>, root: NodeId) -> bool {
+        self.source_is_eligible(tree, keys, root) && self.drag_is_live(tree)
+    }
+
     fn retire(&mut self, tree: &mut UiTree) {
         if let Some(drag) = self.drag.take() {
             drag.release(tree);
@@ -223,12 +238,10 @@ impl SlotTransfer {
         let enabled = st.enabled;
         let keys = &st.keys;
         let root = control.root;
-        if let Some(mut pick) = st.active.take_if(|pick| {
-            !enabled
-                || !tree.is_seat_stamp_live(pick.seat_stamp)
-                || !pick.source.is_current(tree, keys, root)
-                || !pick.drag_is_live(tree)
-        }) {
+        if let Some(mut pick) = st
+            .active
+            .take_if(|pick| !enabled || !pick.is_live(tree, keys, root))
+        {
             runtime.picked_transfers.remove(&id);
             pick.retire(tree);
             pick.emit_cancel(tree, control, ChangeSource::Programmatic);
@@ -263,9 +276,10 @@ impl SlotTransfer {
         tree: &mut UiTree,
         control: &ControlState,
     ) {
-        let active = self.active.as_ref().filter(|pick| {
-            pick.source.is_current(tree, &self.keys, control.root) && pick.drag_is_live(tree)
-        });
+        let active = self
+            .active
+            .as_ref()
+            .filter(|pick| self.enabled && pick.is_live(tree, &self.keys, control.root));
         let drop_target = active
             .and_then(|pick| pick.hovered.as_ref())
             .filter(|slot| slot.is_current(tree, &self.keys, control.root))
@@ -477,11 +491,10 @@ impl SlotTransfer {
         let control = &runtime.controls[id];
         let destination = destination.filter(|slot| {
             slot.node() != pick.source.node()
-                && tree.is_seat_stamp_live(pick.seat_stamp)
                 && matches!(
                     &control.behavior,
                     Behavior::SlotTransfer(st) if st.enabled && st.drop_allowed()
-                        && pick.source.is_current(tree, &st.keys, control.root)
+                        && pick.source_is_eligible(tree, &st.keys, control.root)
                         && slot.is_current(tree, &st.keys, control.root)
                 )
         });
@@ -626,10 +639,11 @@ impl SlotTransfer {
                 true
             }
             InputEvent::PointerMove { point, .. } => {
+                let control = &runtime.controls[id];
                 let matching_pointer = matches!(
-                    &runtime.controls[id].behavior,
+                    &control.behavior,
                     Behavior::SlotTransfer(st) if st.active.as_ref().is_some_and(|pick| {
-                        pick.owns_pointer(input) && pick.drag_is_live(input.tree)
+                        pick.owns_pointer(input) && pick.is_live(input.tree, &st.keys, control.root)
                     })
                 );
                 if !matching_pointer {
@@ -884,15 +898,16 @@ impl SlotTransfer {
     pub(crate) fn advance(runtime: &mut BaseRuntime, tree: &mut UiTree) {
         let mut retired = SmallVec::<[_; 4]>::new();
         runtime.picked_transfers.retain(|&id| {
-            let Some(Behavior::SlotTransfer(transfer)) =
-                runtime.controls.get(id).map(|control| &control.behavior)
-            else {
+            let Some(control) = runtime.controls.get(id) else {
+                return false;
+            };
+            let Behavior::SlotTransfer(transfer) = &control.behavior else {
                 return false;
             };
             let Some(pick) = &transfer.active else {
                 return false;
             };
-            if !tree.is_seat_stamp_live(pick.seat_stamp) || !pick.drag_is_live(tree) {
+            if !transfer.enabled || !pick.is_live(tree, &transfer.keys, control.root) {
                 retired.push(id);
                 return false;
             }

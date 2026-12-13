@@ -359,6 +359,83 @@ export component Scene() {
 }
 
 #[test]
+fn inventory_transfer_truncates_long_labels_in_a_narrow_hud_at_double_scale() {
+    use fret_core::text::TextOverflow;
+
+    let source = r#"@fret(1)
+import { GameTokens } from "@fret_ui/game"
+import { InventoryTransfer } from "@fret_ui/hud_recipes"
+export component Scene() {
+    col(w: 100vw, h: 100vh, pad: 8px, bg: $GameTokens.curtain) {
+        InventoryTransfer(slots: [
+            { id: 1u64, label: "Greater restorative draught of the nightwatch" },
+            { id: 2u64, label: "Map" },
+        ])
+    }
+}
+"#;
+    for width in [76, 136] {
+        let mut ui = SceneBuilder::new(source, [width, 196])
+            .font_scale(2.0)
+            .mount();
+        let long_name = "Greater restorative draught of the nightwatch";
+        let label = required_text(&ui, long_name);
+        let slot = ui.tree.parent(label).unwrap();
+        let flow = ui.tree.parent(slot).unwrap();
+        let available = ui.tree.content_bounds(flow).unwrap();
+        let panel = ui.tree.parent(flow).unwrap();
+        let panel_content = ui.tree.content_bounds(panel).unwrap();
+        let outer = required_bounds(&ui, slot);
+        let inner = ui.tree.content_bounds(slot).unwrap();
+        let caption = ui.tree.content_bounds(label).unwrap();
+        let right_edge = width as f32 - 8.0;
+        for name in [long_name, "Map"] {
+            let node = required_text(&ui, name);
+            let cell = ui.tree.parent(node).unwrap();
+            let bounds = required_bounds(&ui, cell);
+            assert!(
+                bounds.x >= panel_content.x - 0.5
+                    && bounds.x + bounds.width <= panel_content.x + panel_content.width + 0.5
+                    && bounds.x + bounds.width <= right_edge + 0.5,
+                "{name}: {bounds:?} escapes {panel_content:?} at {width}px, flow {available:?}"
+            );
+        }
+        assert!(
+            outer.x >= available.x - 0.5
+                && outer.x + outer.width <= available.x + available.width + 0.5,
+            "{outer:?} escapes {available:?}"
+        );
+        assert!(
+            caption.width > 0.0
+                && caption.x >= inner.x - 0.5
+                && caption.x + caption.width <= inner.x + inner.width + 0.5,
+            "{caption:?} escapes {inner:?}"
+        );
+        assert!(
+            caption.y >= inner.y - 0.5
+                && caption.y + caption.height <= inner.y + inner.height + 0.5,
+            "{caption:?} escapes {inner:?}"
+        );
+        assert_eq!(
+            ui.tree.semantic_node(slot).unwrap().label.as_deref(),
+            Some(long_name)
+        );
+        let (tree, text) = ui.tree_and_text_cache();
+        let metrics = text.full_text_metrics(tree, label).unwrap();
+        assert_eq!(metrics.max_lines, Some(1));
+        assert_eq!(metrics.overflow, TextOverflow::Ellipsis);
+        assert!(
+            metrics.lines > 1 || metrics.size[0] > caption.width,
+            "{metrics:?}, {caption:?}"
+        );
+        capture_fixture(
+            &mut ui,
+            &format!("d2-audit-narrow-inventory-2x-{width}.png"),
+        );
+    }
+}
+
+#[test]
 fn tag_chips_wrap_past_the_form_control_height_at_double_text_scale() {
     let source = r#"@fret(1)
 import { AppTokens, TagInput } from "@fret_ui/app"

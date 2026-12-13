@@ -46,6 +46,7 @@ export component InventoryTransfer(
     event cancel(RowKey)
 
     flow &transfer(
+        w: clamp(0px, 1fr, 100%),
         dir: .row,
         enabled: enabled,
         wrap: wrap,
@@ -66,7 +67,7 @@ export component InventoryTransfer(
         on cancel(source) => emit self::cancel(source)
         for item in slots key item.id {
             frame(
-                w: clamp(72dp * $GameViewportTokens.scale, .fit, .unbounded),
+                w: clamp(0px, max(72dp, 3rem) * $GameViewportTokens.scale, 100%),
                 h: clamp(64dp * $GameViewportTokens.scale, .fit, .unbounded),
                 skin: TransferSlotSkin(high_contrast: $env.prefers_high_contrast),
                 role: .gridcell,
@@ -76,8 +77,9 @@ export component InventoryTransfer(
             ) as export part slot: Skin<Paint, Typography, Motion> {
                 text(
                     item.label,
-                    w: .fit,
+                    w: 1fr,
                     truncate: true,
+                    max_lines: 1,
                     text_align: .center,
                     selectable: false,
                     a11y: .decorative,

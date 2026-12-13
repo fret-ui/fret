@@ -1829,9 +1829,9 @@ impl Accessibility {
                 let applied = tree.set_accessibility_focus(root, id);
                 if applied
                     && tree.focused() == Some(id)
-                    && semantic.role == SemanticsRole::Tab
-                    && !semantic.flags.contains(F::SELECTED)
-                    && tree.state_attr(id, "data-activation") == Some("automatic")
+                    && tree
+                        .control_semantics(id)
+                        .is_some_and(|control| control.role == SemanticsRole::Tab)
                 {
                     return widget(A::FOCUS, None);
                 }

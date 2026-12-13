@@ -545,6 +545,7 @@ pub struct BaseRuntime {
     pending_scrub_groups: FxHashMap<fret_core::TransactionId, transaction::PendingScrubGroup>,
     button_space: choices::SpacePressTable,
     timed: timers::TimedControls,
+    timed_work: Vec<ControlId>,
     spring_loads: FxHashMap<NodeId, ControlId>,
     paused_toasts: FxHashSet<ControlId>,
     toast_grids: FxHashSet<ControlId>,
@@ -2202,9 +2203,10 @@ impl BaseRuntime {
         self.reconcile_number_step_holds(tree);
         self.settle_floating_hover(tree, store);
         carousel::Carousel::refresh_timers(self, tree);
-        let mut active: SmallVec<[_; 8]> = self.timed.iter().copied().collect();
+        let mut active = std::mem::take(&mut self.timed_work);
+        active.extend(self.timed.iter().copied());
         active.sort_unstable();
-        for id in active {
+        for id in active.drain(..) {
             let Some(control) = self.controls.get(id).filter(|control| {
                 tree.kind(control.root).is_some() && tree.interaction_mount_live(control.root)
             }) else {
@@ -2234,6 +2236,7 @@ impl BaseRuntime {
                 _ => {}
             }
         }
+        self.timed_work = active;
         tree.route_gamepad_navigation_before_motion(elapsed, |tree, surface, event| {
             self.dispatch(tree, store, surface, event, Default::default())
         });

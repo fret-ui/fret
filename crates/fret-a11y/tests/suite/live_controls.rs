@@ -172,7 +172,10 @@ fn focus(consumer: &Tree) -> AccessId {
 
 #[test]
 fn accessibility_focus_activates_only_automatic_tabs_through_the_widget_route() {
-    for activation in ["automatic", "manual"] {
+    for (activation, shadow, automatic) in [
+        ("automatic", "manual", true),
+        ("manual", "automatic", false),
+    ] {
         let source = format!(
             r#"@fret(1)
 export component Main() {{
@@ -190,39 +193,75 @@ export component Main() {{
         let mut ui = Ui::new(&source);
         let mut consumer = ui.consumer();
         let id = ui.id("second");
+        let target = ui.node("second");
+        let channel = ui.tree.intern_state_attr_channel("test-author");
+        ui.tree
+            .set_state_attr(target, channel, "data-activation", Some(shadow));
+        assert_eq!(ui.tree.state_attr(target, "data-activation"), Some(shadow));
         let request = ActionRequest {
             action: Action::Focus,
             target_node: id,
             target_tree: TreeId::ROOT,
             data: None,
         };
-        match ui.bridge.action(&mut ui.tree, request.clone()) {
-            ActionResult::Widget(focus) if activation == "automatic" => {
-                assert_eq!(focus.target, ui.node("second"));
-                assert_eq!(focus.action, SemanticsActions::FOCUS);
-                let result = ui.base.dispatch_semantic_detailed(
-                    &mut ui.tree,
-                    &mut ui.store,
-                    ui.mount.root(),
-                    SeatId::PRIMARY,
-                    focus,
-                );
-                assert!(result.handled);
-            }
-            ActionResult::Handled if activation == "manual" => {}
-            result => panic!("{activation}: {result:?}"),
+        for expected_edit in [automatic, false] {
+            let ActionResult::Widget(focus) = ui.bridge.action(&mut ui.tree, request.clone())
+            else {
+                panic!("expected typed focus request in {activation} mode");
+            };
+            assert_eq!(focus.target, target);
+            assert_eq!(focus.action, SemanticsActions::FOCUS);
+            let result = ui.base.dispatch_semantic_detailed(
+                &mut ui.tree,
+                &mut ui.store,
+                ui.mount.root(),
+                SeatId::PRIMARY,
+                focus,
+            );
+            assert!(result.handled);
+            assert_eq!(result.edit_key.is_some(), expected_edit);
+            ui.refresh(&mut consumer);
         }
-        ui.refresh(&mut consumer);
         assert_eq!(focus(&consumer), id);
         assert_eq!(
             lookup(&consumer, id).unwrap().is_selected(),
-            Some(activation == "automatic")
+            Some(automatic)
         );
-        assert_eq!(
-            ui.bridge.action(&mut ui.tree, request),
-            ActionResult::Handled
-        );
+        if !automatic {
+            ui.key(KeyCode::Enter);
+            ui.refresh(&mut consumer);
+            assert_eq!(lookup(&consumer, id).unwrap().is_selected(), Some(true));
+        }
     }
+}
+
+#[test]
+fn accessibility_focus_on_an_authored_tab_needs_no_controller_dispatch() {
+    let mut ui = Ui::new(
+        r#"@fret(1)
+export component Main() {
+    row(role: .tab_list) {
+        row(key: "tab", role: .tab, a11y_label: "Custom tab", focusable: true, w: 100px, h: 32px)
+    }
+}
+"#,
+    );
+    let mut consumer = ui.consumer();
+    let id = ui.id("tab");
+    assert_eq!(
+        ui.bridge.action(
+            &mut ui.tree,
+            ActionRequest {
+                action: Action::Focus,
+                target_node: id,
+                target_tree: TreeId::ROOT,
+                data: None,
+            }
+        ),
+        ActionResult::Handled
+    );
+    ui.refresh(&mut consumer);
+    assert_eq!(focus(&consumer), id);
 }
 
 #[test]

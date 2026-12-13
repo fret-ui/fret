@@ -39,7 +39,7 @@ export component Switch(
             cursor: .auto
             when high_contrast {
                 border_style: .dashed
-                border_color: $AppTokens.border.default
+                when !aria_invalid && !.invalid { border_color: $AppTokens.border.default }
             }
         }
         text(label, selectable: false) as export part label: Skin<Paint, Typography>
