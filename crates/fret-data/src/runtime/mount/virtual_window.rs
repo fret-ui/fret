@@ -931,7 +931,145 @@ fn geometry_error() -> BundleError {
     BundleError::VirtualAdapter(VirtualAdapterError::InvalidGeometry)
 }
 
+/// A reveal waits for the provider to publish the window at this scroll offset.
+#[derive(Clone)]
+pub(super) struct RowReveal {
+    pub(super) adapter: smol_str::SmolStr,
+    pub(super) window: u64,
+    pub(super) revision: VirtualRevision,
+    pub(super) axis: u8,
+    pub(super) offset: [f64; 2],
+}
+
+impl RowReveal {
+    pub(super) fn scroll(mut self, tree: &mut UiTree, viewport: NodeId) -> Self {
+        let _ = tree.set_scroll_offset_for_reveal_f64(viewport, self.offset);
+        self.offset = tree.scroll_offset_f64(viewport);
+        self
+    }
+}
+
+impl MountedBundle {
+    pub(super) fn virtual_row_reveal(
+        &self,
+        tree: &UiTree,
+        viewport: NodeId,
+        key: &ValueKey,
+    ) -> Option<RowReveal> {
+        let parent = self.node_index(viewport)?;
+        for (adapter, windows) in &self.virtual_windows {
+            let Some(snapshot) = self.virtual_adapters.get(adapter) else {
+                continue;
+            };
+            for window in windows
+                .iter()
+                .filter(|window| window.parent == Some(parent))
+            {
+                let Some(axis) = window
+                    .scroll_axes(&self.nodes, tree)
+                    .mapping
+                    .iter()
+                    .position(|axis| *axis == Some(VirtualAxis::Row))
+                else {
+                    continue;
+                };
+                if let Some(offset) =
+                    window.reveal_offset(&self.nodes, tree, viewport, snapshot, key)
+                {
+                    return Some(RowReveal {
+                        adapter: adapter.clone(),
+                        window: window.identity,
+                        revision: super::adapter_revision(snapshot),
+                        axis: axis as u8,
+                        offset,
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    pub(super) fn reveal_window(
+        &self,
+        viewport: NodeId,
+        reveal: &RowReveal,
+    ) -> Option<(&VirtualWindow, &VirtualAdapterSnapshot)> {
+        let parent = self.node_index(viewport)?;
+        let window = self
+            .virtual_windows
+            .get(&reveal.adapter)?
+            .iter()
+            .find(|window| window.parent == Some(parent) && window.identity == reveal.window)?;
+        let snapshot = self.virtual_adapters.get(&reveal.adapter)?;
+        Some((window, snapshot))
+    }
+
+    pub(super) fn virtual_reveal_node(
+        &self,
+        window: &VirtualWindow,
+        viewport: NodeId,
+        key: &ValueKey,
+        tree: &UiTree,
+    ) -> Option<NodeId> {
+        window
+            .rows
+            .iter()
+            .filter(|row| match &row.occupant.key {
+                VirtualItemKey::Row(row) | VirtualItemKey::Cell { row, .. } => row == key,
+            })
+            .flat_map(|row| self.nodes[row.nodes.clone()].iter())
+            .find_map(|retained| {
+                let node = retained.node;
+                (retained.parent == window.parent
+                    && tree.parent(node) == Some(viewport)
+                    && tree.is_available(node)
+                    && tree.bounds(node).is_some())
+                .then_some(node)
+            })
+    }
+}
+
 impl VirtualWindow {
+    pub(super) fn reveal_offset(
+        &self,
+        nodes: &[Retained],
+        tree: &UiTree,
+        viewport: NodeId,
+        snapshot: &VirtualAdapterSnapshot,
+        key: &ValueKey,
+    ) -> Option<[f64; 2]> {
+        let WindowScroll { mapping, offset } = self.scroll_axes(nodes, tree);
+        let axis = mapping
+            .iter()
+            .position(|axis| *axis == Some(VirtualAxis::Row))?;
+        let mut offset = offset?;
+        let index = if let Some(window) = snapshot.as_window() {
+            window.index_of(VirtualAxis::Row, key).ok().flatten()?
+        } else {
+            snapshot.lookup(key)?
+        };
+        let tracks = self.tracks(snapshot);
+        if tracks.is_in_band(VirtualAxis::Row, index) {
+            return Some(offset);
+        }
+        let start = self
+            .geometry
+            .offset(snapshot, VirtualAxis::Row, index)
+            .ok()?;
+        let size = f64::from(self.geometry.size(snapshot, VirtualAxis::Row, index).ok()?);
+        let band = tracks.band_extent(&self.geometry, VirtualAxis::Row).ok()?;
+        let span = f64::from(viewport_size(tree, viewport)[axis]);
+        let sign = if axis == 0 {
+            self.geometry.inline_sign()
+        } else {
+            1.0
+        };
+        let head = (start - band).max(0.0);
+        let tail = (start + size - span).clamp(0.0, head);
+        offset[axis] = (offset[axis] * sign).clamp(tail, head) * sign;
+        Some(offset)
+    }
+
     fn tracks<'a>(&'a self, snapshot: &'a VirtualAdapterSnapshot) -> WindowTracks<'a> {
         WindowTracks {
             snapshot,
@@ -1092,6 +1230,9 @@ impl MountedBundle {
                 };
                 let revision = super::adapter_revision(snapshot);
                 if geometry.revision != Some(revision) {
+                    if let Some(reveal) = self.scroll_reveals.get_mut(&parent) {
+                        reveal.adapter_changed();
+                    }
                     geometry.revision = Some(revision);
                     geometry.provider_measurements = true;
                     geometry.measured.clear();
@@ -1118,6 +1259,13 @@ impl MountedBundle {
                 geometry.constraints = Some(constraints);
                 // A retained viewport applies scroll compensation after the next
                 // live layout. Sampling its geometry here leaves its scroll state intact.
+                if self
+                    .scroll_reveals
+                    .get(&parent)
+                    .is_some_and(|reveal| reveal.owns_scroll(viewport))
+                {
+                    geometry.anchor = None;
+                }
                 if retained.is_none()
                     && let Some(pending) = &geometry.anchor
                     && pending.layout != sample.layout

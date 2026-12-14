@@ -1171,9 +1171,13 @@ impl Grid {
         };
         let target = destination.target;
         let surface = destination.surface.root;
+        let Some(transfer) = action.transfer_identity() else {
+            return Ok(false);
+        };
+        let seat = transfer.seat;
         if !destination.is_valid_in(tree)
-            || !tree.can_interact_in(surface, parent, Interaction::Pointer)
-            || !tree.can_interact_in(surface, target, Interaction::Pointer)
+            || !tree.can_interact_for_seat(surface, seat, parent, Interaction::Pointer)
+            || !tree.can_interact_for_seat(surface, seat, target, Interaction::Pointer)
             || !self.valid_drop_slot(tree, parent, target, destination.zone)
         {
             return Ok(false);

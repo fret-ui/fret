@@ -157,7 +157,7 @@ impl<'tree, 'mount> TreeMounts<'tree, 'mount> {
                 MountIndex::Blueprint(index) => self.mounts[index]
                     .mounted_bundle
                     .as_ref()
-                    .expect("source bundle"),
+                    .ok_or_else(|| invalid(Span::default(), "source bundle was retired"))?,
                 MountIndex::Bundle(index) => &*self.bundles[index],
             };
             plan.record_theme_topology(current, self.tree, &mut topology, order);
@@ -432,7 +432,7 @@ impl DataStore {
             if mounts.len() > 1 {
                 mounts.sort_by_key(|mount| mount_depth(tree, mount.root()));
             }
-            tree.defer_observer_invalidations(|tree| {
+            tree.defer_observer_invalidations(|tree| -> Checked<()> {
                 // Frame-owned reclamation can invalidate retained nodes. Run it
                 // before taking the candidate's live-tree snapshot.
                 if begin_frame {
@@ -445,7 +445,7 @@ impl DataStore {
                 for mount in bundles {
                     mount
                         .retire_if_root_lost(tree, self)
-                        .expect("validated bundle owner");
+                        .map_err(binary::bundle_issue)?;
                 }
                 if batch.drain_actions {
                     tree.flush_drag_events();
@@ -454,9 +454,10 @@ impl DataStore {
                 if !batch.layout_feedback {
                     self.release_delivered_projections(tree);
                 }
-            });
+                Ok(())
+            })?;
         }
-        let mut store = self.begin_publication();
+        let mut store = self.begin_publication()?;
         if let Err(error) = store.prepare_mount_batches(groups, batch, controllers) {
             store.reject_publication_for(groups.iter_mut().map(|group| &mut *group.tree));
             return Err(error.into());
@@ -475,6 +476,10 @@ impl DataStore {
             }
         }
         let projection = (|| -> Checked<()> {
+            // Check every staged row occupant before changing any live mount or tree.
+            for group in &*groups {
+                store.validate_row_owners(group.tree)?;
+            }
             for group in &mut *groups {
                 group.tree.defer_observer_invalidations(|tree| {
                     store.publish_tree_mounts(
@@ -484,6 +489,50 @@ impl DataStore {
                         &mut group.workspace,
                         controllers,
                     )
+                })?;
+            }
+            for TreeMounts {
+                tree,
+                mounts,
+                bundles,
+                actions,
+                workspace,
+                ..
+            } in &mut *groups
+            {
+                tree.defer_observer_invalidations(|tree| -> Checked<()> {
+                    actions.retire_settlements(tree);
+                    store.remember_local_receipts(tree, &actions.settlements);
+                    for (entry, changed) in workspace.presence.drain(..) {
+                        match entry {
+                            MountIndex::Blueprint(index) => {
+                                let mount = &mut mounts[index];
+                                mount.retire_if_lost(tree, &mut store);
+                                controllers.try_commit(
+                                    tree,
+                                    &mut store,
+                                    mount,
+                                    &changed,
+                                    &actions.settlements,
+                                )?;
+                                store.take_row_publication_error()?;
+                            }
+                            MountIndex::Bundle(index) => {
+                                let mount = &mut bundles[index];
+                                if mount.retire_if_root_lost(tree, &mut store).is_err() {
+                                    continue;
+                                }
+                                controllers.commit_bundle(
+                                    tree,
+                                    &mut store,
+                                    mount,
+                                    &changed,
+                                    &actions.settlements,
+                                );
+                            }
+                        }
+                    }
+                    Ok(())
                 })?;
             }
             Ok(())
@@ -515,53 +564,17 @@ impl DataStore {
         {
             groups[0].tree.set_reduced_motion(reduced);
         }
-        for TreeMounts {
-            tree,
-            mounts,
-            bundles,
-            actions,
-            workspace,
-            ..
-        } in &mut *groups
-        {
-            tree.defer_observer_invalidations(|tree| {
-                actions.retire_settlements(tree);
-                store.remember_local_receipts(tree, &actions.settlements);
-                for (entry, changed) in workspace.presence.drain(..) {
-                    match entry {
-                        MountIndex::Blueprint(index) => {
-                            let mount = &mut mounts[index];
-                            mount.retire_if_lost(tree, &mut store);
-                            controllers.commit(
-                                tree,
-                                &mut store,
-                                mount,
-                                &changed,
-                                &actions.settlements,
-                            );
-                        }
-                        MountIndex::Bundle(index) => {
-                            let mount = &mut bundles[index];
-                            mount
-                                .retire_if_root_lost(tree, &mut store)
-                                .expect("validated bundle owner");
-                            controllers.commit_bundle(
-                                tree,
-                                &mut store,
-                                mount,
-                                &changed,
-                                &actions.settlements,
-                            );
-                        }
-                    }
-                }
+        for group in &mut *groups {
+            group.tree.defer_observer_invalidations(|tree| {
                 store.flush(tree);
                 if batch.frame.metrics.is_none() && !batch.layout_feedback {
                     store.settle_focus_requests(tree, None);
                 }
             });
         }
-        let id = store.finish_publication_for(groups.iter_mut().map(|group| &mut *group.tree));
+        let id = store
+            .finish_publication_for(groups.iter_mut().map(|group| &mut *group.tree))
+            .ok_or_else(|| invalid(Span::default(), "frame publication was retired"))?;
         drop(store);
         let published = groups
             .iter_mut()
@@ -637,7 +650,8 @@ impl DataStore {
                             plan.replacement,
                             plan.bundle,
                         )?;
-                        controllers.publish_resident_mounts(tree, self, mount);
+                        controllers.try_publish_resident_mounts(tree, self, mount)?;
+                        self.take_row_publication_error()?;
                     }
                 }
                 MountIndex::Bundle(index) => {
@@ -708,7 +722,7 @@ impl DataStore {
                     group.actions = store.stage_frame_actions(group.tree, !batch.drain_actions);
                 }
             }
-            store.settle_on(None, single_tree(groups))
+            Ok(store.settle_on(single_tree(groups)))
         })?;
 
         let mount_count: usize = groups
@@ -860,7 +874,7 @@ impl DataStore {
         let count = groups.iter().map(|group| group.mounts.len()).sum::<usize>();
         for _ in 0..count.saturating_add(32) {
             self.prepare_mount(MountToken::default(), |store| {
-                store.settle_on(None, single_tree(groups))
+                Ok(store.settle_on(single_tree(groups)))
             })?;
             let mut changed = false;
             for group in &mut *groups {
@@ -945,7 +959,10 @@ impl DataStore {
         controllers: &mut impl MountPublication,
     ) -> Checked<()> {
         use crate::runtime::mount::{BundleReconcile, ReconcileAdmission};
-        let current = mount.mounted_bundle.as_ref().expect("bundle mount");
+        let current = mount
+            .mounted_bundle
+            .as_ref()
+            .ok_or_else(|| invalid(Span::default(), "bundle mount was retired"))?;
         let program = plan.replacement.as_ref().unwrap_or(&mount.program);
         let force = controllers.pending(tree, self, mount)
             || self

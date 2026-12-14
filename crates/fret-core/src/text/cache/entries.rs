@@ -147,7 +147,7 @@ impl<T> Entries<T> {
     fn resize_entry(&mut self, key: LayoutKey, bytes: usize) {
         let resident = &self.items[&key];
         let (old_bytes, older, newer) = (resident.bytes, resident.older, resident.newer);
-        if bytes == old_bytes && self.newest == Some(key) {
+        if bytes == old_bytes && self.newest == Some(key) && self.bytes <= self.budget {
             return;
         }
         if old_bytes != 0 {
@@ -215,9 +215,15 @@ impl<T> Entries<T> {
 
 impl Entries<CachedTextLayout> {
     pub(super) fn finish(&mut self, key: LayoutKey) -> &CachedTextLayout {
+        self.finish_at_budget(key, self.budget)
+    }
+
+    pub(super) fn finish_at_budget(&mut self, key: LayoutKey, budget: usize) -> &CachedTextLayout {
+        self.budget = budget;
         let bytes = Self::charged(self.items[&key].value.estimated_bytes());
         if bytes > self.budget {
             let layout = self.remove(key).unwrap_or_default();
+            self.make_room(0);
             return self.transient.insert(layout);
         }
         self.resize_entry(key, bytes);

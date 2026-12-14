@@ -64,6 +64,8 @@ impl ScrubbedHeap {
         let cap = bytes.capacity();
         bytes.resize(cap, 0);
         bytes.as_mut_slice().zeroize();
+        #[cfg(test)]
+        tests::observe_erasure(&bytes);
         bytes.truncate(len);
         bytes
     }
@@ -206,8 +208,31 @@ impl fmt::Debug for EditBuffer {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        static WATCHED: Cell<Option<(*const u8, bool)>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn observe_erasure(bytes: &[u8]) {
+        WATCHED.with(|watched| {
+            if let Some((address, _)) = watched.get()
+                && bytes.as_ptr() == address
+            {
+                watched.set(Some((address, bytes.iter().all(|&byte| byte == 0))));
+            }
+        });
+    }
+
+    pub(in crate::text) fn assert_erased(address: *const u8, release: impl FnOnce()) {
+        WATCHED.with(|watched| {
+            assert!(watched.replace(Some((address, false))).is_none());
+            release();
+            assert_eq!(watched.take(), Some((address, true)));
+        });
+    }
 
     #[test]
     fn scrubbing_overwrites_all_initialized_utf8_bytes_in_place() {

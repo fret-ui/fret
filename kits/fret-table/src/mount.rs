@@ -2340,8 +2340,12 @@ impl MountedTable {
         else {
             return false;
         };
-        let handled =
-            !response.suppressed && self.sort_header(&column, tree.input_modifiers().shift);
+        let surface = tree.interaction_root(self.root);
+        let handled = !response.suppressed
+            && self.sort_header(
+                &column,
+                tree.input_modifiers_for_seat(surface, response.seat).shift,
+            );
         response.consumed |= handled;
         handled
     }

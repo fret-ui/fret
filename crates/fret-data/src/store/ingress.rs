@@ -105,8 +105,14 @@ impl DataStore {
         let count = ingress.staged.len();
         let mut changed = 0;
         for index in 0..count {
-            let (path, value) =
-                self.ingress.as_ref().expect("enabled ingress").staged[index].clone();
+            let Some((path, value)) = self
+                .ingress
+                .as_ref()
+                .and_then(|ingress| ingress.staged.get(index))
+                .cloned()
+            else {
+                break;
+            };
             if self.origin(path) == Some(PathOrigin::Host)
                 && self.state.projection_parent(path).is_none()
                 && self.set_from(path, value, Some((WriteSource::Ingress, None)))

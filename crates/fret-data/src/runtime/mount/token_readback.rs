@@ -108,17 +108,20 @@ fn refresh_samples(
 ) {
     let mut next = Samples::default();
     for key in values {
-        next.entry(key).or_insert_with(|| {
+        if let std::collections::hash_map::Entry::Vacant(entry) = next.entry(key) {
             let value = token_value(bundle, key.1);
-            if let Some(path) = old.remove(&key) {
+            let path = if let Some(path) = old.remove(&key) {
                 if store.get(path) != Some(&value) {
                     store.set_bundle_sample_slot(path, Some(value));
                 }
-                path
+                Some(path)
             } else {
                 store.allocate_bundle_readback(owner, value)
+            };
+            if let Some(path) = path {
+                entry.insert(path);
             }
-        });
+        }
     }
     for path in old.drain().map(|(_, path)| path) {
         store.retire_instance_path(owner, path);

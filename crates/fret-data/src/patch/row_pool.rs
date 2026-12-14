@@ -383,6 +383,15 @@ pub enum VirtualRowPoolError {
     Tree(#[from] TreeError),
 }
 
+impl From<VirtualRowPoolError> for BlueprintError {
+    fn from(error: VirtualRowPoolError) -> Self {
+        match error {
+            VirtualRowPoolError::Blueprint(error) => error,
+            error => Self::new(SourceSpan::default(), error.to_string()),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Slot<K> {
     mount: MountedBlueprint,
@@ -999,7 +1008,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         rows: impl IntoIterator<Item = (K, Option<&'values str>, &'values [UiValue])>,
         authoritative: bool,
     ) -> Result<(), VirtualRowPoolError> {
-        let mut store = store.begin_publication();
+        let mut store = store.begin_publication().map_err(BlueprintError::from)?;
         let mut scratch = std::mem::take(&mut self.window_scratch);
         let staged = self.prepare_window_inner(
             (tree, &mut store),
@@ -1022,12 +1031,17 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 return Err(error);
             }
         };
-        store.start_atomic_publish(prepared.closing_layers());
-        store.release_reserved_overlays(tree);
-        if let Err(error) = self.publish_window_inner(tree, &mut store, prepared) {
+        store.start_projection(prepared.closing_layers());
+        if let Err(error) = self.validate_window(tree, &store, &prepared) {
             store.reject_publication(tree);
             return Err(error);
         }
+        store.release_reserved_overlays(tree);
+        if let Err(error) = self.try_publish_window(tree, &mut store, prepared) {
+            store.reject_publication(tree);
+            return Err(error);
+        }
+        store.commit_publication_inputs();
         store.settle_focus_requests(tree, Some(tree.interaction_root(container)));
         store.finish_publication(tree);
         drop(store);
@@ -1263,6 +1277,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             &closing,
         )?;
         store.admit_row_theme_growth(tree, container, scopes)?;
+        self.stage_owner(tree, store, owner)?;
         Ok(PreparedRowWindow {
             owner,
             batch,
@@ -1281,32 +1296,46 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         store: &mut DataStore,
         prepared: PreparedRowWindow<K>,
     ) {
-        self.publish_window_inner(tree, store, prepared)
-            .expect("admitted row window");
+        if let Err(error) = self.try_publish_window(tree, store, prepared) {
+            store.record_row_publication_error(error.into());
+        }
     }
 
-    fn publish_window_inner(
+    fn validate_window(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        prepared: &PreparedRowWindow<K>,
+    ) -> Result<(), VirtualRowPoolError> {
+        if store.publication_stage()
+            != Some((prepared.batch, PublicationStage::PhaseBAtomicPublish))
+        {
+            return Err(VirtualRowPoolError::PublicationStage);
+        }
+        let owner = prepared.owner;
+        if (tree.id(), store.id(), self.id) != (owner.tree, owner.store, prepared.pool) {
+            return Err(VirtualRowPoolError::ForeignOwner);
+        }
+        self.check_owner(tree, store, owner)
+    }
+
+    /// Installs an admitted resident window and propagates publication errors.
+    #[doc(hidden)]
+    pub fn try_publish_window(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
         prepared: PreparedRowWindow<K>,
     ) -> Result<(), VirtualRowPoolError> {
+        self.validate_window(tree, store, &prepared)?;
         let PreparedRowWindow {
             owner,
-            batch,
-            pool,
+            batch: _,
+            pool: _,
             changes,
             retiring,
             parked,
         } = prepared;
-        assert_eq!(
-            store.publication_stage(),
-            Some((batch, PublicationStage::PhaseBAtomicPublish))
-        );
-        assert_eq!(
-            (tree.id(), store.id(), self.id),
-            (owner.tree, owner.store, pool)
-        );
         let container = owner.container;
         self.owner = Some(owner);
         for &index in &retiring {
@@ -1332,7 +1361,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             let root = slot.mount.root();
             slot.epoch = tree
                 .retire_occupant(root)
-                .expect("validated resident pool root");
+                .ok_or(VirtualRowPoolError::Detached)?;
             if let Some(key) = slot.current_key.take() {
                 self.live.remove(&key);
             }
@@ -1353,8 +1382,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 } => {
                     let slot = &mut self.slots[index];
                     if rebind {
-                        set_visible(tree, slot.mount.root(), true)
-                            .expect("validated resident pool root");
+                        set_visible(tree, slot.mount.root(), true)?;
                         slot.mount.rebase_pool_effects(tree, store);
                     }
                     slot.mount.publish_pool_slot(tree, store, plan)?;
@@ -1372,7 +1400,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         }
         for &index in &parked {
             let slot = &self.slots[index];
-            set_visible(tree, slot.mount.root(), false).expect("validated resident pool root");
+            set_visible(tree, slot.mount.root(), false)?;
         }
         let mut ordered = ordered.into_iter().chain(parked);
         let order: SmallVec<[_; 32]> = tree
@@ -1388,8 +1416,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 }
             })
             .collect();
-        tree.reorder_children(container, &order)
-            .expect("pool order is a permutation of the live children");
+        tree.reorder_children(container, &order)?;
         Ok(())
     }
 
@@ -1472,6 +1499,10 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             });
         }
         store.admit_row_theme_growth(tree, container_anchor, scopes)?;
+        let anchor = tree
+            .occupant_id(container_anchor)
+            .ok_or(VirtualRowPoolError::Detached)?;
+        store.stage_row_owners(anchor, []);
         Ok(prepared)
     }
 
@@ -1492,12 +1523,35 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         container: NodeId,
         prepared: PreparedRowPoolMount<K>,
     ) {
-        assert_eq!(prepared.owner, (tree.id(), store.id()));
-        assert_eq!(prepared.pool, self.id);
-        assert_eq!(
-            store.publication_stage(),
-            Some((prepared.batch, PublicationStage::PhaseBAtomicPublish))
-        );
+        if let Err(error) = self.try_publish_initial_window(tree, store, container, prepared) {
+            store.record_row_publication_error(error.into());
+        }
+    }
+
+    /// Installs an admitted fresh window and propagates publication errors.
+    #[doc(hidden)]
+    pub fn try_publish_initial_window(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        container: NodeId,
+        prepared: PreparedRowPoolMount<K>,
+    ) -> Result<(), VirtualRowPoolError> {
+        if store.publication_stage()
+            != Some((prepared.batch, PublicationStage::PhaseBAtomicPublish))
+        {
+            return Err(VirtualRowPoolError::PublicationStage);
+        }
+        if prepared.owner != (tree.id(), store.id())
+            || prepared.pool != self.id
+            || self.owner.is_some()
+            || !self.slots.is_empty()
+        {
+            return Err(VirtualRowPoolError::ForeignOwner);
+        }
+        if tree.kind(container).is_none() {
+            return Err(VirtualRowPoolError::Detached);
+        }
         self.owner = Some(Owner {
             tree: tree.id(),
             store: store.id(),
@@ -1505,9 +1559,9 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         });
         self.themes = prepared.themes;
         for slot in prepared.slots {
-            self.publish_new_slot(tree, store, container, slot)
-                .expect("admitted initial row");
+            self.publish_new_slot(tree, store, container, slot)?;
         }
+        Ok(())
     }
 
     fn publish_new_slot(
@@ -1526,16 +1580,18 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         let (fields, defaults) =
             mount.publish_new_pool_slot(tree, store, (container, key.is_some()), plan)?;
         let root = mount.root();
-        tree.set_root_sizing(root, RootSizing::IntrinsicCrossFill { axis: self.axis })
-            .expect("fresh pool root");
+        tree.set_root_sizing(root, RootSizing::IntrinsicCrossFill { axis: self.axis })?;
+        let epoch = tree
+            .occupant_epoch(root)
+            .ok_or(VirtualRowPoolError::Detached)?;
         let index = self.slots.len();
-        self.roots.insert(root, index);
         if let Some(key) = &key {
             self.live.insert(key.clone(), index);
         } else {
             mount.suspend_pool_slot(tree, store);
-            set_visible(tree, root, false).expect("fresh pool root");
+            set_visible(tree, root, false)?;
         }
+        self.roots.insert(root, index);
         self.slots.push(Slot {
             mount,
             fields,
@@ -1543,7 +1599,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             focus_policies: BTreeMap::new(),
             current_key: key,
             template,
-            epoch: tree.occupant_epoch(root).expect("fresh pool occupant"),
+            epoch,
         });
         Ok(index)
     }
@@ -1571,7 +1627,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         module: Arc<CompiledModule>,
         themes: ThemeStack,
     ) -> Result<(), VirtualRowPoolError> {
-        let mut store = store.begin_publication();
+        let mut store = store.begin_publication().map_err(BlueprintError::from)?;
         let prepared = self
             .prepare_module_reload_with_themes(tree, &mut store, module, themes)
             .and_then(|prepared| prepared.ok_or(VirtualRowPoolError::IncompatibleTemplate))
@@ -1588,11 +1644,12 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 return Err(error);
             }
         };
-        store.start_atomic_publish(prepared.closing_layers());
-        if let Err(error) = self.publish_module_reload_inner(tree, &mut store, prepared) {
+        store.start_projection(prepared.closing_layers());
+        if let Err(error) = self.try_publish_module_reload(tree, &mut store, prepared) {
             store.reject_publication(tree);
             return Err(error);
         }
+        store.commit_publication_inputs();
         store.finish_publication(tree);
         drop(store);
         tree.flush_observer_invalidations();
@@ -1671,6 +1728,9 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 })
                 .collect::<Result<_, _>>()?
         };
+        if let Some(owner) = self.owner {
+            self.stage_owner(tree, store, owner)?;
+        }
         Ok(Some(PreparedRowPoolReload {
             batch,
             pool: self.id,
@@ -1715,6 +1775,9 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                     .prepare_pool_update(tree, store, false)?,
             );
         }
+        if let Some(owner) = self.owner {
+            self.stage_owner(tree, store, owner)?;
+        }
         Ok(Some(PreparedRowPoolReload {
             batch,
             pool: self.id,
@@ -1734,23 +1797,30 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         store: &mut DataStore,
         prepared: PreparedRowPoolReload,
     ) {
-        self.publish_module_reload_inner(tree, store, prepared)
-            .expect("admitted row pool reload");
+        if let Err(error) = self.try_publish_module_reload(tree, store, prepared) {
+            store.record_row_publication_error(error.into());
+        }
     }
 
-    fn publish_module_reload_inner(
+    /// Installs an admitted module reload and propagates publication errors.
+    #[doc(hidden)]
+    pub fn try_publish_module_reload(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
         prepared: PreparedRowPoolReload,
     ) -> Result<(), VirtualRowPoolError> {
-        assert_eq!(prepared.pool, self.id, "prepared row pool");
-        assert_eq!(prepared.tree, tree.id(), "prepared row tree");
-        assert_eq!(
-            store.publication_stage(),
-            Some((prepared.batch, PublicationStage::PhaseBAtomicPublish)),
-            "prepared row pool publication"
-        );
+        if store.publication_stage()
+            != Some((prepared.batch, PublicationStage::PhaseBAtomicPublish))
+        {
+            return Err(VirtualRowPoolError::PublicationStage);
+        }
+        if prepared.pool != self.id || prepared.tree != tree.id() {
+            return Err(VirtualRowPoolError::ForeignOwner);
+        }
+        if let Some(owner) = self.owner {
+            self.check_owner(tree, store, owner)?;
+        }
         for (slot, plan) in self.slots.iter_mut().zip(prepared.slots) {
             slot.mount.publish_pool_themes(
                 tree,
@@ -1776,6 +1846,31 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 slot.mount.flush_pool_projections(tree, store);
             }
         }
+    }
+
+    fn stage_owner(
+        &self,
+        tree: &UiTree,
+        store: &mut DataStore,
+        owner: Owner,
+    ) -> Result<(), VirtualRowPoolError> {
+        let anchor = tree
+            .occupant_id(owner.container)
+            .ok_or(VirtualRowPoolError::Detached)?;
+        store.stage_row_owners(
+            anchor,
+            self.slots.iter().map(|slot| {
+                (
+                    OccupantId {
+                        tree: owner.tree,
+                        node: slot.mount.root(),
+                        epoch: slot.epoch,
+                    },
+                    slot.mount.token,
+                )
+            }),
+        );
+        Ok(())
     }
 
     fn check_owner(
@@ -1835,7 +1930,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         if self.live.is_empty() {
             return Ok(());
         }
-        let mut store = store.begin_publication();
+        let mut store = store.begin_publication().map_err(BlueprintError::from)?;
         self.flush_plans.clear();
         let prepared = self
             .slots
@@ -1861,7 +1956,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             return Err(error);
         }
         let plans = self.flush_plans.drain(..);
-        store.start_atomic_publish(
+        store.start_projection(
             plans
                 .as_slice()
                 .iter()
@@ -1877,6 +1972,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 return Err(error);
             }
         }
+        store.commit_publication_inputs();
         if let Some(owner) = self.owner {
             store.settle_focus_requests(tree, Some(tree.interaction_root(owner.container)));
         }
@@ -1998,6 +2094,123 @@ mod tests {
     use fret_core::{NodeKind, NodeStyle};
 
     #[test]
+    fn occupant_retirement_between_staging_and_publication_rejects_the_entire_batch() {
+        use crate::patch::{MountOptions, MountPublication, ResidentMountCandidate};
+        use fret_core::{ChangeSource, EventKind};
+
+        struct Resident {
+            owner: crate::InstanceId,
+            container: NodeId,
+            pool: VirtualRowPool<u32>,
+            row: NodeId,
+            field: PathId,
+            retired: bool,
+        }
+        impl MountPublication for Resident {
+            fn has_resident_mounts(&self, mount: &MountedBlueprint, _: bool) -> bool {
+                mount.root_instance() == self.owner
+            }
+            fn prepare_resident_mounts(
+                &mut self,
+                tree: &mut UiTree,
+                store: &mut DataStore,
+                _: &MountedBlueprint,
+                _: &ResidentMountCandidate<'_>,
+            ) -> Result<SmallVec<[NodeId; 4]>, BlueprintError> {
+                // Admission runs again after the first staging pass changes the field.
+                let converged = store.get(self.field) == Some(&2.into());
+                let plan = self.pool.prepare_window(
+                    tree,
+                    store,
+                    self.container,
+                    [(2, &[2.into()][..])],
+                    false,
+                )?;
+                assert_eq!(store.get(self.field), Some(&2.into()));
+                if converged {
+                    assert!(tree.retire_occupant(self.row).is_some());
+                    self.retired = true;
+                }
+                Ok(plan.closing_layers().collect())
+            }
+            fn try_publish_resident_mounts(
+                &mut self,
+                _: &mut UiTree,
+                _: &mut DataStore,
+                _: &MountedBlueprint,
+            ) -> Result<(), BlueprintError> {
+                panic!("row owner validation must precede mount projection");
+            }
+        }
+
+        let module = crate::parse_blueprint(
+            r#"@fret(1)
+extern readonly peer_value: Int
+export component Peer() { text &label(f"{peer_value}") }
+export component Main() { col &rows }
+export component Row() {
+    state field: Int = 0
+    text &label(f"{field}")
+}
+"#,
+        )
+        .unwrap()
+        .compile(&[])
+        .unwrap();
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let peer_value = store.path("peer_value");
+        assert!(store.set(peer_value, 10.into()));
+        let mut peer = module
+            .mount(&mut tree, &mut store, "Peer", MountOptions::default())
+            .unwrap();
+        let mut owner = module
+            .mount(&mut tree, &mut store, "Main", MountOptions::default())
+            .unwrap();
+        let container = owner.named_node("rows").unwrap();
+        let mut pool = VirtualRowPool::new(module, "Row", 1, ["field"]);
+        pool.reconcile(&mut tree, &mut store, container, [(1, &[1.into()][..])])
+            .unwrap();
+        let row = pool.row_mount(&1).unwrap().root();
+        let label = pool.row_mount(&1).unwrap().named_node("label").unwrap();
+        let field = pool.row_field_paths(&1).unwrap()[0];
+        let mut resident = Resident {
+            owner: owner.root_instance(),
+            container,
+            pool,
+            row,
+            field,
+            retired: false,
+        };
+        let peer_label = peer.named_node("label").unwrap();
+        tree.set_click_action(peer_label, Some(fret_core::ActionId(7)));
+        assert!(tree.trigger(peer_label, &EventKind::Click, ChangeSource::Mouse));
+        assert_eq!(tree.pending_actions().len(), 1);
+        let ingress = store.enable_ingress();
+        ingress.submit(peer_value, 20.into());
+
+        let error = store
+            .publish_mounts_with(
+                &mut tree,
+                [&mut peer, &mut owner],
+                None,
+                true,
+                &mut resident,
+            )
+            .unwrap_err();
+        assert!(resident.retired);
+        assert!(error.to_string().contains("removed or detached"), "{error}");
+        assert!(store.publication_stage().is_none());
+        assert_eq!(store.get(field), Some(&1.into()));
+        assert_eq!(store.get(peer_value), Some(&10.into()));
+        assert_eq!(tree.text_content(label).unwrap().as_str(), "1");
+        assert_eq!(tree.text_content(peer_label).unwrap().as_str(), "10");
+        assert!(resident.pool.row_mount(&2).is_none());
+        assert!(!ingress.is_empty());
+        assert_eq!(tree.pending_actions().len(), 1);
+    }
+
+    #[test]
     fn staged_windows_share_the_parent_overlay_quota() {
         let module = crate::parse_blueprint(
             r#"@fret(1)
@@ -2024,7 +2237,7 @@ component Row() {
             .unwrap();
         let first_pool = VirtualRowPool::new(Arc::clone(&module), "Row", 1, [] as [&str; 0]);
         let mut second_pool = VirtualRowPool::new(module, "Row", 1, [] as [&str; 0]);
-        let mut publication = store.begin_publication();
+        let mut publication = store.begin_publication().unwrap();
         let plan = first_pool
             .prepare_window(&mut tree, &mut publication, first, [(1, &[][..])], false)
             .unwrap();

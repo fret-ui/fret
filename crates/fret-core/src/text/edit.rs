@@ -1754,6 +1754,60 @@ pub(super) mod tests {
         );
     }
 
+    #[test]
+    fn rollback_replacement_and_unmount_erase_owned_secret_drafts() {
+        use crate::semantics::SemanticsNode;
+        use crate::text::buffer::tests::assert_erased;
+
+        let baseline = "An initial private editor value";
+        let (mut tree, id) = editor(baseline);
+        tree.node_mut(id)
+            .unwrap()
+            .set_semantics(Some(
+                SemanticsNode::default().with(|node| node.flags = SemanticsFlags::SECRET),
+            ))
+            .unwrap();
+        assert!(tree.insert_text(id, id, " with uncommitted edits", ChangeSource::Keyboard));
+        let address = tree.text_edit(id).unwrap().draft().as_ptr();
+        assert_erased(address, || assert!(tree.cancel_text_editing(id)));
+        assert_eq!(tree.text_edit(id).unwrap().draft(), baseline);
+
+        let address = tree.text_edit(id).unwrap().draft().as_ptr();
+        assert_erased(address, || tree.set_text_authoritative(id, "").unwrap());
+        assert!(tree.text_edit(id).unwrap().draft().is_empty());
+
+        tree.set_text_authoritative(id, baseline).unwrap();
+        let address = tree.text_edit(id).unwrap().draft().as_ptr();
+        assert_erased(address, || assert!(tree.remove_subtree(id)));
+        assert!(tree.text_edit(id).is_none());
+    }
+
+    #[test]
+    fn privacy_transition_erases_the_protected_copy_on_replacement() {
+        use crate::semantics::SemanticsNode;
+        use crate::text::buffer::tests::assert_erased;
+
+        let source = SmolStr::new("A long text selection initially shares its source");
+        let mut tree = UiTree::new();
+        let id = tree.spawn(NodeKind::Text(source.clone()), NodeStyle::default());
+        tree.set_text_selectable(id, true);
+        assert_eq!(
+            tree.text_edit(id).unwrap().draft().as_ptr(),
+            source.as_ptr()
+        );
+        tree.node_mut(id)
+            .unwrap()
+            .set_semantics(Some(
+                SemanticsNode::default().with(|node| node.flags = SemanticsFlags::SECRET),
+            ))
+            .unwrap();
+        let owned = tree.text_edit(id).unwrap().draft().as_ptr();
+        assert_ne!(owned, source.as_ptr());
+        tree.node_mut(id).unwrap().set_semantics(None).unwrap();
+        assert_erased(owned, || tree.set_text_authoritative(id, "").unwrap());
+        assert!(tree.text_edit(id).unwrap().draft().is_empty());
+    }
+
     pub(in crate::text) fn bind(tree: &mut UiTree, id: NodeId, commit: CommitPolicy) {
         tree.set_write_bindings(
             id,

@@ -221,7 +221,7 @@ impl CachedTextLayout {
         fn matches(&self, text: &str, style: ResolvedTextStyle<'_>, scale: f32, font_rev: u64) -> bool =
             self.font_rev == Some(font_rev) && self.scale() == scale
                 && self.style.font_size == Length::Px(style.font_size)
-                && self.style.resolved(style.font_size) == style && self.text == text;
+                && self.style.resolved(style.font_size) == style && self.matches_source(text);
         fn width_key(&self, width: Option<f32>, scale: f32) -> WidthKey = {
             let depends_on_width = self.numeric.is_none()
                 && (self.style().wraps() || self.style.alignment != Alignment::Start
@@ -350,6 +350,16 @@ impl CachedTextLayout {
         })
     }
 
+    fn matches_source(&self, text: &str) -> bool {
+        match (self.presentation.mask, self.map.as_deref()) {
+            (Some(mask), Some(DisplayMap::Mask(map))) => {
+                map.matches(text, mask, self.presentation.single_line)
+            }
+            (Some(_), _) => false,
+            (None, _) => self.text == text,
+        }
+    }
+
     fn inline_rects(
         &self,
         editing: bool,
@@ -414,6 +424,7 @@ impl CachedTextLayout {
                     .map(|span| {
                         span.font_features.as_ref().map_or(0, spilled_bytes)
                             + span.font_variations.as_ref().map_or(0, spilled_bytes)
+                            + span.lang.as_ref().map_or(0, SmolStr::len)
                     })
                     .sum::<usize>()
         });
@@ -1061,7 +1072,12 @@ impl TextShaper {
         entry.explicit_isolates = explicit_isolates;
         entry.rich = rich.cloned();
         entry.paint_spans_valid = false;
-        text.clone_into(&mut entry.text);
+        if presentation.is_masked() {
+            use zeroize::Zeroize;
+            entry.text.zeroize();
+        } else {
+            text.clone_into(&mut entry.text);
+        }
         entry.style = style.to_cached();
         entry.content_widths = None;
         entry.intrinsic_sizes = [None; 2];
@@ -1583,13 +1599,16 @@ impl TextLayoutCache {
         }
     }
 
-    fn sync_entry_budget(&mut self) {
+    fn entry_budget(&self) -> usize {
         let scratch = self.measure_scratch.as_ref().map_or(0, |entry| {
             size_of::<CachedTextLayout>() + entry.estimated_bytes()
         });
         let reserved = self.measured.used_bytes().saturating_add(scratch);
-        self.entries
-            .set_budget(self.shared_budget.saturating_sub(reserved));
+        self.shared_budget.saturating_sub(reserved)
+    }
+
+    fn sync_entry_budget(&mut self) {
+        self.entries.set_budget(self.entry_budget());
     }
 
     /// Releases cached metrics, shapes, and glyph runs while preserving the font collection,
@@ -2303,8 +2322,7 @@ impl TextLayoutCache {
             };
         let reusable = stored && metrics.get(available_width, input.scale).is_some();
         if resident {
-            self.sync_entry_budget();
-            self.entries.finish(key);
+            self.entries.finish_at_budget(key, self.entry_budget());
             self.entries.discard_transient();
         } else if !reusable {
             // Width-sensitive or rejected probes keep their normal shape and alternate line layout.
@@ -3126,8 +3144,90 @@ mod tests {
         paint::{PaintCache, extract_draw_list},
     };
 
-    const INTER_VARIABLE: &[u8] =
-        include_bytes!("../../../../registries/fret-ui-app/fonts/InterVariable.ttf");
+    // The Inter numeric glyph subset retains its variable axes and OpenType features.
+    const INTER_VARIABLE: &[u8] = include_bytes!("testdata/InterVariable-subset.ttf");
+
+    #[test]
+    fn masked_layout_entries_keep_only_display_and_byte_boundaries() {
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(font_test_data::AHEM);
+        let mut tree = UiTree::new();
+        let key = (tree.id(), tree.spawn(NodeKind::Box, NodeStyle::default()));
+        let style = TextStyle::default();
+        let mask = TextPresentation {
+            mask: Some('*'),
+            ..TextPresentation::default()
+        };
+        let shape = |cache: &mut TextLayoutCache, text: &str, presentation| {
+            let entry = cache.shape(
+                key,
+                text.into(),
+                style.resolved(16.0),
+                (Some(96.0), 1.0),
+                presentation,
+                (ShapePurpose::Edit, false),
+            );
+            if presentation == mask {
+                assert!(entry.text.is_empty());
+                assert!(entry.rich.is_none());
+                let map = entry.map.as_deref().unwrap();
+                assert!(map.text().chars().all(|ch| matches!(ch, '*' | '\n')));
+                (map.text().to_owned(), map.source_byte(map.text().len()))
+            } else {
+                assert_eq!(entry.text, text);
+                (entry.text.clone(), text.len())
+            }
+        };
+        assert_eq!(shape(&mut cache, "badger", mask), ("******".into(), 6));
+        assert_eq!(shape(&mut cache, "ferret", mask), ("******".into(), 6));
+        assert_eq!(shape(&mut cache, "é\n中", mask), ("*\n*".into(), 6));
+        let before = cache.entries.get(key).unwrap().map.clone().unwrap();
+        assert_eq!(shape(&mut cache, "ø\n文", mask), ("*\n*".into(), 6));
+        assert!(Arc::ptr_eq(
+            &before,
+            cache.entries.get(key).unwrap().map.as_ref().unwrap()
+        ));
+        let _ = shape(&mut cache, "formerly public", TextPresentation::default());
+        assert_eq!(
+            shape(&mut cache, "formerly public", mask),
+            ("***************".into(), 15)
+        );
+        let evicted = cache.entries.remove(key).unwrap();
+        assert!(evicted.text.is_empty());
+        drop(evicted);
+        assert_eq!(shape(&mut cache, "end", mask), ("***".into(), 3));
+        drop(cache);
+    }
+
+    #[test]
+    fn metrics_miss_settles_the_oldest_resident_before_evicting() {
+        let mut cache = TextLayoutCache::with_budget(256 * 1024);
+        assert_eq!(cache.register_font_bytes(font_test_data::AHEM), 1);
+        let mut tree = UiTree::new();
+        let [oldest, newer] = [(); 2].map(|_| {
+            let node = tree.spawn(NodeKind::Text("label".into()), NodeStyle::default());
+            (tree.id(), node)
+        });
+        let style = TextStyle::default();
+        let style = style.resolved(16.0);
+        for key in [oldest, newer] {
+            cache.shape_glyph_runs(key, "label", style, None, 1.0);
+        }
+        cache.shared_budget = cache.entries.used_bytes();
+        cache.sync_entry_budget();
+        assert_eq!(cache.entries.len(), 2);
+        assert!(cache.measured.get(oldest).is_none());
+
+        let size = cache.measure_intrinsic(oldest, "label", style, AvailableSpace::MaxContent, 1.0);
+
+        assert!(size.0 > 0.0);
+        assert!(cache.measured.get(oldest).is_some());
+        assert!(cache.entries.get(oldest).is_some());
+        assert!(cache.entries.get(newer).is_none());
+        assert!(cache.entries.used_bytes() <= cache.entries.budget());
+        assert!(cache.entries.remove(oldest).is_some());
+        assert_eq!(cache.entries.used_bytes(), 0);
+    }
 
     #[test]
     fn before_shaping_rebuilds_explicit_isolates_when_the_hidden_suffix_changes() {
@@ -3214,6 +3314,40 @@ mod tests {
             }
         });
         assert_eq!((allocation.count_total, allocation.bytes_total), (0, 0));
+    }
+
+    #[test]
+    fn rich_span_language_changes_invalidate_the_shape_once() {
+        let mut cache = TextLayoutCache::new();
+        assert_eq!(cache.register_font_bytes(font_test_data::AHEM), 1);
+        let [first, second] = ["en", "tr"].map(|lang| {
+            Arc::new(RichText {
+                text: "aI".into(),
+                spans: vec![super::super::TextSpan {
+                    range: 1..2,
+                    lang: Some(lang.into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        });
+        let mut tree = UiTree::new();
+        let node = tree.spawn(NodeKind::RichText(first.clone()), NodeStyle::default());
+        let style = TextStyle::default();
+        let shape = |cache: &mut TextLayoutCache, rich| {
+            cache.shape(
+                (tree.id(), node),
+                TextContent::Rich(rich),
+                style.resolved(16.0),
+                (None, 1.0),
+                TextPresentation::default(),
+                (ShapePurpose::Display, false),
+            );
+            cache.shaper.shapes
+        };
+        let before = shape(&mut cache, &first);
+        assert_eq!(shape(&mut cache, &second), before + 1);
+        assert_eq!(shape(&mut cache, &second), before + 1);
     }
 
     #[test]
@@ -3374,6 +3508,22 @@ mod tests {
                     ),
                     "tnum={tabular_nums} {value}"
                 );
+            }
+            let widths = ["11.11", "88.88"].map(|value| {
+                cache
+                    .measure_intrinsic(
+                        key,
+                        value,
+                        style.resolved(14.0),
+                        AvailableSpace::MaxContent,
+                        1.5,
+                    )
+                    .0
+            });
+            if tabular_nums {
+                assert_eq!(widths[0], widths[1]);
+            } else {
+                assert!(widths[0] < widths[1]);
             }
         }
     }

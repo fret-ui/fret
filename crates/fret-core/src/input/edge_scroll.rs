@@ -15,11 +15,12 @@ type EdgeSteps = [Option<(NodeId, f32)>; 2];
 impl UiTree {
     pub(crate) fn has_edge_scroll_work(&self) -> bool {
         self.input.arena.transfers().any(|(id, transfer)| {
-            Self::drag_edge_route(id, transfer).is_some_and(|(owner, hit, point)| {
-                self.edge_scroll_steps(owner, hit, point, false)
-                    .iter()
-                    .any(Option::is_some)
-            })
+            self.drag_edge_route(id, transfer)
+                .is_some_and(|(owner, hit, point)| {
+                    self.edge_scroll_steps(owner, hit, point, false)
+                        .iter()
+                        .any(Option::is_some)
+                })
         }) || self.captures().any(|capture| {
             self.capture_edge_route(capture)
                 .is_some_and(|(target, point)| {
@@ -45,7 +46,7 @@ impl UiTree {
                 .input
                 .arena
                 .transfer(id)
-                .and_then(|transfer| Self::drag_edge_route(id, transfer))
+                .and_then(|transfer| self.drag_edge_route(id, transfer))
             else {
                 continue;
             };
@@ -99,6 +100,7 @@ impl UiTree {
     }
 
     fn drag_edge_route(
+        &self,
         id: GestureId,
         transfer: &ActiveTransfer,
     ) -> Option<(EdgeScrollOwner, NodeId, [f32; 2])> {
@@ -107,6 +109,7 @@ impl UiTree {
             EdgeScrollOwner {
                 root: transfer.root,
                 sequence: EdgeScrollSequence::Gesture(id),
+                seat: self.seat_stamp(transfer.session.seat()),
             },
             position.hit?,
             position.point,
@@ -114,19 +117,16 @@ impl UiTree {
     }
 
     fn capture_edge_owner(&self, capture: Capture) -> EdgeScrollOwner {
-        let pointer = capture.spec.id;
-        let button = capture.spec.button;
+        let key = capture.sequence_key();
         let gesture = match capture.mode {
             CaptureMode::GestureEdit(id, _) => Some(id),
-            _ => self
-                .input
-                .arena
-                .legacy_id_for(capture.surface, capture.device, pointer, button),
+            _ => self.input.arena.active_id(key),
         };
         EdgeScrollOwner {
             root: capture.surface,
+            seat: capture.seat,
             sequence: gesture.map_or(
-                EdgeScrollSequence::Capture(capture.device, pointer, button),
+                EdgeScrollSequence::Capture(key),
                 EdgeScrollSequence::Gesture,
             ),
         }
@@ -167,7 +167,11 @@ impl UiTree {
         let mut resolved = [false; 2];
         for id in self.routed_ancestors(owner.root, target) {
             if let Some(view) = self.scroll_viewport_rect(id)
-                && self.can_interact_in(owner.root, id, Interaction::Pointer)
+                && self.is_seat_stamp_live(owner.seat)
+                && self.can_interact_for_seat(owner.root, owner.seat.seat, id, Interaction::Pointer)
+                && self
+                    .input_route_policy_for_seat(owner.root, owner.seat.seat, id)
+                    .allows_ui()
                 && let Some(local) = self
                     .world_space(id)
                     .and_then(|space| space.unproject(point))

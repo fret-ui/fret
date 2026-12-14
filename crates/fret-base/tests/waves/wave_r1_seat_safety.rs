@@ -422,7 +422,12 @@ export component Main() {
         &[("amount", UiValue::F64(10.0))],
     );
     ui.tree.set_pointer_device_seat(MOUSE_A, SECONDARY);
-    let point = ui.center(ui.node("editor"));
+    let editor = ui.node("editor");
+    assert!(
+        ui.tree
+            .set_focus_for_seat(ui.mount.root(), SECONDARY, editor)
+    );
+    let point = ui.center(editor);
     let _ = ui.pointer(
         MOUSE_A,
         InputEvent::Wheel {

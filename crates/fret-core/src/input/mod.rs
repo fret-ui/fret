@@ -774,7 +774,8 @@ records! {
     );
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(transparent)]
-    /// Host-issued serial of one physical sequence on the input device.
+    /// Serial of one physical sequence on the input device. Ordinary dispatch reserves the
+    /// upper half of the serial space for presses without an adapter-issued identity.
     pub struct PhysicalSequenceId(
         /// Value to retain for the lifetime of the physical sequence.
         pub u64
@@ -831,6 +832,13 @@ records! {
     #[derive(Clone, Default)]
     /// Interns action names into stable identifiers.
     pub struct ActionInterner { ids: FxHashMap<SmolStr, ActionId>, names: Vec<SmolStr> }
+}
+
+impl PhysicalSequenceId {
+    pub(super) const SYNTHETIC_START: u64 = 1 << 63;
+    pub(super) fn is_synthetic(self) -> bool {
+        self.0 >= Self::SYNTHETIC_START
+    }
 }
 
 impl UiAction {
@@ -1661,7 +1669,7 @@ records! {
     #[derive(Clone, Copy)]
     struct Press { point: [f32; 2], owner: NodeId, count: u8, modifiers: Modifiers }
     #[derive(Clone, Copy)]
-    struct Capture { spec: PointerCapture, device: InputDeviceId, seat: SeatStamp, surface: NodeId, press: Option<Press>, touch_scroll: Option<capture::TouchScroll>, mode: CaptureMode, lock_cursor: PointerLockCursor, point: Option<[f32; 2]>, token: Option<TransactionId> }
+    struct Capture { spec: PointerCapture, device: InputDeviceId, sequence: PhysicalSequenceId, seat: SeatStamp, surface: NodeId, press: Option<Press>, touch_scroll: Option<capture::TouchScroll>, mode: CaptureMode, lock_cursor: PointerLockCursor, point: Option<[f32; 2]>, token: Option<TransactionId> }
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum CaptureMode { Pointer, ExplicitPointer, ControllerPointer, BoundEdit, ControllerEdit, GestureEdit(GestureId, ArenaCandidateId) }
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1714,6 +1722,17 @@ records! {
         device_projections: SparseSecondaryMap<NodeId, SmallVec<[(SeatId, ActiveInputDevice); 2]>>,
         seat_generations: FxHashMap<SeatId, u64>,
         activation: Option<NodeId>, control_key: Option<NodeId>, navigation: Option<NavDirection>, pointer_lock: Option<bool>,
+    }
+}
+
+impl Capture {
+    fn sequence_key(self) -> PointerSequenceKey {
+        PointerSequenceKey {
+            device: self.device,
+            pointer: self.spec.id,
+            button: self.spec.button,
+            sequence: self.sequence,
+        }
     }
 }
 
@@ -2095,8 +2114,7 @@ impl UiTree {
                 opening.surface == surface && opening.occupant.is_live_in(self)
             })
         };
-        pub(crate) fn pointer_point_in(&self, root: NodeId, id: PointerId) -> Option<[f32; 2]> = self.input.pointer_positions.iter()
-            .rfind(|position| position.root == root && position.id == id).map(|position| position.point);
+        pub(crate) fn pointer_point_in_for_device(&self, root: NodeId, device: InputDeviceId, id: PointerId) -> Option<[f32; 2]> = self.pointer_point_for(HoverKey { root, device, id });
         fn pointer_point_for(&self, key: HoverKey) -> Option<[f32; 2]> = self.input.pointer_positions.iter()
             .find(|position| position.key() == key).map(|position| position.point);
     }
@@ -2450,6 +2468,7 @@ impl UiTree {
         *generation = generation.wrapping_add(1);
         self.clear_seat_pointer_hovers(seat);
         self.retire_seat_pointers(seat);
+        self.retire_seat_scroll(seat);
         self.input.gestures.forget_seat_modifiers(seat);
         self.input.pointer_drift.remove(&seat);
         self.input.pointer_seats.retain(|_, owner| *owner != seat);
@@ -2782,7 +2801,7 @@ impl UiTree {
         if event.pointer_id().is_none() {
             self.note_seat_surface(root, seat);
         }
-        let previous_device = self.set_legacy_wheel_device(device);
+        let previous_device = self.set_wheel_device(device);
         let pointer = event.pointer_id().map(|id| (device, id));
         let mut response = self.with_action_origin(root, seat, pointer, |tree| {
             if tree.is_routing_trace_enabled(root)
@@ -2794,7 +2813,7 @@ impl UiTree {
             }
             tree.route_input::<false>(root, event, filters)
         });
-        self.set_legacy_wheel_device(previous_device);
+        self.set_wheel_device(previous_device);
         response.pointer_device = device;
         self.finish_input_dispatch(root, seat, response)
     }
@@ -2875,8 +2894,8 @@ impl UiTree {
                 InputEvent::PointerCancel { id } => {
                     self.forget_pointer_in_for_device(root, device, id);
                     let scrolled = self.cancel_smooth_wheel(root, id);
-                    let cancelled = self.cancel_sequences_where(|tree, gesture, sequence| {
-                        !tree.input.arena.is_legacy(gesture)
+                    let cancelled = self.cancel_sequences_where(|tree, _, sequence| {
+                        !tree.is_dispatched_sequence(sequence)
                             && sequence.surface == root
                             && sequence.key.device == device
                             && sequence.key.pointer == id
@@ -2967,7 +2986,13 @@ impl UiTree {
                 .focused_for_seat(seat)
                 .filter(|&id| keyboard && Some(id) != previous_focus);
             if !pressed_pointer.is_some_and(|pointer| {
-                self.interactive_tooltip_contains_press(root, pointer, response.target)
+                self.interactive_tooltip_contains_press(
+                    root,
+                    device,
+                    pointer,
+                    seat,
+                    response.target,
+                )
             }) {
                 self.cancel_tooltip_for_target(
                     root,

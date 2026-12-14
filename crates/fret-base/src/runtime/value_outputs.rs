@@ -582,12 +582,12 @@ impl MountPublication for BasePublication<'_> {
         Ok(closing)
     }
 
-    fn publish_resident_mounts(
+    fn try_publish_resident_mounts(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
         mount: &MountedBlueprint,
-    ) {
+    ) -> Result<(), BlueprintError> {
         if let Some(index) = self
             .resident_reloads
             .iter()
@@ -595,18 +595,19 @@ impl MountPublication for BasePublication<'_> {
         {
             let (_, plans) = self.resident_reloads.swap_remove(index);
             self.controls_for_mut(mount)
-                .publish_tree_view_pool_reloads(tree, store, plans);
+                .publish_tree_view_pool_reloads(tree, store, plans)?;
         }
+        Ok(())
     }
 
-    fn commit(
+    fn try_commit(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
         mount: &mut MountedBlueprint,
         presence: &[NodeId],
         settlements: &[EditSettlement],
-    ) {
+    ) -> Result<(), BlueprintError> {
         let replacements = self
             .replacement_pools
             .iter()
@@ -626,7 +627,7 @@ impl MountPublication for BasePublication<'_> {
         controls.sync_closing_controls(tree, store, mount, presence);
         controls.reconcile(tree, store, mount, &delta);
         if let Some(replacements) = replacements {
-            controls.publish_tree_view_pool_mounts(tree, store, mount, replacements);
+            controls.publish_tree_view_pool_mounts(tree, store, mount, replacements)?;
         }
         controls.retire_stale_edits(tree);
         controls.settle_logical_focus(tree);
@@ -657,5 +658,6 @@ impl MountPublication for BasePublication<'_> {
         } else {
             self.deltas.push((instance, delta));
         }
+        Ok(())
     }
 }

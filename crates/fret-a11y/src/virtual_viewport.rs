@@ -168,8 +168,14 @@ impl Window {
         let previous = previous.filter(|old| old.owner == owner && old.opening == self.opening);
         let public = is_public(tree, container);
         let pin = a11y_focused_item.filter(|(index, _)| public && *index < total_count);
-        let budget = MAX_ITEMS - usize::from(pin.is_some());
         let visible = visible.start.min(total_count)..visible.end.min(total_count);
+        let visible_budget =
+            visible.start..visible.end.min(visible.start.saturating_add(MAX_ITEMS));
+        let budget = MAX_ITEMS
+            - usize::from(
+                pin.as_ref()
+                    .is_some_and(|(index, _)| !visible_budget.contains(index)),
+            );
         let before = OVERSCAN.min(budget.saturating_sub(visible.len()));
         let start = visible.start.saturating_sub(before);
         let end = visible

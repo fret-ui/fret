@@ -1069,9 +1069,11 @@ impl MountedBundle {
                 let sample = native.prior_sample.take();
                 let (value, observed) =
                     sample.map_or((None, None), |sample| (Some(sample.value), sample.observed));
-                native.paths = Some(
-                    [value, observed].map(|value| store.allocate_bundle_sample_slot(token, value)),
-                );
+                let [value, observed] =
+                    [value, observed].map(|value| store.allocate_bundle_sample_slot(token, value));
+                native.paths = value
+                    .zip(observed)
+                    .map(|(value, observed)| [value, observed]);
             }
         }
     }

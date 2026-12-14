@@ -551,6 +551,18 @@ impl InlineEdgePrecedence {
 }
 
 impl UiTree {
+    /// Returns the main axis used by layout, including active container queries.
+    pub fn effective_flow_axis(&self, node: NodeId) -> Option<LayoutAxis> {
+        let authored = self.authored_flow_axis(node)?;
+        Some(
+            self.layout
+                .queries
+                .value(node)
+                .flow_axis
+                .unwrap_or(authored),
+        )
+    }
+
     /// Resolves the current lexical direction using the presenting surface's default.
     pub fn resolved_layout_direction(&self, node: NodeId) -> Direction {
         self.layout_direction_for(node, self.root_direction)

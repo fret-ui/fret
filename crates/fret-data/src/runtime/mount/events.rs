@@ -12,10 +12,10 @@ use fret_core::{
 use fret_loader::{
     ACTION_FLAG_HAS_SECRET_FIELD, ActionDesc, Blake3Hasher, DagOwnerKind,
     EXTERN_FLAG_CONTAINS_SECRET, EXTERN_FLAG_IS_OUTER_SECRET, EXTERN_FLAG_READONLY, OP_CONST_COLOR,
-    OP_CONST_SCALAR, OP_FIELD_OR_TUPLE_GET, OP_INDEX_LIST, OP_IS_PROVIDED, OP_LOAD_CONTEXT,
-    OP_LOAD_EXTERN, OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE, OP_LOAD_STATE, OP_LOAD_TOKEN, OP_SELECT,
-    TAINT_CONTAINS_SECRET, TAINT_OUTER_SECRET, TAINT_PUBLIC, TY_BOOL_ID, blake3_64,
-    type_assignable_to_slot,
+    OP_CONST_SCALAR, OP_FIELD_OR_TUPLE_GET, OP_INDEX_LIST, OP_IS_PROVIDED, OP_LOAD_CONTAINER,
+    OP_LOAD_CONTEXT, OP_LOAD_EXTERN, OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE, OP_LOAD_STATE,
+    OP_LOAD_TOKEN, OP_SELECT, TAINT_CONTAINS_SECRET, TAINT_OUTER_SECRET, TAINT_PUBLIC, TY_BOOL_ID,
+    blake3_64, type_assignable_to_slot,
 };
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
@@ -634,6 +634,7 @@ fn refresh_slots(
 pub(crate) struct BundleEventRoute {
     kind: EventKind,
     node: NodeId,
+    containers: [Option<fret_core::OccupantId>; 2],
     theme_scope: Option<usize>,
     image: Arc<Image>,
     frame: usize,
@@ -1030,7 +1031,7 @@ impl MountedBundle {
                     if reset {
                         let _ = store.set(path, value.clone());
                     }
-                    path
+                    Some(path)
                 } else if secret {
                     store.allocate_bundle_secret_state(token, value.clone())
                 } else {
@@ -1055,8 +1056,11 @@ impl MountedBundle {
                         let old = previous
                             .as_ref()
                             .and_then(|prior| prior.state(self, index, slot));
-                        let path = bind_state(store, old, value, binding.taint != TAINT_PUBLIC);
-                        state.insert((index, slot), path);
+                        if let Some(path) =
+                            bind_state(store, old, value, binding.taint != TAINT_PUBLIC)
+                        {
+                            state.insert((index, slot), path);
+                        }
                     }
                 }
             }
@@ -1080,7 +1084,9 @@ impl MountedBundle {
                     let old = previous
                         .as_ref()
                         .and_then(|prior| prior.backing(self, index, slot));
-                    backing.insert((index, slot), bind_state(store, old, value, is_secret));
+                    if let Some(path) = bind_state(store, old, value, is_secret) {
+                        backing.insert((index, slot), path);
+                    }
                 }
             }
         }
@@ -1107,12 +1113,14 @@ impl MountedBundle {
                             if fault.is_none() && store.get(path) != Some(value) {
                                 store.set_bundle_sample_slot(path, Some(value.clone()));
                             }
-                            path
+                            Some(path)
                         } else {
                             store.allocate_bundle_readback(token, value.clone())
                         };
-                        store.set_path_fault(path, fault);
-                        global_computed.insert(slot, path);
+                        if let Some(path) = path {
+                            store.set_path_fault(path, fault);
+                            global_computed.insert(slot, path);
+                        }
                     }
                 }
             }
@@ -1126,10 +1134,10 @@ impl MountedBundle {
                     let old = previous
                         .as_ref()
                         .and_then(|prior| prior.global(self, id, slot));
-                    global_state.insert(
-                        slot,
-                        bind_state(store, old, value, binding.taint != TAINT_PUBLIC),
-                    );
+                    if let Some(path) = bind_state(store, old, value, binding.taint != TAINT_PUBLIC)
+                    {
+                        global_state.insert(slot, path);
+                    }
                 }
             }
         }
@@ -1256,9 +1264,14 @@ impl MountedBundle {
                     })
                     .collect::<BTreeMap<_, _>>(),
             );
+            let containers = self
+                .queries
+                .hosts(retained_index)
+                .map(|host| host.and_then(|node| tree.occupant_id(node)));
             let routes = handlers.into_iter().map(|handler| BundleEventRoute {
                 kind: handler.kind,
                 node: node.node,
+                containers,
                 theme_scope: self.nearest_theme_index(handler.theme_parent),
                 image: image.clone(),
                 frame: handler.frame,
@@ -1665,6 +1678,13 @@ impl BundleEventRoute {
             store,
             tree,
             node: Some(self.node),
+            container: super::queries::read_extents(
+                tree,
+                self.containers.map(|host| {
+                    host.filter(|host| host.is_live_in(tree))
+                        .map(|host| host.node)
+                }),
+            ),
             themes: &themes,
             theme_scope: self.theme_scope,
             environment,
@@ -1754,6 +1774,7 @@ impl BundleEventRoute {
             store,
             tree: &tree,
             node: None,
+            container: [None; 2],
             themes: &themes,
             theme_scope,
             environment,
@@ -1795,6 +1816,7 @@ struct Script<'a> {
     store: &'a DataStore,
     tree: &'a UiTree,
     node: Option<NodeId>,
+    container: [Option<f32>; 2],
     themes: &'a ThemeScopes,
     theme_scope: Option<usize>,
     environment: Option<SurfaceEnvironment>,
@@ -2278,6 +2300,7 @@ impl<'a> Script<'a> {
             presentation_seat: self.presentation_seat,
             rtl: self.rtl,
             pseudo,
+            container: self.container,
             index: frame,
             captures: &self.captures,
             locals: &self.locals,
@@ -2497,6 +2520,7 @@ struct Inputs<'a> {
     presentation_seat: SeatId,
     rtl: bool,
     pseudo: u16,
+    container: [Option<f32>; 2],
     index: usize,
     captures: &'a Values,
     locals: &'a StagedWrites,
@@ -2635,6 +2659,7 @@ impl vm::VmInputs for Inputs<'_> {
                     }
                 }
                 OP_LOAD_PSEUDO_STATE => vm::Input::Bits(u64::from(self.pseudo & a == a)),
+                OP_LOAD_CONTAINER => super::queries::extent_input(self.container, a)?,
                 _ => return None,
             }
         };
@@ -2654,7 +2679,7 @@ impl vm::VmInputs for Inputs<'_> {
     }
 
     fn viewport(&self) -> Option<fret_core::layout::ViewportMetrics> {
-        self.environment.map(|env| env.viewport)
+        super::queries::extent_viewport(self.environment, self.container, false)
     }
 
     fn localize(
@@ -2687,9 +2712,67 @@ fn event_pseudo_bits(tree: &UiTree, id: NodeId) -> u16 {
 
 #[cfg(all(test, feature = "source"))]
 mod tests {
-    use fret_core::{ChangeSource, EventKind, UiAction, UiTree};
+    use fret_core::{
+        ChangeSource, EventKind, UiAction, UiTree,
+        layout::{LayoutPass, ViewportMetrics},
+    };
 
     use crate::{DataStore, UiValue, parse_blueprint, patch::MountOptions};
+
+    #[test]
+    fn event_reads_the_nearest_compatible_container_on_each_axis() {
+        let source = r#"@fret(1)
+action report(Number) = "report"
+export component Main() {
+    col &outer(w: 100vw, h: 200px) @container(axis: .size) {
+        col &inner(w: 120px, h: 80px) @container(axis: .block) {
+            button &probe(w: 20px, h: 20px) {
+                on click => emit report((container.w + container.h) / 1px)
+            }
+        }
+    }
+}
+"#;
+        let bundle = crate::runtime::FretBundle::compile_single_module(source).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                crate::runtime::BundleMountOptions {
+                    actions: &["report"],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let [outer, inner, button] =
+            ["outer", "inner", "probe"].map(|name| mount.named_node(name).unwrap());
+        let button_index = mount.node_index(button).unwrap();
+        assert_eq!(
+            mount.queries.hosts(button_index),
+            [Some(outer), Some(inner)]
+        );
+        for width in [160.0, 200.0] {
+            tree.layout(LayoutPass::new(ViewportMetrics::new([width, 240.0])));
+            assert_eq!(
+                mount.queries.extents(button_index, &tree),
+                [Some(width), Some(80.0)]
+            );
+            assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Programmatic));
+            let actions: Vec<_> = store
+                .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+                .unwrap()
+                .into_actions()
+                .collect();
+            assert!(
+                matches!(actions.as_slice(),
+                    [UiAction::Trigger { payload: Some(UiValue::F64(value)), .. }] if *value == f64::from(width) + 80.0
+                ),
+                "{actions:?}"
+            );
+        }
+    }
 
     #[test]
     fn keyed_row_handler_reads_staged_component_state() {

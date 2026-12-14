@@ -196,6 +196,7 @@ impl UiTree {
                         ..capture.spec
                     },
                     device: capture.device,
+                    sequence: capture.sequence,
                     seat: capture.seat,
                     surface: root,
                     press: None,

@@ -1,4 +1,10 @@
 //! Mounts declarative UI and reconciles edits against the live tree.
+
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
 mod admission;
 pub use admission::GpuAdmissionBudget;
 mod analysis;

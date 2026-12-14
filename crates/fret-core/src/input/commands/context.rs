@@ -353,7 +353,7 @@ impl CommandContext {
         self.opening == Some(LayerOpening { root, generation })
     }
 
-    pub(super) fn without_layer_opening(mut self) -> Self {
+    pub(crate) fn without_layer_opening(mut self) -> Self {
         self.opening = None;
         self
     }

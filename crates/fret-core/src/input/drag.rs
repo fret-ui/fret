@@ -301,6 +301,7 @@ struct OriginLease {
     source: OccupantId,
     surface: NodeId,
     seat: SeatId,
+    key: PointerSequenceKey,
     generation: u64,
 }
 
@@ -309,7 +310,13 @@ impl DragCompletions {
         apply(&mut self.0.lock().unwrap_or_else(|error| error.into_inner()))
     }
 
-    fn admit(&self, source: OccupantId, surface: NodeId, seat: SeatId) -> Option<(usize, u64)> {
+    fn admit(
+        &self,
+        source: OccupantId,
+        surface: NodeId,
+        seat: SeatId,
+        key: PointerSequenceKey,
+    ) -> Option<(usize, u64)> {
         self.with_state(|state| {
             let slot = state.live.iter().position(Option::is_none)?;
             state.generation = state.generation.wrapping_add(1);
@@ -317,6 +324,7 @@ impl DragCompletions {
                 source,
                 surface,
                 seat,
+                key,
                 generation: state.generation,
             });
             Some((slot, state.generation))
@@ -367,6 +375,12 @@ impl DragLifetime {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TransferRoute {
+    Pointer,
+    Explicit,
+}
+
 #[derive(Debug)]
 pub(super) struct ActiveTransfer {
     pub(super) session: DragSession,
@@ -375,7 +389,7 @@ pub(super) struct ActiveTransfer {
     pub(super) over: Option<DropHit>,
     pub(super) preview: NodeId,
     spring: Option<SpringDwell>,
-    legacy: bool,
+    route: TransferRoute,
 }
 
 #[derive(Debug)]
@@ -947,20 +961,20 @@ impl UiTree {
             .any(|(_, transfer)| transfer.over.is_some_and(|hit| hit.0 == target))
     }
 
-    pub(super) fn legacy_transfer(
+    pub(super) fn pointer_transfer(
         &self,
         pointer: PointerId,
     ) -> Option<(GestureId, &ActiveTransfer)> {
-        self.legacy_transfer_for(InputDeviceId::DEFAULT, pointer)
+        self.pointer_transfer_for(InputDeviceId::DEFAULT, pointer)
     }
 
-    pub(super) fn legacy_transfer_for(
+    pub(super) fn pointer_transfer_for(
         &self,
         device: InputDeviceId,
         pointer: PointerId,
     ) -> Option<(GestureId, &ActiveTransfer)> {
         self.input.arena.transfers().find(|(_, transfer)| {
-            transfer.legacy
+            transfer.route == TransferRoute::Pointer
                 && transfer.session.key.device == device
                 && transfer.session.pointer() == pointer
         })
@@ -1145,7 +1159,7 @@ impl UiTree {
 
     fn take_transfer(&mut self, id: GestureId) -> Option<DragSession> {
         let transfer = self.detach_transfer(id, false, true)?;
-        if transfer.legacy {
+        if transfer.route == TransferRoute::Pointer {
             let key = (transfer.session.pointer(), transfer.session.key.button);
             let device = transfer.session.key.device;
             take_by(&mut self.input.buttons, |entry| {
@@ -1231,11 +1245,22 @@ impl UiTree {
                 registration
             };
             if same_source_owner && let Some(occupant) = self.occupant_epoch(id) {
-                self.input.arena.refresh_legacy_transfer_candidate(
+                let buttons = &self.input.buttons;
+                self.input.arena.refresh_transfer_candidate(
                     id,
                     occupant,
                     registration as u32,
                     kind,
+                    |sequence| {
+                        buttons.iter().any(|press| {
+                            let key = sequence.key;
+                            press.device == key.device
+                                && press.key == (key.pointer, key.button)
+                                && press.surface == Some(sequence.surface)
+                                && press.sequence == Some(key.sequence)
+                                && press.state == ButtonState::Held
+                        })
+                    },
                 );
             }
         } else {
@@ -1326,14 +1351,7 @@ impl UiTree {
         drag: DragSession,
         point: [f32; 2],
     ) -> Result<(), DragSession> {
-        if self
-            .legacy_transfer_for(drag.key.device, drag.pointer())
-            .is_some()
-            || self.capture_for(drag.key.device, drag.pointer()).is_some()
-        {
-            return Err(drag);
-        }
-        self.resume_transfer(root, drag, point, true)
+        self.resume_transfer(root, drag, point, TransferRoute::Pointer)
             .map_or(Ok(()), Err)
     }
 
@@ -1352,7 +1370,7 @@ impl UiTree {
         if handoff != drag.handoff() {
             return Err(drag);
         }
-        self.resume_transfer(root, drag, point, false)
+        self.resume_transfer(root, drag, point, TransferRoute::Explicit)
             .map_or(Ok(()), Err)
     }
 
@@ -1361,14 +1379,25 @@ impl UiTree {
         root: NodeId,
         drag: DragSession,
         point: [f32; 2],
-        legacy: bool,
+        route: TransferRoute,
     ) -> Option<DragSession> {
-        if !drag.is_live() || !self.is_available(root) {
+        if !drag.is_live()
+            || !self.is_available(root)
+            || route == TransferRoute::Pointer
+                && (self
+                    .pointer_transfer_for(drag.key.device, drag.pointer())
+                    .is_some()
+                    || self.capture_for(drag.key.device, drag.pointer()).is_some())
+        {
             return Some(drag);
         }
-        let Ok(id) =
-            self.begin_pointer_sequence(root, drag.seat, drag.key, point, self.input_time_ns())
-        else {
+        let Ok(id) = self.begin_admitted_pointer_sequence(
+            root,
+            self.seat_stamp(drag.seat),
+            drag.key,
+            point,
+            self.input_time_ns(),
+        ) else {
             return Some(drag);
         };
         let registered = self.input.arena.register(
@@ -1390,10 +1419,7 @@ impl UiTree {
         );
         debug_assert!(registered.is_ok());
         self.input.arena.adopt_transfer(id);
-        if legacy {
-            self.input.arena.set_legacy(id);
-        }
-        let result = self.attach_transfer(id, root, drag, point, legacy);
+        let result = self.attach_transfer(id, root, drag, point, route);
         if result.is_some() {
             let _ = self.input.arena.cancel(id);
         }
@@ -1406,7 +1432,7 @@ impl UiTree {
         root: NodeId,
         drag: DragSession,
         point: [f32; 2],
-        legacy: bool,
+        route: TransferRoute,
     ) -> Option<DragSession> {
         let (kind, mut style) = match drag.preview.as_deref().map(|preview| &preview.content) {
             Some(DragPreviewContent::Node { kind, style }) => (kind.clone(), (**style).clone()),
@@ -1448,6 +1474,7 @@ impl UiTree {
         let pointer = drag.pointer();
         let button = drag.key.button;
         let device = drag.key.device;
+        let sequence = drag.key.sequence;
         let seat = drag.seat;
         // Attach the transfer before opening the preview layer so hover reconciliation
         // recognizes cross-tree transfers as foreign instead of revoking them.
@@ -1460,7 +1487,7 @@ impl UiTree {
                 over: None,
                 preview,
                 spring: None,
-                legacy,
+                route,
             },
         );
         if self
@@ -1471,14 +1498,20 @@ impl UiTree {
             let _ = self.remove_subtree(preview);
             return Some(transfer.session);
         }
-        if legacy {
+        if route == TransferRoute::Pointer {
             if self
                 .capture_for(device, pointer)
                 .is_some_and(|capture| capture.surface == root && capture.spec.button == button)
             {
                 self.set_capture_for(device, pointer, None);
             }
-            self.track_button_for(root, device, pointer, PointerPhase::Down(button), None);
+            self.track_button_for(
+                root,
+                device,
+                pointer,
+                PointerPhase::Down(button),
+                Some(sequence),
+            );
         }
         self.cancel_key_chord_for_mount(root, seat, None);
         let position = self.drag_pointer_at(root, seat, point, DispatchOptions::default());
@@ -1501,7 +1534,7 @@ impl UiTree {
         let transfer = self.input.arena.detach_transfer(id, cancelled)?;
         self.retire_edge_scroll_gesture(id);
         self.refresh_transfer_highlight(transfer.over, None);
-        if cancelled && transfer.legacy {
+        if cancelled && transfer.route == TransferRoute::Pointer {
             let key = transfer.session.key;
             self.retire_button_for(key.device, key.pointer, key.button);
         }
@@ -1759,6 +1792,12 @@ impl UiTree {
         }
     }
 
+    pub(super) fn retire_device_drag_sources(&self, device: InputDeviceId) {
+        if let Some(inbox) = &self.input.drag_completions {
+            inbox.retire(|lease| lease.key.device == device);
+        }
+    }
+
     pub(super) fn retire_drag_occupant(&mut self, occupant: OccupantId) {
         self.cancel_transfers_where(|_, transfer| transfer.session.source == occupant);
         if let Some(inbox) = &self.input.drag_completions {
@@ -1946,7 +1985,8 @@ impl UiTree {
         let Some(inbox) = &self.input.drag_completions else {
             return;
         };
-        let Some((slot, generation)) = inbox.admit(source, root, sequence.seat) else {
+        let Some((slot, generation)) = inbox.admit(source, root, sequence.seat, sequence.key)
+        else {
             return;
         };
         let preview = config.preview.clone();
@@ -1977,12 +2017,13 @@ impl UiTree {
         };
         drag.payload.handles.transfer = Some(drag.identity());
         drag.update_effect();
-        let legacy = self.input.arena.is_legacy(id);
+        let route = if self.is_dispatched_sequence(&sequence) {
+            TransferRoute::Pointer
+        } else {
+            TransferRoute::Explicit
+        };
         let point = sequence.last;
-        if self
-            .attach_transfer(id, root, drag, point, legacy)
-            .is_none()
-        {
+        if self.attach_transfer(id, root, drag, point, route).is_none() {
             self.with_input_origin(root, sequence.seat, |tree| {
                 let _ = tree.trigger(source.node, &EventKind::DragStart, pointer.source());
             });
@@ -2076,7 +2117,7 @@ impl UiTree {
         point: [f32; 2],
         options: DispatchOptions<'_>,
     ) {
-        if let Some((id, transfer)) = self.legacy_transfer(pointer)
+        if let Some((id, transfer)) = self.pointer_transfer(pointer)
             && transfer.root == root
         {
             self.reconcile_transfer_over(id, point, options);
@@ -2217,7 +2258,7 @@ impl UiTree {
         filters: &InputFilters<'_, '_>,
     ) -> Option<InputResponse> {
         let (id, transfer) =
-            self.legacy_transfer_for(filters.pointer.device.unwrap_or_default(), event.id)?;
+            self.pointer_transfer_for(filters.pointer.device.unwrap_or_default(), event.id)?;
         (transfer.root == root
             && matches!(event.phase, PointerPhase::Move(_) | PointerPhase::Up(_))
             && !matches!(event.phase, PointerPhase::Up(button) if button != transfer.session.key.button))
@@ -2244,6 +2285,8 @@ impl UiTree {
         point: [f32; 2],
         options: DispatchOptions<'_>,
     ) -> InputResponse {
+        let mut seat = self.pointer_device_seat(key.device);
+        let mut response = InputResponse::default();
         if let Some(id) = self.input.arena.active_id(key)
             && let Some(transfer) = self
                 .input
@@ -2251,29 +2294,27 @@ impl UiTree {
                 .transfer(id)
                 .filter(|transfer| transfer.root == root)
         {
-            let seat = transfer.session.seat;
-            let response = if matches!(phase, PointerPhase::Move(_))
+            seat = transfer.session.seat;
+            if matches!(phase, PointerPhase::Move(_))
                 || matches!(phase, PointerPhase::Up(button) if button == key.button)
             {
                 self.refresh_affines();
-                self.with_input_origin(root, seat, |tree| {
-                    if matches!(phase, PointerPhase::Up(_)) {
-                        take_by(&mut tree.input.buttons, |press| {
-                            press.device == key.device
-                                && press.key == (key.pointer, key.button)
-                                && press.sequence == Some(key.sequence)
-                                && press.surface == Some(root)
-                        });
-                    }
-                    tree.route_transfer(id, phase, point, options)
-                })
-            } else {
-                InputResponse::default()
-            };
-            self.finish_input_dispatch(root, seat, response)
-        } else {
-            self.finish_input_dispatch(root, SeatId::PRIMARY, InputResponse::default())
+                response =
+                    self.with_pointer_input_origin(root, seat, key.device, key.pointer, |tree| {
+                        if matches!(phase, PointerPhase::Up(_)) {
+                            take_by(&mut tree.input.buttons, |press| {
+                                press.device == key.device
+                                    && press.key == (key.pointer, key.button)
+                                    && press.sequence == Some(key.sequence)
+                                    && press.surface == Some(root)
+                            });
+                        }
+                        tree.route_transfer(id, phase, point, options)
+                    });
+            }
         }
+        response.pointer_device = key.device;
+        self.finish_input_dispatch(root, seat, response)
     }
 
     fn route_transfer(
@@ -2472,7 +2513,12 @@ mod tests {
                 .drag_completions
                 .as_ref()
                 .unwrap()
-                .admit(tree.occupant_id(id).unwrap(), id, SeatId::PRIMARY)
+                .admit(
+                    tree.occupant_id(id).unwrap(),
+                    id,
+                    SeatId::PRIMARY,
+                    physical_key(1, handle as u64),
+                )
                 .unwrap();
             sources.push(id);
         }

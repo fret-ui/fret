@@ -738,7 +738,7 @@ impl UiTree {
     ) -> bool {
         let surface = self.interaction_root(spec.target);
         let seat = self.pointer_device_seat(device);
-        if self.legacy_transfer_for(device, spec.id).is_some()
+        if self.pointer_transfer_for(device, spec.id).is_some()
             || self.capture_for(device, spec.id).is_some_and(|capture| {
                 capture.surface != surface
                     || capture.press.is_none()
@@ -764,10 +764,8 @@ impl UiTree {
             }
             self.cancel_captured_edits(device, spec.id, ChangeReason::CaptureLost);
         }
-        if let Some(gesture) = self
-            .input
-            .arena
-            .legacy_id_for(surface, device, spec.id, spec.button)
+        if let Some(gesture) =
+            self.pointer_gesture_for_device(surface, device, spec.id, spec.button)
             && !matches!(mode, CaptureMode::GestureEdit(id, _) if id == gesture)
         {
             let _ = self.cancel_gesture(gesture);
@@ -785,9 +783,21 @@ impl UiTree {
                 _ => true,
             }
         });
+        let sequence = self
+            .dispatched_press_key(surface, device, spec.id, spec.button)
+            .or_else(|| {
+                self.capture_for(device, spec.id)
+                    .filter(|capture| capture.spec.button == spec.button)
+                    .map(Capture::sequence_key)
+            })
+            .or_else(|| self.synthetic_press_key(device, spec.id, spec.button));
+        let Some(key) = sequence else {
+            return false;
+        };
         let capture = Capture {
             spec,
             device,
+            sequence: key.sequence,
             seat: self.seat_stamp(seat),
             surface,
             press: None,
@@ -851,10 +861,7 @@ impl UiTree {
             if let Some(TouchScroll::Active(source)) = old.touch_scroll {
                 self.cancel_touch_pan(old.surface, source);
             }
-            if let Some(gesture) =
-                self.input
-                    .arena
-                    .legacy_id_for(old.surface, device, pointer, old.spec.button)
+            if let Some(gesture) = self.input.arena.active_id(old.sequence_key())
                 && !matches!(old.mode, CaptureMode::GestureEdit(id, _) if id == gesture)
             {
                 let _ = self.cancel_gesture(gesture);
@@ -905,11 +912,7 @@ impl UiTree {
         if let Some(TouchScroll::Active(source)) = capture.touch_scroll {
             self.cancel_touch_pan(capture.surface, source);
         }
-        if let Some(gesture) =
-            self.input
-                .arena
-                .legacy_id_for(capture.surface, device, id, capture.spec.button)
-        {
+        if let Some(gesture) = self.input.arena.active_id(capture.sequence_key()) {
             let _ = self.cancel_gesture(gesture);
         }
         self.retire_button_for(device, id, capture.spec.button);
@@ -933,6 +936,7 @@ impl UiTree {
                 previous.spec == route.spec
                     && previous.mode == route.mode
                     && previous.seat == route.seat
+                    && previous.sequence == route.sequence
                     && previous.surface == route.surface
             }) {
                 entry.route = route;
@@ -958,6 +962,7 @@ impl UiTree {
                     || next.spec.target != old.spec.target
                     || next.spec.button != old.spec.button
                     || next.mode != old.mode
+                    || next.sequence != old.sequence
                     || next.token != old.token
                     || old.point.is_some() && next.point.is_none()
             }) {
@@ -1040,7 +1045,7 @@ impl UiTree {
         id: PointerId,
     ) -> bool {
         let pointer = self
-            .legacy_transfer_for(device, id)
+            .pointer_transfer_for(device, id)
             .filter(|(_, transfer)| transfer.root == root)
             .map(|_| id)
             .or_else(|| {
@@ -1051,7 +1056,7 @@ impl UiTree {
                                 || self
                                     .input
                                     .arena
-                                    .legacy_id_for(root, device, id, capture.spec.button)
+                                    .active_id(capture.sequence_key())
                                     .is_some_and(|gesture| {
                                         self.input.arena.has_active_hold_candidate(gesture)
                                     }))
@@ -1163,15 +1168,16 @@ impl UiTree {
             self.break_pointer_clicks(root, device, id, button);
         }
         let drag = self
-            .legacy_transfer_for(device, id)
+            .pointer_transfer_for(device, id)
             .filter(|(_, transfer)| matches(transfer.session.pointer_sequence().button))
             .map(|(id, _)| id)
             .is_some_and(|id| self.cancel_transfer(id));
-        self.cancel_sequences_where(|tree, gesture, sequence| {
-            tree.input.arena.is_legacy(gesture)
-                && sequence.key.device == device
+        self.cancel_sequences_where(|tree, _, sequence| {
+            sequence.key.device == device
                 && sequence.key.pointer == id
                 && matches(sequence.key.button)
+                && (capture.is_some_and(|capture| capture.sequence_key() == sequence.key)
+                    || tree.is_dispatched_sequence(sequence))
         });
         let target = capture.map(|c| {
             self.retire_button_for(device, id, c.spec.button);
@@ -1432,7 +1438,7 @@ impl UiTree {
         };
         pub(super) fn pointer_owned_elsewhere_for(&self, root: NodeId, device: InputDeviceId, id: PointerId) -> bool = {
             self.capture_for(device, id).is_some_and(|capture| capture.surface != root)
-                || self.legacy_transfer_for(device, id).is_some_and(|(_, transfer)| transfer.root != root)
+                || self.pointer_transfer_for(device, id).is_some_and(|(_, transfer)| transfer.root != root)
         };
     }
     pub(crate) fn cancel_target_input(&mut self, root: NodeId, subtree: bool) {
@@ -1461,9 +1467,8 @@ impl UiTree {
         self.clear_file_hover_in(matches);
         self.clear_hovers(Some(root));
     }
-    fn advance_legacy_gesture(
+    fn advance_capture_gesture(
         &mut self,
-        root: NodeId,
         event: PointerInput<'_>,
         capture: Capture,
         hit: Option<NodeId>,
@@ -1471,11 +1476,7 @@ impl UiTree {
         let PointerPhase::Move(delta) = event.phase else {
             return GestureEvents::new();
         };
-        let Some(id) =
-            self.input
-                .arena
-                .legacy_id_for(root, capture.device, event.id, capture.spec.button)
-        else {
+        let Some(id) = self.input.arena.active_id(capture.sequence_key()) else {
             return GestureEvents::new();
         };
         if capture.spec.pointer_lock {
@@ -1513,10 +1514,14 @@ impl UiTree {
             let capture = matches!(phase, PointerPhase::Up(_))
                 .then(|| self.capture_for(device, id))
                 .flatten();
+            let gesture = match phase {
+                PointerPhase::Up(button) => {
+                    self.pointer_gesture_for_device(root, device, id, button)
+                }
+                _ => None,
+            };
             let response = self.route_pointer::<TRACE>(root, event, path, filters);
-            if let PointerPhase::Up(button) = phase
-                && let Some(gesture) = self.input.arena.legacy_id_for(root, device, id, button)
-            {
+            if let Some(gesture) = gesture {
                 let controller_tap = capture.is_some_and(|capture| {
                     matches!(capture.mode, CaptureMode::GestureEdit(id, _) if id == gesture)
                         && response.target == Some(capture.spec.target)
@@ -1618,6 +1623,25 @@ impl UiTree {
         if !keyed_scroll && self.pointer_owned_elsewhere_for(root, device, id) {
             return InputResponse::default();
         }
+        let press_key = match phase {
+            Down(button) => {
+                let held = self.dispatched_press_key(root, device, id, button);
+                if filters.press.is_some() && held.is_some() {
+                    return InputResponse::routed(None, true)
+                        .with_verdict(RoutingVerdict::CleanupOnly);
+                }
+                let Some(key) = filters
+                    .press
+                    .or(held)
+                    .or_else(|| self.synthetic_press_key(device, id, button))
+                else {
+                    return InputResponse::routed(None, true)
+                        .with_verdict(RoutingVerdict::CleanupOnly);
+                };
+                Some(key)
+            }
+            _ => None,
+        };
         let previous = self
             .input
             .pointer_positions
@@ -1630,7 +1654,7 @@ impl UiTree {
                 HoverTracking::Surface => true,
                 HoverTracking::Candidate => {
                     self.capture_for(device, id).is_some()
-                        || self.legacy_transfer_for(device, id).is_some()
+                        || self.pointer_transfer_for(device, id).is_some()
                 }
                 HoverTracking::Preserve => false,
             };
@@ -1638,7 +1662,7 @@ impl UiTree {
             self.remember_pointer(key, point, filters.hit.is_some());
         }
         if !keyed_scroll
-            && let Some((gesture, transfer)) = self.legacy_transfer_for(device, id)
+            && let Some((gesture, transfer)) = self.pointer_transfer_for(device, id)
             && !transfer.session.is_live()
         {
             self.cancel_transfer(gesture);
@@ -1673,7 +1697,7 @@ impl UiTree {
             device,
             id,
             phase,
-            filters.press.map(|press| press.sequence),
+            press_key.map(|press| press.sequence),
         );
         if suppressed && outside_press.is_none() {
             return InputResponse::routed(None, true).with_verdict(RoutingVerdict::CleanupOnly);
@@ -1702,7 +1726,7 @@ impl UiTree {
             })
             .map(|c| c.spec);
         let drag = (!keyed_scroll)
-            .then(|| self.legacy_transfer_for(device, id))
+            .then(|| self.pointer_transfer_for(device, id))
             .flatten();
         let held = drag
             .map(|(_, transfer)| transfer.session.pointer_sequence().button)
@@ -1739,7 +1763,7 @@ impl UiTree {
                 return InputResponse::routed(None, true).with_verdict(RoutingVerdict::CleanupOnly);
             }
             if matches!(phase, Move(_)) {
-                let events = self.advance_legacy_gesture(root, event, capture, None);
+                let events = self.advance_capture_gesture(event, capture, None);
                 return self
                     .route_touch_scroll(root, event, capture, &events)
                     .unwrap_or_else(|| InputResponse::routed(None, true));
@@ -2213,6 +2237,7 @@ impl UiTree {
                 if touch
                     && scroll_passthrough
                     && capture.is_none()
+                    && let Some(press_key) = press_key
                     && let Some(scroll) = path.iter().copied().find(|&node| {
                         self.styles.flags[node].scrolls()
                             && self.can_interact_for_seat(root, seat, node, Interaction::Pointer)
@@ -2229,6 +2254,7 @@ impl UiTree {
                             cancel_on_escape: false,
                         },
                         device,
+                        sequence: press_key.sequence,
                         seat: self.seat_stamp(seat),
                         surface: root,
                         press: None,
@@ -2291,7 +2317,7 @@ impl UiTree {
             return InputResponse::routed(Some(number), true);
         }
         if let Some(capture) = stored {
-            let events = self.advance_legacy_gesture(root, event, capture, hit);
+            let events = self.advance_capture_gesture(event, capture, hit);
             if let Some(response) = self.route_touch_scroll(root, event, capture, &events) {
                 return response;
             }
@@ -2365,7 +2391,7 @@ impl UiTree {
             *released = true;
             self.input.outside_presses.push(press);
         }
-        if matches!(phase, Down(PointerButton::Primary)) {
+        if let Some(press_key) = press_key.filter(|key| key.button == PointerButton::Primary) {
             let old_focus = self.focused_for_seat(seat);
             let text_focus = if menu_opener_toggle.is_some() {
                 None
@@ -2391,6 +2417,7 @@ impl UiTree {
                 let next_capture = Capture {
                     spec,
                     device,
+                    sequence: press_key.sequence,
                     seat: self.seat_stamp(seat),
                     surface: root,
                     press: Some(press),
@@ -2466,9 +2493,7 @@ impl UiTree {
             self.stop_pointer_bubble(path);
             if self.activation_owner(path).unwrap_or(hit) == press.owner {
                 if let Some(gesture) =
-                    self.input
-                        .arena
-                        .legacy_id_for(root, device, id, PointerButton::Primary)
+                    stored.and_then(|capture| self.input.arena.active_id(capture.sequence_key()))
                 {
                     self.observe_pen_excursion(event, gesture);
                     let _ = self.release_gesture(gesture, point, self.input_time_ns(), true);
@@ -2763,7 +2788,12 @@ impl UiTree {
             press.sequence == Some(key.sequence) && press.surface == Some(root)
         });
         match event.pointer().map(|pointer| pointer.phase) {
-            Some(PointerPhase::Down(button)) => button == key.button && !matches,
+            Some(PointerPhase::Down(button)) => {
+                button == key.button
+                    && !key.sequence.is_synthetic()
+                    && !matches
+                    && self.input.arena.active_id(key).is_none()
+            }
             Some(PointerPhase::Up(button)) => button == key.button && matches,
             Some(PointerPhase::Move(_)) => {
                 matches || held.is_none() && self.capture_for(key.device, key.pointer).is_none()
@@ -2776,6 +2806,61 @@ impl UiTree {
                 _ => false,
             },
             _ => false,
+        }
+    }
+
+    pub(super) fn dispatched_press_key(
+        &self,
+        surface: NodeId,
+        device: InputDeviceId,
+        pointer: PointerId,
+        button: PointerButton,
+    ) -> Option<PointerSequenceKey> {
+        let press = self.input.buttons.iter().find(|press| {
+            press.device == device
+                && press.key == (pointer, button)
+                && press.surface == Some(surface)
+                && press.state == ButtonState::Held
+        })?;
+        Some(PointerSequenceKey {
+            device,
+            pointer,
+            button,
+            sequence: press.sequence?,
+        })
+    }
+
+    pub(super) fn is_dispatched_sequence(&self, sequence: &super::arena::PointerSequence) -> bool {
+        let key = sequence.key;
+        self.dispatched_press_key(sequence.surface, key.device, key.pointer, key.button)
+            == Some(key)
+    }
+
+    fn synthetic_press_key(
+        &self,
+        device: InputDeviceId,
+        pointer: PointerId,
+        button: PointerButton,
+    ) -> Option<PointerSequenceKey> {
+        loop {
+            let key = PointerSequenceKey {
+                device,
+                pointer,
+                button,
+                sequence: PhysicalSequenceId(
+                    crate::tree::next_identity()
+                        .checked_add(PhysicalSequenceId::SYNTHETIC_START)?,
+                ),
+            };
+            if self.input.arena.active_id(key).is_none()
+                && !self.input.buttons.iter().any(|press| {
+                    press.device == device
+                        && press.key == (pointer, button)
+                        && press.sequence == Some(key.sequence)
+                })
+            {
+                return Some(key);
+            }
         }
     }
 
@@ -2895,6 +2980,7 @@ impl UiTree {
         if previous == seat {
             return;
         }
+        self.retire_device_drag_sources(device);
         self.clear_pointer_device_hover(device);
         self.cancel_captures(
             |_, capture| capture.device == device,
@@ -2904,6 +2990,17 @@ impl UiTree {
             transfer.session.pointer_sequence().device == device
         });
         self.cancel_sequences_where(|_, _, sequence| sequence.key.device == device);
+        self.input
+            .outside_presses
+            .retain(|press| press.device != device);
+        self.retire_device_scroll(device);
+        self.input.buttons.retain_mut(|press| {
+            if press.device != device {
+                return true;
+            }
+            press.state = ButtonState::AwaitRelease;
+            !matches!(press.key.0, PointerId::Touch(_))
+        });
         let modifiers_changed = self.input.gestures.forget_device_modifiers(device);
         if seat == SeatId::PRIMARY {
             self.input.pointer_seats.remove(&device);
@@ -2933,7 +3030,7 @@ fn within_pointer_slop(start: [f32; 2], point: [f32; 2], slop: f32) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        ActionId, InputDeviceId, NodeKind, NodeStyle, PhysicalSequenceId,
+        ActionId, DispatchOptions, InputDeviceId, NodeKind, NodeStyle, PhysicalSequenceId,
         behaviors::LayerKind,
         input::arena::{GestureAdmissionError, GestureArena, PointerSequenceKey},
     };
@@ -2980,6 +3077,147 @@ mod tests {
             button: PointerButton::Primary,
             sequence: PhysicalSequenceId(serial),
         }
+    }
+
+    #[test]
+    fn world_and_context_dispatch_keep_a_sequence_per_pressed_button() {
+        let mut tree = UiTree::new();
+        let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
+        tree.set_bounds(surface, Rect::new(0.0, 0.0, 100.0, 100.0));
+        let pointer = PointerId::Mouse;
+        let device = InputDeviceId::DEFAULT;
+        let primary = PointerButton::Primary;
+        let middle = PointerButton::Middle;
+        let point = [10.0; 2];
+        assert!(
+            !tree
+                .dispatch_surface_pointer(
+                    surface,
+                    PointerPhase::Down(primary).at(pointer, point),
+                    DispatchOptions {
+                        hit_filter: Some(&|_, _| false),
+                        ..Default::default()
+                    },
+                )
+                .consumed
+        );
+        assert!(tree.capture_for(device, pointer).is_none());
+        assert!(tree.gesture_arena().active_sequences().next().is_none());
+        assert!(tree.input.buttons.is_empty());
+
+        tree.set_event_actions(surface, &[(EventKind::PointerDown, ActionId(1))]);
+        let mut previous = 0;
+        for world in [false, true] {
+            let dispatch = |tree: &mut UiTree, phase: PointerPhase| {
+                let event = phase.at(pointer, point);
+                if world {
+                    tree.dispatch_surface_pointer(surface, event, Default::default())
+                } else {
+                    let context = tree.input_context(surface, &event, device, None);
+                    tree.dispatch_input_with_context(context, event.into(), None, None, None)
+                }
+            };
+            assert!(dispatch(&mut tree, PointerPhase::Down(primary)).consumed);
+            let primary_key = tree.dispatched_press_key(surface, device, pointer, primary);
+            let captured = tree.capture_for(device, pointer).unwrap().sequence_key();
+            assert_eq!(primary_key, Some(captured));
+            assert!(captured.sequence.0 > previous);
+            let gesture = tree.pointer_gesture(surface, pointer, primary).unwrap();
+            assert_eq!(
+                tree.gesture_arena().sequence(gesture).unwrap().key,
+                captured
+            );
+
+            assert!(dispatch(&mut tree, PointerPhase::Down(middle)).consumed);
+            let middle_key = tree.dispatched_press_key(surface, device, pointer, middle);
+            previous = middle_key.unwrap().sequence.0;
+            assert!(previous > captured.sequence.0);
+            assert!(dispatch(&mut tree, PointerPhase::Down(middle)).consumed);
+            assert_eq!(
+                tree.dispatched_press_key(surface, device, pointer, middle),
+                middle_key
+            );
+            let _ = dispatch(&mut tree, PointerPhase::Up(middle));
+            assert!(
+                tree.dispatched_press_key(surface, device, pointer, middle)
+                    .is_none()
+            );
+            assert_eq!(
+                tree.capture_for(device, pointer).unwrap().sequence_key(),
+                captured
+            );
+            let _ = dispatch(&mut tree, PointerPhase::Up(primary));
+            assert!(tree.capture_for(device, pointer).is_none());
+            assert!(tree.gesture_arena().active_id(captured).is_none());
+        }
+
+        let key = PointerSequenceKey {
+            device,
+            pointer,
+            button: primary,
+            sequence: PhysicalSequenceId(1),
+        };
+        for phase in [PointerPhase::Down(primary), PointerPhase::Up(primary)] {
+            let event = phase.at(pointer, point);
+            let context = tree.input_context(surface, &event, device, None);
+            let _ = tree.dispatch_input_with_context(context, event.into(), None, None, Some(key));
+            if matches!(phase, PointerPhase::Down(_)) {
+                assert_eq!(
+                    tree.capture_for(device, pointer).unwrap().sequence_key(),
+                    key
+                );
+                assert!(tree.gesture_arena().active_id(key).is_some());
+            }
+        }
+        assert!(tree.input.buttons.is_empty());
+    }
+
+    #[test]
+    fn adapter_cannot_admit_a_synthetic_serial_under_another_button() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        tree.set_bounds(root, Rect::new(0.0, 0.0, 100.0, 100.0));
+        tree.set_click_action(root, Some(ActionId(1)));
+        let device = InputDeviceId::DEFAULT;
+        let pointer = PointerId::Mouse;
+        let event = |phase: PointerPhase| phase.at(pointer, [10.0; 2]);
+        assert!(
+            tree.dispatch(
+                root,
+                event(PointerPhase::Down(PointerButton::Primary)),
+                Default::default()
+            )
+            .consumed
+        );
+        let minted = tree.capture_for(device, pointer).unwrap().sequence_key();
+        assert!(minted.sequence.is_synthetic());
+        let forged = PointerSequenceKey {
+            button: PointerButton::Middle,
+            ..minted
+        };
+        let mut arena = GestureArena::default();
+        assert_eq!(
+            arena.begin(forged, SeatId::PRIMARY, root, [10.0; 2], 0, 4.0),
+            Err(GestureAdmissionError::Unavailable)
+        );
+        assert_eq!(
+            tree.begin_pointer_sequence(root, SeatId::PRIMARY, forged, [10.0; 2], 0),
+            Err(GestureAdmissionError::Unavailable)
+        );
+        let down = event(PointerPhase::Down(forged.button));
+        let context = tree.input_context(root, &down, device, None);
+        let _ = tree.dispatch_input_with_context(context, down.into(), None, None, Some(forged));
+        assert!(
+            tree.dispatched_press_key(root, device, pointer, forged.button)
+                .is_none()
+        );
+        assert!(tree.gesture_arena().active_id(forged).is_none());
+        let up = event(PointerPhase::Up(minted.button));
+        let context = tree.input_context(root, &up, device, None);
+        let _ = tree.dispatch_input_with_context(context, up.into(), None, None, Some(minted));
+        assert!(tree.capture_for(device, pointer).is_none());
+        assert!(tree.gesture_arena().active_id(minted).is_none());
+        assert_eq!(tree.drain_actions().count(), 1);
     }
 
     #[test]

@@ -8,7 +8,7 @@ use super::{
     scope::{ScopeId, ScopeKind},
 };
 use crate::{
-    NodeId, PointerId, SeatId, SeatStamp, TreeError, UiTree,
+    InputDeviceId, NodeId, PointerId, SeatId, SeatStamp, TreeError, UiTree,
     layout::Display,
     machine::{Attempt, Effects, Seq},
 };
@@ -76,6 +76,7 @@ impl Provider {
 #[derive(Debug, Clone, Copy)]
 struct Hover {
     anchor: NodeId,
+    device: InputDeviceId,
     pointer: PointerId,
     seat: SeatStamp,
     origin: [f32; 2],
@@ -83,7 +84,8 @@ struct Hover {
 
 impl Hover {
     fn same_trigger(self, other: Self) -> bool {
-        (self.anchor, self.pointer, self.seat) == (other.anchor, other.pointer, other.seat)
+        (self.anchor, self.device, self.pointer, self.seat)
+            == (other.anchor, other.device, other.pointer, other.seat)
     }
 
     fn within_jitter(self, next: Self, jitter: f32) -> bool {
@@ -734,13 +736,14 @@ impl UiTree {
         if !self.window_has_focus(root) {
             return None;
         }
-        let (device, pointer, anchor, origin) = self.hovered_trigger(root, |id| {
+        let (device, pointer, anchor, origin) = self.hovered_trigger(root, |id, seat| {
             self.tooltips.providers.contains_key(&id)
-                && self.can_interact_in(root, id, Interaction::Pointer)
+                && self.can_interact_for_seat(root, seat, id, Interaction::Pointer)
         })?;
         Some((
             Hover {
                 anchor,
+                device,
                 pointer,
                 seat: self.seat_stamp(self.pointer_device_seat(device)),
                 origin,
@@ -1042,18 +1045,31 @@ impl UiTree {
     pub(crate) fn interactive_tooltip_contains_press(
         &self,
         root: NodeId,
+        device: InputDeviceId,
         pointer: PointerId,
+        seat: SeatId,
         target: Option<NodeId>,
     ) -> bool {
+        let stamp = self.seat_stamp(seat);
         self.tooltips
             .surfaces
             .get(&root)
             .and_then(SurfaceTooltips::shown)
             .is_some_and(|shown| {
-                self.tooltips.providers[&shown.anchor].spec.interactive
+                shown.owner.seat == stamp
+                    && self.pointer_device_seat(device) == seat
+                    && match shown.trigger {
+                        Trigger::Hover { sample, .. } => {
+                            (sample.device, sample.pointer, sample.seat) == (device, pointer, stamp)
+                        }
+                        _ => true,
+                    }
+                    && self.tooltips.providers[&shown.anchor].spec.interactive
                     && self.tooltip_is_open(root, shown)
                     && (target.is_some_and(|target| self.is_within(target, shown.content))
-                        || self.pointer_hits_layer(root, pointer, shown.content))
+                        || self
+                            .pointer_hit_in_for_device(root, device, pointer)
+                            .is_some_and(|hit| self.is_within(hit, shown.content)))
             })
     }
 
@@ -1184,14 +1200,21 @@ impl UiTree {
 
         let hover = self.tooltip_candidate(root);
         if let Some(tip) = shown
-            && (self.tooltips.providers[&tip.anchor].spec.interactive
-                && self
-                    .hovered_trigger(root, |node| self.is_within(node, tip.content))
-                    .is_some()
-                || matches!(tip.trigger, Trigger::Hover { sample, .. } if hover.map_or_else(
-                    || self.tooltip_bridge_contains(root, tip, sample.pointer),
-                    |(hover, _)| sample.same_trigger(hover),
-                )))
+            && (match tip.trigger {
+                Trigger::Hover { sample, .. } => {
+                    hover.is_some_and(|(hover, _)| sample.same_trigger(hover))
+                        || self.tooltip_bridge_contains(root, tip, sample, hover.is_none())
+                }
+                _ => {
+                    self.tooltips.providers[&tip.anchor].spec.interactive
+                        && self
+                            .hovered_trigger(root, |node, seat| {
+                                tip.owner.seat == self.seat_stamp(seat)
+                                    && self.is_within(node, tip.content)
+                            })
+                            .is_some()
+                }
+            })
         {
             return false;
         }
@@ -1221,18 +1244,38 @@ impl UiTree {
         self.apply_tooltip_event(root, surface, event)
     }
 
-    fn tooltip_bridge_contains(&self, root: NodeId, shown: Shown, pointer: PointerId) -> bool {
-        if self.active_input_device() != pointer.device()
+    fn tooltip_bridge_contains(
+        &self,
+        root: NodeId,
+        shown: Shown,
+        sample: Hover,
+        allow_corridor: bool,
+    ) -> bool {
+        let Hover {
+            device,
+            pointer,
+            seat,
+            ..
+        } = sample;
+        if seat != self.seat_stamp(self.pointer_device_seat(device))
+            || !self.pointer_hover_eligible_for_device(device, pointer)
             || !self.window_has_focus(root)
-            || !self.can_interact_in(root, shown.anchor, Interaction::Pointer)
+            || !self.can_interact_for_seat(root, seat.seat, shown.anchor, Interaction::Pointer)
         {
             return false;
         }
         let interactive = self.tooltips.providers[&shown.anchor].spec.interactive;
-        if interactive && self.pointer_hits_layer(root, pointer, shown.content) {
+        if interactive
+            && self
+                .pointer_hit_in_for_device(root, device, pointer)
+                .is_some_and(|hit| self.is_within(hit, shown.content))
+        {
             return true;
         }
-        let Some(point) = self.pointer_point_in(root, pointer) else {
+        let Some(point) = allow_corridor
+            .then(|| self.pointer_point_in_for_device(root, device, pointer))
+            .flatten()
+        else {
             return false;
         };
         let Some(anchor) = self.visible_anchor_bounds(root, shown.anchor) else {
@@ -1265,6 +1308,7 @@ mod tests {
         let anchor = tree.spawn(crate::NodeKind::Box, Default::default());
         let sample = Hover {
             anchor,
+            device: InputDeviceId::DEFAULT,
             origin: [0.0; 2],
             pointer: PointerId::Mouse,
             seat: tree.seat_stamp(SeatId::PRIMARY),

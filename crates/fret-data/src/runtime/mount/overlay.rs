@@ -1,5 +1,8 @@
 //! Installs focus and decorator attachments after handles are bound.
 
+#[cfg(all(test, feature = "source"))]
+mod tests;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use fret_core::{
@@ -11,8 +14,12 @@ use fret_loader::{OP_LOAD_TOKEN, blake3_64};
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
-use super::{BundleError, DataStore, MountedBundle, Retained, mount_error, style, vm};
+use super::{
+    BundleError, DataStore, MountedBundle, Retained, mount_error, style, virtual_window::RowReveal,
+    vm,
+};
 use crate::{
+    ValueKey,
     patch::{DecoratorAttachment, TagSpec},
     schema::PartRole,
 };
@@ -22,8 +29,47 @@ pub(super) type Dependencies = BTreeMap<usize, SmallVec<[usize; 2]>>;
 pub(super) struct ScrollReveal {
     key: SmolStr,
     occupant: fret_core::OccupantId,
-    pending: bool,
-    searched: Option<(u64, u64)>,
+    decoded: ValueKey,
+    user_revision: u64,
+    stage: RevealStage,
+}
+
+enum RevealStage {
+    Search(Option<(u64, u64)>),
+    Waiting {
+        reveal: RowReveal,
+        remaining: u8,
+        wait_left: u8,
+        layout_revision: u64,
+    },
+    Done,
+}
+
+// Bound ownership even when the provider never publishes the requested window.
+const REVEAL_WAIT_REFRESHES: u8 = 16;
+
+impl ScrollReveal {
+    pub(super) fn owns_scroll(&self, tree: &UiTree) -> bool {
+        self.occupant.is_live_in(tree)
+            && matches!(&self.stage, RevealStage::Waiting { reveal, .. }
+                if self.user_revision == tree.user_scroll_revision(self.occupant.node)
+                    && reveal.offset == tree.scroll_offset_f64(self.occupant.node)
+                    && tree.scroll_write_lease(self.occupant.node, reveal.axis).is_none())
+    }
+
+    pub(super) fn adapter_changed(&mut self) {
+        if let RevealStage::Search(searched) = &mut self.stage {
+            *searched = None;
+        }
+    }
+}
+
+fn reveal_key(key: &str) -> Option<ValueKey> {
+    Some(match NodeKey::decode(key)? {
+        NodeKey::Text(key) => ValueKey::Str(key.into()),
+        NodeKey::Signed(key) => ValueKey::I64(key),
+        NodeKey::Unsigned(key) => ValueKey::U64(key),
+    })
 }
 
 impl MountedBundle {
@@ -44,13 +90,18 @@ impl MountedBundle {
         {
             return;
         }
+        let Some(decoded) = reveal_key(&key) else {
+            self.scroll_reveals.remove(&node);
+            return;
+        };
         self.scroll_reveals.insert(
             node,
             ScrollReveal {
                 key,
                 occupant,
-                pending: true,
-                searched: None,
+                decoded,
+                user_revision: tree.user_scroll_revision(node),
+                stage: RevealStage::Search(None),
             },
         );
     }
@@ -62,18 +113,102 @@ impl MountedBundle {
             if !request.occupant.is_live_in(tree) {
                 return false;
             }
-            if !request.pending || request.searched == Some(revision) {
+            let surface = tree.interaction_root(node);
+            if request.user_revision != tree.user_scroll_revision(node)
+                || matches!(request.stage, RevealStage::Waiting { .. })
+                    && !request.owns_scroll(tree)
+            {
+                request.stage = RevealStage::Done;
                 return true;
             }
-            let surface = tree.interaction_root(node);
+            if let RevealStage::Waiting { wait_left, .. } = &mut request.stage {
+                *wait_left -= 1;
+                if *wait_left == 0 {
+                    request.stage = RevealStage::Done;
+                    return true;
+                }
+            }
             if !tree.has_settled_surface_layout(surface) || !tree.is_available(node) {
                 return true;
             }
-            request.searched = Some(revision);
-            if let Some(target) = self.scroll_reveal_target(node, &request.key, tree, store) {
-                let _ = tree.scroll_into_view(surface, target);
-                request.pending = false;
-            }
+            request.stage = match &mut request.stage {
+                RevealStage::Search(searched) if *searched != Some(revision) => {
+                    if let Some(target) = self.scroll_reveal_target(node, &request.key, tree, store)
+                    {
+                        let _ = tree.scroll_into_view(surface, target);
+                        RevealStage::Done
+                    } else if let Some(reveal) =
+                        self.virtual_row_reveal(tree, node, &request.decoded)
+                    {
+                        RevealStage::Waiting {
+                            reveal: reveal.scroll(tree, node),
+                            remaining: 1,
+                            wait_left: REVEAL_WAIT_REFRESHES,
+                            layout_revision: revision.0,
+                        }
+                    } else {
+                        RevealStage::Search(Some(revision))
+                    }
+                }
+                RevealStage::Waiting {
+                    reveal,
+                    remaining,
+                    wait_left,
+                    layout_revision,
+                } => {
+                    let Some(next_revision) = self
+                        .virtual_adapters
+                        .get(&reveal.adapter)
+                        .map(super::adapter_revision)
+                    else {
+                        request.stage = RevealStage::Done;
+                        return true;
+                    };
+                    if next_revision.generation != reveal.revision.generation {
+                        request.stage = RevealStage::Done;
+                        return true;
+                    }
+                    if next_revision == reveal.revision && *layout_revision == revision.0 {
+                        return true;
+                    }
+                    let Some((window, snapshot)) = self.reveal_window(node, reveal) else {
+                        request.stage = RevealStage::Done;
+                        return true;
+                    };
+                    if let Some(target) =
+                        self.virtual_reveal_node(window, node, &request.decoded, tree)
+                    {
+                        let _ = tree.scroll_into_view(surface, target);
+                        RevealStage::Done
+                    } else if next_revision == reveal.revision {
+                        *layout_revision = revision.0;
+                        return true;
+                    } else if *remaining != 0
+                        && let Some(offset) = window.reveal_offset(
+                            &self.nodes,
+                            tree,
+                            node,
+                            snapshot,
+                            &request.decoded,
+                        )
+                    {
+                        let next = RowReveal {
+                            revision: next_revision,
+                            offset,
+                            ..reveal.clone()
+                        };
+                        RevealStage::Waiting {
+                            reveal: next.scroll(tree, node),
+                            remaining: *remaining - 1,
+                            wait_left: *wait_left,
+                            layout_revision: revision.0,
+                        }
+                    } else {
+                        RevealStage::Done
+                    }
+                }
+                _ => return true,
+            };
             true
         });
         self.scroll_reveals = requests;

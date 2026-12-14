@@ -1,4 +1,5 @@
 use core::fmt;
+use zeroize::Zeroize;
 
 /// Offset tag selecting frame scratch bytes over the read-only string pool.
 pub const STR_REF_SCRATCH_BIT: u32 = 1 << 31;
@@ -65,7 +66,7 @@ impl FrameScratchBytes {
 
     /// Clears the current bytes and retains capacity. Scratch references from the prior frame expire.
     pub fn reset_frame(&mut self) {
-        self.bytes.clear();
+        scrub_suffix(&mut self.bytes, 0);
     }
 
     /// Appends UTF-8 text, returning `None` when the arena cannot reserve space for it.
@@ -82,7 +83,7 @@ impl FrameScratchBytes {
             return None;
         }
         if fmt::write(&mut ScratchWriter(&mut self.bytes), args).is_err() {
-            self.bytes.truncate(start);
+            scrub_suffix(&mut self.bytes, start);
             return None;
         }
         StrRef::from_scratch(start as u32, (self.bytes.len() - start) as u32)
@@ -101,6 +102,17 @@ impl FrameScratchBytes {
     }
 }
 
+impl Drop for FrameScratchBytes {
+    fn drop(&mut self) {
+        self.reset_frame();
+    }
+}
+
+fn scrub_suffix(bytes: &mut Vec<u8>, start: usize) {
+    bytes[start..].zeroize();
+    bytes.truncate(start);
+}
+
 struct ScratchWriter<'a>(&'a mut Vec<u8>);
 
 impl fmt::Write for ScratchWriter<'_> {
@@ -113,7 +125,15 @@ fn append(bytes: &mut Vec<u8>, text: &str) -> fmt::Result {
     if text.len() > STR_REF_SCRATCH_BIT as usize - bytes.len() {
         return Err(fmt::Error);
     }
-    bytes.try_reserve(text.len()).map_err(|_| fmt::Error)?;
+    let len = bytes.len() + text.len();
+    if len > bytes.capacity() {
+        let cap = len.max(bytes.capacity().saturating_mul(2)).max(8);
+        let mut replacement = Vec::new();
+        replacement.try_reserve_exact(cap).map_err(|_| fmt::Error)?;
+        replacement.extend_from_slice(bytes);
+        scrub_suffix(bytes, 0);
+        *bytes = replacement;
+    }
     bytes.extend_from_slice(text.as_bytes());
     Ok(())
 }

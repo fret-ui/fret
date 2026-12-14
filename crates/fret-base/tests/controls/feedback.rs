@@ -957,7 +957,7 @@ export component Main() {
             row(w: 40px, h: 24px) as export part trigger
             row(w: 60px, h: 30px) as export part content
         }
-        drag_number &number(key: "number", default_value: 4, step: 2, w: 160px, h: 24px) {
+        drag_number &number(key: "number", default_value: 4, step: 2, wheel_adjust: true, wheel_focus_required: false, w: 160px, h: 24px) {
             row {
             row(w: 80px, h: 24px) as export part handle
             text_input(w: 60px, h: 24px) as export part input

@@ -9,10 +9,7 @@ use fret_data::{
 use super::{row_pool::RowHost, *};
 
 fn pool_admission_error(error: VirtualRowPoolError) -> BlueprintError {
-    match error {
-        VirtualRowPoolError::Blueprint(error) => error,
-        error => BlueprintError::new(Default::default(), error.to_string()),
-    }
+    error.into()
 }
 
 pub(in crate::runtime) fn tree_admission_error(error: TreeViewError) -> BlueprintError {
@@ -409,7 +406,7 @@ impl BaseRuntime {
         store: &mut DataStore,
         mount: &MountedBlueprint,
         plans: TreeViewPoolMounts,
-    ) {
+    ) -> Result<(), BlueprintError> {
         for TreeViewPoolMount {
             anchor,
             previous,
@@ -447,7 +444,7 @@ impl BaseRuntime {
                 Rows::attach_pool(tree, host, skin, pool).expect("admitted tree row host");
             rows.string_row_key = prepared.used_fallback();
             rows.pool
-                .publish_initial_window(tree, store, rows.canvas, prepared);
+                .try_publish_initial_window(tree, store, rows.canvas, prepared)?;
             let Behavior::TreeView(view) = &mut self.controls[id].behavior else {
                 unreachable!("admitted tree view");
             };
@@ -478,6 +475,7 @@ impl BaseRuntime {
             view.pending_skin = None;
             self.project(tree, id);
         }
+        Ok(())
     }
 
     pub(in crate::runtime) fn publish_tree_view_pool_reloads(
@@ -485,7 +483,7 @@ impl BaseRuntime {
         tree: &mut UiTree,
         store: &mut DataStore,
         plans: impl IntoIterator<Item = TreeViewPoolReload>,
-    ) {
+    ) -> Result<(), BlueprintError> {
         for TreeViewPoolReload {
             control,
             skin,
@@ -513,7 +511,7 @@ impl BaseRuntime {
                     if source_changed {
                         rows.failed_window = None;
                     }
-                    rows.pool.publish_module_reload(tree, store, prepared);
+                    rows.pool.try_publish_module_reload(tree, store, prepared)?;
                     // The cascade may have rewritten properties owned by the virtual layout.
                     if let Some(axis) = &current_axis {
                         for (key, &parts) in &rows.live {
@@ -541,7 +539,7 @@ impl BaseRuntime {
                 } => {
                     rows.failed_window = None;
                     let previous: SmallVec<[_; 32]> = rows.by_node.keys().copied().collect();
-                    rows.pool.publish_window(tree, store, *prepared);
+                    rows.pool.try_publish_window(tree, store, *prepared)?;
                     rows.string_row_key = string_row_key;
                     let geometry: (&VirtualAxis, f64) = (&axis, rows.scene_origin);
                     rows.bind_window(
@@ -565,6 +563,7 @@ impl BaseRuntime {
                 }
             }
         }
+        Ok(())
     }
 
     pub(in crate::runtime) fn reconcile_tree_view(

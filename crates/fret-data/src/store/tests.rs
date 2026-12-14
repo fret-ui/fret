@@ -29,7 +29,7 @@ fn deep_row_projection_pushdown_writeback_and_rollback_fit_a_debug_thread() {
             assert_eq!(store.get(leaf), Some(&I64(3)));
             assert!(values_equal(store.get(root).unwrap(), &bundle(3)));
             let revision = store.value_revision();
-            let mut publication = store.begin_publication();
+            let mut publication = store.begin_publication().unwrap();
             publication
                 .prepare_mount(MountToken::default(), |store| {
                     assert!(store.set(leaf, I64(4)));

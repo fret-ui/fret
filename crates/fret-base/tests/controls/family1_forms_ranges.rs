@@ -497,7 +497,7 @@ fn number_press_blocks_steps_and_leaves_a_replacement_capture_intact() {
 fn numeric_modifiers_match_across_keys_wheel_and_scrub() {
     let source = FORM.replace(
         "scrub_input: true,",
-        "scrub_input: true, wheel_adjust: true,",
+        "scrub_input: true, wheel_adjust: true, wheel_focus_required: false,",
     );
     let coarse = Modifiers {
         alt: true,
@@ -559,7 +559,7 @@ fn closing_a_wheel_adjusted_overlay_blocks_momentum_on_the_background_number() {
 
     let source = FORM.replace(
         "scrub_input: true,",
-        "scrub_input: true, wheel_adjust: true,",
+        "scrub_input: true, wheel_adjust: true, wheel_focus_required: false,",
     );
     let mut ui = Ui::new(&source);
     let point = ui.center("grip");

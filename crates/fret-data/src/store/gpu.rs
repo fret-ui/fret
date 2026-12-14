@@ -96,12 +96,10 @@ impl DataStore {
         surface: NodeId,
         candidate: GpuAdmissionBudget,
     ) {
-        if self.has_gpu_limits() {
-            self.batch
-                .as_mut()
-                .expect("staged publication")
-                .gpu
-                .insert(token, (surface, candidate));
+        if self.has_gpu_limits()
+            && let Some(batch) = &mut self.batch
+        {
+            batch.gpu.insert(token, (surface, candidate));
         }
     }
 
@@ -122,7 +120,9 @@ impl DataStore {
         surface: NodeId,
         budget: GpuAdmissionBudget,
     ) {
-        self.mounts.get_mut(&token).expect("active mount").gpu = (surface, budget);
+        if let Some(mount) = self.mounts.get_mut(&token) {
+            mount.gpu = (surface, budget);
+        }
     }
 }
 

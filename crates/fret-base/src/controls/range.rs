@@ -2632,10 +2632,12 @@ impl BaseRuntime {
         );
         if captured {
             let started = if let Some((viewport, _)) = drag.viewport {
-                drag.scroll_lease = input.tree.acquire_scroll_write_lease(
+                drag.scroll_lease = input.tree.acquire_scroll_write_lease_for_seat(
                     input.surface,
                     viewport,
                     axis_index(drag.axis) as u8,
+                    drag.lease.seat(),
+                    Some(drag.lease.device()),
                 );
                 drag.scroll_lease.is_some()
             } else {
@@ -3060,8 +3062,13 @@ impl BaseRuntime {
         }
         if let Some(viewport) = control.part(VIEWPORT) {
             let value = scalar(&value)?;
-            let lease =
-                tree.acquire_scroll_write_lease(surface, viewport, axis_index(target.axis) as u8)?;
+            let lease = tree.acquire_scroll_write_lease_for_seat(
+                surface,
+                viewport,
+                axis_index(target.axis) as u8,
+                seat,
+                None,
+            )?;
             let applied = tree.write_leased_scroll(lease, value as f32);
             tree.release_scroll_write_lease(lease);
             let key = EditKey {

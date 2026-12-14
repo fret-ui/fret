@@ -911,14 +911,15 @@ impl FormBehavior {
                 if let Self::Field(field) = self {
                     let mut properties = SemanticsProperties::default();
                     properties.required = field.required.then_some(true);
-                    properties.error_message = error.filter(|_| issue.is_some());
+                    let active_error = error.filter(|_| issue.is_some());
+                    properties.error_message = active_error;
                     if field.required || properties.error_message.is_some() {
                         projection.semantics.properties = Some(Arc::new(properties));
                     }
                     projection
                         .semantics
                         .additional_descriptions
-                        .extend(error.filter(|_| issue.is_some()));
+                        .extend(active_error);
                 }
             }
             if let Some(issue) = issue {

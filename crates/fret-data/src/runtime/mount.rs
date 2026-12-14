@@ -2445,7 +2445,7 @@ impl MountedBundle {
             && self.binding_owner().is_some_and(|owner| {
                 store
                     .mount_changes_mut(owner)
-                    .set_subtree_bindings(node, policy)
+                    .is_some_and(|changes| changes.set_subtree_bindings(node, policy))
             })
     }
 

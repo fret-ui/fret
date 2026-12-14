@@ -1,3 +1,8 @@
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
 use std::sync::{Arc, Weak};
 
 use fret_core::{
@@ -904,7 +909,7 @@ impl DataStore {
             };
             let stamp = action.stamp.take();
             let outcome = match &outcomes {
-                Ok(_) => applied.next().expect("successful local group Commit"),
+                Ok(_) => applied.next().unwrap_or(Rejected),
                 Err(outcome) => {
                     // A Begin can predate this queue. Release only this member's own lease.
                     self.route_publication_action(

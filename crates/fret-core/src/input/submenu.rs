@@ -920,7 +920,7 @@ impl UiTree {
             && self.pointer_hover_eligible_for_device(position.device, position.id)
             && self.capture_for(position.device, position.id).is_none()
             && self
-                .legacy_transfer_for(position.device, position.id)
+                .pointer_transfer_for(position.device, position.id)
                 .is_none()
             && self.opening_id(hover.opening.root().node) == Some(hover.opening)
             && self

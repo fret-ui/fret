@@ -147,7 +147,7 @@ data_records! {
     /// also remove the subtree from its owning tree.
     [] pub struct MountedBlueprint {
         tree: TreeId, store: StoreId, root: NodeId, surface: NodeId, presentation_override: Option<NodeId>,
-        template: SmolStr, namespace: MountId, program: Arc<CompiledModule>, token: MountToken,
+        template: SmolStr, namespace: MountId, program: Arc<CompiledModule>, pub(super) token: MountToken,
         row_themes: Box<[SmolStr]>, dropped_mounts: Weak<DroppedMounts>, lifetime: Arc<()>,
         virtual_adapters: VirtualAdapters, virtual_dirty: bool,
         reload_impact: Option<super::PatchImpactReport>, retired: bool,
@@ -358,7 +358,7 @@ impl MountedBlueprint {
         }
         store
             .mount_changes_mut(self.token)
-            .set_subtree_bindings(node, policy)
+            .is_some_and(|changes| changes.set_subtree_bindings(node, policy))
     }
 
     /// Schedules authored children to unmount or remount at the next flush. The owning part
@@ -375,8 +375,11 @@ impl MountedBlueprint {
         let Some(bundle) = &mut self.mounted_bundle else {
             return false;
         };
+        let Some(changes) = store.mount_changes_mut(self.token) else {
+            return false;
+        };
         let changed = bundle.set_children_mounted(node, mounted);
-        store.mount_changes_mut(self.token).structural_dirty |= changed;
+        changes.structural_dirty |= changed;
         changed
     }
 
@@ -612,8 +615,8 @@ impl MountedBlueprint {
         /// The initial additions remain available to other delta consumers.
         #[doc(hidden)]
         pub fn observe_pending_spawns(&self, store: &mut DataStore) -> () = {
-            if self.check_store(store).is_ok() && store.mount_changes(self.token).is_some() {
-                for change in store.mount_changes_mut(self.token).pending.values_mut() {
+            if self.check_store(store).is_ok() && let Some(changes) = store.mount_changes_mut(self.token) {
+                for change in changes.pending.values_mut() {
                     if let Change::Spawned { observed } = change {
                         *observed = true;
                     }
@@ -630,8 +633,8 @@ impl MountedBlueprint {
         /// Drains the mount changes into reusable buffers, replacing their previous contents.
         pub fn take_delta_into(&self, store: &mut DataStore, delta: &mut MountDelta) -> () = {
             delta.clear();
-            if self.check_store(store).is_ok() && store.mount_changes(self.token).is_some() {
-                store.mount_changes_mut(self.token).drain_delta(delta);
+            if self.check_store(store).is_ok() && let Some(changes) = store.mount_changes_mut(self.token) {
+                changes.drain_delta(delta);
             } else if self.store == store.id() && let Some(retired) = store.take_retired_delta(self.token) {
                 *delta = retired;
             }
@@ -752,8 +755,9 @@ impl MountedBlueprint {
         self.publish_controller_output(store, id, name, value)
     }
     pub(super) fn record_session_reset(&self, store: &mut DataStore) {
-        let changes = store.mount_changes_mut(self.token);
-        if changes.track_changes {
+        if let Some(changes) = store.mount_changes_mut(self.token)
+            && changes.track_changes
+        {
             changes.sessions_reset.extend(self.live_nodes());
         }
     }
@@ -1112,9 +1116,10 @@ impl MountedBlueprint {
         /// With tracking disabled, the mount is still removed but the delta is empty.
         /// A different owner or a retired mount also yields an empty delta.
         pub fn unmount(&mut self, tree: &mut UiTree, store: &mut DataStore) -> MountDelta = {
-            if self.check_owner(tree, store).is_err() || store.mount_changes(self.token).is_none() { return MountDelta::default(); }
+            if self.check_owner(tree, store).is_err() { return MountDelta::default(); }
+            let Some(changes) = store.mount_changes_mut(self.token) else { return MountDelta::default(); };
             // Base retires its entire attachment on root loss. Coalesce undelivered additions.
-            for change in store.mount_changes_mut(self.token).pending.values_mut() {
+            for change in changes.pending.values_mut() {
                 if let Change::Spawned { observed } = change { *observed = false; }
             }
             self.unmount_bundle(tree, store)
@@ -1188,7 +1193,7 @@ accessors! {
         let namespace = options.namespace.unwrap_or_else(|| MountId(format_smolstr!("fret.mount.{owner}")));
         let dropped_mounts = store.register_mount(tree.id(), token, &namespace)
             .ok_or_else(|| invalid(Span::default(), "mount namespace is already in use"))?;
-        let changes = store.mount_changes_mut(token);
+        let changes = store.mount_changes_mut(token).ok_or_else(|| invalid(Span::default(), "mount was retired"))?;
         changes.track_changes = options.track_changes;
         let (surface, environment) = match options.environment {
             super::EnvironmentScope::Surface => (NodeId::default(), None),
