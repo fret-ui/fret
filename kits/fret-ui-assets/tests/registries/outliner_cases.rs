@@ -36,7 +36,7 @@ export component OutlinerRow() {
         "fixture.fret",
         r#"@fret(1)
 
-import "@fret_ui/studio/components/tree_outliner.fret" as studio
+import "@fret_ui/studio" as studio
 
 import "./custom_row.fret" as custom
 
@@ -69,7 +69,7 @@ export component TreeOutlinerRow() {
         (
             "DefaultRow",
             "First scene",
-            "studio::TreeOutlinerPoolRow",
+            "@fret_ui/studio::TreeOutlinerPoolRow",
             "row",
         ),
         (
@@ -146,9 +146,9 @@ fn studio_outliner_indentation_follows_the_theme_spacing() {
         "indentation.fret",
         r#"@fret(1)
 
-import { studio_dark } from "@fret_ui/studio/themes/dark.fret"
+import { studio_dark } from "@fret_ui/studio/themes"
 
-import { TreeOutliner } from "@fret_ui/studio/components/tree_outliner.fret"
+import { TreeOutliner } from "@fret_ui/studio"
 
 export component Fixture() {
     TreeOutliner(label: "Scene objects", view_height: 96px) @theme(apply: studio_dark)

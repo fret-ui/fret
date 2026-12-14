@@ -28,16 +28,7 @@ stack(w: 0px, h: 0px, overflow: .clip, hit: .none, a11y: .decorative) {
 "#;
 
 const IMPORTS: &str = r#"
-import "@fret_ui/app/components/button.fret"
-import "@fret_ui/app/components/checkbox.fret"
-import "@fret_ui/app/components/checkbox_group.fret"
-import "@fret_ui/app/components/radio_group.fret"
-import "@fret_ui/app/components/scroll_area.fret"
-import "@fret_ui/app/components/segmented_control.fret"
-import "@fret_ui/app/components/slider.fret"
-import "@fret_ui/app/components/switch.fret"
-import "@fret_ui/app/components/tabs.fret"
-import "@fret_ui/app/components/toggle.fret"
+import "@fret_ui/app/core"
 "#;
 
 fn mount(palette: &str, declarations: &str, body: &str, store: DataStore) -> FretTester {

@@ -64,9 +64,7 @@ fn mount_palette(file: &str, density_theme: Option<&str>) -> FretTester {
     let mut source = format!(
         r#"@fret(1)
 
-import {{ StudioTokens }} from "@fret_ui/studio/themes/dark.fret"
-import {{ {theme} }} from "@fret_ui/studio/themes/{file}.fret"
-import {{ StudioDensityTokens, touch }} from "@fret_ui/studio/themes/density.fret"
+import {{ StudioTokens, StudioDensityTokens, {theme}, touch }} from "@fret_ui/studio/themes"
 
 export component Fixture() {{
     col(w: 100%) @theme(apply: {layers}) {{
@@ -151,9 +149,7 @@ fn studio_component_text_scales_from_the_new_rem_baseline() {
             format!(
                 r#"@fret(1)
 
-import {{ {theme} }} from "@fret_ui/studio/themes/{file}.fret"
-
-import {{ StatusBar }} from "@fret_ui/studio/components/status_bar.fret"
+import {{ StatusBar, {theme} }} from "@fret_ui/studio"
 
 export component Fixture() {{
     frame(w: 100%) @theme(apply: {theme}) {{

@@ -45,7 +45,7 @@ DataGrid(key: "data_grid", viewport_height: 56, tile_width: 106, w: 264px) {
         let mut ui = mount(
             "app",
             theme,
-            &["data_table", "data_grid"],
+            &["DataTable", "DataGrid", "GridTileSkin"],
             BODY,
             DataStore::new(),
         );
@@ -184,7 +184,7 @@ fn visual_qa_rtl_presentation_and_mirroring() {
     let mut app = mount_with_declarations(
         "app",
         "light",
-        &["switch", "select"],
+        &["Switch", "Select"],
         "extern checked: Bool\nextern chosen: RowKey?",
         r#"
 Switch(checked <=> checked, w: 148px)
@@ -230,7 +230,7 @@ frame(w: 220px) {
     let mut studio = mount_with_declarations(
         "studio",
         "light",
-        &["tree_outliner", "breadcrumb"],
+        &["TreeOutliner", "Breadcrumb"],
         r#"extern outliner_selection: List<RowKey> = "gallery.outliner_selection""#,
         r#"
 TreeOutliner(selection <=> outliner_selection, w: 240px, view_height: 124dp)

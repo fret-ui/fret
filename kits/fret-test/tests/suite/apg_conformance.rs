@@ -710,9 +710,9 @@ fn data_table_projects_row_column_indices_and_header_sort() {
     let blueprint = crate::package_fixtures::fixture(
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { DataTable } from "@fret_ui/app/components/data_table.fret"
+import { DataTable } from "@fret_ui/app"
 
 export component Main() {
     DataTable(columns: [{ id: 1, label: "Name" }, { id: 2, label: "Rank" }], w: 280px)

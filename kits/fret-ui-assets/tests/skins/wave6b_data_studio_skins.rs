@@ -56,9 +56,9 @@ fn press_key(ui: &mut FretTester, code: KeyCode) {
 }
 
 const HC_APP: &str = r#"
-import "@fret_ui/app/themes/high_contrast.fret"
-import "@fret_ui/app/components/data_grid.fret"
-import "@fret_ui/app/components/scroll_area.fret"
+import "@fret_ui/app/themes"
+import "@fret_ui/app"
+import "@fret_ui/app/core"
 "#;
 
 #[test]
@@ -133,8 +133,8 @@ ScrollArea(orientation: "both", visibility: "always", w: 180px, h: 96px) @theme(
 fn combobox_option_keeps_its_active_indicator_during_pointer_press() {
     let mut ui = mount(
         r#"
-        import "@fret_ui/app/themes/light.fret"
-        import "@fret_ui/app/components/combobox.fret"
+        import "@fret_ui/app/themes"
+        import "@fret_ui/app/core"
         "#,
         r#"Combobox(value: null, open: true, items: [{ id: 1u64, label: "Scene" }])"#,
     );
@@ -168,12 +168,7 @@ fn combobox_option_keeps_its_active_indicator_during_pointer_press() {
 fn table_selection_stays_visible_when_hovered_without_keyboard_focus() {
     for theme in ["light", "dark", "high_contrast"] {
         let mut ui = mount(
-            &format!(
-                r#"
-                import "@fret_ui/app/themes/{theme}.fret"
-                import "@fret_ui/app/components/data_table.fret"
-                "#
-            ),
+            &format!(r#"import {{ DataTable, {theme} }} from "@fret_ui/app""#),
             &format!(
                 r#"
 DataTable(viewport_height: 120, rows: [{{ id: 1u64, cells: [{{ id: 1u64, label: "Readme" }}] }}])
@@ -215,8 +210,8 @@ DataTable(viewport_height: 120, rows: [{{ id: 1u64, cells: [{{ id: 1u64, label: 
 fn studio_property_exposes_state_and_a_copyable_reason() {
     let ui = mount(
         r#"
-        import "@fret_ui/studio/themes/light.fret"
-        import "@fret_ui/studio/components/property_row.fret"
+        import "@fret_ui/studio/themes"
+        import "@fret_ui/studio"
         "#,
         r#"
 PropertyRow(label: "Exposure", mixed: true, keyframe_state: .Driven, reason: "Driven by lighting rig")
@@ -257,8 +252,8 @@ PropertyRow(label: "Gain", keyframe_state: .Animated)
 fn studio_dock_tab_announces_unsaved_changes_and_centers_the_dot() {
     let ui = mount(
         r#"
-        import "@fret_ui/studio/themes/light.fret"
-        import "@fret_ui/studio/components/dock_tab_bar.fret"
+        import "@fret_ui/studio/themes"
+        import "@fret_ui/studio"
         "#,
         r#"
 DockTabBar(
@@ -282,8 +277,8 @@ DockTabBar(
 fn studio_command_palette_custom_trigger_is_the_only_tab_stop() {
     let mut ui = mount(
         r#"
-        import "@fret_ui/studio/themes/light.fret"
-        import "@fret_ui/studio/components/command_palette.fret"
+        import "@fret_ui/studio/themes"
+        import "@fret_ui/studio"
         "#,
         r#"
 CommandPalette(open: false, query: "") {
@@ -306,8 +301,8 @@ button(value: "Next", a11y_label: "Next", key: "after-trigger", w: 96px, h: 24px
 fn studio_virtual_asset_grid_keeps_one_tab_stop_and_moves_its_active_option() {
     let mut ui = mount(
         r#"
-        import "@fret_ui/studio/themes/light.fret"
-        import "@fret_ui/studio/components/asset_grid.fret"
+        import "@fret_ui/studio/themes"
+        import "@fret_ui/studio"
         "#,
         r#"
 AssetGrid(virtualized: true, content_height: 112px) {
@@ -344,8 +339,8 @@ button(a11y_label: "Next", key: "after-grid", h: 24px)
 fn studio_devtools_tabs_use_roving_keyboard_focus() {
     let mut ui = mount(
         r#"
-        import "@fret_ui/studio/themes/light.fret"
-        import "@fret_ui/studio/components/devtools.fret"
+        import "@fret_ui/studio/themes"
+        import "@fret_ui/studio"
         "#,
         "DevTools()",
     );

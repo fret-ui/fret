@@ -1,13 +1,5 @@
 @fret(1)
-export import "./tokens.fret"
-
-export import "./themes/desktop.fret"
-
-export import "./themes/handheld.fret"
-
-export import "./themes/high_contrast.fret"
-
-export import "./themes/tv.fret"
+export import "./themes.fret"
 
 export import "./components/aura_strip.fret"
 

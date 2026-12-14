@@ -99,7 +99,7 @@ export component Fixture() {
 fn app_select_and_command_results_keep_their_chrome() {
     let mut pack = RegistryFixture::read("app");
     let mut tester = mount_gallery(
-        revision(&mut pack, "light", APP_SIZE, "@fret_ui/app/", false),
+        revision(&mut pack, "light", APP_SIZE, false),
         APP_SIZE,
         false,
     );
@@ -366,18 +366,7 @@ fn studio_log_details_align_with_the_message_column() {
 
 #[test]
 fn slider_and_select_scoped_styles_pass_sandbox_and_binding_generation() {
-    let mut pack = RegistryFixture::read("app");
-    pack.replace(
-        "controls.fret",
-        r#"@fret(1)
-
-import { light } from "@fret_ui/app/themes/light.fret"
-
-import { Slider } from "@fret_ui/app/components/slider.fret"
-
-import { Select } from "@fret_ui/app/components/select.fret"
-
-extern level: Number
+    let controls = r#"extern level: Number
 
 extern mode: String?
 
@@ -389,10 +378,16 @@ export component Main() {
         Select(label: "Mode", items: modes, value <=> mode)
     }
 }
-"#
-        .into(),
-    );
-    let source = pack.load("controls.fret");
+"#;
+    let source = package_fixtures::fixture(&format!(
+        r#"@fret(1)
+
+import {{ Select, Slider }} from "@fret_ui/app/core"
+
+import {{ light }} from "@fret_ui/app/themes"
+
+{controls}"#,
+    ));
     let expected = ["level", "mode", "modes"];
     let module = source.clone().compile(&tags()).unwrap();
     let channels: BTreeMap<_, _> = module
@@ -430,6 +425,23 @@ export component Main() {
             .all(|name| !bindings.code.contains(&format!("\"{name}\"")))
     );
 
+    // Exercise sandbox admission with the source closure of the two controls.
+    let mut pack = RegistryFixture::read("app");
+    pack.replace(
+        "index.fret",
+        format!(
+            r#"@fret(1)
+
+import {{ light }} from "./themes/light.fret"
+
+import {{ Slider }} from "./components/slider.fret"
+
+import {{ Select }} from "./components/select.fret"
+
+{controls}"#,
+        ),
+    );
+    let source = pack.load("@fret_ui/app/src/index.fret");
     let id = MountId("mod.controls".into());
     let mut policy = SandboxPolicy::for_mount(id.clone());
     for path in expected {
@@ -442,17 +454,7 @@ export component Main() {
     });
     policy.allow_write("level");
     policy.allow_write("mode");
-    for asset in [
-        "@fret_ui/app/themes/light.fret",
-        "@fret_ui/app/components/slider.fret",
-        "@fret_ui/app/components/select.fret",
-        "@fret_ui/app/components/scroll_area.fret",
-        "@fret_ui/app/components/overlay_motion.fret",
-        "@fret_ui/app/components/field.fret",
-        "@fret_ui/icons/index.fret",
-        "fonts/InterVariable.ttf",
-        "fonts/JetBrainsMonoVariable.ttf",
-    ] {
+    for asset in ["fonts/InterVariable.ttf", "fonts/JetBrainsMonoVariable.ttf"] {
         policy.allow_asset(asset);
     }
     // The bundle carries every asset in the imported Icons token schema.

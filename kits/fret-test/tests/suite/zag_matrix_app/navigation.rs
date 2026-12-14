@@ -15,9 +15,9 @@ use super::{
 
 const TABS: &str = r#"@fret(1)
 
-import { high_contrast } from "@fret_ui/app/themes/high_contrast.fret"
+import { high_contrast } from "@fret_ui/app/themes"
 
-import { Tabs } from "@fret_ui/app/components/tabs.fret"
+import { Tabs } from "@fret_ui/app/core"
 
 extern picked: RowKey?
 
@@ -164,9 +164,9 @@ fn narrow_two_x_tabs_roam_and_distinguish_the_pending_preview_from_selection() {
 
 const CLOSABLE_TABS: &str = r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { Tabs, TabItem } from "@fret_ui/app/components/tabs.fret"
+import { Tabs, TabItem } from "@fret_ui/app/core"
 
 extern picked: RowKey?
 
@@ -230,9 +230,9 @@ fn closing_an_active_tab_requests_its_key_and_restores_focus_to_the_enabled_succ
 
 const NESTED_ACCORDIONS: &str = r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { Accordion } from "@fret_ui/app/components/accordion.fret"
+import { Accordion } from "@fret_ui/app/core"
 
 export component Main() {
     col(w: 100%, h: 100%, pad: 12px) {
@@ -289,9 +289,9 @@ fn nested_accordion_home_end_stays_in_its_own_group_and_preserves_the_other_seat
 
 const CAROUSEL: &str = r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { Carousel } from "@fret_ui/app/components/carousel.fret"
+import { Carousel } from "@fret_ui/app/core"
 
 extern page: Int
 
@@ -392,11 +392,11 @@ fn carousel_user_pause_stays_parked_through_hover_focus_and_window_blur() {
 
 const CAROUSEL_SCROLL: &str = r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { Carousel } from "@fret_ui/app/components/carousel.fret"
+import { Carousel } from "@fret_ui/app/core"
 
-import { ScrollArea } from "@fret_ui/app/components/scroll_area.fret"
+import { ScrollArea } from "@fret_ui/app/core"
 
 extern page: Int
 
@@ -461,9 +461,9 @@ fn disabling_file_dropzone_during_external_hover_blocks_the_drop() {
     let mut ui = mount(
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { FileDropzone } from "@fret_ui/app/components/file_dropzone.fret"
+import { FileDropzone } from "@fret_ui/app/core"
 
 extern locked: Bool
 
@@ -526,9 +526,9 @@ fn controlled_collapsible_restores_focus_before_its_contents_stop_painting() {
     let mut ui = mount_at(
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { Collapsible } from "@fret_ui/app/components/accordion.fret"
+import { Collapsible } from "@fret_ui/app/core"
 
 extern shown: Bool
 
@@ -563,9 +563,9 @@ fn shrinking_pagination_retires_focused_page_and_tabs_to_a_live_destination() {
     let mut ui = mount(
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { Pagination } from "@fret_ui/app/components/pagination.fret"
+import { Pagination } from "@fret_ui/app/core"
 
 extern page: Int
 

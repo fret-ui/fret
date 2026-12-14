@@ -75,17 +75,24 @@ pub fn preflight_sources(
                             && namespace.text() == "headless"
                         {
                             let name = key.text();
-                            let tag = tags.iter().find(|tag| {
-                                catalog::runtime_controller_key(tag.tag).eq_ignore_ascii_case(name)
-                            });
-                            require(
-                                &mut diagnostics,
-                                &source,
-                                span,
-                                policy,
-                                tag.map_or(SandboxTags::NONE, |tag| tag.sandbox_tag),
-                                name,
-                            );
+                            let tag = tags
+                                .iter()
+                                .find(|tag| {
+                                    catalog::runtime_controller_key(tag.tag)
+                                        .eq_ignore_ascii_case(name)
+                                })
+                                .map(|tag| tag.sandbox_tag)
+                                .or_else(|| {
+                                    BUILTIN_TAGS
+                                        .iter()
+                                        .find(|tag| {
+                                            catalog::runtime_controller_key(tag.tag)
+                                                .eq_ignore_ascii_case(name)
+                                        })
+                                        .map(|tag| tag.sandbox_tag)
+                                })
+                                .unwrap_or(SandboxTags::NONE);
+                            require(&mut diagnostics, &source, span, policy, tag, name);
                         }
                     }
                 }
@@ -206,4 +213,28 @@ fn quota(
                 }),
         );
     Some(diagnostic)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fret_data::MountId;
+
+    #[test]
+    fn wraps_builtin_text_input_honors_builtin_sandbox_tag() {
+        let source = Source::new(
+            "password.fret",
+            r#"@fret(1)
+component PasswordBox(inout! value: String) wraps headless::TextInput {
+    text_input(value <=> value)
+}
+"#,
+        );
+        let policy = SandboxPolicy::for_mount(MountId("mod.test".into()));
+        let diagnostics = preflight_sources([source], &[], &policy);
+        assert!(
+            diagnostics.is_empty(),
+            "unexpected sandbox diagnostics: {diagnostics:?}"
+        );
+    }
 }

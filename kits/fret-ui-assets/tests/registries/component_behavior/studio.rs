@@ -24,7 +24,7 @@ fn studio_split_panel_caps_both_panes() {
     let mut ui = mount(
         "studio",
         "dark",
-        r#"import "@fret_ui/studio/components/split_panel.fret""#,
+        r#"import "@fret_ui/studio""#,
         r#"SplitPanel(max_first: 230, max_second: 195, w: 320px, h: 100px)"#,
         DataStore::new(),
     );
@@ -46,7 +46,7 @@ fn studio_log_console_collapses_adjacent_duplicates_and_retains_the_first_row() 
     let mut ui = mount(
         "studio",
         "dark",
-        r#"import "@fret_ui/studio/components/log_console.fret""#,
+        r#"import "@fret_ui/studio""#,
         r#"
 LogConsole(
     collapsible: true,
@@ -101,7 +101,7 @@ fn studio_property_projection_reveals_actions_without_retargeting_focus() {
         "light",
         r#"@fret(1)
 
-import "@fret_ui/studio/components/property_row.fret"
+import "@fret_ui/studio"
 
 action reset_exposure(String)
 
@@ -220,7 +220,7 @@ fn studio_dirty_dock_tab_projects_hover_and_focus_without_moving_focus() {
         "light",
         r#"@fret(1)
 
-import "@fret_ui/studio/components/dock_tab_bar.fret"
+import "@fret_ui/studio"
 extern readonly tabs: List<DockTab>
 extern readonly active: RowKey?
 "#,
@@ -305,7 +305,7 @@ fn studio_dirty_nonclosable_tab_keeps_its_dot_on_hover_and_focus() {
         "light",
         r#"@fret(1)
 
-import "@fret_ui/studio/components/dock_tab_bar.fret"
+import "@fret_ui/studio"
 extern readonly tabs: List<DockTab>
 extern readonly active: RowKey?
 "#,
@@ -340,7 +340,7 @@ fn inspector_disclosure_uses_local_state_or_a_writable_host_path() {
         "light",
         r#"@fret(1)
 
-import "@fret_ui/studio/components/inspector_section.fret"
+import "@fret_ui/studio"
 extern expanded: Bool = "host.expanded"
 "#,
         r#"
@@ -428,9 +428,7 @@ fn studio_scrub_and_vec3_keep_invalid_borders_inside_keyboard_focus_rings() {
             "dark",
             r#"@fret(1)
 
-import "@fret_ui/studio/components/scrub_number.fret"
-
-import "@fret_ui/studio/components/vec3_row.fret"
+import "@fret_ui/studio"
 extern exposure: Number? = "host.exposure"
 extern position: Vec3 = "host.position"
 "#,
@@ -487,7 +485,7 @@ fn split_panel_paints_a_one_pixel_resting_divider_with_a_wider_hit_target() {
             theme,
             r#"@fret(1)
 
-import "@fret_ui/studio/components/split_panel.fret"
+import "@fret_ui/studio"
 "#,
             &format!("SplitPanel(orientation: .{orientation}, w: 320px, h: 100px)"),
             DataStore::new(),
@@ -522,7 +520,7 @@ fn studio_checked_checkbox_keeps_its_keyboard_focus_stroke_visible() {
         let mut ui = mount(
             "studio",
             theme,
-            r#"import "@fret_ui/studio/components/workbench_inspector.fret""#,
+            r#"import "@fret_ui/studio""#,
             r#"
 WorkbenchInspector(model: {
     groups: [{
@@ -566,7 +564,7 @@ fn studio_destructive_menu_option_paints_its_press_with_readable_ink() {
         let mut ui = mount(
             "studio",
             theme,
-            r#"import "@fret_ui/studio/components/context_menu.fret""#,
+            r#"import "@fret_ui/studio""#,
             r#"
 ContextMenu(label: "Actions", items: [{ id: 1, label: "Delete selection", destructive: true }]) {
     fill target {
@@ -626,7 +624,7 @@ fn studio_palette_launcher_focus_and_result_highlight_paint_independently() {
         "studio",
         "dark",
         r#"
-        import "@fret_ui/studio/components/command_palette.fret"
+        import "@fret_ui/studio"
         state open: Bool = false
         state query: String = ""
         "#,

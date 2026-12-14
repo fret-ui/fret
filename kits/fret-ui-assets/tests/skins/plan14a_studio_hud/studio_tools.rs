@@ -16,11 +16,11 @@ use crate::skins::common::{node, unique};
 fn outliner_skins_expose_the_same_visible_indent_guide_slots() {
     let studio = r#"@fret(1)
 
-import "@fret_ui/studio/components/tree_outliner.fret" as studio
+import "@fret_ui/studio" as studio
 
-import "@fret_ui/studio/components/workbench_outliner.fret" as workbench
+import "@fret_ui/studio" as workbench
 
-import { studio_dark } from "@fret_ui/studio/themes/dark.fret"
+import { studio_dark } from "@fret_ui/studio/themes"
 "#;
     let minimal = r#"
 tree_view &outline(key: "outline", row_template: "MinimalRow", row_capacity: 16, drag_kind: 7, a11y_label: "Outliner", row_height: 24, indentation: 12, h: 150px) {
@@ -326,7 +326,7 @@ host_slot &tools_host(key: "tools_host", w: 380px, h: 385px)
 fn devtools_commands_are_outside_the_five_tab_tablist() {
     let mut ui = mount(
         r#"
-import { DevTools } from "@fret_ui/studio/components/devtools.fret"
+import { DevTools } from "@fret_ui/studio"
 action pick() = "fret.devtools.pick"
 "#,
         "DevTools() { on pick => emit pick() }",

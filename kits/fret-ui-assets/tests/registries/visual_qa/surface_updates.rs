@@ -27,7 +27,7 @@ fn visual_qa_deterministic_motion_clock_and_work_budget() {
     let mut ui = mount_with_declarations(
         "app",
         "dark",
-        &["switch", "dialog"],
+        &["Switch", "Dialog"],
         r#"
 extern overlay_open: Bool = "open"
 extern checked: Bool

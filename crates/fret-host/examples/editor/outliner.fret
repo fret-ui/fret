@@ -1,7 +1,7 @@
 @fret(1)
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { StudioTokens } from "@fret_ui/studio/themes/dark.fret"
+import { StudioTokens } from "@fret_ui/studio/themes"
 
 export {
     studio_dark as dark,

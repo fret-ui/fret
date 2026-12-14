@@ -275,6 +275,7 @@ class BoundaryReportTests(unittest.TestCase):
         trees = trees or {}
         cargo_errors = cargo_errors or {}
         commands = []
+        read_manifest_on_disk = check_boundaries.read_manifest
 
         def package(name, manifest):
             paths = {
@@ -343,6 +344,8 @@ class BoundaryReportTests(unittest.TestCase):
             relative = path.relative_to(check_boundaries.ROOT).as_posix()
             if relative in manifests:
                 return manifests[relative]
+            if path.name == "fret.toml":
+                return read_manifest_on_disk(path)
             if relative == "Cargo.toml":
                 return {
                     "workspace": default_root_workspace,
@@ -365,6 +368,30 @@ class BoundaryReportTests(unittest.TestCase):
         ):
             status = check_boundaries.main()
         return status, stdout.getvalue(), stderr.getvalue(), commands
+
+    def test_curated_official_library_facades_pass(self):
+        errors = []
+        check_boundaries.check_official_library_facades(errors)
+        self.assertEqual(errors, [])
+
+    def test_official_library_facades_reject_deep_exports_in_registries_and_mirrors(self):
+        leaks = (
+            ("registries/fret-ui-app/fret.toml", "./components/foo.fret", "src/components/foo.fret"),
+            ("kits/fret-ui-assets/assets/fret-ui-studio/fret.toml", "./stories/foo.fret", "src/stories/foo.fret"),
+            ("registries/fret-ui-game/fret.toml", "./themes/desktop.fret", "src/themes/desktop.fret"),
+            ("kits/fret-ui-assets/assets/fret-ui-icons/fret.toml", "./index.fret", "src/index.fret"),
+            ("registries/recipes/hud/fret.toml", "./hotbar.fret", "src/hotbar.fret"),
+            ("kits/fret-ui-assets/assets/fret-ui-hud/fret.toml", "./index.fret", "src/index.fret"),
+        )
+        manifests = {}
+        for path, subpath, module in leaks:
+            manifest = check_boundaries.read_manifest(check_boundaries.ROOT / path)
+            manifest["exports"][subpath] = module
+            manifests[path] = manifest
+        status, _, stderr, _ = self.report(manifests=manifests)
+        self.assertEqual(status, 1)
+        for path, subpath, _ in leaks:
+            self.assertIn(f"{path}: [exports] entry {subpath!r} is outside the official library facades", stderr)
 
     def test_only_violating_crates_report_failed(self):
         dependencies = {

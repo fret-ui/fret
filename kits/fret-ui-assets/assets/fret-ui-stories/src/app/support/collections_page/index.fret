@@ -1,7 +1,7 @@
 @fret(1)
 import "@fret_ui/app" as app
 
-import { GridTileSkin } from "@fret_ui/app/components/data_grid.fret"
+import { GridTileSkin } from "@fret_ui/app"
 
 import { GalleryHeading, GalleryMonoSkin, GalleryPageSkin } from "../page_styles/index.fret"
 

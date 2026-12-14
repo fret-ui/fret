@@ -9,8 +9,8 @@ use fret_data::{DataStore, UiBlueprint, patch::MountOptions};
 use fret_devtools::actions;
 
 const APP: &str = r#"@fret(1)
-import { DevTools } from "@fret_ui/studio/components/devtools.fret"
-import { studio_dark } from "@fret_ui/studio/themes/dark.fret"
+import { DevTools } from "@fret_ui/studio"
+import { studio_dark } from "@fret_ui/studio/themes"
 
 action pick() = "fret.devtools.pick"
 

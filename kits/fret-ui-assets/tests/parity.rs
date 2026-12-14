@@ -169,7 +169,7 @@ export component Main() {
     );
 
     let external = r#"@fret(1)
-import { choice_item } from "@fret_ui/app/components/select.fret"
+import { choice_item } from "@fret_ui/app/core"
 export component Main() { frame() }
 "#;
     let error = load_fixture(external, &[]).unwrap_err();
@@ -342,7 +342,7 @@ fn app_core_mounts_with_base_controls() {
 
     embedded(&mut BuiltinAssetProvider::new(), ENTRY);
     let source = r#"@fret(1)
-import { Button, dark } from "@fret_ui/app/core.fret"
+import { Button, dark } from "@fret_ui/app/core"
 export component Main() {
     col() @theme(apply: dark) { Button(label: "Apply") }
 }
@@ -422,7 +422,7 @@ story_batches::story_batches!(check_story_batch);
 fn story_palettes_follow_the_host_environment_without_remounting() {
     let source = r#"@fret(1)
 import { Story } from "@fret_ui/stories/app/surfaces.fret"
-import { light, dark, high_contrast } from "@fret_ui/app/core.fret"
+import { light, dark, high_contrast } from "@fret_ui/app/core"
 extern readonly night: Bool = "night"
 export component Main() {
     col(key: "story_scope")

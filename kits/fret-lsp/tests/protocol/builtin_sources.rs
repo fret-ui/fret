@@ -153,7 +153,7 @@ async fn bundled_themes_and_components_resolve_to_openable_sources() {
     let uri = uri(&directory.path().join("src/main.fret"));
     let text = concat!(
         "@fret(1)\nimport \"@fret_ui/icons\" as icons\n",
-        "import \"@fret_ui/app/themes/dark.fret\" as palette\n",
+        "import \"@fret_ui/app/themes\" as palette\n",
         "export component Main() {\n",
         "    row @theme(apply: palette::dark) { icons::Icon(glyph: $icons::Icons.check) }\n",
         "}\n",

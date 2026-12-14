@@ -2,7 +2,7 @@
 @fret(1)
 @story("game.transition-curtain")
 
-import { TransitionCurtain } from "@fret_ui/game/components/transition_curtain.fret"
+import { TransitionCurtain } from "@fret_ui/game"
 
 export component Story() {
     stack(w: 100vw, h: 100vh) {

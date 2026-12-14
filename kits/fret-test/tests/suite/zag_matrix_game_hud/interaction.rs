@@ -18,7 +18,7 @@ use super::{
 const SIZE: (f32, f32) = (480.0, 320.0);
 const HOLD: &str = r#"@fret(1)
 
-import { HoldAction } from "@fret_ui/hud_recipes/hold_action.fret"
+import { HoldAction } from "@fret_ui/hud_recipes"
 
 extern readonly progress: Number
 extern readonly ready: Bool
@@ -140,9 +140,9 @@ fn hold_gamepad_threshold_arms_the_second_confirm_and_emits_exactly_once() {
 
 const RADIAL: &str = r#"@fret(1)
 
-import { RadialWheel } from "@fret_ui/hud_recipes/radial_wheel.fret"
+import { RadialWheel } from "@fret_ui/hud_recipes"
 
-import { hud_high_contrast } from "@fret_ui/game/themes/high_contrast.fret"
+import { hud_high_contrast } from "@fret_ui/game/themes"
 
 extern selection: String
 
@@ -357,12 +357,12 @@ fn minimap_zoom_and_vec3_ratio_lock_show_dashes_without_fading_in_high_contrast(
     let mut ui = mount(
         r#"@fret(1)
 
-import { MinimapFrame } from "@fret_ui/hud_recipes/minimap_frame.fret"
+import { MinimapFrame } from "@fret_ui/hud_recipes"
 
-import { Vec3Row } from "@fret_ui/studio/components/vec3_row.fret"
+import { Vec3Row } from "@fret_ui/studio"
 
-import { hud_high_contrast } from "@fret_ui/game/themes/high_contrast.fret"
-import { studio_high_contrast } from "@fret_ui/studio/themes/high_contrast.fret"
+import { hud_high_contrast } from "@fret_ui/game/themes"
+import { studio_high_contrast } from "@fret_ui/studio/themes"
 
 extern blocked: Bool
 
@@ -431,7 +431,7 @@ fn sector_pixels(image: &fret_test::golden::RgbaImage, bounds: fret_render::Rect
 
 const KEYBIND: &str = r#"@fret(1)
 
-import { KeybindCapture } from "@fret_ui/hud_recipes/keybind_capture.fret"
+import { KeybindCapture } from "@fret_ui/hud_recipes"
 
 extern binding: String
 
@@ -596,7 +596,7 @@ fn keybind_escape_and_window_blur_end_capture_without_proposing_a_binding() {
 
 const DIALOGUE: &str = r#"@fret(1)
 
-import { TypewriterDialog } from "@fret_ui/hud_recipes/typewriter_dialog.fret"
+import { TypewriterDialog } from "@fret_ui/hud_recipes"
 
 extern line: String
 
@@ -719,9 +719,9 @@ fn dialog_high_contrast_marks_disabled_choices_with_a_dashed_border_even_under_t
     let mut ui = mount(
         r#"@fret(1)
 
-import { DialogBox } from "@fret_ui/hud_recipes/dialog_box.fret"
+import { DialogBox } from "@fret_ui/hud_recipes"
 
-import { hud_high_contrast } from "@fret_ui/game/themes/high_contrast.fret"
+import { hud_high_contrast } from "@fret_ui/game/themes"
 
 action chosen(RowKey)
 
@@ -784,9 +784,9 @@ fn opening_pause_during_a_hold_clears_capture_and_requires_a_new_press() {
     let mut ui = mount(
         r#"@fret(1)
 
-import { PauseMenuShell } from "@fret_ui/game/components/pause_menu_shell.fret"
+import { PauseMenuShell } from "@fret_ui/game"
 
-import { HoldAction } from "@fret_ui/hud_recipes/hold_action.fret"
+import { HoldAction } from "@fret_ui/hud_recipes"
 
 extern paused: Bool
 
@@ -951,13 +951,13 @@ fn pause_blocks_stale_radial_transfer_and_rebind_gestures() {
         let source = format!(
             r#"@fret(1)
 
-import {{ PauseMenuShell }} from "@fret_ui/game/components/pause_menu_shell.fret"
+import {{ PauseMenuShell }} from "@fret_ui/game"
 
-import {{ RadialWheel }} from "@fret_ui/hud_recipes/radial_wheel.fret"
+import {{ RadialWheel }} from "@fret_ui/hud_recipes"
 
-import {{ InventoryTransfer, TransferIntent }} from "@fret_ui/hud_recipes/inventory_transfer.fret"
+import {{ InventoryTransfer, TransferIntent }} from "@fret_ui/hud_recipes"
 
-import {{ KeybindCapture }} from "@fret_ui/hud_recipes/keybind_capture.fret"
+import {{ KeybindCapture }} from "@fret_ui/hud_recipes"
 
 extern paused: Bool
 

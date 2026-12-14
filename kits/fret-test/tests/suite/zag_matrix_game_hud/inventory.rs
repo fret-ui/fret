@@ -18,9 +18,9 @@ use super::{
 const SIZE: (f32, f32) = (480.0, 260.0);
 const OFFICIAL: &str = r#"@fret(1)
 
-import { InventoryTransfer, TransferIntent, TransferSlotItem } from "@fret_ui/hud_recipes/inventory_transfer.fret"
+import { InventoryTransfer, TransferIntent, TransferSlotItem } from "@fret_ui/hud_recipes"
 
-import { InventorySlotCard } from "@fret_ui/game/components/inventory_grid.fret"
+import { InventorySlotCard } from "@fret_ui/game"
 
 extern slots: List<TransferSlotItem>
 
@@ -241,7 +241,7 @@ fn recycled_source_retires_its_accesskit_identity_and_cannot_be_dropped() {
 
 const OFFICIAL_PREVIEW: &str = r#"@fret(1)
 
-import { InventoryTransfer, TransferIntent, TransferSlotItem } from "@fret_ui/hud_recipes/inventory_transfer.fret"
+import { InventoryTransfer, TransferIntent, TransferSlotItem } from "@fret_ui/hud_recipes"
 
 extern slots: List<TransferSlotItem>
 

@@ -19,7 +19,7 @@ use super::{
 };
 
 const OUTLINE: &str = r#"
-import "@fret_ui/studio/components/tree_outliner.fret"
+import "@fret_ui/studio"
 extern selected: List<RowKey>
 struct RenamedObject { key: RowKey; label: String }
 action rename_object(RenamedObject) = "studio.rename-object"
@@ -137,7 +137,7 @@ fn rtl_asset_picker_waits_for_host_open_and_escapes_to_its_default_trigger() {
     for keyboard in [true, false] {
         let mut ui = mount(
             r#"
-            import "@fret_ui/studio/components/asset_picker_popover.fret"
+            import "@fret_ui/studio"
             extern shown: Bool
             extern query: String
             action show()
@@ -296,7 +296,7 @@ fn default_asset_picker_trigger_proposes_close_on_click_and_keyboard_retry() {
     for keyboard in [true, false] {
         let mut ui = mount(
             r#"
-import "@fret_ui/studio/components/asset_picker_popover.fret"
+import "@fret_ui/studio"
 extern shown: Bool
 state query: String = ""
 action show()
@@ -569,7 +569,7 @@ fn outliner_drop_zones_publish_before_inside_after_and_reject_a_descendant_cycle
 fn assets() -> FretTester {
     mount(
         r#"
-        import "@fret_ui/studio/components/asset_grid.fret"
+        import "@fret_ui/studio"
         extern readonly rejected: Bool
         extern selected: RowKey?
         "#,
@@ -723,7 +723,7 @@ fn virtual_outliner_shift_page_down_reveals_a_previously_unmounted_row() {
     use fret_core::{KeyStroke, Modifiers};
 
     let mut ui = mount(
-        r#"import "@fret_ui/studio/components/tree_outliner.fret"
+        r#"import "@fret_ui/studio"
         extern picked: List<RowKey>"#,
         "TreeOutliner(selection <=> picked, view_height: 96px, row_capacity: 8)",
         &[("picked", UiValue::List([RowKey::Uint(1).to_value()].into()))],

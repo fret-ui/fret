@@ -45,7 +45,7 @@ macro_rules! overlay_cases {
 overlay_cases! {
     app_dialog_visible_above_backdrop => (
         "app",
-        "dialog",
+        &["Dialog"],
         "dialog_panel",
         "dialog_title",
         LayerKind::Modal,
@@ -55,7 +55,7 @@ overlay_cases! {
     ),
     app_menu_visible_above_backdrop => (
         "app",
-        "menu",
+        &["Menu"],
         "menu_panel",
         "menu_option_label",
         LayerKind::Menu,
@@ -63,7 +63,7 @@ overlay_cases! {
     ),
     app_select_visible_above_backdrop => (
         "app",
-        "select",
+        &["Select", "ChoiceItem"],
         "select_options",
         "select_option_label",
         LayerKind::Popover,
@@ -75,7 +75,7 @@ frame(w: 220px) {
     ),
     studio_context_menu_visible_above_backdrop => (
         "studio",
-        "context_menu",
+        &["ContextMenu"],
         "context_panel",
         "label",
         LayerKind::Menu,
@@ -90,7 +90,7 @@ ContextMenu(open: overlay_open, items: [{ id: 1u64, label: "Rename scene" }]) {
     ),
     app_tooltip_visible_above_backdrop => (
         "app",
-        "tooltip",
+        &["Tooltip"],
         "",
         "",
         LayerKind::Tooltip,
@@ -98,7 +98,7 @@ ContextMenu(open: overlay_open, items: [{ id: 1u64, label: "Rename scene" }]) {
     ),
     studio_color_picker_visible_above_backdrop => (
         "studio",
-        "color_picker_popover",
+        &["ColorPickerPopover"],
         "color-picker-panel",
         "hex_label",
         LayerKind::Popover,
@@ -117,9 +117,9 @@ ContextMenu(open: overlay_open, items: [{ id: 1u64, label: "Rename scene" }]) {
 }
 
 fn assert_overlay_visible(
-    (registry, module, panel_key, label_key, kind, body): (
+    (registry, symbols, panel_key, label_key, kind, body): (
         &'static str,
-        &str,
+        &[&str],
         &str,
         &str,
         LayerKind,
@@ -223,7 +223,7 @@ state hex: String = ""
     let mut ui = mount_with_materials(
         registry,
         "dark",
-        &[module],
+        symbols,
         declarations,
         body,
         store,

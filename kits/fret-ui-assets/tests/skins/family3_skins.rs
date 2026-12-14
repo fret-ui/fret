@@ -18,17 +18,10 @@ use fret_test::{Finder, FretTester};
 
 const IMPORTS: &str = r#"
 
-import "@fret_ui/app/themes/light.fret"
-import "@fret_ui/app/components/button.fret"
-import "@fret_ui/app/components/dialog.fret"
-import "@fret_ui/app/components/confirm_dialog.fret"
-import "@fret_ui/app/components/edge_overlays.fret"
-import "@fret_ui/app/components/popover.fret"
-import "@fret_ui/app/components/tooltip.fret"
-import "@fret_ui/app/components/toast.fret"
-import "@fret_ui/app/components/progress.fret"
-import "@fret_ui/studio/components/color_picker_popover.fret" as studio
-import { StudioTokens, studio_dark } from "@fret_ui/studio/themes/dark.fret"
+import "@fret_ui/app/themes"
+import "@fret_ui/app/core"
+import "@fret_ui/studio" as studio
+import { StudioTokens, studio_dark } from "@fret_ui/studio/themes"
 "#;
 
 fn compile_fixture(content: &str, official: bool) -> Arc<CompiledModule> {
@@ -228,14 +221,8 @@ impl Overlay {
 
     fn imports(self) -> &'static str {
         match self {
-            Self::Dialog => r#"import "@fret_ui/app/components/dialog.fret""#,
-            Self::Alert => r#"import "@fret_ui/app/components/confirm_dialog.fret""#,
-            Self::Sheet | Self::Drawer => r#"import "@fret_ui/app/components/edge_overlays.fret""#,
-            Self::Popover => r#"import "@fret_ui/app/components/popover.fret""#,
-            Self::Tooltip | Self::HoverCard => r#"import "@fret_ui/app/components/tooltip.fret""#,
-            Self::ColorPicker => {
-                r#"import "@fret_ui/studio/components/color_picker_popover.fret" as studio"#
-            }
+            Self::ColorPicker => r#"import "@fret_ui/studio" as studio"#,
+            _ => r#"import "@fret_ui/app/core""#,
         }
     }
 
@@ -685,7 +672,7 @@ fn app_edge_panel_places_and_slides_from_the_resolved_edge(component: &str, cont
 
     let module = compile_fixture_with(
         &format!(r#"{component}(open <=> shown, side: panel_side)"#),
-        r#"import "@fret_ui/app/components/edge_overlays.fret""#,
+        r#"import "@fret_ui/app/core""#,
         "extern readonly panel_side: String",
     );
     for (side, directions) in [

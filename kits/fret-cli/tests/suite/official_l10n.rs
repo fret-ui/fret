@@ -2,8 +2,8 @@ use std::{fs, path::Path, process::Command};
 
 const SOURCE: &str = r#"@fret(1)
 
-import { NumberField } from "@fret_ui/app/components/field.fret"
-import { TreeOutlinerRow } from "@fret_ui/studio/components/tree_outliner.fret"
+import { NumberField } from "@fret_ui/app/core"
+import { TreeOutlinerRow } from "@fret_ui/studio"
 
 export component Main() {
     col() {

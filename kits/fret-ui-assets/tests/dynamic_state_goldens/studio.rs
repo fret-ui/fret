@@ -26,9 +26,9 @@ use crate::{
 fn studio_outliner_dims_selection_when_focus_leaves_the_tree() {
     let source = r#"@fret(1)
 
-import { StudioTokens } from "@fret_ui/studio/themes/dark.fret"
+import { StudioTokens } from "@fret_ui/studio/themes"
 
-import { TreeOutliner } from "@fret_ui/studio/components/tree_outliner.fret"
+import { TreeOutliner } from "@fret_ui/studio"
 
 export component Scene() {
     state selection: List<RowKey> = [1u64]
@@ -99,9 +99,9 @@ export component Scene() {
 fn studio_asset_tiles_show_capture_and_drop_feedback() {
     let source = r#"@fret(1)
 
-import { StudioTokens } from "@fret_ui/studio/themes/dark.fret"
+import { StudioTokens } from "@fret_ui/studio/themes"
 
-import { AssetGrid, AssetTile } from "@fret_ui/studio/components/asset_grid.fret"
+import { AssetGrid, AssetTile } from "@fret_ui/studio"
 
 extern readonly rejected: Bool
 
@@ -327,9 +327,9 @@ fn gpu_z3_timeline_focus_paints_above_the_opaque_renderer() {
 
     let source = r#"@fret(1)
 
-import { StudioTokens } from "@fret_ui/studio/themes/dark.fret"
+import { StudioTokens } from "@fret_ui/studio/themes"
 
-import { TimelineEditor } from "@fret_ui/studio/components/timeline_editor.fret"
+import { TimelineEditor } from "@fret_ui/studio"
 
 export component Scene() {
     col(w: 100%, h: 100%, pad: 16px, bg: $StudioTokens.surface.base) {
@@ -463,17 +463,17 @@ fn assert_graph_feedback_over_host_canvas(ui: &mut FretTester, graph: NodeId, st
 fn gpu_dynamic_studio_chrome_scales_and_keeps_overflowed_tabs_reachable() {
     let source = r#"@fret(1)
 
-import { StudioTokens } from "@fret_ui/studio/themes/dark.fret"
+import { StudioTokens } from "@fret_ui/studio/themes"
 
-import { MenuBar } from "@fret_ui/studio/components/menu_bar.fret"
+import { MenuBar } from "@fret_ui/studio"
 
-import { DockTabBar } from "@fret_ui/studio/components/dock_tab_bar.fret"
+import { DockTabBar } from "@fret_ui/studio"
 
-import { NodeGraph } from "@fret_ui/studio/components/node_graph.fret"
+import { NodeGraph } from "@fret_ui/studio"
 
-import { AssetPickerPopover } from "@fret_ui/studio/components/asset_picker_popover.fret"
+import { AssetPickerPopover } from "@fret_ui/studio"
 
-import { ColorPickerPopover } from "@fret_ui/studio/components/color_picker_popover.fret"
+import { ColorPickerPopover } from "@fret_ui/studio"
 
 extern readonly show_assets: Bool
 
@@ -606,9 +606,9 @@ export component Scene() {
 fn gpu_dynamic_studio_mixed_and_validation_error() {
     let studio_source = r#"@fret(1)
 
-import { StudioTokens } from "@fret_ui/studio/themes/dark.fret"
+import { StudioTokens } from "@fret_ui/studio/themes"
 
-import "@fret_ui/studio/components/scrub_number.fret" as scrub
+import "@fret_ui/studio" as scrub
 
 export component Scene() {
     state mixed_x: Number? = null
@@ -668,10 +668,10 @@ export component Scene() {
 
     let error_source = r#"@fret(1)
 
-import { AppTokens } from "@fret_ui/app/themes/light.fret"
-import { dark } from "@fret_ui/app/themes/dark.fret"
+import { AppTokens } from "@fret_ui/app/themes"
+import { dark } from "@fret_ui/app/themes"
 
-import "@fret_ui/app/components/field.fret" as fields
+import "@fret_ui/app/core" as fields
 
 export component Scene() {
     state bad_name: String = "!!"

@@ -20,11 +20,11 @@ fn calendar_navigation_has_a_dashed_edge_at_the_range_limit_in_high_contrast() {
     let mut ui = mount(
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { high_contrast } from "@fret_ui/app/themes/high_contrast.fret"
+import { high_contrast } from "@fret_ui/app/themes"
 
-import { Calendar, CalendarView } from "@fret_ui/app/components/calendar.fret"
+import { Calendar, CalendarView } from "@fret_ui/app"
 
 extern readonly month: CalendarView
 

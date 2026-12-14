@@ -81,7 +81,7 @@ const MODULES: &[&str] = &[
     "core.fret",
     "gallery.fret",
     "index.fret",
-    "stories/pin_input.fret",
+    "themes.fret",
     "themes/comfortable.fret",
     "themes/dark.fret",
     "themes/high_contrast.fret",
@@ -101,8 +101,7 @@ entry = "src/main.fret"
 
 const APP_SOURCE: &str = r#"@fret(1)
 import "@fret_ui/app"
-import { Gallery } from "@fret_ui/app/gallery.fret"
-import { PinInputStory } from "@fret_ui/app/stories/pin_input.fret"
+import { Gallery } from "@fret_ui/app/gallery"
 
 extern password: Secret<String> = "registry.password"
 extern readonly choice_window: VirtualAdapter<ChoiceItem> = "registry.choices"
@@ -256,7 +255,6 @@ export component RegistryApp(contrast: Bool = false) {
                 TimeSegments(view: time)
                 DateTimePicker(view: { value: "2026-12-10T09:30:00", draft: null, date: date, time: time, calendar: calendar, invalid: false, error: null })
                 Gallery(selected_render_quality <=> render_quality, h: 640dp)
-                PinInputStory(w: 100%, h: 360dp)
             }
         }
     }
@@ -325,14 +323,15 @@ fn app_inventory_exports_and_format_are_canonical() {
         .parse()
         .expect("valid TOML");
     let exports = manifest["exports"].as_table().expect("App exports");
-    let mut expected = MODULES
-        .iter()
-        .map(|module| (format!("./{module}"), format!("src/{module}")))
-        .collect::<BTreeMap<_, _>>();
-    expected.insert(".".into(), "src/index.fret".into());
+    let expected = [
+        (".", "src/index.fret"),
+        ("./core", "src/core.fret"),
+        ("./themes", "src/themes.fret"),
+        ("./gallery", "src/gallery.fret"),
+    ];
     assert_eq!(exports.len(), expected.len());
     for (export, path) in expected {
-        assert_eq!(exports[&export].as_str(), Some(path.as_str()), "{export}");
+        assert_eq!(exports[export].as_str(), Some(path), "{export}");
     }
 
     assert_eq!(
@@ -423,6 +422,37 @@ export component RegistryApp() {
     assert_eq!(
         bus.action(0).unwrap().key_hash,
         blake3_64(b"registry.apply")
+    );
+}
+
+#[test]
+fn app_consumer_cannot_import_an_internal_component_module() {
+    let mut package_fs = registry_fs();
+    package_fs.insert_text("registry_app/fret.toml", APP_MANIFEST);
+    package_fs.insert_text(
+        "registry_app/src/main.fret",
+        r#"@fret(1)
+import "@fret_ui/app/components/button.fret"
+export component RegistryApp() { row() }
+"#,
+    );
+    let app = compile_package(
+        &package_fs,
+        "registry_app",
+        None,
+        &CompileOptions::default(),
+    );
+    assert!(app.fretb.is_none());
+    let [error] = app.diagnostics.as_slice() else {
+        panic!(
+            "expected one module-export error, got {:#?}",
+            app.diagnostics
+        );
+    };
+    assert_eq!(error.code, "E603");
+    assert_eq!(
+        error.message,
+        "`@fret_ui/app/components/button.fret` is missing from the package's `[exports]`"
     );
 }
 

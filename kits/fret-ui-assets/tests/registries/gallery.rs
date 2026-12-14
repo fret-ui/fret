@@ -258,39 +258,31 @@ pub(super) fn revision(
     pack: &mut RegistryFixture,
     theme: &str,
     size: [u32; 2],
-    prefix: &str,
     aliased: bool,
 ) -> UiBlueprint {
-    revision_with_content(pack, theme, size, prefix, aliased, "")
+    revision_with_content(pack, theme, size, aliased, "")
 }
 
 fn revision_with_content(
     pack: &mut RegistryFixture,
     theme: &str,
     [width, height]: [u32; 2],
-    prefix: &str,
     aliased: bool,
     extra: &str,
 ) -> UiBlueprint {
-    let prefix = if prefix.is_empty() {
-        format!("@fret_ui/{}/", pack.kind)
-    } else {
-        prefix.to_owned()
-    };
+    let package = format!("@fret_ui/{}", pack.kind);
     let (import, namespace) = if aliased {
-        (format!("import \"{prefix}gallery.fret\" as ui"), "ui::")
+        (format!("import \"{package}/gallery\" as ui"), "ui::")
     } else {
         (
-            format!("import {{ Gallery }} from \"{prefix}gallery.fret\""),
+            format!("import {{ Gallery }} from \"{package}/gallery\""),
             "",
         )
     };
     let theme = theme.replace('-', "_");
     let (theme_import, main_theme, surface, gallery_args) = match pack.kind {
         "app" => (
-            format!(
-                "import {{ {theme} }} from \"@fret_ui/app/themes/{theme}.fret\"\nimport {{ AppTokens }} from \"@fret_ui/app/themes/light.fret\""
-            ),
+            format!("import {{ AppTokens, {theme} }} from \"{package}/themes\""),
             theme.clone(),
             "$AppTokens.surface.base",
             "hosted_collections: true".to_owned(),
@@ -304,7 +296,7 @@ fn revision_with_content(
             };
             (
                 format!(
-                    "import {{ {theme} }} from \"{prefix}index.fret\"\nimport {{ StudioTokens }} from \"{prefix}themes/dark.fret\"\nimport {{ GalleryPalette }} from \"{prefix}gallery.fret\""
+                    "import {{ StudioTokens, {theme} }} from \"{package}/themes\"\nimport {{ GalleryPalette }} from \"{package}/gallery\""
                 ),
                 theme.into(),
                 "$StudioTokens.surface.base",
@@ -321,7 +313,7 @@ fn revision_with_content(
     let extra_import = if extra.is_empty() {
         ""
     } else {
-        "import { ScrollArea } from \"@fret_ui/app/components/scroll_area.fret\""
+        "import { ScrollArea } from \"@fret_ui/app/core\""
     };
     let source = format!(
         r#"@fret(1)

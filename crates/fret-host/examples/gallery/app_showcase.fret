@@ -1,7 +1,7 @@
 @fret(1)
 import { AppTokens, dark, high_contrast, light } from "@fret_ui/app"
 
-import { Gallery } from "@fret_ui/app/gallery.fret"
+import { Gallery } from "@fret_ui/app/gallery"
 
 import { ShowcaseBar, current_theme } from "./chrome.fret"
 

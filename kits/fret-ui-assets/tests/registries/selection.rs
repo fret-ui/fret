@@ -18,8 +18,8 @@ use crate::{
 
 const SELECT: &str = r#"@fret(1)
 
-import { Select, ChoiceItem } from "@fret_ui/app/components/select.fret"
-import { AppTokens } from "@fret_ui/app/themes/light.fret"
+import { Select, ChoiceItem } from "@fret_ui/app/core"
+import { AppTokens } from "@fret_ui/app/themes"
 
 theme select_density for AppTokens {
     space {
@@ -44,8 +44,8 @@ export component Main() {
 
 const COMBOBOX: &str = r#"@fret(1)
 
-import { Combobox } from "@fret_ui/app/components/combobox.fret"
-import { ChoiceItem } from "@fret_ui/app/components/select.fret"
+import { Combobox } from "@fret_ui/app/core"
+import { ChoiceItem } from "@fret_ui/app/core"
 
 extern chosen: RowKey?
 

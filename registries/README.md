@@ -4,12 +4,20 @@ These `@fret(1)` registries ship declarative components, typed skins, and semant
 
 Use `@fret_ui/app`, `@fret_ui/studio`, `@fret_ui/icons`, `@fret_ui/game`, `@fret_ui/hud_recipes`, and `@fret_ui/stories` through `fret_ui_assets::BuiltinAssetProvider`, mount them from disk with `FsAssetProvider::mount_package`, or copy their `.fret` sources into your project. To override embedded assets, put your filesystem or memory provider first in a `CompositeAssetProvider` and register the same package roots. Declare the packages in `[dependencies]` and import them by package ID or by a subpath listed in `[exports]`. [App manifest](fret-ui-app/fret.toml) · [Icons manifest](fret-ui-icons/fret.toml)
 
+| Package | Public modules |
+| --- | --- |
+| `@fret_ui/app` | Root for all App controls and themes, `/core` for primitive and `fret-base` controls, `/themes` for palettes and density, `/gallery` for the showcase |
+| `@fret_ui/studio` | Root for Studio controls and themes, `/themes` for palettes and density, `/gallery` for the showcase |
+| `@fret_ui/game` | Root for Game controls and themes, `/themes` for HUD and viewport themes, `/tokens` for `GameTokens` |
+| `@fret_ui/icons` | Root for `Icon` and `Icons` |
+| `@fret_ui/hud_recipes` | Root for HUD recipes and their supporting types |
+
 Package installation and upgrade workflows are tracked in the [plan index](../docs/plans/README.md).
 
 ```fret
 @fret(1)
 
-import { AppTokens, light } from "@fret_ui/app/themes/light.fret"
+import { AppTokens, light } from "@fret_ui/app/themes"
 import { Icon, Icons } from "@fret_ui/icons"
 
 export component SearchMark() {

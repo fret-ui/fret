@@ -24,10 +24,8 @@ use fret_tooling::{
     standard_tags,
 };
 
-fn mount(source: &str, theme: &str, size: (f32, f32), store: DataStore) -> FretTester {
-    let source = format!(
-        "@fret(1)\nimport \"@fret_ui/studio/index.fret\"\nimport \"@fret_ui/studio/themes/{theme}.fret\"\n{source}"
-    );
+fn mount(source: &str, size: (f32, f32), store: DataStore) -> FretTester {
+    let source = format!("@fret(1)\nimport \"@fret_ui/studio\"\n{source}");
     let mut ui = crate::package_fixtures::mount(&source, "Fixture", size, &standard_tags(), store);
     ui.pump(Duration::ZERO).unwrap();
     ui
@@ -96,7 +94,6 @@ export component Fixture() {
     NodeGraph(projection: graph_view, h: 180px)
 }
 "#,
-        "dark",
         (480.0, 180.0),
         store,
     );
@@ -196,7 +193,6 @@ export component Fixture() {
     }
 }
 "#,
-        "dark",
         (520.0, 266.0),
         store,
     );
@@ -328,8 +324,8 @@ export component {entry}() {{
     });
     let source = format!(
         r#"@fret(1)
-import "@fret_ui/studio/components/vec_rows.fret"
-import "@fret_ui/studio/themes/{theme}.fret"
+import {{ Vec2, Vec2Row, Vec4, Vec4Row }} from "@fret_ui/studio"
+import {{ {palette} }} from "@fret_ui/studio/themes"
 extern readonly initial_offset: Vec2
 extern readonly initial_rotation: Vec4
 state offset: Vec2 = initial_offset
@@ -539,7 +535,6 @@ export component Fixture() {
     NodeGraph(projection: graph_view, h: 220px)
 }
 "#,
-        "dark",
         (520.0, 220.0),
         store,
     );

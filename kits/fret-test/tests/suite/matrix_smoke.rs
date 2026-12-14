@@ -83,13 +83,13 @@ const OFFICIAL_APP: &str = r#"@fret(1)
 
 import { MatrixSurfaceSkin } from "./revision.fret"
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import "@fret_ui/app/components/dialog.fret" as dialogs
+import "@fret_ui/app/core" as dialogs
 
-import "@fret_ui/app/components/select.fret" as choices
+import "@fret_ui/app/core" as choices
 
-import "@fret_ui/app/components/toggle.fret" as toggles
+import "@fret_ui/app/core" as toggles
 
 export component Main() {
     state selected: String? = "atlas"
@@ -271,9 +271,7 @@ const OFFICIAL_STUDIO: &str = r#"@fret(1)
 
 import { MatrixSurfaceSkin } from "./revision.fret"
 
-import "@fret_ui/studio/themes/light.fret"
-
-import "@fret_ui/studio/components/scrub_number.fret" as studio
+import "@fret_ui/studio" as studio
 
 extern amount: Number?
 
@@ -561,13 +559,13 @@ const OFFICIAL_APP_EXTRA: &str = r#"@fret(1)
 
 import { MatrixSurfaceSkin } from "./revision.fret"
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import "@fret_ui/app/components/menu.fret" as menus
+import "@fret_ui/app/core" as menus
 
-import "@fret_ui/app/components/tabs.fret" as tabs
+import "@fret_ui/app/core" as tabs
 
-import "@fret_ui/app/components/carousel.fret" as carousels
+import "@fret_ui/app/core" as carousels
 
 export component Main() {
     state menu_open: Bool? = false
@@ -866,9 +864,7 @@ const OFFICIAL_TREE: &str = r#"@fret(1)
 
 import { MatrixSurfaceSkin } from "./revision.fret"
 
-import "@fret_ui/studio/themes/light.fret"
-
-import "@fret_ui/studio/components/tree_outliner.fret" as studio
+import "@fret_ui/studio" as studio
 
 export component Main() {
     state selected: List<RowKey> = []
@@ -1041,11 +1037,11 @@ const OFFICIAL_HUD_CONTROLS: &str = r#"@fret(1)
 
 import { MatrixSurfaceSkin } from "./revision.fret"
 
-import "@fret_ui/hud_recipes/inventory_transfer.fret" as transfer
+import "@fret_ui/hud_recipes" as transfer
 
-import "@fret_ui/hud_recipes/keybind_capture.fret" as capture
+import "@fret_ui/hud_recipes" as capture
 
-import "@fret_ui/hud_recipes/typewriter_dialog.fret" as dialogue
+import "@fret_ui/hud_recipes" as dialogue
 
 action transferred(transfer::TransferIntent) = "matrix.transferred"
 
@@ -1324,31 +1320,28 @@ const STANDARD_INPUTS: &[Modality] = &[
     Modality::AccessKit,
 ];
 const HOVER_INPUTS: &[Modality] = &[Modality::Mouse, Modality::Keyboard, Modality::AccessKit];
-const APP_THEME: &str = "@fret_ui/app/themes/light.fret";
-const STUDIO_THEME: &str = "@fret_ui/studio/themes/light.fret";
-const FIELD: &str = "@fret_ui/app/components/field.fret";
+const APP_THEME: &str = "@fret_ui/app/themes";
+const STUDIO_THEME: &str = "@fret_ui/studio/themes";
 
 struct OfficialSkin<'a> {
     component: &'a str,
     theme: Option<&'a str>,
     specimen: &'a str,
-    parked_editor: Option<&'a str>,
-    extra_import: Option<(&'a str, &'a str)>,
+    parked_editor: Option<(&'a str, &'a str)>,
 }
 
 impl<'a> OfficialSkin<'a> {
-    fn app(component: &'a str, specimen: &'a str) -> Self {
+    fn app(specimen: &'a str) -> Self {
         Self {
-            component,
+            component: "@fret_ui/app/core",
             theme: Some(APP_THEME),
             specimen,
             parked_editor: None,
-            extra_import: None,
         }
     }
 
-    fn park_editor(mut self, editor_head: &'a str) -> Self {
-        self.parked_editor = Some(editor_head);
+    fn park_editor(mut self, source_uri: &'a str, editor_head: &'a str) -> Self {
+        self.parked_editor = Some((source_uri, editor_head));
         self
     }
 }
@@ -1390,9 +1383,6 @@ fn run_expanded_case(
     if let Some(theme) = official.theme {
         imports.push_str(&format!("import \"{theme}\"\n"));
     }
-    if let Some((component, alias)) = official.extra_import {
-        imports.push_str(&format!("import \"{component}\" as {alias}\n"));
-    }
     let official_source = fixture_source(&imports, official.specimen);
     let minimal_source = fixture_source("", minimal);
     let locators: Vec<_> = std::iter::once(SURFACE_LOCATOR)
@@ -1403,22 +1393,12 @@ fn run_expanded_case(
         (SURFACE, official_source.as_str()),
         (REVISION, ORIGINAL),
     ];
-    let (uri, parked_source);
-    if let Some(editor_head) = official.parked_editor {
-        let (package, file) = official
-            .component
-            .rsplit_once("/components/")
-            .unwrap_or_else(|| official.component.rsplit_once('/').unwrap());
-        let module = if official.component.contains("/components/") {
-            format!("components/{file}")
-        } else {
-            file.to_owned()
-        };
-        uri = format!("{package}/src/{module}");
-        let source = crate::package_fixtures::source(&uri).replace("\r\n", "\n");
+    let parked_source;
+    if let Some((uri, editor_head)) = official.parked_editor {
+        let source = crate::package_fixtures::source(uri).replace("\r\n", "\n");
         assert_eq!(source.matches(editor_head).count(), 1);
         parked_source = source.replace(editor_head, &format!("{editor_head} caret_blink_ms: 0,"));
-        official_files.push((uri.as_str(), parked_source.as_str()));
+        official_files.push((uri, parked_source.as_str()));
     }
     let minimal_files = [(SURFACE, minimal_source.as_str()), (REVISION, ORIGINAL)];
     let fixtures = [
@@ -1505,7 +1485,6 @@ fn run_slider_matrix(modalities: &[Modality]) {
     run_expanded_case(
         "Slider",
         OfficialSkin::app(
-            "@fret_ui/app/components/slider.fret",
             r#"
 state level: Number = 40
 official::Slider(value <=> level, label: "Brightness", step: 5, w: 240px)
@@ -1530,7 +1509,7 @@ fn split_pane_contract_on_official_and_minimal_skins() {
     run_expanded_case(
         "SplitPane",
         OfficialSkin {
-            component: "@fret_ui/studio/components/split_panel.fret",
+            component: "@fret_ui/studio",
             theme: Some(STUDIO_THEME),
 
             specimen: r#"
@@ -1544,7 +1523,6 @@ official::SplitPanel(min_first: 40, min_second: 40, w: 288px, h: 120px) {
 }
 "#,
             parked_editor: None,
-            extra_import: None,
         },
         r#"
 split_pane(w: 280px, h: 120px, min_first: 40, min_second: 40) {
@@ -1571,7 +1549,6 @@ fn scroll_area_contract_on_official_and_minimal_skins() {
     run_expanded_case(
         "ScrollArea",
         OfficialSkin::app(
-            "@fret_ui/app/components/scroll_area.fret",
             r#"
 official::ScrollArea(visibility: "always", w: 220px, h: 120px) {
     frame(h: 420px) {
@@ -1613,10 +1590,10 @@ const fn filter_locators(tag: &'static str) -> [(&'static str, Locator<'static>)
 
 #[test]
 fn combobox_contract_on_official_and_minimal_skins() {
-    run_expanded_case("Combobox", OfficialSkin::app("@fret_ui/app/components/combobox.fret", r#"
+    run_expanded_case("Combobox", OfficialSkin::app(r#"
 state fruit: RowKey? = null
 official::Combobox(value <=> fruit, w: 240px, items: [{ id: 1u64, label: "Apple" }, { id: 2u64, label: "Pear" }])
-"#).park_editor("text_input(\n                w: 100%,\n                skin: FieldSkin(high_contrast: $env.prefers_high_contrast),"), r#"
+"#).park_editor("@fret_ui/app/src/components/combobox.fret", "text_input(\n                w: 100%,\n                skin: FieldSkin(high_contrast: $env.prefers_high_contrast),"), r#"
 combobox() {
     col() {
         frame(w: 180px, h: 34px, a11y_label: "Choose fruit") as part trigger
@@ -1636,12 +1613,12 @@ combobox() {
 
 #[test]
 fn command_palette_contract_on_official_and_minimal_skins() {
-    run_expanded_case("CommandPalette", OfficialSkin::app("@fret_ui/app/components/command_palette.fret", r#"
+    run_expanded_case("CommandPalette", OfficialSkin::app(r#"
 state open: Bool = false
 official::CommandPalette(open <=> open, items: [{ id: 1u64, label: "Apple" }, { id: 2u64, label: "Pear" }]) {
             on select(id) => { set open = false; emit selected(id) }
         }
-"#).park_editor("key: \"command_palette_search\","), r#"
+"#).park_editor("@fret_ui/app/src/components/command_palette.fret", "key: \"command_palette_search\","), r#"
 state open: Bool = false
 command_palette(open <=> open, authored_results: true) {
     col() {
@@ -1662,13 +1639,12 @@ command_palette(open <=> open, authored_results: true) {
 
 #[test]
 fn form_and_field_contract_on_official_and_minimal_skins() {
-    let mut skin = OfficialSkin::app(
-        "@fret_ui/app/components/form.fret",
+    let skin = OfficialSkin::app(
         r#"
 state name: String = ""
 official::Form(label: "Registration", show_submit: true) {
             on submit => emit submitted()
-            fields::Field(label: "Name", required: true, required_message: "Enter your name") {
+            official::Field(label: "Name", required: true, required_message: "Enter your name") {
                 fill(invalid) {
                     text_input(key: "name", w: 164px, h: 32px, value <=> name using .change, caret_blink_ms: 0)
                 }
@@ -1676,7 +1652,6 @@ official::Form(label: "Registration", show_submit: true) {
         }
 "#,
     );
-    skin.extra_import = Some((FIELD, "fields"));
     run_expanded_case(
         "Form/Field",
         skin,
@@ -1711,7 +1686,6 @@ fn accordion_contract_on_official_and_minimal_skins() {
     run_expanded_case(
         "Accordion",
         OfficialSkin::app(
-            "@fret_ui/app/components/accordion.fret",
             r#"
 state expanded: RowKey? = null
 official::Accordion(expanded <=> expanded, w: 260px, items: [
@@ -1760,13 +1734,15 @@ fn pin_input_contract_on_official_and_minimal_skins() {
     run_expanded_case(
         "PinInput",
         OfficialSkin::app(
-            "@fret_ui/app/components/pin_input.fret",
             r#"
 state code: String = ""
 official::PinInput(value <=> code, length: 4) { on complete(next) => emit complete(next) }
 "#,
         )
-        .park_editor("text_input &pin_editor("),
+        .park_editor(
+            "@fret_ui/app/src/components/pin_input.fret",
+            "text_input &pin_editor(",
+        ),
         r#"
 pin_input(length: 4, pattern: "numeric") {
     on complete(next) => emit complete(next)
@@ -1792,7 +1768,6 @@ fn hold_button_contract_on_official_and_minimal_skins() {
     run_expanded_case(
         "HoldButton",
         OfficialSkin::app(
-            "@fret_ui/app/components/button.fret",
             r#"
 official::Button(label: "Confirm", hold_ms: 64, test_id: "hold-trigger") {
     on activate => emit held()
@@ -1817,7 +1792,7 @@ fn menubar_contract_on_official_and_minimal_skins() {
     run_expanded_case(
         "MenuBar",
         OfficialSkin {
-            component: "@fret_ui/studio/components/menu_bar.fret",
+            component: "@fret_ui/studio",
             theme: Some(STUDIO_THEME),
 
             specimen: r#"
@@ -1826,7 +1801,6 @@ official::MenuBar(menus: [{ id: 3u64, label: "File", items: [
             ] }])
 "#,
             parked_editor: None,
-            extra_import: None,
         },
         r#"
 menu_bar(a11y_label: "Main menu") {
@@ -1855,7 +1829,6 @@ fn context_menu_contract_on_official_and_minimal_skins() {
     run_expanded_case(
         "ContextMenu",
         OfficialSkin::app(
-            "@fret_ui/app/components/menu.fret",
             r#"
 official::ContextMenu(items: [{ id: 2u64, label: "Rename" }]) {
     on select(id) => emit selected(id)
@@ -1887,7 +1860,6 @@ fn drawer_contract_on_official_and_minimal_skins() {
     run_expanded_case(
         "Drawer",
         OfficialSkin::app(
-            "@fret_ui/app/components/edge_overlays.fret",
             r#"
 state open: Bool = false
 official::Drawer(open <=> open) { text("Project details") }
@@ -1918,7 +1890,6 @@ fn popover_contract_on_official_and_minimal_skins() {
     run_expanded_case(
         "Popover",
         OfficialSkin::app(
-            "@fret_ui/app/components/popover.fret",
             r#"
 state open: Bool = false
 official::Popover(open <=> open) {
@@ -1958,7 +1929,6 @@ fn hover_card_contract_on_official_and_minimal_skins() {
     run_expanded_case(
         "HoverCard",
         OfficialSkin::app(
-            "@fret_ui/app/components/tooltip.fret",
             r#"
 col(gap: 8px, align_x: .start) {
     official::HoverCard(title: "Project information", delay: 24ms)
@@ -1988,7 +1958,6 @@ fn tooltip_contract_on_official_and_minimal_skins() {
     run_expanded_case(
         "Tooltip",
         OfficialSkin::app(
-            "@fret_ui/app/components/tooltip.fret",
             r#"
 col(gap: 8px, align_x: .start) {
     official::Tooltip(message: "Project help", delay: 24ms)
@@ -2015,10 +1984,7 @@ col(gap: 8px, align_x: .start) {
 fn toast_viewport_contract_on_official_and_minimal_skins() {
     run_expanded_case(
         "ToastViewport",
-        OfficialSkin::app(
-            "@fret_ui/app/components/toast.fret",
-            "official::ToastViewport",
-        ),
+        OfficialSkin::app("official::ToastViewport"),
         r#"
 toast_viewport(w: 240px, visible_count: 1, hit: .passthrough) {
     row(h: 44px, gap: 8px) as part item {
@@ -2045,7 +2011,7 @@ fn radial_menu_contract_on_official_and_minimal_skins() {
     run_expanded_case(
         "RadialMenu",
         OfficialSkin {
-            component: "@fret_ui/hud_recipes/radial_wheel.fret",
+            component: "@fret_ui/hud_recipes",
             theme: None,
 
             specimen: r#"
@@ -2054,7 +2020,6 @@ official::RadialWheel(items: [{ id: "east", label: "East" }, { id: "west", label
 }
 "#,
             parked_editor: None,
-            extra_import: None,
         },
         r#"
 radial_menu(w: 190px, h: 190px, a11y_label: "Action wheel", deadzone: 20, hit: .opaque, value: null) {

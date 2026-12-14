@@ -20,9 +20,9 @@ use crate::craft_harness::{
 const PACKAGE: &str = "@fret_ui/game";
 const GAME_FIXTURE: &[u8] = br#"@fret(1)
 
-import "@fret_ui/game/index.fret" as hud
+import "@fret_ui/game" as hud
 
-import { HudViewport, desktop, handheld, tv } from "@fret_ui/game/index.fret"
+import { HudViewport, desktop, handheld, tv } from "@fret_ui/game"
 
 extern teams: List<hud::ScoreboardTeam> = "teams"
 
@@ -403,7 +403,7 @@ fn game_palette_stays_legible_over_a_white_scene() {
         "signal.warning",
     ];
     let mut source = r#"@fret(1)
-import { GameTokens, hud_high_contrast } from "@fret_ui/game/index.fret"
+import { GameTokens, hud_high_contrast } from "@fret_ui/game"
 export component Palette() {
     row(w: .fill, h: .fill, bg: #fff)
         @theme(apply: $env.prefers_high_contrast ? hud_high_contrast : null) {
@@ -667,17 +667,17 @@ fn studio_and_game_resolve_independently_in_one_pie_tree() {
     let blueprint = fixture(
         br#"@fret(1)
 
-import "@fret_ui/studio/components/status_bar.fret" as studio
+import "@fret_ui/studio" as studio
 
-import { GameTokens, tv, hud_high_contrast } from "@fret_ui/game/index.fret"
+import { GameTokens, tv, hud_high_contrast } from "@fret_ui/game"
 
-import "@fret_ui/game/index.fret" as hud
+import "@fret_ui/game" as hud
 
-import { studio_dark } from "@fret_ui/studio/themes/dark.fret"
+import { studio_dark } from "@fret_ui/studio/themes"
 
-import { studio_light } from "@fret_ui/studio/themes/light.fret"
+import { studio_light } from "@fret_ui/studio/themes"
 
-import { studio_high_contrast } from "@fret_ui/studio/themes/high_contrast.fret"
+import { studio_high_contrast } from "@fret_ui/studio/themes"
 
 extern dark_palette: Bool = "dark_palette"
 extern tv_viewport: Bool = "tv_viewport"
@@ -750,8 +750,8 @@ fn transition_curtain_is_split_screen_contained_and_tv_safe_frame_applies_oversc
     let blueprint = fixture(
         br#"@fret(1)
 
-import "@fret_ui/game/index.fret" as game
-import { HudViewport } from "@fret_ui/game/index.fret"
+import "@fret_ui/game" as game
+import { HudViewport } from "@fret_ui/game"
 
 extern viewport: HudViewport = "viewport"
 

@@ -25,8 +25,8 @@ fn mount(store: DataStore, body: &str) -> FretTester {
         r#"
         @fret(1)
 
-        import "@fret_ui/app/index.fret"
-        import {{ AppTokens }} from "@fret_ui/app/themes/light.fret"
+        import "@fret_ui/app"
+        import {{ AppTokens }} from "@fret_ui/app/themes"
         action password_submit() = "password.submit"
         extern selected: RowKey?
         extern readonly options: List<ChoiceItem>
@@ -706,11 +706,11 @@ col() {
 fn date_field_and_date_time_picker_error_text_is_selectable() {
     let source = r#"@fret(1)
 
-import { DateField } from "@fret_ui/app/components/date_field.fret"
+import { DateField } from "@fret_ui/app"
 
-import { DateTimePicker } from "@fret_ui/app/components/date_time_picker.fret"
+import { DateTimePicker } from "@fret_ui/app"
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
 export component Main() {
     col() {

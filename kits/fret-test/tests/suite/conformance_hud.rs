@@ -136,7 +136,7 @@ fn touch_controls_preserve_stick_ownership_and_release_button_once() {
     let mut ui = mount(
         r#"@fret(1)
 
-import { TouchControls } from "@fret_ui/hud_recipes/touch_controls.fret"
+import { TouchControls } from "@fret_ui/hud_recipes"
 
 extern stick_x: Number
 
@@ -289,7 +289,7 @@ fn seat_modal_host_traps_only_its_pane_and_exposes_the_tail_at_double_text_size(
     let mut ui = mount(
         r#"@fret(1)
 
-import { SeatModalHost } from "@fret_ui/hud_recipes/seat_modal_host.fret"
+import { SeatModalHost } from "@fret_ui/hud_recipes"
 
 extern shown: Bool
 

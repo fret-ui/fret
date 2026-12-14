@@ -72,17 +72,17 @@ const TICK: Duration = Duration::from_millis(16);
 fn mount(
     registry: &'static str,
     theme: &str,
-    modules: &[&str],
+    symbols: &[&str],
     body: &str,
     store: DataStore,
 ) -> FretTester {
-    mount_with_declarations(registry, theme, modules, "", body, store)
+    mount_with_declarations(registry, theme, symbols, "", body, store)
 }
 
 fn mount_with_declarations(
     registry: &'static str,
     theme: &str,
-    modules: &[&str],
+    symbols: &[&str],
     declarations: &str,
     body: &str,
     store: DataStore,
@@ -90,7 +90,7 @@ fn mount_with_declarations(
     mount_with_materials(
         registry,
         theme,
-        modules,
+        symbols,
         declarations,
         body,
         store,
@@ -101,7 +101,7 @@ fn mount_with_declarations(
 fn mount_with_materials(
     registry: &'static str,
     theme: &str,
-    modules: &[&str],
+    symbols: &[&str],
     declarations: &str,
     body: &str,
     store: DataStore,
@@ -121,18 +121,16 @@ fn mount_with_materials(
         ),
         _ => (theme.as_str(), "AppTokens"),
     };
-    let imports = modules
-        .iter()
-        .map(|name| format!("import \"@fret_ui/{registry}/components/{name}.fret\""))
+    let imports = [tokens, theme_name]
+        .into_iter()
+        .chain(symbols.iter().copied())
         .collect::<Vec<_>>()
-        .join("\n");
+        .join(", ");
     let source = format!(
         r#"
         @fret(1)
 
-        {imports}
-        import {{ {theme_name} }} from "@fret_ui/{registry}/themes/{theme}.fret"
-        import {{ {tokens} }} from "@fret_ui/{registry}/themes/{base_theme}.fret"
+        import {{ {imports} }} from "@fret_ui/{registry}"
         {declarations}
         export component Fixture() {{
             col &canvas(key: "canvas", w: {width}px, h: {height}px, pad: 20px, gap: 12px, align_x: .start,
@@ -141,11 +139,6 @@ fn mount_with_materials(
             }}
         }}
         "#,
-        base_theme = if registry == "studio" {
-            "dark"
-        } else {
-            "light"
-        },
     );
     if materials.is_empty() {
         mount_fixture(registry, source, store)

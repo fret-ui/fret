@@ -1,7 +1,7 @@
 @fret(1)
-import { StudioTokens } from "@fret_ui/studio/themes/dark.fret"
+import { StudioTokens } from "@fret_ui/studio/themes"
 
-import { ColorPickerSwatches } from "@fret_ui/studio/components/color_picker_popover.fret"
+import { ColorPickerSwatches } from "@fret_ui/studio"
 
 action show(String) = "editor.inspector_color_show"
 

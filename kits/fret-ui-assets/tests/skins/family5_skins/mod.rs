@@ -25,35 +25,35 @@ use crate::skins::common::{node, unique};
 
 const OFFICIAL: &str = r##"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { Accordion, AccordionItem, Collapsible } from "@fret_ui/app/components/accordion.fret"
+import { Accordion, AccordionItem, Collapsible } from "@fret_ui/app/core"
 
-import { Button } from "@fret_ui/app/components/button.fret"
+import { Button } from "@fret_ui/app/core"
 
-import { Checkbox } from "@fret_ui/app/components/checkbox.fret"
+import { Checkbox } from "@fret_ui/app/core"
 
-import { CheckboxGroup } from "@fret_ui/app/components/checkbox_group.fret"
+import { CheckboxGroup } from "@fret_ui/app/core"
 
-import { CommandPalette } from "@fret_ui/app/components/command_palette.fret"
+import { CommandPalette } from "@fret_ui/app/core"
 
-import { RadioGroup } from "@fret_ui/app/components/radio_group.fret"
+import { RadioGroup } from "@fret_ui/app/core"
 
-import { Switch } from "@fret_ui/app/components/switch.fret"
+import { Switch } from "@fret_ui/app/core"
 
-import { ChoiceItem, Select } from "@fret_ui/app/components/select.fret"
+import { ChoiceItem, Select } from "@fret_ui/app/core"
 
-import { TabItem, Tabs } from "@fret_ui/app/components/tabs.fret"
+import { TabItem, Tabs } from "@fret_ui/app/core"
 
-import { Toggle, ToggleGroup } from "@fret_ui/app/components/toggle.fret"
+import { Toggle, ToggleGroup } from "@fret_ui/app/core"
 
 import { Icons } from "@fret_ui/icons"
 
-import "@fret_ui/studio/components/dock_tab_bar.fret" as dock
+import "@fret_ui/studio" as dock
 
-import "@fret_ui/studio/components/icon_button.fret" as icon
+import "@fret_ui/studio" as icon
 
-import "@fret_ui/studio/components/inspector_section.fret" as inspector
+import "@fret_ui/studio" as inspector
 
 import "@fret_ui/stories/app/_command_palette.fret" as gallery
 
@@ -112,7 +112,7 @@ export component StudioTest() {
     }
 }
 
-import { studio_dark } from "@fret_ui/studio/themes/dark.fret"
+import { studio_dark } from "@fret_ui/studio/themes"
 
 export component ControlledTest() {
     col(w: 320px) {

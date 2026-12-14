@@ -58,7 +58,7 @@ fn radial_item(id: &str, label: &str) -> UiValue {
 
 const HUD_IMPORTS: &str = r#"
 
-import "@fret_ui/hud_recipes/index.fret" as hud
+import "@fret_ui/hud_recipes" as hud
 "#;
 
 #[test]

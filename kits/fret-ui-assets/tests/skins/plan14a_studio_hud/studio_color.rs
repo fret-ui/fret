@@ -20,10 +20,10 @@ use super::{
 use crate::skins::common::{control_for_part, node, unique};
 
 const COLOR_PICKER_IMPORTS: &str = r#"
-import "@fret_ui/studio/components/color_picker_popover.fret" as studio
-import "@fret_ui/studio/components/workbench_color_picker.fret" as workbench
-import { ColorPickerSwatches, ColorPickerView } from "@fret_ui/studio/components/color_picker_popover.fret"
-import { studio_dark } from "@fret_ui/studio/themes/dark.fret"
+import "@fret_ui/studio" as studio
+import "@fret_ui/studio" as workbench
+import { ColorPickerSwatches, ColorPickerView } from "@fret_ui/studio"
+import { studio_dark } from "@fret_ui/studio/themes"
 
 state picker_view: ColorPickerView = {}
 state swatches: ColorPickerSwatches = {}
@@ -38,9 +38,9 @@ action change_color_readout() = "color.readout"
 fn color_picker_skins_keep_hdr_swatches_and_reject_stale_samples() {
     let minimal = r#"@fret(1)
 
-import { ColorPickerView } from "@fret_ui/studio/components/color_picker_popover.fret"
+import { ColorPickerView } from "@fret_ui/studio"
 
-import "@fret_ui/studio/themes/dark.fret"
+import "@fret_ui/studio/themes"
 
 struct Swatch {
     id: String

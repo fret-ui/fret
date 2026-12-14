@@ -210,7 +210,7 @@ fn controls_story_drags_the_range_and_switches_palettes() {
     let story = catalog.get("app.controls").unwrap();
     let source = r#"@fret(1)
 import "@fret_ui/stories/app/controls.fret" as controls
-import { light, dark, high_contrast } from "@fret_ui/app/core.fret"
+import { light, dark, high_contrast } from "@fret_ui/app/core"
 export component Story() {
     state dark_palette: Bool = false
     col(key: "story_scope", w: 100%, h: 100%)

@@ -13,9 +13,9 @@ use super::{
 
 const COMBOBOX: &str = r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import "@fret_ui/app/components/combobox.fret" as app
+import "@fret_ui/app/core" as app
 
 extern picked: RowKey?
 
@@ -40,9 +40,9 @@ export component Main() {
 
 const TAGS: &str = r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import "@fret_ui/app/components/combobox.fret" as app
+import "@fret_ui/app/core" as app
 
 extern picked: List<RowKey>
 
@@ -336,9 +336,9 @@ fn rtl_autocomplete_preserves_string_commits_and_ime_across_host_receipts() {
     let mut ui = mount(
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { Autocomplete } from "@fret_ui/app/components/combobox.fret"
+import { Autocomplete } from "@fret_ui/app/core"
 
 extern picked: String
 
@@ -478,9 +478,9 @@ export component Main() {
 
 const SELECT: &str = r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import "@fret_ui/app/components/select.fret" as app
+import "@fret_ui/app/core" as app
 
 extern picked: RowKey?
 

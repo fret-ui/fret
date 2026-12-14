@@ -64,8 +64,8 @@ pub(super) fn mount_app_fixture(
     let source = format!(
         r#"@fret(1)
 {imports}
-import {{ AppTokens }} from "@fret_ui/app/themes/light.fret"
-import {{ {palette_module} }} from "@fret_ui/app/themes/{palette_module}.fret"
+import {{ AppTokens }} from "@fret_ui/app/themes"
+import {{ {palette_module} }} from "@fret_ui/app/themes"
 {declarations}
 export component Fixture() {{
     col(w: {width}px, pad: 8px, gap: 8px, bg: $AppTokens.surface.base)

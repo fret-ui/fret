@@ -607,15 +607,15 @@ export component Main() {
 fn app_virtual_collection_sources_have_no_diagnostics() {
     let files = [
         (
-            "@fret_ui/app/components/combobox.fret",
+            "@fret_ui/app/core",
             include_str!("../../../../registries/fret-ui-app/src/components/combobox.fret"),
         ),
         (
-            "@fret_ui/app/components/select.fret",
+            "@fret_ui/app/core",
             include_str!("../../../../registries/fret-ui-app/src/components/select.fret"),
         ),
         (
-            "@fret_ui/app/components/command_palette.fret",
+            "@fret_ui/app/core",
             include_str!("../../../../registries/fret-ui-app/src/components/command_palette.fret"),
         ),
         (

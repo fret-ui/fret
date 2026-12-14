@@ -72,7 +72,7 @@ fn high_contrast_story(path: &str, size: (f32, f32)) -> FretTester {
     let blueprint = fixture(&format!(
         r#"@fret(1)
 import {{ Story as Sample }} from "{path}"
-import {{ high_contrast }} from "@fret_ui/app/themes/high_contrast.fret"
+import {{ high_contrast }} from "@fret_ui/app/themes"
 export component Story() {{
     Sample() @theme(apply: high_contrast)
 }}
@@ -384,7 +384,7 @@ fn game_pause_modal_stays_inside_the_play_pane() {
 fn game_pause_host_dimensions_limit_the_modal_input_scope() {
     let source = br#"@fret(1)
 
-import { PauseMenuShell } from "@fret_ui/game/components/pause_menu_shell.fret"
+import { PauseMenuShell } from "@fret_ui/game"
 
 action outside()
 

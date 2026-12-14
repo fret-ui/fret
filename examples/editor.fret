@@ -1,9 +1,7 @@
 @fret(1)
 import "@fret_ui/studio" as studio
 
-import { StudioTokens as Studio } from "@fret_ui/studio/themes/dark.fret"
-
-import { StudioDensityTokens as Density } from "@fret_ui/studio/themes/density.fret"
+import { StudioTokens as Studio, StudioDensityTokens as Density } from "@fret_ui/studio/themes"
 
 export {
     studio_dark as dark,

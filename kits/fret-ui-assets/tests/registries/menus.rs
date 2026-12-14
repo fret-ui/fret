@@ -32,11 +32,11 @@ import "@fret_ui/stories/app/_command_palette.fret" as app
 
 import "@fret_ui/stories/studio/workspace.fret" as studio
 
-export import "@fret_ui/studio/components/tree_outliner.fret" as outline_rows
+export import "@fret_ui/studio" as outline_rows
 
-import "@fret_ui/app/themes/light.fret" as app_theme
+import "@fret_ui/app/themes" as app_theme
 
-import "@fret_ui/studio/themes/light.fret" as studio_theme
+import "@fret_ui/studio/themes" as studio_theme
 
 export component Fixture() {
     row(w: 100%, h: 100%) {
@@ -222,10 +222,9 @@ export component Fixture() {
 
 #[test]
 fn checkable_menu_entries_can_override_the_enclosing_close_policy() {
-    for (registry, module, template, theme, label_param, checkbox, radio, trigger_slot) in [
+    for (registry, template, theme, label_param, checkbox, radio, trigger_slot) in [
         (
             "app",
-            "menu",
             "Menu",
             "dark",
             "trigger_label",
@@ -235,7 +234,6 @@ fn checkable_menu_entries_can_override_the_enclosing_close_policy() {
         ),
         (
             "studio",
-            "context_menu",
             "ContextMenu",
             "studio_dark",
             "label",
@@ -252,9 +250,7 @@ fn checkable_menu_entries_can_override_the_enclosing_close_policy() {
             format!(
                 r#"@fret(1)
 
-import {{ {theme} }} from "@fret_ui/{registry}/themes/dark.fret"
-
-import {{ {template} }} from "@fret_ui/{registry}/components/{module}.fret"
+import {{ {template}, {theme} }} from "@fret_ui/{registry}"
 
 export component Fixture() {{
     col(w: 320px, h: 240px) @theme(apply: {theme}) {{
@@ -420,10 +416,9 @@ fn menu_checks_settle_with_host_receipts_and_local_defaults() {
             ),
         ]
     };
-    for (registry, module, item_type, component, theme, menu) in [
+    for (registry, item_type, component, theme, menu) in [
         (
             "app",
-            "menu",
             "MenuItem",
             "Menu",
             "dark",
@@ -433,7 +428,6 @@ fn menu_checks_settle_with_host_receipts_and_local_defaults() {
         ),
         (
             "studio",
-            "context_menu",
             "MenuEntry",
             "ContextMenu",
             "studio_dark",
@@ -459,9 +453,7 @@ ContextMenu(label: "Options", items: entries) {
             format!(
                 r#"@fret(1)
 
-import {{ {component}, {item_type}, MenuCheckRequest }} from "@fret_ui/{registry}/components/{module}.fret"
-
-import {{ {theme} }} from "@fret_ui/{registry}/themes/dark.fret"
+import {{ {component}, {item_type}, MenuCheckRequest, {theme} }} from "@fret_ui/{registry}"
 
 extern readonly entries: List<{item_type}>
 

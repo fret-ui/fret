@@ -49,7 +49,7 @@ fn mount(theme: &str, body: &str) -> (FretTester, Tables) {
     let source = format!(
         r#"@fret(1)
 import {{ {theme} }} from "@fret_ui/app"
-import {{ DataTable }} from "@fret_ui/app/components/data_table.fret"
+import {{ DataTable }} from "@fret_ui/app"
 export component Main() {{
     col(w: 100%, h: 100%) @theme(apply: {theme}) {{
         {body}

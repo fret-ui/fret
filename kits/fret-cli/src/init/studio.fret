@@ -1,7 +1,6 @@
 @fret(1)
 
-import { SplitPanel } from "@fret_ui/studio/components/split_panel.fret"
-import { StudioTokens } from "@fret_ui/studio/themes/dark.fret"
+import { SplitPanel, StudioTokens } from "@fret_ui/studio"
 
 export component Main() {
     state split: Number = 0.6

@@ -643,7 +643,7 @@ export component Scene() {
 #[test]
 fn standalone_outliner_row_uses_action_state_unless_explicitly_overridden() {
     let ui = SceneBuilder::new(r#"@fret(1)
-import { WorkbenchOutlinerRow } from "@fret_ui/studio/components/workbench_outliner.fret"
+import { WorkbenchOutlinerRow } from "@fret_ui/studio"
 
 export component Scene() {
     col(w: 360dp) {

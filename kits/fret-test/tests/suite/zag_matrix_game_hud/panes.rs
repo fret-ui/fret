@@ -28,7 +28,7 @@ fn stat_diff_card_keeps_complete_headers_and_deltas_when_text_scale_doubles() {
     let mut ui = mount(
         r#"@fret(1)
 
-import { StatDiffCard } from "@fret_ui/game/components/stat_diff_card.fret"
+import { StatDiffCard } from "@fret_ui/game"
 
 export component Scene() {
     col(key: "stat-fixture", w: 100vw, h: 100vh, pad: 10px, bg: #060b12) {
@@ -116,7 +116,7 @@ fn open_chat_history_takes_tab_and_page_down_then_hands_focus_back_on_close() {
     let mut ui = mount(
         r#"@fret(1)
 
-import { ChatMessage, ChatOverlay } from "@fret_ui/hud_recipes/chat_overlay.fret"
+import { ChatMessage, ChatOverlay } from "@fret_ui/hud_recipes"
 
 extern opened: Bool
 
@@ -358,13 +358,13 @@ fn dual_seat_modal_oracle_replays_retirement_and_id_reuse_on_one_mount() {
 
 const SPLIT_SCREEN: &str = r#"@fret(1)
 
-import { PauseMenuShell } from "@fret_ui/game/components/pause_menu_shell.fret"
+import { PauseMenuShell } from "@fret_ui/game"
 
-import { SeatModalHost } from "@fret_ui/hud_recipes/seat_modal_host.fret"
+import { SeatModalHost } from "@fret_ui/hud_recipes"
 
-import { GameTokens } from "@fret_ui/game/tokens.fret"
+import { GameTokens } from "@fret_ui/game/tokens"
 
-import { hud_high_contrast } from "@fret_ui/game/themes/high_contrast.fret"
+import { hud_high_contrast } from "@fret_ui/game/themes"
 
 extern left_open: Bool
 

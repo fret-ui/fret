@@ -23,21 +23,21 @@ use crate::{
 fn gpu_dynamic_game_hud_combat_and_confirmation() {
     let source = r#"@fret(1)
 
-import { GameTokens } from "@fret_ui/game/tokens.fret"
+import { GameTokens } from "@fret_ui/game/tokens"
 
-import { AuraStrip } from "@fret_ui/game/components/aura_strip.fret"
+import { AuraStrip } from "@fret_ui/game"
 
-import { CastBar } from "@fret_ui/game/components/cast_bar.fret"
+import { CastBar } from "@fret_ui/game"
 
-import { VitalBar } from "@fret_ui/game/components/combat_vitals.fret"
+import { VitalBar } from "@fret_ui/game"
 
-import { HoldAction } from "@fret_ui/hud_recipes/hold_action.fret"
+import { HoldAction } from "@fret_ui/hud_recipes"
 
-import { Hotbar } from "@fret_ui/hud_recipes/hotbar.fret"
+import { Hotbar } from "@fret_ui/hud_recipes"
 
-import { RadialWheel } from "@fret_ui/hud_recipes/radial_wheel.fret"
+import { RadialWheel } from "@fret_ui/hud_recipes"
 
-import { hud_high_contrast } from "@fret_ui/game/themes/high_contrast.fret"
+import { hud_high_contrast } from "@fret_ui/game/themes"
 
 extern readonly hold_progress: Number
 
@@ -286,9 +286,9 @@ export component Scene() {
 fn gpu_z3_hotbar_keeps_the_selected_border_while_hovered() {
     let source = r#"@fret(1)
 
-import { GameTokens } from "@fret_ui/game/tokens.fret"
+import { GameTokens } from "@fret_ui/game/tokens"
 
-import { Hotbar } from "@fret_ui/hud_recipes/hotbar.fret"
+import { Hotbar } from "@fret_ui/hud_recipes"
 
 export component Scene() {
     col(w: 100%, h: 100%, bg: $GameTokens.curtain, pad: 20px, align_x: .start) {
@@ -334,9 +334,9 @@ export component Scene() {
 fn gpu_z3_vital_bars_fill_from_logical_start_in_rtl() {
     let source = r#"@fret(1)
 
-import { GameTokens } from "@fret_ui/game/tokens.fret"
+import { GameTokens } from "@fret_ui/game/tokens"
 
-import { VitalBar } from "@fret_ui/game/components/combat_vitals.fret"
+import { VitalBar } from "@fret_ui/game"
 
 export component Scene() {
     col(w: 100%, h: 100%, direction: .rtl, bg: $GameTokens.curtain, pad: 20px, gap: 14px) {
@@ -403,11 +403,11 @@ export component Scene() {
 fn gpu_dynamic_party_damage_and_timeline_track_states() {
     let source = r#"@fret(1)
 
-import { StudioTokens } from "@fret_ui/studio/themes/dark.fret"
+import { StudioTokens } from "@fret_ui/studio/themes"
 
-import { TimelineEditor } from "@fret_ui/studio/components/timeline_editor.fret"
+import { TimelineEditor } from "@fret_ui/studio"
 
-import { PartyFrame } from "@fret_ui/game/components/party_frame.fret"
+import { PartyFrame } from "@fret_ui/game"
 
 extern readonly changed: Bool
 

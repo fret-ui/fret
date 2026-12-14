@@ -14,8 +14,8 @@ use super::{
 fn menu_bar() -> FretTester {
     let mut ui = mount(
         r#"
-        import { MenuBar } from "@fret_ui/studio/components/menu_bar.fret"
-        import { MenuCheckRequest, MenuEntryKind } from "@fret_ui/studio/components/context_menu.fret"
+        import { MenuBar } from "@fret_ui/studio"
+        import { MenuCheckRequest, MenuEntryKind } from "@fret_ui/studio"
         extern grid: Bool
         extern detailed: Bool
         extern readonly detailed_key: RowKey

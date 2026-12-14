@@ -23,9 +23,9 @@ fn app_grid_keeps_its_viewport_when_switching_to_matrix_bands() {
         "matrix.fret",
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { DataGrid } from "@fret_ui/app/components/data_grid.fret"
+import { DataGrid } from "@fret_ui/app"
 
 extern readonly rows: List<Number>? = "host.rows"
 extern readonly columns: List<Number>? = "host.columns"
@@ -116,7 +116,7 @@ fn app_select_scrolls_records_and_skips_disabled_options() {
         "select_fixture.fret",
         r#"@fret(1)
 
-import { Select, ChoiceItem } from "@fret_ui/app/components/select.fret"
+import { Select, ChoiceItem } from "@fret_ui/app/core"
 
 extern chosen: RowKey?
 
@@ -229,8 +229,8 @@ fn carousel_rotation_toggle_keeps_its_label_and_pause_across_temporary_stops() {
         "Fixture",
         r#"@fret(1)
 
-import { AppTokens, dark } from "@fret_ui/app/core.fret"
-import { Carousel } from "@fret_ui/app/components/carousel.fret"
+import { AppTokens, dark } from "@fret_ui/app/core"
+import { Carousel } from "@fret_ui/app/core"
 
 extern readonly autoplay: Number
 
@@ -337,8 +337,8 @@ fn pagination_jumps_to_a_page_and_clamps_after_the_page_count_changes() {
         "Fixture",
         r#"@fret(1)
 
-import { AppTokens } from "@fret_ui/app/themes/light.fret"
-import { Pagination } from "@fret_ui/app/components/pagination.fret"
+import { AppTokens } from "@fret_ui/app/themes"
+import { Pagination } from "@fret_ui/app/core"
 
 extern readonly count: Int
 
@@ -459,8 +459,8 @@ fn select_respects_close_policy_and_still_dismisses_on_escape() {
             format!(
                 r#"@fret(1)
 
-import {{ dark }} from "@fret_ui/app/themes/dark.fret"
-import {{ Select }} from "@fret_ui/app/components/select.fret"
+import {{ dark }} from "@fret_ui/app/themes"
+import {{ Select }} from "@fret_ui/app/core"
 
 export component Fixture() {{
     state choice: String? = "Pine"

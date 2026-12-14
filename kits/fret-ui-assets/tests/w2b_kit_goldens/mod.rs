@@ -81,17 +81,17 @@ fn gpu_cpu_parity_app_controls_light_dark_hc_and_rtl() {
         let source = format!(
             r#"@fret(1)
 
-import "@fret_ui/app/components/button.fret" as app
+import "@fret_ui/app/core" as app
 
-import "@fret_ui/app/components/switch.fret" as app_sw
+import "@fret_ui/app/core" as app_sw
 
-import "@fret_ui/app/components/slider.fret" as app_sl
+import "@fret_ui/app/core" as app_sl
 
-import {{ AppTokens, light }} from "@fret_ui/app/themes/light.fret"
+import {{ AppTokens, light }} from "@fret_ui/app/themes"
 
-import {{ dark }} from "@fret_ui/app/themes/dark.fret"
+import {{ dark }} from "@fret_ui/app/themes"
 
-import {{ high_contrast }} from "@fret_ui/app/themes/high_contrast.fret"
+import {{ high_contrast }} from "@fret_ui/app/themes"
 
 state enabled: Bool = true
 
@@ -180,15 +180,15 @@ fn gpu_cpu_parity_studio_workbench_dense_rows() {
         let source = format!(
             r#"@fret(1)
 
-import "@fret_ui/studio/components/property_row.fret" as prop
+import "@fret_ui/studio" as prop
 
-import "@fret_ui/studio/components/scrub_number.fret" as scrub
+import "@fret_ui/studio" as scrub
 
-import "@fret_ui/studio/components/vec3_row.fret" as vec3
+import "@fret_ui/studio" as vec3
 
-import {{ StudioTokens, studio_dark }} from "@fret_ui/studio/themes/dark.fret"
+import {{ StudioTokens, studio_dark }} from "@fret_ui/studio/themes"
 
-import {{ studio_high_contrast }} from "@fret_ui/studio/themes/high_contrast.fret"
+import {{ studio_high_contrast }} from "@fret_ui/studio/themes"
 
 state exposure: Number? = 1.25
 
@@ -231,7 +231,7 @@ export component Scene() {{
 fn gpu_cpu_parity_game_hud_surface_and_particle_fallback() {
     let source = r#"@fret(1)
 
-import "@fret_ui/hud_recipes/index.fret" as hud
+import "@fret_ui/hud_recipes" as hud
 
 export component Scene() {
     col(w: 360px, h: 196px, pad: 12px, gap: 10px, bg: #101521) {

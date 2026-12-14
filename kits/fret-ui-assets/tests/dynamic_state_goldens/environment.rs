@@ -18,12 +18,12 @@ use super::fixtures::{
 fn gpu_dynamic_rtl_tabs_and_slider() {
     let source = r#"@fret(1)
 
-import { AppTokens } from "@fret_ui/app/themes/light.fret"
-import { dark } from "@fret_ui/app/themes/dark.fret"
+import { AppTokens } from "@fret_ui/app/themes"
+import { dark } from "@fret_ui/app/themes"
 
-import "@fret_ui/app/components/tabs.fret" as tabs
+import "@fret_ui/app/core" as tabs
 
-import "@fret_ui/app/components/slider.fret" as sliders
+import "@fret_ui/app/core" as sliders
 
 export component Scene() {
     state active_tab: RowKey? = 18u64
@@ -56,14 +56,14 @@ export component Scene() {
 fn gpu_dynamic_high_contrast_and_2x_text_scale() {
     let source = r#"@fret(1)
 
-import { AppTokens } from "@fret_ui/app/themes/light.fret"
-import { dark } from "@fret_ui/app/themes/dark.fret"
+import { AppTokens } from "@fret_ui/app/themes"
+import { dark } from "@fret_ui/app/themes"
 
-import "@fret_ui/app/components/button.fret" as buttons
+import "@fret_ui/app/core" as buttons
 
-import "@fret_ui/app/components/switch.fret" as switches
+import "@fret_ui/app/core" as switches
 
-import "@fret_ui/app/components/badge.fret" as badges
+import "@fret_ui/app/core" as badges
 
 export component Scene() {
     state enabled: Bool = true
@@ -102,15 +102,15 @@ export component Scene() {
 fn gpu_dynamic_150_fractional_dpi_controls() {
     let source = r#"@fret(1)
 
-import { AppTokens, light } from "@fret_ui/app/themes/light.fret"
+import { AppTokens, light } from "@fret_ui/app/themes"
 
-import "@fret_ui/app/components/button.fret" as buttons
+import "@fret_ui/app/core" as buttons
 
-import "@fret_ui/app/components/checkbox.fret" as checks
+import "@fret_ui/app/core" as checks
 
-import "@fret_ui/app/components/badge.fret" as badges
+import "@fret_ui/app/core" as badges
 
-import "@fret_ui/app/components/field.fret" as fields
+import "@fret_ui/app/core" as fields
 
 export component Scene() {
     state checked: Bool? = true
@@ -212,23 +212,23 @@ fn painted_glyphs(ui: &mut FretTester, labels: &[&str], scale: f32) -> Vec<Vec<(
 fn gpu_numeric_readouts_keep_their_glyph_order_and_scale_live() {
     let game = r#"@fret(1)
 
-import { GameTokens } from "@fret_ui/game/tokens.fret"
+import { GameTokens } from "@fret_ui/game/tokens"
 
-import { VitalBar } from "@fret_ui/game/components/combat_vitals.fret"
+import { VitalBar } from "@fret_ui/game"
 
-import { Scoreboard } from "@fret_ui/game/components/scoreboard.fret"
+import { Scoreboard } from "@fret_ui/game"
 
-import { CompassBar } from "@fret_ui/hud_recipes/compass_bar.fret"
+import { CompassBar } from "@fret_ui/hud_recipes"
 
-import { MinimapFrame } from "@fret_ui/hud_recipes/minimap_frame.fret"
+import { MinimapFrame } from "@fret_ui/hud_recipes"
 
-import { ResourceBar } from "@fret_ui/hud_recipes/resource_bar.fret"
+import { ResourceBar } from "@fret_ui/hud_recipes"
 
-import { DialogBox } from "@fret_ui/hud_recipes/dialog_box.fret"
+import { DialogBox } from "@fret_ui/hud_recipes"
 
-import { QuestTracker } from "@fret_ui/hud_recipes/quest_tracker.fret"
+import { QuestTracker } from "@fret_ui/hud_recipes"
 
-import { RadialWheel } from "@fret_ui/hud_recipes/radial_wheel.fret"
+import { RadialWheel } from "@fret_ui/hud_recipes"
 
 export component Scene() {
     row(w: 100%, h: 100%, pad: 20px, gap: 20px, bg: $GameTokens.curtain) {
@@ -249,12 +249,12 @@ export component Scene() {
 "#;
     let app = r#"@fret(1)
 
-import { AppTokens } from "@fret_ui/app/themes/light.fret"
-import { dark } from "@fret_ui/app/themes/dark.fret"
+import { AppTokens } from "@fret_ui/app/themes"
+import { dark } from "@fret_ui/app/themes"
 
-import { Pagination } from "@fret_ui/app/components/pagination.fret"
+import { Pagination } from "@fret_ui/app/core"
 
-import { Carousel } from "@fret_ui/app/components/carousel.fret"
+import { Carousel } from "@fret_ui/app/core"
 
 export component Scene() {
     state page: Int = 1
@@ -266,13 +266,13 @@ export component Scene() {
 "#;
     let studio = r#"@fret(1)
 
-import { StudioTokens } from "@fret_ui/studio/themes/dark.fret"
+import { StudioTokens } from "@fret_ui/studio/themes"
 
-import { ColorField } from "@fret_ui/studio/components/property_row.fret"
+import { ColorField } from "@fret_ui/studio"
 
-import { LogConsole } from "@fret_ui/studio/components/log_console.fret"
+import { LogConsole } from "@fret_ui/studio"
 
-import { TimelineEditor } from "@fret_ui/studio/components/timeline_editor.fret"
+import { TimelineEditor } from "@fret_ui/studio"
 
 export component Scene() {
     col(w: 100%, h: 100%, pad: 20px, gap: 20px, bg: $StudioTokens.surface.base) {

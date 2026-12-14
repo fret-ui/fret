@@ -61,12 +61,4 @@ export import "./components/workbench_preview.fret"
 
 export import "./gallery.fret"
 
-export import "./themes/dark.fret"
-
-export import "./themes/density.fret"
-
-export import "./themes/high_contrast.fret"
-
-export import "./themes/light.fret"
-
-export import "./themes/slate_dark.fret"
+export import "./themes.fret"

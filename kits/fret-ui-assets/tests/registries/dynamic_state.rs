@@ -18,10 +18,10 @@ use crate::{
 fn app_tabs_keep_pending_paint_separate_from_selection() {
     let source = r#"@fret(1)
 
-import { AppTokens } from "@fret_ui/app/themes/light.fret"
-import { dark } from "@fret_ui/app/themes/dark.fret"
+import { AppTokens } from "@fret_ui/app/themes"
+import { dark } from "@fret_ui/app/themes"
 
-import { Tabs } from "@fret_ui/app/components/tabs.fret"
+import { Tabs } from "@fret_ui/app/core"
 
 extern selected_tab: RowKey? = "selected_tab"
 
@@ -85,10 +85,10 @@ export component Scene() {
 fn app_tooltip_reopens_from_its_in_flight_exit_opacity() {
     let source = r#"@fret(1)
 
-import { AppTokens } from "@fret_ui/app/themes/light.fret"
-import { dark } from "@fret_ui/app/themes/dark.fret"
+import { AppTokens } from "@fret_ui/app/themes"
+import { dark } from "@fret_ui/app/themes"
 
-import { Tooltip } from "@fret_ui/app/components/tooltip.fret"
+import { Tooltip } from "@fret_ui/app/core"
 
 export component Scene() {
     col(w: 100%, h: 100%, pad: $AppTokens.space.lg, bg: $AppTokens.surface.base) {

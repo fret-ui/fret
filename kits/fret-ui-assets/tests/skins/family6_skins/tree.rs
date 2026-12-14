@@ -17,9 +17,9 @@ pub(super) const TREE_SKINS: [(&str, &str, &str); 2] = [
     (
         r#"@fret(1)
 
-import "@fret_ui/studio/themes/light.fret"
+import "@fret_ui/studio/themes"
 
-import { TreeOutliner } from "@fret_ui/studio/components/tree_outliner.fret"
+import { TreeOutliner } from "@fret_ui/studio"
 
 state selection: List<RowKey> = [1u64]
 
@@ -33,9 +33,9 @@ export component Main() {
     (
         r#"@fret(1)
 
-import "@fret_ui/studio/themes/light.fret"
+import "@fret_ui/studio/themes"
 
-import { WorkbenchOutliner } from "@fret_ui/studio/components/workbench_outliner.fret"
+import { WorkbenchOutliner } from "@fret_ui/studio"
 
 state search: String = ""
 
