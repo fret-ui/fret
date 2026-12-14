@@ -28,8 +28,10 @@ fn wrapped_controls_resolve_against_the_project_catalog() {
     );
 
     let custom = fret_data::patch::CustomTagSpec::new("studio_knob", &[])
-        .descriptor("studio", 1, "studio.knob")
-        .canonical_json();
+        .try_descriptor("studio", 1, "studio.knob")
+        .unwrap()
+        .try_canonical_json()
+        .unwrap();
     let catalog =
         ProjectCatalog::load(None, Some("controls.json".as_ref()), |_| Ok(custom.clone())).unwrap();
     assert!(source_diagnostics(&index, catalog.descriptors(), &TagScope::default()).is_empty());
@@ -67,7 +69,11 @@ fn catalog_part_contract_matches_admission_with_the_hosts_tag() {
 
     const TAG: CustomTagSpec =
         CustomTagSpec::new("studio_knob", &[]).with_parts(&[PartSpec::required("dial")]);
-    let descriptor = TAG.descriptor("studio", 1, "studio.knob").canonical_json();
+    let descriptor = TAG
+        .try_descriptor("studio", 1, "studio.knob")
+        .unwrap()
+        .try_canonical_json()
+        .unwrap();
     let catalog = ProjectCatalog::load(None, Some("controls.json".as_ref()), |_| {
         Ok(descriptor.clone())
     })

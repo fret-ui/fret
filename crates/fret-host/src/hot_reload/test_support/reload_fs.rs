@@ -867,3 +867,83 @@ fn eviction_and_retention_cancel_queued_reads() {
     assert_eq!(ready(&mut assets, active.as_str(), b"old"), active_revision);
     assert!(ready(&mut assets, stale.as_str(), b"old") > stale_revision);
 }
+
+#[test]
+fn discovery_rechecks_a_cached_directory_after_mounting_a_sibling_package() {
+    let root = tempfile::tempdir().unwrap();
+    let sibling = root.path().join("@dev/other");
+    fs::create_dir_all(&sibling).unwrap();
+    fs::write(sibling.join("present.fret"), "present").unwrap();
+    let (mut assets, _) = injected(root.path());
+    assets.unmapped_packages = UnmappedPackagePolicy::WorkspaceFallback;
+    let directory = AssetDirectory::new(assets.package_roots(), "@dev/other").unwrap();
+    assert_eq!(
+        assets.discover(&directory),
+        AssetDiscovery::Entries(vec!["present.fret".into()])
+    );
+    assets.mount_package("@dev/widgets", root.path()).unwrap();
+    assert!(matches!(
+        assets.discover(&directory),
+        AssetDiscovery::Denied(_)
+    ));
+    assert!(matches!(
+        assets.fetch("@dev/other/present.fret"),
+        AssetStatus::Error(_)
+    ));
+}
+
+#[test]
+fn directory_enumeration_retries_without_another_watch_event() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().canonicalize().unwrap().join("entries");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("first.fret"), "first").unwrap();
+    let (mut assets, send) = injected(root.path());
+    let directory = AssetDirectory::new(assets.package_roots(), "entries").unwrap();
+    let now = Instant::now();
+    assert_eq!(
+        assets.discover_with(
+            &directory,
+            |_| Err(io::ErrorKind::Interrupted.into()),
+            now,
+            false
+        ),
+        AssetDiscovery::Pending
+    );
+    assert_eq!(assets.discover(&directory), AssetDiscovery::Pending);
+    let first = assets.directories[&directory].retry.unwrap().deadline;
+    assert_eq!(first - now, Duration::from_millis(RETRY_DELAYS_MS[0]));
+    let changes =
+        assets.poll_with_directory(|| first, Snapshot::read, DirectorySnapshot::read, false);
+    assert_eq!(changes.directories, std::slice::from_ref(&directory));
+    let previous = AssetDiscovery::Entries(vec!["first.fret".into()]);
+    assert_eq!(assets.discover(&directory), previous);
+
+    let sharing_violation =
+        |_: &mut DirectorySnapshot| Err(io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION));
+    send.send(Ok(Event::new(EventKind::Any).add_path(dir)))
+        .unwrap();
+    assert!(
+        assets
+            .poll_with_directory(|| first, Snapshot::read, sharing_violation, true)
+            .directories
+            .is_empty()
+    );
+    for index in 0..RETRY_DELAYS_MS.len() {
+        assert_eq!(assets.discover(&directory), previous);
+        let retry = assets.directories[&directory].retry.unwrap();
+        assert_eq!(retry.attempts, index);
+        let changes =
+            assets.poll_with_directory(|| retry.deadline, Snapshot::read, sharing_violation, true);
+        if index + 1 == RETRY_DELAYS_MS.len() {
+            assert_eq!(changes.directories, std::slice::from_ref(&directory));
+        } else {
+            assert!(changes.directories.is_empty());
+        }
+    }
+    assert!(matches!(
+        assets.discover(&directory),
+        AssetDiscovery::Failed(_)
+    ));
+    assert!(assets.directories[&directory].retry.is_none());
+}

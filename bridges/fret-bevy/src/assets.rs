@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use fret_data::asset::{
-    AssetBytes, AssetProvider, AssetStatus, AssetUri, InvalidAssetUri, MemoryAssetProvider,
-    PackageRoots,
+    AssetBytes, AssetDirectory, AssetDiscovery, AssetProvider, AssetStatus, AssetUri,
+    InvalidAssetUri, MemoryAssetProvider, PackageRoots,
 };
 
 /// A snapshot update for one canonical Fret URI from the host's asset loader.
@@ -77,6 +77,15 @@ impl AssetProvider for BevyAssetProvider {
 
     fn companion_palette_candidates(&self, package: &str) -> Vec<AssetUri> {
         self.ready.companion_palette_candidates(package)
+    }
+
+    fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
+        self.ready.discover(directory).with_entries(
+            self.unavailable
+                .keys()
+                .filter_map(|uri| directory.child_containing(uri))
+                .map(str::to_owned),
+        )
     }
 
     fn fetch(&mut self, uri: &str) -> AssetStatus {

@@ -518,8 +518,11 @@ fn lifecycle_transitions_keep_input_paint_and_accessibility_in_sync() {
                         style.focus_mode = fret_core::FocusMode::All;
                     }),
                 );
-                tree.open_layer(root, Layer::new(dialog, LayerKind::Modal))
-                    .unwrap();
+                tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                    root,
+                    Layer::new(dialog, LayerKind::Modal),
+                ))
+                .unwrap();
                 Some(dialog)
             }
         };

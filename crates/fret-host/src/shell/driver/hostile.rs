@@ -267,10 +267,10 @@ export component PaneB() {
         &ui
     ));
     ui.tree
-        .open_layer(
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             Layer::new(modal, LayerKind::Modal).with(|layer| layer.anchor = Some(a)),
-        )
+        ))
         .unwrap();
     let p_edge = credential(p, &p_ui, &ui, opener);
     let q_edge = credential(q, &q_ui, &p_ui, p_ui.root);

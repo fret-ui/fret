@@ -457,7 +457,10 @@ fn explicit_context_menu_point_is_rejected_on_a_synchronously_parked_layer() {
         .unwrap();
     tree.set_event_actions(target, &[(EventKind::ContextMenu, ActionId(9))]);
     let layer = Layer::new(root, LayerKind::Popover);
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     assert!(tree.retire_layer(root));
     assert!(tree.opening_id(root).is_none());
     assert!(!tree.is_exiting_snapshot(target));
@@ -473,7 +476,10 @@ fn explicit_context_menu_point_is_rejected_on_a_synchronously_parked_layer() {
     assert!(tree.pending_actions().is_empty());
     assert!(tree.take_authored_events().is_empty());
 
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     assert!(invoke(&mut tree));
     assert_eq!(tree.context_menu_publication_revision(), revision + 1);
     assert!(
@@ -542,7 +548,10 @@ fn repeated_open_close_and_removal_reclaims_interaction_state() {
             layer.managed_dismissal = true;
             layer.dismiss_on_backdrop = true;
         });
-        tree.open_layer(surface, layer).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface, layer,
+        ))
+        .unwrap();
         let old_opening = tree.opening_id(popup).unwrap();
         let owner = tree.occupant_id(editor).unwrap();
         let mut collect = |collector: &mut GestureCollector<'_>| {
@@ -637,7 +646,10 @@ fn repeated_open_close_and_removal_reclaims_interaction_state() {
         tree.cancel_path_edits(editor);
         assert!(tree.pending_actions().is_empty());
 
-        tree.open_layer(surface, layer).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface, layer,
+        ))
+        .unwrap();
         assert_ne!(tree.opening_id(popup).unwrap(), old_opening);
         assert!(!tree.is_exiting_snapshot(editor));
         assert!(!tree.resolve_dismiss_attempt(attempt, true));

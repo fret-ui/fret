@@ -119,8 +119,12 @@ pub(crate) const TREE_VIEW: ControlSpec = ControlSpec {
         ..crate::spec::TagMetadata::EMPTY
     },
     properties: &[
-        ROW_VALUE.value_properties()[0],
-        ROW_VALUE.value_properties()[1],
+        ROW_VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[0],
+        ROW_VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[1],
         PropSpec::new("row-height", PropType::Scalar),
         PropSpec::new("row-template", PropType::Text),
         PropSpec::new("row-capacity", PropType::Value(ValueKind::I64)),

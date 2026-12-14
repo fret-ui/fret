@@ -1,10 +1,5 @@
 //! Keyed rows, value lenses, and projected paths.
 
-#![cfg_attr(
-    not(test),
-    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
-)]
-
 use super::*;
 
 pub(super) type ProjectionUpdates = SmallVec<[(PathId, UiValue, PathId); 4]>;

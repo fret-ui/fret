@@ -75,7 +75,10 @@ fn popover_autofocus_tabs_locally_and_restores_its_opener() {
         layer.dismiss_on_escape = true;
     });
     assert!(tree.set_focus_in(root, opener));
-    tree.open_layer(root, popover).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root, popover,
+    ))
+    .unwrap();
     assert_eq!(tree.focused(), Some(opener));
     assert!(tree.close_layer(popover.root));
 
@@ -83,7 +86,10 @@ fn popover_autofocus_tabs_locally_and_restores_its_opener() {
         .unwrap()
         .edit_style(|style| style.autofocus = true)
         .unwrap();
-    tree.open_layer(root, popover).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root, popover,
+    ))
+    .unwrap();
     assert_eq!(tree.focused(), Some(first));
     let key = |tree: &mut UiTree, key| {
         assert!(
@@ -103,7 +109,10 @@ fn popover_autofocus_tabs_locally_and_restores_its_opener() {
     key(&mut tree, KeyCode::Escape);
     assert_eq!(tree.focused(), Some(opener));
 
-    tree.open_layer(root, popover).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root, popover,
+    ))
+    .unwrap();
     key(&mut tree, KeyCode::Tab);
     key(&mut tree, KeyCode::Tab);
     assert_eq!(tree.focused(), Some(outside));
@@ -133,7 +142,10 @@ fn assert_layer_text_settlement(kind: LayerKind, commit: CommitPolicy, phase: Ed
             tree.set_exit_animation(popup, Some(std::sync::Arc::new(Animation::default())));
         }
         assert!(tree.set_focus_in(surface, opener));
-        tree.open_layer(surface, overlay).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface, overlay,
+        ))
+        .unwrap();
         assert_eq!(tree.focused(), Some(editor));
         assert!(tree.set_text_selection_utf16(editor, [5, 5]));
         assert!(
@@ -236,14 +248,14 @@ fn modal_scrim_owns_wheel_and_press_with_a_popover_above_two_dialogs() {
     let lower = boxed(&mut tree, None, Rect::new(32.0, 32.0, 170.0, 120.0));
     let restore = boxed(&mut tree, Some(lower), Rect::new(45.0, 45.0, 40.0, 22.0));
     let lower_scrim = Color::from_srgb8(0, 0, 0, 64);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         layer(lower, LayerKind::Modal).with(|layer| {
             layer.initial_focus = Some(restore);
             layer.scrim_color = lower_scrim;
             layer.backdrop_blur = 3.0;
         }),
-    )
+    ))
     .unwrap();
     assert_eq!(tree.focused(), Some(restore));
 
@@ -257,7 +269,7 @@ fn modal_scrim_owns_wheel_and_press_with_a_popover_above_two_dialogs() {
     tree.set_event_actions(upper, &[(EventKind::Dismiss, ActionId(3))]);
     tree.set_exit_animation(upper, Some(std::sync::Arc::new(Animation::default())));
     let upper_scrim = Color::from_srgb8(12, 20, 50, 150);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         layer(upper, LayerKind::Modal).with(|layer| {
             layer.initial_focus = Some(edit);
@@ -265,7 +277,7 @@ fn modal_scrim_owns_wheel_and_press_with_a_popover_above_two_dialogs() {
             layer.backdrop_blur = 7.0;
             layer.dismiss_on_backdrop = true;
         }),
-    )
+    ))
     .unwrap();
     assert_eq!(tree.focused(), Some(edit));
     assert!(
@@ -279,10 +291,10 @@ fn modal_scrim_owns_wheel_and_press_with_a_popover_above_two_dialogs() {
     let draft = tree.text_edit(edit).unwrap().draft().to_owned();
     assert!(draft.contains("draft"));
     let popover = boxed(&mut tree, None, Rect::new(0.0, 0.0, 40.0, 32.0));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         layer(popover, LayerKind::Popover).with(|layer| layer.dismiss_on_backdrop = true),
-    )
+    ))
     .unwrap();
     tree.set_cue_capacity(16);
     tree.set_cue(
@@ -455,10 +467,10 @@ fn native_targets_use_the_presenting_viewport_and_defer_entrance() {
             ChangeSource::Programmatic,
             SeatId::PRIMARY,
         );
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             layer(popup, LayerKind::Popover).with(|layer| layer.placement_target = Some(target)),
-        )
+        ))
         .unwrap();
         let _ = tree.tick_animations(0.25);
         assert!(tree.pending_actions().is_empty());
@@ -484,11 +496,11 @@ fn native_targets_use_the_presenting_viewport_and_defer_entrance() {
     ] {
         let popup = tree.spawn(NodeKind::Box, NodeStyle::default());
         assert!(matches!(
-            tree.open_layer(
+            tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
                 root,
                 layer(popup, LayerKind::Popover)
-                    .with(|layer| layer.placement_target = Some(target)),
-            ),
+                    .with(|layer| layer.placement_target = Some(target))
+            )),
             Err(fret_core::TreeError::InvalidLayer)
         ));
         assert!(!tree.layers().contains(popup));
@@ -605,8 +617,12 @@ fn recycling_a_row_retires_a_popup_with_a_separate_placement_anchor() {
         layer.placement_target = Some(PlacementTarget::Anchor(anchor));
         layer.hide_when_detached = true;
     });
-    tree.open_layer_with_command_context(root, layer, context.clone())
-        .unwrap();
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::surface(root, layer).with_source(
+            fret_core::behaviors::PresentationSource::CommandContext(context.clone()),
+        ),
+    )
+    .unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([240.0, 180.0])));
     assert!(tree.layer_placement(popup).is_some());
     assert_eq!(tree.focused(), Some(item));
@@ -628,7 +644,11 @@ fn recycling_a_row_retires_a_popup_with_a_separate_placement_anchor() {
     for hide_when_detached in [true, false] {
         let layer = layer.with(|layer| layer.hide_when_detached = hide_when_detached);
         assert_eq!(
-            tree.open_layer_with_command_context(root, layer, context.clone()),
+            tree.open_presentation(
+                fret_core::behaviors::OpenPresentation::surface(root, layer).with_source(
+                    fret_core::behaviors::PresentationSource::CommandContext(context.clone())
+                )
+            ),
             Err(fret_core::TreeError::InvalidLayer)
         );
     }
@@ -648,7 +668,12 @@ fn a_removed_opener_cannot_open_an_overlay_that_ignores_detachment() {
     );
     assert!(tree.remove_subtree(opener));
     assert_eq!(
-        tree.open_layer_with_command_context(root, layer(popup, LayerKind::Menu), context),
+        tree.open_presentation(
+            fret_core::behaviors::OpenPresentation::surface(root, layer(popup, LayerKind::Menu))
+                .with_source(fret_core::behaviors::PresentationSource::CommandContext(
+                    context
+                ))
+        ),
         Err(fret_core::TreeError::InvalidLayer)
     );
     assert!(!tree.layers().contains(popup));
@@ -672,14 +697,14 @@ fn removing_an_overlay_anchor_recovers_focus_outside_the_removed_subtree() {
         let popup = boxed(&mut tree, None, Rect::new(0.0, 24.0, 100.0, 80.0));
         tree.set_pseudo_state(disabled, PseudoState::DISABLED, true);
         assert!(tree.set_focus_in(root, opener));
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             layer(popup, LayerKind::Menu).with(|layer| {
                 layer.anchor = Some(opener);
                 layer.initial_focus = Some(popup);
                 layer.hide_when_detached = hide_when_detached;
             }),
-        )
+        ))
         .unwrap();
         assert_eq!(tree.focused(), Some(popup));
 
@@ -702,14 +727,14 @@ fn live_anchor_clipping_and_detachment_follow_layer_policy() {
         let (root, anchor, popup) =
             placement_fixture(&mut tree, Rect::new(20.0, 25.0, 40.0, 20.0), [60.0, 30.0]);
         let pass = || LayoutPass::new(ViewportMetrics::new([240.0, 180.0]));
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             layer(popup, LayerKind::Popover).with(|layer| {
                 layer.anchor = Some(anchor);
                 layer.placement = Some(Placement::default());
                 layer.hide_when_detached = hide_when_detached;
             }),
-        )
+        ))
         .unwrap();
         tree.layout(pass());
         let placed = tree.layer_placement(popup).unwrap();
@@ -763,14 +788,14 @@ fn fit_flips_then_measures_at_the_anchor_width_and_available_height() {
         NodeKind::Box,
         NodeStyle::default().with(|style| style.width = Length::Px(160.0)),
     );
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         layer(popup, LayerKind::Popover).with(|layer| {
             layer.placement_target = Some(PlacementTarget::Anchor(anchor));
             layer.placement_size =
                 PlacementSize::MATCH_ANCHOR_WIDTH | PlacementSize::FIT_AVAILABLE_MAIN;
         }),
-    )
+    ))
     .unwrap();
     let mut measured_widths = Vec::new();
     let mut measure = |id,
@@ -857,7 +882,7 @@ fn fit_caps_menu_scrollports_without_stretching_short_content() {
                 }),
             )
             .unwrap();
-            tree.open_layer(
+            tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
                 surface,
                 layer(menu, LayerKind::Menu).with(|layer| {
                     layer.anchor = Some(anchor);
@@ -870,7 +895,7 @@ fn fit_caps_menu_scrollports_without_stretching_short_content() {
                     });
                     layer.placement_size = fit;
                 }),
-            )
+            ))
             .unwrap();
             tree.layout(LayoutPass::new(ViewportMetrics::new([220.0, 140.0])));
 
@@ -938,7 +963,7 @@ fn clipped_anchor_changes_flip_and_available_space_but_keeps_its_width() {
         tree.visual_bounds(anchor),
         Some(Rect::new(0.0, 20.0, 90.0, 90.0))
     );
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         layer(popup, LayerKind::Menu).with(|layer| {
             layer.anchor = Some(anchor);
@@ -950,7 +975,7 @@ fn clipped_anchor_changes_flip_and_available_space_but_keeps_its_width() {
             layer.placement_size =
                 PlacementSize::MATCH_ANCHOR_WIDTH | PlacementSize::FIT_AVAILABLE_MAIN;
         }),
-    )
+    ))
     .unwrap();
     tree.layout(pass());
 
@@ -1015,7 +1040,7 @@ fn point_alignment_uses_panel_direction_inside_mixed_direction_surfaces() {
             (PlacementAlign::Start, start_x, "start"),
             (PlacementAlign::End, end_x, "end"),
         ] {
-            tree.open_layer(
+            tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
                 surface,
                 layer(popup, LayerKind::Menu).with(|layer| {
                     layer.placement_target = Some(PlacementTarget::Point([120.0, 40.0]));
@@ -1024,7 +1049,7 @@ fn point_alignment_uses_panel_direction_inside_mixed_direction_surfaces() {
                         ..Placement::default()
                     });
                 }),
-            )
+            ))
             .unwrap();
             tree.layout(LayoutPass::new(ViewportMetrics::new([240.0, 140.0])));
 
@@ -1045,7 +1070,7 @@ fn anchored_rtl_start_aligns_to_the_right_edge_and_points_toward_the_anchor() {
     tree.set_root_language(fret_core::layout::Direction::Rtl, None);
     let (surface, anchor, popup) =
         placement_fixture(&mut tree, Rect::new(55.0, 24.0, 36.0, 20.0), [72.0, 40.0]);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         layer(popup, LayerKind::Popover).with(|layer| {
             layer.anchor = Some(anchor);
@@ -1054,7 +1079,7 @@ fn anchored_rtl_start_aligns_to_the_right_edge_and_points_toward_the_anchor() {
                 ..Placement::default()
             });
         }),
-    )
+    ))
     .unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([240.0, 150.0])));
 
@@ -1094,7 +1119,7 @@ fn projected_arrow_and_pivot_follow_the_final_flipped_and_slid_rect() {
     let mut tree = UiTree::new();
     let (surface, trigger, popup) =
         placement_fixture(&mut tree, Rect::new(178.0, 115.0, 16.0, 10.0), [60.0, 40.0]);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         layer(popup, LayerKind::Popover).with(|layer| {
             layer.anchor = Some(trigger);
@@ -1104,7 +1129,7 @@ fn projected_arrow_and_pivot_follow_the_final_flipped_and_slid_rect() {
                 ..Placement::default()
             });
         }),
-    )
+    ))
     .unwrap();
     assert_eq!(tree.state_attr(popup, "data-popup-open"), Some("true"));
     assert_eq!(tree.state_attr(popup, "data-side"), None);
@@ -1177,14 +1202,17 @@ fn placement_channels_follow_open_exit_and_live_reconfiguration() {
     tree.set_state_attr(popup, own_attrs, "data-side", Some("controller"));
     tree.set_state_attr(popup, own_attrs, "data-popup-open", Some("controller"));
     tree.watch_state_attrs(popup, ["data-side", "data-align", "data-popup-open"]);
-    tree.open_layer(surface, popover).unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, popover,
+    ))
+    .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         layer(tooltip, LayerKind::Tooltip).with(|layer| {
             layer.anchor = Some(trigger);
             layer.placement = Some(Placement::default());
         }),
-    )
+    ))
     .unwrap();
     let viewport = ViewportMetrics::new([200.0, 140.0]);
     tree.layout(LayoutPass::new(viewport));
@@ -1240,13 +1268,13 @@ fn authored_origins_override_the_placement_pivot_without_rewriting_motion_channe
     let mut tree = UiTree::new();
     let (surface, trigger, popup) =
         placement_fixture(&mut tree, Rect::new(80.0, 40.0, 20.0, 20.0), [80.0, 64.0]);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         layer(popup, LayerKind::Popover).with(|layer| {
             layer.anchor = Some(trigger);
             layer.placement = Some(Placement::default());
         }),
-    )
+    ))
     .unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 200.0])));
     let scale = Transform2d {
@@ -1318,13 +1346,13 @@ fn parked_popup_does_not_reserve_inline_space_before_or_after_opening() {
     tree.park_layer(popup).unwrap();
     layout(&mut tree);
     assert_eq!(tree.bounds(after).unwrap().y, 20.0);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(popup, LayerKind::Popover).with(|layer| {
             layer.anchor = Some(anchor);
             layer.placement = Some(Placement::default());
         }),
-    )
+    ))
     .unwrap();
     layout(&mut tree);
     assert_eq!(tree.bounds(after).unwrap().y, 20.0);
@@ -1365,7 +1393,7 @@ fn unavailable_surface_layers_neither_paint_nor_handle_input() {
             .and_then(|mut node| node.edit_style(|style| style.background = Color::WHITE))
             .unwrap();
         tree.set_event_actions(popup, &[(EventKind::Dismiss, ActionId(1))]);
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             layer(popup, LayerKind::Modal).with(|layer| {
                 layer.dismiss_on_escape = true;
@@ -1373,7 +1401,7 @@ fn unavailable_surface_layers_neither_paint_nor_handle_input() {
                 layer.dismiss_on_blur = true;
                 layer.block_shortcuts = true;
             }),
-        )
+        ))
         .unwrap();
 
         assert!(
@@ -1433,18 +1461,27 @@ fn closing_a_non_blocking_layer_cascades_through_descendants_and_restores_focus(
     let persistent = boxed(&mut tree, Some(outer), Rect::new(60.0, 60.0, 20.0, 20.0));
     let nested = boxed(&mut tree, None, Rect::new(70.0, 70.0, 20.0, 20.0));
     assert!(tree.set_focus_in(root, outside));
-    tree.open_layer(root, layer(outer, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        layer(outer, LayerKind::Popover),
+    ))
+    .unwrap();
     assert!(tree.set_focus_in(root, anchor));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         layer(child, LayerKind::Modal).with(|layer| layer.anchor = Some(anchor)),
-    )
+    ))
     .unwrap();
-    tree.open_layer(root, layer(persistent, LayerKind::Persistent))
-        .unwrap();
-    tree.open_layer(surface, layer(nested, LayerKind::Persistent))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        layer(persistent, LayerKind::Persistent),
+    ))
+    .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        layer(nested, LayerKind::Persistent),
+    ))
+    .unwrap();
     assert_eq!(tree.focused(), Some(child));
 
     assert!(tree.close_layer(outer));
@@ -1481,12 +1518,18 @@ fn nested_surface_modals_restore_each_seat_in_both_close_orders() {
         assert!(tree.set_focus_in(viewport, viewport_trigger));
         assert!(tree.set_focus_for_seat(root, SECONDARY, root_trigger));
 
-        tree.open_layer(panel, layer(inner, LayerKind::Modal))
-            .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            panel,
+            layer(inner, LayerKind::Modal),
+        ))
+        .unwrap();
         assert_eq!(tree.focused(), Some(inner_item));
         assert_eq!(tree.focused_for_seat(SECONDARY), Some(root_trigger));
-        tree.open_layer(root, layer(outer, LayerKind::Modal))
-            .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root,
+            layer(outer, LayerKind::Modal),
+        ))
+        .unwrap();
         assert_eq!(tree.focused(), Some(outer_item));
         assert_eq!(tree.focused_for_seat(SECONDARY), Some(outer_item));
 
@@ -1505,8 +1548,11 @@ fn nested_surface_modals_restore_each_seat_in_both_close_orders() {
         assert_eq!(tree.focused(), Some(viewport_trigger));
 
         // A modal opened on the viewport must recognize its restored seat.
-        tree.open_layer(viewport, layer(inner, LayerKind::Modal))
-            .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            viewport,
+            layer(inner, LayerKind::Modal),
+        ))
+        .unwrap();
         assert_eq!(tree.focused(), Some(inner_item));
         assert_eq!(tree.focused_for_seat(SECONDARY), Some(root_trigger));
     }
@@ -1529,8 +1575,11 @@ fn clicking_a_popover_can_take_focus_from_a_non_modal_trap() {
         }),
     );
     assert!(tree.set_focus_in(root, inside));
-    tree.open_layer(root, layer(popup, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        layer(popup, LayerKind::Popover),
+    ))
+    .unwrap();
     assert_eq!(tree.focused(), Some(inside));
     assert_eq!(
         send(&mut tree, root, PointerPhase::Down(PRIMARY), [40.0, 40.0]).target,
@@ -1561,7 +1610,7 @@ fn cascading_menu_routes_to_ancestors_and_dismisses_one_layer_per_press() {
     .enumerate()
     {
         tree.set_event_actions(popup, &[(EventKind::Dismiss, ActionId(index as u32 + 1))]);
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             layer(popup, LayerKind::Menu).with(|layer| {
                 layer.anchor = Some(anchor);
@@ -1570,7 +1619,7 @@ fn cascading_menu_routes_to_ancestors_and_dismisses_one_layer_per_press() {
                 layer.dismiss_on_backdrop = true;
                 layer.dismiss_on_blur = true;
             }),
-        )
+        ))
         .unwrap();
     }
     assert_eq!(
@@ -1641,7 +1690,7 @@ fn a_menu_chain_routes_one_click_to_its_root_opener() {
     let submenu = boxed(&mut tree, None, Rect::new(50.0, 20.0, 50.0, 40.0));
     tree.set_click_action(trigger, Some(ActionId(1)));
     for (panel, anchor, parent) in [(menu, trigger, None), (submenu, child, Some(menu))] {
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             layer(panel, LayerKind::Menu).with(|layer| {
                 layer.anchor = Some(anchor);
@@ -1649,7 +1698,7 @@ fn a_menu_chain_routes_one_click_to_its_root_opener() {
                 layer.parent_layer = parent;
                 layer.dismiss_on_backdrop = true;
             }),
-        )
+        ))
         .unwrap();
     }
     for phase in [PointerPhase::Down(PRIMARY), PointerPhase::Up(PRIMARY)] {
@@ -1668,14 +1717,14 @@ fn a_point_positioned_menu_treats_its_opener_as_an_outside_press() {
     let panel = boxed(&mut tree, None, Rect::new(80.0, 30.0, 60.0, 50.0));
     tree.set_click_action(trigger, Some(ActionId(1)));
     tree.set_event_actions(panel, &[(EventKind::Dismiss, ActionId(2))]);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         layer(panel, LayerKind::Menu).with(|layer| {
             layer.anchor = Some(trigger);
             layer.placement_target = Some(PlacementTarget::Point([80.0, 30.0]));
             layer.dismiss_on_backdrop = true;
         }),
-    )
+    ))
     .unwrap();
     let point = [12.0, 10.0];
     assert!(send(&mut tree, surface, PointerPhase::Down(PRIMARY), point).consumed);
@@ -1693,8 +1742,11 @@ fn popovers_allow_background_clicks_and_click_through_dismiss_activates_in_one_c
     let popup = boxed(&mut tree, None, Rect::new(0.0, 0.0, 50.0, 50.0));
     tree.set_click_action(button, Some(ActionId(2)));
     tree.set_event_actions(popup, &[(EventKind::Dismiss, ActionId(1))]);
-    tree.open_layer(root, layer(popup, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        layer(popup, LayerKind::Popover),
+    ))
+    .unwrap();
     for phase in [PointerPhase::Down(PRIMARY), PointerPhase::Up(PRIMARY)] {
         assert_eq!(
             send(&mut tree, root, phase, [100.0, 10.0]).target,
@@ -1704,7 +1756,7 @@ fn popovers_allow_background_clicks_and_click_through_dismiss_activates_in_one_c
     assert!(tree.layers().contains(popup));
     assert_eq!(actions(&mut tree), [ActionId(2)]);
     let _ = tree.close_layer(popup);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         layer(popup, LayerKind::Popover).with(|layer| {
             layer.managed_dismissal = true;
@@ -1712,7 +1764,7 @@ fn popovers_allow_background_clicks_and_click_through_dismiss_activates_in_one_c
             layer.click_through_dismiss = true;
             layer.initial_focus = Some(popup);
         }),
-    )
+    ))
     .unwrap();
     for phase in [PointerPhase::Down(PRIMARY), PointerPhase::Up(PRIMARY)] {
         assert_eq!(
@@ -1726,7 +1778,7 @@ fn popovers_allow_background_clicks_and_click_through_dismiss_activates_in_one_c
     assert_eq!(tree.focused(), Some(button));
     assert_eq!(actions(&mut tree), [ActionId(2)]);
     let _ = tree.close_layer(popup);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         layer(popup, LayerKind::Menu).with(|layer| {
             layer.dismiss_on_escape = true;
@@ -1734,7 +1786,7 @@ fn popovers_allow_background_clicks_and_click_through_dismiss_activates_in_one_c
             layer.dismiss_on_blur = true;
             layer.click_through_dismiss = true;
         }),
-    )
+    ))
     .unwrap();
     for phase in [PointerPhase::Down(PRIMARY), PointerPhase::Up(PRIMARY)] {
         assert_eq!(
@@ -1759,10 +1811,10 @@ fn outside_press_dismisses_the_menu_before_its_parent_modal_shield() {
         tree.set_click_action(background, Some(ActionId(1)));
         tree.set_click_action(dialog_button, Some(ActionId(2)));
         tree.set_event_actions(menu, &[(EventKind::Dismiss, ActionId(3))]);
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             layer(dialog, LayerKind::Modal).with(|l| l.dismiss_on_backdrop = true),
-        )
+        ))
         .unwrap();
         let menu_layer = layer(menu, LayerKind::Menu).with(|l| {
             l.anchor = Some(opener);
@@ -1770,7 +1822,10 @@ fn outside_press_dismisses_the_menu_before_its_parent_modal_shield() {
             l.click_through_dismiss = click_through;
         });
         for point in [[120.0, 110.0], [10.0, 10.0]] {
-            tree.open_layer(surface, menu_layer).unwrap();
+            tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                surface, menu_layer,
+            ))
+            .unwrap();
             for phase in [PointerPhase::Down(PRIMARY), PointerPhase::Up(PRIMARY)] {
                 assert!(send(&mut tree, surface, phase, point).consumed);
             }
@@ -1799,7 +1854,10 @@ fn intentional_presses_require_two_outside_endpoints_in_one_opening() {
         layer.dismiss_on_backdrop = true;
     });
     tree.set_outside_dismiss_exempt(exempt, true);
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     let outside = [175.0, 140.0];
     for inside in [[65.0, 60.0], [10.0, 10.0], [165.0, 10.0]] {
         for (down, up) in [(outside, inside), (inside, outside)] {
@@ -1811,7 +1869,10 @@ fn intentional_presses_require_two_outside_endpoints_in_one_opening() {
     }
     send(&mut tree, surface, PointerPhase::Down(PRIMARY), outside);
     assert!(tree.close_layer(popup));
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     send(&mut tree, surface, PointerPhase::Up(PRIMARY), outside);
     assert!(tree.layers().contains(popup));
     send(&mut tree, surface, PointerPhase::Down(PRIMARY), outside);
@@ -1827,16 +1888,19 @@ fn opening_menu_sibling_retires_the_active_sibling_during_an_older_exit() {
     let first = boxed(&mut tree, None, Rect::new(50.0, 0.0, 50.0, 40.0));
     let second = boxed(&mut tree, None, Rect::new(100.0, 0.0, 50.0, 40.0));
     let third = boxed(&mut tree, None, Rect::new(150.0, 0.0, 50.0, 40.0));
-    tree.open_layer(surface, layer(parent, LayerKind::Menu))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        layer(parent, LayerKind::Menu),
+    ))
+    .unwrap();
     for sibling in [first, second, third] {
         tree.set_exit_animation(sibling, Some(std::sync::Arc::new(Animation::default())));
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             layer(sibling, LayerKind::Menu).with(|layer| {
                 layer.parent_layer = Some(parent);
             }),
-        )
+        ))
         .unwrap();
     }
     for sibling in [first, second] {
@@ -1867,10 +1931,10 @@ fn menu_chain_exit_retains_ending_layers_until_they_settle() {
                     ..Animation::default()
                 })),
             );
-            tree.open_layer(
+            tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
                 surface,
                 layer(panel, LayerKind::Menu).with(|layer| layer.parent_layer = parent),
-            )
+            ))
             .unwrap();
         }
         for panel in [third, second, first] {
@@ -1917,12 +1981,12 @@ fn deleted_unkeyed_opener_restores_nearest_focus_in_its_original_scope() {
     let _nearer_outside = boxed(&mut tree, Some(surface), Rect::new(158.0, 80.0, 10.0, 10.0));
     let modal = boxed(&mut tree, None, Rect::new(40.0, 30.0, 50.0, 50.0));
     assert!(tree.set_focus_in(surface, opener));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         layer(modal, LayerKind::Modal).with(|layer| {
             layer.initial_focus = Some(modal);
         }),
-    )
+    ))
     .unwrap();
     assert_eq!(tree.focused(), Some(modal));
     assert!(tree.remove_subtree(opener));
@@ -1940,13 +2004,13 @@ fn a_touch_gesture_claims_one_layer_until_its_contacts_end() {
         (modal, LayerKind::Modal, None),
         (child, LayerKind::Popover, Some(modal)),
     ] {
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             layer(node, kind).with(|layer| {
                 layer.parent_layer = parent;
                 layer.dismiss_on_backdrop = true;
             }),
-        )
+        ))
         .unwrap();
     }
     assert_eq!(tree.state_attr(modal, "data-nested-open"), Some("true"));
@@ -1993,10 +2057,10 @@ fn descendant_activity_tracks_hover_focus_and_forced_retirement() {
         (child, LayerKind::Popover, Some(parent)),
         (grandchild, LayerKind::Popover, Some(child)),
     ] {
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             layer(node, kind).with(|layer| layer.anchor = opener),
-        )
+        ))
         .unwrap();
     }
     assert_eq!(tree.layers().open_child_layers(parent), 1);
@@ -2059,10 +2123,10 @@ fn dismissed_escape_owns_repeats_and_physical_release_until_blur() {
     };
     let dismiss = |tree: &mut UiTree| {
         assert!(tree.set_focus_in(root, control));
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             layer(modal, LayerKind::Modal).with(|l| l.dismiss_on_escape = true),
-        )
+        ))
         .unwrap();
         assert!(
             tree.dispatch(
@@ -2128,7 +2192,10 @@ fn modal_scrim_takes_wheel_without_a_dismissal_even_with_custom_flags() {
         layer.dismiss_on_blur = true;
         layer.click_through_dismiss = true;
     });
-    tree.open_layer(surface, dialog).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, dialog,
+    ))
+    .unwrap();
     let modal_scope = tree
         .scope_tree()
         .scope_for(modal, ScopeKind::Overlay)
@@ -2137,7 +2204,7 @@ fn modal_scrim_takes_wheel_without_a_dismissal_even_with_custom_flags() {
     assert!(policy.wheel);
     assert!(!policy.dismiss);
 
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         layer(popover, LayerKind::Popover).with(|layer| {
             layer.anchor = Some(opener);
@@ -2145,7 +2212,7 @@ fn modal_scrim_takes_wheel_without_a_dismissal_even_with_custom_flags() {
             layer.managed_dismissal = true;
             layer.dismiss_on_wheel = true;
         }),
-    )
+    ))
     .unwrap();
     let outside = [80.0, 80.0];
     let wheel = PointerPhase::Wheel([0.0, 12.0], Modifiers::default());
@@ -2189,16 +2256,19 @@ fn a_menu_shield_does_not_make_the_modal_scrim_dismissible_by_wheel() {
     let surface = boxed(&mut tree, None, Rect::new(0.0, 0.0, 100.0, 100.0));
     let modal = boxed(&mut tree, None, Rect::new(20.0, 20.0, 40.0, 40.0));
     let menu = boxed(&mut tree, None, Rect::new(40.0, 35.0, 20.0, 20.0));
-    tree.open_layer(surface, layer(modal, LayerKind::Modal))
-        .unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        layer(modal, LayerKind::Modal),
+    ))
+    .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         layer(menu, LayerKind::Menu).with(|layer| {
             layer.parent_layer = Some(modal);
             layer.managed_dismissal = true;
             layer.dismiss_on_wheel = true;
         }),
-    )
+    ))
     .unwrap();
 
     let outside = [80.0, 80.0];
@@ -2225,18 +2295,18 @@ fn a_submenus_blur_policy_can_dismiss_its_menu_group() {
         let surface = boxed(&mut tree, None, Rect::new(0.0, 0.0, 100.0, 100.0));
         let menu = boxed(&mut tree, None, Rect::new(0.0, 0.0, 40.0, 40.0));
         let submenu = boxed(&mut tree, None, Rect::new(40.0, 0.0, 40.0, 40.0));
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             layer(menu, LayerKind::Menu).with(|layer| layer.managed_dismissal = managed),
-        )
+        ))
         .unwrap();
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             layer(submenu, LayerKind::Menu).with(|layer| {
                 layer.parent_layer = Some(menu);
                 layer.dismiss_on_blur = true;
             }),
-        )
+        ))
         .unwrap();
 
         assert!(
@@ -2266,14 +2336,18 @@ fn wheel_outside_and_window_blur_dismiss_light_layers() {
     let popup = boxed(&mut tree, None, Rect::new(0.0, 0.0, 40.0, 40.0));
     let persistent = boxed(&mut tree, None, Rect::new(0.0, 0.0, 10.0, 10.0));
     tree.set_event_actions(popup, &[(EventKind::Dismiss, ActionId(1))]);
-    tree.open_layer(root, layer(persistent, LayerKind::Persistent))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        layer(persistent, LayerKind::Persistent),
+    ))
+    .unwrap();
     let menu = layer(popup, LayerKind::Menu).with(|layer| {
         layer.dismiss_on_escape = true;
         layer.dismiss_on_backdrop = true;
         layer.dismiss_on_blur = true;
     });
-    tree.open_layer(root, menu).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, menu))
+        .unwrap();
     assert!(
         send(
             &mut tree,
@@ -2294,7 +2368,8 @@ fn wheel_outside_and_window_blur_dismiss_light_layers() {
         [80.0, 70.0],
     );
     assert!(!tree.layers().contains(popup));
-    tree.open_layer(root, menu).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, menu))
+        .unwrap();
     let _ = tree.dispatch(root, InputEvent::WindowFocus(false), Default::default());
     assert!(!tree.layers().contains(popup) && tree.layers().contains(persistent));
     assert_eq!(actions(&mut tree), [ActionId(1), ActionId(1)]);
@@ -2357,7 +2432,7 @@ fn positioned_popover_uses_measured_content_and_follows_scroll_transform_and_res
     let second = filler(&mut tree, 22.0);
     tree.append_child(popup, first).unwrap();
     tree.append_child(popup, second).unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         layer(popup, LayerKind::Popover).with(|layer| {
             layer.anchor = Some(anchor);
@@ -2366,7 +2441,7 @@ fn positioned_popover_uses_measured_content_and_follows_scroll_transform_and_res
                 ..Default::default()
             });
         }),
-    )
+    ))
     .unwrap();
     let solve =
         |tree: &mut UiTree, w, h| tree.layout(LayoutPass::new(ViewportMetrics::new([w, h])));
@@ -2539,8 +2614,11 @@ fn nonmodal_popover_tabs_back_to_its_parent_modal() {
     let underlay = boxed(&mut tree, Some(root), Rect::new(0.0, 0.0, 80.0, 60.0));
     let unrelated_item = boxed(&mut tree, Some(underlay), Rect::new(0.0, 0.0, 40.0, 24.0));
     tree.set_event_actions(unrelated_item, &[(EventKind::Click, ActionId(20))]);
-    tree.open_layer(root, layer(underlay, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        layer(underlay, LayerKind::Popover),
+    ))
+    .unwrap();
     let modal = boxed(&mut tree, None, Rect::new(0.0, 0.0, 200.0, 160.0));
     let opener = boxed(&mut tree, Some(modal), Rect::new(0.0, 0.0, 40.0, 24.0));
     tree.set_event_actions(opener, &[(EventKind::Click, ActionId(21))]);
@@ -2551,8 +2629,11 @@ fn nonmodal_popover_tabs_back_to_its_parent_modal() {
         .unwrap()
         .edit_style(|style| style.focus_mode = fret_core::FocusMode::None)
         .unwrap();
-    tree.open_layer(root, layer(modal, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        layer(modal, LayerKind::Modal),
+    ))
+    .unwrap();
     assert!(tree.set_focus_in(root, opener));
     assert!(tree.layers().contains(underlay));
     assert!(!tree.set_focus_in(root, unrelated_item));
@@ -2568,13 +2649,13 @@ fn nonmodal_popover_tabs_back_to_its_parent_modal() {
         .consumed
     );
     assert_eq!(actions(&mut tree), [ActionId(21)]);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         layer(popup, LayerKind::Popover).with(|layer| {
             layer.anchor = Some(opener);
             layer.parent_layer = Some(modal);
         }),
-    )
+    ))
     .unwrap();
     for (backwards, expected) in [(false, item), (true, opener), (false, item), (false, next)] {
         assert!(
@@ -2612,19 +2693,20 @@ fn a_mount_modal_replaces_the_surface_scrim_only_inside_the_mount() {
     let lifetime = std::sync::Arc::new(());
     tree.set_mount_interaction_limits(mount, std::sync::Arc::downgrade(&lifetime), 4, 4)
         .unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         layer(lower, LayerKind::Modal).with(|layer| {
             layer.scrim_color = Color::from_linear(0.0, 0.0, 0.0, 0.4);
         }),
-    )
+    ))
     .unwrap();
     let mut child = layer(upper, LayerKind::Modal).with(|layer| {
         layer.anchor = Some(mount);
         layer.parent_layer = Some(lower);
         layer.scrim_color = Color::from_linear(0.0, 0.0, 0.0, 0.2);
     });
-    tree.open_layer(root, child).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, child))
+        .unwrap();
 
     let mut text = TextLayoutCache::new();
     let mut cache = PaintCache::new();
@@ -2750,7 +2832,11 @@ fn modal_scrim_follows_entrance_exit_and_swipe_presence() {
         }
     };
     assert!(tree.set_focus_in(root, background));
-    tree.open_layer(root, lower_layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        lower_layer,
+    ))
+    .unwrap();
     tree.set_animation(lower, Some(animation(0, 1)));
     scrim(&tree, 0.0, 0.0);
     let _ = tree.tick_animations(0.5);
@@ -2758,7 +2844,11 @@ fn modal_scrim_follows_entrance_exit_and_swipe_presence() {
     let _ = tree.tick_animations(0.5);
     scrim(&tree, 0.25, 4.0);
 
-    tree.open_layer(root, upper_layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        upper_layer,
+    ))
+    .unwrap();
     tree.set_animation(upper, Some(animation(0, 1)));
     scrim(&tree, 0.25, 4.0);
     let _ = tree.tick_animations(0.5);
@@ -2793,7 +2883,11 @@ fn modal_scrim_follows_entrance_exit_and_swipe_presence() {
     scrim(&tree, 0.0, 0.0);
 
     tree.set_reduced_motion(true);
-    tree.open_layer(root, lower_layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        lower_layer,
+    ))
+    .unwrap();
     tree.set_animation(lower, Some(animation(0, 1)));
     scrim(&tree, 0.25, 4.0);
     assert!(tree.retire_layer(lower));

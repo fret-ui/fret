@@ -34,16 +34,25 @@ fn world_scope_contains_parked_branches_and_reconciles_reparenting() {
         .unwrap();
     tree.park_layer(parked).unwrap();
     assert_eq!(
-        tree.open_layer(screen, Layer::new(nested, LayerKind::Tooltip)),
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            screen,
+            Layer::new(nested, LayerKind::Tooltip)
+        )),
         Err(TreeError::InvalidLayer),
     );
     assert_eq!(
-        tree.open_layer(parked, Layer::new(tooltip, LayerKind::Tooltip)),
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            parked,
+            Layer::new(tooltip, LayerKind::Tooltip)
+        )),
         Err(TreeError::InvalidLayer),
     );
     let detached = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(screen, Layer::new(detached, LayerKind::Tooltip))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        screen,
+        Layer::new(detached, LayerKind::Tooltip),
+    ))
+    .unwrap();
     tree.append_child(world, detached).unwrap();
     assert!(
         tree.surface_layers(screen)
@@ -59,19 +68,31 @@ fn world_scope_contains_parked_branches_and_reconciles_reparenting() {
         .unwrap();
     assert!(tree.set_next_layer_command_context(tooltip, Arc::new(context)));
     assert_eq!(
-        tree.open_layer(screen, Layer::new(tooltip, LayerKind::Tooltip)),
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            screen,
+            Layer::new(tooltip, LayerKind::Tooltip)
+        )),
         Err(TreeError::InvalidLayer),
     );
-    tree.open_layer(world, Layer::new(tooltip, LayerKind::Tooltip))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        world,
+        Layer::new(tooltip, LayerKind::Tooltip),
+    ))
+    .unwrap();
     assert!(tree.close_layer(tooltip));
 
     let anchored =
         Layer::new(tooltip, LayerKind::Tooltip).with(|layer| layer.anchor = Some(opener));
-    tree.open_layer(screen, anchored).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        screen, anchored,
+    ))
+    .unwrap();
     tree.append_child(world, opener).unwrap();
     assert_eq!(tree.layer_surface(tooltip), None);
-    tree.open_layer(world, anchored).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        world, anchored,
+    ))
+    .unwrap();
 
     tree.append_child(screen, world).unwrap();
     assert_eq!(tree.layer_surface(tooltip), None);
@@ -121,8 +142,16 @@ fn world_menu_clips_paint_and_input_to_its_own_viewport() {
             ..Default::default()
         });
     });
-    assert_eq!(tree.open_layer(screen, layer), Err(TreeError::InvalidLayer));
-    tree.open_layer(panel, layer).unwrap();
+    assert_eq!(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            screen, layer
+        )),
+        Err(TreeError::InvalidLayer)
+    );
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        panel, layer,
+    ))
+    .unwrap();
     tree.layout(
         LayoutPass::new(ViewportMetrics::new([300.0, 200.0])).for_root(screen, RootSizing::Surface),
     );
@@ -199,8 +228,15 @@ fn a_parked_root_can_switch_between_overlay_and_portal_presentations() {
     assert!(!tree.scope_record(parked).unwrap().active);
 
     let layer = Layer::new(popup, LayerKind::Popover).with(|layer| layer.anchor = Some(opener));
-    tree.open_portal(host, layer, Some(opener), None, SeatId::PRIMARY)
-        .unwrap();
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_panel(
+            host,
+            layer,
+            tree.capture_presentation_seat(SeatId::PRIMARY),
+        )
+        .with_source(fret_core::behaviors::PresentationSource::Anchor(opener)),
+    )
+    .unwrap();
     let portal_scope = tree.nearest_scope(popup).unwrap();
     assert_eq!(
         tree.scope_record(portal_scope).unwrap().kind,
@@ -210,7 +246,10 @@ fn a_parked_root_can_switch_between_overlay_and_portal_presentations() {
     let portal_hop = tree.popup_hop_credential(surface, popup).unwrap();
 
     assert!(tree.close_layer(popup));
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     let overlay_scope = tree.nearest_scope(popup).unwrap();
     assert_eq!(
         tree.scope_record(overlay_scope).unwrap().kind,

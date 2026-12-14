@@ -11,17 +11,16 @@ use fret_data::{
     schema::{ControlAttachErrorKind, PartRole, PartSpec},
 };
 
-fn compile(source: &str) -> FretBundle {
-    FretBundle::compile_single_module(source).unwrap_or_else(|error| panic!("{error:#?}"))
-}
-
 fn mount(
     source: &str,
     tree: &mut UiTree,
     store: &mut DataStore,
     options: BundleMountOptions<'_>,
 ) -> MountedBundle {
-    compile(source).mount("Main", tree, store, options).unwrap()
+    FretBundle::compile_single_module_with_tags(source, options.tags)
+        .unwrap_or_else(|error| panic!("{error:#?}"))
+        .mount("Main", tree, store, options)
+        .unwrap()
 }
 
 #[test]

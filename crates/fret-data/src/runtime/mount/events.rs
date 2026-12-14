@@ -923,6 +923,161 @@ impl MountedBundle {
             || self.has_token_readbacks()
     }
 
+    pub(super) fn event_site_container_axes(&self, site: &Site) -> u8 {
+        struct Walker<'a> {
+            mount: &'a MountedBundle,
+            steps: usize,
+            axes: u8,
+        }
+
+        impl Walker<'_> {
+            fn visit(&mut self) -> bool {
+                self.steps += 1;
+                self.steps <= MAX_OPERATIONS
+            }
+
+            fn dag(&mut self, dag: u32) {
+                if dag != rom::NO_REF {
+                    self.axes |= super::queries::container_axes(&self.mount.bundle, dag);
+                }
+            }
+
+            fn component_event_name<'a>(&'a self, frame: usize, name: &'a str) -> Option<&'a str> {
+                let owner = self
+                    .mount
+                    .rom
+                    .owners
+                    .get(&self.mount.instances.get(frame)?.owner)?;
+                owner
+                    .children(0)
+                    .filter(|(_, item)| item.tag == rom::COMPONENT_BODY)
+                    .flat_map(|(body, _)| owner.children(body))
+                    .any(|(_, item)| {
+                        item.tag == rom::EVENT
+                            && self.mount.bundle.string(item.symbol) == Some(name)
+                    })
+                    .then_some(name)
+            }
+
+            fn forwarded_handler(&self, frame: usize, name: &str) -> Option<(usize, usize)> {
+                let (caller, call) = self.mount.instances.get(frame)?.caller?;
+                let owner = self
+                    .mount
+                    .rom
+                    .owners
+                    .get(&self.mount.instances.get(caller)?.owner)?;
+                let (handler, _) = owner
+                    .children(call)
+                    .filter(|(_, record)| record.tag == rom::NODE_BODY)
+                    .flat_map(|(body, _)| owner.children(body))
+                    .find(|(_, record)| {
+                        record.tag == rom::ON
+                            && self.mount.bundle.string(record.symbol) == Some(name)
+                    })?;
+                Some((caller, handler))
+            }
+
+            fn block(&mut self, frame: usize, block: usize, depth: usize) {
+                if depth > MAX_DEPTH || self.axes == 0b11 {
+                    return;
+                }
+                let Some(owner) = self
+                    .mount
+                    .instances
+                    .get(frame)
+                    .and_then(|instance| self.mount.rom.owners.get(&instance.owner))
+                else {
+                    return;
+                };
+                for (child, record) in owner.children(block) {
+                    if !self.visit() || self.axes == 0b11 {
+                        return;
+                    }
+                    match record.tag {
+                        rom::SET => {
+                            for &dag in owner.payload(record) {
+                                self.dag(dag);
+                            }
+                        }
+                        rom::EMIT if record.flags == 1 => {
+                            for &dag in owner.payload(record) {
+                                self.dag(dag);
+                            }
+                        }
+                        rom::EMIT => {
+                            let (args, tail) = owner.payload(record).as_chunks::<3>();
+                            if tail.is_empty() {
+                                for &[dag, _, _] in args {
+                                    self.dag(dag);
+                                }
+                            }
+                            if let Some(name) = self.mount.bundle.string(record.symbol)
+                                && let Some(event) = self.component_event_name(frame, name)
+                                && let Some((caller, handler)) =
+                                    self.forwarded_handler(frame, event)
+                            {
+                                self.block(caller, handler, depth + 1);
+                            }
+                        }
+                        rom::HANDLER | rom::ELSE_HANDLER => self.block(frame, child, depth + 1),
+                        rom::IF_HANDLER => {
+                            if let &[dag, yes, no] = owner.payload(record) {
+                                self.dag(dag);
+                                if yes != rom::NO_REF {
+                                    self.block(frame, yes as usize, depth + 1);
+                                }
+                                if no != rom::NO_REF {
+                                    self.block(frame, no as usize, depth + 1);
+                                }
+                            }
+                        }
+                        rom::MATCH_HANDLER => {
+                            if let &[dag, _, _] = owner.payload(record) {
+                                self.dag(dag);
+                                for (arm, arm_record) in owner.children(child) {
+                                    if !self.visit() || self.axes == 0b11 {
+                                        return;
+                                    }
+                                    if arm_record.tag != rom::HANDLER_ARM {
+                                        continue;
+                                    }
+                                    if let Some(&arm_dag) = owner.payload(arm_record).first() {
+                                        self.dag(arm_dag);
+                                    }
+                                    self.block(frame, arm, depth + 1);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        let Some(owner) = self
+            .instances
+            .get(site.frame)
+            .and_then(|instance| self.rom.owners.get(&instance.owner))
+        else {
+            return 0;
+        };
+        let mut walker = Walker {
+            mount: self,
+            steps: 0,
+            axes: 0,
+        };
+        for (handler, _) in owner
+            .children(site.body)
+            .filter(|(_, record)| record.tag == rom::ON)
+        {
+            walker.block(site.frame, handler, 0);
+            if walker.axes == 0b11 {
+                break;
+            }
+        }
+        walker.axes
+    }
+
     fn link_handlers(
         &self,
         sites: &mut BTreeMap<usize, Vec<Handler>>,
@@ -2772,6 +2927,53 @@ export component Main() {
                 "{actions:?}"
             );
         }
+    }
+
+    #[test]
+    fn unrelated_event_handler_in_parked_layer_ignores_sibling_container_queries() {
+        let source = r#"@fret(1)
+action report(Int) = "report"
+export component Main() {
+    state tick: Int = 0
+    col &host(w: 100vw, h: 200px) @container(axis: .inline) {
+        frame &sized(w: 10px, h: 10px) {
+            when container.w > 100px { w: 40px }
+        }
+        button &panel(w: 20px, h: 20px) {
+            on click => emit report(tick)
+        }
+    }
+}
+"#;
+        let bundle = crate::runtime::FretBundle::compile_single_module(source).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                crate::runtime::BundleMountOptions {
+                    actions: &["report"],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let panel = mount.named_node("panel").unwrap();
+        let panel_index = mount.node_index(panel).unwrap();
+        assert_eq!(mount.queries.hosts(panel_index), [None, None]);
+        tree.park_layer(panel).unwrap();
+        mount
+            .reload(
+                &bundle,
+                "Main",
+                &mut tree,
+                &mut store,
+                crate::runtime::BundleMountOptions {
+                    actions: &["report"],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
     }
 
     #[test]

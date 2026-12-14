@@ -67,6 +67,108 @@ mod native {
         rev
     }
 
+    #[cfg(feature = "hot-reload")]
+    #[test]
+    fn live_blueprint_adopts_and_recovers_a_manifest_on_disk() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        fs::create_dir(root.join("src")).unwrap();
+        for (file, text) in [
+            ("main", "Standalone"),
+            ("first", "First"),
+            ("second", "Second"),
+        ] {
+            fs::write(
+                root.join(format!("src/{file}.fret")),
+                format!("@fret(1)\nexport component Main() {{ text &label({text:?}) }}"),
+            )
+            .unwrap();
+        }
+        let (mut assets, wake) = watched(root);
+        let uri = AssetUri::new("src/main.fret").unwrap();
+        let manifest = AssetUri::new("fret.toml").unwrap();
+        let directory = fret_data::asset::AssetDirectory::of(&manifest).unwrap();
+        let LoadOutcome::Ready(blueprint) = load_blueprint(&mut assets, &uri).unwrap() else {
+            panic!("expected the standalone source");
+        };
+        let mut live = LiveBlueprint::new(uri, &blueprint);
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mount = mount_blueprint(&mut tree, &mut store, blueprint, "Main", None).unwrap();
+        let surface = mount.root();
+        let label = mount.named_node("label").unwrap();
+        assert_eq!(tree.text_content(label).unwrap().as_str(), "Standalone");
+        assert!(live.watches_directory(&directory));
+        assert_eq!(assets.revision(manifest.as_str()), None);
+        let write_manifest = |file: &str| {
+            fs::write(root.join("fret.toml"), format!(
+                "[package]\nname = 'test'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/{file}.fret'\n"
+            )).unwrap();
+        };
+        let wait_for_directory = |assets: &mut FsAssetProvider, live: &LiveBlueprint| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let changes = assets.poll_changes();
+                assert!(changes.errors.is_empty(), "{:?}", changes.errors);
+                if changes
+                    .directories
+                    .iter()
+                    .any(|entry| live.watches_directory(entry))
+                {
+                    break;
+                }
+                wake.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap();
+            }
+        };
+        write_manifest("first");
+        wait_for_directory(&mut assets, &live);
+        assert_eq!(
+            live.reload(&mut assets, &mut tree, surface, &mut store, &mut mount)
+                .unwrap(),
+            ReloadOutcome::Applied
+        );
+        assert_eq!(tree.text_content(label).unwrap().as_str(), "First");
+        assert!(live.watches(&manifest));
+
+        write_manifest("second");
+        wait_for(&mut assets, &wake, &[manifest.as_str()]);
+        assert_eq!(
+            live.reload(&mut assets, &mut tree, surface, &mut store, &mut mount)
+                .unwrap(),
+            ReloadOutcome::Applied
+        );
+        assert_eq!(tree.text_content(label).unwrap().as_str(), "Second");
+
+        fs::remove_file(root.join("fret.toml")).unwrap();
+        wait_for_directory(&mut assets, &live);
+        let error = live
+            .reload(&mut assets, &mut tree, surface, &mut store, &mut mount)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("active package manifest `fret.toml` is unavailable")
+        );
+        let banner = tree.layers().paint_order().next().unwrap().root;
+        assert!(
+            tree.text_content(banner)
+                .unwrap()
+                .as_str()
+                .starts_with("Hot reload failed")
+        );
+        assert_eq!(tree.text_content(label).unwrap().as_str(), "Second");
+
+        write_manifest("first");
+        wait_for_directory(&mut assets, &live);
+        assert_eq!(
+            live.reload(&mut assets, &mut tree, surface, &mut store, &mut mount)
+                .unwrap(),
+            ReloadOutcome::Applied
+        );
+        assert!(!tree.layers().contains(banner));
+        assert_eq!(tree.text_content(label).unwrap().as_str(), "First");
+    }
+
     #[test]
     fn reload_forwards_provider_schemes_for_sources_and_relative_imports() {
         let root_uri = AssetUri::new("catalog://ui/main.fret").unwrap();

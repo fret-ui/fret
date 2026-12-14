@@ -29,7 +29,7 @@ impl MaterialLayoutDigest {
     /// requiredness belong to the tag descriptor, while reflection order is immaterial.
     pub fn from_uniforms(uniforms: &[UniformDescriptor]) -> Result<Self, DescriptorError> {
         let mut layout =
-            TagSpec::new("material_layout", &[]).descriptor("fret", 1, "material_layout");
+            TagSpec::new("material_layout", &[]).try_descriptor("fret", 1, "material_layout")?;
         layout.properties.clear();
         layout.forward_groups.clear();
         layout.material_uniforms.extend_from_slice(uniforms);
@@ -41,7 +41,7 @@ impl MaterialLayoutDigest {
         layout
             .material_uniforms
             .sort_unstable_by_key(|uniform| uniform.offset);
-        Ok(Self(layout.digest().into()))
+        Ok(Self(layout.try_digest()?.into()))
     }
 
     /// Returns the canonical material registration key.

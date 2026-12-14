@@ -907,7 +907,10 @@ impl UiTree {
         }
         let _ = self.style_mut(spec.content, |style| style.display = provider.display);
         if self
-            .open_layer_for_seat(root, provider.layer(anchor), seat)
+            .open_presentation(
+                crate::behaviors::OpenPresentation::surface(root, provider.layer(anchor))
+                    .with_seat(self.capture_presentation_seat(seat)),
+            )
             .is_err()
         {
             let _ = self.style_mut(spec.content, |style| style.display = display);

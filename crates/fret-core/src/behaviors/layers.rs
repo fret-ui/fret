@@ -465,7 +465,7 @@ impl LayerStack {
     }
 
     pub(crate) fn is_placement_hidden(&self, root: NodeId) -> bool {
-        self.open_layer(root).is_some_and(|entry| {
+        self.entry(root).is_some_and(|entry| {
             entry.placement == PlacementStatus::Hidden
                 || entry.layer.kind != LayerKind::Modal
                     && entry.placement == PlacementStatus::Unprojectable
@@ -475,16 +475,16 @@ impl LayerStack {
     accessors! {
         pub(crate) fn len(&self) -> usize = self.open.len();
         pub(super) fn entries(&self) -> impl Iterator<Item = &OpenLayer> + '_ = self.open.iter();
-        pub(super) fn open_layer(&self, root: NodeId) -> Option<&OpenLayer> = self.open.get(self.open_index(root)?);
+        pub(super) fn entry(&self, root: NodeId) -> Option<&OpenLayer> = self.open.get(self.open_index(root)?);
         pub(super) fn return_target(&self, tree: &UiTree, root: NodeId, seat: SeatId) -> Option<NodeId> =
-            self.open_layer(root)?.return_focus.iter().find(|focus| focus.seat == seat)?.live_target(tree);
+            self.entry(root)?.return_focus.iter().find(|focus| focus.seat == seat)?.live_target(tree);
         pub(super) fn open_layer_mut(&mut self, root: NodeId) -> Option<&mut OpenLayer> = {
             let index = self.open_index(root)?;
             self.open.get_mut(index)
         };
-        pub(crate) fn layer(&self, root: NodeId) -> Option<Layer> = self.open_layer(root).map(|entry| entry.layer);
+        pub(crate) fn layer(&self, root: NodeId) -> Option<Layer> = self.entry(root).map(|entry| entry.layer);
         pub(crate) fn menu_group(&self, root: NodeId) -> Option<NodeId> = {
-            let entry = self.open_layer(root)?;
+            let entry = self.entry(root)?;
             (entry.layer.kind == LayerKind::Menu).then_some(entry.menu_group)
         };
         pub(crate) fn is_menu_anchor(&self, menu: NodeId, id: NodeId) -> bool = self.menu_group(menu).is_some_and(|group| {
@@ -509,7 +509,7 @@ impl LayerStack {
         pub(crate) fn separates_layout(&self, root: NodeId) -> bool =
             self.is_closed(root) || self.is_positioned(root);
         pub(crate) fn is_positioned(&self, root: NodeId) -> bool = self.portals.contains_key(&root)
-            || self.open_layer(root).is_some_and(|entry| entry.layer.position().is_some() || entry.floating.is_some());
+            || self.entry(root).is_some_and(|entry| entry.layer.position().is_some() || entry.floating.is_some());
         pub(super) fn entry_is_positioned(&self, entry: &OpenLayer) -> bool =
             entry.floating.is_some() || entry.layer.position().is_some() || self.portals.contains_key(&entry.layer.root);
         pub(crate) fn overlay_panel(&self, root: NodeId) -> Option<NodeId> = {
@@ -694,10 +694,10 @@ impl UiTree {
         pub fn layer_surface(&self, root: NodeId) -> Option<NodeId> = self.layers.surface(root);
         /// The seat's command context captured before this layer received focus.
         pub fn layer_command_context(&self, root: NodeId, seat: SeatId) -> Option<&Arc<CommandContext>> =
-            self.layers.open_layer(root)?.command_openings.iter().find(|(owner, _)| *owner == seat).map(|(_, context)| context);
+            self.layers.entry(root)?.command_openings.iter().find(|(owner, _)| *owner == seat).map(|(_, context)| context);
         pub(crate) fn layer_selection_context(&self, source: NodeId, seat: SeatId) -> Option<Arc<CommandContext>> = {
             if self.layers.open.is_empty() { return None; }
-            let entry = self.layers.open_layer(self.routed_root(source))?;
+            let entry = self.layers.entry(self.routed_root(source))?;
             self.layer_command_context(entry.layer.root, entry.command_seat.unwrap_or(seat)).cloned()
         };
         pub(crate) fn is_modal_container(&self, id: NodeId) -> bool =
@@ -817,7 +817,7 @@ impl UiTree {
     /// Retries autofocus after an authored popover's newly revealed bindings have settled.
     /// Only seats still on the opening focus are eligible.
     pub fn settle_popover_autofocus(&mut self, root: NodeId) {
-        let Some(entry) = self.layers.open_layer(root) else {
+        let Some(entry) = self.layers.entry(root) else {
             return;
         };
         let surface = entry.surface;
@@ -940,7 +940,7 @@ impl UiTree {
 
     fn layer_exit_editing(&self, root: NodeId) -> LayerClose {
         self.layers
-            .open_layer(root)
+            .entry(root)
             .map_or(LayerClose::Cancel, |entry| entry.exit_editing)
     }
 
@@ -1240,7 +1240,7 @@ impl UiTree {
             })
             .collect();
         for (seat, node, root) in focused {
-            let Some(entry) = self.layers.open_layer(root) else {
+            let Some(entry) = self.layers.entry(root) else {
                 continue;
             };
             let surface = entry.surface;
@@ -1363,7 +1363,7 @@ impl UiTree {
     }
 
     fn retire_layer_authority(&mut self, root: NodeId, recoveries: &mut LayerRecoveries) {
-        let Some(entry) = self.layers.open_layer(root) else {
+        let Some(entry) = self.layers.entry(root) else {
             return;
         };
         let surface = entry.surface;
@@ -1563,7 +1563,7 @@ impl UiTree {
     /// Reports whether an unresolved dismissal attempt is currently pending for `root`.
     pub fn has_pending_dismiss_attempt(&self, root: NodeId) -> bool {
         self.layers
-            .open_layer(root)
+            .entry(root)
             .and_then(|entry| entry.dismiss_attempt)
             .is_some_and(|attempt| self.is_current_dismiss_attempt(attempt))
     }
@@ -1662,7 +1662,7 @@ impl UiTree {
     fn revalidate_layer_dismissal(&mut self, root: NodeId) {
         if self
             .layers
-            .open_layer(root)
+            .entry(root)
             .and_then(|entry| entry.dismiss_attempt)
             .is_some_and(|attempt| !self.is_current_dismiss_attempt(attempt))
         {
@@ -1688,7 +1688,7 @@ impl UiTree {
             }
             if self
                 .layers
-                .open_layer(attempt.root)
+                .entry(attempt.root)
                 .is_some_and(|entry| entry.dismiss_attempt == Some(attempt))
             {
                 self.revoke_layer_dismissal(attempt.root, crate::tree::next_identity());
@@ -1705,7 +1705,7 @@ impl UiTree {
             return None;
         }
         self.layers
-            .open_layer(root)
+            .entry(root)
             .map(|entry| entry.dismissal_revision)
     }
 
@@ -1742,7 +1742,7 @@ impl UiTree {
 
     /// Checks that a dismissal receipt still belongs to the live opening and its current policy.
     pub fn is_current_dismiss_attempt(&self, attempt: DismissAttempt) -> bool {
-        self.layers.open_layer(attempt.root).is_some_and(|entry| {
+        self.layers.entry(attempt.root).is_some_and(|entry| {
             let layer = entry.layer;
             entry.dismiss_attempt == Some(attempt)
                 && entry.dismissal_revision == attempt.revision
@@ -1766,7 +1766,7 @@ impl UiTree {
 
     pub(crate) fn layer_reference_visibility(&self, root: NodeId) -> ReferenceVisibilityPolicy {
         self.layers
-            .open_layer(root)
+            .entry(root)
             .map_or(ReferenceVisibilityPolicy::Keep, |entry| {
                 entry
                     .layer
@@ -1861,7 +1861,7 @@ impl UiTree {
             .collect();
         for target in targets {
             let _ = self.trigger_for_seat(target.root, &EventKind::Dismiss, source, seat);
-            let binding = self.layers.open_layer(target.root).and_then(|entry| {
+            let binding = self.layers.entry(target.root).and_then(|entry| {
                 let bindings = entry.dismiss_open_bindings;
                 if port_settled
                     && target.root == layer.root
@@ -2128,7 +2128,7 @@ impl UiTree {
         root: NodeId,
         measuring: bool,
     ) -> bool {
-        let Some(entry) = self.layers.open_layer(root) else {
+        let Some(entry) = self.layers.entry(root) else {
             return false;
         };
         if self.layer_reference_visibility(root) != ReferenceVisibilityPolicy::Retire
@@ -2542,20 +2542,23 @@ mod tests {
                 .map(|index| {
                     let root = tree.spawn(NodeKind::Box, style.clone());
                     let anchor = if index == 0 { moving } else { still };
-                    tree.open_layer(
+                    tree.open_presentation(crate::behaviors::OpenPresentation::surface(
                         surface,
                         Layer::new(root, LayerKind::Persistent).with(|layer| {
                             layer.placement_target = Some(PlacementTarget::Anchor(anchor));
                         }),
-                    )
+                    ))
                     .unwrap();
                     root
                 })
                 .collect();
             // Inserting and removing a lower paint rank shifts every persistent layer.
             let front = tree.spawn(NodeKind::Box, style);
-            tree.open_layer(surface, Layer::new(front, LayerKind::Popover))
-                .unwrap();
+            tree.open_presentation(crate::behaviors::OpenPresentation::surface(
+                surface,
+                Layer::new(front, LayerKind::Popover),
+            ))
+            .unwrap();
             assert_eq!(tree.layers.open_index(front), Some(0));
             assert_eq!(tree.layers.open_index(popups[0]), Some(1));
             assert!(tree.retire_layer(front));

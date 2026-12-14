@@ -38,7 +38,7 @@ export component Main() {
     }
 }
 "#;
-    let blueprint = parse_blueprint(source).unwrap();
+    let blueprint = fret_data::blueprint::parse_blueprint_with_tags(source, &[TAG]).unwrap();
     for (metadata, field) in [
         (
             ControlMetadata {

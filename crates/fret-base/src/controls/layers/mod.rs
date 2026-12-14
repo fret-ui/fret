@@ -68,8 +68,10 @@ const ATTRS: &[&str] = &[
     "data-instant",
 ];
 const PROPERTIES: &[PropSpec] = &[
-    OPEN.value_properties()[0],
-    OPEN.value_properties()[1],
+    OPEN.value_and_default_properties()
+        .expect("port declares a default")[0],
+    OPEN.value_and_default_properties()
+        .expect("port declares a default")[1],
     PropSpec::new("side", PropType::Enum(&["top", "right", "bottom", "left"])),
     PropSpec::new("align", PropType::Enum(&["start", "center", "end"])),
     PropSpec::new("placement-gap", PropType::Scalar),

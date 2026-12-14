@@ -16,8 +16,8 @@ use fret_core::{
 };
 use fret_data::{
     DataStore,
+    blueprint::parse_blueprint_with_tags,
     frame::{SurfaceFrame, SurfaceFrameInput},
-    parse_blueprint,
     patch::MountOptions,
 };
 use fret_game::{
@@ -91,8 +91,17 @@ fn world_panel_keeps_portal_paint_and_input_local_and_yields_to_nearer_scene_dep
             ..Placement::default()
         });
     });
-    tree.open_portal(host, layer, None, Some(&anchor.hit()), SeatId::PRIMARY)
-        .expect("open popover in the world panel");
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_panel(
+            host,
+            layer,
+            tree.capture_presentation_seat(SeatId::PRIMARY),
+        )
+        .with_source(fret_core::behaviors::PresentationSource::DomainHit(
+            &anchor.hit(),
+        )),
+    )
+    .expect("open popover in the world panel");
     tree.layout(world_layout());
 
     assert_eq!(tree.layer_surface(popup), Some(world));
@@ -302,7 +311,7 @@ fn moving_targets_and_damage_slots_at_120hz_keep_layout_and_work_bounded() {
     const WARMUP: u64 = 8;
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let mut mount = parse_blueprint(&hud_source())
+    let mut mount = parse_blueprint_with_tags(&hud_source(), GAME_TAGS)
         .expect("parse procedural HUD")
         .compile(GAME_TAGS)
         .expect("compile game tags")

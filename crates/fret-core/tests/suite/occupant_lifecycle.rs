@@ -28,10 +28,10 @@ fn retiring_an_opener_closes_its_popup_chain_and_recovers_focus() {
     }
     tree.set_focus(Some(outside));
     for (panel, anchor) in [(popup, opener), (nested, nested_opener)] {
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             Layer::new(panel, LayerKind::Popover).with(|layer| layer.anchor = Some(anchor)),
-        )
+        ))
         .unwrap();
     }
     tree.set_focus(Some(nested));
@@ -96,8 +96,11 @@ fn mount_local_modal_revokes_blocked_gestures_without_cancelling_a_sibling_mount
         (key, id, candidate)
     });
 
-    tree.open_layer(surface, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
     assert_eq!(
         tree.gesture_arena()
             .candidate_state(left_id, left_candidate),

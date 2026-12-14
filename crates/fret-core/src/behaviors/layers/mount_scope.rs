@@ -95,7 +95,7 @@ impl UiTree {
     }
 
     fn adopt_dismiss_open_bindings(&mut self, layer: NodeId, mount: NodeId) {
-        let Some(entry) = self.layers.open_layer(layer) else {
+        let Some(entry) = self.layers.entry(layer) else {
             return;
         };
         let adopt = |binding: Option<DismissOpenBinding>| {

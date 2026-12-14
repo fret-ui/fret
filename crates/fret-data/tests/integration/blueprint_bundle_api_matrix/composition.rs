@@ -261,7 +261,8 @@ export component Main() {
             .register(
                 TagSpec::new("radio_group", &[])
                     .with_parts(parts)
-                    .descriptor("audit", 1, "radio_group"),
+                    .try_descriptor("audit", 1, "radio_group")
+                    .unwrap(),
             )
             .unwrap();
         catalog

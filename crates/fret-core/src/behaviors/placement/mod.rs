@@ -301,7 +301,7 @@ pub fn compute_placement(
 impl UiTree {
     /// Returns the last settled placement on the layer's owning surface.
     pub fn layer_placement(&self, root: NodeId) -> Option<PlacedLayer> {
-        match self.layers.open_layer(root)?.placement {
+        match self.layers.entry(root)?.placement {
             PlacementStatus::Placed(placed) => Some(placed),
             _ => None,
         }
@@ -336,7 +336,7 @@ impl UiTree {
     /// Returns the current geometry state of a live presentation.
     pub fn placement_status(&self, root: NodeId) -> Option<PlacementStatus> {
         self.opening_id(root)?;
-        let entry = self.layers.open_layer(root)?;
+        let entry = self.layers.entry(root)?;
         if self.layers.is_positioned(root) {
             return Some(entry.placement);
         }
@@ -375,7 +375,7 @@ impl UiTree {
     }
 
     pub(crate) fn placement_measurement(&self, root: NodeId) -> Option<PlacementMeasurement> {
-        self.layers.open_layer(root)?.measurement
+        self.layers.entry(root)?.measurement
     }
 
     pub(crate) fn record_layer_measurement(
@@ -401,7 +401,7 @@ impl UiTree {
     }
 
     pub(crate) fn retain_detached_placement(&self, root: NodeId) -> bool {
-        self.layers.open_layer(root).is_some_and(|entry| {
+        self.layers.entry(root).is_some_and(|entry| {
             entry.floating.is_none()
                 && self.portal_parent(root).is_none()
                 && !entry.layer.hide_when_detached
@@ -413,7 +413,7 @@ impl UiTree {
     }
 
     pub(crate) fn layer_geometry(&self, root: NodeId) -> Option<LayerGeometry> {
-        let entry = self.layers.open_layer(root)?;
+        let entry = self.layers.entry(root)?;
         let surface = entry.surface;
         let layer = entry.layer;
         let dependencies = self
@@ -736,7 +736,7 @@ impl UiTree {
 
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn stored_placement_status(&self, root: NodeId) -> Option<PlacementStatus> {
-        Some(self.layers.open_layer(root)?.placement)
+        Some(self.layers.entry(root)?.placement)
     }
 
     #[cfg(any(test, feature = "test-support"))]

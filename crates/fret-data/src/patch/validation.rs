@@ -18,6 +18,18 @@ pub(super) fn validate_control_descriptors(tags: &[TagSpec]) -> Parsed<()> {
                 format!("conflicting descriptors for tag `{}`", tag.tag),
             );
         }
+        for part in tag.parts() {
+            crate::schema::descriptor::part_counts(part)
+                .map_err(|error| invalid(Span::default(), error.to_string()))?;
+        }
+        let authoring = tag
+            .try_authoring_descriptor()
+            .map_err(|error| invalid(Span::default(), error.to_string()))?;
+        if let Some(descriptor) = &authoring {
+            descriptor
+                .try_canonical_json()
+                .map_err(|error| invalid(Span::default(), error.to_string()))?;
+        }
         if !tag.property_coercions.is_empty()
             || !tag.port_domains.is_empty()
             || !tag.template_ref_props.is_empty()
@@ -26,9 +38,12 @@ pub(super) fn validate_control_descriptors(tags: &[TagSpec]) -> Parsed<()> {
             || tag.root_part.is_some()
             || tag.adapters.is_some()
         {
-            let descriptor = tag
-                .authoring_descriptor()
-                .unwrap_or_else(|| tag.descriptor("fret", 1, tag.tag));
+            let descriptor = match authoring {
+                Some(descriptor) => descriptor,
+                None => tag
+                    .try_descriptor("fret", 1, tag.tag)
+                    .map_err(|error| invalid(Span::default(), error.to_string()))?,
+            };
             crate::schema::validate_descriptor(&descriptor)
                 .map_err(|error| invalid(Span::default(), error.to_string()))?;
         }

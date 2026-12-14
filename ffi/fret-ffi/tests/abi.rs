@@ -70,6 +70,8 @@ int main(void) {
         scale
     );
     layout!(FretNameList, names, count);
+    layout!(FretAssetInputRoles, chain, roles, count);
+    layout!(FretInputRole, name, seat);
     layout!(
         FretAssetDesc,
         next_in_chain,

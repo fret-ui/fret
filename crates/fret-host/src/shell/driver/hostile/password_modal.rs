@@ -69,10 +69,10 @@ export component Main() {
         ["panel", "field", "password", "sibling", "public", "error"]
             .map(|key| ui.tree.find_by_key(ui.root, key).unwrap());
     ui.tree
-        .open_layer(
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
             ui.root,
             Layer::new(panel, LayerKind::Modal).with(|layer| layer.dismiss_on_escape = true),
-        )
+        ))
         .unwrap();
     ui.layout(SURFACE, &mut text).unwrap();
     assert!(ui.tree.set_focus_in(ui.root, password));

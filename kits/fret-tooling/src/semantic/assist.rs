@@ -1033,7 +1033,7 @@ pub(crate) fn member_detail(tag: &TagDescriptor, site: &DescriptorSite) -> Optio
             tag.key,
             tag.contract,
             tag.focus.owner,
-            tag.digest()
+            tag.try_digest().unwrap_or_else(|error| error.to_string())
         )),
         D::Property => canonical_descriptor_property(tag, &site.name).map(|prop| {
             let mut text = format!(

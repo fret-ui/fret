@@ -1,10 +1,5 @@
 //! Binding subscriptions, layout feedback, and structural readers.
 
-#![cfg_attr(
-    not(test),
-    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
-)]
-
 use super::*;
 
 new_key_type! { pub(super) struct BindingId; }

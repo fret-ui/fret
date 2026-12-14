@@ -208,7 +208,7 @@ export component Main() {{
 
     let tags = standard_tags();
     let mut ui = FretTester::mount(
-        parse_blueprint(&make_source(0)).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(&make_source(0), &tags).unwrap(),
         "Main",
         (400.0, 260.0),
         &tags,

@@ -66,10 +66,10 @@ fn pointer_traps_follow_the_device_seat_and_modal_shields_apply_to_both() {
     }
 
     let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(modal, LayerKind::Modal).with(|layer| layer.dismiss_on_backdrop = false),
-    )
+    ))
     .unwrap();
     for device in devices {
         click(&mut tree, device);
@@ -587,8 +587,11 @@ fn modal_return_focus_skips_a_forwarded_target_in_the_recycle_batch() {
     let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
     let inside = child(&mut tree, modal, 20.0);
     assert!(tree.set_focus_for_seat(root, P2, wrapper));
-    tree.open_layer(root, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
     assert_eq!(tree.focused_for_seat(P2), Some(inside));
     tree.set_forward_focus(wrapper, Some(NavTarget::Node(recycled)));
 
@@ -811,13 +814,19 @@ fn modal_stack_restores_each_seat_and_removal_recovers_only_the_affected_focus()
     let lower = tree.spawn(NodeKind::Box, NodeStyle::default());
     let c = child(&mut tree, lower, 0.0);
     let d = child(&mut tree, lower, 20.0);
-    tree.open_layer(root, Layer::new(lower, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(lower, LayerKind::Modal),
+    ))
+    .unwrap();
     assert_eq!(tree.focused(), Some(c));
     assert!(tree.set_focus_for_seat(root, P2, d));
     let upper = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(root, Layer::new(upper, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(upper, LayerKind::Modal),
+    ))
+    .unwrap();
     assert_eq!(
         tree.focused_seats().collect::<Vec<_>>(),
         [(P1, upper), (P2, upper)]
@@ -860,8 +869,11 @@ fn opening_an_outer_modal_moves_focus_from_a_subsurface() {
     let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
     let inside = child(&mut tree, modal, 40.0);
     assert!(tree.set_focus_for_seat(sub, P2, item));
-    tree.open_layer(root, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
     assert_eq!(tree.focused_for_seat(P2), Some(inside));
     assert_eq!(
         tree.dispatch(root, confirm(P2), Default::default()).target,
@@ -891,7 +903,7 @@ fn focus_scope_branch_admits_pointer_and_focus_then_retires_with_its_opening() {
     for item in [modal_item, portal_item] {
         tree.set_control_activation(item, true);
     }
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         Layer::new(modal, LayerKind::Modal).with(|layer| {
             layer.initial_focus = Some(modal_item);
@@ -900,7 +912,7 @@ fn focus_scope_branch_admits_pointer_and_focus_then_retires_with_its_opening() {
             layer.managed_dismissal = true;
             layer.outside_press = OutsidePressPolicy::Sloppy;
         }),
-    )
+    ))
     .unwrap();
     let overlay = Layer::new(branch, LayerKind::HoverCard).with(|layer| {
         layer.dismiss_on_backdrop = true;
@@ -908,7 +920,10 @@ fn focus_scope_branch_admits_pointer_and_focus_then_retires_with_its_opening() {
         layer.managed_dismissal = true;
         layer.outside_press = OutsidePressPolicy::Sloppy;
     });
-    tree.open_layer(surface, overlay).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, overlay,
+    ))
+    .unwrap();
     assert!(!tree.can_interact_in(surface, portal_item, Interaction::Focus));
     assert!(tree.set_focus_scope_branch(modal, branch, true));
     let record = tree.scope_tree().presentation_scope(modal).unwrap();
@@ -936,7 +951,10 @@ fn focus_scope_branch_admits_pointer_and_focus_then_retires_with_its_opening() {
         (branch, DismissReason::PointerDownOutside)
     );
     assert!(tree.resolve_dismiss_attempt(pointer_outside, true));
-    tree.open_layer(surface, overlay).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, overlay,
+    ))
+    .unwrap();
     assert!(!tree.can_interact_in(surface, portal_item, Interaction::Focus));
     assert!(tree.layers().contains(modal));
 }
@@ -1253,16 +1271,16 @@ fn nested_popover_pending_outside_press_shields_ancestor_layer_from_blur_dismiss
         .unwrap();
     let child_btn = child(&mut tree, child_pop, 50.0);
 
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(parent_pop, LayerKind::Popover).with(|l| {
             l.dismiss_on_backdrop = true;
             l.managed_dismissal = true;
             l.outside_press = OutsidePressPolicy::Intentional;
         }),
-    )
+    ))
     .unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(child_pop, LayerKind::Popover).with(|l| {
             l.anchor = Some(child_trigger);
@@ -1271,7 +1289,7 @@ fn nested_popover_pending_outside_press_shields_ancestor_layer_from_blur_dismiss
             l.managed_dismissal = true;
             l.outside_press = OutsidePressPolicy::Intentional;
         }),
-    )
+    ))
     .unwrap();
     assert!(tree.set_focus_in(root, child_btn));
 

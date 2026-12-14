@@ -736,8 +736,11 @@ export component Main() {
         ["target", "popup", "inside", "caption"].map(|name| mount.named_node(name).unwrap());
     enable_focus(&mut tree, [target, inside]);
     step(&mut tree, &mut store, &mut mount, [200.0, 200.0]);
-    tree.open_layer(mount.root(), Layer::new(popup, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        mount.root(),
+        Layer::new(popup, LayerKind::Modal),
+    ))
+    .unwrap();
     assert_eq!(tree.focused(), Some(inside));
     assert!(store.set(sequence, 1_i64.into()));
     assert!(store.set(label, "updated".into()));

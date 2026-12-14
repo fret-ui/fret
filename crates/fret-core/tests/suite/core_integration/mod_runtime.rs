@@ -129,8 +129,11 @@ fn rollback_ownership_uses_lexical_ancestry_across_layers_and_reparenting() {
     let [a, b] = std::array::from_fn(|_| tree.register_mod_runtime(ModFrameUsage::default()));
 
     assert!(tree.mount_mod_runtime(a, first));
-    tree.open_layer(surface, Layer::new(overlay, LayerKind::Persistent))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        Layer::new(overlay, LayerKind::Persistent),
+    ))
+    .unwrap();
     assert_eq!(tree.parent(overlay), Some(first));
     assert!(!tree.mount_mod_runtime(b, overlay));
     assert!(tree.mount_mod_runtime(b, second));

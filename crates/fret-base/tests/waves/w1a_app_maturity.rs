@@ -190,7 +190,9 @@ fn hover_card_ignores_restored_focus_and_window_refocus() {
     let modal = ui.node("modal");
     let mut layer = fret_core::behaviors::Layer::new(modal, fret_core::behaviors::LayerKind::Modal);
     layer.anchor = Some(trigger);
-    ui.tree.open_layer(root, layer).unwrap();
+    ui.tree
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+        .unwrap();
     assert!(ui.tree.close_layer(modal));
     assert_eq!(
         ui.tree.focus_cause_for_seat(SeatId::PRIMARY),

@@ -523,10 +523,13 @@ export component TimelineSplit() {
     }
 }
 "#;
-        let compiled = fret_data::parse_blueprint(source)
-            .unwrap()
-            .compile(fret_tooling::catalog::ProjectCatalog::default().tags())
-            .unwrap();
+        let compiled = fret_data::blueprint::parse_blueprint_with_tags(
+            source,
+            fret_tooling::catalog::ProjectCatalog::default().tags(),
+        )
+        .unwrap()
+        .compile(fret_tooling::catalog::ProjectCatalog::default().tags())
+        .unwrap();
         let mut fixture = json!({"timeline": {"rows": [{
             "id": "one", "label": "Track", "top": "2rem", "height": "24px",
             "group": false, "child": false, "collapsed": false, "muted": false,

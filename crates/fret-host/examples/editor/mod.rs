@@ -1606,7 +1606,12 @@ const EDITOR_REGISTRIES: &[(&str, &str)] = &[
     ("icons", "fret-ui-icons"),
 ];
 fn compile_editor(source: &str) -> Result<UiBlueprint> {
-    package::compile("editor.fret", &[("editor.fret", source)], STUDIO_REGISTRY)
+    package::compile(
+        "editor.fret",
+        &[("editor.fret", source)],
+        STUDIO_REGISTRY,
+        &[fret_grid::DATA_GRID_TAG],
+    )
 }
 
 struct EditorSources {
@@ -1628,6 +1633,7 @@ fn load_editor_sources() -> Result<EditorSources> {
             "outliner.fret",
             &[("outliner.fret", include_str!("outliner.fret"))],
             EDITOR_REGISTRIES,
+            CONTROL_TAGS,
         )?
         .compile(CONTROL_TAGS)?,
         inspector: package::compile(
@@ -1640,6 +1646,7 @@ fn load_editor_sources() -> Result<EditorSources> {
                 ("inspector_color.fret", include_str!("inspector_color.fret")),
             ],
             EDITOR_REGISTRIES,
+            &inspector::skin_tags(),
         )?,
         preview: package::compile(
             "preview_inspector.fret",
@@ -1648,6 +1655,7 @@ fn load_editor_sources() -> Result<EditorSources> {
                 include_str!("preview_inspector.fret"),
             )],
             EDITOR_REGISTRIES,
+            &inspector::skin_tags(),
         )?,
     })
 }

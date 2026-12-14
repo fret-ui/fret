@@ -171,9 +171,16 @@ fn restricted_mounts_share_a_surface_without_sharing_modal_input_or_overlay_slot
     let [a_modal, a_extra, b_modal] = [a.root(), a.root(), b.root()].map(|root| ui.modal(root));
     ui.layout();
     assert!(ui.tree.set_focus_in(ui.surface, b_first));
-    ui.tree.open_layer(ui.surface, a_modal).unwrap();
+    ui.tree
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            ui.surface, a_modal,
+        ))
+        .unwrap();
     assert_eq!(
-        ui.tree.open_layer(ui.surface, a_extra),
+        ui.tree
+            .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                ui.surface, a_extra
+            )),
         Err(TreeError::MountOverlayLimit(1))
     );
     let draft = BlueprintDraft::from_mounted(&a);
@@ -212,7 +219,11 @@ fn restricted_mounts_share_a_surface_without_sharing_modal_input_or_overlay_slot
     ui.pointer(PointerId::Mouse, b_point, false);
     assert!(ui.tree.drain_dismiss_attempts().next().is_none());
 
-    ui.tree.open_layer(ui.surface, b_modal).unwrap();
+    ui.tree
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            ui.surface, b_modal,
+        ))
+        .unwrap();
     assert!(ui.tree.set_focus_in(ui.surface, a_modal.root));
     ui.key(KeyCode::Escape);
     let attempts: Vec<_> = ui.tree.drain_dismiss_attempts().collect();
@@ -224,15 +235,26 @@ fn restricted_mounts_share_a_surface_without_sharing_modal_input_or_overlay_slot
     assert!(ui.tree.layers().contains(a_modal.root));
     assert_eq!(ui.tree.active_modal_for(ui.surface, a_first), None);
     assert_eq!(
-        ui.tree.open_layer(ui.surface, a_extra),
+        ui.tree
+            .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                ui.surface, a_extra
+            )),
         Err(TreeError::MountOverlayLimit(1))
     );
     ui.tree.finish_exit_transition(a_modal.root);
     let _ = ui.tree.tick_animations_for_frame(1, 0.016);
-    ui.tree.open_layer(ui.surface, a_extra).unwrap();
+    ui.tree
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            ui.surface, a_extra,
+        ))
+        .unwrap();
 
     let global = ui.modal(ui.surface);
-    ui.tree.open_layer(ui.surface, global).unwrap();
+    ui.tree
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            ui.surface, global,
+        ))
+        .unwrap();
     assert!(
         !ui.tree
             .can_interact_in(ui.surface, b_modal.root, Interaction::Activate)
@@ -249,7 +271,10 @@ fn restricted_mounts_share_a_surface_without_sharing_modal_input_or_overlay_slot
         .unwrap();
     assert_eq!(a.sandbox_policy().unwrap().limits.max_overlays, 0);
     assert_eq!(
-        ui.tree.open_layer(ui.surface, a_extra),
+        ui.tree
+            .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                ui.surface, a_extra
+            )),
         Err(TreeError::MountOverlayLimit(0))
     );
 
@@ -258,7 +283,11 @@ fn restricted_mounts_share_a_surface_without_sharing_modal_input_or_overlay_slot
     assert!(ui.tree.layers().contains(b_modal.root));
     let remount = ui.mount("mod.a");
     let fresh = ui.modal(remount.root());
-    ui.tree.open_layer(ui.surface, fresh).unwrap();
+    ui.tree
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            ui.surface, fresh,
+        ))
+        .unwrap();
 }
 
 #[test]
@@ -394,7 +423,11 @@ fn dropping_a_restricted_mount_revokes_its_layer_and_timer_admission() {
     let root = mount.root();
     let modal = ui.modal(root);
     let timer = ui.tree.reserve_mount_timer(first).unwrap().unwrap();
-    ui.tree.open_layer(ui.surface, modal).unwrap();
+    ui.tree
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            ui.surface, modal,
+        ))
+        .unwrap();
     drop(mount);
     assert!(!ui.tree.interaction_mount_live(first));
     assert!(matches!(

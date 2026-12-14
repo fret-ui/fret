@@ -588,13 +588,13 @@ fn a_modal_with_a_nested_focus_trap_owns_the_keyboard_and_restores_focus() {
     );
     tree.set_focus(Some(before));
     for kind in [LayerKind::Modal, LayerKind::Menu] {
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             Layer::new(modal, kind).with(|layer| {
                 layer.anchor = Some(before);
                 layer.block_shortcuts = true;
             }),
-        )
+        ))
         .unwrap();
         assert_eq!(tree.focused(), Some(button));
         assert!(tree.wants_keyboard(root));
@@ -620,13 +620,13 @@ fn detaching_a_branch_retires_layers_inside_it_and_respects_anchor_policy() {
         tree.append_child(root, branch).unwrap();
         tree.append_child(branch, attached).unwrap();
         for (layer, anchor) in [(attached, None), (anchored, Some(anchor))] {
-            tree.open_layer(
+            tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
                 root,
                 Layer::new(layer, LayerKind::Popover).with(|layer| {
                     layer.anchor = anchor;
                     layer.hide_when_detached = hide_when_detached;
                 }),
-            )
+            ))
             .unwrap();
         }
         assert_eq!(tree.layers().paint_order().count(), 2);
@@ -1160,12 +1160,12 @@ fn focused_editor_accepts_native_text_after_unhandled_key_down() {
     assert_eq!(route(&mut tree, plain()), (true, true));
     assert_eq!(route(&mut tree, option()), (false, true));
 
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(editor, LayerKind::Modal).with(|layer| {
             layer.block_shortcuts = true;
         }),
-    )
+    ))
     .unwrap();
     assert_eq!(route(&mut tree, option()), (true, true));
     assert_eq!(
@@ -1309,7 +1309,7 @@ fn gamepad_modality_and_modal_shield_are_independent_of_pointer_jitter() {
         .unwrap();
     let a = child(&mut tree, modal, Rect::new(50.0, 0.0, 20.0, 20.0));
     let b = child(&mut tree, modal, Rect::new(75.0, 0.0, 20.0, 20.0));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(modal, LayerKind::Modal).with(|layer| {
             layer.dismiss_on_escape = true;
@@ -1317,7 +1317,7 @@ fn gamepad_modality_and_modal_shield_are_independent_of_pointer_jitter() {
             layer.dismiss_on_blur = true;
             layer.block_shortcuts = true;
         }),
-    )
+    ))
     .unwrap();
     assert_eq!(tree.focused(), Some(a));
     tree.set_focus(Some(below));
@@ -1529,14 +1529,14 @@ fn layer_changes_clear_old_hover_chains_and_suppress_closed_capture_releases() {
         Default::default(),
     );
     assert!(tree.pseudo_state(root).contains(PseudoState::HOVERED));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(menu, LayerKind::Menu).with(|layer| {
             layer.dismiss_on_escape = true;
             layer.dismiss_on_backdrop = true;
             layer.dismiss_on_blur = true;
         }),
-    )
+    ))
     .unwrap();
     assert!(!tree.pseudo_state(root).contains(PseudoState::HOVERED));
     let _ = tree.dispatch(root, down(id, 5.0, 5.0), Default::default());
@@ -1556,12 +1556,12 @@ fn layer_changes_clear_old_hover_chains_and_suppress_closed_capture_releases() {
         tree.pointer_capture(id).map(|capture| capture.target),
         Some(below)
     );
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(menu, LayerKind::Modal).with(|layer| {
             layer.block_shortcuts = true;
         }),
-    )
+    ))
     .unwrap();
     let _ = tree.dispatch(
         root,
@@ -1640,12 +1640,12 @@ fn modal_shield_cancels_capture_without_routing_to_overlay() {
         point: [5.0, 5.0],
     };
     let _ = tree.dispatch(root, down(id, 5.0, 5.0), Default::default());
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(overlay, LayerKind::Modal).with(|layer| {
             layer.block_shortcuts = true;
         }),
-    )
+    ))
     .unwrap();
     let wheel = InputEvent::Wheel {
         id,
@@ -1740,12 +1740,12 @@ fn empty_preedit_and_aborted_chord_allow_edit_keys_inside_modal() {
         }),
     );
     tree.append_child(modal, input).unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(modal, LayerKind::Modal).with(|layer| {
             layer.block_shortcuts = true;
         }),
-    )
+    ))
     .unwrap();
     tree.set_text_editing(input, true);
     tree.set_event_actions(
@@ -1768,14 +1768,14 @@ fn empty_preedit_and_aborted_chord_allow_edit_keys_inside_modal() {
         route: Default::default(),
     });
     let popup = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(popup, LayerKind::Popover).with(|layer| {
             layer.dismiss_on_escape = true;
             layer.dismiss_on_backdrop = true;
             layer.dismiss_on_blur = true;
         }),
-    )
+    ))
     .unwrap();
     let _ = tree.dispatch(
         root,
@@ -2040,12 +2040,12 @@ fn moving_a_hovered_editor_out_of_a_modal_clears_old_ancestors_and_recovers_focu
             .unwrap();
     }
     tree.set_text_input(editor, Some(Default::default()));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(modal, LayerKind::Modal).with(|layer| {
             layer.block_shortcuts = true;
         }),
-    )
+    ))
     .unwrap();
     tree.set_focus(Some(editor));
     let _ = tree.dispatch(
@@ -2120,12 +2120,12 @@ fn menu_over_modal_receives_keys_and_blurs_its_editor_on_background_click() {
         (modal, LayerKind::Modal, true),
         (menu, LayerKind::Menu, false),
     ] {
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             Layer::new(layer, kind).with(|layer| {
                 layer.block_shortcuts = block_shortcuts;
             }),
-        )
+        ))
         .unwrap();
     }
     tree.set_focus(Some(editor));
@@ -2194,12 +2194,12 @@ fn hiding_disabling_or_covering_a_branch_releases_pointer_lock_immediately() {
             1 => tree.set_pseudo_state(root, PseudoState::DISABLED, true),
             _ => {
                 let layer = tree.spawn(NodeKind::Box, NodeStyle::default());
-                tree.open_layer(
+                tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
                     root,
                     Layer::new(layer, LayerKind::Modal).with(|layer| {
                         layer.block_shortcuts = true;
                     }),
-                )
+                ))
                 .unwrap();
             }
         }
@@ -2221,12 +2221,12 @@ fn closed_layer_does_not_restore_its_return_editor_after_it_leaves_the_surface()
     tree.set_text_input(editor, Some(Default::default()));
     assert!(tree.set_focus_in(root, editor));
     let popup = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(popup, LayerKind::Modal).with(|layer| {
             layer.block_shortcuts = true;
         }),
-    )
+    ))
     .unwrap();
     let stash = tree.spawn(NodeKind::Box, NodeStyle::default());
     tree.append_child(stash, editor).unwrap();
@@ -2313,10 +2313,10 @@ fn attaching_a_standalone_session_or_moving_it_under_a_disabled_sibling_retires_
         }
         let surface = if already_attached { owner } else { branch };
         let overlay = tree.spawn(NodeKind::Box, NodeStyle::default());
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             Layer::new(overlay, LayerKind::Popover).with(|layer| layer.anchor = Some(branch)),
-        )
+        ))
         .unwrap();
         tree.set_text_input(branch, Some(Default::default()));
         assert!(tree.set_focus_in(surface, branch));
@@ -2457,12 +2457,12 @@ fn detached_layer_cannot_bypass_an_unavailable_surface_or_paint_its_caret() {
                 })))
             })
             .unwrap();
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             Layer::new(popup, LayerKind::Modal).with(|layer| {
                 layer.block_shortcuts = true;
             }),
-        )
+        ))
         .unwrap();
         let mut cache = TextLayoutCache::new();
         let mut draw = DrawList::new();
@@ -2547,12 +2547,15 @@ fn active_popover_editor_wants_keys_above_an_unavailable_modal_and_keeps_its_tra
             ..Default::default()
         }),
     );
-    tree.open_layer(root, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(popover, LayerKind::Popover).with(|layer| layer.anchor = Some(behind)),
-    )
+    ))
     .unwrap();
     assert!(!tree.wants_keyboard(root));
     assert!(tree.set_focus_in(root, editor));

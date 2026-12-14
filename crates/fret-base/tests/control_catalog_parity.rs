@@ -33,7 +33,7 @@ catalog = 'controls.json'
 ";
     let catalog = descriptors
         .into_iter()
-        .map(TagDescriptor::canonical_json)
+        .map(|descriptor| descriptor.try_canonical_json().unwrap())
         .collect::<Vec<_>>()
         .join(",");
     UiBlueprint::from_package_files(
@@ -65,7 +65,9 @@ fn exported_control_descriptors_match_runtime_and_are_enforced_by_the_compiler()
             .validate_runtime(spec, "fret-base")
             .unwrap_or_else(|error| panic!("{tag}: {error}"));
         let authored = catalog.get("fret-base", tag).unwrap();
-        let runtime = spec.descriptor("fret-base", authored.contract, &authored.behavior);
+        let runtime = spec
+            .try_descriptor("fret-base", authored.contract, &authored.behavior)
+            .unwrap();
         assert_eq!(
             authored.parts, runtime.parts,
             "{tag}: part names, placement and cardinality"

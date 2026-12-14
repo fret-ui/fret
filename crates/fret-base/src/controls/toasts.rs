@@ -83,8 +83,12 @@ pub(crate) const TOAST_VIEWPORT: ControlSpec = ControlSpec {
     parked_input_keepalive: false,
     metadata: crate::spec::TagMetadata::EMPTY,
     properties: &[
-        EXPANDED.value_properties()[0],
-        EXPANDED.value_properties()[1],
+        EXPANDED
+            .value_and_default_properties()
+            .expect("port declares a default")[0],
+        EXPANDED
+            .value_and_default_properties()
+            .expect("port declares a default")[1],
         PropSpec::new("queue-capacity", PropType::Scalar),
         PropSpec::new("visible-count", PropType::Scalar),
         PropSpec::new("peek-size", PropType::Scalar),
@@ -134,8 +138,12 @@ pub(crate) const METER: ControlSpec = ControlSpec {
     schema_parts: &schema_parts(METER_PARTS),
     ports: &value_ports(METER_VALUE),
     properties: &[
-        METER_VALUE.value_properties()[0],
-        METER_VALUE.value_properties()[1],
+        METER_VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[0],
+        METER_VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[1],
         PropSpec::new("min", PropType::Scalar),
         PropSpec::new("max", PropType::Scalar),
         PropSpec::new("minimum", PropType::Scalar),

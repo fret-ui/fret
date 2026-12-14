@@ -289,7 +289,10 @@ impl HostInspector {
             && !self.tools.is_picking()
             && tree.layer_surface(panel).is_none()
         {
-            tree.open_layer(root, Layer::new(panel, LayerKind::Persistent))?;
+            tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                root,
+                Layer::new(panel, LayerKind::Persistent),
+            ))?;
         }
         Ok(())
     }

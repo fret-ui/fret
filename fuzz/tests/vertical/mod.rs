@@ -6,7 +6,7 @@ mod timeline_fuzz;
 use std::time::Duration;
 
 use fret_core::{ActiveInputDevice, InputEvent, NodeKind, RoutingVerdict, SeatId, UiTree};
-use fret_data::{DataStore, parse_blueprint, patch::MountOptions};
+use fret_data::{DataStore, patch::MountOptions};
 use fret_datetime::{
     CalendarLocaleLabels, CalendarOptions, CalendarState, Date, DateFormatSpec,
     mount::{DATETIME_TAGS, DateTimeMount, publish_calendar},
@@ -123,7 +123,7 @@ export component Main() {
 }
 "#;
     let mut ui = FretTester::mount(
-        parse_blueprint(source).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(source, DATETIME_TAGS).unwrap(),
         "Main",
         (200.0, 80.0),
         DATETIME_TAGS,
@@ -184,8 +184,9 @@ export component Main() {
 
 fn table(rows: usize) {
     let mut ui = FretTester::mount_with_options(
-        parse_blueprint(
+        fret_data::blueprint::parse_blueprint_with_tags(
             "@fret(1)\nexport component Main() { data_table(key: \"table\", w: 120px, h: 80px) }",
+            &[DATA_TABLE_TAG],
         )
         .unwrap(),
         "Main",

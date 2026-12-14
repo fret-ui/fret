@@ -81,6 +81,195 @@ fn after() { ui.hit_test_with(root, point, filter); }
         self.assertTrue(all("InputContext" in error for error in errors))
 
 
+class ImplicitPrimaryBoundaryTests(unittest.TestCase):
+    def test_kit_calls_require_a_seat_and_ignore_tests_comments_and_literals(self):
+        src = check_boundaries.ROOT / "kits/example/src"
+        errors = []
+        check_boundaries.check_implicit_primary({
+            src / "lib.rs": r'''fn production() {
+    ui /* nested /* obsolete */ example */ . r#can_interact_in(surface, x, kind);
+    let _ = ui.input_modifiers(/* no args */);
+    ui.can_interact_for_seat(surface, seat, x, kind);
+    ui.input_modifiers_for_seat(surface, seat);
+    let _ = r#"ui.input_modifiers()"#;
+    // ui.can_interact_in(surface, x, kind);
+    #[cfg(test)]
+    { ui.input_modifiers(); }
+}
+#[cfg(test)]
+mod tests { fn probe() { ui.can_interact_in(surface, x, kind); } }
+#[cfg(all(test, feature = "fixtures"))]
+mod fixture;
+#[cfg(any(test, feature = "host"))]
+fn also_production() { ui.input_modifiers(); }
+''',
+            src / "fixture.rs": "fn probe() { ui.input_modifiers(); }",
+        }, errors)
+        self.assertEqual([message.split(":")[1] for message in errors], ["2", "3", "16"])
+
+    def test_ufcs_calls_and_function_references_require_explicit_seats(self):
+        src = check_boundaries.ROOT / "kits/example/src/lib.rs"
+        errors = []
+        check_boundaries.check_implicit_primary({src: """fn run() {
+    UiTree::can_interact_in(ui, surface, node, intent);
+    fret_core::UiTree::input_modifiers(ui);
+    let _ = Alias::input_modifiers;
+    let _ = Alias::input_modifiers_for_seat;
+}
+"""}, errors)
+        self.assertEqual([message.split(":")[1] for message in errors], ["2", "3", "4"])
+
+    def test_raw_and_escaped_path_attributes_classify_shared_test_modules(self):
+        src = check_boundaries.ROOT / "kits/example/src"
+        sources = {
+            src / "lib.rs": r'''#[cfg(test)]
+#[path = r#"fixtures\outer.rs"#]
+mod tests;
+#[path = "fixtures\\shared.rs"]
+mod production;
+''',
+            src / "fixtures/outer.rs": r'''#[path = r"nested.rs"]
+mod nested;
+#[path = "shared.rs"]
+mod shared;
+''',
+            src / "fixtures/nested.rs": "fn probe() { ui.input_modifiers(); }",
+            src / "fixtures/shared.rs": "fn probe() { ui.input_modifiers(); }",
+        }
+        errors = []
+        check_boundaries.check_implicit_primary(sources, errors)
+        self.assertEqual([message.split(":")[0] for message in errors], ["kits/example/src/fixtures/shared.rs"])
+
+
+class SourcePackagingTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(check_boundaries, "ROOT", self.root))
+
+    def write(self, name, contents):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents, encoding="utf-8")
+
+    def test_package_root_and_exclusions_apply_to_every_publishable_family(self):
+        for family in ("crates", "kits", "ffi", "bridges"):
+            self.write(f"{family}/sample/Cargo.toml", """[package]
+name = 'sample'
+exclude = ['/tests/', '/examples/', 'scratch/']
+""")
+            self.write(f"{family}/sample/src/lib.rs", r'''#![doc = include_str!("../README.md")]
+#[path = "local.rs"] mod local;
+#[cfg(test)]
+#[path = "../tests/fixture.rs"] mod fixture;
+#[cfg_attr(unix, path = "../../sibling.rs")] mod external;
+include!("../examples/source.rs");
+include_str!(r#"../../outside.txt"#);
+include_bytes!("../scratch/input.bin");
+include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/input.bin"));
+include_bytes!(concat!(env!("OUT_DIR"), "/generated.bin"));
+include_bytes!(concat!(env!("OUT_DIR"), "/../outside.bin"));
+let sample = "include!(\"../../commented.rs\")";
+// include!("../../commented.rs");
+''')
+        self.write("crates/local/Cargo.toml", "[package]\nname = 'local'\npublish = false\n")
+        self.write("crates/local/src/lib.rs", 'include!("../../private.rs");')
+        errors = []
+        check_boundaries.check_src_packaging(errors)
+        self.assertCountEqual(
+            [(error.split(":")[0], int(error.split(":")[1])) for error in errors],
+            [(f"{family}/sample/src/lib.rs", line)
+             for family in ("crates", "kits", "ffi", "bridges")
+             for line in (4, 5, 6, 7, 8, 9, 11)],
+        )
+        self.assertEqual(sum("escapes the crate root" in error for error in errors), 8)
+        self.assertEqual(sum("enters an excluded path" in error for error in errors), 16)
+
+    def test_inline_module_paths_resolve_in_the_modules_directory(self):
+        self.write("crates/sample/Cargo.toml", "[package]\nname = 'sample'\nexclude = ['/examples/']\n")
+        self.write("crates/sample/src/lib.rs", '''mod inline {
+    #[path = "../../examples/example.rs"] mod excluded;
+    #[path = "../../README.md"] mod internal;
+    include_str!("../README.md");
+}
+''')
+        errors = []
+        check_boundaries.check_src_packaging(errors)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("src/lib.rs:2", errors[0])
+        self.assertIn("enters an excluded path", errors[0])
+
+    def test_cargo_patterns_distinguish_segments_roots_directories_and_negation(self):
+        match = check_boundaries.package_path_matches
+        for name, pattern, expected in [
+            ("tests/a.rs", "/tests/**/*.rs", True),
+            ("tests/deep/a.rs", "/tests/**/*.rs", True),
+            ("tests/deep/a.rs", "/tests/*.rs", False),
+            ("tests/a.rs", "/tests/*.rs", True),
+            ("other/tests/a.rs", "/tests/", False),
+            ("tests/a.rs", "/tests/", True),
+            ("tests", "/tests/", False),
+            ("other/tests/a.rs", "tests/", True),
+            ("other/tests/a.rs", "/tests", False),
+        ]:
+            self.assertEqual(match(Path(name), [pattern]), expected, (name, pattern))
+        self.assertTrue(match(Path("tests"), ["/tests/"], directory=True))
+        self.assertFalse(match(Path("tests/deep/keep.rs"), ["/tests/**/*.rs", "!/tests/**/keep.rs"]))
+
+    def test_include_overrides_exclude_and_matches_cargo_package_listing(self):
+        self.write("crates/sample/Cargo.toml", """[package]
+name = 'sample'
+version = '0.1.0'
+include = ['/src/', '/tests/**/*.rs', '!/tests/deep/ignored.rs']
+exclude = ['/tests/']
+""")
+        self.write("crates/sample/src/lib.rs", """include_str!("../tests/top.rs");
+include_str!("../tests/deep/keep.rs");
+include_str!("../tests/deep/ignored.rs");
+include_str!("../tests/data.bin");
+""")
+        for file in ("top.rs", "deep/keep.rs", "deep/ignored.rs", "data.bin"):
+            self.write(f"crates/sample/tests/{file}", "")
+        cargo = subprocess.run(["cargo", "package", "--list", "--offline", "--allow-dirty"],
+                               cwd=self.root / "crates/sample", check=True, capture_output=True, text=True)
+        packaged = cargo.stdout.replace("\\", "/").splitlines()
+        self.assertIn("tests/top.rs", packaged)
+        self.assertIn("tests/deep/keep.rs", packaged)
+        self.assertNotIn("tests/deep/ignored.rs", packaged)
+        self.assertNotIn("tests/data.bin", packaged)
+        errors = []
+        check_boundaries.check_src_packaging(errors)
+        self.assertEqual([error.split(":")[1] for error in errors], ["3", "4"])
+
+    def test_inline_override_sets_child_directory_and_conditional_is_reported(self):
+        self.write("crates/sample/Cargo.toml", "[package]\nname = 'sample'\n")
+        self.write("crates/sample/src/lib.rs", r'''#[path = r"."]
+#[cfg(unix)]
+pub(crate) mod outer {
+    #[path = "../../outside.rs"] mod child;
+}
+#[cfg_attr(unix, path = ".")]
+mod conditional { #[path = "child.rs"] mod child; }
+''')
+        errors = []
+        check_boundaries.check_src_packaging(errors)
+        self.assertEqual([error.split(":")[1] for error in errors], ["4", "7"])
+        self.assertIn("escapes the crate root", errors[0])
+        self.assertIn("cannot resolve packaging input statically", errors[1])
+
+    def test_generated_inputs_need_one_separator_and_cannot_leave_out_dir(self):
+        self.write("crates/sample/Cargo.toml", "[package]\nname = 'sample'\n")
+        self.write("crates/sample/src/lib.rs", r'''include!(concat!(env!("OUT_DIR"), "/generated/file.rs"));
+include!(concat!(env!("OUT_DIR"), "\\generated\\file.rs"));
+include!(concat!(env!("OUT_DIR"), "sibling/file.rs"));
+include!(concat!(env!("OUT_DIR"), "//outside/file.rs"));
+include!(concat!(env!("OUT_DIR"), "/dir/../file.rs"));
+include!(concat!(env!("OUT_DIR"), concat!("/", "file.rs")));
+''')
+        errors = []
+        check_boundaries.check_src_packaging(errors)
+        self.assertEqual([error.split(":")[1] for error in errors], ["3", "4", "5", "6"])
+
+
 class CompiledAbiBoundaryTests(unittest.TestCase):
     def test_raw_syntax_kind_casts_are_rejected_in_emit(self):
         crates = check_boundaries.ROOT / "crates"

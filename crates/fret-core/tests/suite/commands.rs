@@ -118,10 +118,14 @@ fn palette_and_shortcuts_use_the_same_remap_and_opening_context() {
 
     let palette = node(&mut tree, None, Rect::new(10.0, 10.0, 110.0, 120.0));
     let query = node(&mut tree, Some(palette), Rect::new(12.0, 12.0, 100.0, 25.0));
-    tree.open_layer_with_command_context(
-        surface,
-        Layer::new(palette, LayerKind::Modal).with(|layer| layer.initial_focus = Some(query)),
-        Arc::new(original.clone()),
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::surface(
+            surface,
+            Layer::new(palette, LayerKind::Modal).with(|layer| layer.initial_focus = Some(query)),
+        )
+        .with_source(fret_core::behaviors::PresentationSource::CommandContext(
+            Arc::new(original.clone()),
+        )),
     )
     .unwrap();
     let opening = tree
@@ -253,10 +257,11 @@ fn right_click_context_captures_the_hit_entity_and_focus_separately() {
     assert_eq!(context.entity(), Some(&UiValue::I64(73)));
     assert_eq!(context.tags(), &[ContextTag("Outliner".into())]);
     let menu = node(&mut tree, None, Rect::new(15.0, 15.0, 50.0, 70.0));
-    tree.open_layer_with_command_context(
-        surface,
-        Layer::new(menu, LayerKind::Menu),
-        Arc::clone(&context),
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::surface(surface, Layer::new(menu, LayerKind::Menu))
+            .with_source(fret_core::behaviors::PresentationSource::CommandContext(
+                Arc::clone(&context),
+            )),
     )
     .unwrap();
     let opening = tree
@@ -271,10 +276,11 @@ fn right_click_context_captures_the_hit_entity_and_focus_separately() {
     }) if source == label && actual == context)
     );
 
-    tree.open_layer_with_command_context(
-        surface,
-        Layer::new(menu, LayerKind::Menu),
-        Arc::clone(&context),
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::surface(surface, Layer::new(menu, LayerKind::Menu))
+            .with_source(fret_core::behaviors::PresentationSource::CommandContext(
+                Arc::clone(&context),
+            )),
     )
     .unwrap();
     let opening = tree
@@ -297,12 +303,19 @@ fn a_remaining_modal_rejects_execution_without_closing_the_top_overlay() {
     let modal = node(&mut tree, None, Rect::new(10.0, 10.0, 110.0, 120.0));
     let menu = node(&mut tree, None, Rect::new(10.0, 10.0, 80.0, 60.0));
     let item = node(&mut tree, Some(menu), Rect::new(12.0, 12.0, 70.0, 20.0));
-    tree.open_layer(surface, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
-    tree.open_layer_with_command_context(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
-        Layer::new(menu, LayerKind::Menu).with(|layer| layer.initial_focus = Some(item)),
-        Arc::new(opening),
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::surface(
+            surface,
+            Layer::new(menu, LayerKind::Menu).with(|layer| layer.initial_focus = Some(item)),
+        )
+        .with_source(fret_core::behaviors::PresentationSource::CommandContext(
+            Arc::new(opening),
+        )),
     )
     .unwrap();
     let opening = tree
@@ -644,7 +657,10 @@ fn popup_slots_use_the_opening_snapshot_and_retire_with_either_route() {
         layer.anchor = Some(row);
         layer.initial_focus = Some(item);
     });
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     assert_eq!(tree.focused(), Some(item));
     let current = context(&tree, surface, item);
     assert_eq!(current.opener().unwrap().target(), row);
@@ -675,7 +691,10 @@ fn popup_slots_use_the_opening_snapshot_and_retire_with_either_route() {
     assert!(function(&mut tree, surface, 9));
     assert_eq!(emitted_command(&mut tree, valid).target(), item);
     assert!(tree.close_layer(popup));
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     assert!(!current.is_valid_in(&tree));
     let current = context(&tree, surface, item);
     tree.retire_occupant(row).unwrap();
@@ -1087,10 +1106,10 @@ fn preflight_rejects_dead_or_ineligible_scopes_without_mutating_overlay_or_focus
         });
         let menu = node(&mut tree, None, Rect::new(10.0, 10.0, 100.0, 100.0));
         let item = node(&mut tree, Some(menu), Rect::new(10.0, 10.0, 70.0, 25.0));
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             Layer::new(menu, LayerKind::Menu).with(|layer| layer.initial_focus = Some(item)),
-        )
+        ))
         .unwrap();
         let captured = tree
             .layer_command_context(menu, SeatId::PRIMARY)
@@ -1131,10 +1150,14 @@ fn preflight_checks_the_distinct_focus_restore_target_before_closing() {
     let captured = Arc::new(context(&tree, surface, target));
     let menu = node(&mut tree, None, Rect::new(10.0, 10.0, 100.0, 100.0));
     let item = node(&mut tree, Some(menu), Rect::new(10.0, 10.0, 70.0, 25.0));
-    tree.open_layer_with_command_context(
-        surface,
-        Layer::new(menu, LayerKind::Menu).with(|layer| layer.initial_focus = Some(item)),
-        Arc::clone(&captured),
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::surface(
+            surface,
+            Layer::new(menu, LayerKind::Menu).with(|layer| layer.initial_focus = Some(item)),
+        )
+        .with_source(fret_core::behaviors::PresentationSource::CommandContext(
+            Arc::clone(&captured),
+        )),
     )
     .unwrap();
     let captured = tree
@@ -1181,8 +1204,14 @@ fn a_late_selection_cannot_close_a_new_opening_of_the_same_menu() {
     let layer = Layer::new(menu, LayerKind::Menu).with(|layer| layer.initial_focus = Some(item));
     let first_context = Arc::new(context(&tree, surface, first));
     for target in [second, first] {
-        tree.open_layer_with_command_context(surface, layer, Arc::clone(&first_context))
-            .unwrap();
+        tree.open_presentation(
+            fret_core::behaviors::OpenPresentation::surface(surface, layer).with_source(
+                fret_core::behaviors::PresentationSource::CommandContext(Arc::clone(
+                    &first_context,
+                )),
+            ),
+        )
+        .unwrap();
         let stale = tree
             .layer_command_context(menu, SeatId::PRIMARY)
             .unwrap()
@@ -1193,8 +1222,12 @@ fn a_late_selection_cannot_close_a_new_opening_of_the_same_menu() {
         } else {
             Arc::new(context(&tree, surface, target))
         };
-        tree.open_layer_with_command_context(surface, layer, next)
-            .unwrap();
+        tree.open_presentation(
+            fret_core::behaviors::OpenPresentation::surface(surface, layer).with_source(
+                fret_core::behaviors::PresentationSource::CommandContext(next),
+            ),
+        )
+        .unwrap();
         let current = tree
             .layer_command_context(menu, SeatId::PRIMARY)
             .unwrap()
@@ -1238,10 +1271,10 @@ fn execution_reevaluates_host_availability_and_publishes_exactly_the_resolved_ar
     assert_eq!(tree.commands().get(RENAME).unwrap().undo_policy, undo);
     let palette = node(&mut tree, None, Rect::new(10.0, 10.0, 100.0, 100.0));
     let item = node(&mut tree, Some(palette), Rect::new(10.0, 10.0, 70.0, 25.0));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         Layer::new(palette, LayerKind::Modal).with(|layer| layer.initial_focus = Some(item)),
-    )
+    ))
     .unwrap();
     let opening = tree
         .layer_command_context(palette, SeatId::PRIMARY)

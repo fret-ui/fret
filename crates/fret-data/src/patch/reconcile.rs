@@ -1181,7 +1181,7 @@ accessors! {
         }
         let mut roles = FxHashSet::default();
         for (role, _) in &options.input_roles {
-            if role.is_empty() || role.contains('.') || !roles.insert(role.as_str()) {
+            if !super::valid_input_role(role) || !roles.insert(role.as_str()) {
                 return Err(invalid(Span::default(), "invalid or duplicate input seat role").into());
             }
         }
@@ -1283,9 +1283,12 @@ impl CompiledModule {
 
         let mut catalog = DescriptorCatalog::default();
         for tag in BUILTIN_TAGS.iter().chain(&self.custom_tags) {
-            let descriptor = tag.authoring_descriptor().unwrap_or_else(|| {
-                tag.descriptor(tag.package.unwrap_or("fret"), engine_contract, tag.tag)
-            });
+            let descriptor = match tag.try_authoring_descriptor()? {
+                Some(descriptor) => descriptor,
+                None => {
+                    tag.try_descriptor(tag.package.unwrap_or("fret"), engine_contract, tag.tag)?
+                }
+            };
             catalog.register(descriptor)?;
         }
         EngineSchemaManifest::from_catalog(engine_contract, &catalog, pins)

@@ -1,30 +1,46 @@
 #![deny(unsafe_code)]
-#![cfg(target_arch = "wasm32")]
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod input_roles;
+
+#[cfg(target_arch = "wasm32")]
 #[allow(unsafe_code)]
 mod allocations;
+#[cfg(target_arch = "wasm32")]
 mod input;
+#[cfg(target_arch = "wasm32")]
 mod present;
+#[cfg(target_arch = "wasm32")]
 mod session;
+#[cfg(target_arch = "wasm32")]
 mod source;
 
+#[cfg(target_arch = "wasm32")]
 use std::{fmt::Display, sync::atomic::Ordering::Relaxed};
 
+#[cfg(target_arch = "wasm32")]
 use fret_core::{
     ClipboardIntent, InputEvent, NodeId, PointerId, UiTree, input::PointerPhase,
     text::TextLayoutCache,
 };
+#[cfg(target_arch = "wasm32")]
 use serde::Serialize;
+#[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
+#[cfg(target_arch = "wasm32")]
 use web_sys::Performance;
 
+#[cfg(target_arch = "wasm32")]
 use session::{Session, Size, Survivors};
+#[cfg(target_arch = "wasm32")]
 use source::{Diagnostic, Highlight};
 
+#[cfg(target_arch = "wasm32")]
 fn error(message: impl Display) -> JsError {
     JsError::new(&message.to_string())
 }
 
+#[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub struct WebPlayer {
     session: Session,
@@ -32,6 +48,7 @@ pub struct WebPlayer {
     highlight: bool,
 }
 
+#[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub struct TickSample {
     pub tick_cpu_us: f64,
@@ -39,6 +56,7 @@ pub struct TickSample {
     pub repainted: bool,
 }
 
+#[cfg(target_arch = "wasm32")]
 #[derive(Serialize)]
 struct ReloadResult {
     diagnostics: Vec<Diagnostic>,
@@ -46,6 +64,7 @@ struct ReloadResult {
     survivors: Option<Survivors>,
 }
 
+#[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 impl WebPlayer {
     #[wasm_bindgen(constructor)]
@@ -85,6 +104,16 @@ impl WebPlayer {
 
     pub fn preferences(&mut self, theme: &str, rtl: bool) {
         self.session.preferences(theme, rtl);
+    }
+
+    /// Configures named input roles before the first load. Keys are role names and values are seat IDs.
+    pub fn set_input_roles(&mut self, roles: JsValue) -> Result<(), JsError> {
+        self.session
+            .set_input_roles(
+                serde_wasm_bindgen::from_value::<crate::input_roles::InputRoles>(roles)
+                    .map_err(error)?,
+            )
+            .map_err(error)
     }
 
     pub fn reload(&mut self, code: &str, include_highlights: bool) -> Result<JsValue, JsError> {
@@ -143,6 +172,40 @@ impl WebPlayer {
             _ => return false,
         };
         self.session.input(event).consumed
+    }
+
+    /// Routes a navigation command from the specified gamepad seat.
+    pub fn navigate(&mut self, command: &str, seat: u32) -> bool {
+        use fret_core::{ActiveInputDevice, NavDirection, SeatId};
+
+        let seat = SeatId(seat);
+        let device = ActiveInputDevice::Gamepad;
+        let direction = match command {
+            "up" => NavDirection::Up,
+            "down" => NavDirection::Down,
+            "left" => NavDirection::Left,
+            "right" => NavDirection::Right,
+            "confirm" => {
+                return self
+                    .session
+                    .input(InputEvent::Confirm { device, seat })
+                    .consumed;
+            }
+            "cancel" => {
+                return self
+                    .session
+                    .input(InputEvent::Cancel { device, seat })
+                    .consumed;
+            }
+            _ => return false,
+        };
+        self.session
+            .input(InputEvent::Navigate {
+                direction,
+                device,
+                seat,
+            })
+            .consumed
     }
 
     pub fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, bits: u8) -> bool {
@@ -217,6 +280,7 @@ impl WebPlayer {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 fn write_clipboard(
     tree: &mut UiTree,
     root: NodeId,
@@ -238,11 +302,13 @@ fn write_clipboard(
     written
 }
 
+#[cfg(target_arch = "wasm32")]
 fn paste_clipboard(tree: &mut UiTree, root: NodeId, text: &str) -> bool {
     tree.request_clipboard(root, ClipboardIntent::Paste)
         .is_some_and(|request| tree.apply_clipboard_paste(request, text))
 }
 
+#[cfg(target_arch = "wasm32")]
 #[cfg(test)]
 mod clipboard_tests {
     use fret_core::{FocusMode, NodeKind, NodeStyle, ShortcutPlatform, text::TextEditConfig};

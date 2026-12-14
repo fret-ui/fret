@@ -9,8 +9,8 @@ use fret_core::{
 };
 use fret_data::{
     DataStore,
+    blueprint::parse_blueprint_with_tags,
     frame::PublishedAction,
-    parse_blueprint,
     patch::{MountOptions, MountedBlueprint},
 };
 use fret_grid::{DATA_GRID_TAG, GridItem, GridMounts, GridSection, GridSlot, RowKey};
@@ -62,7 +62,7 @@ export component Main() {{
             assert!(store.set(path, picked));
         }
         let mut tree = UiTree::new();
-        let mount = parse_blueprint(&source)
+        let mount = parse_blueprint_with_tags(&source, &[DATA_GRID_TAG])
             .unwrap()
             .compile(&[DATA_GRID_TAG])
             .unwrap()

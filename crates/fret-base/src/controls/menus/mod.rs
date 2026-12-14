@@ -83,8 +83,10 @@ const CLOSE_ON_SELECT: PropSpec = PropSpec::new("close-on-select", PropType::Boo
 const ARG: PropSpec = PropSpec::new("arg", PropType::Any);
 const MENU_GROUP: PropSpec = PropSpec::new("menu-group", PropType::Text);
 const MENU_PROPERTIES: [PropSpec; 5] = [
-    OPEN.value_properties()[0],
-    OPEN.value_properties()[1],
+    OPEN.value_and_default_properties()
+        .expect("port declares a default")[0],
+    OPEN.value_and_default_properties()
+        .expect("port declares a default")[1],
     MENU_GROUP,
     CLOSE_ON_SELECT,
     ARG,
@@ -133,8 +135,10 @@ pub(crate) const CONTEXT_MENU: ControlSpec = ControlSpec {
     kind: ControlKind::ContextMenu,
     focus_owner: Some(ITEM),
     properties: &[
-        OPEN.value_properties()[0],
-        OPEN.value_properties()[1],
+        OPEN.value_and_default_properties()
+            .expect("port declares a default")[0],
+        OPEN.value_and_default_properties()
+            .expect("port declares a default")[1],
         MENU_GROUP,
         CLOSE_ON_SELECT,
         ARG,
@@ -188,8 +192,12 @@ pub(crate) const MENU_ITEM_CHECKBOX: ControlSpec = ControlSpec {
     parts: &CHECK_PARTS,
     schema_parts: &schema_parts(CHECK_PARTS),
     properties: &[
-        CHECKED.value_properties()[0],
-        CHECKED.value_properties()[1],
+        CHECKED
+            .value_and_default_properties()
+            .expect("port declares a default")[0],
+        CHECKED
+            .value_and_default_properties()
+            .expect("port declares a default")[1],
         CLOSE_ON_SELECT,
     ],
     projections: &[
@@ -208,8 +216,12 @@ pub(crate) const MENU_ITEM_RADIO: ControlSpec = ControlSpec {
     kind: ControlKind::MenuItemRadio,
     ports: &value_ports(CHECKED),
     properties: &[
-        CHECKED.value_properties()[0],
-        CHECKED.value_properties()[1],
+        CHECKED
+            .value_and_default_properties()
+            .expect("port declares a default")[0],
+        CHECKED
+            .value_and_default_properties()
+            .expect("port declares a default")[1],
         PropSpec::new("group", PropType::Text),
         PropSpec::new("host-owned-group", PropType::Bool),
         CLOSE_ON_SELECT,
@@ -249,8 +261,12 @@ pub(crate) const RADIAL_MENU: ControlSpec = ControlSpec {
         ..crate::spec::TagMetadata::EMPTY
     },
     properties: &[
-        RADIAL_VALUE.value_properties()[0],
-        RADIAL_VALUE.value_properties()[1],
+        RADIAL_VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[0],
+        RADIAL_VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[1],
         PropSpec::new("cue-asset", PropType::Asset),
         PropSpec::new("cue-haptic", PropType::Text),
         PropSpec::new("deadzone", PropType::Scalar),

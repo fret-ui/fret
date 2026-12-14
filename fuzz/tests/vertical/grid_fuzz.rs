@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use fret_core::UiValue;
-use fret_data::{DataStore, parse_blueprint, patch::MountOptions};
+use fret_data::{DataStore, patch::MountOptions};
 use fret_grid::{
     Cell, DATA_GRID_TAG, Grid, GridCategory, GridError, GridItem, GridLayout, GridMounts,
     GridOptions, GridSection, GridSlot, RowKey, ScrollAnchor,
@@ -27,7 +27,7 @@ export component Main() {
 /// selection retention, reading-anchor stability, and retained node pruning invariants.
 pub(super) fn fuzz_grid(stream: &[u8]) {
     let mut ui = FretTester::mount_with_options(
-        parse_blueprint(GRID_SOURCE).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(GRID_SOURCE, &[DATA_GRID_TAG]).unwrap(),
         "Main",
         (160.0, 96.0),
         &[DATA_GRID_TAG],

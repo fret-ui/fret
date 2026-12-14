@@ -470,8 +470,11 @@ fn context_menu_bubbles_to_the_nearest_binding_within_the_surface_and_scope() {
     );
 
     let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(root, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
     assert!(!tree.run_semantic_navigation(root, target, A::SHOW_CONTEXT_MENU, None));
     assert!(tree.pending_actions().is_empty());
 }

@@ -307,18 +307,20 @@ export component Main() {
     let secondary_panel = scene.node("secondary-panel");
     scene
         .tree
-        .open_layer_for_seat(
-            scene.mount.root(),
-            Layer::new(secondary_panel, LayerKind::HoverCard).with(|layer| {
-                layer.anchor = Some(secondary_trigger);
-                layer.safe_corridor = true;
-                layer.placement = Some(Placement {
-                    side: PlacementSide::Below,
-                    gap: 40.0,
-                    ..Default::default()
-                });
-            }),
-            SECONDARY,
+        .open_presentation(
+            fret_core::behaviors::OpenPresentation::surface(
+                scene.mount.root(),
+                Layer::new(secondary_panel, LayerKind::HoverCard).with(|layer| {
+                    layer.anchor = Some(secondary_trigger);
+                    layer.safe_corridor = true;
+                    layer.placement = Some(Placement {
+                        side: PlacementSide::Below,
+                        gap: 40.0,
+                        ..Default::default()
+                    });
+                }),
+            )
+            .with_seat(scene.tree.capture_presentation_seat(SECONDARY)),
         )
         .unwrap();
     scene.layout();

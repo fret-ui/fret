@@ -18,7 +18,6 @@ use fret_core::{
 use fret_data::{
     DataStore,
     frame::{SurfaceFrame, SurfaceFrameInput},
-    parse_blueprint,
     patch::MountOptions,
 };
 use fret_game::{
@@ -69,7 +68,7 @@ fn damage_pool_reserves_peak_draw_storage_and_updates_without_relayout_or_alloca
     }
     source.push_str("    }\n  }\n}\n");
 
-    let blueprint = parse_blueprint(&source).unwrap();
+    let blueprint = fret_data::blueprint::parse_blueprint_with_tags(&source, GAME_TAGS).unwrap();
     let mut ui = FretTester::mount_with_options(
         blueprint,
         "Main",
@@ -308,7 +307,7 @@ fn combat_feed_and_world_markers_project_without_relayout_and_honor_behind_camer
     }
     "#;
     let mut ui = FretTester::mount_with_options(
-        parse_blueprint(source).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(source, GAME_TAGS).unwrap(),
         "Main",
         (640.0, 480.0),
         GAME_TAGS,
@@ -425,13 +424,15 @@ fn per_seat_activatable_stack_gates_cancel_on_dismiss_attempt_and_isolates_seats
     assert_eq!(stack.active_node_for_seat(p2), p2_menu);
 
     // Open a dismissible popup layer inside p1's menu.
-    tree.open_layer_for_seat(
-        hud,
-        Layer::new(popup, LayerKind::Popover).with(|layer| {
-            layer.dismiss_on_escape = true;
-            layer.managed_dismissal = true;
-        }),
-        p1,
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::surface(
+            hud,
+            Layer::new(popup, LayerKind::Popover).with(|layer| {
+                layer.dismiss_on_escape = true;
+                layer.managed_dismissal = true;
+            }),
+        )
+        .with_seat(tree.capture_presentation_seat(p1)),
     )
     .unwrap();
     let _ = tree.dispatch(
@@ -884,14 +885,14 @@ fn activatable_stack_detach_restores_seat_default_scope_and_cancel_only_resolves
     assert_eq!(tree.seat_default_scope(SeatId::PRIMARY), Some(panel));
 
     // Open a managed popover that queues a FocusOutside dismiss attempt (NOT Escape).
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         hud,
         Layer::new(popup, LayerKind::Popover).with(|layer| {
             layer.dismiss_on_escape = true;
             layer.dismiss_on_focus_outside = true;
             layer.managed_dismissal = true;
         }),
-    )
+    ))
     .unwrap();
     let _ = tree
         .node_mut(popup)
@@ -944,7 +945,7 @@ fn hud_mount_detach_clears_state_attrs_skips_nested_tags_and_handles_utf8_trunca
     let mut tags = fret_base::CONTROL_TAGS.to_vec();
     tags.extend_from_slice(GAME_TAGS);
     let mut ui = FretTester::mount_with_options(
-        parse_blueprint(source).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(source, &tags).unwrap(),
         "Main",
         (640.0, 480.0),
         &tags,

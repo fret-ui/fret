@@ -16,7 +16,9 @@ fn prepare(root: &Path) -> String {
     fs::write(root.join("fret.toml"), MANIFEST).unwrap();
     const TAG: CustomTagSpec =
         CustomTagSpec::new("knob", &[]).with_parts(&[PartSpec::required("dial")]);
-    let descriptor = TAG.descriptor("studio-host", 1, "studio-host.knob");
+    let descriptor = TAG
+        .try_descriptor("studio-host", 1, "studio-host.knob")
+        .unwrap();
     serde_json::to_string(&descriptor).unwrap()
 }
 

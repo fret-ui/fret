@@ -107,7 +107,7 @@ fn concurrent_transfers_keep_hover_effect_and_recycling_keyed() {
         over(&tree),
         [(first, Some(first_target)), (second, Some(second_target))]
     );
-    assert!(tree.take_drag_session().is_none());
+    assert!(tree.take_transfer_drag(key(30)).is_none());
     assert!(tree.set_transfer_drag_effect_override(second, Some(fret_core::DragEffect::Copy)));
     assert_eq!(
         tree.transfer_drag(first).unwrap().payload().effect,
@@ -444,11 +444,15 @@ fn custom_drag_preview_transfers_with_session_and_keeps_drop_target_hittable() {
     );
     down(&mut owner, root);
     assert!(motion(&mut owner, root, 18.0, 12.0).consumed);
-    let session = owner.take_drag_session().unwrap();
+    let session = owner
+        .take_transfer_drag(owner.drag_session().unwrap().pointer_sequence())
+        .map(|(_, session)| session)
+        .unwrap();
     let (mut receiver, root, _, target) = fixture();
     receiver
-        .resume_drag_session(root, session, [75.0, 5.0])
+        .resume_transfer_drag(root, session.handoff(), session, [75.0, 5.0])
         .unwrap();
+    let key = receiver.drag_session().unwrap().pointer_sequence();
     let preview = receiver.layers().paint_order().next().unwrap().root;
     assert_eq!(
         receiver.kind(preview),
@@ -459,12 +463,33 @@ fn custom_drag_preview_transfers_with_session_and_keeps_drop_target_hittable() {
         Some(Rect::new(71.0, 2.0, 28.0, 12.0))
     );
     assert_eq!(receiver.hit_test(root, [75.0, 5.0]), Some(target));
-    assert_eq!(motion(&mut receiver, root, 80.0, 8.0).target, Some(target));
+    assert_eq!(
+        receiver
+            .dispatch_transfer_drag(
+                root,
+                key,
+                PointerPhase::Move([1.0, 0.0]),
+                [80.0, 8.0],
+                Default::default()
+            )
+            .target,
+        Some(target)
+    );
     assert_eq!(
         receiver.visual_bounds(preview),
         Some(Rect::new(76.0, 5.0, 28.0, 12.0))
     );
-    assert!(up(&mut receiver, root, 80.0, 8.0, PointerButton::Primary).consumed);
+    assert!(
+        receiver
+            .dispatch_transfer_drag(
+                root,
+                key,
+                PointerPhase::Up(PointerButton::Primary),
+                [80.0, 8.0],
+                Default::default()
+            )
+            .consumed
+    );
     assert!(receiver.kind(preview).is_none());
 }
 
@@ -708,7 +733,10 @@ fn transferred_drag_accepts_a_target_with_the_same_node_id() {
     motion(&mut origin, root, 75.0, 5.0);
     assert_eq!(origin.drag_over(), Some((hovered, DropZone::Before)));
     let old_preview = preview(&origin);
-    let session = origin.take_drag_session().unwrap();
+    let session = origin
+        .take_transfer_drag(origin.drag_session().unwrap().pointer_sequence())
+        .map(|(_, session)| session)
+        .unwrap();
     assert_eq!(session.pointer(), POINTER);
     assert_eq!(session.payload(), &payload());
     assert!(origin.kind(old_preview).is_none());
@@ -720,21 +748,29 @@ fn transferred_drag_accepts_a_target_with_the_same_node_id() {
     );
 
     receiver
-        .resume_drag_session(destination, session, [75.0, 5.0])
+        .resume_transfer_drag(destination, session.handoff(), session, [75.0, 5.0])
         .unwrap();
+    let key = receiver.drag_session().unwrap().pointer_sequence();
     let new_preview = preview(&receiver);
-    let moved = motion(&mut receiver, destination, 75.0, 5.0);
+    let moved = receiver.dispatch_transfer_drag(
+        destination,
+        key,
+        PointerPhase::Move([1.0, 0.0]),
+        [75.0, 5.0],
+        Default::default(),
+    );
     assert_eq!(moved.target, Some(target));
     assert_eq!(receiver.drag_over(), Some((target, DropZone::Inside)));
     assert!(
-        up(
-            &mut receiver,
-            destination,
-            75.0,
-            5.0,
-            PointerButton::Primary
-        )
-        .consumed
+        receiver
+            .dispatch_transfer_drag(
+                destination,
+                key,
+                PointerPhase::Up(PointerButton::Primary),
+                [75.0, 5.0],
+                Default::default()
+            )
+            .consumed
     );
     assert!(receiver.kind(new_preview).is_none());
     assert_eq!(
@@ -774,8 +810,11 @@ fn closing_an_attached_persistent_layer_can_remove_an_earlier_drag_preview() {
     down(&mut tree, root);
     motion(&mut tree, root, 15.0, 5.0);
     let ghost = preview(&tree);
-    tree.open_layer(root, Layer::new(source, LayerKind::Persistent))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(source, LayerKind::Persistent),
+    ))
+    .unwrap();
     tree.suspend_input(root);
     assert!(tree.drag_session().is_none());
     assert!(tree.kind(ghost).is_none());
@@ -794,7 +833,10 @@ fn suspending_or_detaching_a_drag_source_subtree_expires_its_transferred_session
         tree.append_child(branch, source).unwrap();
         down(&mut tree, root);
         motion(&mut tree, root, 15.0, 5.0);
-        let drag = tree.take_drag_session().unwrap();
+        let drag = tree
+            .take_transfer_drag(tree.drag_session().unwrap().pointer_sequence())
+            .map(|(_, session)| session)
+            .unwrap();
         if detach {
             tree.detach_subtree(branch).unwrap();
         } else {
@@ -804,7 +846,7 @@ fn suspending_or_detaching_a_drag_source_subtree_expires_its_transferred_session
         let (mut destination, target_root, _, _) = fixture();
         assert!(
             destination
-                .resume_drag_session(target_root, drag, [75.0, 5.0])
+                .resume_transfer_drag(target_root, drag.handoff(), drag, [75.0, 5.0])
                 .is_err()
         );
         assert!(destination.drag_session().is_none());
@@ -984,12 +1026,12 @@ fn removing_the_hovered_target_and_opening_a_modal_clears_drag_routing() {
     assert!(tree.remove_subtree(target));
     assert!(tree.drag_over().is_none() && tree.drag_session().is_some());
     let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(modal, LayerKind::Modal).with(|layer| {
             layer.block_shortcuts = true;
         }),
-    )
+    ))
     .unwrap();
     let released = up(&mut tree, root, 75.0, 5.0, PointerButton::Primary);
     assert!(released.consumed && released.target.is_none());
@@ -1193,12 +1235,15 @@ fn cross_surface_transfer_keeps_modifiers_until_explicitly_updated() {
         origin.set_input_modifiers(modifiers);
         down(&mut origin, root);
         motion(&mut origin, root, 15.0, 5.0);
-        let session = origin.take_drag_session().unwrap();
+        let session = origin
+            .take_transfer_drag(origin.drag_session().unwrap().pointer_sequence())
+            .map(|(_, session)| session)
+            .unwrap();
         assert_eq!(session.payload().effect, expected);
 
         let (mut receiver, receiving_root, _, _) = fixture();
         receiver
-            .resume_drag_session(receiving_root, session, [75.0, 5.0])
+            .resume_transfer_drag(receiving_root, session.handoff(), session, [75.0, 5.0])
             .unwrap();
         let effect = |tree: &UiTree| tree.drag_session().unwrap().payload().effect;
         assert_eq!(effect(&receiver), expected);
@@ -1526,7 +1571,12 @@ fn dropping_an_unattached_session_delivers_one_cancellation_to_its_source() {
     let (mut origin, root, source, _) = fixture();
     down(&mut origin, root);
     motion(&mut origin, root, 75.0, 5.0);
-    drop(origin.take_drag_session().unwrap());
+    drop(
+        origin
+            .take_transfer_drag(origin.drag_session().unwrap().pointer_sequence())
+            .map(|(_, session)| session)
+            .unwrap(),
+    );
     assert!(origin.has_pending_drag_events());
     assert_cancel(&mut origin, root, source);
     assert!(!origin.has_pending_drag_events());
@@ -1539,7 +1589,10 @@ fn a_queued_cross_tree_completion_cannot_finish_a_recycled_source() {
     let (mut receiver, destination, _, target) = fixture();
     down(&mut origin, root);
     motion(&mut origin, root, 75.0, 5.0);
-    let session = origin.take_drag_session().unwrap();
+    let session = origin
+        .take_transfer_drag(origin.drag_session().unwrap().pointer_sequence())
+        .map(|(_, session)| session)
+        .unwrap();
     session.complete(
         receiver
             .capture_drop_destination(destination, target, DropZone::Inside)
@@ -1558,7 +1611,10 @@ fn rotating_external_source_ids_does_not_cancel_a_live_transfer_completion() {
     origin.set_event_actions(source, &[(EventKind::DragEnd, ActionId(5))]);
     down(&mut origin, root);
     motion(&mut origin, root, 75.0, 5.0);
-    let session = origin.take_drag_session().unwrap();
+    let session = origin
+        .take_transfer_drag(origin.drag_session().unwrap().pointer_sequence())
+        .map(|(_, session)| session)
+        .unwrap();
     origin.rotate_semantic_ids(source);
     assert!(session.is_live());
     session.complete(
@@ -1601,22 +1657,25 @@ fn a_queued_cross_tree_completion_cancels_if_its_target_recycles() {
     let (mut receiver, receiver_root, _, target) = fixture();
     down(&mut origin, root);
     motion(&mut origin, root, 75.0, 5.0);
-    receiver
-        .resume_drag_session(
-            receiver_root,
-            origin.take_drag_session().unwrap(),
-            [75.0, 5.0],
-        )
-        .unwrap();
+    {
+        let session = origin
+            .take_transfer_drag(origin.drag_session().unwrap().pointer_sequence())
+            .map(|(_, session)| session)
+            .unwrap();
+        receiver.resume_transfer_drag(receiver_root, session.handoff(), session, [75.0, 5.0])
+    }
+    .unwrap();
+    let key = receiver.drag_session().unwrap().pointer_sequence();
     assert_eq!(
-        up(
-            &mut receiver,
-            receiver_root,
-            75.0,
-            5.0,
-            PointerButton::Primary
-        )
-        .target,
+        receiver
+            .dispatch_transfer_drag(
+                receiver_root,
+                key,
+                PointerPhase::Up(PointerButton::Primary),
+                [75.0, 5.0],
+                Default::default()
+            )
+            .target,
         Some(target)
     );
     assert!(origin.has_pending_drag_events());
@@ -1638,7 +1697,10 @@ fn replacing_a_drag_source_registration_retires_its_transferred_session() {
     let (mut origin, root, source, _) = fixture();
     down(&mut origin, root);
     motion(&mut origin, root, 75.0, 5.0);
-    let session = origin.take_drag_session().unwrap();
+    let session = origin
+        .take_transfer_drag(origin.drag_session().unwrap().pointer_sequence())
+        .map(|(_, session)| session)
+        .unwrap();
     assert!(session.is_live());
     origin.set_drag_source(source, Some(payload()));
     origin.set_event_actions(source, &[(EventKind::DragCancel, ActionId(123))]);

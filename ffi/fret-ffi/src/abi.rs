@@ -19,6 +19,7 @@ pub const FRET_ERR_NOT_FOUND: FretStatus = 10;
 
 pub const FRET_ABI_VERSION: u32 = 1;
 pub const FRET_CHAIN_SESSION_LIMITS: u32 = 1;
+pub const FRET_CHAIN_ASSET_INPUT_ROLES: u32 = 2;
 pub const FRET_DIRECTION_LTR: u32 = 0;
 pub const FRET_DIRECTION_RTL: u32 = 1;
 pub const FRET_CANCEL_CONTROLLER_DISCONNECTED: u32 = 1;
@@ -263,6 +264,23 @@ pub const FRET_A11Y_ASSERTIVE: u32 = 3;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FretA11yAlerts {
     pub alerts: *const FretA11yAlert,
+    pub count: usize,
+}
+
+/// A named input role bound to a host-assigned seat.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FretInputRole {
+    pub name: FretBytes,
+    pub seat: u32,
+}
+
+/// Optional `FretAssetDesc` extension for named input roles.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FretAssetInputRoles {
+    pub chain: FretChainedStruct,
+    pub roles: *const FretInputRole,
     pub count: usize,
 }
 

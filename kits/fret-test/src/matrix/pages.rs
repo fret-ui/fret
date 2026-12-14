@@ -344,7 +344,10 @@ fn window_blur(ui: &mut FretTester) -> Result<usize, StepError> {
         let reset = !ui.tree.window_has_focus(ui.root())
             && ui.tree.pointer_capture(PointerId::Mouse).is_none()
             && ui.tree.drag_session().is_none()
-            && ui.tree.input_modifiers() == Modifiers::default()
+            && ui
+                .tree
+                .input_modifiers_for_seat(ui.root(), fret_core::SeatId::PRIMARY)
+                == Modifiers::default()
             && ui.tree.marked_range_utf16(id).is_none();
         require(reset, || {
             format!("window blur retained live input state after interacting with {id:?}")

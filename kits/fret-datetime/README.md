@@ -69,7 +69,7 @@ and each cell's ISO `date` as the matching `item_key`. The projected `column` is
 preserves the position of a date next to empty boundary slots.
 
 Gate an anchored `@portal` on the published open value to let Presence own exit and reopen. For
-host-managed layer dismissal, configure a `Layer` with `UiTree::open_layer` and resolve its requests
+host-managed layer dismissal, configure a `Layer` with `UiTree::open_presentation` and resolve its requests
 with `DateTimeMount::settle_date_picker_dismissal`.
 
 Publish view data, flush with `BaseRuntime::flush_with_mount_deltas`, and sync each `DateTimeMount`

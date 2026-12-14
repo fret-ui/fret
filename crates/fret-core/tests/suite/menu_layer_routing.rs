@@ -49,13 +49,19 @@ fn reanchoring_a_menu_preserves_its_logical_opener_and_parent() {
     let menu = box_at(&mut tree, None, Rect::new(90.0, 45.0, 80.0, 70.0), true);
     tree.set_click_action(opener, Some(ActionId(1)));
     tree.set_click_action(anchor, Some(ActionId(2)));
-    tree.open_layer(surface, Layer::new(parent, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        Layer::new(parent, LayerKind::Popover),
+    ))
+    .unwrap();
     let mut layer = Layer::new(menu, LayerKind::Menu).with(|layer| {
         layer.anchor = Some(opener);
         layer.toggle_opener = true;
     });
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     let generation = tree.layer_open_generation(menu).unwrap();
     let scope = tree.nearest_scope(menu).unwrap();
     let logical_parent = tree.scope_record(scope).unwrap().logical_parent;
@@ -124,7 +130,10 @@ fn menu_close_prefers_the_live_invoker_only_when_opted_in() {
             layer.dismiss_on_escape = true;
             layer.prefer_anchor_focus_on_close = prefer_anchor;
         });
-        tree.open_layer(surface, menu_layer).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface, menu_layer,
+        ))
+        .unwrap();
         assert_eq!(tree.focused(), Some(menu));
         if !anchor_focusable {
             tree.set_control_focus_mode(anchor, Some(FocusMode::None));
@@ -171,22 +180,22 @@ fn escape_closes_a_hover_tooltip_then_the_deepest_menu_inside_a_modal() {
     let tooltip = box_at(&mut tree, None, Rect::new(0.0, 0.0, 40.0, 16.0), false);
     tree.set_tooltip(item, Some(Tooltip::new(tooltip))).unwrap();
 
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         Layer::new(modal, LayerKind::Modal).with(|layer| layer.dismiss_on_escape = true),
-    )
+    ))
     .unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         Layer::new(menu, LayerKind::Menu).with(|layer| {
             layer.parent_layer = Some(modal);
             layer.initial_focus = Some(before);
             layer.dismiss_on_escape = true;
         }),
-    )
+    ))
     .unwrap();
     assert_eq!(tree.focused(), Some(before));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         Layer::new(submenu, LayerKind::Menu).with(|layer| {
             layer.anchor = Some(trigger);
@@ -195,7 +204,7 @@ fn escape_closes_a_hover_tooltip_then_the_deepest_menu_inside_a_modal() {
             layer.dismiss_on_escape = true;
             layer.prefer_anchor_focus_on_close = true;
         }),
-    )
+    ))
     .unwrap();
     assert_eq!(tree.focused(), Some(item));
     let hover = tree.dispatch(
@@ -228,14 +237,14 @@ fn escape_requests_only_the_managed_menu_branch_when_a_tooltip_is_open() {
         (menu, LayerKind::Menu, None),
         (tooltip, LayerKind::Tooltip, Some(menu)),
     ] {
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             Layer::new(root, kind).with(|layer| {
                 layer.anchor = anchor;
                 layer.managed_dismissal = true;
                 layer.dismiss_on_escape = true;
             }),
-        )
+        ))
         .unwrap();
     }
 
@@ -275,14 +284,14 @@ fn window_blur_requests_the_managed_menu_chain_once_and_keeps_its_modal() {
         (menu, LayerKind::Menu, Some(modal)),
         (submenu, LayerKind::Menu, Some(menu)),
     ] {
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             Layer::new(root, kind).with(|layer| {
                 layer.parent_layer = parent;
                 layer.dismiss_on_blur = true;
                 layer.managed_dismissal = true;
             }),
-        )
+        ))
         .unwrap();
     }
 
@@ -323,7 +332,7 @@ fn passive_menu_chain_leaves_tab_escape_and_primary_press_on_the_surface() {
     assert!(tree.set_focus_in(surface, first));
 
     for (root, parent) in [(menu, None), (submenu, Some(menu))] {
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             Layer::new(root, LayerKind::Menu).with(|layer| {
                 layer.parent_layer = parent;
@@ -333,7 +342,7 @@ fn passive_menu_chain_leaves_tab_escape_and_primary_press_on_the_surface() {
                 layer.dismiss_on_backdrop = true;
                 layer.block_shortcuts = true;
             }),
-        )
+        ))
         .unwrap();
     }
 
@@ -362,16 +371,19 @@ fn opening_a_sibling_menu_cannot_retire_a_managed_branch() {
     let parent = box_at(&mut tree, None, Rect::new(20.0, 20.0, 80.0, 80.0), true);
     let first = box_at(&mut tree, None, Rect::new(100.0, 20.0, 80.0, 80.0), true);
     let second = box_at(&mut tree, None, Rect::new(100.0, 40.0, 80.0, 80.0), true);
-    tree.open_layer(surface, Layer::new(parent, LayerKind::Menu))
-        .unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        Layer::new(parent, LayerKind::Menu),
+    ))
+    .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         Layer::new(first, LayerKind::Menu).with(|layer| {
             layer.parent_layer = Some(parent);
             layer.managed_dismissal = true;
             layer.dismiss_on_escape = true;
         }),
-    )
+    ))
     .unwrap();
     let candidate = Layer::new(second, LayerKind::Menu).with(|layer| {
         layer.parent_layer = Some(parent);
@@ -383,7 +395,9 @@ fn opening_a_sibling_menu_cannot_retire_a_managed_branch() {
     assert_eq!(attempt.root, first);
     assert!(tree.resolve_dismiss_attempt(attempt, false));
     assert_eq!(
-        tree.open_layer(surface, candidate),
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface, candidate
+        )),
         Err(TreeError::InvalidLayer)
     );
     assert!(tree.layers().contains(first));
@@ -391,6 +405,9 @@ fn opening_a_sibling_menu_cannot_retire_a_managed_branch() {
     assert_eq!(tree.focused(), Some(first));
 
     assert!(tree.close_layer(first));
-    tree.open_layer(surface, candidate).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, candidate,
+    ))
+    .unwrap();
     assert!(tree.layers().contains(second));
 }

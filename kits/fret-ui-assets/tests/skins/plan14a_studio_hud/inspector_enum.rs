@@ -5,7 +5,9 @@ use fret_core::{
     ChangeReason, ChangeSource, EditMode, EditPhase, InputEvent, KeyCode, KeyStroke, NavDirection,
     PointerId, SeatId, TransactionId, TransactionSink, UiAction, UiValue, semantics::SemanticsRole,
 };
-use fret_data::{DataStore, FieldKind, UiReflect, UiSchema, fret_schema, parse_blueprint};
+use fret_data::{
+    DataStore, FieldKind, UiReflect, UiSchema, blueprint::parse_blueprint_with_tags, fret_schema,
+};
 use fret_inspector::{
     DocumentEdit, DocumentId, EditReceipt, InspectorAction, InspectorController, InspectorParts,
     InspectorTargets, ModelInspectorParts, ReflectedSink, TargetId, TargetRef, WriteRejection,
@@ -320,7 +322,7 @@ export component MinimalInspector() {
     let rows = store.path("inspector_rows");
     assert!(store.set(rows, UiValue::List([].into())));
     let mut ui = mount_tracked(
-        parse_blueprint(&source).unwrap(),
+        parse_blueprint_with_tags(&source, &tags(InspectorParts::TAG_SPEC)).unwrap(),
         "MinimalInspector",
         (390.0, 480.0),
         &tags(InspectorParts::TAG_SPEC),

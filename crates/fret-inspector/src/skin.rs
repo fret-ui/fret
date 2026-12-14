@@ -72,8 +72,9 @@ const ROW_FIELDS: &[(&str, &str)] = &[
 ];
 
 fn descriptor() -> TagDescriptor {
-    let mut descriptor =
-        TAG_SPEC.descriptor("fret-inspector", 1, "fret-inspector.reflection_inspector");
+    let mut descriptor = TAG_SPEC
+        .try_descriptor("fret-inspector", 1, "fret-inspector.reflection_inspector")
+        .unwrap();
     let required = [
         ("id", "String"),
         ("role", "String"),

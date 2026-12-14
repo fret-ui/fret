@@ -16,7 +16,7 @@ use fret_core::{
     semantics::SemanticActionRequest,
 };
 use fret_data::{
-    DataStore, UiValue, parse_blueprint,
+    DataStore, UiValue,
     patch::{MountDelta, MountOptions},
 };
 use fret_datetime::{
@@ -376,7 +376,7 @@ fn mounted_parts_publish_and_route_actions_through_a_live_accesskit_tree() {
         .copied()
         .collect();
     let mut tester = FretTester::mount_with_options(
-        parse_blueprint(SKIN).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(SKIN, &tags).unwrap(),
         "PickerSkin",
         (480.0, 450.0),
         &tags,
@@ -801,7 +801,7 @@ export component Wrapped() {
     calendar.set_selection(CalendarSelection::Single(date(20)));
     let mut picker = DatePickerState::new(calendar, DateFormatSpec::ISO);
     let mut tester = FretTester::mount(
-        parse_blueprint(skin).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(skin, DATETIME_TAGS).unwrap(),
         "Wrapped",
         (320.0, 120.0),
         DATETIME_TAGS,
@@ -935,7 +935,7 @@ export component Pickers() {
 }
 "#;
     let mut tester = FretTester::mount(
-        parse_blueprint(skin).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(skin, DATETIME_TAGS).unwrap(),
         "Pickers",
         (320.0, 120.0),
         DATETIME_TAGS,
@@ -1172,7 +1172,7 @@ export component Picker() wraps headless::DatePicker {
 }
 "#;
     let mut tester = FretTester::mount(
-        parse_blueprint(source).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(source, DATETIME_TAGS).unwrap(),
         "Picker",
         (300.0, 160.0),
         DATETIME_TAGS,
@@ -1253,7 +1253,7 @@ fn mounted_calendar_reveals_keyboard_focus_once_and_names_each_page_step() {
         1,
     );
     let mut tester = FretTester::mount_with_options(
-        parse_blueprint(&skin).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(&skin, DATETIME_TAGS).unwrap(),
         "CalendarSkin",
         (480.0, 450.0),
         DATETIME_TAGS,
@@ -1346,7 +1346,7 @@ export component Picker() wraps headless::DatePicker {
         let open = store.path("datetime.open");
         assert!(store.set(open, false.into()));
         let mut tester = FretTester::mount_with_store(
-            parse_blueprint(source).unwrap(),
+            fret_data::blueprint::parse_blueprint_with_tags(source, DATETIME_TAGS).unwrap(),
             "Picker",
             (300.0, 160.0),
             DATETIME_TAGS,
@@ -1399,7 +1399,7 @@ export component Picker() wraps headless::DatePicker {
                 tester.pump(Duration::ZERO).unwrap();
                 tester
                     .tree
-                    .open_layer(
+                    .open_presentation(fret_core::behaviors::OpenPresentation::surface(
                         root,
                         Layer::new(dialog, kind).with(|layer| {
                             layer.anchor = Some(input);
@@ -1409,7 +1409,7 @@ export component Picker() wraps headless::DatePicker {
                             layer.dismiss_on_blur = true;
                             layer.hide_on_close = true;
                         }),
-                    )
+                    ))
                     .unwrap();
                 assert!(mounted.project_date_picker(&mut tester.tree, &picker));
                 tester.pump(Duration::ZERO).unwrap();
@@ -1529,7 +1529,7 @@ export component Field() wraps headless::DateField {
     let errors = store.path("datetime.errors");
     assert!(store.set(errors, Vec::<UiValue>::new().into()));
     let mut ui = FretTester::mount_with_options(
-        parse_blueprint(skin).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(skin, DATETIME_TAGS).unwrap(),
         "Field",
         (180.0, 80.0),
         DATETIME_TAGS,
@@ -1612,7 +1612,7 @@ export component Clock() wraps headless::TimePicker {
 }
 "#;
     let mut ui = FretTester::mount_with_options(
-        parse_blueprint(skin).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(skin, DATETIME_TAGS).unwrap(),
         "Clock",
         (200.0, 80.0),
         DATETIME_TAGS,
@@ -1707,7 +1707,7 @@ export component Picker() wraps headless::DatePicker {
     let open = store.path("datetime.open");
     assert!(store.set(open, false.into()));
     let mut tester = FretTester::mount_with_store(
-        parse_blueprint(skin).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(skin, DATETIME_TAGS).unwrap(),
         "Picker",
         (300.0, 160.0),
         DATETIME_TAGS,
@@ -1815,7 +1815,7 @@ fn mounted_date_segments_and_composite_drilldown_share_live_semantics_and_receip
     publish_date_field(&mut store, field_path, &field);
     publish_date_time_picker(&mut store, composite_path, &composite, &labels);
     let mut tester = FretTester::mount_with_options(
-        parse_blueprint(SKIN).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(SKIN, DATETIME_TAGS).unwrap(),
         "SegmentedSkin",
         (560.0, 520.0),
         DATETIME_TAGS,
@@ -2305,7 +2305,7 @@ fn mounted_composite_routes_date_and_time_errors_to_the_focused_subfield() {
     assert!(publish_date_field(&mut store, field_path, &field));
     assert!(publish_date_time_picker(&mut store, path, &state, &labels));
     let mut tester = FretTester::mount_with_options(
-        parse_blueprint(SKIN).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(SKIN, DATETIME_TAGS).unwrap(),
         "SegmentedSkin",
         (560.0, 520.0),
         DATETIME_TAGS,
@@ -2545,7 +2545,7 @@ export component Clock() wraps headless::TimePicker {
 }
 "#;
     let mut tester = FretTester::mount(
-        parse_blueprint(skin).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(skin, DATETIME_TAGS).unwrap(),
         "Clock",
         (200.0, 80.0),
         DATETIME_TAGS,

@@ -182,6 +182,7 @@ fn property_row_custom_slot_keeps_the_control_labelled() {
         "property-row-test.fret",
         &[("property-row-test.fret", source)],
         &[("studio", "fret-ui-studio")],
+        fret_base::CONTROL_TAGS,
     )
     .unwrap();
     let mut tree = UiTree::new();
@@ -1293,12 +1294,12 @@ fn modal_and_focus_scope_block_every_background_semantic_request() {
     for modal in [false, true] {
         if modal {
             ui.tree
-                .open_layer(
+                .open_presentation(fret_core::behaviors::OpenPresentation::surface(
                     ui.root,
                     Layer::new(trap, LayerKind::Modal).with(|layer| {
                         layer.block_shortcuts = true;
                     }),
-                )
+                ))
                 .unwrap();
         }
         for (action, data) in [

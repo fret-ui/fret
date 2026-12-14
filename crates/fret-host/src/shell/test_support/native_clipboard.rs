@@ -438,12 +438,12 @@ fn a_shortcut_blocking_layer_prevents_native_clipboard_and_ime_on_background_foc
     let _ = tree.set_text_selection_utf16(root, [0, 7]);
     assert_eq!(tree.copy_selection(root), Some("private"));
     let layer = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(layer, LayerKind::Popover).with(|layer| {
             layer.block_shortcuts = true;
         }),
-    )
+    ))
     .unwrap();
     let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
     let mut text = TextLayoutCache::new();
@@ -540,12 +540,12 @@ fn pointer_focused_popover_handles_clipboard_and_ime_above_a_modal() {
             style.focus_mode = fret_core::FocusMode::All;
         }),
     );
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(modal, LayerKind::Modal).with(|layer| {
             layer.block_shortcuts = true;
         }),
-    )
+    ))
     .unwrap();
     tree.set_focus_scope(
         modal,
@@ -564,12 +564,12 @@ fn pointer_focused_popover_handles_clipboard_and_ime_above_a_modal() {
         .and_then(|mut node| node.set_bounds(Rect::new(0.0, 0.0, 80.0, 24.0)))
         .unwrap();
     tree.set_text_input(editor, Some(Default::default()));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(editor, LayerKind::Popover).with(|layer| {
             layer.anchor = Some(modal);
         }),
-    )
+    ))
     .unwrap();
     let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
     let mut text = TextLayoutCache::new();

@@ -200,7 +200,7 @@ fn pipeline_margin_and_signed_reference_offset_survive_both_adapters() {
 #[test]
 fn typed_rtl_attachment_and_reference_offset_survive_a_legacy_pipeline() {
     let reference = Rect::new(40.0, 20.0, 10.0, 10.0);
-    let stages = PlacementPipeline::from_legacy_placement(
+    let stages = PlacementPipeline::from_placement(
         Placement {
             side: Right,
             adjustments: Adjust::empty(),
@@ -234,7 +234,7 @@ fn viewport_attachments_apply_offsets_before_limited_shift() {
         },
         shift(true, false),
     ]);
-    let legacy = PlacementPipeline::from_legacy_placement(
+    let legacy = PlacementPipeline::from_placement(
         Placement {
             adjustments: Adjust::empty(),
             ..Placement::default()
@@ -656,7 +656,7 @@ fn legacy_resize_maps_collision_axes_and_scale_to_local_caps() {
             [Some(40.0), None],
         ),
     ] {
-        let stages = PlacementPipeline::from_legacy_placement(
+        let stages = PlacementPipeline::from_placement(
             Placement {
                 adjustments,
                 ..Placement::default()
@@ -682,11 +682,7 @@ fn direct_engine_collision_override_clears_legacy_flip_and_shift_but_keeps_fit()
         ..Placement::default()
     };
     let pipeline = |adjustments| {
-        PlacementPipeline::from_legacy_placement(
-            placement(adjustments),
-            PlacementSize::empty(),
-            true,
-        )
+        PlacementPipeline::from_placement(placement(adjustments), PlacementSize::empty(), true)
     };
     let inherited = pipeline(collision | Adjust::RESIZE_X);
     let expected = place(input, &pipeline(Adjust::RESIZE_X));

@@ -9,7 +9,7 @@ use fret_core::{
     layout::{LayoutPass, OverflowAnchor, Size, ViewportMetrics},
     semantics::{SemanticActionRequest, SemanticsActions, SemanticsFlags, SemanticsRole},
 };
-use fret_data::{expr::CompiledExpr, parse_blueprint};
+use fret_data::expr::CompiledExpr;
 use fret_table::{
     CellKey, ColumnDef, ColumnPin, DATA_TABLE_TAG, DEFAULT_ROW_HEIGHT, Filter, MountedTable,
     PoolChange, Row, SelectionMode, SortColumn, SortDirection, TableNodeChange, TableRowKey,

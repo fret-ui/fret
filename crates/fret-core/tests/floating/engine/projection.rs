@@ -269,7 +269,7 @@ fn legacy_slide_axes_can_recover_an_unprojectable_seed() {
         let mut input = point_input(point, SQUARE_VIEW, size);
         input.local_origin = seed;
         input.local_to_collision = Some(transform);
-        let stages = PlacementPipeline::from_legacy_placement(
+        let stages = PlacementPipeline::from_placement(
             Placement {
                 adjustments,
                 ..Placement::default()

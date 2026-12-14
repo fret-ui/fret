@@ -148,6 +148,7 @@ fn docs_with_story_projects(
         .iter()
         .find(|tag| tag.key == symbol || format!("{}::{}", tag.package, tag.key) == symbol)
         .map(symbol_docs)
+        .transpose()?
         .or_else(|| builtin_symbol_docs(symbol))
         .or_else(|| project_symbol_docs(&schema, symbol, tags));
     let stories =

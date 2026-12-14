@@ -524,13 +524,13 @@ export component Main() {
     );
     let point = tree.context_menu_point(root, opener).unwrap();
     assert_eq!(point, open_point);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(menu, LayerKind::Menu).with(|layer| {
             layer.placement = Some(Placement::default());
             layer.placement_target = Some(PlacementTarget::Point(point));
         }),
-    )
+    ))
     .unwrap();
     layout(&mut tree);
     assert_eq!(
@@ -543,7 +543,7 @@ export component Main() {
     );
     assert!(tree.close_layer(menu));
     let tint = Color::from_srgb8(0, 0, 0, 128);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(dialog, LayerKind::Modal).with(|layer| {
             layer.placement = Some(Placement::default());
@@ -551,7 +551,7 @@ export component Main() {
             layer.scrim_color = tint;
             layer.backdrop_blur = 6.0;
         }),
-    )
+    ))
     .unwrap();
     layout(&mut tree);
     assert_eq!(
@@ -841,15 +841,18 @@ export component Main() {
             .edit_style(|style| style.autofocus = true)
             .unwrap();
     }
-    tree.open_layer(surface, Layer::new(dialog, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        Layer::new(dialog, LayerKind::Modal),
+    ))
+    .unwrap();
     assert_eq!(tree.focused(), Some(title));
     assert!(tree.is_text_editing(title));
     assert!(tree.close_layer(dialog));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         Layer::new(dialog, LayerKind::Modal).with(|layer| layer.initial_focus = Some(cancel)),
-    )
+    ))
     .unwrap();
     assert_eq!(tree.focused(), Some(cancel));
 }

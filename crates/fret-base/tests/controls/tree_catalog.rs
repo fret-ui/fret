@@ -1320,20 +1320,22 @@ fn compatible_tree_skin_reload_admits_all_resident_slots_with_the_parent() {
             ..policy.limits.gpu
         })
         .unwrap();
-    let mut mount = BlueprintDraft::new(parse_blueprint(&source).unwrap())
-        .mount_with_tags(
-            &mut tree,
-            &mut store,
-            "SeedLedger",
-            MountOptions {
-                namespace: Some(namespace),
-                track_changes: true,
-                ..Default::default()
-            },
-            &policy,
-            &tags,
-        )
-        .unwrap();
+    let mut mount = BlueprintDraft::new(
+        fret_data::blueprint::parse_blueprint_with_tags(&source, &tags).unwrap(),
+    )
+    .mount_with_tags(
+        &mut tree,
+        &mut store,
+        "SeedLedger",
+        MountOptions {
+            namespace: Some(namespace),
+            track_changes: true,
+            ..Default::default()
+        },
+        &policy,
+        &tags,
+    )
+    .unwrap();
     let mut runtime = BaseRuntime::default();
     runtime.attach(&mut tree, &mut store, &mount).unwrap();
     let root = find_by_key(&tree, &store, &mount, mount.root(), "ledger").unwrap();
@@ -1362,7 +1364,7 @@ fn compatible_tree_skin_reload_admits_all_resident_slots_with_the_parent() {
             &mut tree,
             &mut store,
             &mut mount,
-            parse_blueprint(&candidate).unwrap(),
+            fret_data::blueprint::parse_blueprint_with_tags(&candidate, &tags).unwrap(),
         )
         .unwrap_err();
     assert!(
@@ -1389,7 +1391,7 @@ fn compatible_tree_skin_reload_admits_all_resident_slots_with_the_parent() {
             &mut tree,
             &mut store,
             &mut mount,
-            parse_blueprint(&candidate).unwrap(),
+            fret_data::blueprint::parse_blueprint_with_tags(&candidate, &tags).unwrap(),
         )
         .unwrap();
     let view = runtime.tree_view(id).unwrap();
@@ -1439,20 +1441,22 @@ fn tree_gpu_admission_parks_and_recovers_when_another_mount_releases_its_budget(
         .unwrap();
     let mut tags = CONTROL_TAGS.to_vec();
     tags.push(fret_data::schema::TagSpec::new("row_host", &[]));
-    let mount = BlueprintDraft::new(parse_blueprint(&source).unwrap())
-        .mount_with_tags(
-            &mut tree,
-            &mut store,
-            "SeedLedger",
-            MountOptions {
-                namespace: Some(MountId("mod.tree".into())),
-                track_changes: true,
-                ..Default::default()
-            },
-            &tree_policy,
-            &tags,
-        )
-        .unwrap();
+    let mount = BlueprintDraft::new(
+        fret_data::blueprint::parse_blueprint_with_tags(&source, &tags).unwrap(),
+    )
+    .mount_with_tags(
+        &mut tree,
+        &mut store,
+        "SeedLedger",
+        MountOptions {
+            namespace: Some(MountId("mod.tree".into())),
+            track_changes: true,
+            ..Default::default()
+        },
+        &tree_policy,
+        &tags,
+    )
+    .unwrap();
     let mut blocker = BlueprintDraft::new(
         parse_blueprint("@fret(1)\nexport component Blocker() {\n    row(isolation: .isolate)\n}")
             .unwrap(),
@@ -2179,12 +2183,12 @@ fn modal_close_reveals_the_recycled_opener_key_or_its_nearest_neighbor() {
         );
         scene
             .tree
-            .open_layer(
+            .open_presentation(fret_core::behaviors::OpenPresentation::surface(
                 surface,
                 Layer::new(modal, LayerKind::Modal).with(|layer| {
                     layer.initial_focus = Some(modal);
                 }),
-            )
+            ))
             .unwrap();
         assert_eq!(scene.tree.focused_for_seat(seat), Some(modal));
         if removed {
@@ -2264,12 +2268,12 @@ fn modal_close_restores_two_offscreen_tree_keys_for_different_seats() {
     );
     scene
         .tree
-        .open_layer(
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             Layer::new(modal, LayerKind::Modal).with(|layer| {
                 layer.initial_focus = Some(modal);
             }),
-        )
+        ))
         .unwrap();
     scene.scroll_row(9);
     scene.layout();
@@ -2339,12 +2343,12 @@ fn modal_close_prefers_the_deleted_tree_openers_same_parent_sibling() {
     );
     scene
         .tree
-        .open_layer(
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             Layer::new(modal, LayerKind::Modal).with(|layer| {
                 layer.initial_focus = Some(modal);
             }),
-        )
+        ))
         .unwrap();
     scene.set_rows([parent, sibling, other]);
     assert!(scene.tree.close_layer(modal));

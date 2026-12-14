@@ -1764,7 +1764,11 @@ fn nonoverflowing_popup_tombstones_phased_wheel_through_momentum_handoff() {
             let popup = tree
                 .spawn_child(root, NodeKind::Box, box_size(90.0, 80.0))
                 .unwrap();
-            tree.open_layer(root, Layer::new(popup, kind)).unwrap();
+            tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                root,
+                Layer::new(popup, kind),
+            ))
+            .unwrap();
             layout(&mut tree);
             let rect = tree.visual_bounds(popup).unwrap();
             let inside = [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0];
@@ -1830,8 +1834,11 @@ fn nonoverflowing_overlay_keeps_a_long_trackpad_gesture_off_the_background() {
     let popup = tree
         .spawn_child(root, NodeKind::Box, box_size(90.0, 80.0))
         .unwrap();
-    tree.open_layer(root, Layer::new(popup, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(popup, LayerKind::Popover),
+    ))
+    .unwrap();
     layout(&mut tree);
     let rect = tree.visual_bounds(popup).unwrap();
     let inside = [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0];
@@ -1882,8 +1889,11 @@ fn closing_overlay_after_ended_keeps_only_the_short_momentum_handoff() {
             tree.spawn_child(popup, NodeKind::Box, box_size(90.0, 180.0))
                 .unwrap();
         }
-        tree.open_layer(root, Layer::new(popup, LayerKind::Popover))
-            .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root,
+            Layer::new(popup, LayerKind::Popover),
+        ))
+        .unwrap();
         layout(&mut tree);
         let rect = tree.visual_bounds(popup).unwrap();
         let inside = [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0];
@@ -1936,13 +1946,13 @@ fn a_blurred_panes_overlay_owns_the_raw_momentum_tail_even_with_shift() {
         let (mut tree, root, _, _) = nested_viewports(OverscrollBehavior::Auto);
         let popup = viewport(&mut tree, 90.0, 80.0);
         tree.append_child(root, popup).unwrap();
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             Layer::new(popup, LayerKind::Popover).with(|layer| {
                 layer.dismiss_on_escape = true;
                 layer.dismiss_on_blur = true;
             }),
-        )
+        ))
         .unwrap();
         layout(&mut tree);
         let rect = tree.visual_bounds(popup).unwrap();
@@ -2001,8 +2011,11 @@ fn retired_menu_keeps_implied_scroll_and_momentum_off_the_page_until_a_new_gestu
                 tree.spawn_child(popup, NodeKind::Box, box_size(90.0, 180.0))
                     .unwrap();
             }
-            tree.open_layer(root, Layer::new(popup, LayerKind::Menu))
-                .unwrap();
+            tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                root,
+                Layer::new(popup, LayerKind::Menu),
+            ))
+            .unwrap();
             layout(&mut tree);
             assert!(tree.set_scroll_offset(root, [0.0, 20.0]));
             let rect = tree.visual_bounds(popup).unwrap();

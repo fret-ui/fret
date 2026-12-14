@@ -59,8 +59,9 @@ const MODEL_TAG: CustomTagSpec = CustomTagSpec::new(TAG, &[])
     .with_authoring_descriptor(descriptor);
 
 fn descriptor() -> TagDescriptor {
-    let mut descriptor =
-        MODEL_TAG.descriptor("fret-inspector", 1, "fret-inspector.reflection_inspector");
+    let mut descriptor = MODEL_TAG
+        .try_descriptor("fret-inspector", 1, "fret-inspector.reflection_inspector")
+        .unwrap();
     for property in &mut descriptor.properties {
         if let Some(kind) = match property.key.as_str() {
             MODEL => Some("InspectorModel"),

@@ -123,7 +123,8 @@ impl FloatingSpec {
         }
     }
 
-    fn from_anchor(spec: AnchorPlacementSpec) -> Self {
+    /// Builds floating geometry from a declarative anchor specification.
+    pub fn from_anchor(spec: AnchorPlacementSpec) -> Self {
         Self {
             policy: PlacementPolicy {
                 placement: Some(spec.placement),
@@ -151,7 +152,7 @@ pub struct OpenPresentation<'a> {
     pub seat: Option<PresentationSeat>,
 }
 
-impl OpenPresentation<'_> {
+impl<'a> OpenPresentation<'a> {
     /// Opens a layer on a surface.
     pub fn surface(surface: NodeId, layer: Layer) -> Self {
         Self::new(PresentationDestination::Surface(surface), layer)
@@ -168,6 +169,23 @@ impl OpenPresentation<'_> {
             PresentationDestination::PortalOverlayPlane { host, seat },
             layer,
         )
+    }
+
+    /// Sets the explicit seat of a surface opening.
+    pub fn with_seat(mut self, seat: PresentationSeat) -> Self {
+        self.seat = Some(seat);
+        self
+    }
+
+    /// Sets the invocation authority for an opening.
+    pub fn with_source(self, source: PresentationSource<'a>) -> Self {
+        OpenPresentation { source, ..self }
+    }
+
+    /// Sets the floating geometry for an opening.
+    pub fn with_floating(mut self, floating: FloatingSpec) -> Self {
+        self.floating = Some(floating);
+        self
     }
 
     fn new(destination: PresentationDestination, layer: Layer) -> Self {
@@ -284,8 +302,6 @@ impl PresentationUpdate {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EntryPoint {
     Typed,
-    Legacy,
-    LegacyOverlay,
     Restore,
     Update { legacy_geometry: bool },
 }
@@ -354,7 +370,7 @@ impl UiTree {
     /// The coordinate plane and portal host of a live opening.
     pub fn presentation_destination(&self, root: NodeId) -> Option<PresentationDestination> {
         self.opening_id(root)?;
-        let entry = self.layers.open_layer(root)?;
+        let entry = self.layers.entry(root)?;
         let seat = || {
             Some(PresentationSeat {
                 tree: self.id(),
@@ -378,7 +394,7 @@ impl UiTree {
     pub fn presentation_seat(&self, root: NodeId) -> Option<SeatStamp> {
         self.opening_id(root)?;
         self.layers
-            .open_layer(root)?
+            .entry(root)?
             .seat
             .filter(|&seat| self.is_seat_stamp_live(seat))
     }
@@ -459,64 +475,6 @@ impl UiTree {
         self.submit_opening(request, None).map(|_| ())
     }
 
-    /// Opens a layer and saves each affected seat's focus and input surface.
-    /// The controller must close an active managed sibling before opening a submenu.
-    pub fn open_layer(&mut self, surface: NodeId, layer: Layer) -> Result<(), TreeError> {
-        let mut request = OpenPresentation::surface(surface, layer);
-        request.seat = self
-            .current_input_seat()
-            .map(|seat| self.capture_presentation_seat(seat));
-        self.open_legacy_presentation(request, false)
-    }
-
-    /// Opens on behalf of an explicit seat, even when that seat has no focus.
-    pub fn open_layer_for_seat(
-        &mut self,
-        surface: NodeId,
-        layer: Layer,
-        seat: SeatId,
-    ) -> Result<(), TreeError> {
-        let mut request = OpenPresentation::surface(surface, layer);
-        request.seat = Some(self.capture_presentation_seat(seat));
-        self.open_legacy_presentation(request, false)
-    }
-
-    /// Opens a layer using a previously captured invocation, such as a context-menu trigger.
-    pub fn open_layer_with_command_context(
-        &mut self,
-        surface: NodeId,
-        layer: Layer,
-        opener: Arc<CommandContext>,
-    ) -> Result<(), TreeError> {
-        let mut request = OpenPresentation::surface(surface, layer);
-        request.source = PresentationSource::CommandContext(opener);
-        self.open_legacy_presentation(request, false)
-    }
-
-    /// Opens an overlay on a portal host's content box for the primary seat.
-    pub fn open_portal_overlay(
-        &mut self,
-        host: PortalHost,
-        layer: Layer,
-        anchor: Option<AnchorPlacementSpec>,
-    ) -> Result<(), TreeError> {
-        self.open_portal_overlay_for_seat(host, layer, anchor, SeatId::PRIMARY)
-    }
-
-    /// Opens a declarative overlay for the specified seat using single-pass placement.
-    pub fn open_portal_overlay_for_seat(
-        &mut self,
-        host: PortalHost,
-        layer: Layer,
-        anchor: Option<AnchorPlacementSpec>,
-        seat: SeatId,
-    ) -> Result<(), TreeError> {
-        let mut request =
-            OpenPresentation::portal_overlay(host, layer, self.capture_presentation_seat(seat));
-        request.floating = anchor.map(FloatingSpec::from_anchor);
-        self.open_legacy_presentation(request, true)
-    }
-
     /// Applies or clears an anchor on an open portal, using its declarative overlay plane.
     pub fn set_anchor_placement(
         &mut self,
@@ -543,7 +501,7 @@ impl UiTree {
         mut layer: Layer,
     ) -> Result<bool, TreeError> {
         let root = layer.root;
-        let Some(entry) = self.layers.open_layer(root).filter(|entry| {
+        let Some(entry) = self.layers.entry(root).filter(|entry| {
             entry.surface == surface
                 && entry.layer.kind == layer.kind
                 && layer
@@ -567,29 +525,12 @@ impl UiTree {
         Ok(true)
     }
 
-    pub(super) fn open_legacy_presentation(
-        &mut self,
-        request: OpenPresentation<'_>,
-        overlay: bool,
-    ) -> Result<(), TreeError> {
-        let entry_point = if overlay {
-            EntryPoint::LegacyOverlay
-        } else {
-            EntryPoint::Legacy
-        };
-        let request = self.presentation_request(request, entry_point)?;
-        self.submit_opening(request, None).map(|_| ())
-    }
-
     fn retained_opening_request(
         &self,
         root: NodeId,
         entry_point: EntryPoint,
     ) -> Result<OpeningRequest, TreeError> {
-        let entry = self
-            .layers
-            .open_layer(root)
-            .ok_or(TreeError::InvalidLayer)?;
+        let entry = self.layers.entry(root).ok_or(TreeError::InvalidLayer)?;
         Ok(OpeningRequest {
             layer: entry.layer,
             surface: entry.surface,
@@ -631,7 +572,16 @@ impl UiTree {
             layer.parent_layer = Some(parent);
         }
         let (surface, portal, seat) = match destination {
-            PresentationDestination::Surface(surface) => (surface, None, seat),
+            PresentationDestination::Surface(surface) => (
+                surface,
+                None,
+                seat.or_else(|| match source {
+                    PresentationSource::CommandContext(_) => None,
+                    _ => self
+                        .current_input_seat()
+                        .map(|seat| self.capture_presentation_seat(seat)),
+                }),
+            ),
             PresentationDestination::PortalPanel { host, seat: owner }
             | PresentationDestination::PortalOverlayPlane { host, seat: owner } => {
                 if seat.is_some_and(|stamp| stamp != owner) {
@@ -675,18 +625,6 @@ impl UiTree {
                 None
             }
         };
-        if let Some(portal) = &mut portal {
-            // Legacy portal callers provide a source independently of the Layer configuration.
-            if entry_point == EntryPoint::Legacy {
-                layer.anchor = portal
-                    .opener
-                    .map(|opener| opener.node)
-                    .or_else(|| portal.hit.as_ref().and(layer.anchor));
-            }
-            if entry_point == EntryPoint::LegacyOverlay {
-                layer.anchor = None;
-            }
-        }
         Ok(OpeningRequest {
             layer,
             surface,
@@ -800,7 +738,7 @@ impl UiTree {
         let logical_opener = self.resolve_opening_route(&mut request)?;
         let layer = request.layer;
         let mount = self.layer_mount_owner(layer);
-        if let Some(entry) = self.layers.open_layer(root)
+        if let Some(entry) = self.layers.entry(root)
             && replacing != Some(root)
             && !self.layer_is_retiring(root)
         {
@@ -811,16 +749,7 @@ impl UiTree {
             if !same_layer || !same_portal || !same_seat {
                 return Err(TreeError::InvalidLayer);
             }
-            if request.entry_point == EntryPoint::LegacyOverlay {
-                let mut update = self.retained_opening_request(
-                    root,
-                    EntryPoint::Update {
-                        legacy_geometry: false,
-                    },
-                )?;
-                update.floating = request.floating;
-                return self.submit_opening(update, None);
-            } else if request.floating != entry.floating
+            if request.floating != entry.floating
                 || request.entry_point == EntryPoint::Typed
                     && (entry.command_opener != request.command
                         || self.stored_layer_opener(root) != logical_opener)
@@ -887,7 +816,7 @@ impl UiTree {
         let opener = logical_opener.map(|opener| opener.node);
         let dismiss_open_bindings = if request.entry_point == EntryPoint::Restore {
             self.layers
-                .open_layer(id)
+                .entry(id)
                 .map_or_else(DismissOpenBindings::default, |entry| {
                     entry.dismiss_open_bindings
                 })
@@ -1027,7 +956,7 @@ impl UiTree {
         }
         let retained_routes = reopening.then(|| {
             self.layers
-                .open_layer(id)
+                .entry(id)
                 .map_or_else(SmallVec::new, |entry| entry.command_openings.clone())
         });
         let (phase, keep_visible) = if reopening {
@@ -1400,10 +1329,7 @@ impl UiTree {
             ..
         } = request;
         let root = layer.root;
-        let entry = self
-            .layers
-            .open_layer(root)
-            .ok_or(TreeError::InvalidLayer)?;
+        let entry = self.layers.entry(root).ok_or(TreeError::InvalidLayer)?;
         let old = entry.layer;
         let mount = self.layer_mount(root);
         let previous_portal = self.layers.portals.get(&root);
@@ -1526,7 +1452,7 @@ impl LayerStack {
         root: NodeId,
         mount: Option<NodeId>,
     ) -> PlacementDependencies {
-        self.open_layer(root)
+        self.entry(root)
             .map_or_else(PlacementDependencies::default, |entry| {
                 self.entry_dependencies(entry, mount)
             })

@@ -11,6 +11,7 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, PathPrivacy, UiValue,
+    blueprint::parse_blueprint_with_tags,
     expr::CompiledExpr,
     parse_blueprint,
     patch::{MountOptions, MountedBlueprint},
@@ -43,10 +44,13 @@ impl Scene {
         let root = tree.spawn(NodeKind::Box, size(160.0, 120.0));
         let panel = tree.spawn(NodeKind::Box, NodeStyle::default());
         let mut store = DataStore::new();
-        let module = parse_blueprint(include_str!("fixtures/observatory.fret"))
-            .unwrap()
-            .compile(DevToolsParts::TAGS)
-            .unwrap();
+        let module = parse_blueprint_with_tags(
+            include_str!("fixtures/observatory.fret"),
+            DevToolsParts::TAGS,
+        )
+        .unwrap()
+        .compile(DevToolsParts::TAGS)
+        .unwrap();
         let skin = DevToolsSkin::new(module, "Observatory", "HierarchyRow", 20.0, 4);
         let mut tools = DevTools::default();
         tools
@@ -179,7 +183,10 @@ fn overlay_and_ctrl_wheel_report_their_own_routing_decisions() {
     let layer = scene.child(root, size(60.0, 60.0));
     scene
         .tree
-        .open_layer(root, Layer::new(layer, LayerKind::Popover))
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root,
+            Layer::new(layer, LayerKind::Popover),
+        ))
         .unwrap();
     scene.layout();
     assert!(scene.wheel(Modifiers::default()));
@@ -234,7 +241,10 @@ fn retired_gesture_owner_remains_the_blocker_through_the_terminal_phase() {
     let layer = scene.child(root, size(60.0, 60.0));
     scene
         .tree
-        .open_layer(root, Layer::new(layer, LayerKind::Popover))
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root,
+            Layer::new(layer, LayerKind::Popover),
+        ))
         .unwrap();
     scene.layout();
     let event = |phase| {
@@ -289,7 +299,10 @@ fn exiting_layer_is_attributed_when_its_latched_gesture_is_blocked() {
     let layer = scene.child(root, size(60.0, 60.0));
     scene
         .tree
-        .open_layer(root, Layer::new(layer, LayerKind::Popover))
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root,
+            Layer::new(layer, LayerKind::Popover),
+        ))
         .unwrap();
     scene.layout();
     let event = |phase| {
@@ -389,7 +402,10 @@ fn entering_exit_does_not_rewrite_a_recorded_hit_or_scroll_decision() {
     );
     scene
         .tree
-        .open_layer(root, Layer::new(layer, LayerKind::Popover))
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root,
+            Layer::new(layer, LayerKind::Popover),
+        ))
         .unwrap();
     scene.layout();
 
@@ -530,7 +546,10 @@ fn why_not_separates_skipped_hits_from_modal_and_ime_blockers() {
     scene.tree.set_text_input(editor, Some(Default::default()));
     scene
         .tree
-        .open_layer(root, Layer::new(front, LayerKind::Modal))
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root,
+            Layer::new(front, LayerKind::Modal),
+        ))
         .unwrap();
     assert!(scene.tree.set_focus_in(root, editor));
     assert!(!scene.tree.set_focus_in(root, underlay));
@@ -1057,7 +1076,10 @@ fn unplaced_layer_keeps_its_containing_box_in_layout_diagnostics() {
     let layer = scene.child(pane, size(80.0, 40.0));
     scene
         .tree
-        .open_layer(scene.root, Layer::new(layer, LayerKind::Popover))
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            scene.root,
+            Layer::new(layer, LayerKind::Popover),
+        ))
         .unwrap();
     scene.layout();
     assert_eq!(scene.tree.layout_parent(layer), Some(pane));

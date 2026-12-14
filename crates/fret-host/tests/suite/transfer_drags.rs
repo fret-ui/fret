@@ -322,10 +322,10 @@ fn concurrent_drags(
         .set_bounds(Rect::new(0.0, 35.0, 45.0, 35.0))
         .unwrap();
     ui.tree
-        .open_layer(
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             Layer::new(modal, LayerKind::Modal).with(|layer| layer.anchor = Some(a)),
-        )
+        ))
         .unwrap();
     assert_eq!(
         ui.tree.gesture_arena().sequence(gestures[0]).unwrap().phase,

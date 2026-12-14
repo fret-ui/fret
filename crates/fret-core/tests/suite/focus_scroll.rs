@@ -343,10 +343,10 @@ fn opening_a_menu_reveals_its_initial_focus_inside_the_layer() {
     );
     tree.set_focus(Some(anchor));
 
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(menu, LayerKind::Menu).with(|layer| layer.anchor = Some(anchor)),
-    )
+    ))
     .unwrap();
     assert_eq!(tree.focused(), Some(item));
     assert_eq!(tree.scroll_offset(menu), [0.0, 30.0]);

@@ -1187,7 +1187,12 @@ impl MountedTable {
                 && (slot_target(&self.row_targets, tree, *node).is_some()
                     || slot_target(&self.cell_targets, tree, *node).is_some())
                 && tree.focus_surface(SeatId::PRIMARY).is_some_and(|surface| {
-                    tree.can_interact_in(surface, *node, Interaction::Activate)
+                    tree.can_interact_for_seat(
+                        surface,
+                        SeatId::PRIMARY,
+                        *node,
+                        Interaction::Activate,
+                    )
                 })
         });
         if let Some(mut sem) = tree.authored_semantics(root).cloned()

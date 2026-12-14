@@ -597,6 +597,98 @@ fn hold_tracks_caller_time_and_cancels_early_release_escape_and_pointer_travel()
 }
 
 #[test]
+fn keyboard_hold_release_uses_press_time_identity() {
+    use fret_core::input::PhysicalKey;
+
+    let source = RACK
+        .replace(
+            "action seal()",
+            "extern readonly hold_binding: String\naction seal()",
+        )
+        .replace(
+            "hold_button(hold_duration: 400ms",
+            "hold_button(hold_key: hold_binding, hold_duration: 400ms",
+        );
+    for intercepted in [false, true] {
+        let mut ui = Harness::with_externs(&source, "SignalRack", [("hold_binding", "1".into())]);
+        ui.focus("seal-pad");
+        let root = ui.mount.root();
+        let press = KeyStroke {
+            physical_key: PhysicalKey::from_ascii(b'1'),
+            ..KeyStroke::logical(KeyCode::Character("1".into()), Default::default())
+        };
+        assert!(
+            ui.dispatch(InputEvent::KeyDown {
+                stroke: press.clone(),
+                repeat: false
+            })
+            .consumed
+        );
+        ui.advance(1, 50);
+        let release = |ui: &mut Harness, stroke| {
+            if intercepted {
+                ui.runtime
+                    .cancel_intercepted_key_release(&mut ui.tree, root, &stroke);
+            } else {
+                ui.dispatch(InputEvent::KeyUp { stroke });
+            }
+        };
+        release(
+            &mut ui,
+            KeyStroke {
+                physical_key: PhysicalKey::from_ascii(b'2'),
+                ..press.clone()
+            },
+        );
+        assert_eq!(ui.attr("seal-pad", "data-state"), Some("holding"));
+        release(
+            &mut ui,
+            KeyStroke {
+                physical_key: press.physical_key,
+                ..KeyStroke::logical(
+                    KeyCode::Character("!".into()),
+                    fret_core::Modifiers {
+                        shift: true,
+                        ..Default::default()
+                    },
+                )
+            },
+        );
+        for epoch in 2..=11 {
+            ui.advance(epoch, 50);
+        }
+        assert_eq!(ui.attr("seal-pad", "data-state"), Some("idle"));
+        assert_eq!(ui.action_count("seal"), 0);
+
+        assert!(
+            ui.dispatch(InputEvent::KeyDown {
+                stroke: press.clone(),
+                repeat: false
+            })
+            .consumed
+        );
+        let binding = ui.store.path("hold_binding");
+        assert!(ui.store.set(binding, "2".into()));
+        ui.runtime
+            .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
+            .unwrap();
+        assert_eq!(ui.attr("seal-pad", "data-state"), Some("holding"));
+        release(
+            &mut ui,
+            KeyStroke {
+                physical_key: None,
+                ..press
+            },
+        );
+        for epoch in 12..=21 {
+            ui.advance(epoch, 50);
+        }
+        assert_eq!(ui.attr("seal-pad", "data-state"), Some("idle"));
+        assert_eq!(ui.action_count("seal"), 0);
+    }
+}
+
+#[test]
 fn pointer_hold_uses_the_arena_deadline_and_emits_once() {
     let mut ui = Harness::new(RACK, "SignalRack");
     ui.pointer("seal-pad", true);

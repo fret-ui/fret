@@ -3,7 +3,8 @@ use std::sync::{Arc, OnceLock};
 use fret_base::CONTROL_TAGS;
 use fret_core::{NodeId, UiTree, layout::Length};
 use fret_data::{
-    BlueprintError, DataStore, UiValue, parse_blueprint,
+    BlueprintError, DataStore, UiValue,
+    blueprint::parse_blueprint_with_tags,
     patch::{CompiledModule, MountedBlueprint},
 };
 use fret_devtools::{DevTools, DevToolsError, DevToolsParts, DevToolsSkin};
@@ -56,7 +57,8 @@ impl Appearance {
             Arc::clone(module)
         } else {
             let tags = [DevToolsParts::TAGS, CONTROL_TAGS].concat();
-            let compiled = parse_blueprint(include_str!("devtools.fret"))?.compile(&tags)?;
+            let compiled =
+                parse_blueprint_with_tags(include_str!("devtools.fret"), &tags)?.compile(&tags)?;
             Arc::clone(MODULE.get_or_init(|| compiled))
         };
         Ok(DevToolsSkin::new(

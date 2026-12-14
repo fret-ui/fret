@@ -149,12 +149,20 @@ fn legacy_portal_reference_update_supersedes_the_opener_or_domain_hit() {
             )
             .unwrap();
         let hit = registration.hit();
-        tree.open_portal(
-            host,
-            Layer::new(popup, LayerKind::Persistent),
-            (!domain).then_some(invoker),
-            domain.then_some(&hit),
-            SeatId::PRIMARY,
+        tree.open_presentation(
+            fret_core::behaviors::OpenPresentation::portal_panel(
+                host,
+                Layer::new(popup, LayerKind::Persistent),
+                tree.capture_presentation_seat(SeatId::PRIMARY),
+            )
+            .with_source(if let Some(hit) = domain.then_some(&hit) {
+                fret_core::behaviors::PresentationSource::DomainHit(hit)
+            } else {
+                (!domain).then_some(invoker).map_or(
+                    fret_core::behaviors::PresentationSource::None,
+                    fret_core::behaviors::PresentationSource::Anchor,
+                )
+            }),
         )
         .unwrap();
         tree.layout(pass(root));

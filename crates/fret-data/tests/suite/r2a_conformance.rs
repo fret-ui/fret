@@ -234,14 +234,17 @@ fn qualified_tag_and_component_use_the_same_symbol_resolution_entry() {
             .insert(path, AssetBytes::Static(source.as_bytes()))
             .unwrap();
     }
-    let LoadOutcome::Ready(blueprint) =
-        load_blueprint(&mut provider, &AssetUri::new("main.fret").unwrap()).unwrap()
-    else {
+    let tags = [CustomTagSpec::new("Scrubber", &[]).with_projected_contract("timeline", 1)];
+    let LoadOutcome::Ready(blueprint) = fret_data::asset::AssetLoader::new(
+        &mut provider,
+        &mut fret_data::blueprint::SourceStore::default(),
+    )
+    .with_custom_tags(&tags)
+    .load(&AssetUri::new("main.fret").unwrap())
+    .unwrap() else {
         panic!("resident fixture")
     };
-    let module = blueprint
-        .compile(&[CustomTagSpec::new("Scrubber", &[]).with_projected_contract("timeline", 1)])
-        .unwrap();
+    let module = blueprint.compile(&tags).unwrap();
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let mounted = module

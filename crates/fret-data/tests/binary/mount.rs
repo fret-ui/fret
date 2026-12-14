@@ -24,7 +24,7 @@ fn bundle() -> FretBundle {
 #[test]
 fn fixture_matches_its_source() {
     let source = include_str!("../../src/runtime/binary_runtime.fret");
-    let module = fret_data::parse_blueprint(source)
+    let module = fret_data::blueprint::parse_blueprint_with_tags(source, &[DIALOG])
         .unwrap()
         .compile(&[DIALOG])
         .unwrap();
@@ -341,8 +341,11 @@ fn bundle_frame_freezes_closing_controller_layer_bindings() {
     let caption = mount.named_node("caption").unwrap();
     let generation = mount.structure_generation();
     assert_eq!(tree.text_content(caption).unwrap().as_str(), "Opening");
-    tree.open_layer(mount.root(), Layer::new(panel, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        mount.root(),
+        Layer::new(panel, LayerKind::Modal),
+    ))
+    .unwrap();
     let opening = tree.opening_id(panel).unwrap();
     tree.set_exit_transition(panel, true);
 

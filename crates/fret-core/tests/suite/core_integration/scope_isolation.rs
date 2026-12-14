@@ -143,8 +143,16 @@ fn mount_installation_commutes_with_opening_nested_modals() {
             restrict(&mut tree, left, &lifetime);
         }
 
-        tree.open_layer(surface, modal(outer)).unwrap();
-        tree.open_layer(surface, modal(inner)).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface,
+            modal(outer),
+        ))
+        .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface,
+            modal(inner),
+        ))
+        .unwrap();
         let openings = [outer, inner].map(|root| tree.layer_open_generation(root).unwrap());
         if !restrict_first {
             assert_eq!(active_modal(&tree, surface, first), Some(inner));
@@ -242,7 +250,9 @@ fn assert_rejected_without_mutation(tree: &mut UiTree, surface: NodeId, layer: L
     tree.clear_dirty();
 
     assert_eq!(
-        tree.open_layer(surface, layer),
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface, layer
+        )),
         Err(TreeError::InvalidLayer),
         "{:?}",
         layer.parent_layer
@@ -284,7 +294,11 @@ fn sibling_mount_cannot_supply_a_parent_or_opener() {
     let lifetime = Arc::new(());
     restrict(&mut tree, left, &lifetime);
     restrict(&mut tree, right, &lifetime);
-    tree.open_layer(surface, modal(parent)).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        modal(parent),
+    ))
+    .unwrap();
     assert!(tree.set_focus_in(surface, parent));
     assert_eq!(scrim_alphas(&tree, surface), [0.0, 0.5]);
 
@@ -322,8 +336,11 @@ fn explicit_parent_must_be_an_active_same_surface_presentation_outside_the_child
         (surface, descendant),
         (other_surface, foreign),
     ] {
-        tree.open_layer(owner, Layer::new(root, LayerKind::Popover))
-            .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            owner,
+            Layer::new(root, LayerKind::Popover),
+        ))
+        .unwrap();
     }
     tree.park_layer(parked).unwrap();
     tree.set_exit_transition(exiting, true);
@@ -348,8 +365,11 @@ fn a_frozen_exiting_presentation_rejects_lexical_children_until_they_move_out() 
     let surface = box_at(&mut tree, None, VIEWPORT, false);
     let parent = box_at(&mut tree, Some(surface), LEFT, false);
     let child = box_at(&mut tree, Some(parent), LEFT, false);
-    tree.open_layer(surface, Layer::new(parent, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        Layer::new(parent, LayerKind::Popover),
+    ))
+    .unwrap();
     tree.set_exit_transition(parent, true);
     assert!(tree.retire_layer(parent));
     assert!(tree.layers().contains(parent));
@@ -359,7 +379,10 @@ fn a_frozen_exiting_presentation_rejects_lexical_children_until_they_move_out() 
     assert_rejected_without_mutation(&mut tree, surface, layer);
     tree.append_child(surface, child).unwrap();
     assert!(!tree.is_exiting_snapshot(child));
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     assert!(
         tree.layers()
             .paint_order()
@@ -384,7 +407,11 @@ fn a_host_modal_can_parent_a_restricted_modal_through_its_in_mount_opener() {
     );
     let lifetime = Arc::new(());
     restrict(&mut tree, mount, &lifetime);
-    tree.open_layer(surface, modal(host)).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        modal(host),
+    ))
+    .unwrap();
 
     let nested = modal(child).with(|layer| layer.parent_layer = Some(host));
     assert_rejected_without_mutation(&mut tree, surface, nested);
@@ -393,7 +420,11 @@ fn a_host_modal_can_parent_a_restricted_modal_through_its_in_mount_opener() {
         surface,
         nested.with(|layer| layer.anchor = Some(outside)),
     );
-    tree.open_layer(surface, modal(child)).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        modal(child),
+    ))
+    .unwrap();
     assert_eq!(tree.layer_logical_opener(child), None);
     assert_eq!(tree.layers().open_child_layers(host), 0);
     assert!(tree.close_layer(child));
@@ -402,8 +433,12 @@ fn a_host_modal_can_parent_a_restricted_modal_through_its_in_mount_opener() {
     let command = tree
         .capture_command_context(surface, SeatId::PRIMARY, Some(opener))
         .unwrap();
-    tree.open_layer_with_command_context(surface, nested, Arc::new(command))
-        .unwrap();
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::surface(surface, nested).with_source(
+            fret_core::behaviors::PresentationSource::CommandContext(Arc::new(command)),
+        ),
+    )
+    .unwrap();
     assert_eq!(tree.layer_logical_opener(child), tree.occupant_id(opener));
     assert_eq!(tree.layers().open_child_layers(host), 1);
     assert_eq!(active_modal(&tree, surface, opener), Some(child));
@@ -484,7 +519,11 @@ fn mount_tightening_preserves_local_portal_panels_and_bounds_surface_portals() {
         let host = tree
             .capture_portal_host(surface, panel, PortalClip::Panel, policy)
             .unwrap();
-        let result = tree.open_portal(host, modal(child), None, None, SeatId::PRIMARY);
+        let result = tree.open_presentation(fret_core::behaviors::OpenPresentation::portal_panel(
+            host,
+            modal(child),
+            tree.capture_presentation_seat(SeatId::PRIMARY),
+        ));
         if policy == PortalModal::Surface && restrict_first {
             assert_eq!(result, Err(TreeError::InvalidLayer));
             assert_eq!(active_modal(&tree, surface, right), None);
@@ -543,7 +582,11 @@ fn mount_tightening_preserves_local_portal_panels_and_bounds_surface_portals() {
             Rect::new(18.0, 18.0, 10.0, 10.0),
             true,
         );
-        tree.open_layer(surface, modal(inner_modal)).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface,
+            modal(inner_modal),
+        ))
+        .unwrap();
         assert_eq!(tree.hit_test(surface, nested_point), None);
         click(&mut tree, surface, nested_point);
         assert!(tree.drain_actions().next().is_none());
@@ -607,13 +650,20 @@ fn reparenting_a_layer_across_mount_boundaries_releases_its_reservation() {
         assert_eq!(tree.check_mount_interaction_limits(left, 0, 0), Ok(()));
         assert_eq!(tree.check_mount_interaction_limits(right, 0, 0), Ok(()));
         assert_eq!(
-            tree.open_layer(surface, modal(dialog)),
+            tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                surface,
+                modal(dialog)
+            )),
             Err(TreeError::MountOverlayLimit(0))
         );
 
         tree.set_mount_interaction_limits(right, Arc::downgrade(&lifetime), 1, 0)
             .unwrap();
-        tree.open_layer(surface, modal(dialog)).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface,
+            modal(dialog),
+        ))
+        .unwrap();
         let moved = tree.scope_tree().presentation_scope(dialog).unwrap();
         assert_eq!(
             (moved.mount_scope, moved.scope_extent),
@@ -673,8 +723,11 @@ fn a_late_inner_mount_retires_an_independent_cross_mount_geometric_anchor() {
         tree.open_presentation(request),
         Err(TreeError::InvalidLayer)
     );
-    tree.open_layer(surface, Layer::new(popup, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        Layer::new(popup, LayerKind::Popover),
+    ))
+    .unwrap();
 }
 
 #[test]
@@ -820,7 +873,11 @@ fn late_inner_mount_preflights_and_adopts_outer_open_and_exiting_reservations() 
         let lease = Arc::downgrade(&lifetime);
         tree.set_mount_interaction_limits(outer, lease.clone(), 1, 0)
             .unwrap();
-        tree.open_layer(surface, modal(dialog)).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface,
+            modal(dialog),
+        ))
+        .unwrap();
         if exiting {
             tree.set_exit_transition(dialog, true);
             assert!(tree.retire_layer(dialog));
@@ -858,15 +915,24 @@ fn late_inner_mount_preflights_and_adopts_outer_open_and_exiting_reservations() 
             tree.check_mount_interaction_limits(inner, 0, 0),
             Err(TreeError::MountOverlayLimit(0))
         );
-        tree.open_layer(surface, Layer::new(outer_popup, LayerKind::Popover))
-            .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface,
+            Layer::new(outer_popup, LayerKind::Popover),
+        ))
+        .unwrap();
         assert_eq!(
-            tree.open_layer(surface, Layer::new(extra, LayerKind::Popover)),
+            tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                surface,
+                Layer::new(extra, LayerKind::Popover)
+            )),
             Err(TreeError::MountOverlayLimit(1))
         );
         assert!(tree.close_layer(dialog));
-        tree.open_layer(surface, Layer::new(extra, LayerKind::Popover))
-            .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface,
+            Layer::new(extra, LayerKind::Popover),
+        ))
+        .unwrap();
         assert_eq!(
             tree.scope_tree()
                 .presentation_scope(extra)
@@ -897,12 +963,15 @@ fn late_mount_adopts_frozen_parent_and_child_without_retiring_their_paint() {
     );
     let lifetime = Arc::new(());
     restrict(&mut tree, outer, &lifetime);
-    tree.open_layer(surface, Layer::new(parent, LayerKind::Persistent))
-        .unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        Layer::new(parent, LayerKind::Persistent),
+    ))
+    .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         Layer::new(child, LayerKind::Persistent).with(|layer| layer.parent_layer = Some(parent)),
-    )
+    ))
     .unwrap();
     assert!(tree.reserve_exit_snapshots(1));
     let exit = tree.begin_exit_snapshot(parent, 1).unwrap();
@@ -951,13 +1020,13 @@ fn late_mount_follows_mount_ownership_through_detached_tooltip_anchors() {
     let lifetime = Arc::new(());
     restrict(&mut tree, outer, &lifetime);
     for (tip, opener) in [(tip, opener), (nested, tip_opener)] {
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             Layer::new(tip, LayerKind::Tooltip).with(|layer| {
                 layer.anchor = Some(opener);
                 layer.occlude = true;
             }),
-        )
+        ))
         .unwrap();
         assert_eq!(
             tree.scope_tree()
@@ -1042,7 +1111,10 @@ fn late_sibling_mounts_retire_cross_mount_parent_and_opener_links() {
         let second = tree.open_presentation(request).unwrap();
         let linked = Layer::new(opener_only, LayerKind::Persistent)
             .with(|layer| layer.anchor = Some(opener));
-        tree.open_layer(surface, linked).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface, linked,
+        ))
+        .unwrap();
         assert_eq!(tree.layers().open_child_layers(parent), 1);
         assert_eq!(tree.state_attr(parent, "data-nested-open"), Some("true"));
         assert_eq!(tree.focused(), Some(child));

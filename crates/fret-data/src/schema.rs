@@ -7,7 +7,7 @@ use fret_core::{
 };
 
 pub(crate) mod canonical_json;
-mod descriptor;
+pub(crate) mod descriptor;
 pub(crate) mod effective;
 mod manifest;
 pub(crate) mod material;
@@ -145,20 +145,32 @@ impl ControlPortSpec {
         }
     }
 
-    /// Returns property entries for the live and default values.
-    /// # Panics
-    /// Panics when the port has no default property.
-    pub const fn value_properties(self) -> [PropSpec; 2] {
-        let Some(default) = self.default_prop else {
-            panic!("missing default property")
-        };
+    /// Returns the live value property and any configured default property.
+    pub fn value_properties(self) -> impl Iterator<Item = PropSpec> {
+        let value = self.value_property();
+        std::iter::once(value).chain(
+            self.default_prop
+                .map(|name| PropSpec::new(name, value.kind)),
+        )
+    }
+
+    /// Returns both properties when the port declares a default property.
+    pub const fn value_and_default_properties(self) -> Option<[PropSpec; 2]> {
+        let value = self.value_property();
+        match self.default_prop {
+            Some(name) => Some([value, PropSpec::new(name, value.kind)]),
+            None => None,
+        }
+    }
+
+    const fn value_property(self) -> PropSpec {
         let kind = match self.kind {
             PortKind::Bool => PropType::Bool,
             PortKind::Scalar | PortKind::Number => PropType::Scalar,
             PortKind::String | PortKind::Action => PropType::Text,
             PortKind::Value => PropType::Any,
         };
-        [PropSpec::new(self.name, kind), PropSpec::new(default, kind)]
+        PropSpec::new(self.name, kind)
     }
 }
 

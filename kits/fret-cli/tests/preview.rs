@@ -135,8 +135,10 @@ export component Sample() wraps headless::Knob {
 
     const TAG: CustomTagSpec =
         CustomTagSpec::new("knob", &[]).with_parts(&[PartSpec::required("dial")]);
-    let descriptor = TAG.descriptor("preview-host", 1, "preview-host.knob");
-    fs::write(&catalog, descriptor.canonical_json()).unwrap();
+    let descriptor = TAG
+        .try_descriptor("preview-host", 1, "preview-host.knob")
+        .unwrap();
+    fs::write(&catalog, descriptor.try_canonical_json().unwrap()).unwrap();
     let admitted = preview(
         &[args.as_slice(), &["--catalog", catalog.to_str().unwrap()]].concat(),
         true,

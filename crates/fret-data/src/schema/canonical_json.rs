@@ -190,10 +190,6 @@ impl<'de> Deserialize<'de> for WireValue {
     }
 }
 
-pub(super) fn to_string(value: &impl Serialize) -> String {
-    try_to_string(value).expect("validated descriptor JSON schema")
-}
-
 pub(super) fn try_to_string(value: &impl Serialize) -> Result<String, Error> {
     value.serialize(Json::VALUE)
 }
@@ -554,7 +550,9 @@ pub fn quote(value: &str, output: &mut String) {
             '\n' => output.push_str("\\n"),
             '\u{000c}' => output.push_str("\\f"),
             '\r' => output.push_str("\\r"),
-            '\u{0000}'..='\u{001f}' => write!(output, "\\u{:04x}", ch as u32).unwrap(),
+            '\u{0000}'..='\u{001f}' => {
+                let _ = write!(output, "\\u{:04x}", ch as u32);
+            }
             _ => output.push(ch),
         }
     }
@@ -567,16 +565,22 @@ fn number(value: f64) -> String {
     }
     let absolute = value.abs();
     let shortest = format!("{absolute:e}");
-    let (significand, _) = shortest.split_once('e').unwrap();
-    let precision = significand.bytes().filter(u8::is_ascii_digit).count() - 1;
+    let significand = shortest
+        .split_once('e')
+        .map_or(shortest.as_str(), |(digits, _)| digits);
+    let precision = significand
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .count()
+        .saturating_sub(1);
     let rounded = format!("{absolute:.precision$e}");
     let canonical = if rounded.parse::<f64>() == Ok(absolute) {
         &rounded
     } else {
         &shortest
     };
-    let (significand, exponent) = canonical.split_once('e').unwrap();
-    let exponent: i32 = exponent.parse().unwrap();
+    let (significand, exponent) = canonical.split_once('e').unwrap_or((canonical, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or_default();
     let digits = significand.replace('.', "");
     let digits = digits.trim_end_matches('0');
     let mut output = String::new();
@@ -589,7 +593,7 @@ fn number(value: f64) -> String {
             output.push('.');
             output.push_str(&digits[1..]);
         }
-        write!(output, "e{exponent:+}").unwrap();
+        let _ = write!(output, "e{exponent:+}");
     } else if exponent < 0 {
         output.push_str("0.");
         output.extend(std::iter::repeat_n('0', (-1 - exponent) as usize));

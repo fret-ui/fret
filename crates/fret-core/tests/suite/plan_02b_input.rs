@@ -185,7 +185,7 @@ fn anchored_interactive_layers_retain_then_release_anchor_hover_in_the_gap() {
             mouse(&mut tree, root, PointerPhase::Move([10.0, 0.0]), aim).target,
             Some(anchor)
         );
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             Layer::new(popup, kind).with(|layer| {
                 layer.anchor = Some(anchor);
@@ -197,7 +197,7 @@ fn anchored_interactive_layers_retain_then_release_anchor_hover_in_the_gap() {
                     ..Default::default()
                 });
             }),
-        )
+        ))
         .unwrap();
         tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 120.0])));
         let placed = tree.visual_bounds(popup).unwrap();
@@ -265,7 +265,7 @@ fn closing_a_filtered_corridor_clears_its_cached_anchor_hit() {
             .target,
         Some(anchor)
     );
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(popup, LayerKind::Menu).with(|layer| {
             layer.anchor = Some(anchor);
@@ -276,7 +276,7 @@ fn closing_a_filtered_corridor_clears_its_cached_anchor_hit() {
                 ..Default::default()
             });
         }),
-    )
+    ))
     .unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 120.0])));
     let gap = [45.0, 10.0];
@@ -338,19 +338,21 @@ fn safe_corridor_belongs_to_the_opening_seat_and_clears_on_device_rebind() {
     for device in owners {
         assert_eq!(move_to(&mut tree, device, aim), Some(anchor));
     }
-    tree.open_layer_for_seat(
-        root,
-        Layer::new(popup, LayerKind::Popover).with(|layer| {
-            layer.anchor = Some(anchor);
-            layer.occlude = true;
-            layer.safe_corridor = true;
-            layer.placement = Some(Placement {
-                side: PlacementSide::Right,
-                gap: 30.0,
-                ..Default::default()
-            });
-        }),
-        SeatId::PRIMARY,
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::surface(
+            root,
+            Layer::new(popup, LayerKind::Popover).with(|layer| {
+                layer.anchor = Some(anchor);
+                layer.occlude = true;
+                layer.safe_corridor = true;
+                layer.placement = Some(Placement {
+                    side: PlacementSide::Right,
+                    gap: 30.0,
+                    ..Default::default()
+                });
+            }),
+        )
+        .with_seat(tree.capture_presentation_seat(SeatId::PRIMARY)),
     )
     .unwrap();
     tree.layout(layout());
@@ -417,7 +419,7 @@ fn middle_menu_corridor_keeps_all_scroll_off_the_filtered_underlay() {
             Rect::new(0.0, 0.0, 60.0, 25.0),
             FocusMode::All,
         );
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             Layer::new(panel, LayerKind::Menu).with(|layer| {
                 layer.anchor = anchor;
@@ -429,7 +431,7 @@ fn middle_menu_corridor_keeps_all_scroll_off_the_filtered_underlay() {
                     ..Default::default()
                 });
             }),
-        )
+        ))
         .unwrap();
         middle_trigger = middle_trigger.or(Some(trigger));
         panels.push(panel);
@@ -538,7 +540,7 @@ fn rested_menu_corridor_delivers_filtered_blank_hit_once() {
     let moved = PointerPhase::Move([0.0; 2]);
     let pointer = PointerId::Mouse;
     let _ = tree.dispatch(root, moved.at(pointer, [29.0, 10.0]), options);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(panel, LayerKind::Menu).with(|layer| {
             layer.anchor = Some(trigger);
@@ -549,7 +551,7 @@ fn rested_menu_corridor_delivers_filtered_blank_hit_once() {
                 ..Default::default()
             });
         }),
-    )
+    ))
     .unwrap();
     tree.layout(LayoutPass::new(metrics));
     let point = [45.0, 10.0];
@@ -742,8 +744,11 @@ fn capture_transfer_preserves_lock_and_routes_one_release_to_the_destination() {
         FocusMode::None,
     );
     let foreign = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(root, Layer::new(popup, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(popup, LayerKind::Popover),
+    ))
+    .unwrap();
     tree.set_event_actions(
         source,
         &[
@@ -1315,8 +1320,11 @@ fn nav_continuation_coalesces_and_runs_once_after_layout() {
 
     let layer = box_at(&mut tree, None, rect, FocusMode::None);
     let item = box_at(&mut tree, Some(layer), rect, FocusMode::All);
-    tree.open_layer(root, Layer::new(layer, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(layer, LayerKind::Modal),
+    ))
+    .unwrap();
     assert!(tree.set_focus_for_seat(root, seat, item));
     assert!(tree.defer_nav_continuation(root, seat, layer, NavDirection::Right));
     assert!(tree.close_layer(layer));

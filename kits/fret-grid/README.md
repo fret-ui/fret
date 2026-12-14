@@ -105,7 +105,10 @@ positions on resident options instead of numbering just the current slice.
 
 Use `allows_drop_from` in `UiTree::dispatch` via `DispatchOptions::drop_allowed`, alongside any
 application policy. A host can carry a `DragSession` to another tree with
-`take_drag_session` and `resume_drag_session`. Drain the resulting `UiAction`
+`take_transfer_drag` and `resume_transfer_drag`. Keep the original `PointerSequenceKey`
+from the session. After resuming in the receiving tree, use `UiTree::dispatch_transfer_drag`
+with that key for moves and the matching release, supplying the drop policy through
+`DispatchOptions::drop_allowed`. Drain the resulting `UiAction`
 and call `apply_drop` before rebinding the destination slots. The receiver checks
 the model key, target, and both layouts before moving the item. Responsive items
 offer Before, Inside, and After in horizontal thirds; Inside inserts after the

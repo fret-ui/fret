@@ -367,16 +367,22 @@ mod tests {
         let lifetime = Arc::new(());
         tree.set_mount_interaction_limits(panel, Arc::downgrade(&lifetime), 1, 1)
             .unwrap();
-        tree.open_layer(root, Layer::new(local, LayerKind::Modal))
-            .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root,
+            Layer::new(local, LayerKind::Modal),
+        ))
+        .unwrap();
         let mut projector = AriaProjector::default();
         projector.activate();
         let mut dom = Attributes::default();
         for (dialog, surface_wide) in [(local, false), (global, true)] {
             if surface_wide {
                 assert!(tree.close_layer(local));
-                tree.open_layer(root, Layer::new(global, LayerKind::Modal))
-                    .unwrap();
+                tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                    root,
+                    Layer::new(global, LayerKind::Modal),
+                ))
+                .unwrap();
             }
             assert_eq!(tree.modal_allows(root, outside), !surface_wide);
             let projection = projector.project(&tree, root, Default::default(), None, |_| None);
@@ -526,8 +532,11 @@ mod tests {
         assert_eq!(dom.get("role"), None);
         assert_eq!(dom.get("aria-modal"), None);
 
-        tree.open_layer(root, Layer::new(panel, LayerKind::Modal))
-            .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root,
+            Layer::new(panel, LayerKind::Modal),
+        ))
+        .unwrap();
         let mut semantic = tree.semantic_node(panel).unwrap();
         assert_eq!(semantic.role, Role::Box);
         for role in [Role::Auto, Role::Box] {

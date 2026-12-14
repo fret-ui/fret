@@ -182,7 +182,11 @@ impl PatchSnapshot {
         let descriptors: Vec<_> = self
             .catalog
             .iter()
-            .map(|descriptor| descriptor.digest())
+            .map(|descriptor| {
+                descriptor
+                    .try_digest()
+                    .expect("descriptors are validated on catalog registration")
+            })
             .collect();
         let scopes: Vec<_> = self
             .tag_scopes

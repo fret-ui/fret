@@ -55,7 +55,7 @@ impl Overlay {
             LayerKind::HoverCard
         };
         ui.tree
-            .open_layer(
+            .open_presentation(fret_core::behaviors::OpenPresentation::surface(
                 root,
                 Layer::new(popup, kind).with(|layer| {
                     layer.anchor = Some(anchor);
@@ -66,7 +66,7 @@ impl Overlay {
                     layer.hide_when_detached = hide;
                     layer.initial_focus = autofocus.then_some(popup);
                 }),
-            )
+            ))
             .unwrap();
         if autofocus {
             assert_eq!(ui.tree.focused(), Some(popup), "menu initial focus");

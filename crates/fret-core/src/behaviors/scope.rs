@@ -1296,7 +1296,7 @@ impl UiTree {
             || Self::overlay_anchor(layer).is_some_and(|anchor| self.is_within(node, anchor))
             || self
                 .layers()
-                .open_layer(layer.root)
+                .entry(layer.root)
                 .and_then(|entry| entry.floating)
                 .is_some_and(|floating| {
                     matches!(floating.target, PlacementTarget::Anchor(anchor) if self.is_within(node, anchor))

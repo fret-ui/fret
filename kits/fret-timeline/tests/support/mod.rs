@@ -7,7 +7,7 @@ use fret_core::{
     layout::ViewportMetrics,
     paint::{PaintCache, extract_draw_list_with_overlay},
 };
-use fret_data::{DataStore, parse_blueprint};
+use fret_data::{DataStore, blueprint::parse_blueprint_with_tags};
 use fret_render::{DrawList, Rect};
 use fret_test::FretTester;
 use fret_timeline::{
@@ -121,8 +121,9 @@ impl SplitScene {
         let mut store = DataStore::new();
         let projection = TimelineMount::new(&mut store, "timeline", RulerLabel::Timecode);
         projection.publish(&timeline, &mut store, Rect::new(0.0, 0.0, 1.0, 1.0));
-        let blueprint = parse_blueprint(include_str!("../fixtures/split_pane.fret")).unwrap();
         let tags: Vec<_> = CONTROL_TAGS.iter().chain(TIMELINE_TAGS).copied().collect();
+        let blueprint =
+            parse_blueprint_with_tags(include_str!("../fixtures/split_pane.fret"), &tags).unwrap();
         let tester = FretTester::mount_with_store(
             blueprint,
             "TimelineSplit",

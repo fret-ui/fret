@@ -1,10 +1,5 @@
 //! Interned paths, typed handles, and value keys for reactive bindings.
 
-#![cfg_attr(
-    not(test),
-    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
-)]
-
 use crate::macros::{accessors, data_records};
 use crate::store::{PathState, ValueColumns};
 use fret_core::layout::Length;

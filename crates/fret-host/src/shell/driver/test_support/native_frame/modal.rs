@@ -70,14 +70,14 @@ fn native_host_decides_before_publishing_modal_dismissal() {
     tree.set_text_input(field, Some(Default::default()));
     tree.set_event_actions(modal, &[(EventKind::Dismiss, ActionId(1))]);
     assert!(tree.set_focus_in(root, previous));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(modal, LayerKind::Modal).with(|layer| {
             layer.initial_focus = Some(field);
             layer.placement_target = Some(PlacementTarget::ViewportCenter);
             layer.dismiss_on_backdrop = true;
         }),
-    )
+    ))
     .unwrap();
     tree.layout(
         LayoutPass::new(ViewportMetrics::new([200.0, 120.0])).for_root(root, RootSizing::Surface),

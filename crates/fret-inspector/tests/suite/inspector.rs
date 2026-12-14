@@ -9,8 +9,9 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, FieldKind, FieldRejection, UiReflect, UiSchema, UiValue,
+    blueprint::parse_blueprint_with_tags,
     frame::SettlementOutcome,
-    fret_schema, parse_blueprint,
+    fret_schema,
     patch::{MountOptions, MountedBlueprint},
     reflect::{KeyframeAddress, map_entry_path},
 };
@@ -581,7 +582,7 @@ fn compile_skin(skin: &str) -> Arc<fret_data::patch::CompiledModule> {
     let skin = skin.strip_prefix("@fret(1)").unwrap();
     let mut tags = fret_base::CONTROL_TAGS.to_vec();
     tags.push(InspectorParts::TAG_SPEC);
-    parse_blueprint(&format!("{types}\n{skin}"))
+    parse_blueprint_with_tags(&format!("{types}\n{skin}"), &tags)
         .unwrap()
         .compile(&tags)
         .unwrap()
@@ -1488,7 +1489,7 @@ fn mixed_channel_steps_and_scrubs_preserve_offsets_and_absolute_entry_replaces_t
     let source = model::model_source(&format!("{source}{number}"));
     let mut tags = CONTROL_TAGS.to_vec();
     tags.push(ModelInspectorParts::TAG_SPEC);
-    let mut mount = parse_blueprint(&source)
+    let mut mount = parse_blueprint_with_tags(&source, &tags)
         .unwrap()
         .compile(&tags)
         .unwrap()

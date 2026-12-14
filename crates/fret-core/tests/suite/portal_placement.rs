@@ -64,12 +64,13 @@ fn domain_anchor_uses_panel_geometry_and_revokes_command_receipts() {
         .unwrap();
     let hit = registration.hit();
     let nodes = tree.len();
-    tree.open_portal(
-        host,
-        Layer::new(portal, LayerKind::Persistent),
-        None,
-        Some(&hit),
-        SeatId::PRIMARY,
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_panel(
+            host,
+            Layer::new(portal, LayerKind::Persistent),
+            tree.capture_presentation_seat(SeatId::PRIMARY),
+        )
+        .with_source(fret_core::behaviors::PresentationSource::DomainHit(&hit)),
     )
     .unwrap();
     layout(&mut tree, surface, &mut text);
@@ -153,8 +154,15 @@ fn cancelling_portal_exit_restores_local_modal_without_reusing_completion() {
             ..Default::default()
         });
     });
-    tree.open_portal(host, layer, None, Some(&hit), seat)
-        .unwrap();
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_panel(
+            host,
+            layer,
+            tree.capture_presentation_seat(seat),
+        )
+        .with_source(fret_core::behaviors::PresentationSource::DomainHit(&hit)),
+    )
+    .unwrap();
     layout(&mut tree, surface, &mut text);
     let inside = [67.0, 7.0];
     let overhang = [77.0, 7.0];
@@ -239,15 +247,22 @@ fn cancelling_portal_exit_rejects_a_revoked_domain_hit_or_opener() {
             )
             .unwrap()
         });
-        tree.open_portal(
-            host,
-            Layer::new(modal, LayerKind::Modal),
-            (!domain_hit).then_some(opener),
-            registration
-                .as_ref()
-                .map(|registration| registration.hit())
-                .as_ref(),
-            SeatId(7),
+        tree.open_presentation(
+            fret_core::behaviors::OpenPresentation::portal_panel(
+                host,
+                Layer::new(modal, LayerKind::Modal),
+                tree.capture_presentation_seat(SeatId(7)),
+            )
+            .with_source(
+                match registration
+                    .as_ref()
+                    .map(|registration| registration.hit())
+                    .as_ref()
+                {
+                    Some(hit) => fret_core::behaviors::PresentationSource::DomainHit(hit),
+                    None => fret_core::behaviors::PresentationSource::Anchor(opener),
+                },
+            ),
         )
         .unwrap();
         tree.set_exit_animation(modal, Some(Arc::new(Animation::default())));
@@ -309,23 +324,62 @@ fn host_and_opener_are_scoped_and_generation_checked() {
     );
     let layer = Layer::new(portal, LayerKind::Persistent);
     assert_eq!(
-        tree.open_portal(host, layer, Some(foreign_canvas), None, SeatId::PRIMARY),
+        tree.open_presentation(
+            fret_core::behaviors::OpenPresentation::portal_panel(
+                host,
+                layer,
+                tree.capture_presentation_seat(SeatId::PRIMARY)
+            )
+            .with_source(fret_core::behaviors::PresentationSource::Anchor(
+                foreign_canvas
+            ))
+        ),
         Err(TreeError::InvalidLayer)
     );
     assert_eq!(
-        tree.open_portal(host, layer, Some(scoped_canvas), None, SeatId::PRIMARY),
+        tree.open_presentation(
+            fret_core::behaviors::OpenPresentation::portal_panel(
+                host,
+                layer,
+                tree.capture_presentation_seat(SeatId::PRIMARY)
+            )
+            .with_source(fret_core::behaviors::PresentationSource::Anchor(
+                scoped_canvas
+            ))
+        ),
         Err(TreeError::InvalidLayer)
     );
-    tree.open_portal(host, layer, Some(canvas), None, SeatId::PRIMARY)
-        .unwrap();
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_panel(
+            host,
+            layer,
+            tree.capture_presentation_seat(SeatId::PRIMARY),
+        )
+        .with_source(fret_core::behaviors::PresentationSource::Anchor(canvas)),
+    )
+    .unwrap();
     tree.retire_occupant(canvas).unwrap();
     assert_eq!(tree.layer_surface(portal), None);
-    tree.open_portal(host, layer, Some(canvas), None, SeatId::PRIMARY)
-        .unwrap();
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_panel(
+            host,
+            layer,
+            tree.capture_presentation_seat(SeatId::PRIMARY),
+        )
+        .with_source(fret_core::behaviors::PresentationSource::Anchor(canvas)),
+    )
+    .unwrap();
     tree.retire_occupant(panel).unwrap();
     assert_eq!(tree.layer_surface(portal), None);
     assert_eq!(
-        tree.open_portal(host, layer, Some(canvas), None, SeatId::PRIMARY),
+        tree.open_presentation(
+            fret_core::behaviors::OpenPresentation::portal_panel(
+                host,
+                layer,
+                tree.capture_presentation_seat(SeatId::PRIMARY)
+            )
+            .with_source(fret_core::behaviors::PresentationSource::Anchor(canvas))
+        ),
         Err(TreeError::InvalidLayer)
     );
 }
@@ -361,12 +415,15 @@ fn panel_and_surface_clip_agree_between_paint_and_hit_testing() {
                 ..Placement::default()
             });
         });
-        tree.open_portal(
-            host,
-            layer,
-            None,
-            Some(&registration.hit()),
-            SeatId::PRIMARY,
+        tree.open_presentation(
+            fret_core::behaviors::OpenPresentation::portal_panel(
+                host,
+                layer,
+                tree.capture_presentation_seat(SeatId::PRIMARY),
+            )
+            .with_source(fret_core::behaviors::PresentationSource::DomainHit(
+                &registration.hit(),
+            )),
         )
         .unwrap();
         layout(&mut tree, surface, &mut text);
@@ -471,8 +528,12 @@ fn local_modal_blocks_its_panel_and_restores_focus_on_accepted_dismissal() {
         layer.dismiss_on_wheel = true;
         layer.initial_focus = Some(modal);
     });
-    tree.open_portal(host, layer, None, None, SeatId::PRIMARY)
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::portal_panel(
+        host,
+        layer,
+        tree.capture_presentation_seat(SeatId::PRIMARY),
+    ))
+    .unwrap();
     assert!(!tree.pointer_hovers(PointerId::Mouse, underlay));
     layout(&mut tree, surface, &mut text);
     let outside_point = tree
@@ -573,8 +634,12 @@ fn rotated_local_modal_scrim_and_input_follow_the_panel_clip() {
         layer.scrim_color = scrim;
         layer.backdrop_blur = 4.0;
     });
-    tree.open_portal(host, layer, None, None, SeatId::PRIMARY)
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::portal_panel(
+        host,
+        layer,
+        tree.capture_presentation_seat(SeatId::PRIMARY),
+    ))
+    .unwrap();
     layout(&mut tree, surface, &mut text);
 
     let world = tree.world_homography(panel).unwrap();
@@ -637,9 +702,16 @@ fn rotated_local_modal_scrim_and_input_follow_the_panel_clip() {
     let mut lower = Layer::new(backdrop, LayerKind::Modal).with(|layer| {
         layer.scrim_color = scrim;
     });
-    tree.open_layer(surface, lower).unwrap();
-    tree.open_portal(host, layer, None, None, SeatId::PRIMARY)
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, lower,
+    ))
+    .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::portal_panel(
+        host,
+        layer,
+        tree.capture_presentation_seat(SeatId::PRIMARY),
+    ))
+    .unwrap();
     tree.set_backdrop_saturation(modal, 0.2).unwrap();
     layout(&mut tree, surface, &mut text);
     for lower_presence in [1.0_f32, 0.75, 0.25, 0.0] {
@@ -757,8 +829,15 @@ fn split_screen_local_dialog_pause_disconnect_and_reconnect() {
     tree.set_click_action(pause, Some(ActionId(71)));
 
     // P1 opens inventory while the unfocused P2 is aiming and firing.
-    tree.open_portal(local_host, dialog(local), Some(p1_return), None, p1)
-        .unwrap();
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_panel(
+            local_host,
+            dialog(local),
+            tree.capture_presentation_seat(p1),
+        )
+        .with_source(fret_core::behaviors::PresentationSource::Anchor(p1_return)),
+    )
+    .unwrap();
     let record = tree.scope_tree().presentation_scope(local).unwrap();
     assert_eq!(
         (record.opening_seat, record.scope_extent),
@@ -786,8 +865,15 @@ fn split_screen_local_dialog_pause_disconnect_and_reconnect() {
 
     // P2 opens pause from a live launcher. Its global trap owns both seats' input.
     assert!(tree.set_focus_for_seat(surface, p2, p2_return));
-    tree.open_portal(pause_host, dialog(pause), Some(p2_return), None, p2)
-        .unwrap();
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_panel(
+            pause_host,
+            dialog(pause),
+            tree.capture_presentation_seat(p2),
+        )
+        .with_source(fret_core::behaviors::PresentationSource::Anchor(p2_return)),
+    )
+    .unwrap();
     let record = tree.scope_tree().presentation_scope(pause).unwrap();
     assert_eq!(
         (record.opening_seat, record.scope_extent),

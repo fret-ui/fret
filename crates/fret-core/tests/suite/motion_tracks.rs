@@ -288,8 +288,11 @@ fn a_single_zero_stop_exit_can_fade_in_from_an_invisible_live_sample() {
         NodeKind::Box,
         NodeStyle::default().with(|style| style.opacity = 0.0),
     );
-    tree.open_layer(root, Layer::new(popover, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(popover, LayerKind::Popover),
+    ))
+    .unwrap();
     tree.set_exit_animation(
         popover,
         Some(Arc::new(Animation {
@@ -327,8 +330,11 @@ fn exit_retirement_keeps_destination_masks_and_inline_slots() {
             )
         };
         tree.spawn_child(popover, kind, style).unwrap();
-        tree.open_layer(root, Layer::new(popover, LayerKind::Popover))
-            .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root,
+            Layer::new(popover, LayerKind::Popover),
+        ))
+        .unwrap();
         tree.set_exit_animation(
             popover,
             Some(Arc::new(Animation {
@@ -356,8 +362,11 @@ fn completed_entrance_registration_allows_invisible_exit_retirement() {
     let mut tree = UiTree::new();
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
     let popover = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(root, Layer::new(popover, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(popover, LayerKind::Popover),
+    ))
+    .unwrap();
     tree.set_animation(
         popover,
         Some(Animation {
@@ -676,7 +685,10 @@ fn transition_only_exit_waits_for_style_resolution_and_actual_motion() {
         .spawn_child(surface, NodeKind::Box, NodeStyle::default())
         .unwrap();
     let layer = Layer::new(popup, LayerKind::Popover);
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     tree.set_exit_transition(popup, true);
 
     assert!(tree.start_exit(popup));
@@ -712,7 +724,10 @@ fn reopening_retargets_a_transition_declared_only_while_ending() {
         .spawn_child(surface, NodeKind::Box, NodeStyle::default())
         .unwrap();
     let layer = Layer::new(popup, LayerKind::Popover);
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     tree.set_exit_transition(popup, true);
     assert!(tree.start_exit(popup));
     opacity_transition(&mut tree, popup);
@@ -720,7 +735,10 @@ fn reopening_retargets_a_transition_declared_only_while_ending() {
     tree.finish_exit_transition(popup);
     assert!(tree.tick_animations(0.5));
 
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     tree.set_transitions(popup, &[]);
     tree.node_mut(popup).unwrap().set_opacity(1.0).unwrap();
     assert_eq!(opacity(&tree, popup), 0.5);
@@ -742,7 +760,10 @@ fn a_keyframed_exit_holds_its_last_frame_until_ending_transitions_settle() {
         .spawn_child(surface, NodeKind::Box, NodeStyle::default())
         .unwrap();
     let layer = Layer::new(popup, LayerKind::Popover);
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     tree.set_exit_transition(popup, true);
     tree.set_exit_animation(
         popup,
@@ -774,7 +795,10 @@ fn reopening_restores_an_ending_transition_that_settled_before_the_exit_timeline
         .spawn_child(surface, NodeKind::Box, NodeStyle::default())
         .unwrap();
     let layer = Layer::new(popup, LayerKind::Popover);
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     tree.set_exit_transition(popup, true);
     tree.set_exit_animation(
         popup,
@@ -791,7 +815,10 @@ fn reopening_restores_an_ending_transition_that_settled_before_the_exit_timeline
     assert_eq!(opacity(&tree, popup), 0.0);
     assert_eq!(tree.transform(popup).unwrap().translate[0], 10.0);
 
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     tree.set_transitions(popup, &[]);
     tree.node_mut(popup).unwrap().set_opacity(1.0).unwrap();
     assert_eq!(opacity(&tree, popup), 0.0);
@@ -818,12 +845,18 @@ fn an_exit_only_layer_reopens_from_its_live_keyframe_sample() {
         popup,
         Some(Arc::new(timeline(MotionProperty::Opacity, 1.0, 0.0))),
     );
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
 
     assert!(tree.start_exit(popup));
     assert!(tree.tick_animations(0.5));
     assert_eq!(opacity(&tree, popup), 0.5);
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     assert_eq!(opacity(&tree, popup), 0.5);
     assert!(
         !tree
@@ -1204,12 +1237,12 @@ fn placed_reverse_entrance_holds_its_initial_pose_until_its_delay_elapses() {
         ChangeSource::Programmatic,
         SeatId::PRIMARY,
     );
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(popup, LayerKind::Popover).with(|layer| {
             layer.placement_target = Some(PlacementTarget::ViewportCenter);
         }),
-    )
+    ))
     .unwrap();
 
     let _ = tree.tick_animations(0.75);
@@ -1295,7 +1328,10 @@ fn placement_keeps_the_restart_origin_and_rearms_the_entrance_on_reopen() {
     };
     for first_open in [true, false] {
         tree.set_deferred_animation_origin(popup, ChangeSource::Gamepad, opener_seat);
-        tree.open_layer(surface, layer).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface, layer,
+        ))
+        .unwrap();
         assert!(!tree.animation_running(popup));
         let _ = tree.tick_animations(0.25);
         assert!(tree.pending_actions().is_empty());
@@ -1451,7 +1487,10 @@ fn reverse_exit_blends_from_live_and_reopen_rewinds_without_completion() {
         .spawn_child(surface, NodeKind::Box, NodeStyle::default())
         .unwrap();
     let layer = Layer::new(popup, LayerKind::Popover);
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     tree.node_mut(popup).unwrap().set_opacity(0.75).unwrap();
     tree.set_event_actions(popup, &[(fret_core::EventKind::AnimationEnd, ActionId(1))]);
     tree.set_exit_animation(

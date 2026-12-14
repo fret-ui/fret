@@ -337,7 +337,7 @@ export component Page() {
             spec.ports().iter().any(|p| p.name == "dismiss"),
             "{overlay} missing dismiss port"
         );
-        let desc = spec.descriptor("headless", 1, overlay);
+        let desc = spec.try_descriptor("headless", 1, overlay).unwrap();
         assert!(
             desc.effective_property("delay").is_some(),
             "{overlay} missing delay -> delay-ms coercion in descriptor"

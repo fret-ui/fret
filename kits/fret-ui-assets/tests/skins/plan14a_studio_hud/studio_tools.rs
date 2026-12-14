@@ -4,7 +4,7 @@ use fret_core::{
     input::{DropZone, PointerPhase},
     semantics::SemanticsRole,
 };
-use fret_data::{DataStore, parse_blueprint};
+use fret_data::{DataStore, blueprint::parse_blueprint_with_tags};
 use fret_devtools::{DevTools, DevToolsAction, DevToolsSkin};
 use fret_inspector::ModelInspectorParts;
 use fret_test::Finder;
@@ -254,7 +254,7 @@ export component Row() {
 }
 "#;
     {
-        let program = parse_blueprint(minimal)
+        let program = parse_blueprint_with_tags(minimal, &tags(ModelInspectorParts::TAG_SPEC))
             .unwrap()
             .compile(&tags(ModelInspectorParts::TAG_SPEC))
             .unwrap();

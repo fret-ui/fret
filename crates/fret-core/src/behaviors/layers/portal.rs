@@ -3,11 +3,11 @@ use std::sync::{Arc, Weak};
 use fret_render::{ClipBox, Homography2d, Rect};
 
 use super::{
-    FloatingSpec, Layer, LayerKind, OpenLayer, OpenPresentation, PlacementStatus, PlacementTarget,
-    PresentationSeat, PresentationSource, authored_within,
+    FloatingSpec, Layer, LayerKind, OpenLayer, PlacementStatus, PlacementTarget, PresentationSeat,
+    authored_within,
 };
 use crate::{
-    CommandContext, NodeId, OccupantId, SeatId, TreeError, UiTree, UiValue, spatial::TransformSpace,
+    CommandContext, NodeId, OccupantId, TreeError, UiTree, UiValue, spatial::TransformSpace,
 };
 
 /// Clipping boundary for a portal's presented content.
@@ -331,26 +331,6 @@ impl UiTree {
             .then(|| DomainHitRegistration(Arc::new(hit)))
     }
 
-    /// Opens an independently placed layer in the panel's coordinate system.
-    pub fn open_portal(
-        &mut self,
-        host: PortalHost,
-        layer: Layer,
-        opener: Option<NodeId>,
-        hit: Option<&DomainHit>,
-        seat: SeatId,
-    ) -> Result<(), TreeError> {
-        let mut request =
-            OpenPresentation::portal_panel(host, layer, self.capture_presentation_seat(seat));
-        request.source = match (opener, hit) {
-            (Some(_), Some(_)) => return Err(TreeError::InvalidLayer),
-            (Some(opener), None) => PresentationSource::Anchor(opener),
-            (None, Some(hit)) => PresentationSource::DomainHit(hit),
-            (None, None) => PresentationSource::None,
-        };
-        self.open_legacy_presentation(request, false)
-    }
-
     pub(super) fn validate_portal_opening(
         &self,
         portal: &Presentation,
@@ -447,7 +427,7 @@ impl UiTree {
         !self.layers.portals.contains_key(&root)
             || self
                 .layers
-                .open_layer(root)
+                .entry(root)
                 .is_some_and(|entry| self.portal_entry_is_live(entry))
     }
 
@@ -486,7 +466,7 @@ impl UiTree {
     }
 
     pub(crate) fn portal_space(&self, root: NodeId) -> Option<(TransformSpace, Option<ClipBox>)> {
-        let fallback = if let Some(entry) = self.layers.open_layer(root) {
+        let fallback = if let Some(entry) = self.layers.entry(root) {
             let failed = entry.placement == PlacementStatus::Unprojectable;
             if entry.placement == PlacementStatus::Hidden
                 || entry.layer.kind != LayerKind::Modal
@@ -581,7 +561,7 @@ fn tree_layer_source(tree: &UiTree, root: NodeId) -> Option<NodeId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{NodeKind, NodeStyle};
+    use crate::{NodeKind, NodeStyle, SeatId};
 
     #[test]
     fn an_anchorless_portal_preserves_panel_placement_inside_a_popup() {
@@ -592,8 +572,11 @@ mod tests {
             .spawn_child(popup, NodeKind::Box, NodeStyle::default())
             .unwrap();
         tree.set_bounds(panel, Rect::new(10.0, 20.0, 40.0, 30.0));
-        tree.open_layer(surface, Layer::new(popup, LayerKind::Popover))
-            .unwrap();
+        tree.open_presentation(crate::behaviors::OpenPresentation::surface(
+            surface,
+            Layer::new(popup, LayerKind::Popover),
+        ))
+        .unwrap();
 
         let host = tree
             .capture_portal_host(surface, panel, PortalClip::Panel, PortalModal::Local)
@@ -602,8 +585,12 @@ mod tests {
             let portal = tree
                 .spawn_child(panel, NodeKind::Box, NodeStyle::default())
                 .unwrap();
-            tree.open_portal(host, Layer::new(portal, kind), None, None, SeatId::PRIMARY)
-                .unwrap();
+            tree.open_presentation(crate::behaviors::OpenPresentation::portal_panel(
+                host,
+                Layer::new(portal, kind),
+                tree.capture_presentation_seat(SeatId::PRIMARY),
+            ))
+            .unwrap();
             assert_eq!(tree.layer_logical_opener(portal), tree.occupant_id(popup));
             assert_eq!(
                 tree.portal_placement(portal),

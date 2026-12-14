@@ -12,6 +12,7 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, FieldKind, UiReflect, UiSchema,
+    blueprint::parse_blueprint_with_tags,
     frame::{EditSettlement, SettlementOutcome},
     fret_schema, parse_blueprint,
     patch::{MountOptions, MountedBlueprint, patch_blueprint},
@@ -87,7 +88,7 @@ impl Skin {
         );
         let blocked = store.path("blocked");
         assert!(store.set(blocked, false.into()));
-        let mount = parse_blueprint(source)
+        let mount = parse_blueprint_with_tags(source, TAGS)
             .unwrap()
             .compile(TAGS)
             .unwrap()
@@ -1209,7 +1210,7 @@ fn malformed_replacement_skin_preserves_the_attached_picker() {
                 &mut skin.tree,
                 &mut skin.store,
                 &mut skin.mount,
-                parse_blueprint(&candidate).unwrap()
+                parse_blueprint_with_tags(&candidate, TAGS).unwrap()
             )
             .is_err()
         );
@@ -1222,7 +1223,7 @@ fn malformed_replacement_skin_preserves_the_attached_picker() {
         &mut skin.tree,
         &mut skin.store,
         &mut skin.mount,
-        parse_blueprint(&revised).unwrap(),
+        parse_blueprint_with_tags(&revised, TAGS).unwrap(),
     )
     .unwrap();
     skin.flush();

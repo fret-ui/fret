@@ -324,7 +324,8 @@ mod tests {
 
     use fret_core::UiTree;
     use fret_data::{
-        DataStore, parse_blueprint,
+        DataStore,
+        blueprint::parse_blueprint_with_tags,
         patch::{CustomTagSpec, MountOptions, VirtualAdapters},
     };
 
@@ -463,7 +464,7 @@ mod tests {
         let (id, snapshot) = source.build(desc(), 4).unwrap();
         let mut staged = VirtualAdapters::default();
         staged.insert(id.as_str(), snapshot).unwrap();
-        let program = parse_blueprint(
+        let program = parse_blueprint_with_tags(
             r#"@fret(1)
 extern readonly rows: VirtualAdapter<String>
 export component Main() {
@@ -473,6 +474,7 @@ export component Main() {
         }
     }
 }"#,
+            &[CustomTagSpec::new("ffi_viewport", &[])],
         )
         .unwrap()
         .compile(&[CustomTagSpec::new("ffi_viewport", &[])])

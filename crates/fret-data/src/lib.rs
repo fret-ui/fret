@@ -1,6 +1,10 @@
 //! Reactive data, declarative blueprints, and reflection for Fret.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 #![warn(missing_docs)]
 
 #[allow(missing_docs, reason = "owned by the action wire API track")]

@@ -491,13 +491,11 @@ export component Row() {
         .unwrap();
     scene
         .tree
-        .open_portal(
+        .open_presentation(fret_core::behaviors::OpenPresentation::portal_panel(
             host,
             Layer::new(modal, LayerKind::Modal).with(|layer| layer.initial_focus = Some(modal)),
-            None,
-            None,
-            SeatId::PRIMARY,
-        )
+            scene.tree.capture_presentation_seat(SeatId::PRIMARY),
+        ))
         .unwrap();
     assert_eq!(scene.tree.focused_for_seat(SECONDARY), Some(editor));
     assert!(

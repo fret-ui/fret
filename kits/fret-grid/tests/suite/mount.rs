@@ -4,8 +4,8 @@ use fret_core::semantics::SemanticsRole;
 use fret_core::{NodeKind, NodeStyle, PseudoState, RemovalLagged, UiTree, UiValue};
 use fret_data::{
     DataStore,
+    blueprint::parse_blueprint_with_tags,
     expr::CompiledExpr,
-    parse_blueprint,
     patch::{MountDelta, MountOptions},
 };
 use fret_grid::{
@@ -57,7 +57,7 @@ export component Main() {
 "#;
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let mount = parse_blueprint(source)
+    let mount = parse_blueprint_with_tags(source, &[DATA_GRID_TAG])
         .unwrap()
         .compile(&[DATA_GRID_TAG])
         .unwrap()
@@ -136,7 +136,7 @@ fn tag_delta_reconfigures_in_place_and_reclaims_slots_when_retagged() {
     let mut store = DataStore::new();
     let tile = store.path("tile");
     let _ = store.set(tile, fret_core::layout::Length::Px(30.0).into());
-    let mut mounted = parse_blueprint(SOURCE)
+    let mut mounted = parse_blueprint_with_tags(SOURCE, &[DATA_GRID_TAG])
         .unwrap()
         .compile(&[DATA_GRID_TAG])
         .unwrap()
@@ -187,7 +187,7 @@ fn tag_delta_reconfigures_in_place_and_reclaims_slots_when_retagged() {
     assert_eq!(tree.semantic_node(id).unwrap().size_of_set, Some(12));
 
     let invalid = SOURCE.replace("tile_height: 20px", "tile_height: missing_height");
-    assert!(parse_blueprint(&invalid).is_err());
+    assert!(parse_blueprint_with_tags(&invalid, &[DATA_GRID_TAG]).is_err());
     assert!(mounted.take_delta(&mut store).props_changed.is_empty());
 
     let _ = store.set(tile, fret_core::layout::Length::Px(-1.0).into());
@@ -206,7 +206,7 @@ fn tag_delta_reconfigures_in_place_and_reclaims_slots_when_retagged() {
         .reload_mount_with(
             &mut tree,
             &mut mounted,
-            parse_blueprint(&changed).unwrap(),
+            parse_blueprint_with_tags(&changed, &[DATA_GRID_TAG]).unwrap(),
             &mut (),
         )
         .unwrap();
@@ -246,7 +246,7 @@ export component AssetGrid() {
         .reload_mount_with(
             &mut tree,
             &mut mounted,
-            parse_blueprint(retagged).unwrap(),
+            parse_blueprint_with_tags(retagged, &[DATA_GRID_TAG]).unwrap(),
             &mut (),
         )
         .unwrap();
@@ -307,7 +307,7 @@ export component Inventory() {
     );
     let authored_columns = UiValue::List(vec![UiValue::F64(10.0), UiValue::F64(30.0)].into());
     let _ = store.set(columns, authored_columns.clone());
-    let mut mounted = parse_blueprint(source)
+    let mut mounted = parse_blueprint_with_tags(source, &[DATA_GRID_TAG])
         .unwrap()
         .compile(&[DATA_GRID_TAG])
         .unwrap()
@@ -343,7 +343,7 @@ export component Inventory() {
         .reload_mount_with(
             &mut tree,
             &mut mounted,
-            parse_blueprint(&changed).unwrap(),
+            parse_blueprint_with_tags(&changed, &[DATA_GRID_TAG]).unwrap(),
             &mut (),
         )
         .unwrap();
@@ -446,7 +446,7 @@ fn resetting_a_positional_grid_cancels_sessions_on_its_retained_slots() {
             "    GridViewport()\n}",
             "    GridViewport()\n    frame &landing(focus_mode: .all)\n}",
         );
-    let document = || parse_blueprint(&source).unwrap();
+    let document = || parse_blueprint_with_tags(&source, &[DATA_GRID_TAG]).unwrap();
     let mut mount = document()
         .compile(&[DATA_GRID_TAG])
         .unwrap()
@@ -559,7 +559,7 @@ fn delta_prunes_missing_roots_and_ignores_stale_spawned_nodes() {
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let source = SOURCE.replace("tile_width: tile", "tile_width: 30px");
-    let mounted = parse_blueprint(&source)
+    let mounted = parse_blueprint_with_tags(&source, &[DATA_GRID_TAG])
         .unwrap()
         .compile(&[DATA_GRID_TAG])
         .unwrap()

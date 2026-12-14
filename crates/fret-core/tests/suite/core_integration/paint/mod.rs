@@ -1305,8 +1305,11 @@ fn transformed_clips_layers_and_opacity_share_the_paint_order() {
             })
         })
         .unwrap();
-    tree.open_layer(root, Layer::new(overlay, LayerKind::Persistent))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(overlay, LayerKind::Persistent),
+    ))
+    .unwrap();
     let mut cache = TextLayoutCache::new();
     let mut paint_cache = PaintCache::new();
     let mut list = DrawList::new();
@@ -1379,17 +1382,20 @@ fn visible_boxes_and_persistent_layers_blur_without_duplicating_a_modal_backdrop
     tree.node_mut(persistent)
         .and_then(|mut node| node.set_bounds(persistent_bounds))
         .unwrap();
-    tree.open_layer(surface, Layer::new(persistent, LayerKind::Persistent))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        Layer::new(persistent, LayerKind::Persistent),
+    ))
+    .unwrap();
     tree.node_mut(dialog)
         .and_then(|mut node| node.set_bounds(Rect::new(38.0, 24.0, 100.0, 70.0)))
         .unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         Layer::new(dialog, LayerKind::Modal).with(|layer| {
             layer.backdrop_blur = 6.0;
         }),
-    )
+    ))
     .unwrap();
     tree.spawn_child(
         surface,

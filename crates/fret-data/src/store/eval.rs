@@ -1,10 +1,5 @@
 //! Expression evaluation, checked faults, and derived work.
 
-#![cfg_attr(
-    not(test),
-    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
-)]
-
 use super::subscriptions::binding_can_run;
 use super::*;
 

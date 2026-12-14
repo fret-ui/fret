@@ -8,7 +8,9 @@ use fret_core::{
 #[cfg(feature = "hot-reload")]
 use fret_data::patch::patch_blueprint;
 use fret_data::{
-    DataStore, parse_blueprint,
+    DataStore,
+    blueprint::parse_blueprint_with_tags,
+    parse_blueprint,
     patch::{MountOptions, mount_blueprint},
 };
 use fret_render::Rect;
@@ -62,8 +64,11 @@ export component Main() {
     let host = mount.named_node("host").unwrap();
     let panel = tree.spawn(NodeKind::Box, Default::default());
     tree.append_child(host, panel).unwrap();
-    tree.open_layer(root, Layer::new(panel, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(panel, LayerKind::Popover),
+    ))
+    .unwrap();
     let opening = tree.opening_id(panel).unwrap();
 
     let namespace = MountId("mod.overlay_reload".into());
@@ -237,8 +242,11 @@ export component Main() {
         mount.named_node("outer").unwrap(),
         mount.named_node("panel").unwrap(),
     );
-    tree.open_layer(mount.root(), Layer::new(panel, LayerKind::Persistent))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        mount.root(),
+        Layer::new(panel, LayerKind::Persistent),
+    ))
+    .unwrap();
     let opening = tree.opening_id(panel).unwrap();
     let generation = mount.structure_generation();
     let error = store
@@ -325,13 +333,13 @@ export component Main() {
     let mut mount = prior.mount("Main", &mut tree, &mut store, options).unwrap();
     let host = mount.named_node("host").unwrap();
     let anchor = mount.named_node("anchor").unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         mount.root(),
         Layer::new(host, LayerKind::Persistent).with(|layer| {
             layer.anchor = Some(anchor);
             layer.placement = Some(Default::default());
         }),
-    )
+    ))
     .unwrap();
     let opening = tree.opening_id(host).unwrap();
 
@@ -833,12 +841,13 @@ fn local_portal_and_registered_domain_hit_publish_on_the_mount_surface() {
         .register_domain_hit(host, canvas, UiValue::U64(u64::MAX), 3, anchor)
         .unwrap();
     let hit = registration.hit();
-    tree.open_portal(
-        host,
-        Layer::new(overlay, LayerKind::Popover),
-        None,
-        Some(&hit),
-        SeatId::PRIMARY,
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_panel(
+            host,
+            Layer::new(overlay, LayerKind::Popover),
+            tree.capture_presentation_seat(SeatId::PRIMARY),
+        )
+        .with_source(fret_core::behaviors::PresentationSource::DomainHit(&hit)),
     )
     .unwrap();
     layout(&mut tree, root);
@@ -891,8 +900,15 @@ fn domain_opener_captures_the_presentation_seat_and_reopens_on_rebind() {
     let hit = registration.hit();
     let [opening_seat, next_seat] = [SeatId(1), SeatId(2)];
     let layer = || Layer::new(overlay, LayerKind::Modal);
-    tree.open_portal(host, layer(), None, Some(&hit), opening_seat)
-        .unwrap();
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_panel(
+            host,
+            layer(),
+            tree.capture_presentation_seat(opening_seat),
+        )
+        .with_source(fret_core::behaviors::PresentationSource::DomainHit(&hit)),
+    )
+    .unwrap();
     let opening = tree
         .layer_command_context(overlay, opening_seat)
         .unwrap()
@@ -928,8 +944,15 @@ fn domain_opener_captures_the_presentation_seat_and_reopens_on_rebind() {
     assert_eq!(selected, opening);
 
     assert!(tree.close_layer(overlay));
-    tree.open_portal(host, layer(), None, Some(&hit), next_seat)
-        .unwrap();
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_panel(
+            host,
+            layer(),
+            tree.capture_presentation_seat(next_seat),
+        )
+        .with_source(fret_core::behaviors::PresentationSource::DomainHit(&hit)),
+    )
+    .unwrap();
     assert!(!opening.is_valid_in(&tree));
     assert!(tree.layer_command_context(overlay, opening_seat).is_none());
     let rebound = tree
@@ -1105,13 +1128,11 @@ fn host_can_park_and_reopen_the_same_retained_portal() {
     for _ in 0..2 {
         tree.park_layer(overlay).unwrap();
         assert_eq!(tree.layer_surface(overlay), None);
-        tree.open_portal(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::portal_panel(
             host,
             Layer::new(overlay, LayerKind::Persistent),
-            None,
-            None,
-            SeatId::PRIMARY,
-        )
+            tree.capture_presentation_seat(SeatId::PRIMARY),
+        ))
         .unwrap();
         mount.flush(&mut tree, &mut store).unwrap();
         assert_eq!(tree.layer_surface(overlay), Some(root));
@@ -1271,7 +1292,7 @@ export component ControlledAlert() wraps headless::AlertDialog {
         .with_control_metadata(&ALERT_PORTS, &[])];
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let mut mount = parse_blueprint(controlled)
+    let mut mount = parse_blueprint_with_tags(controlled, &tags)
         .unwrap()
         .compile(&tags)
         .unwrap()

@@ -33,7 +33,9 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
     parts: &PARTS,
     ports: &value_ports(VALUE),
     schema_parts: &schema_parts(PARTS),
-    properties: &VALUE.value_properties(),
+    properties: &VALUE
+        .value_and_default_properties()
+        .expect("port declares a default"),
     projections: &[
         projection_spec(None, SemanticsRole::Box, STATE, STATUS),
         projection_spec(Some(TRIGGER), SemanticsRole::Button, STATE, PRESSED_STATUS),

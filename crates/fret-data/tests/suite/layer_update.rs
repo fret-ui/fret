@@ -48,7 +48,8 @@ export component Main() {
         layer.managed_dismissal = true;
     });
     assert!(tree.set_focus_in(root, trigger));
-    tree.open_layer(root, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+        .unwrap();
     let layout =
         |tree: &mut UiTree| tree.layout(LayoutPass::new(ViewportMetrics::new([240.0, 180.0])));
     layout(&mut tree);

@@ -661,8 +661,8 @@ fn check_manifest(module: &CompiledModule, expected: &EngineSchemaManifest) -> R
     } else {
         Err(format!(
             "Engine schema manifest mismatch. Expected {}, got {}",
-            expected.digest(),
-            actual.digest()
+            expected.try_digest().map_err(|error| error.to_string())?,
+            actual.try_digest().map_err(|error| error.to_string())?
         ))
     }
 }

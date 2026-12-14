@@ -21,13 +21,13 @@ fn a_retained_popup_keeps_its_projection_when_detached_and_remeasures_when_reatt
     let root = surface(&mut tree);
     let anchor = child(&mut tree, root, [20.0, 20.0, 30.0, 10.0]);
     let popup = child(&mut tree, root, [0.0, 0.0, 17.0, 12.0]);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(popup, LayerKind::Persistent).with(|layer| {
             layer.anchor = Some(anchor);
             layer.placement = Some(Placement::default());
         }),
-    )
+    ))
     .unwrap();
     tree.layout(full_pass());
     let before = tree.layer_placement(popup).unwrap();
@@ -66,7 +66,8 @@ fn retiring_two_overlays_at_one_detached_anchor_publishes_metrics_once() {
             PlacementTarget::Anchor(anchor),
         )
         .with(|layer| layer.hide_when_detached = true);
-        tree.open_layer(root, layer).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+            .unwrap();
         popup
     });
     tree.layout(full_pass());

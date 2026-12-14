@@ -1147,7 +1147,7 @@ impl DateTimeMount {
         let open = state.is_open();
         let status = if open { "open" } else { "closed" };
         self.project_dialog_visibility(tree, dialog, open);
-        let open_layer = if open && state.open_binding().is_some() {
+        let opening = if open && state.open_binding().is_some() {
             dialog.and_then(|dialog| {
                 let surface = tree.layer_surface(dialog.node)?;
                 let layer = tree
@@ -1159,7 +1159,7 @@ impl DateTimeMount {
         } else {
             None
         };
-        if let Some((surface, mut layer)) = open_layer {
+        if let Some((surface, mut layer)) = opening {
             layer.managed_dismissal = true;
             let _ = tree.update_open_layer(surface, layer);
         }

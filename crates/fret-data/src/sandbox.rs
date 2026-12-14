@@ -1,10 +1,5 @@
 //! Admission policies and resource quotas for declarative UI.
 
-#![cfg_attr(
-    not(test),
-    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
-)]
-
 use crate::ParseLimits;
 #[cfg(feature = "source")]
 use crate::patch::{MountOptions, mount_internal};

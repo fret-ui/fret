@@ -307,7 +307,7 @@ fn generation_checks_runtime_registrations_against_the_descriptor_catalog() {
     let blueprint = parse_blueprint("@fret(1)\nexport component App() { row }").unwrap();
     const TAG: CustomTagSpec = CustomTagSpec::new("extension", &[]);
     fn descriptor() -> TagDescriptor {
-        TAG.descriptor("acme", 1, "acme.extension")
+        TAG.try_descriptor("acme", 1, "acme.extension").unwrap()
     }
     let mut catalog = DescriptorCatalog::default();
     catalog.register(descriptor()).unwrap();

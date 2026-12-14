@@ -72,7 +72,10 @@ pub(super) fn window_modal_cancels_background_key_chord(
     let modal = utility.tree.spawn(NodeKind::Box, NodeStyle::default());
     utility
         .tree
-        .open_layer(utility.root, Layer::new(modal, LayerKind::Modal))
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            utility.root,
+            Layer::new(modal, LayerKind::Modal),
+        ))
         .unwrap();
 
     // Update routing before the background window receives its native blur.
@@ -169,7 +172,10 @@ pub(super) fn modal_sibling_retires_captured_touch_before_deferred_blur(
     let ui = &mut driver.session.surfaces.get_mut(&SIBLING).unwrap().0;
     let panel = ui.tree.spawn(NodeKind::Box, NodeStyle::default());
     ui.tree
-        .open_layer(ui.root, Layer::new(panel, LayerKind::Modal))
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            ui.root,
+            Layer::new(panel, LayerKind::Modal),
+        ))
         .unwrap();
 
     driver.app.input.clear();
@@ -202,6 +208,232 @@ pub(super) fn modal_sibling_retires_captured_touch_before_deferred_blur(
             .contains_key(&(device, pointer))
     );
     assert!(driver.app.clicks.is_empty());
+}
+
+pub(super) fn failed_publish_releases_captured_touch_and_blurs_the_inactive_pane(
+    events: &dyn ActiveEventLoop,
+    proxy: &HostEventProxy,
+) {
+    use crate::session::{HostApp, UiSurfaceRuntime};
+    use fret_core::{KeyCode, KeyStroke, PseudoState};
+    use fret_data::{BlueprintError, DataStore, parse_blueprint, patch::MountedBlueprint};
+
+    struct App {
+        mount: MountedBlueprint,
+        fail_next: bool,
+        failures: usize,
+        intercepted_releases: usize,
+        presses: usize,
+    }
+    impl HostApp for App {
+        fn flush_surface_mounts(
+            &mut self,
+            surface: SurfaceId,
+            runtime: &mut UiSurfaceRuntime<'_>,
+        ) -> Result<(), BlueprintError> {
+            if surface != SURFACE {
+                return runtime.flush(std::iter::empty());
+            }
+            if std::mem::take(&mut self.fail_next) {
+                return Err(BlueprintError::new(
+                    Default::default(),
+                    "injected publication failure",
+                ));
+            }
+            runtime.flush(std::iter::once(&mut self.mount))
+        }
+        fn intercept_input(
+            &mut self,
+            surface: SurfaceId,
+            _: &mut HostedSurface,
+            event: &InputEvent,
+        ) -> bool {
+            if surface == SURFACE
+                && matches!(
+                    event,
+                    InputEvent::PointerCancel { .. } | InputEvent::PointerUp { .. }
+                )
+            {
+                self.intercepted_releases += 1;
+            }
+            false
+        }
+        fn unhandled_action(&mut self, surface: SurfaceId, action: fret_core::UiAction) {
+            self.presses += usize::from(
+                surface == SURFACE && matches!(action, fret_core::UiAction::Trigger { .. }),
+            );
+        }
+        fn on_error(&mut self, _: HostWindowId, _: &str) {
+            self.failures += 1;
+        }
+    }
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let gate = store.path("label");
+    assert!(store.set(gate, "Ready".into()));
+    let mut controls = fret_base::BaseRuntime::default();
+    let mount = controls
+        .mount(
+            &mut tree,
+            &mut store,
+            parse_blueprint(
+                r#"@fret(1)
+extern readonly label: String
+action pressed()
+export component Main() {
+    col {
+        input_capture {
+            button(key: "trigger", w: 100px, h: 32px) as part trigger
+        }
+        hold_button(hold_ms: 100) {
+            on press => emit pressed()
+            text(label, key: "hold", w: 100px, h: 24px) as part trigger
+        }
+    }
+}
+"#,
+            )
+            .unwrap(),
+            "Main",
+            Default::default(),
+        )
+        .unwrap();
+    let root = mount.root();
+    let trigger = tree.find_by_key(root, "trigger").unwrap();
+    let hold = tree.find_by_key(root, "hold").unwrap();
+    let mut session =
+        Driver::<App>::native_test_session(HostedSurface::new(tree, store, controls, root));
+    assert!(session.add_tab(SIBLING, button(), KeepLifecycle::Keep));
+    let layout = DockNode::equal_split(
+        Axis::Horizontal,
+        [SURFACE, SIBLING].map(|surface| DockNode::pane(ItemId::try_new(surface.0).unwrap())),
+    )
+    .unwrap();
+    session.set_dockspace(DockLayout::single(layout)).unwrap();
+    let mut driver = Driver::open_native_test_window(
+        session,
+        App {
+            mount,
+            fail_next: false,
+            failures: 0,
+            intercepted_releases: 0,
+            presses: 0,
+        },
+        events,
+        proxy,
+    );
+    driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+    driver.native_test_event(events, PRIMARY, WindowEvent::Focused(true));
+    let ui = driver.session.surface_mut(SURFACE).unwrap();
+    assert!(ui.tree.set_focus_in(root, trigger) || ui.tree.focused() == Some(trigger));
+    assert!(
+        driver
+            .dispatch(
+                events,
+                PRIMARY,
+                InputEvent::Confirm {
+                    device: fret_core::ActiveInputDevice::Gamepad,
+                    seat: fret_core::SeatId::PRIMARY,
+                }
+            )
+            .consumed
+    );
+
+    let pane = driver
+        .session
+        .dock
+        .as_ref()
+        .unwrap()
+        .placement(SURFACE)
+        .unwrap();
+    let [x, y] = driver.session.windows[&PRIMARY]
+        .input_mapping()
+        .physical_point([pane.layout_bounds.x + 20.0, pane.layout_bounds.y + 80.0]);
+    let touch = |state| WindowEvent::PointerButton {
+        device_id: None,
+        state,
+        position: PhysicalPosition::new(f64::from(x), f64::from(y)),
+        primary: true,
+        button: ButtonSource::Touch {
+            finger_id: FingerId::from_raw(8),
+            force: None,
+        },
+        is_macos_activation_click: false,
+    };
+    let device = driver.session.drag.native.device(None);
+    driver.native_test_event(events, PRIMARY, touch(ElementState::Pressed));
+    let ui = &driver.session.surfaces[&SURFACE].0;
+    let &[pointer] = ui.active_touches.as_slice() else {
+        panic!("expected one active native contact")
+    };
+    assert!(
+        ui.tree
+            .pointer_capture_for_device(device, pointer)
+            .is_none()
+    );
+    let ui = driver.session.surface_mut(SURFACE).unwrap();
+    assert!(ui.tree.set_focus_in(root, hold));
+    let stroke = KeyStroke::logical(KeyCode::Space, Default::default());
+    assert!(
+        driver
+            .dispatch(
+                events,
+                PRIMARY,
+                InputEvent::KeyDown {
+                    stroke: stroke.clone(),
+                    repeat: false
+                }
+            )
+            .consumed
+    );
+    assert!(
+        driver.session.surfaces[&SURFACE]
+            .0
+            .tree
+            .pseudo_state(hold)
+            .contains(PseudoState::ACTIVE)
+    );
+    driver.change_dock_focus(events, Some(SIBLING));
+    driver.dispatch(events, PRIMARY, InputEvent::KeyUp { stroke });
+    let ui = driver.session.surface_mut(SURFACE).unwrap();
+    assert!(ui.tree.window_has_focus(root));
+    assert_eq!(ui.active_touches, [pointer]);
+    for _ in 0..3 {
+        let epoch = ui.controls.frame_counter() + 1;
+        ui.controls.advance(
+            &mut ui.tree,
+            &mut ui.store,
+            epoch,
+            std::time::Duration::from_millis(50),
+        );
+    }
+    assert!(!ui.tree.pseudo_state(hold).contains(PseudoState::ACTIVE));
+    assert!(ui.tree.pending_actions().is_empty());
+    assert!(ui.store.set(gate, "Pending publication".into()));
+    assert!(ui.store.has_pending_publication(&ui.tree));
+    driver.app.fail_next = true;
+
+    driver.native_test_event(events, PRIMARY, touch(ElementState::Released));
+    let ui = &driver.session.surfaces[&SURFACE].0;
+    assert_eq!(driver.app.failures, 1);
+    assert_eq!(driver.app.presses, 0);
+    assert_eq!(driver.app.intercepted_releases, 0);
+    assert!(ui.active_touches.is_empty());
+    assert!(
+        ui.tree
+            .pointer_capture_for_device(device, pointer)
+            .is_none()
+    );
+    assert!(!ui.tree.window_has_focus(root));
+    assert!(
+        !driver
+            .session
+            .dock
+            .as_ref()
+            .unwrap()
+            .captures
+            .contains_key(&(device, pointer))
+    );
 }
 
 pub(super) fn access_event(
@@ -254,7 +486,10 @@ pub(super) fn nested_native_modal_owns_the_window_family(
             .set_semantics(Some(semantics))
             .unwrap();
         ui.tree
-            .open_layer(ui.root, Layer::new(modal, LayerKind::Modal))
+            .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                ui.root,
+                Layer::new(modal, LayerKind::Modal),
+            ))
             .unwrap();
         driver.native_test_event(events, window, WindowEvent::RedrawRequested);
         modal
@@ -517,7 +752,11 @@ impl PopupFocusScenario {
         let layer = fret_core::behaviors::Layer::new(root, kind).with(|layer| {
             layer.dismiss_on_escape = true;
         });
-        ui.tree.open_layer(ui.root, layer).unwrap();
+        ui.tree
+            .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                ui.root, layer,
+            ))
+            .unwrap();
         root
     }
 
@@ -686,6 +925,12 @@ pub(super) fn modal_and_failed_publication_cancel_original_key_release(
     events: &dyn ActiveEventLoop,
     proxy: &HostEventProxy,
 ) {
+    for hold in [false, true] {
+        release_does_not_activate(events, proxy, hold);
+    }
+}
+
+fn release_does_not_activate(events: &dyn ActiveEventLoop, proxy: &HostEventProxy, hold: bool) {
     use crate::session::{HostApp, UiSurfaceRuntime};
     use fret_core::behaviors::{Layer, LayerKind};
     use fret_core::{KeyCode, KeyStroke, PseudoState};
@@ -694,10 +939,20 @@ pub(super) fn modal_and_failed_publication_cancel_original_key_release(
     struct App {
         mount: MountedBlueprint,
         fail: bool,
+        intercept: bool,
         errors: usize,
         presses: usize,
     }
     impl HostApp for App {
+        fn intercept_input(
+            &mut self,
+            _: SurfaceId,
+            _: &mut HostedSurface,
+            event: &InputEvent,
+        ) -> bool {
+            self.intercept && matches!(event, InputEvent::KeyUp { .. })
+        }
+
         fn flush_surface_mounts(
             &mut self,
             id: SurfaceId,
@@ -725,22 +980,30 @@ pub(super) fn modal_and_failed_publication_cancel_original_key_release(
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let mut controls = fret_base::BaseRuntime::default();
+    let label = store.path("label");
+    assert!(store.set(label, "Ready".into()));
+    let control = if hold {
+        "hold_button(hold_ms: 100, decay_rate: 1)"
+    } else {
+        "base_button"
+    };
+    let source = format!(
+        r#"@fret(1)
+extern readonly label: String
+action pressed()
+export component Main() {{
+    {control} {{
+        on press => emit pressed()
+        text(label, key: "hit", w: 100dp, h: 24dp) as part trigger
+    }}
+}}
+"#
+    );
     let mount = controls
         .mount(
             &mut tree,
             &mut store,
-            parse_blueprint(
-                r#"@fret(1)
-action pressed()
-export component Main() {
-    base_button {
-        on press => emit pressed()
-        frame(key: "hit", w: 100dp, h: 24dp) as part trigger
-    }
-}
-"#,
-            )
-            .unwrap(),
+            parse_blueprint(&source).unwrap(),
             "Main",
             Default::default(),
         )
@@ -756,6 +1019,7 @@ export component Main() {
         App {
             mount,
             fail: false,
+            intercept: false,
             errors: 0,
             presses: 0,
         },
@@ -779,7 +1043,28 @@ export component Main() {
         repeat: false,
     };
     let up = InputEvent::KeyUp { stroke };
-    for modal in [false, true] {
+    #[derive(Clone, Copy, Debug)]
+    enum Release {
+        FailedPublication,
+        Modal,
+        Intercepted,
+    }
+    let advance = |ui: &mut HostedSurface| {
+        for _ in 0..3 {
+            let epoch = ui.controls.frame_counter() + 1;
+            ui.controls.advance(
+                &mut ui.tree,
+                &mut ui.store,
+                epoch,
+                std::time::Duration::from_millis(50),
+            );
+        }
+    };
+    for release in [
+        Release::FailedPublication,
+        Release::Modal,
+        Release::Intercepted,
+    ] {
         let ui = driver.session.surface_mut(SURFACE).unwrap();
         assert!(ui.tree.set_focus_in(root, hit) || ui.tree.focused() == Some(hit));
         assert!(driver.dispatch(events, PRIMARY, down.clone()).consumed);
@@ -792,20 +1077,34 @@ export component Main() {
                 .pseudo_state(hit)
                 .contains(PseudoState::ACTIVE)
         );
-        let layer = if modal {
+        let layer = if matches!(release, Release::Modal) {
             let utility = driver.session.surface_mut(UTILITY).unwrap();
             let panel = utility.tree.spawn(NodeKind::Box, NodeStyle::default());
             utility
                 .tree
-                .open_layer(utility.root, Layer::new(panel, LayerKind::Modal))
+                .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                    utility.root,
+                    Layer::new(panel, LayerKind::Modal),
+                ))
                 .unwrap();
             Some(panel)
         } else {
-            driver.app.fail = true;
+            driver.app.fail = matches!(release, Release::FailedPublication);
+            driver.app.intercept = matches!(release, Release::Intercepted);
+            if driver.app.fail {
+                let ui = driver.session.surface_mut(SURFACE).unwrap();
+                assert!(ui.store.set(label, "Pending publication".into()));
+                assert!(ui.store.has_pending_publication(&ui.tree));
+            }
             None
         };
         let response = driver.dispatch(events, PRIMARY, up.clone());
-        assert!(response.consumed && response.suppressed);
+        assert!(response.consumed, "{release:?}");
+        assert_eq!(
+            response.suppressed,
+            !matches!(release, Release::Intercepted),
+            "{release:?}"
+        );
         assert!(
             !driver
                 .session
@@ -817,6 +1116,15 @@ export component Main() {
         );
         assert_eq!(driver.app.presses, 0);
         driver.app.fail = false;
+        driver.app.intercept = false;
+        if hold {
+            let ui = driver.session.surface_mut(SURFACE).unwrap();
+            advance(ui);
+            assert!(
+                ui.tree.pending_actions().is_empty(),
+                "released hold emitted press after {release:?}"
+            );
+        }
         if let Some(panel) = layer {
             assert!(
                 driver
@@ -830,6 +1138,9 @@ export component Main() {
     }
     assert_eq!(driver.app.errors, 1);
     driver.dispatch(events, PRIMARY, down);
+    if hold {
+        advance(driver.session.surface_mut(SURFACE).unwrap());
+    }
     driver.dispatch(events, PRIMARY, up);
     assert_eq!(driver.app.presses, 1);
 }
@@ -859,8 +1170,11 @@ pub(super) fn semantic_flush_modal_retires_ime_in_the_same_wait(
             if id == UTILITY && std::mem::take(&mut self.open_modal) {
                 let tree = &mut runtime.frame.tree;
                 let layer = tree.spawn(NodeKind::Box, NodeStyle::default());
-                tree.open_layer(self.modal_root, Layer::new(layer, LayerKind::Modal))
-                    .unwrap();
+                tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                    self.modal_root,
+                    Layer::new(layer, LayerKind::Modal),
+                ))
+                .unwrap();
             }
             runtime.flush(std::iter::empty())
         }

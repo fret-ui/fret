@@ -41,18 +41,21 @@ fn descriptor_named_fields_preserve_authored_order() {
     let cases = format!(r#"[{{"name":"Idle"}},{{"name":"Resize","fields":{NAMED_FIELDS}}}]"#);
     let input = descriptor(&payload, &cases, "[]");
     let parsed = TagDescriptor::from_json(&input).unwrap();
-    let canonical = parsed.canonical_json();
+    let canonical = parsed.try_canonical_json().unwrap();
     let fields = r#""fields":[{"name":"width","nullable":false,"type":"Size"},{"name":"auto","nullable":true,"type":"u64"}]"#;
     assert_eq!(canonical.matches(fields).count(), 2, "{canonical}");
     let reparsed = TagDescriptor::from_json(&canonical).unwrap();
     assert_eq!(parsed, reparsed);
-    assert_eq!(parsed.digest(), reparsed.digest());
+    assert_eq!(parsed.try_digest().unwrap(), reparsed.try_digest().unwrap());
     let mut reordered = parsed.clone();
     let PayloadDescriptor::Fields { fields } = &mut reordered.events[0].payload else {
         panic!("expected named event fields");
     };
     fields.reverse();
-    assert_ne!(parsed.digest(), reordered.digest());
+    assert_ne!(
+        parsed.try_digest().unwrap(),
+        reordered.try_digest().unwrap()
+    );
 }
 
 #[test]
@@ -135,7 +138,7 @@ fn named_enum_defaults_are_schema_directed_and_jcs_exact() {
     ] {
         let parsed = load(default).unwrap();
         assert_eq!(
-            TagDescriptor::from_json(&parsed.canonical_json()).unwrap(),
+            TagDescriptor::from_json(&parsed.try_canonical_json().unwrap()).unwrap(),
             parsed
         );
     }

@@ -138,7 +138,12 @@ fn studio_blueprint() -> UiBlueprint {
         &mut files,
     );
     files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    UiBlueprint::from_package_files("app", files).unwrap()
+    UiBlueprint::from_package_files_with_tags(
+        "app",
+        files,
+        &[ModelInspectorParts::TAG_SPEC, ColorPickerParts::STUDIO_TAG],
+    )
+    .unwrap()
 }
 
 struct StudioInspector {
@@ -905,7 +910,7 @@ fn native_descriptor_owns_model_rows_and_edit_requests() {
     );
     let mut catalog = fret_data::schema::DescriptorCatalog::default();
     catalog.register(descriptor).unwrap();
-    parse_blueprint(&model_source(SKIN))
+    parse_blueprint_with_tags(&model_source(SKIN), &[tag])
         .unwrap()
         .compile_with_descriptor_catalog(&catalog, &[("fret-inspector", tag)])
         .unwrap();
@@ -918,7 +923,7 @@ fn native_descriptor_owns_model_rows_and_edit_requests() {
                 "model: { document: selection, targets: [] }",
             ),
     ] {
-        assert!(parse_blueprint(&model_source(&source)).is_err());
+        assert!(parse_blueprint_with_tags(&model_source(&source), &[tag]).is_err());
     }
     for source in [
         SKIN.replace("model: selection, ", ""),
@@ -933,7 +938,7 @@ fn native_descriptor_owns_model_rows_and_edit_requests() {
         };
         assert!(store.set(selection, model.to_value()));
         initialize_rows(&mut store);
-        let blueprint = parse_blueprint(&model_source(&source)).unwrap();
+        let blueprint = parse_blueprint_with_tags(&model_source(&source), &[tag]).unwrap();
         assert!(
             blueprint
                 .compile(&[tag])
@@ -973,12 +978,13 @@ fn native_channel_loops_and_requests_use_live_model_and_latest_accepted_value() 
         .values
         .remove("offset");
     entries.0.get_mut(&target(B)).unwrap().tint_locked = true;
-    let mut mount = parse_blueprint(&model_source(SKIN))
-        .unwrap()
-        .compile(&[ModelInspectorParts::TAG_SPEC])
-        .unwrap()
-        .mount(&mut tree, &mut store, "Main", tracked_mount())
-        .unwrap();
+    let mut mount =
+        parse_blueprint_with_tags(&model_source(SKIN), &[ModelInspectorParts::TAG_SPEC])
+            .unwrap()
+            .compile(&[ModelInspectorParts::TAG_SPEC])
+            .unwrap()
+            .mount(&mut tree, &mut store, "Main", tracked_mount())
+            .unwrap();
     let panel = mount.named_node("panel").unwrap();
     let mut parts = ModelInspectorParts::attach(&tree, &store, &mount, panel).unwrap();
     let mut controller = InspectorController::default();
@@ -1141,12 +1147,13 @@ fn typed_property_inspector_color_and_revert_override_apply_to_every_target() {
         (target(A), Entry::new()),
         (target(B), Entry::new()),
     ]));
-    let mut mount = parse_blueprint(&model_source(skin))
-        .unwrap()
-        .compile(&[ModelInspectorParts::TAG_SPEC])
-        .unwrap()
-        .mount(&mut tree, &mut store, "PropertyInspector", tracked_mount())
-        .unwrap();
+    let mut mount =
+        parse_blueprint_with_tags(&model_source(skin), &[ModelInspectorParts::TAG_SPEC])
+            .unwrap()
+            .compile(&[ModelInspectorParts::TAG_SPEC])
+            .unwrap()
+            .mount(&mut tree, &mut store, "PropertyInspector", tracked_mount())
+            .unwrap();
     let panel = mount.named_node("panel").unwrap();
     let mut parts = ModelInspectorParts::attach(&tree, &store, &mount, panel).unwrap();
     let mut controller = InspectorController::default();

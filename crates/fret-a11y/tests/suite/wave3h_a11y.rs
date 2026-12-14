@@ -722,8 +722,11 @@ fn live_editor_eligibility_blocks_edits_before_the_consumer_updates() {
             }
             Barrier::Modal => {
                 let dialog = tree.spawn(NodeKind::Box, NodeStyle::default());
-                tree.open_layer(editor.root, Layer::new(dialog, LayerKind::Modal))
-                    .unwrap();
+                tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                    editor.root,
+                    Layer::new(dialog, LayerKind::Modal),
+                ))
+                .unwrap();
             }
         }
         for action in [Action::SetValue, Action::ReplaceSelectedText] {

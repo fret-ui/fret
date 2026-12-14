@@ -25,13 +25,13 @@ fn collapsed_popover_projects_forward_and_honors_an_explicit_center() {
         .spawn_child(root, NodeKind::Box, fixed(32.0, 20.0))
         .unwrap();
     let popup = tree.spawn(NodeKind::Box, fixed(60.0, 40.0));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(popup, LayerKind::Popover).with(|layer| {
             layer.anchor = Some(anchor);
             layer.placement = Some(Placement::default());
         }),
-    )
+    ))
     .unwrap();
     tree.set_transform_origin_explicit(popup, true).unwrap();
     tree.node_mut(popup)

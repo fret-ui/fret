@@ -389,9 +389,10 @@ pub(crate) fn forward_property_mode(
 /// Resolves the named value output in the effective schema for this tag.
 pub fn value_output(tag: &str, name: &str, registered: &[TagSpec]) -> Option<OutputDescriptor> {
     let spec = registered_tag(registered, tag).or_else(|| builtin_tag(tag))?;
-    let descriptor = spec
-        .authoring_descriptor()
-        .unwrap_or_else(|| spec.descriptor("fret", 1, tag));
+    let descriptor = match spec.try_authoring_descriptor().ok()? {
+        Some(descriptor) => descriptor,
+        None => spec.try_descriptor("fret", 1, tag).ok()?,
+    };
     descriptor.value_output(name).cloned()
 }
 

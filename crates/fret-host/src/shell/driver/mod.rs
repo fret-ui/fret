@@ -1990,7 +1990,10 @@ mod workspace_tests {
         ));
         modal_ui
             .tree
-            .open_layer(modal_ui.root, Layer::new(modal, LayerKind::Modal))
+            .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                modal_ui.root,
+                Layer::new(modal, LayerKind::Modal),
+            ))
             .unwrap();
 
         let p_edge = credential(p, &parent_ui, &modal_ui, opener);
@@ -2054,7 +2057,10 @@ mod workspace_tests {
                 .set_bounds(Rect::new(0.0, 0.0, 80.0, 40.0))
                 .unwrap();
             ui.tree
-                .open_layer(ui.root, Layer::new(modal, LayerKind::Modal))
+                .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                    ui.root,
+                    Layer::new(modal, LayerKind::Modal),
+                ))
                 .unwrap();
             modal
         };

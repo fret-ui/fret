@@ -21,13 +21,16 @@ fn modal_flag_survives_a_popover_in_its_active_boundary() {
     let surface = surface(&mut tree);
     let modal = child(&mut tree, surface, [0.0, 0.0, 100.0, 100.0]);
     let popup = child(&mut tree, modal, [10.0, 10.0, 30.0, 20.0]);
-    tree.open_layer(surface, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
     assert!(tree.semantic_flags(modal).contains(SemanticsFlags::MODAL));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         Layer::new(popup, LayerKind::Popover).with(|layer| layer.parent_layer = Some(modal)),
-    )
+    ))
     .unwrap();
     assert_eq!(tree.active_modal_for(surface, popup).unwrap().root, modal);
     assert!(tree.semantic_flags(modal).contains(SemanticsFlags::MODAL));

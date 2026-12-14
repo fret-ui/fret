@@ -288,6 +288,12 @@ impl UiTree {
             .into_iter().flatten().any(|id| self.can_interact_in(root, id, Interaction::Restore));
     }
 
+    /// Clears keyboard leases and chords while allowing active pointer contacts to finish.
+    pub fn retire_surface_keyboard_input(&mut self, root: NodeId) {
+        self.clear_dismiss_key(root);
+        self.cancel_key_chord(root);
+    }
+
     pub(crate) fn clear_dismiss_key(&mut self, root: NodeId) {
         self.input.dismiss_keys.retain(|key| key.0 != root);
         self.clear_space_press_where(|_, surface, _, _| surface == root);

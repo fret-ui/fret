@@ -66,9 +66,11 @@ fn check_preview_and_mcp_share_the_runtime_control_catalog() {
     fs::create_dir(root.join("src")).unwrap();
     fs::write(root.join("src/main.fret"), ENTRY).unwrap();
     fs::write(root.join("fret.toml"), MANIFEST).unwrap();
-    let descriptor = TAG.descriptor("studio-host", 1, "studio-host.knob");
+    let descriptor = TAG
+        .try_descriptor("studio-host", 1, "studio-host.knob")
+        .unwrap();
     let catalog = root.join("controls.fret-controls.json");
-    fs::write(&catalog, descriptor.canonical_json()).unwrap();
+    fs::write(&catalog, descriptor.try_canonical_json().unwrap()).unwrap();
 
     for explicit in [false, true] {
         let extra = if explicit {
@@ -117,8 +119,10 @@ fn check_and_preview_reject_a_missing_required_catalog_part() {
     fs::write(root.join("fret.toml"), MANIFEST).unwrap();
     fs::write(
         root.join("controls.fret-controls.json"),
-        TAG.descriptor("studio-host", 1, "studio-host.knob")
-            .canonical_json(),
+        TAG.try_descriptor("studio-host", 1, "studio-host.knob")
+            .unwrap()
+            .try_canonical_json()
+            .unwrap(),
     )
     .unwrap();
     fs::write(
@@ -141,9 +145,11 @@ fn build_checks_manifest_and_explicit_catalogs_before_writing() {
     let root = workspace.path();
     fs::create_dir(root.join("src")).unwrap();
     fs::write(root.join("fret.toml"), MANIFEST).unwrap();
-    let descriptor = TAG.descriptor("studio-host", 1, "studio-host.knob");
+    let descriptor = TAG
+        .try_descriptor("studio-host", 1, "studio-host.knob")
+        .unwrap();
     for catalog in ["controls.fret-controls.json", "override.json"] {
-        fs::write(root.join(catalog), descriptor.canonical_json()).unwrap();
+        fs::write(root.join(catalog), descriptor.try_canonical_json().unwrap()).unwrap();
         let build = || {
             let mut command = Command::new(env!("CARGO_BIN_EXE_fret"));
             command

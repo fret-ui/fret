@@ -56,8 +56,11 @@ fn popup_hops_follow_the_modal_opener_chain_and_each_opening() {
     let popover = |root, opener| {
         Layer::new(root, LayerKind::Popover).with(|layer| layer.anchor = Some(opener))
     };
-    tree.open_layer(surface, popover(sibling, underlay_opener))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        popover(sibling, underlay_opener),
+    ))
+    .unwrap();
     let sibling_hop = tree.popup_hop_credential(surface, sibling).unwrap();
     assert!(tree.validate_popup_hop(sibling_hop));
 
@@ -66,12 +69,23 @@ fn popup_hops_follow_the_modal_opener_chain_and_each_opening() {
     let p = child(&mut tree, pane);
     let q_opener = child(&mut tree, p);
     let q = child(&mut tree, pane);
-    tree.open_layer(surface, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
     assert!(!tree.validate_popup_hop(sibling_hop));
     assert!(!tree.popup_opener_is_authorized(surface, tree.occupant_id(sibling_item).unwrap()));
-    tree.open_layer(surface, popover(p, p_opener)).unwrap();
-    tree.open_layer(surface, popover(q, q_opener)).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        popover(p, p_opener),
+    ))
+    .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        popover(q, q_opener),
+    ))
+    .unwrap();
     let p_hop = tree.popup_hop_credential(surface, p).unwrap();
     let q_hop = tree.popup_hop_credential(surface, q).unwrap();
     assert_eq!(p_hop.logical_opener, tree.occupant_id(p_opener).unwrap());
@@ -88,7 +102,11 @@ fn popup_hops_follow_the_modal_opener_chain_and_each_opening() {
     }));
 
     assert!(tree.close_layer(q));
-    tree.open_layer(surface, popover(q, q_opener)).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        popover(q, q_opener),
+    ))
+    .unwrap();
     let reopened = tree.popup_hop_credential(surface, q).unwrap();
     assert_ne!(q_hop.opening_generation, reopened.opening_generation);
     assert_eq!(q_hop.logical_opener, reopened.logical_opener);
@@ -116,13 +134,16 @@ fn moving_the_opener_out_of_a_modal_retires_its_popup_chain() {
     let p = child(&mut tree, surface);
     let q = child(&mut tree, surface);
     let item = child(&mut tree, q);
-    tree.open_layer(surface, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
     for (popup, opener) in [(p, opener), (q, p)] {
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             Layer::new(popup, LayerKind::Popover).with(|layer| layer.anchor = Some(opener)),
-        )
+        ))
         .unwrap();
     }
     let hop = tree.popup_hop_credential(surface, q).unwrap();

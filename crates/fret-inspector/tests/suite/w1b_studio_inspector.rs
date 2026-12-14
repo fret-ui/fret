@@ -7,7 +7,8 @@ use fret_core::{
     text::TextLayoutCache,
 };
 use fret_data::{
-    DataStore, FieldKind, FieldMeta, UiReflect, UiSchema, parse_blueprint,
+    DataStore, FieldKind, FieldMeta, UiReflect, UiSchema,
+    blueprint::parse_blueprint_with_tags,
     patch::{MountOptions, MountedBlueprint},
 };
 use fret_inspector::{
@@ -324,7 +325,10 @@ fn asset_browser_marquee_selects_offscreen_virtual_rows_across_scroll() {
     let source = SKIN
         .replace("cabinet.choose", ASSET_PICK_ACTION)
         .replace("cabinet.unlink", ASSET_CLEAR_ACTION);
-    let module = parse_blueprint(&source).unwrap().compile(&tags).unwrap();
+    let module = parse_blueprint_with_tags(&source, &tags)
+        .unwrap()
+        .compile(&tags)
+        .unwrap();
     let mut mount = module
         .mount(
             &mut tree,

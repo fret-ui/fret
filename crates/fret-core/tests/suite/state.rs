@@ -223,8 +223,11 @@ fn layers_inherit_read_only_and_disabled_from_their_presenting_surface() {
     tree.set_text_input(field, Some(Default::default()));
 
     tree.set_pseudo_state(root, P::DISABLED, true);
-    tree.open_layer(root, Layer::new(popup, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(popup, LayerKind::Popover),
+    ))
+    .unwrap();
     assert!(tree.pseudo_state(field).contains(P::DISABLED));
     tree.set_pseudo_state(root, P::DISABLED, false);
     assert!(tree.set_focus_in(root, field));
@@ -262,8 +265,11 @@ fn opening_and_exiting_a_layer_tracks_focus_without_intercepting_input_during_ex
         .unwrap();
     assert!(tree.set_focus_in(root, item));
     assert!(tree.pseudo_state(owner).contains(P::FOCUS_WITHIN));
-    tree.open_layer(root, Layer::new(popup, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(popup, LayerKind::Modal),
+    ))
+    .unwrap();
     assert!(tree.set_focus_in(root, item));
     assert!(tree.pseudo_state(root).contains(P::FOCUS_WITHIN));
     assert!(tree.pseudo_state(popup).contains(P::OPEN | P::FOCUS_WITHIN));
@@ -314,8 +320,11 @@ fn exiting_an_empty_modal_restores_focus_before_the_layer_closes() {
         .unwrap();
     let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
     assert!(tree.set_focus_in(surface, trigger));
-    tree.open_layer(surface, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
     assert_eq!(tree.focused(), Some(modal));
 
     tree.set_pseudo_state(modal, P::EXITING, true);

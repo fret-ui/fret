@@ -45,7 +45,7 @@ fn editing_overlay(
         )],
     );
     assert!(tree.set_focus_in(surface, anchor));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         Layer::new(modal, kind).with(|layer| {
             layer.anchor = Some(anchor);
@@ -53,7 +53,7 @@ fn editing_overlay(
             layer.dismiss_on_blur = true;
             layer.hide_on_close = true;
         }),
-    )
+    ))
     .unwrap();
     if kind == LayerKind::Popover {
         assert!(tree.set_focus_in(surface, editor));
@@ -155,10 +155,10 @@ fn hiding_a_closed_outer_layer_does_not_cancel_the_nested_layers_blur_commit() {
     let mut tree = UiTree::new();
     let (inner_surface, _, inner_layer, editor) = editing_layer(&mut tree, CommitPolicy::Blur);
     let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         Layer::new(inner_surface, LayerKind::Persistent).with(|layer| layer.hide_on_close = true),
-    )
+    ))
     .unwrap();
     assert!(tree.is_text_editing(editor));
     assert_eq!(tree.layer_surface(inner_layer), Some(inner_surface));
@@ -273,8 +273,11 @@ fn opening_a_modal_retires_blocked_captures_without_touching_another_surface() {
     assert!(tree.capture_pointer(second_capture));
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
 
-    tree.open_layer(first, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        first,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
     assert_eq!(tree.focused(), Some(modal));
     assert_eq!(tree.pointer_capture(first_capture.id), None);
     assert_eq!(tree.take_pointer_lock_request(), Some(false));
@@ -394,8 +397,11 @@ fn check_interrupted_scroll(released: bool, modal: bool) {
 
     if modal {
         let dialog = tree.spawn(NodeKind::Box, sized(100.0));
-        tree.open_layer(root, Layer::new(dialog, LayerKind::Modal))
-            .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root,
+            Layer::new(dialog, LayerKind::Modal),
+        ))
+        .unwrap();
         assert!(tree.pointer_capture(touch).is_none());
     } else {
         tree.append_child(other, scroller).unwrap();

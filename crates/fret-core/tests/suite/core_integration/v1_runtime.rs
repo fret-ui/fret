@@ -429,13 +429,11 @@ fn portal_geometry_uses_lexical_tokens_and_the_presentation_root() {
     let host = tree
         .capture_portal_host(surface, panel, PortalClip::Panel, PortalModal::Local)
         .unwrap();
-    tree.open_portal(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::portal_panel(
         host,
         Layer::new(portal, LayerKind::Persistent),
-        None,
-        None,
-        SeatId::PRIMARY,
-    )
+        tree.capture_presentation_seat(SeatId::PRIMARY),
+    ))
     .unwrap();
     layout(&mut tree);
     assert_eq!(tree.parent(portal), Some(owner));
@@ -509,12 +507,13 @@ fn anchored_portal_keeps_its_exit_paint_and_retires_interaction() {
     let host = tree
         .capture_portal_host(surface, panel, PortalClip::Panel, PortalModal::Local)
         .unwrap();
-    tree.open_portal(
-        host,
-        Layer::new(portal, LayerKind::Persistent),
-        Some(opener),
-        None,
-        SeatId::PRIMARY,
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_panel(
+            host,
+            Layer::new(portal, LayerKind::Persistent),
+            tree.capture_presentation_seat(SeatId::PRIMARY),
+        )
+        .with_source(fret_core::behaviors::PresentationSource::Anchor(opener)),
     )
     .unwrap();
     layout(&mut tree);

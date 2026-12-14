@@ -71,20 +71,22 @@ impl EngineSchemaManifest {
     ) -> Result<Self, DescriptorError> {
         let mut tags: Vec<_> = catalog
             .iter()
-            .map(|tag| TagPin {
-                package: tag.package.clone(),
-                key: tag.key.clone(),
-                contract: tag.contract,
-                descriptor: tag.digest(),
+            .map(|tag| {
+                Ok(TagPin {
+                    package: tag.package.clone(),
+                    key: tag.key.clone(),
+                    contract: tag.contract,
+                    descriptor: tag.try_digest()?,
+                })
             })
-            .collect();
+            .collect::<Result<_, DescriptorError>>()?;
         tags.sort_unstable_by(pin_order);
         let manifest = Self {
             descriptor_schema: DESCRIPTOR_SCHEMA,
             engine_contract,
             tags,
-            general_properties: general_properties_digest(),
-            effects: property_effects_digest(),
+            general_properties: general_properties_digest()?,
+            effects: property_effects_digest()?,
             intrinsics: pins.intrinsics,
             codecs: pins.codecs,
             directives: pins.directives,
@@ -102,7 +104,7 @@ impl EngineSchemaManifest {
         let manifest =
             Self::deserialize(value).map_err(|error| DescriptorError(error.to_string()))?;
         manifest.validate()?;
-        let round_trip = json::parse_descriptor_json(&manifest.canonical_json())
+        let round_trip = json::parse_descriptor_json(&manifest.try_canonical_json()?)
             .and_then(Self::deserialize)
             .map_err(|error| DescriptorError(error.to_string()))?;
         if manifest != round_trip {
@@ -149,13 +151,13 @@ impl EngineSchemaManifest {
     }
 
     /// Serializes the manifest using canonical JSON.
-    pub fn canonical_json(&self) -> String {
-        json::to_string(self)
+    pub fn try_canonical_json(&self) -> Result<String, DescriptorError> {
+        canonical_json(self)
     }
 
     /// Returns the SHA-256 digest of the canonical manifest.
-    pub fn digest(&self) -> String {
-        sha256::digest(self.canonical_json().as_bytes())
+    pub fn try_digest(&self) -> Result<String, DescriptorError> {
+        Ok(sha256::digest(self.try_canonical_json()?.as_bytes()))
     }
 }
 
@@ -172,7 +174,7 @@ fn valid_digest(digest: &str) -> bool {
 }
 
 /// Returns the digest of the effective common property and style groups.
-pub fn general_properties_digest() -> String {
+pub fn general_properties_digest() -> Result<String, DescriptorError> {
     #[derive(Serialize)]
     struct Property {
         id: &'static str,
@@ -221,11 +223,13 @@ pub fn general_properties_digest() -> String {
                 .collect(),
         })
         .collect();
-    sha256::digest(json::to_string(&Registry { properties, groups }).as_bytes())
+    Ok(sha256::digest(
+        canonical_json(&Registry { properties, groups })?.as_bytes(),
+    ))
 }
 
 /// Returns the digest of the effective property-to-effect mappings.
-pub fn property_effects_digest() -> String {
+pub fn property_effects_digest() -> Result<String, DescriptorError> {
     use PropertyEffect::*;
     #[derive(Serialize)]
     struct Group {
@@ -275,12 +279,16 @@ pub fn property_effects_digest() -> String {
             allowed_effects: group.allowed_effects(),
         })
         .collect();
-    sha256::digest(
-        json::to_string(&Snapshot {
+    Ok(sha256::digest(
+        canonical_json(&Snapshot {
             effects,
             properties,
             groups,
-        })
+        })?
         .as_bytes(),
-    )
+    ))
+}
+
+fn canonical_json(value: &impl Serialize) -> Result<String, DescriptorError> {
+    json::try_to_string(value).map_err(|error| DescriptorError(error.to_string()))
 }

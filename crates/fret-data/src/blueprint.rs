@@ -1,10 +1,5 @@
 //! Blueprint declarations and source provenance for declarative `.fret` assets.
 
-#![cfg_attr(
-    not(test),
-    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
-)]
-
 mod diagnostics;
 mod source;
 #[cfg(feature = "source")]

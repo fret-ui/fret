@@ -8,7 +8,7 @@ use std::{
 
 use fret_compiler::contract::{AuthoringSchema, DirectiveArgument, DirectiveSchema, QueryField};
 use fret_data::schema::{
-    BindingMode, DescriptorCatalog, PartDescriptor, PayloadDescriptor, Placement,
+    BindingMode, DescriptorCatalog, DescriptorError, PartDescriptor, PayloadDescriptor, Placement,
     PropertyDescriptor, TagDescriptor,
 };
 use fret_syntax::ast::{self, AstNode};
@@ -19,14 +19,14 @@ use super::catalog::{
 };
 
 /// Render Markdown for an already resolved tag from any descriptor catalog.
-pub fn symbol_docs(tag: &TagDescriptor) -> String {
+pub fn symbol_docs(tag: &TagDescriptor) -> Result<String, DescriptorError> {
     let mut output = format!(
         "# `{}::{}`\n\nContract {} - `{}`\n\nSHA-256 `{}`\n",
         tag.package,
         tag.key,
         tag.contract,
         tag.behavior,
-        tag.digest()
+        tag.try_digest()?
     );
     section(
         &mut output,
@@ -189,7 +189,7 @@ pub fn symbol_docs(tag: &TagDescriptor) -> String {
     if let Ok(skin) = minimal_skin(tag) {
         let _ = writeln!(output, "\n## Minimal Skin\n\n```fret\n{skin}```");
     }
-    output
+    Ok(output)
 }
 
 /// Renders the language contract for an `@` directive or a built-in query field.

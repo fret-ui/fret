@@ -207,8 +207,11 @@ fn focus_trace_keeps_the_rejected_request_path_and_retained_modal_focus() {
             .edit_style(|style| style.focus_mode = FocusMode::All)
             .unwrap();
     }
-    tree.open_layer(root, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
     assert!(tree.set_focus_in(root, inside));
     tree.enable_routing_trace(true);
     assert!(!tree.set_focus_in(root, outside));

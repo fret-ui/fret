@@ -17,9 +17,8 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, SurfaceEnvironment, UiBlueprint,
-    asset::{AssetBytes, AssetProvider, LoadOutcome, MemoryAssetProvider, load_blueprint},
+    asset::{AssetBytes, AssetLoader, AssetProvider, LoadOutcome, MemoryAssetProvider},
     frame::{SurfaceFrame, SurfaceFrameInput},
-    parse_blueprint,
     patch::{MountDelta, MountOptions},
 };
 use fret_game::{
@@ -86,7 +85,11 @@ fn fixture() -> UiBlueprint {
         .package_roots()
         .resolve("play_in_editor.fret")
         .unwrap();
-    let LoadOutcome::Ready(blueprint) = load_blueprint(&mut assets, &uri).unwrap() else {
+    let LoadOutcome::Ready(blueprint) = AssetLoader::new(&mut assets, &mut Default::default())
+        .with_custom_tags(GAME_TAGS)
+        .load(&uri)
+        .unwrap()
+    else {
         panic!("fixture sources are available synchronously");
     };
     blueprint
@@ -156,7 +159,7 @@ export component Main() {{
 }}"#,
     );
     let mut ui = FretTester::mount_with_options(
-        parse_blueprint(&source).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(&source, GAME_TAGS).unwrap(),
         "Main",
         SIZE,
         GAME_TAGS,
@@ -537,7 +540,7 @@ fn mounted_120_hz_game_telemetry_paints_without_allocating_or_relayout() {
 #[test]
 fn hud_layout_keeps_content_inside_the_local_safe_area_in_rtl() {
     let mut ui = FretTester::mount(
-        parse_blueprint(
+        fret_data::blueprint::parse_blueprint_with_tags(
             r#"@fret(1)
 export component Main() {
     row(w: 960px, h: 320px) {
@@ -547,6 +550,7 @@ export component Main() {
         }
     }
 }"#,
+            GAME_TAGS,
         )
         .unwrap(),
         "Main",
@@ -853,9 +857,11 @@ fn resource_fill_rebinding_does_not_allocate_when_occupants_are_unchanged() {
 
 #[test]
 fn empty_hud_accepts_only_the_store_for_its_mount() {
-    let blueprint =
-        parse_blueprint("@fret(1)\nexport component Main() { game_damage_numbers &empty_damage }")
-            .unwrap();
+    let blueprint = fret_data::blueprint::parse_blueprint_with_tags(
+        "@fret(1)\nexport component Main() { game_damage_numbers &empty_damage }",
+        GAME_TAGS,
+    )
+    .unwrap();
     let mut ui = FretTester::mount(blueprint, "Main", SIZE, GAME_TAGS).unwrap();
     let root = node(&ui, "empty_damage");
     let foreign = DataStore::new();

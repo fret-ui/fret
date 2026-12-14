@@ -487,11 +487,17 @@ export component Main() {
     .unwrap();
     assert!(tree.set_focus_in(scene, editor_focus));
     assert!(
-        tree.open_layer(scene, Layer::new(panel, LayerKind::Modal))
-            .is_ok()
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            scene,
+            Layer::new(panel, LayerKind::Modal)
+        ))
+        .is_ok()
     );
     assert_eq!(
-        tree.open_layer(scene, Layer::new(extra, LayerKind::Modal)),
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            scene,
+            Layer::new(extra, LayerKind::Modal)
+        )),
         Err(TreeError::MountOverlayLimit(1))
     );
     assert!(tree.can_interact_in(scene, hud_capture, Interaction::Activate));

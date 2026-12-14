@@ -11,7 +11,10 @@ use fret_data::schema::{
     AdapterDescriptor, AdapterTopology, EventDescriptor, NamedPayloadField, PayloadDescriptor,
     TagDescriptor,
 };
-use fret_data::{DataStore, PathPrivacy, UiAction, UiValue, ValueKey, parse_blueprint};
+use fret_data::{
+    DataStore, PathPrivacy, UiAction, UiValue, ValueKey, blueprint::parse_blueprint_with_tags,
+    parse_blueprint,
+};
 
 fn fields<const N: usize>(values: [(&str, UiValue); N]) -> UiValue {
     UiValue::from(BTreeMap::from_iter(
@@ -285,8 +288,9 @@ export component Main() {
 }
 
 fn named_input() -> TagDescriptor {
-    let mut descriptor =
-        CustomTagSpec::new("named_input", &[]).descriptor("test", 1, "test.named_input");
+    let mut descriptor = CustomTagSpec::new("named_input", &[])
+        .try_descriptor("test", 1, "test.named_input")
+        .unwrap();
     descriptor.events.push(EventDescriptor {
         key: "select".into(),
         owner: "root".into(),
@@ -320,7 +324,10 @@ export component Main() {
     NamedInput &input() { on select(row: selected_row, ...) => emit selected(selected_row) }
 }"#;
     let tag = CustomTagSpec::new("named_input", &[]).with_authoring_descriptor(named_input);
-    let program = parse_blueprint(source).unwrap().compile(&[tag]).unwrap();
+    let program = parse_blueprint_with_tags(source, &[tag])
+        .unwrap()
+        .compile(&[tag])
+        .unwrap();
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let mut mount = program
@@ -371,7 +378,7 @@ export component Main() {
 #[test]
 fn discarded_event_fields_still_require_the_complete_snapshot() {
     let tag = CustomTagSpec::new("named_input", &[]).with_authoring_descriptor(named_input);
-    let program = parse_blueprint(
+    let program = parse_blueprint_with_tags(
         r#"@fret(1)
 action ping()
 component NamedInput() wraps headless::NamedInput {
@@ -380,6 +387,7 @@ component NamedInput() wraps headless::NamedInput {
 }
 export component Main() { NamedInput &input() { on select(row: _, ...) => emit ping() } }
 "#,
+        &[tag],
     )
     .unwrap()
     .compile(&[tag])
@@ -703,7 +711,9 @@ fn bounded_loops_reject_an_over_budget_list_at_mount() {
 }
 
 fn viewport_descriptor() -> TagDescriptor {
-    let mut descriptor = CustomTagSpec::new("viewport", &[]).descriptor("test", 1, "test.viewport");
+    let mut descriptor = CustomTagSpec::new("viewport", &[])
+        .try_descriptor("test", 1, "test.viewport")
+        .unwrap();
     descriptor.adapters.push(AdapterDescriptor {
         id: "rows".into(),
         viewport: "root".into(),
@@ -763,7 +773,10 @@ export component Main() {
     }
 }"#;
     let tag = CustomTagSpec::new("viewport", &[]).with_authoring_descriptor(viewport_descriptor);
-    let program = parse_blueprint(source).unwrap().compile(&[tag]).unwrap();
+    let program = parse_blueprint_with_tags(source, &[tag])
+        .unwrap()
+        .compile(&[tag])
+        .unwrap();
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let mut adapters = VirtualAdapters::default();
@@ -985,8 +998,9 @@ fn authored_edits_keep_the_skin_record_and_share_the_intent_transaction() {
     use fret_data::frame::AuthoredEdit;
 
     fn axis_edit() -> TagDescriptor {
-        let mut descriptor =
-            CustomTagSpec::new("axis_edit", &[]).descriptor("test", 1, "test.axis_edit");
+        let mut descriptor = CustomTagSpec::new("axis_edit", &[])
+            .try_descriptor("test", 1, "test.axis_edit")
+            .unwrap();
         descriptor.events.push(EventDescriptor {
             key: "change".into(),
             owner: "root".into(),
@@ -1005,7 +1019,7 @@ fn authored_edits_keep_the_skin_record_and_share_the_intent_transaction() {
     }
 
     let tag = CustomTagSpec::new("axis_edit", &[]).with_authoring_descriptor(axis_edit);
-    let program = parse_blueprint(
+    let program = parse_blueprint_with_tags(
         r#"@fret(1)
 extern host_value: Number
 action changed(channel: Int, value: Number)
@@ -1022,6 +1036,7 @@ export component Main() {
     }
 }
 "#,
+        &[tag],
     )
     .unwrap()
     .compile(&[tag])

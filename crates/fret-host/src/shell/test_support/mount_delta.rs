@@ -9,7 +9,10 @@ use fret_core::{InputEvent, NodeId, PointerId, UiTree};
 use fret_data::asset::{AssetBytes, AssetUri, MemoryAssetProvider};
 use fret_data::frame::SurfaceFrameInput;
 use fret_data::patch::{CustomPropSpec, MountDelta, MountOptions, MountedBlueprint, TagSpec};
-use fret_data::{BlueprintError, DataStore, UiBlueprint, UiValue, ValueKind, parse_blueprint};
+use fret_data::{
+    BlueprintError, DataStore, UiBlueprint, UiValue, ValueKind,
+    blueprint::parse_blueprint_with_tags, parse_blueprint,
+};
 use fret_render::{DrawList, Rect};
 
 use super::{HostedSurface, driver::suspend_surface};
@@ -117,7 +120,8 @@ fn fixture(blueprint: UiBlueprint) -> (HostedSurface, MountedBlueprint, SurfaceF
 
 #[test]
 fn hosted_surface_dispatches_tracked_mounts_before_layout_and_overlay() {
-    let (mut ui, mut mount, input, panel) = fixture(parse_blueprint(SOURCE).unwrap());
+    let (mut ui, mut mount, input, panel) =
+        fixture(fret_data::blueprint::parse_blueprint_with_tags(SOURCE, &[KIT_PANEL]).unwrap());
     let mut text = TextLayoutCache::new();
     let mut panels = Panels::default();
     ui.flush_with_mount_deltas(&mut text, [&mut mount], panels.receive())
@@ -190,9 +194,11 @@ impl HostApp for PanelApp {
 
 #[test]
 fn app_flush_dispatches_before_input_and_after_hot_reload() {
-    let blueprint = parse_blueprint(SOURCE).unwrap();
+    let blueprint = parse_blueprint_with_tags(SOURCE, &[KIT_PANEL]).unwrap();
     let uri = AssetUri::new("panel.fret").unwrap();
-    let mut live = LiveBlueprint::new(uri.clone(), &blueprint);
+    let mut live = LiveBlueprint::new(uri.clone(), &blueprint).with_load_config(
+        fret_data::asset::AssetLoaderConfig::default().with_custom_tags(&[KIT_PANEL]),
+    );
     let (mut ui, mount, input, panel) = fixture(blueprint);
     let mut text = TextLayoutCache::new();
     let mut app = PanelApp {
@@ -244,7 +250,8 @@ fn app_flush_dispatches_before_input_and_after_hot_reload() {
 
 #[test]
 fn destroying_surface_delivers_final_mount_delta_while_owners_are_live() {
-    let (mut ui, mount, _, panel) = fixture(parse_blueprint(SOURCE).unwrap());
+    let (mut ui, mount, _, panel) =
+        fixture(parse_blueprint_with_tags(SOURCE, &[KIT_PANEL]).unwrap());
     let mut text = TextLayoutCache::new();
     let mut app = PanelApp {
         mount,
@@ -309,7 +316,7 @@ fn removing_host_slot_retires_child_mount_and_flushes_later_sibling() {
     .compile(&[])
     .unwrap();
     let toggle = *CONTROL_TAGS.iter().find(|tag| tag.tag == "toggle").unwrap();
-    let panel_module = parse_blueprint(
+    let panel_module = parse_blueprint_with_tags(
         r#"
             @fret(1)
 
@@ -321,6 +328,7 @@ fn removing_host_slot_retires_child_mount_and_flushes_later_sibling() {
                 }
             }
             "#,
+        &[KIT_PANEL, toggle],
     )
     .unwrap()
     .compile(&[KIT_PANEL, toggle])

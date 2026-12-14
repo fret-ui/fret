@@ -2123,10 +2123,15 @@ mod tests {
             PointerPhase::Move([12.0, 0.0]),
             [p[0] + 12.0, p[1]],
         )?;
-        let session = scene
+        let key = scene
             .tree
-            .take_drag_session()
-            .ok_or("Asset drag did not start")?;
+            .drag_session()
+            .ok_or("Asset drag did not start")?
+            .pointer_sequence();
+        let (handoff, session) = scene
+            .tree
+            .take_transfer_drag(key)
+            .ok_or("Asset drag could not detach")?;
         assert_eq!(session.payload().handles.as_slice(), [STAGE.0]);
         editor.frame(PREVIEW, preview, [432, 400], Duration::ZERO)?;
         let asset_target = editor.app.preview.trigger;
@@ -2134,16 +2139,25 @@ mod tests {
         assert!(
             preview
                 .tree
-                .resume_drag_session(preview.root, session, p)
+                .resume_transfer_drag(preview.root, handoff, session, p)
                 .is_ok()
         );
-        point(
-            editor,
-            PREVIEW,
-            preview,
-            PointerPhase::Up(PointerButton::Primary),
-            p,
-        )?;
+        let phase = PointerPhase::Up(key.button);
+        let mut response =
+            preview
+                .tree
+                .dispatch_transfer_drag(preview.root, key, phase, p, Default::default());
+        let event = phase.at(key.pointer, p);
+        preview.settle_input_with_app(
+            editor.app.as_mut(),
+            &mut Default::default(),
+            (HostWindowId::PRIMARY, PREVIEW),
+            Some(&event),
+            &mut response,
+            &mut editor.text,
+        );
+        assert!(response.consumed && !response.suppressed);
+        editor.frame(PREVIEW, preview, [432, 400], Duration::ZERO)?;
         let workspace = &editor.app.workspace;
         let asset = workspace
             .studio

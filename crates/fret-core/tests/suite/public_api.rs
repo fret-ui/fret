@@ -96,10 +96,21 @@ fn invalid_metrics_and_changed_open_layer_configs_are_handled_explicitly() {
     assert_eq!(tree.bounds(root).unwrap().height, 16.0);
     let floating = tree.spawn(NodeKind::Box, NodeStyle::default());
     let original = Layer::new(floating, LayerKind::Popover);
-    tree.open_layer(root, original).unwrap();
-    tree.open_layer(root, original).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root, original,
+    ))
+    .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root, original,
+    ))
+    .unwrap();
     let changed = original.with(|layer| layer.dismiss_on_escape = true);
-    assert_eq!(tree.open_layer(root, changed), Err(TreeError::InvalidLayer));
+    assert_eq!(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root, changed
+        )),
+        Err(TreeError::InvalidLayer)
+    );
     assert_eq!(tree.layers().paint_order().collect::<Vec<_>>(), [original]);
     assert!(tree.remove_subtree(floating));
     assert_eq!(tree.viewport_content_rect(floating), None);

@@ -457,11 +457,15 @@ export component Row() {
                 .consumed
         );
     }
-    origin.take_drag_session().unwrap().complete(
-        receiver
-            .capture_drop_destination(receiver_root, target, DropZone::Inside)
-            .unwrap(),
-    );
+    origin
+        .take_transfer_drag(origin.drag_session().unwrap().pointer_sequence())
+        .map(|(_, session)| session)
+        .unwrap()
+        .complete(
+            receiver
+                .capture_drop_destination(receiver_root, target, DropZone::Inside)
+                .unwrap(),
+        );
     let [action]: [_; 1] = origin
         .drain_actions()
         .collect::<Vec<_>>()

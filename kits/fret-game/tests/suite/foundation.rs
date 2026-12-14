@@ -45,13 +45,13 @@ fn gamepad_cancel_closes_only_the_unmanaged_popover_before_popping_the_menu() {
     stack
         .push(&mut tree, menu, InputRoutePolicy::UI_ONLY)
         .unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         Layer::new(popup, LayerKind::Popover).with(|layer| {
             layer.dismiss_on_escape = true;
             layer.anchor = Some(menu);
         }),
-    )
+    ))
     .unwrap();
     assert!(tree.layer_open_generation(popup).is_some());
     assert!(tree.set_focus_in(surface, popup));
@@ -160,7 +160,10 @@ fn stack_projects_top_intent_through_core_and_preserves_studio_routing() {
     );
 
     let dialog = Layer::new(confirm, LayerKind::Modal).with(|layer| layer.anchor = Some(pause));
-    tree.open_layer(surface, dialog).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, dialog,
+    ))
+    .unwrap();
     stack
         .push(&mut tree, confirm, InputRoutePolicy::UI_ONLY)
         .unwrap();
@@ -194,7 +197,10 @@ fn stack_projects_top_intent_through_core_and_preserves_studio_routing() {
 
     // Reopening the same retained node produces a new Core presentation generation.
     assert!(tree.close_layer(confirm));
-    tree.open_layer(surface, dialog).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, dialog,
+    ))
+    .unwrap();
     stack.refresh(&mut tree).unwrap();
     assert_eq!(stack.active_node(), pause);
     assert_eq!(stack.input_route_policy(), inventory);
@@ -558,7 +564,10 @@ fn action_bar_resolves_context_and_live_device_prompt_ids() {
     }
     tree.set_controller_glyph_family_for_seat(seat, ControllerGlyphFamily::PlayStation);
     let dialog = Layer::new(confirm, LayerKind::Modal).with(|layer| layer.anchor = Some(inventory));
-    tree.open_layer(surface, dialog).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, dialog,
+    ))
+    .unwrap();
     stack
         .push(&mut tree, confirm, InputRoutePolicy::UI_ONLY)
         .unwrap();
@@ -795,7 +804,8 @@ fn chat_fades_as_passive_and_resumes_or_closes_beneath_a_modal() {
     chat.tick(&stack, 0.125);
     assert_eq!(chat.project(&stack).opacity, 1.0);
 
-    tree.open_layer(hud, dialog).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(hud, dialog))
+        .unwrap();
     stack.push(&mut tree, modal, modal_policy).unwrap();
     assert_eq!(stack.active_node(), modal);
     assert!(chat.project(&stack).open);
@@ -813,7 +823,8 @@ fn chat_fades_as_passive_and_resumes_or_closes_beneath_a_modal() {
     assert_eq!(stack.active_node(), chat_root);
     assert_eq!(tree.hit_test(hud, point), Some(chat_message));
 
-    tree.open_layer(hud, dialog).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(hud, dialog))
+        .unwrap();
     stack.push(&mut tree, modal, modal_policy).unwrap();
     assert!(chat.set_open(&mut tree, &mut stack, false).unwrap());
     assert!(!chat.project(&stack).open);

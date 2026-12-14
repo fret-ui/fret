@@ -14,7 +14,8 @@ fn append_child_rejects_a_cycle_through_the_layer_surface() {
     let layer = Layer::new(popup, LayerKind::Popover);
 
     tree.append_child(surface, host).unwrap();
-    tree.open_layer(host, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(host, layer))
+        .unwrap();
     tree.append_child(popup, leaf).unwrap();
     assert!(tree.set_focus_in(host, leaf));
     assert!(

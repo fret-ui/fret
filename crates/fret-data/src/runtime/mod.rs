@@ -1,10 +1,5 @@
 //! Verified ABI v1 bundles and retained, hostless mounting.
 
-#![cfg_attr(
-    not(test),
-    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
-)]
-
 mod bundle;
 pub(crate) mod mount;
 mod vm;

@@ -432,7 +432,7 @@ fn a_nested_glossary_link_wins_and_returns_its_shaped_anchor() {
         let anchor = hit.surface_bounds(&tree, id).unwrap();
         let target = PlacementTarget::Point([anchor.x, anchor.y + anchor.height]);
         let tip = tree.spawn(NodeKind::Text(hit.span.link_id), NodeStyle::default());
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             Layer::new(tip, LayerKind::Tooltip).with(|layer| {
                 layer.anchor = parent_layer.or(Some(id));
@@ -440,7 +440,7 @@ fn a_nested_glossary_link_wins_and_returns_its_shaped_anchor() {
                 layer.placement = Some(Placement::default());
                 layer.placement_target = Some(target);
             }),
-        )
+        ))
         .unwrap();
         tree.layout(LayoutPass::new(ViewportMetrics::new([120.0, 96.0])).with_text(&mut text, 1.0));
         assert_eq!(tree.layer_placement(tip).unwrap().target, target);

@@ -46,7 +46,7 @@ pub(super) fn standard_catalog() -> &'static DescriptorCatalog {
 fn build_standard_catalog(tags: &[TagSpec]) -> DescriptorCatalog {
     let mut catalog = DescriptorCatalog::default();
     for spec in tags {
-        let descriptor = authoring_descriptor(spec);
+        let descriptor = try_authoring_descriptor(spec).expect("valid standard tag projection");
         register_standard(&mut catalog, descriptor);
     }
     for spec in BUILTIN_TAGS {
@@ -56,24 +56,26 @@ fn build_standard_catalog(tags: &[TagSpec]) -> DescriptorCatalog {
     }
     for &(key, _) in AuthoringSchema::ELEMENT_PROPERTIES {
         if catalog.get("fret-data", key).is_none() {
-            let descriptor =
-                TagSpec::new(key, &[]).descriptor("fret-data", 1, &format!("fret-data.{key}"));
+            let descriptor = TagSpec::new(key, &[])
+                .try_descriptor("fret-data", 1, &format!("fret-data.{key}"))
+                .unwrap();
             register_standard(&mut catalog, descriptor);
         }
     }
     catalog
 }
 
-pub(super) fn authoring_descriptor(spec: &TagSpec) -> TagDescriptor {
-    spec.authoring_descriptor().unwrap_or_else(|| {
-        let package = match spec.tag {
-            "data_grid" => "fret-grid",
-            "data_table" => "fret-table",
-            "devtools_panel" | "devtools_element" => "fret-devtools",
-            _ => "fret-inspector",
-        };
-        spec.descriptor(package, 1, &format!("{package}.{}", spec.tag))
-    })
+pub(super) fn try_authoring_descriptor(spec: &TagSpec) -> Result<TagDescriptor, DescriptorError> {
+    if let Some(descriptor) = spec.try_authoring_descriptor()? {
+        return Ok(descriptor);
+    }
+    let package = match spec.tag {
+        "data_grid" => "fret-grid",
+        "data_table" => "fret-table",
+        "devtools_panel" | "devtools_element" => "fret-devtools",
+        _ => "fret-inspector",
+    };
+    spec.try_descriptor(package, 1, &format!("{package}.{}", spec.tag))
 }
 
 pub(super) fn builtin_authoring_descriptor(spec: &TagSpec) -> Option<TagDescriptor> {
@@ -82,7 +84,9 @@ pub(super) fn builtin_authoring_descriptor(spec: &TagSpec) -> Option<TagDescript
         name if name.contains('-') => return None,
         key => key,
     };
-    let mut descriptor = spec.descriptor("fret-data", 1, &format!("fret-data.{key}"));
+    let mut descriptor = spec
+        .try_descriptor("fret-data", 1, &format!("fret-data.{key}"))
+        .unwrap();
     descriptor.key = key.into();
     Some(descriptor)
 }
@@ -168,7 +172,7 @@ fn register_external(
             return Err(invalid("unknown pinned descriptor member"));
         }
         let descriptor = read_descriptor(descriptor_source)?;
-        if json::<String>(digest)? != descriptor.digest() {
+        if json::<String>(digest)? != descriptor.try_digest()? {
             return Err(invalid("descriptor digest mismatch"));
         }
         descriptor
@@ -675,7 +679,8 @@ fn standard_own_properties() -> &'static BTreeMap<(String, String), BTreeSet<Str
             .tags()
             .iter()
             .map(|spec| {
-                let descriptor = authoring_descriptor(spec);
+                let descriptor =
+                    try_authoring_descriptor(spec).expect("valid standard tag projection");
                 let keys = spec
                     .properties()
                     .map(|property| source_property_key(property.name))
@@ -703,7 +708,9 @@ pub(crate) fn matches_source_key(runtime: &str, source: &str) -> bool {
 pub fn general_descriptor_properties() -> &'static [PropertyDescriptor] {
     static PROPERTIES: OnceLock<Vec<PropertyDescriptor>> = OnceLock::new();
     PROPERTIES.get_or_init(|| {
-        let runtime = TagSpec::new("box", &[]).descriptor("fret-data", 1, "fret-data.box");
+        let runtime = TagSpec::new("box", &[])
+            .try_descriptor("fret-data", 1, "fret-data.box")
+            .unwrap();
         AuthoringSchema::COMMON_PROPERTIES
             .iter()
             .map(|name| authoring_property(&runtime, name))
@@ -800,7 +807,7 @@ mod authoring_properties_tests {
             "container.width",
         ];
         for tag in standard_catalog().iter() {
-            let docs = crate::docs::symbol_docs(tag);
+            let docs = crate::docs::symbol_docs(tag).unwrap();
             for property in illegal {
                 assert!(
                     canonical_descriptor_property(tag, property).is_none(),

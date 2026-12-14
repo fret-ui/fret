@@ -56,8 +56,12 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
     ports: &value_ports(VALUE),
     schema_parts: &schema_parts(PARTS),
     properties: &[
-        VALUE.value_properties()[0],
-        VALUE.value_properties()[1],
+        VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[0],
+        VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[1],
         PropSpec::new("min", PropType::Scalar),
         PropSpec::new("max", PropType::Scalar),
         PropSpec::new("minimum", PropType::Scalar),

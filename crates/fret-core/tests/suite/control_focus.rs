@@ -431,8 +431,11 @@ fn routing_trace_reports_pointer_filters_clips_modal_focus_and_ime_ownership() {
     );
     tree.append_child(front, editor).unwrap();
     tree.set_text_input(editor, Some(Default::default()));
-    tree.open_layer(root, Layer::new(front, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(front, LayerKind::Modal),
+    ))
+    .unwrap();
     assert!(tree.set_focus_in(root, editor));
     let _ = tree.take_routing_trace();
     assert!(!tree.set_focus_in(root, underlay));
@@ -759,7 +762,8 @@ fn modal_focus_and_escape_and_backdrop_are_independent() {
             layer.initial_focus = Some(initial);
         });
         assert!(tree.set_focus_in(root, trigger));
-        tree.open_layer(root, layer).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+            .unwrap();
         assert_eq!(tree.focused(), Some(initial));
         assert!(key(&mut tree, root, KeyCode::Escape, Modifiers::default()));
         let attempt = tree.drain_dismiss_attempts().next();
@@ -770,7 +774,8 @@ fn modal_focus_and_escape_and_backdrop_are_independent() {
         assert_eq!(tree.layers().contains(dialog), !escape);
         if escape {
             assert_eq!(tree.focused(), Some(trigger));
-            tree.open_layer(root, layer).unwrap();
+            tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+                .unwrap();
         }
         let response = tree.dispatch(
             root,
@@ -814,12 +819,12 @@ fn empty_modal_has_a_focusable_container_even_with_a_stale_autofocus_target() {
     let trigger = node(&mut tree, Some(root), true);
     let dialog = node(&mut tree, None, false);
     assert!(tree.set_focus_in(root, trigger));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(dialog, LayerKind::Modal).with(|layer| {
             layer.initial_focus = Some(trigger);
         }),
-    )
+    ))
     .unwrap();
     assert_eq!(tree.focused(), Some(dialog));
     let semantics = tree.semantic_node(dialog).unwrap();

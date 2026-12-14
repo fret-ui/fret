@@ -1056,6 +1056,7 @@ fn build_showcases() -> Result<(BTreeMap<SurfaceId, MountedBlueprint>, GallerySu
             ("chrome.fret", GALLERY_CHROME),
         ],
         &[("app", "fret-ui-app")],
+        &custom_tags(),
     )?;
     let blueprint = package::compile(
         "showcase.fret",
@@ -1065,6 +1066,7 @@ fn build_showcases() -> Result<(BTreeMap<SurfaceId, MountedBlueprint>, GallerySu
             ("outliner_row.fret", OUTLINER_ROW),
         ],
         REGISTRIES,
+        &custom_tags(),
     )?;
     let tags = custom_tags();
     let mut mounts = BTreeMap::new();
@@ -1192,6 +1194,7 @@ export component Showcase() {{
             ("outliner_row.fret", OUTLINER_ROW),
         ],
         REGISTRIES,
+        &custom_tags(),
     )
 }
 
@@ -1438,6 +1441,7 @@ export component CatalogShowcase() {{
         "catalog.fret",
         &[("catalog.fret", &source), ("chrome.fret", GALLERY_CHROME)],
         REGISTRIES,
+        &custom_tags(),
     )
 }
 
@@ -2246,6 +2250,7 @@ mod tests {
                     ("chrome.fret", GALLERY_CHROME),
                 ],
                 &[("app", "fret-ui-app")],
+                &custom_tags(),
             )
             .err()
             .ok_or("package loading ignored the empty registry directory")?;
@@ -3764,6 +3769,7 @@ mod tests {
             "password.fret",
             &[("password.fret", source)],
             &[("app", "fret-ui-app")],
+            &custom_tags(),
         )?;
         let (mut ui, mut mount) = mount_gallery(
             APP_SURFACE,

@@ -11,7 +11,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use fret_data::asset::{
-    AssetBytes, AssetProvider, AssetStatus, AssetUri, PackageRootError, PackageRoots,
+    AssetBytes, AssetDirectory, AssetDiscovery, AssetProvider, AssetStatus, AssetUri,
+    PackageRootError, PackageRoots,
 };
 use notify::{Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use thiserror::Error;
@@ -47,6 +48,8 @@ records! {
     #[derive(Debug, Default)]
     pub struct AssetChanges {
         pub changed: Vec<AssetUri>,
+        /// Queries whose direct child names or availability changed.
+        pub directories: Vec<AssetDirectory>,
         pub errors: Vec<notify::Error>,
     }
 }
@@ -173,6 +176,96 @@ impl Location {
 }
 
 #[derive(Debug)]
+struct DirectorySnapshot {
+    location: Option<Location>,
+    watch_paths: Vec<PathBuf>,
+    listing: AssetDiscovery,
+    retry: Option<Retry>,
+}
+
+impl DirectorySnapshot {
+    fn read(&mut self) -> io::Result<Vec<String>> {
+        self.watch_paths.clear();
+        let Some(Location { root, path }) = &self.location else {
+            return Err(io::ErrorKind::NotFound.into());
+        };
+        self.watch_paths.push(watch_key(path));
+        track_links(root, path, &mut self.watch_paths);
+        list_directory(root, path, &mut self.watch_paths)
+    }
+
+    fn refresh(&mut self, result: io::Result<Vec<String>>, now: Instant, windows: bool) -> bool {
+        let listing = match result {
+            Ok(children) => AssetDiscovery::Entries(children),
+            Err(error) => {
+                if let Some(retry) = retry_read(&error, self.retry, now, windows) {
+                    self.retry = Some(retry);
+                    return false;
+                }
+                match error.kind() {
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
+                        AssetDiscovery::Absent
+                    }
+                    io::ErrorKind::PermissionDenied => {
+                        AssetDiscovery::Denied(error.to_string().into())
+                    }
+                    _ => AssetDiscovery::Failed(error.to_string().into()),
+                }
+            }
+        };
+        self.retry = None;
+        if self.listing == listing {
+            return false;
+        }
+        self.listing = listing;
+        true
+    }
+}
+
+fn list_directory(
+    root: &Path,
+    path: &Path,
+    watch_paths: &mut Vec<PathBuf>,
+) -> io::Result<Vec<String>> {
+    let canonical = within_root(root, path)?;
+    if canonical != path {
+        watch_paths.push(watch_key(&canonical));
+    }
+    let mut children = Vec::new();
+    for entry in fs::read_dir(&canonical)? {
+        let name = entry?.file_name().into_string().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "asset directory contains a non-UTF-8 name",
+            )
+        })?;
+        if children.len() == AssetDiscovery::MAX_ENTRIES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "asset directory entry limit exceeded",
+            ));
+        }
+        children.push(name);
+    }
+    if within_root(root, path)? != canonical || within_root(root, &canonical)? != canonical {
+        return Err(changed_during_read());
+    }
+    children.sort_unstable();
+    Ok(children)
+}
+
+fn within_root(root: &Path, path: &Path) -> io::Result<PathBuf> {
+    let canonical = path.canonicalize()?;
+    if !canonical.starts_with(root) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "asset resolves outside its asset directory",
+        ));
+    }
+    Ok(canonical)
+}
+
+#[derive(Debug)]
 struct Snapshot {
     location: Option<Location>,
     watch_paths: Vec<PathBuf>,
@@ -186,15 +279,7 @@ impl Snapshot {
         let Some(Location { root, path }) = &self.location else {
             return Err(io::ErrorKind::NotFound.into());
         };
-        let resolved = path.canonicalize().and_then(|canonical| {
-            if !canonical.starts_with(root) {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "asset resolves outside its asset directory",
-                ));
-            }
-            Ok(canonical)
-        });
+        let resolved = within_root(root, path);
         self.watch_paths.push(watch_key(path));
         match &resolved {
             Ok(canonical) if canonical != path => {
@@ -497,6 +582,20 @@ fn directory(path: &Path) -> Result<PathBuf, FsAssetError> {
     Ok(canonical)
 }
 
+fn retry_read(
+    error: &io::Error,
+    previous: Option<Retry>,
+    now: Instant,
+    windows: bool,
+) -> Option<Retry> {
+    if error.kind() == io::ErrorKind::Interrupted
+        || windows && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+    {
+        return Retry::next(previous, now);
+    }
+    None
+}
+
 fn refresh_snapshot(
     asset: &mut Snapshot,
     result: io::Result<AssetBytes>,
@@ -510,9 +609,7 @@ fn refresh_snapshot(
             rev: asset.rev + 1,
         },
         Err(error) => {
-            let retryable = error.kind() == io::ErrorKind::Interrupted
-                || (windows && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION));
-            if retryable && let Some(retry) = Retry::next(previous_retry, now) {
+            if let Some(retry) = retry_read(&error, previous_retry, now, windows) {
                 return (false, Some(retry));
             }
             if error.kind() == io::ErrorKind::NotFound {
@@ -558,6 +655,8 @@ pub struct FsAssetProvider {
     timer: RetryTimer,
     retries: HashMap<AssetUri, Retry>,
     assets: HashMap<AssetUri, Snapshot>,
+    directories: HashMap<AssetDirectory, DirectorySnapshot>,
+    changed_directories: BTreeSet<AssetDirectory>,
     // Seed new cache entries above every published revision, including evicted entries.
     revision_watermark: u64,
     changed: BTreeSet<AssetUri>,
@@ -727,6 +826,8 @@ impl FsAssetProvider {
             timer,
             retries: HashMap::new(),
             assets: HashMap::new(),
+            directories: HashMap::new(),
+            changed_directories: BTreeSet::new(),
             revision_watermark: 0,
             changed: BTreeSet::new(),
             watch_errors: Vec::new(),
@@ -776,8 +877,20 @@ impl FsAssetProvider {
                 }
             }
         }
+        self.directories.retain(|directory, _| {
+            let affected = directory.package_id() == Some(package)
+                || AssetDirectory::new(&self.package_roots, directory.as_str()).as_ref()
+                    != Ok(directory);
+            if affected {
+                self.changed_directories.insert(directory.clone());
+            }
+            !affected
+        });
         self.arm_timer();
-        if !self.changed.is_empty() || !self.watch_errors.is_empty() {
+        if !self.changed_directories.is_empty()
+            || !self.changed.is_empty()
+            || !self.watch_errors.is_empty()
+        {
             self.wake.request();
         }
         Ok(())
@@ -817,9 +930,47 @@ impl FsAssetProvider {
         self.arm_timer();
     }
 
+    /// Keeps only directory listings observed by the given active consumers.
+    pub fn retain_directories<'directory>(
+        &mut self,
+        active: impl IntoIterator<Item = &'directory AssetDirectory>,
+    ) {
+        let active: HashSet<_> = active.into_iter().collect();
+        self.directories
+            .retain(|directory, _| active.contains(directory));
+        self.changed_directories
+            .retain(|directory| active.contains(directory));
+        self.arm_timer();
+    }
+
+    fn location(&self, package: Option<&str>, relative: &str) -> Option<Location> {
+        let root = match package {
+            Some(package) => match self.packages.get(package) {
+                Some(root) => root.clone(),
+                None if self.unmapped_packages == UnmappedPackagePolicy::WorkspaceFallback => {
+                    self.root.join(package)
+                }
+                None => return None,
+            },
+            None => self.root.clone(),
+        };
+        let path = root.join(relative);
+        Some(Location { root, path })
+    }
+
     fn arm_timer(&mut self) {
-        self.timer
-            .arm(self.retries.values().map(|retry| retry.deadline).min());
+        self.timer.arm(
+            self.retries
+                .values()
+                .copied()
+                .chain(
+                    self.directories
+                        .values()
+                        .filter_map(|snapshot| snapshot.retry),
+                )
+                .map(|retry| retry.deadline)
+                .min(),
+        );
     }
 
     /// Coalesces pending events, refreshing only affected snapshots and retries that are due.
@@ -830,7 +981,17 @@ impl FsAssetProvider {
     fn poll_with(
         &mut self,
         now: impl FnOnce() -> Instant,
+        read: impl FnMut(&mut Snapshot) -> io::Result<AssetBytes>,
+        windows: bool,
+    ) -> AssetChanges {
+        self.poll_with_directory(now, read, DirectorySnapshot::read, windows)
+    }
+
+    fn poll_with_directory(
+        &mut self,
+        now: impl FnOnce() -> Instant,
         mut read: impl FnMut(&mut Snapshot) -> io::Result<AssetBytes>,
+        mut read_directory: impl FnMut(&mut DirectorySnapshot) -> io::Result<Vec<String>>,
         windows: bool,
     ) -> AssetChanges {
         self.wake.begin_poll();
@@ -848,7 +1009,7 @@ impl FsAssetProvider {
         if let Some(watch) = &self.atomic_save
             && watch.take_changed()
         {
-            paths.insert(self.root.clone());
+            paths.insert(watch_key(&self.root));
         }
         let mut drained = 0;
         for event in self.events.try_iter().take(MAX_WATCH_PATHS) {
@@ -905,17 +1066,77 @@ impl FsAssetProvider {
                 }
             }
         }
+        for (directory, snapshot) in &mut self.directories {
+            let affected = snapshot.retry.map_or_else(
+                || {
+                    rescan
+                        || snapshot.watch_paths.iter().any(|path| {
+                            path.ancestors().any(|ancestor| paths.contains(ancestor))
+                                || paths.iter().any(|changed| changed.parent() == Some(path))
+                        })
+                },
+                |retry| retry.deadline <= now,
+            );
+            if affected {
+                let result = read_directory(snapshot);
+                if snapshot.refresh(result, now, windows) {
+                    self.changed_directories.insert(directory.clone());
+                }
+            }
+        }
         self.arm_timer();
         AssetChanges {
             changed: std::mem::take(&mut self.changed).into_iter().collect(),
+            directories: std::mem::take(&mut self.changed_directories)
+                .into_iter()
+                .collect(),
             errors,
         }
+    }
+
+    fn discover_with(
+        &mut self,
+        directory: &AssetDirectory,
+        read: impl FnOnce(&mut DirectorySnapshot) -> io::Result<Vec<String>>,
+        now: Instant,
+        windows: bool,
+    ) -> AssetDiscovery {
+        if directory.scheme().is_some() {
+            return AssetDiscovery::Denied("unmapped asset directory scheme".into());
+        }
+        if AssetDirectory::new(&self.package_roots, directory.as_str()).as_ref() != Ok(directory) {
+            return AssetDiscovery::Denied("unmapped asset directory".into());
+        }
+        if let Some(snapshot) = self.directories.get(directory) {
+            return snapshot.listing.clone();
+        }
+        let mut snapshot = DirectorySnapshot {
+            location: self.location(directory.package_id(), directory.rel_path()),
+            watch_paths: Vec::new(),
+            listing: AssetDiscovery::Pending,
+            retry: None,
+        };
+        let result = read(&mut snapshot);
+        snapshot.refresh(result, now, windows);
+        let listing = snapshot.listing.clone();
+        self.directories.insert(directory.clone(), snapshot);
+        self.arm_timer();
+        listing
     }
 }
 
 impl AssetProvider for FsAssetProvider {
     fn package_roots(&self) -> &PackageRoots {
         &self.package_roots
+    }
+
+    fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
+        self.discover_with(
+            directory,
+            DirectorySnapshot::read,
+            Instant::now(),
+            cfg!(windows),
+        )
     }
 
     fn fetch(&mut self, uri: &str) -> AssetStatus {
@@ -926,18 +1147,8 @@ impl AssetProvider for FsAssetProvider {
         if let Some(asset) = self.assets.get(&uri) {
             return asset.status.clone();
         }
-        let root = match uri.package_id() {
-            Some(package) => match self.packages.get(package) {
-                Some(root) => Some(root.clone()),
-                None if self.unmapped_packages == UnmappedPackagePolicy::WorkspaceFallback => {
-                    Some(self.root.join(package))
-                }
-                None => None,
-            },
-            None => Some(self.root.clone()),
-        };
         let mut asset = Snapshot {
-            location: root.map(|root| Location::new(root, &uri)),
+            location: self.location(uri.package_id(), uri.rel_path()),
             watch_paths: Vec::new(),
             rev: self.revision_watermark,
             status: AssetStatus::Pending,

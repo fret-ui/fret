@@ -82,8 +82,12 @@ pub(crate) const FIELD: ControlSpec = ControlSpec {
     ports: &value_ports(TEXT_VALUE),
     schema_parts: &schema_parts(FIELD_PARTS),
     properties: &[
-        TEXT_VALUE.value_properties()[0],
-        TEXT_VALUE.value_properties()[1],
+        TEXT_VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[0],
+        TEXT_VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[1],
         PropSpec::new("required", PropType::Bool),
         PropSpec::new("required-message", PropType::Text),
         PropSpec::new("valid", PropType::Bool),
@@ -141,8 +145,12 @@ pub(crate) const PIN_INPUT: ControlSpec = ControlSpec {
     ],
     schema_parts: &schema_parts(PIN_PARTS),
     properties: &[
-        TEXT_VALUE.value_properties()[0],
-        TEXT_VALUE.value_properties()[1],
+        TEXT_VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[0],
+        TEXT_VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[1],
         PropSpec::new("length", PropType::Value(fret_data::ValueKind::I64)),
         PropSpec::new(
             "pattern",

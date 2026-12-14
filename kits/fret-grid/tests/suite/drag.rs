@@ -5,7 +5,7 @@ use fret_core::{
     input::{DropZone, PointerPhase},
     layout::{LayoutPass, Length, Overflow, ViewportMetrics},
 };
-use fret_data::{DataStore, parse_blueprint, patch::MountOptions};
+use fret_data::{DataStore, blueprint::parse_blueprint_with_tags, patch::MountOptions};
 use fret_grid::{
     Cell, DATA_GRID_TAG, Grid, GridCategory, GridItem, GridLayout, GridMounts, GridOptions,
     GridSection, GridSlot,
@@ -91,6 +91,29 @@ fn route(tree: &mut UiTree, root: NodeId, destination: &Grid, source: &Grid, eve
     let _ = tree.dispatch(
         root,
         event,
+        fret_core::DispatchOptions {
+            drop_allowed: Some(&|_, _, target, payload, zone| {
+                destination.allows_drop_from(source, target, payload, zone)
+            }),
+            ..Default::default()
+        },
+    );
+}
+
+fn route_transferred(
+    tree: &mut UiTree,
+    root: NodeId,
+    destination: &Grid,
+    source: &Grid,
+    phase: PointerPhase,
+    point: [f32; 2],
+) {
+    let key = tree.drag_session().unwrap().pointer_sequence();
+    let _ = tree.dispatch_transfer_drag(
+        root,
+        key,
+        phase,
+        point,
         fret_core::DispatchOptions {
             drop_allowed: Some(&|_, _, target, payload, zone| {
                 destination.allows_drop_from(source, target, payload, zone)
@@ -237,15 +260,21 @@ fn mapped_project_payload_survives_transfer_and_does_not_reorder_the_grid() {
 
     start_drag(&mut origin_tree, origin_root, [5.0, 5.0]);
     layout(&mut origin, &mut origin_tree, origin_root);
-    let session = origin_tree.take_drag_session().unwrap();
+    let session = origin_tree
+        .take_transfer_drag(origin_tree.drag_session().unwrap().pointer_sequence())
+        .map(|(_, session)| session)
+        .unwrap();
     assert_eq!(session.payload(), &asset_drag_payload(asset));
     assert!(origin.drag_item(&session).is_none());
     target_tree
-        .resume_drag_session(target, session, [5.0, 5.0])
+        .resume_transfer_drag(target, session.handoff(), session, [5.0, 5.0])
         .unwrap();
-    let _ = target_tree.dispatch(
+    let key = target_tree.drag_session().unwrap().pointer_sequence();
+    let _ = target_tree.dispatch_transfer_drag(
         target,
-        PointerPhase::Up(PRIMARY).at(POINTER, [5.0, 5.0]),
+        key,
+        PointerPhase::Up(PRIMARY),
+        [5.0, 5.0],
         Default::default(),
     );
     let action = take_drop(&mut target_tree);
@@ -348,12 +377,20 @@ fn mapped_payload_changes_and_disabling_revoke_transferred_drags() {
         receiver.layout(LayoutPass::new(ViewportMetrics::new([80.0, 60.0])));
         let point = [5.0, 5.0];
         start_drag(&mut origin, root, point);
-        receiver
-            .resume_drag_session(target, origin.take_drag_session().unwrap(), point)
-            .unwrap();
-        let _ = receiver.dispatch(
+        {
+            let session = origin
+                .take_transfer_drag(origin.drag_session().unwrap().pointer_sequence())
+                .map(|(_, session)| session)
+                .unwrap();
+            receiver.resume_transfer_drag(target, session.handoff(), session, point)
+        }
+        .unwrap();
+        let key = receiver.drag_session().unwrap().pointer_sequence();
+        let _ = receiver.dispatch_transfer_drag(
             target,
-            PointerPhase::Move([1.0, 0.0]).at(POINTER, point),
+            key,
+            PointerPhase::Move([1.0, 0.0]),
+            point,
             Default::default(),
         );
         assert_eq!(receiver.drag_over(), Some((target, DropZone::Inside)));
@@ -366,9 +403,12 @@ fn mapped_payload_changes_and_disabling_revoke_transferred_drags() {
         layout(&mut grid, &mut origin, root);
         assert!(!receiver.drag_session().unwrap().is_live());
         assert!(receiver.active_transfer_drags().next().is_none());
-        let _ = receiver.dispatch(
+        let key = receiver.drag_session().unwrap().pointer_sequence();
+        let _ = receiver.dispatch_transfer_drag(
             target,
-            PointerPhase::Up(PRIMARY).at(POINTER, point),
+            key,
+            PointerPhase::Up(PRIMARY),
+            point,
             Default::default(),
         );
         assert!(receiver.drag_session().is_none());
@@ -434,10 +474,13 @@ fn start_transfer(
     destination_root: NodeId,
 ) {
     start_drag(tree, root, [5.0, 5.0]);
-    let session = tree.take_drag_session().unwrap();
+    let session = tree
+        .take_transfer_drag(tree.drag_session().unwrap().pointer_sequence())
+        .map(|(_, session)| session)
+        .unwrap();
     assert_eq!(origin.drag_item(&session), Some(&item("1")));
     destination
-        .resume_drag_session(destination_root, session, [5.0, 5.0])
+        .resume_transfer_drag(destination_root, session.handoff(), session, [5.0, 5.0])
         .unwrap();
     let _ = tree.dispatch(
         root,
@@ -469,12 +512,13 @@ fn detached_drag_moves_the_original_item_only_to_a_legal_cell() {
         &mut destination_tree,
         destination_root,
     );
-    route(
+    route_transferred(
         &mut destination_tree,
         destination_root,
         &destination,
         &origin,
-        PointerPhase::Up(PRIMARY).at(POINTER, [5.0, 5.0]),
+        PointerPhase::Up(PRIMARY),
+        [5.0, 5.0],
     );
     assert!(destination_tree.drain_actions().next().is_none());
     assert_eq!(keys(&origin), ["1", "2"]);
@@ -487,12 +531,13 @@ fn detached_drag_moves_the_original_item_only_to_a_legal_cell() {
         &mut destination_tree,
         destination_root,
     );
-    route(
+    route_transferred(
         &mut destination_tree,
         destination_root,
         &destination,
         &origin,
-        PointerPhase::Up(PRIMARY).at(POINTER, [45.0, 5.0]),
+        PointerPhase::Up(PRIMARY),
+        [45.0, 5.0],
     );
     let action = take_transfer(&mut origin_tree, &mut destination_tree);
     destination.insert_cell(stale, item("90")).unwrap();
@@ -511,12 +556,13 @@ fn detached_drag_moves_the_original_item_only_to_a_legal_cell() {
         &mut destination_tree,
         destination_root,
     );
-    route(
+    route_transferred(
         &mut destination_tree,
         destination_root,
         &destination,
         &origin,
-        PointerPhase::Up(PRIMARY).at(POINTER, [45.0, 25.0]),
+        PointerPhase::Up(PRIMARY),
+        [45.0, 25.0],
     );
     let action = take_transfer(&mut origin_tree, &mut destination_tree);
     assert!(
@@ -566,12 +612,13 @@ fn empty_responsive_target_accepts_a_detached_drag_on_its_root() {
         &mut target_tree,
         target_root,
     );
-    route(
+    route_transferred(
         &mut target_tree,
         target_root,
         &target,
         &origin,
-        PointerPhase::Up(PRIMARY).at(POINTER, [5.0, 5.0]),
+        PointerPhase::Up(PRIMARY),
+        [5.0, 5.0],
     );
     let action = take_transfer(&mut origin_tree, &mut target_tree);
     assert!(
@@ -600,7 +647,7 @@ export component Transfer() {
     }
 }
 "#;
-    let mounted = parse_blueprint(source)
+    let mounted = parse_blueprint_with_tags(source, &[DATA_GRID_TAG])
         .unwrap()
         .compile(&[DATA_GRID_TAG])
         .unwrap()
@@ -683,14 +730,18 @@ fn local_scroll_keeps_both_attached_and_detached_drag_sources_alive() {
         let (mut tree, root) = surface(&mut grid);
         let source = node(&grid, "drag");
         start_drag(&mut tree, root, [5.0, 5.0]);
-        let session = detached.then(|| tree.take_drag_session().unwrap());
+        let session = detached.then(|| {
+            tree.take_transfer_drag(tree.drag_session().unwrap().pointer_sequence())
+                .map(|(_, session)| session)
+                .unwrap()
+        });
 
         grid.scroll_to([0.0, 100.0]);
         layout(&mut grid, &mut tree, root);
         assert_eq!(node(&grid, "drag"), source);
         assert!(tree.bounds(source).unwrap().y < 0.0);
         if let Some(session) = session {
-            tree.resume_drag_session(root, session, [45.0, 55.0])
+            tree.resume_transfer_drag(root, session.handoff(), session, [45.0, 55.0])
                 .unwrap();
         }
         assert_eq!(
@@ -700,21 +751,19 @@ fn local_scroll_keeps_both_attached_and_detached_drag_sources_alive() {
 
         let at = [45.0, 57.0];
         let target = node(&grid, "drop");
-        route(
-            &mut tree,
-            root,
-            &grid,
-            &grid,
-            PointerPhase::Move([0.0, 0.0]).at(POINTER, at),
-        );
+        let movement = PointerPhase::Move([0.0, 0.0]);
+        let release = PointerPhase::Up(PRIMARY);
+        if detached {
+            route_transferred(&mut tree, root, &grid, &grid, movement, at);
+        } else {
+            route(&mut tree, root, &grid, &grid, movement.at(POINTER, at));
+        }
         assert_eq!(tree.drag_over(), Some((target, DropZone::Before)));
-        route(
-            &mut tree,
-            root,
-            &grid,
-            &grid,
-            PointerPhase::Up(PRIMARY).at(POINTER, at),
-        );
+        if detached {
+            route_transferred(&mut tree, root, &grid, &grid, release, at);
+        } else {
+            route(&mut tree, root, &grid, &grid, release.at(POINTER, at));
+        }
         let action = take_drop(&mut tree);
         assert!(grid.apply_drop(&tree, &action, None).unwrap());
         assert_eq!(
@@ -733,7 +782,10 @@ fn recycled_slot_revokes_a_detached_drag_even_when_its_key_returns() {
     let (mut tree, root) = surface(&mut grid);
     let source = node(&grid, "drag");
     start_drag(&mut tree, root, [5.0, 5.0]);
-    let session = tree.take_drag_session().unwrap();
+    let session = tree
+        .take_transfer_drag(tree.drag_session().unwrap().pointer_sequence())
+        .map(|(_, session)| session)
+        .unwrap();
     assert_eq!(grid.drag_item(&session), Some(&item("drag")));
 
     for key in ["replacement", "drag"] {
@@ -747,7 +799,10 @@ fn recycled_slot_revokes_a_detached_drag_even_when_its_key_returns() {
         assert!(!session.is_live());
         assert!(grid.drag_item(&session).is_none());
     }
-    assert!(tree.resume_drag_session(root, session, [5.0, 5.0]).is_err());
+    assert!(
+        tree.resume_transfer_drag(root, session.handoff(), session, [5.0, 5.0])
+            .is_err()
+    );
     tree.flush_drag_events();
     assert!(matches!(
         tree.drain_actions().collect::<Vec<_>>().as_slice(),
@@ -939,12 +994,13 @@ fn empty_root_drop_generation_retires_the_receipt_without_rebinding_visible_rows
         &mut destination_tree,
         destination_root,
     );
-    route(
+    route_transferred(
         &mut destination_tree,
         destination_root,
         &destination,
         &origin,
-        PointerPhase::Up(PRIMARY).at(POINTER, [65.0, 35.0]),
+        PointerPhase::Up(PRIMARY),
+        [65.0, 35.0],
     );
     let drop = take_transfer(&mut origin_tree, &mut destination_tree);
     destination

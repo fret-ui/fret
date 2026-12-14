@@ -1,7 +1,7 @@
 use fret_core::{InputEvent, NodeKind, UiTree};
 use fret_data::{
     DataStore, UiValue,
-    blueprint::parse_blueprint,
+    blueprint::{parse_blueprint, parse_blueprint_with_tags},
     patch::{CustomTagSpec, MountOwnership, mount_blueprint, patch_blueprint},
 };
 
@@ -225,8 +225,9 @@ fn host_containers_keep_rust_children_in_place_through_patch_and_flow() {
 
     let tags = [CustomTagSpec::new("curve_editor", &[])];
     let template = |children| {
-        parse_blueprint(&format!(
-            r#"@fret(1)
+        parse_blueprint_with_tags(
+            &format!(
+                r#"@fret(1)
 struct Row {{ id: Int; label: String }}
 extern readonly show: Bool
 extern readonly rows: List<Row>
@@ -238,7 +239,9 @@ export component Main() {{
         frame &ordinary
     }}
 }}"#
-        ))
+            ),
+            &tags,
+        )
         .unwrap()
     };
     let mut tree = UiTree::new();
@@ -359,9 +362,10 @@ fn retagging_a_host_slot_as_a_custom_container_removes_its_rust_subtree() {
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let tags = [CustomTagSpec::new("data_grid", &[])];
-    let mut mount = parse_blueprint(
+    let mut mount = parse_blueprint_with_tags(
         r#"@fret(1)
 export component Main() { host_slot &tools(key: "tools") }"#,
+        &tags,
     )
     .unwrap()
     .compile(&tags)
@@ -376,9 +380,10 @@ export component Main() { host_slot &tools(key: "tools") }"#,
         &mut tree,
         &mut store,
         &mut mount,
-        parse_blueprint(
+        parse_blueprint_with_tags(
             r#"@fret(1)
 export component Main() { data_grid &tools }"#,
+            &tags,
         )
         .unwrap(),
     )

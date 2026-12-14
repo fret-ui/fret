@@ -61,8 +61,10 @@ pub(crate) const COLLAPSIBLE: ControlSpec = ControlSpec {
     schema_parts: &schema_parts(PARTS),
     ports: &value_ports(OPEN),
     properties: &[
-        OPEN.value_properties()[0],
-        OPEN.value_properties()[1],
+        OPEN.value_and_default_properties()
+            .expect("port declares a default")[0],
+        OPEN.value_and_default_properties()
+            .expect("port declares a default")[1],
         AXIS,
         REVEAL,
         PropSpec::new("atomic-change", PropType::Bool),
@@ -87,8 +89,12 @@ pub(crate) const ACCORDION: ControlSpec = ControlSpec {
     ],
     ports: &value_ports(VALUES),
     properties: &[
-        VALUES.value_properties()[0],
-        VALUES.value_properties()[1],
+        VALUES
+            .value_and_default_properties()
+            .expect("port declares a default")[0],
+        VALUES
+            .value_and_default_properties()
+            .expect("port declares a default")[1],
         AXIS,
         REVEAL,
         PropSpec::new("multiple", PropType::Bool),

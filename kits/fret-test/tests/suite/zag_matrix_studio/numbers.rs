@@ -216,15 +216,34 @@ fn scrub_step_from_mixed_values_preserves_each_host_target_across_four_inputs() 
         ChangeReason::Wheel,
         ChangeReason::Programmatic,
     ] {
-        let mut ui = scalar_scene(UiValue::Null);
+        let mut ui = if reason == ChangeReason::Wheel {
+            mount(
+                NUMBERS,
+                r#"
+drag_number &gain_scrub(
+    value <=> gain,
+    allow_empty: true,
+    minimum: -100,
+    maximum: 100,
+    step: 1,
+    wheel_adjust: true,
+    w: 160px,
+) {
+    text_input(a11y_label: "Gain value", w: 160px, h: 32px) as part input
+}
+"#,
+                &[("gain", UiValue::Null)],
+            )
+        } else {
+            scalar_scene(UiValue::Null)
+        };
         let editor = labelled(&ui, "Gain value");
         let control = scrubber(&ui, editor);
-        let target = handle(&ui, editor);
         let path = ui.store.path("gain");
         assert_eq!(AccessFrame::read(&ui).node(editor).value(), Some("Mixed"));
         match reason {
             ChangeReason::Drag => {
-                let start = center(&ui, target);
+                let start = center(&ui, handle(&ui, editor));
                 let end = [start[0] + 8.0, start[1]];
                 down(&mut ui, start);
                 move_to(&mut ui, start, end);
@@ -237,16 +256,15 @@ fn scrub_step_from_mixed_values_preserves_each_host_target_across_four_inputs() 
                 press(&mut ui, KeyCode::Arrow(NavDirection::Up));
             }
             ChangeReason::Wheel => {
-                let point = center(&ui, target);
+                press(&mut ui, KeyCode::Tab);
+                assert_eq!(ui.tree.focused(), Some(editor));
+                let point = center(&ui, editor);
                 assert!(
                     ui.dispatch(InputEvent::Wheel {
                         id: PointerId::Mouse,
                         point,
                         delta: [0.0, -20.0],
-                        modifiers: Modifiers {
-                            ctrl: true,
-                            ..Default::default()
-                        },
+                        modifiers: Modifiers::default(),
                     })
                     .consumed
                 );

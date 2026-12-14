@@ -68,7 +68,10 @@ fn generated_fixture_compiles_and_pins_the_descriptor_schema() {
     };
     let bindings = generate(&blueprint, &options).unwrap();
     support::assert_fixture("typed.rs", &bindings);
-    assert_eq!(generated::ENGINE_SCHEMA_DIGEST, manifest.digest());
+    assert_eq!(
+        generated::ENGINE_SCHEMA_DIGEST,
+        manifest.try_digest().unwrap()
+    );
     options.engine_schema.as_mut().unwrap().general_properties = "0".repeat(64);
     assert!(matches!(
         generate(&blueprint, &options),

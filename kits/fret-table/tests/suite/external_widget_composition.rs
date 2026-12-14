@@ -11,7 +11,7 @@ use fret_core::{
     layout::Length,
     semantics::{SemanticActionRequest, SemanticsActions},
 };
-use fret_data::{DataStore, PathKey, parse_blueprint, patch::MountOptions};
+use fret_data::{DataStore, PathKey, blueprint::parse_blueprint_with_tags, patch::MountOptions};
 use fret_table::{ColumnDef, DATA_TABLE_TAG, MountedTable, Tables};
 use fret_test::{Finder, FretTester, check_a11y_invariants};
 
@@ -107,7 +107,7 @@ fn drag_number_table_and_builtin_toggle_share_one_dispatch_and_focus_chain() {
     let mut tree = UiTree::new();
     let mut controls = BaseRuntime::default();
     let tags = [CONTROL_TAGS, &[DRAG_NUMBER_TAG, DATA_TABLE_TAG]].concat();
-    let mount = parse_blueprint(source)
+    let mount = parse_blueprint_with_tags(source, &tags)
         .unwrap()
         .compile(&tags)
         .unwrap()

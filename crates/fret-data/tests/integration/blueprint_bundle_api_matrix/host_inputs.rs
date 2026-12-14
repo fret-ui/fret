@@ -38,7 +38,10 @@ export component Main() {
     toggle &toggle(value <=> flag) { row &trigger(opacity: 0.4) as export part trigger }
 }
 "#;
-    let module = parse_blueprint(source).unwrap().compile(&[TOGGLE]).unwrap();
+    let module = parse_blueprint_with_tags(source, &[TOGGLE])
+        .unwrap()
+        .compile(&[TOGGLE])
+        .unwrap();
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let flag = store.path("flag");
     assert!(store.set(flag, true.into()));

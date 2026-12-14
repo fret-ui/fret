@@ -626,12 +626,22 @@ export component Main() {{
             layer.anchor = Some(anchor);
             layer.dismiss_on_blur = false;
         });
-        tree.open_layer(root, dialog).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root, dialog,
+        ))
+        .unwrap();
         let host = tree
             .capture_portal_host(root, modal, PortalClip::Surface, PortalModal::Local)
             .unwrap();
-        tree.open_portal(host, popup, Some(anchor), None, SeatId::PRIMARY)
-            .unwrap();
+        tree.open_presentation(
+            fret_core::behaviors::OpenPresentation::portal_panel(
+                host,
+                popup,
+                tree.capture_presentation_seat(SeatId::PRIMARY),
+            )
+            .with_source(fret_core::behaviors::PresentationSource::Anchor(anchor)),
+        )
+        .unwrap();
         tree.set_exit_transition(exiting, true);
         assert!(tree.start_exit(exiting));
         assert!(tree.is_exiting_snapshot(exiting_child));
@@ -771,7 +781,10 @@ export component Main() {{
 
         let _ = tree.dispatch(root, InputEvent::WindowFocus(true), Default::default());
         assert!(tree.close_layer(modal));
-        tree.open_layer(root, dialog).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root, dialog,
+        ))
+        .unwrap();
         assert!(tree.set_focus_in(root, first));
         let reopened = project(&mut browser, &tree);
         let current = &reopened.nodes[aria_node(&reopened, second).unwrap()];

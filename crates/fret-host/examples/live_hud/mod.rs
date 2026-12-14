@@ -7,7 +7,9 @@ mod window;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use fret_data::asset::{AssetBytes, AssetProvider, AssetStatus, AssetUri, PackageRoots};
+use fret_data::asset::{
+    AssetBytes, AssetDirectory, AssetDiscovery, AssetProvider, AssetStatus, AssetUri, PackageRoots,
+};
 use fret_host::hot_reload::FsAssetProvider;
 
 use gpu::{Gpu, ShaderChange};
@@ -27,6 +29,15 @@ impl AssetProvider for HudAssets<'_> {
 
     fn supports_scheme(&self, scheme: &str) -> bool {
         self.0.supports_scheme(scheme)
+    }
+
+    fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
+        let embedded = if directory.as_str().is_empty() {
+            AssetDiscovery::Entries(vec![THEMED_HUD.to_owned()])
+        } else {
+            AssetDiscovery::Absent
+        };
+        embedded.or_layer(|| self.0.discover(directory))
     }
 
     fn fetch(&mut self, uri: &str) -> AssetStatus {
@@ -253,6 +264,13 @@ mod tests {
     }
 
     impl AssetProvider for Sources {
+        fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
+            AssetDiscovery::Absent.with_entries(self.content.keys().filter_map(|uri| {
+                let uri = AssetUri::new(uri).ok()?;
+                directory.child_containing(&uri).map(str::to_owned)
+            }))
+        }
+
         fn fetch(&mut self, uri: &str) -> AssetStatus {
             self.content
                 .get(uri)

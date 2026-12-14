@@ -68,7 +68,10 @@ impl ErrorBanner {
             banner.set_text_style(Some(TextStyle::default().with(|style| {
                 style.direction = TextDirection::Ltr;
             })))?;
-            tree.open_layer(surface, Layer::new(node, LayerKind::Persistent))
+            tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                surface,
+                Layer::new(node, LayerKind::Persistent),
+            ))
         })();
         if result.is_err() {
             let _ = tree.remove_subtree(node);
@@ -79,7 +82,7 @@ impl ErrorBanner {
                 diagnostic: diagnostic.cloned(),
             });
         }
-        result
+        result.map(|_| ())
     }
 
     pub(super) fn clear(&mut self, tree: &mut UiTree) {

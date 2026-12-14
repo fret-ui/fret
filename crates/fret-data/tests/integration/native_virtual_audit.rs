@@ -11,7 +11,9 @@ use fret_core::{
     layout::{LayoutPass, ViewportMetrics},
 };
 use fret_data::{
-    DataStore, UiValue, ValueKey, parse_blueprint,
+    DataStore, UiValue, ValueKey,
+    blueprint::parse_blueprint_with_tags,
+    parse_blueprint,
     patch::{
         CustomTagSpec, MountOptions, MountedBlueprint, VirtualAdapterError, VirtualAdapterSnapshot,
         VirtualAdapters, VirtualAxis, VirtualAxisSize, VirtualAxisWindow, VirtualItemKey,
@@ -97,7 +99,7 @@ fn mount(snapshot: VirtualWindowSnapshot) -> (UiTree, DataStore, MountedBlueprin
     adapters.insert("rows", snapshot).unwrap();
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let mounted = parse_blueprint(
+    let mounted = parse_blueprint_with_tags(
         r#"@fret(1)
 extern readonly rows: VirtualAdapter<Int>
 export component Main() {
@@ -108,6 +110,7 @@ export component Main() {
     }
 }
 "#,
+        &[CustomTagSpec::new("native_viewport", &[])],
     )
     .unwrap()
     .compile(&[CustomTagSpec::new("native_viewport", &[])])

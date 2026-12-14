@@ -229,11 +229,8 @@ pub fn host_tag_names(tags: &[CustomTagSpec]) -> Vec<String> {
         if registered_tag(tags, tag.tag).is_some() {
             names.insert(tag.tag.to_owned());
         }
-        if let Some(descriptor) = tag.authoring_descriptor() {
-            let qualified = format!("{}::{}", descriptor.package, tag.tag);
-            if tag.matches_name(&qualified) {
-                names.insert(qualified);
-            }
+        if let Some(package) = tag.package {
+            names.insert(format!("{package}::{}", tag.tag));
         }
     }
     names.into_iter().collect()

@@ -580,12 +580,12 @@ fn closing_a_wheel_adjusted_overlay_blocks_momentum_on_the_background_number() {
     let original_parent = ui.tree.parent(number).unwrap();
     ui.tree.append_child(popup, number).unwrap();
     ui.tree
-        .open_layer(
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             Layer::new(popup, LayerKind::Popover).with(|layer| {
                 layer.dismiss_on_escape = true;
             }),
-        )
+        ))
         .unwrap();
     ui.layout();
     let rect = ui.tree.visual_bounds(grip).unwrap();
@@ -1352,13 +1352,11 @@ export component Main() {
         )
         .unwrap();
     ui.tree
-        .open_portal(
+        .open_presentation(fret_core::behaviors::OpenPresentation::portal_panel(
             host,
             Layer::new(popup, LayerKind::Persistent),
-            None,
-            None,
-            SeatId::PRIMARY,
-        )
+            ui.tree.capture_presentation_seat(SeatId::PRIMARY),
+        ))
         .unwrap();
     ui.layout();
 

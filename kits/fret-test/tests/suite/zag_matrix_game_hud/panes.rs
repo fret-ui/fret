@@ -307,7 +307,17 @@ fn dual_seat_modal_oracle_replays_retirement_and_id_reuse_on_one_mount() {
             layer.initial_focus_or_root = true;
         });
         ui.tree
-            .open_portal(host, layer, pane.focus, None, pane.seat)
+            .open_presentation(
+                fret_core::behaviors::OpenPresentation::portal_panel(
+                    host,
+                    layer,
+                    ui.tree.capture_presentation_seat(pane.seat),
+                )
+                .with_source(pane.focus.map_or(
+                    fret_core::behaviors::PresentationSource::None,
+                    fret_core::behaviors::PresentationSource::Anchor,
+                )),
+            )
             .unwrap();
         present(ui);
         pane.open_generation = Some(ui.tree.layer_open_generation(pane.modal).unwrap());

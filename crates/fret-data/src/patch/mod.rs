@@ -1,10 +1,5 @@
 //! Mounts declarative UI and reconciles edits against the live tree.
 
-#![cfg_attr(
-    not(test),
-    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
-)]
-
 mod admission;
 pub use admission::GpuAdmissionBudget;
 mod analysis;
@@ -43,6 +38,15 @@ pub use reconcile::{
     ControllerAnchor, ControllerCandidate, ControllerProjections, MountAdmission, MountPublication,
     MountedBlueprint, ResidentMountCandidate, SubtreeBindings,
 };
+/// Whether a name can be used as a v1 `@input_seat` role.
+pub fn valid_input_role(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
 pub(crate) use reconcile::{MountChanges, MountWorkspace};
 #[cfg(feature = "source")]
 pub use reconcile::{mount_blueprint, mount_blueprint_with_tags};
@@ -344,7 +348,7 @@ data_records! {
         default_kind: Option<fn() -> NodeKind>, default_focusable: Option<bool>,
         default_semantics: Option<fn() -> SemanticsNode>, default_overflow: Option<[Overflow; 2]>,
         checked_scope: bool, authoring: Option<fn() -> crate::schema::TagDescriptor>,
-        package: Option<&'static str>, contract: Option<u32>,
+        pub(crate) package: Option<&'static str>, contract: Option<u32>,
         commit_policies: &'static [(&'static str, &'static [crate::schema::CommitPolicy])],
         value_events: &'static [(&'static str, &'static str)],
         record_types: Option<fn() -> Vec<crate::schema::TypeDescriptor>>,
@@ -557,13 +561,23 @@ impl TagSpec {
         self
     }
 
-    /// Returns the authoring descriptor for this tag, when available.
+    /// Looks up the authoring descriptor for a previously validated registration.
     pub fn authoring_descriptor(&self) -> Option<crate::schema::TagDescriptor> {
-        self.authoring.map(|describe| describe()).or_else(|| {
-            let package = self.package?;
-            let contract = self.contract?;
-            Some(self.descriptor(package, contract, &format!("{package}.{}", self.tag)))
-        })
+        self.try_authoring_descriptor().ok().flatten()
+    }
+
+    /// Returns the authoring descriptor, or an error if projection cannot represent the registration.
+    pub fn try_authoring_descriptor(
+        &self,
+    ) -> Result<Option<crate::schema::TagDescriptor>, crate::schema::DescriptorError> {
+        if let Some(describe) = self.authoring {
+            return Ok(Some(describe()));
+        }
+        let (Some(package), Some(contract)) = (self.package, self.contract) else {
+            return Ok(None);
+        };
+        self.try_descriptor(package, contract, &format!("{package}.{}", self.tag))
+            .map(Some)
     }
 
     /// Pins the package and revision of an externally registered controller contract.

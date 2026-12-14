@@ -137,7 +137,7 @@ pub fn project_symbol_docs(
         return Some(format!("{}\n", item["signature"].as_str()?));
     }
     if let Some(tag) = schema.tag(query) {
-        return Some(crate::symbol_docs(tag));
+        return Some(crate::symbol_docs(tag).unwrap_or_else(|error| error.to_string()));
     }
     if let Some(property) = schema.property(query) {
         return Some(format!(

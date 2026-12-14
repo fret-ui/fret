@@ -915,7 +915,10 @@ fn anchor_must_stay_visible_on_the_original_surface() {
     let menu = ui.tree.spawn(NodeKind::Box, NodeStyle::default());
     ui.tree.append_child(menu, anchor).unwrap();
     ui.tree
-        .open_layer(root, Layer::new(menu, LayerKind::Menu))
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root,
+            Layer::new(menu, LayerKind::Menu),
+        ))
         .unwrap();
     assert_eq!(anchor_bounds(&ui, anchor), Some(rect));
     ui.tree

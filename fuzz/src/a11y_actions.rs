@@ -236,7 +236,11 @@ pub fn a11y_actions(input: &[u8]) -> Option<A11yActionsReport> {
                 // Toggle modal occlusion layer.
                 modal_open = !modal_open;
                 if modal_open {
-                    let _ = tree.open_layer(root, Layer::new(modal, LayerKind::Modal));
+                    let _ =
+                        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                            root,
+                            Layer::new(modal, LayerKind::Modal),
+                        ));
                 } else {
                     let _ = tree.close_layer(modal);
                 }

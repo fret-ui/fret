@@ -80,8 +80,9 @@ impl VirtualKeyOracle for TraceRowOracle {
 }
 
 fn trace_rows_descriptor() -> TagDescriptor {
-    let mut descriptor =
-        CustomTagSpec::new("unused", &[]).descriptor("playground", 1, "playground.virtual");
+    let mut descriptor = CustomTagSpec::new("unused", &[])
+        .try_descriptor("playground", 1, "playground.virtual")
+        .unwrap();
     descriptor.key = "trace_viewport".into();
     descriptor.adapters.push(AdapterDescriptor {
         id: TRACE_ADAPTER.into(),
@@ -182,6 +183,7 @@ pub(crate) struct Session {
     store: DataStore,
     base: BaseRuntime,
     mount: Option<MountedBlueprint>,
+    input_roles: Vec<(String, fret_core::SeatId)>,
     pub(crate) policy: SandboxPolicy,
     pub(crate) size: Size,
     theme: ColorScheme,
@@ -235,6 +237,7 @@ impl Session {
             store,
             base: BaseRuntime::default(),
             mount: None,
+            input_roles: Vec::new(),
             policy,
             size: Size::new(640.0, 480.0, 1.0),
             theme: ColorScheme::Dark,
@@ -303,6 +306,17 @@ impl Session {
         self.mount.as_ref().map(MountedBlueprint::root)
     }
 
+    pub(crate) fn set_input_roles(
+        &mut self,
+        roles: crate::input_roles::InputRoles,
+    ) -> Result<(), &'static str> {
+        if self.mount.is_some() {
+            return Err("Configure input roles before loading the first bundle");
+        }
+        self.input_roles = roles.0;
+        Ok(())
+    }
+
     pub(crate) fn reload(
         &mut self,
         blueprint: UiBlueprint,
@@ -324,6 +338,11 @@ impl Session {
             let options = MountOptions {
                 namespace: Some(MountId(NAMESPACE.into())),
                 track_changes: true,
+                input_roles: self
+                    .input_roles
+                    .iter()
+                    .map(|(name, seat)| (name.as_str().into(), *seat))
+                    .collect(),
                 environment: EnvironmentScope::Initial(self.environment()),
                 virtual_adapters: Some(initial_virtual_adapters()),
                 ..Default::default()

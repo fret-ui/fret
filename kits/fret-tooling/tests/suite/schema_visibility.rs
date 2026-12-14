@@ -71,7 +71,7 @@ export component Card() { frame @material("glow", params: {strength: 1.0, offset
     assert_eq!(shader.name, "glow");
     assert_eq!(shader.sites.len(), 2);
 
-    let mut schema = ProjectSchema::new(&[]);
+    let mut schema = ProjectSchema::new(&[]).unwrap();
     schema.add_project(&project, None).unwrap();
     let serialized = schema.to_json().unwrap();
     schema.add_project(&project, None).unwrap();
@@ -107,7 +107,7 @@ fn schema_for_root(provider: &mut MemoryAssetProvider, root: &str) -> Value {
         panic!("all sources are in memory");
     };
     let compiled = blueprint.clone().compile(&[]).unwrap();
-    let mut schema = ProjectSchema::new(&[]);
+    let mut schema = ProjectSchema::new(&[]).unwrap();
     schema.add(&blueprint, &compiled.manifest_all().unwrap());
     serde_json::from_str(&schema.to_json().unwrap()).unwrap()
 }
@@ -315,7 +315,7 @@ export component App() { row { PackageCard(); PublicCard() } }
         assert!(project.diagnostics.is_empty(), "{:#?}", project.diagnostics);
         let blueprint = project.blueprint().unwrap().unwrap();
         let manifest = blueprint.compile(&[]).unwrap().manifest_all().unwrap();
-        let mut schema = ProjectSchema::new(&[]);
+        let mut schema = ProjectSchema::new(&[]).unwrap();
         schema.add_project(&project, Some(&manifest)).unwrap();
         let schema: Value = serde_json::from_str(&schema.to_json().unwrap()).unwrap();
         let components = schema["components"].as_array().unwrap();
@@ -345,7 +345,7 @@ export component App() { row { PackageCard(); PublicCard() } }
 #[test]
 fn library_source_keeps_type_members_themes_and_skin_recipes_without_an_app() {
     let uri = "@example/widgets/src/library.fret";
-    let mut schema = ProjectSchema::new(&[]);
+    let mut schema = ProjectSchema::new(&[]).unwrap();
     schema
         .add_source(
             uri,
@@ -520,7 +520,7 @@ export component Editor(count: Count = 5) {
     .unwrap();
     assert!(project.diagnostics.is_empty(), "{:?}", project.diagnostics);
     assert!(project.bundle().is_none());
-    let mut schema = ProjectSchema::new(&[]);
+    let mut schema = ProjectSchema::new(&[]).unwrap();
     schema.add_project(&project, None).unwrap();
     let schema: Value = serde_json::from_str(&schema.to_json().unwrap()).unwrap();
     let [editor, alias] = schema["components"].as_array().unwrap().as_slice() else {
@@ -564,7 +564,7 @@ fn library_schema_json(source: &str) -> String {
     })
     .unwrap();
     assert!(project.diagnostics.is_empty(), "{:#?}", project.diagnostics);
-    let mut schema = ProjectSchema::new(&[]);
+    let mut schema = ProjectSchema::new(&[]).unwrap();
     schema.add_project(&project, None).unwrap();
     schema.to_json().unwrap()
 }

@@ -219,14 +219,24 @@ fn drag_lifetimes_keep_live_transfers_but_prune_finished_sessions() {
     assert!(!origin.drag_source_active(source));
 
     start(&mut origin, 5.0);
-    let session = origin.take_drag_session().unwrap();
+    let session = origin
+        .take_transfer_drag(origin.drag_session().unwrap().pointer_sequence())
+        .map(|(_, session)| session)
+        .unwrap();
     let mut receiver = UiTree::new();
     let receiver_root = receiver.spawn(NodeKind::Box, NodeStyle::default());
+    let key = session.pointer_sequence();
     receiver
-        .resume_drag_session(receiver_root, session, [15.0, 5.0])
+        .resume_transfer_drag(receiver_root, session.handoff(), session, [15.0, 5.0])
         .unwrap();
     assert!(origin.drag_source_active(source));
-    release(&mut receiver, receiver_root);
+    let _ = receiver.dispatch_transfer_drag(
+        receiver_root,
+        key,
+        PointerPhase::Up(primary),
+        [15.0, 5.0],
+        Default::default(),
+    );
     assert!(!origin.drag_source_active(source));
 
     origin.flush_drag_events();
@@ -260,23 +270,31 @@ fn child_source_transfer_survives_preview_layer_open_on_foreign_tree() {
         PointerPhase::Move([12.0, 0.0]).at(pointer, [17.0, 5.0]),
         Default::default(),
     );
-    let session = origin.take_drag_session().unwrap();
+    let session = origin
+        .take_transfer_drag(origin.drag_session().unwrap().pointer_sequence())
+        .map(|(_, session)| session)
+        .unwrap();
 
     let (mut receiver, target) = transfer_tree();
     receiver.set_drop_target(target, Some(DropTarget::new(TRANSFER_KIND)));
     assert!(receiver.kind(child).is_none());
     receiver
-        .resume_drag_session(target, session, [10.0, 10.0])
+        .resume_transfer_drag(target, session.handoff(), session, [10.0, 10.0])
         .unwrap();
-    let _ = receiver.dispatch(
+    let key = receiver.drag_session().unwrap().pointer_sequence();
+    let _ = receiver.dispatch_transfer_drag(
         target,
-        PointerPhase::Move([2.0, 0.0]).at(pointer, [12.0, 10.0]),
+        key,
+        PointerPhase::Move([2.0, 0.0]),
+        [12.0, 10.0],
         Default::default(),
     );
     assert_eq!(receiver.drag_over(), Some((target, DropZone::Inside)));
-    let _ = receiver.dispatch(
+    let _ = receiver.dispatch_transfer_drag(
         target,
-        PointerPhase::Up(primary).at(pointer, [12.0, 10.0]),
+        key,
+        PointerPhase::Up(primary),
+        [12.0, 10.0],
         Default::default(),
     );
     assert!(matches!(

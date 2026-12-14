@@ -3228,10 +3228,10 @@ mod tests {
         tree.set_click_action(surface, Some(ActionId(1)));
         let dialog = tree.spawn(NodeKind::Box, NodeStyle::default());
         tree.set_bounds(dialog, Rect::new(30.0, 30.0, 60.0, 60.0));
-        tree.open_layer(
+        tree.open_presentation(crate::behaviors::OpenPresentation::surface(
             surface,
             Layer::new(dialog, LayerKind::Modal).with(|layer| layer.dismiss_on_backdrop = true),
-        )
+        ))
         .unwrap();
         for serial in 0..GestureArena::MAX_SEQUENCES as u64 {
             let key = physical_press(serial);

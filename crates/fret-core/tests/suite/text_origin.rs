@@ -312,13 +312,13 @@ fn mixed_font_row_aligns_the_first_painted_baseline_including_padding_and_center
     assert_eq!(tree.text_vertical_align(button), TextVerticalAlign::Top);
     tree.park_layer(popover).unwrap();
     assert_eq!(tree.text_vertical_align(button), TextVerticalAlign::Center);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         row,
         Layer::new(popover, LayerKind::Popover).with(|layer| {
             layer.anchor = Some(button);
             layer.placement = Some(Placement::default());
         }),
-    )
+    ))
     .unwrap();
     for (id, font, size) in [
         (label, "Noto Sans", 25),

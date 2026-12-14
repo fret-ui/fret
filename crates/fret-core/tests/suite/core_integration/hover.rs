@@ -114,10 +114,13 @@ fn assert_submenu_corridor_retires_on_modality_change(modality: ActiveInputDevic
         let anchor = spawn([30.0, 20.0]);
         let submenu = spawn([60.0, 40.0]);
         tree.append_child(menu, anchor).unwrap();
-        tree.open_layer(surface, layer(menu, LayerKind::Menu))
-            .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface,
+            layer(menu, LayerKind::Menu),
+        ))
+        .unwrap();
         tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 120.0])));
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             layer(submenu, LayerKind::Menu).with(|layer| {
                 layer.parent_layer = Some(menu);
@@ -128,7 +131,7 @@ fn assert_submenu_corridor_retires_on_modality_change(modality: ActiveInputDevic
                     ..Default::default()
                 });
             }),
-        )
+        ))
         .unwrap();
         tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 120.0])));
         let anchor_bounds = tree.visual_bounds(anchor).unwrap();
@@ -333,8 +336,11 @@ fn stationary_menu_hover_tracks_filtered_scroll_without_moving_focus() {
         )
         .unwrap()
     });
-    tree.open_layer(surface, layer(panel, LayerKind::Menu))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        layer(panel, LayerKind::Menu),
+    ))
+    .unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([80.0, 60.0])));
     assert!(tree.set_focus_for_seat(surface, fret_core::SeatId::PRIMARY, first));
     let bounds = tree.visual_bounds(panel).unwrap();
@@ -482,12 +488,12 @@ fn passive_layer_preserves_its_trigger_and_closing_a_menu_unmasks_it() {
     tree.node_mut(tooltip)
         .and_then(|mut node| node.set_bounds(Rect::new(0.0, 0.0, 50.0, 30.0)))
         .unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         layer(tooltip, LayerKind::Persistent).with(|layer| {
             layer.anchor = Some(trigger);
         }),
-    )
+    ))
     .unwrap();
     assert!(hovered(&tree, trigger));
     assert!(tree.pending_actions().is_empty());
@@ -501,7 +507,11 @@ fn passive_layer_preserves_its_trigger_and_closing_a_menu_unmasks_it() {
     tree.node_mut(menu)
         .and_then(|mut node| node.set_bounds(Rect::new(0.0, 0.0, 30.0, 30.0)))
         .unwrap();
-    tree.open_layer(root, layer(menu, LayerKind::Menu)).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        layer(menu, LayerKind::Menu),
+    ))
+    .unwrap();
     assert!(hovered(&tree, menu));
     assert!(!hovered(&tree, trigger));
     assert!(tree.pointer_capture(MOUSE).is_none());

@@ -463,11 +463,11 @@ fn check_engine_schema(
         reflection: expected.reflection.clone(),
     };
     let actual = compiled.engine_schema_manifest(expected.engine_contract, pins)?;
-    let digest = expected.digest();
+    let digest = expected.try_digest()?;
     if actual != *expected {
         return Err(Error::EngineSchemaMismatch {
             expected: digest,
-            actual: actual.digest(),
+            actual: actual.try_digest()?,
         });
     }
     Ok(digest)

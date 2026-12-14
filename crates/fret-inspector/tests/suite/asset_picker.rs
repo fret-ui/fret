@@ -7,7 +7,8 @@ use fret_core::{
     text::TextLayoutCache,
 };
 use fret_data::{
-    DataStore, FieldKind, parse_blueprint,
+    DataStore, FieldKind,
+    blueprint::parse_blueprint_with_tags,
     patch::{MountOptions, MountedBlueprint, patch_blueprint},
 };
 use fret_inspector::asset::{
@@ -78,7 +79,10 @@ impl Cabinet {
         } else {
             SKIN.to_owned()
         };
-        let module = parse_blueprint(&source).unwrap().compile(&tags).unwrap();
+        let module = parse_blueprint_with_tags(&source, &tags)
+            .unwrap()
+            .compile(&tags)
+            .unwrap();
         let mount = module
             .mount(
                 &mut tree,
@@ -578,13 +582,12 @@ fn picker_reattaches_after_replacing_results_and_routes_gamepad_input() {
     let prior = ui.picker.parts().results;
     let adapter = "asset_picker_rows";
     let initial = ui.mount.virtual_adapter_revision(adapter).unwrap();
-    patch_blueprint(
-        &mut ui.tree,
-        &mut ui.store,
-        &mut ui.mount,
-        parse_blueprint(&SKIN.replace("&viewport", "&new_viewport")).unwrap(),
+    let replacement = parse_blueprint_with_tags(
+        &SKIN.replace("&viewport", "&new_viewport"),
+        ui.mount.module().custom_tags(),
     )
     .unwrap();
+    patch_blueprint(&mut ui.tree, &mut ui.store, &mut ui.mount, replacement).unwrap();
     ui.runtime
         .attach(&mut ui.tree, &mut ui.store, &ui.mount)
         .unwrap();

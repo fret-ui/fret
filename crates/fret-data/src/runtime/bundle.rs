@@ -1,11 +1,6 @@
 //! Owned, cold-verified Fret ABI v1 bundles and Mod archives.
 
-#![deny(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::panic,
-    clippy::unwrap_used
-)]
+#![deny(clippy::indexing_slicing)]
 
 mod archive;
 mod catalog;
@@ -842,7 +837,23 @@ impl FretBundle {
         workspace: Option<&fret_compiler::WorkspaceManifest>,
         options: &fret_compiler::CompileOptions,
     ) -> Result<Self, BundleError> {
-        let output = fret_compiler::compile_package(fs, package_root, workspace, options);
+        Self::compile_package_with_tag_names(fs, package_root, workspace, options, &[])
+    }
+
+    fn compile_package_with_tag_names(
+        fs: &dyn fret_compiler::PackageFs,
+        package_root: &str,
+        workspace: Option<&fret_compiler::WorkspaceManifest>,
+        options: &fret_compiler::CompileOptions,
+        tags: &[&str],
+    ) -> Result<Self, BundleError> {
+        let output = fret_compiler::compile_package_with_host_tags(
+            fs,
+            package_root,
+            workspace,
+            options,
+            tags,
+        );
         let bytes = output
             .fretb
             .ok_or(BundleError::Compile(output.diagnostics))?;
@@ -895,12 +906,28 @@ impl FretBundle {
 
     /// Compiles a self-contained source module as an in-memory App with the default profile.
     pub fn compile_single_module(source: &str) -> Result<Self, BundleError> {
+        Self::compile_single_module_with_tags(source, &[])
+    }
+
+    /// Compiles a self-contained module against the host's custom tag registry.
+    pub fn compile_single_module_with_tags(
+        source: &str,
+        tags: &[crate::patch::CustomTagSpec],
+    ) -> Result<Self, BundleError> {
         let mut fs = fret_compiler::MemoryPackageFs::new();
         fs.insert_text(
             "fret.toml",
             "[package]\nname = 'app'\nversion = '0.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
         );
         fs.insert_text("src/main.fret", source);
-        Self::compile_package(&fs, "", None, &fret_compiler::CompileOptions::default())
+        let names = crate::blueprint::host_tag_names(tags);
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        Self::compile_package_with_tag_names(
+            &fs,
+            "",
+            None,
+            &fret_compiler::CompileOptions::default(),
+            &names,
+        )
     }
 }

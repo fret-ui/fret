@@ -72,6 +72,7 @@ impl Console {
                     "console_row.fret",
                     &[("console_row.fret", ROW_SOURCE)],
                     STUDIO_REGISTRY,
+                    fret_base::CONTROL_TAGS,
                 )?
                 .compile(fret_base::CONTROL_TAGS)?,
                 "ConsolePoolRow",
@@ -765,8 +766,12 @@ mod tests {
 
     impl Fixture {
         fn new(count: usize) -> Result<Self> {
-            let blueprint =
-                package::compile("console.fret", &[("console.fret", SOURCE)], STUDIO_REGISTRY)?;
+            let blueprint = package::compile(
+                "console.fret",
+                &[("console.fret", SOURCE)],
+                STUDIO_REGISTRY,
+                fret_base::CONTROL_TAGS,
+            )?;
             let mut text = editor_fonts(false);
             let mut store = DataStore::new();
             Console::seed(&mut store);

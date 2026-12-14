@@ -178,7 +178,10 @@ impl ActiveDrag {
         }
         #[cfg(test)]
         {
-            let session = ui.tree.take_drag_session()?;
+            let session = ui
+                .tree
+                .take_transfer_drag(ui.tree.drag_session()?.pointer_sequence())
+                .map(|(_, session)| session)?;
             super::super::input::surface_input(
                 ui,
                 &InputEvent::PointerLeave { id: self.pointer() },
@@ -219,7 +222,9 @@ impl ActiveDrag {
                 .tree
                 .resume_transfer_drag(ui.root, handoff, session, point),
             #[cfg(test)]
-            _ => ui.tree.resume_drag_session(ui.root, session, point),
+            _ => ui
+                .tree
+                .resume_transfer_drag(ui.root, session.handoff(), session, point),
         };
         match result {
             Ok(()) => {
@@ -253,7 +258,9 @@ impl ActiveDrag {
         window_input: Option<(SurfaceId, NativeModifiers)>,
     ) -> Option<InputResponse> {
         let attached = self.is_attached() && self.session(surfaces).is_some();
-        let press = self.press();
+        let press = self
+            .press()
+            .or_else(|| self.session(surfaces).map(DragSession::pointer_sequence));
         #[cfg(test)]
         let pointer = self.pointer();
         drop(self.state);

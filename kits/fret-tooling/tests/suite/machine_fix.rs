@@ -4,6 +4,7 @@ use fret_core::{PseudoState, UiTree};
 use fret_data::{
     DataStore, PathOrigin,
     asset::{AssetBytes, AssetUri, LoadOutcome, MemoryAssetProvider, load_blueprint},
+    blueprint::parse_blueprint_with_tags,
     parse_blueprint,
     patch::MountOptions,
 };
@@ -186,7 +187,7 @@ fn native_control_edit_adds_only_the_local_writer() {
     let fixed = checked(source, &issue);
     assert!(fixed.text().contains("value <=> enabled"));
     let inspect = |text| {
-        let compiled = parse_blueprint(text)
+        let compiled = parse_blueprint_with_tags(text, ProjectCatalog::default().tags())
             .unwrap()
             .compile(ProjectCatalog::default().tags())
             .unwrap();
@@ -415,12 +416,12 @@ export component Main() {
             .text()
             .contains("opacity: 0.4) { when .hover { opacity: 0.8 } }")
     );
-    let compiled = parse_blueprint(fixed.text())
+    let compiled = parse_blueprint_with_tags(fixed.text(), ProjectCatalog::default().tags())
         .unwrap()
         .compile(ProjectCatalog::default().tags())
         .unwrap();
     assert!(compiled.manifest("Main").unwrap().read_paths.is_empty());
-    let original = parse_blueprint(source)
+    let original = parse_blueprint_with_tags(source, ProjectCatalog::default().tags())
         .unwrap()
         .compile(ProjectCatalog::default().tags())
         .unwrap();

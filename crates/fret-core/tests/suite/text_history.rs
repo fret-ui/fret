@@ -236,17 +236,20 @@ fn escape_cancels_ime_then_requests_modal_dismissal_without_ending_a_change_edit
     let input = field(&mut tree, "base", false);
     tree.append_child(modal, input).unwrap();
     bind(&mut tree, input, CommitPolicy::Change);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(modal, LayerKind::Modal).with(|layer| {
             layer.dismiss_on_escape = true;
             layer.initial_focus = Some(input);
         }),
-    )
+    ))
     .unwrap();
     let popover = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(root, Layer::new(popover, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(popover, LayerKind::Popover),
+    ))
+    .unwrap();
 
     let shortcut = KeyStroke::logical(KeyCode::Function(2), Modifiers::default());
     tree.keymap_mut().bind(KeyBinding {
@@ -620,13 +623,13 @@ fn secret_escape_in_a_modal_is_not_a_draft_or_emptiness_oracle() {
                     config.clear_on_escape = clear_on_escape;
                 })),
             );
-            tree.open_layer(
+            tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
                 root,
                 Layer::new(modal, LayerKind::Modal).with(|layer| {
                     layer.dismiss_on_escape = true;
                     layer.initial_focus = Some(id);
                 }),
-            )
+            ))
             .unwrap();
             commit(&mut tree, root, secret);
             tree.set_cue_capacity(8);

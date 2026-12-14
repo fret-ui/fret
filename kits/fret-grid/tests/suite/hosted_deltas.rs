@@ -2,6 +2,7 @@ use fret_base::{BaseRuntime, UiSurfaceRuntime};
 use fret_core::{UiTree, layout::ViewportMetrics, paint::PaintCache, text::TextLayoutCache};
 use fret_data::{
     DataStore,
+    blueprint::parse_blueprint_with_tags,
     frame::{SurfaceFrame, SurfaceFrameInput},
     parse_blueprint,
     patch::{MountDelta, MountOptions, MountedBlueprint},
@@ -63,8 +64,7 @@ impl FrameState {
 
 #[test]
 fn surface_routes_the_same_delta_to_tables_and_grids() {
-    let blueprint = parse_blueprint(
-        r#"@fret(1)
+    let blueprint = fret_data::blueprint::parse_blueprint_with_tags(r#"@fret(1)
 
 extern readonly visible: Bool
 extern readonly height: Int
@@ -82,8 +82,7 @@ export component Main() {
         GridViewport &grid()
     }
 }
-"#,
-    )
+"#, &[DATA_TABLE_TAG, DATA_GRID_TAG])
     .unwrap();
     let module = blueprint.compile(&[DATA_TABLE_TAG, DATA_GRID_TAG]).unwrap();
     let mut store = DataStore::new();
@@ -173,7 +172,7 @@ export component Parent() {
     .unwrap()
     .mount(&mut tree, &mut store, "Parent", MountOptions::default())
     .unwrap();
-    let mut child = parse_blueprint(
+    let mut child = parse_blueprint_with_tags(
         r#"@fret(1)
 
 extern readonly height: Int
@@ -184,6 +183,7 @@ export component Child() {
     TableViewport &rows()
 }
 "#,
+        &[DATA_TABLE_TAG],
     )
     .unwrap()
     .compile(&[DATA_TABLE_TAG])

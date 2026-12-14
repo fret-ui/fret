@@ -7,7 +7,7 @@ use fret_core::{
     observe::{CoreFrameStats, UiObserver},
     semantics::{SemanticsActions, SemanticsFlags, SemanticsNode, SemanticsNumeric, SemanticsRole},
 };
-use fret_data::{DataStore, UiValue, parse_blueprint};
+use fret_data::{DataStore, UiValue, blueprint::parse_blueprint_with_tags};
 use fret_devtools::{
     DevTools, DevToolsAction, DevToolsParts, DevToolsSkin, DevToolsView, OverlayToggles,
 };
@@ -55,7 +55,7 @@ impl Scene {
     }
 
     fn open(&mut self, source: &str) {
-        let module = parse_blueprint(source)
+        let module = parse_blueprint_with_tags(source, DevToolsParts::TAGS)
             .unwrap()
             .compile(DevToolsParts::TAGS)
             .unwrap();

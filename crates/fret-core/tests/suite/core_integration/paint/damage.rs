@@ -379,8 +379,11 @@ fn order_changes_and_detached_layers_invalidate_the_affected_paint() {
     let reordered = frame.extract(&tree, root);
     assert!(contains(reordered, [28.0, 28.0]) && reordered.area() < 500.0);
 
-    tree.open_layer(root, Layer::new(detached, LayerKind::Persistent))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(detached, LayerKind::Persistent),
+    ))
+    .unwrap();
     assert!(contains(frame.extract(&tree, root), [95.0, 25.0]));
     assert!(frame.extract(&tree, root).is_empty());
     assert!(tree.close_layer(detached));

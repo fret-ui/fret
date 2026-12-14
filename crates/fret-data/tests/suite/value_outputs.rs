@@ -1,6 +1,6 @@
 use fret_core::UiTree;
 use fret_data::{
-    DataStore, UiValue, parse_blueprint,
+    DataStore, UiValue,
     patch::CustomTagSpec,
     schema::{OutputDescriptor, OutputOwner, OutputUse, OutputVisibility, PartSpec, TagDescriptor},
 };
@@ -10,7 +10,9 @@ const INSPECTOR: CustomTagSpec = CustomTagSpec::new("inspector", &[])
     .with_authoring_descriptor(inspector_descriptor);
 
 fn inspector_descriptor() -> TagDescriptor {
-    let mut descriptor = INSPECTOR.descriptor("test-inspector", 1, "inspector");
+    let mut descriptor = INSPECTOR
+        .try_descriptor("test-inspector", 1, "inspector")
+        .unwrap();
     descriptor.outputs = vec![
         OutputDescriptor {
             key: "disabled".into(),
@@ -42,7 +44,7 @@ fn inspector_descriptor() -> TagDescriptor {
 
 #[test]
 fn custom_component_outputs_project_root_and_named_part_values() {
-    let source = parse_blueprint(
+    let source = fret_data::blueprint::parse_blueprint_with_tags(
         r#"@fret(1)
 extern readonly locked: Bool
 extern readonly caption: String?
@@ -63,6 +65,7 @@ export component Main() {
     if len(&panel.rows) > 1 { frame &multiple_entries }
 }
 "#,
+        &[INSPECTOR],
     )
     .unwrap();
     let mut tree = UiTree::new();

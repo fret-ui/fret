@@ -380,13 +380,19 @@ fn closing_a_placed_menu_cancels_its_entrance_and_rearms_it_for_reopen() {
             .collect::<Vec<_>>()
     };
     let viewport = ViewportMetrics::new([240.0, 100.0]);
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     assert!(tree.close_layer(popup));
     assert!(actions(&mut tree).is_empty());
     assert_eq!(tree.drain_cues().len(), 0);
 
     tree.set_deferred_animation_origin(popup, ChangeSource::Gamepad, SeatId(1));
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     assert!(actions(&mut tree).is_empty());
     tree.layout(LayoutPass::new(viewport));
     assert_eq!(actions(&mut tree), [(start, SeatId(1))]);
@@ -404,7 +410,10 @@ fn closing_a_placed_menu_cancels_its_entrance_and_rearms_it_for_reopen() {
 
     for seat in [SeatId(2), SeatId(3)] {
         tree.set_deferred_animation_origin(popup, ChangeSource::Gamepad, seat);
-        tree.open_layer(surface, layer).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface, layer,
+        ))
+        .unwrap();
         assert!(actions(&mut tree).is_empty());
         tree.layout(LayoutPass::new(viewport));
         assert_eq!(actions(&mut tree), [(start, seat)]);
@@ -453,7 +462,10 @@ fn backwards_fill_entrance_does_not_clobber_mid_exit_reversal_before_placement()
     tree.set_exit_animation(popup, Some(exit.into()));
 
     let viewport = ViewportMetrics::new([240.0, 120.0]);
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     tree.layout(LayoutPass::new(viewport));
     let _ = tree.tick_animations(0.4);
     assert!((tree.style(popup).unwrap().opacity - 1.0).abs() < 1e-4);

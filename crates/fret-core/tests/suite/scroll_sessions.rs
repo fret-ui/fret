@@ -209,8 +209,11 @@ fn retired_tail_does_not_clobber_or_leak_into_another_device_session() {
             style.overscroll_behavior = OverscrollBehavior::Contain;
         }),
     );
-    tree.open_layer(root, Layer::new(popup, LayerKind::Persistent))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(popup, LayerKind::Persistent),
+    ))
+    .unwrap();
     tree.node_mut(popup)
         .unwrap()
         .set_bounds(Rect::new(0.0, 0.0, 80.0, 60.0))

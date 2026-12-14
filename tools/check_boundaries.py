@@ -10,6 +10,7 @@ measurable cost justify them — register their edges or manifest entries below.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -301,7 +302,8 @@ def rust_tokens(source: str) -> Iterator[tuple[str, int]]:
             if start < 0:
                 return
             position = start + len(end)
-        yield source[match.start():position].removeprefix("r#"), match.start()
+        token = source[match.start():position]
+        yield (token if match.lastgroup == "raw" else token.removeprefix("r#")), match.start()
 
 
 def rust_groups(tokens: list[str]) -> dict[int, int]:
@@ -367,8 +369,8 @@ def scan_runtime_file(
             test_only |= attr == ["test"] or (
                 attr[:2] == ["cfg", "("] and production_cfg(attr[2:-1]) is False
             )
-            if len(attr) == 3 and attr[:2] == ["path", "="] and attr[2].startswith('"'):
-                path_override = attr[2][1:-1]
+            if len(attr) == 3 and attr[:2] == ["path", "="]:
+                path_override = rust_path_literal(attr[2])
             index = end + 1
         return index, test_only, path_override
 
@@ -401,7 +403,7 @@ def scan_runtime_file(
                 name, terminator = tokens[head + 1:head + 3]
                 body = head + 2
                 if terminator == ";":
-                    candidates = ((path_dir / override,) if override else (
+                    candidates = ((path_dir / override.replace("\\", "/"),) if override is not None else (
                         module_dir / f"{name}.rs", module_dir / name / "mod.rs",
                     ))
                     for candidate in candidates:
@@ -411,7 +413,8 @@ def scan_runtime_file(
                     index = body + 1
                     continue
                 if terminator == "{" and body in groups:
-                    child_dir = module_dir / name
+                    child_dir = (path_dir / override.replace("\\", "/")
+                                 if override is not None else module_dir / name)
                     scan(body + 1, groups[body], child_dir, child_dir, test_only or item_test)
                     index = groups[body] + 1
                     continue
@@ -930,6 +933,208 @@ def check_base_seat_hygiene(sources: dict[Path, str], errors: list[str]) -> None
             errors.append(f"{report_path}:{line}: {BASE_SEAT_APIS[api]}")
 
 
+
+def implicit_primary_call(tokens: list[str], index: int) -> str | None:
+    api = base_seat_api(tokens, index)
+    if api in {"can_interact_in", "input_modifiers"}:
+        if tokens[index - 1] == "::":
+            return api
+        if api == "can_interact_in" and tokens[index + 1:index + 2] == ["("]:
+            return api
+        if api == "input_modifiers" and tokens[index + 1:index + 3] == ["(", ")"]:
+            return api
+    return None
+
+
+def check_implicit_primary(sources: dict[Path, str], errors: list[str]) -> None:
+    for path, line, api in production_runtime_violations(sources, implicit_primary_call):
+        if api in {"can_interact_in", "input_modifiers"}:
+            errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: {BASE_SEAT_APIS[api]}")
+
+
+def rust_path_literal(token: str) -> str | None:
+    if raw := re.fullmatch(r'r(?P<hashes>\#*)"(?P<body>.*)"(?P=hashes)', token, re.DOTALL):
+        return raw["body"]
+    if token.startswith('"'):
+        # Decode Rust's non-JSON escapes used in ordinary string literals.
+        token = re.sub(
+            r'\\(?:x([0-7][0-9a-fA-F])|u\{([0-9a-fA-F_]+)\}|([0])|\r?\n[ \t\r\n]*)|\\.',
+            lambda match: (
+                json.dumps(chr(int((match[1] or match[2]).replace("_", ""), 16)))[1:-1]
+                if match[1] or match[2]
+                else r"\u0000" if match[3] else "" if "\n" in match[0] else match[0]
+            ),
+            token,
+        )
+        try:
+            return json.loads(token)
+        except (ValueError, TypeError):
+            return None
+    return None
+
+
+def package_include_path(args: list[str], crate: Path) -> str | None:
+    if len(args) == 1:
+        return rust_path_literal(args[0])
+    if args[:3] == ["concat", "!", "("] and args[-1:] == [")"]:
+        pieces = args[3:-1]
+        if pieces[:4] == ["env", "!", "(", '"CARGO_MANIFEST_DIR"'] and pieces[4:6] == [")", ","]:
+            parts = [crate.as_posix()]
+            pieces = pieces[6:]
+        else:
+            parts = []
+        for piece in pieces[::2]:
+            literal = rust_path_literal(piece)
+            if literal is None:
+                return None
+            parts.append(literal)
+        if any(separator != "," for separator in pieces[1::2]):
+            return None
+        return "".join(parts)
+    return None
+
+
+def package_path_inputs(path: Path, source: str, crate: Path) -> Iterator[tuple[int, Path, str | None]]:
+    lexed = list(rust_tokens(source))
+    tokens = [token for token, _ in lexed]
+    groups = rust_groups(tokens)
+    out_dir = ["concat", "!", "(", "env", "!", "(", '"OUT_DIR"', ")", ","]
+    newlines = [match.start() for match in re.finditer("\n", source)]
+
+    def scan(start: int, end: int, module_dir: Path, attribute_dir: Path):
+        index = start
+        override = None
+        conditional_path = False
+        while index < end:
+            token = tokens[index]
+            line = bisect_right(newlines, lexed[index][1]) + 1
+            if token == "#" and tokens[index + 1:index + 2] == ["["]:
+                attr_end = groups.get(index + 1, index + 2)
+                attr = tokens[index + 2:attr_end]
+                for item in range(len(attr) - 2):
+                    if attr[item:item + 2] == ["path", "="]:
+                        literal = rust_path_literal(attr[item + 2])
+                        yield line, attribute_dir, literal
+                        if item == 0:
+                            override = literal
+                        elif attr[0] == "cfg_attr":
+                            conditional_path = True
+                # Other attributes can contain include macros, such as #[doc = include_str!(...)].
+                if attr[:1] not in (["path"], ["cfg_attr"], ["cfg"]):
+                    yield from scan(index + 2, attr_end, module_dir, attribute_dir)
+                index = attr_end + 1
+                continue
+            if token == "pub":
+                index += 1
+                if tokens[index:index + 1] == ["("]:
+                    index = groups.get(index, index) + 1
+                continue
+            if token in {"include", "include_str", "include_bytes"} and tokens[index + 1:index + 2] == ["!"]:
+                stop = groups.get(index + 2)
+                if stop is not None:
+                    args = tokens[index + 3:stop]
+                    if args[-1:] == [","]:
+                        args.pop()
+                    generated = False
+                    if args[:len(out_dir)] == out_dir:
+                        suffix = package_include_path(["concat", "!", "(", *args[len(out_dir):]], crate)
+                        if suffix and suffix.startswith(("/", "\\")):
+                            parts = suffix.replace("\\", "/").removeprefix("/").split("/")
+                            generated = all(part not in {"", ".."} and ":" not in part for part in parts)
+                    if not generated:
+                        yield line, path.parent, package_include_path(args, crate)
+            if token == "mod" and tokens[index + 2:index + 3] == ["{"]:
+                body = index + 2
+                if body in groups:
+                    if conditional_path:
+                        yield line, attribute_dir, None
+                    child = (attribute_dir / override.replace("\\", "/")
+                             if override is not None else module_dir / tokens[index + 1])
+                    yield from scan(body + 1, groups[body], child, child)
+                    index = groups[body]
+            override = None
+            conditional_path = False
+            index += 1
+
+    module_dir = path.parent if path.name in {"lib.rs", "main.rs", "mod.rs"} else path.with_suffix("")
+    yield from scan(0, len(tokens), module_dir, path.parent)
+
+
+def _matches_path_segments(pattern: list[str], parts: tuple[str, ...]) -> bool:
+    """Match anchored gitignore segments. An interior ** can also match zero directories."""
+    reachable = {0}
+    for index, segment in enumerate(pattern):
+        if segment == "**":
+            first = min(reachable, default=len(parts) + 1)
+            # A trailing /** matches descendants, excluding the directory itself.
+            reachable = set(range(first + (index == len(pattern) - 1), len(parts) + 1))
+        else:
+            reachable = {
+                offset + 1 for offset in reachable
+                if offset < len(parts) and fnmatch.fnmatchcase(parts[offset], segment)
+            }
+        if not reachable:
+            return False
+    return len(parts) in reachable
+
+
+def package_path_matches(relative: Path, patterns: list[str], *, directory: bool = False) -> bool:
+    matched = False
+    for pattern in patterns:
+        negate = pattern.startswith("!")
+        pattern = pattern.removeprefix("!")
+        directories_only = pattern.endswith("/")
+        pattern = pattern.removesuffix("/")
+        anchored = "/" in pattern
+        pattern = pattern.removeprefix("/")
+        if not pattern:
+            continue
+        parts = relative.parts
+        end = len(parts) + (directory or not directories_only)
+        if anchored:
+            segments = pattern.split("/")
+            applies = any(_matches_path_segments(segments, parts[:size]) for size in range(1, end))
+        else:
+            applies = any(fnmatch.fnmatchcase(part, pattern) for part in parts[:end - 1])
+        if applies:
+            matched = not negate
+    return matched
+
+
+def check_src_packaging(errors: list[str]) -> None:
+    for family in ("crates", "kits", "ffi", "bridges"):
+        for manifest in sorted((ROOT / family).glob("*/Cargo.toml")):
+            package = read_manifest(manifest).get("package", {})
+            if not package or package.get("publish", True) in (False, []):
+                continue
+            crate = manifest.parent.resolve()
+            exclusions = package.get("exclude", [])
+            includes = package.get("include", [])
+            for source in sorted((crate / "src").rglob("*.rs")):
+                for line, base, relative in package_path_inputs(source, source.read_text(encoding="utf-8"), crate):
+                    location = f"{source.relative_to(ROOT).as_posix()}:{line}"
+                    if relative is None:
+                        errors.append(f"{location}: cannot resolve packaging input statically")
+                        continue
+                    candidate = base / relative.replace("\\", "/")
+                    try:
+                        target = candidate.resolve()
+                    except (OSError, RuntimeError, ValueError):
+                        errors.append(f"{location}: invalid packaging input {relative!r}")
+                        continue
+                    if not target.is_relative_to(crate):
+                        errors.append(f"{location}: packaging input {relative!r} escapes the crate root")
+                    else:
+                        name = target.relative_to(crate)
+                        if includes:
+                            omitted = name not in {Path("Cargo.toml"), Path("Cargo.lock")} and not package_path_matches(
+                                name, includes, directory=target.is_dir(),
+                            )
+                        else:
+                            omitted = package_path_matches(name, exclusions, directory=target.is_dir())
+                        if omitted:
+                            errors.append(f"{location}: packaging input {relative!r} enters an excluded path")
+
 def _taffy_version_has_exact_pin(version: str) -> bool:
     return any(part.strip().startswith("=") for part in version.split(","))
 
@@ -1364,6 +1569,12 @@ def main() -> int:
     base = ROOT / "crates" / "fret-base" / "src"
     base_sources = {path: path.read_text(encoding="utf-8") for path in base.rglob("*.rs")}
     check_base_seat_hygiene(base_sources, errors)
+    check_implicit_primary({
+        **base_sources,
+        **{path: path.read_text(encoding="utf-8")
+           for src in (ROOT / "kits").glob("*/src") for path in src.rglob("*.rs")},
+    }, errors)
+    check_src_packaging(errors)
     check_base_floating(base_sources, errors)
     check_taffy_workspace(errors)
     check_official_library_facades(errors)

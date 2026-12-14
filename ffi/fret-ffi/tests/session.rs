@@ -1625,3 +1625,53 @@ fn trc_cancellation_retires_relative_leases_and_tts_drains_in_order() {
             .any(|item| item.phase == FRET_PHASE_COMMIT)
     );
 }
+
+#[test]
+fn named_input_roles_are_bound_on_the_asset_load() {
+    let source = r#"@fret(1)
+export component Main() {
+    col {
+        button &pilot @input_seat(.pilot)
+        button &operator @input_seat(.operator)
+    }
+}
+"#;
+    let asset = Asset::compile_source(source, &[], &[]);
+    let mut host = Host::new(FretSessionDesc::default());
+    assert_eq!(host.load(&asset), FRET_ERR_ASSET);
+    let bindings = [
+        FretInputRole {
+            name: text("pilot"),
+            seat: 1,
+        },
+        FretInputRole {
+            name: text("operator"),
+            seat: 2,
+        },
+    ];
+    let mut options = FretAssetInputRoles {
+        chain: FretChainedStruct {
+            s_type: FRET_CHAIN_ASSET_INPUT_ROLES,
+            ..Default::default()
+        },
+        roles: bindings.as_ptr(),
+        count: 1,
+    };
+    assert_eq!(
+        host.load_desc(&FretAssetDesc {
+            next_in_chain: &options.chain,
+            ..asset.desc()
+        }),
+        FRET_ERR_ASSET
+    );
+    options.count = bindings.len();
+    assert_eq!(
+        host.load_desc(&FretAssetDesc {
+            next_in_chain: &options.chain,
+            ..asset.desc()
+        }),
+        FRET_OK
+    );
+    host.find("pilot");
+    host.find("operator");
+}

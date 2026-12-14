@@ -34,11 +34,14 @@ use super::{
 const NUMBER_INPUT: PartId = PartId("input");
 const COLOR_MATERIAL_PATH: &str = "editor.color_plane_material";
 
+pub(super) fn skin_tags() -> Vec<fret_data::patch::CustomTagSpec> {
+    [CONTROL_TAGS, &[InspectorParts::TAG_SPEC, ASSET_PICKER_TAG]].concat()
+}
+
 pub(super) fn compile_skin(
     skin: UiBlueprint,
 ) -> std::result::Result<Arc<CompiledModule>, BlueprintError> {
-    let tags = [CONTROL_TAGS, &[InspectorParts::TAG_SPEC, ASSET_PICKER_TAG]].concat();
-    skin.compile(&tags)
+    skin.compile(&skin_tags())
 }
 
 pub(super) struct WorkbenchInspector {

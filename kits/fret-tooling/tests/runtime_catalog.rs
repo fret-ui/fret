@@ -35,9 +35,10 @@ fn standard_catalog_matches_runtime_registrations_bidirectionally() {
     ];
     let expected = index(runtime.iter().flat_map(|&(package, specs)| {
         specs.iter().map(move |spec| {
-            let descriptor = spec
-                .authoring_descriptor()
-                .unwrap_or_else(|| spec.descriptor(package, 1, &format!("{package}.{}", spec.tag)));
+            let descriptor = spec.authoring_descriptor().unwrap_or_else(|| {
+                spec.try_descriptor(package, 1, &format!("{package}.{}", spec.tag))
+                    .unwrap()
+            });
             assert_eq!(descriptor.package, package);
             assert_eq!(descriptor.key, spec.tag);
             descriptor

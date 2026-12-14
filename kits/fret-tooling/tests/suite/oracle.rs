@@ -637,8 +637,11 @@ fn scaled_overlay_glyph_coverage_measures_clipped_ink_in_a_reached_item() {
                 .unwrap()
                 .apply_property("font-size", &UiValue::Length(Length::Rem(0.75)))
         );
-        tree.open_layer(root, Layer::new(overlay, LayerKind::Popover))
-            .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root,
+            Layer::new(overlay, LayerKind::Popover),
+        ))
+        .unwrap();
         let mut viewport = ViewportMetrics::new([160.0, 100.0]);
         viewport.root_font_size = font_size;
         let mut text = TextLayoutCache::new();
@@ -709,7 +712,8 @@ fn modal_exit_detects_a_blocking_layer_and_passes_after_close_or_unmount() {
         target: opener,
         point: [bounds.x + 8.0, bounds.y + 8.0],
     };
-    tree.open_layer(root, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+        .unwrap();
     layout(&mut tree, &mut text);
     let stale = inspect_stale_modal_backdrop(&tree, root, modal, probe);
     assert_eq!(stale.verdict, OracleVerdict::Fail);
@@ -722,7 +726,8 @@ fn modal_exit_detects_a_blocking_layer_and_passes_after_close_or_unmount() {
     layout(&mut tree, &mut text);
     let closed = inspect_stale_modal_backdrop(&tree, root, modal, probe);
     assert_eq!(closed.verdict, OracleVerdict::Pass, "{closed:?}");
-    tree.open_layer(root, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+        .unwrap();
     assert!(tree.remove_subtree(modal));
     layout(&mut tree, &mut text);
     let unmounted = inspect_stale_modal_backdrop(&tree, root, modal, probe);
@@ -1068,12 +1073,15 @@ fn focus_ring_offset_changes_physical_pixels_in_a_scaled_local_portal() {
             Rect::new(5.0, 5.0, 1.0, 1.0),
         )
         .unwrap();
-    tree.open_portal(
-        host,
-        Layer::new(portal, LayerKind::Persistent),
-        None,
-        Some(&anchor.hit()),
-        SeatId::PRIMARY,
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_panel(
+            host,
+            Layer::new(portal, LayerKind::Persistent),
+            tree.capture_presentation_seat(SeatId::PRIMARY),
+        )
+        .with_source(fret_core::behaviors::PresentationSource::DomainHit(
+            &anchor.hit(),
+        )),
     )
     .unwrap();
     tree.layout(LayoutPass::new(viewport).for_root(root, RootSizing::Surface));

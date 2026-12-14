@@ -703,18 +703,21 @@ fn modal_blocks_independent_scroll_during_a_scene_press_without_stealing_release
         .unwrap()
         .set_bounds(Rect::new(40.0, 40.0, 70.0, 60.0))
         .unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(modal, LayerKind::Modal).with(|layer| layer.dismiss_on_backdrop = true),
-    )
+    ))
     .unwrap();
     let popup = tree.spawn(NodeKind::Box, NodeStyle::default());
     tree.node_mut(popup)
         .unwrap()
         .set_bounds(Rect::new(12.0, 5.0, 24.0, 18.0))
         .unwrap();
-    tree.open_layer(root, Layer::new(popup, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(popup, LayerKind::Popover),
+    ))
+    .unwrap();
 
     scene.events.clear();
     for scroll in [

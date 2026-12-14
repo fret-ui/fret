@@ -192,7 +192,7 @@ export component Main() {
     let modal = scene.node("modal");
     scene
         .tree
-        .open_layer(
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             Layer::new(popover, LayerKind::Popover).with(|layer| {
                 layer.anchor = Some(anchor);
@@ -201,11 +201,11 @@ export component Main() {
                 layer.hide_when_detached = true;
                 layer.dismiss_on_wheel = true;
             }),
-        )
+        ))
         .unwrap();
     scene
         .tree
-        .open_layer(
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             Layer::new(modal, LayerKind::Modal).with(|layer| {
                 layer.placement = Some(Placement::default());
@@ -213,7 +213,7 @@ export component Main() {
                 layer.scrim_color = Color::from_srgb8(128, 64, 32, 255);
                 layer.block_shortcuts = true;
             }),
-        )
+        ))
         .unwrap();
     scene.layout();
     let [below, top]: [_; 2] = scene

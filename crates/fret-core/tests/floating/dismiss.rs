@@ -259,7 +259,8 @@ fn dismissal_does_not_write_to_a_rebound_open_path_on_the_same_occupant() {
         let owner = tree.occupant_id(target).unwrap();
         let layer = managed(popup, LayerKind::Popover)
             .with(|layer| layer.dismiss_open_target = Some(target));
-        tree.open_layer(root, layer).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+            .unwrap();
         let attempt = receipt(&mut tree, root, SeatId::PRIMARY);
         match mode {
             "rebind" => bind(&mut tree, PathId(8)),
@@ -318,7 +319,8 @@ fn default_dismissal_writes_only_the_open_binding_captured_on_the_layer_root() {
         bind(&mut tree, initial);
         let layer = managed(popup, LayerKind::Popover);
         assert_eq!(layer.dismiss_open_target, None);
-        tree.open_layer(root, layer).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+            .unwrap();
         let attempt = receipt(&mut tree, root, SeatId::PRIMARY);
 
         for &path in replacements {
@@ -395,11 +397,11 @@ fn unrelated_binding_edits_and_reordering_preserve_dismissal_authority() {
             ("value".into(), write_on_change(1)),
         ];
         tree.set_write_bindings(target, &bindings);
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             managed(popup, LayerKind::Popover)
                 .with(|layer| layer.dismiss_open_target = Some(target)),
-        )
+        ))
         .unwrap();
         let attempt = receipt(&mut tree, root, SeatId::PRIMARY);
         if value_changed {
@@ -434,8 +436,11 @@ fn sibling_modal_takeover_revokes_controller_authority_without_a_receipt() {
     let revision = tree.layer_dismissal_revision(lower).unwrap();
     assert!(!tree.has_pending_dismiss_attempt(lower));
 
-    tree.open_layer(root, managed(upper, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        managed(upper, LayerKind::Modal),
+    ))
+    .unwrap();
     assert!(tree.layer_dismissal_blocked(root, lower));
     assert!(tree.layer_dismissal_revision(lower).unwrap() > revision);
     assert!(tree.close_layer(upper));
@@ -457,7 +462,11 @@ fn a_sibling_modal_permanently_revokes_delivered_and_queued_dismissal_receipts()
         let root = surface(&mut tree);
         let lower = child(&mut tree, root, [20.0, 20.0, 50.0, 50.0]);
         let upper = child(&mut tree, root, [60.0, 60.0, 50.0, 50.0]);
-        tree.open_layer(root, managed(lower, kind)).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root,
+            managed(lower, kind),
+        ))
+        .unwrap();
         assert!(
             tree.dispatch(
                 root,
@@ -472,8 +481,11 @@ fn a_sibling_modal_permanently_revokes_delivered_and_queued_dismissal_receipts()
         let attempt = delivered.then(|| tree.drain_dismiss_attempts().next().unwrap());
         assert!(tree.has_pending_dismiss_attempt(lower));
         let revision = tree.layer_dismissal_revision(lower);
-        tree.open_layer(root, managed(upper, LayerKind::Modal))
-            .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root,
+            managed(upper, LayerKind::Modal),
+        ))
+        .unwrap();
         assert!(!tree.has_pending_dismiss_attempt(lower));
         if let Some(attempt) = attempt {
             assert!(!tree.is_current_dismiss_attempt(attempt));

@@ -1,10 +1,12 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use fret_compiler::{CompileOptions, CompileOutput, MemoryPackageFs, compile_package};
+use fret_compiler::{
+    CompileOptions, CompileOutput, MemoryPackageFs, compile_package_with_host_tags,
+};
 
 use super::super::{Parsed as Result, SourceSnapshot, SourceSpan as Span, UiBlueprint, invalid};
 use super::{SourceCompilation, finish_compilation, globals, source_metadata};
-use crate::runtime::FretBundle;
+use crate::{patch::CustomTagSpec, runtime::FretBundle};
 
 impl UiBlueprint {
     /// Compiles a v1 App and its package dependencies from host-supplied files.
@@ -16,6 +18,15 @@ impl UiBlueprint {
         Self::from_package_files_with_image_extents(package_root, files, std::iter::empty())
     }
 
+    /// Compiles a captured App package with its host's custom tag registry.
+    pub fn from_package_files_with_tags(
+        package_root: &str,
+        files: impl IntoIterator<Item = (String, Vec<u8>)>,
+        tags: &[CustomTagSpec],
+    ) -> Result<Self> {
+        Self::compile_package_sources(package_root, PackageSources::new(files), tags)
+    }
+
     /// Compiles a captured package with host-resolved atlas sprite extents alongside its files.
     /// Extents use the same package-rooted paths as the file snapshot.
     pub fn from_package_files_with_image_extents(
@@ -23,8 +34,27 @@ impl UiBlueprint {
         files: impl IntoIterator<Item = (String, Vec<u8>)>,
         image_extents: impl IntoIterator<Item = (String, (u32, u32))>,
     ) -> Result<Self> {
-        let source = PackageSources::with_image_extents(files, image_extents);
-        let output = compile_package(&source.fs, package_root, None, &CompileOptions::default());
+        Self::compile_package_sources(
+            package_root,
+            PackageSources::with_image_extents(files, image_extents),
+            &[],
+        )
+    }
+
+    fn compile_package_sources(
+        package_root: &str,
+        source: PackageSources,
+        tags: &[CustomTagSpec],
+    ) -> Result<Self> {
+        let names = super::host_tag_names(tags);
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let output = compile_package_with_host_tags(
+            &source.fs,
+            package_root,
+            None,
+            &CompileOptions::default(),
+            &names,
+        );
         let compilation = source.compilation(&output, output.fretb.as_deref())?;
         source.into_blueprint(compilation)
     }

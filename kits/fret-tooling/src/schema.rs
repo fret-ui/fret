@@ -12,7 +12,7 @@ use fret_data::{
     asset::Visibility,
     blueprint::BlueprintManifest,
     patch::CustomTagSpec,
-    schema::{DescriptorCatalog, PropertyDescriptor, TagDescriptor},
+    schema::{DescriptorCatalog, DescriptorError, PropertyDescriptor, TagDescriptor},
 };
 use fret_syntax::{
     SyntaxKind as K, SyntaxNode,
@@ -133,30 +133,36 @@ fn serialize_tags<S: serde::Serializer>(
     tags: &[TagDescriptor],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    serializer.collect_seq(tags.iter().map(|tag| {
-        let mut entry = json!(tag);
+    use serde::ser::{Error, SerializeSeq};
+
+    let mut sequence = serializer.serialize_seq(Some(tags.len()))?;
+    for tag in tags {
+        let digest = tag.try_digest().map_err(S::Error::custom)?;
+        let mut entry = serde_json::to_value(tag).map_err(S::Error::custom)?;
         entry["name"] = json!(tag.key);
-        entry["digest"] = json!(tag.digest());
+        entry["digest"] = json!(digest);
         entry["properties"] = Value::Array(
             tag.properties
                 .iter()
                 .map(|property| property_json(property, Some(tag)))
                 .collect(),
         );
-        entry
-    }))
+        sequence.serialize_element(&entry)?;
+    }
+    sequence.end()
 }
 
 impl ProjectSchema {
-    pub fn new(custom: &[CustomTagSpec]) -> Self {
+    pub fn new(custom: &[CustomTagSpec]) -> Result<Self, DescriptorError> {
         let mut tags = crate::standard_descriptor_catalog();
         for spec in custom {
-            let descriptor = catalog::authoring_descriptor(spec);
+            let descriptor = catalog::try_authoring_descriptor(spec)?;
+            descriptor.try_canonical_json()?;
             if tags.get(&descriptor.package, &descriptor.key).is_none() {
-                let _ = tags.register(descriptor);
+                tags.register(descriptor)?;
             }
         }
-        Self::with_catalog(custom, &tags)
+        Ok(Self::with_catalog(custom, &tags))
     }
 
     /// Describes the authoring catalog supplied to project checking. The catalog owns tag contracts.
@@ -846,7 +852,7 @@ mod authoring_schema_tests {
 
     #[test]
     fn schema_only_exposes_author_visible_tags_and_properties() {
-        let schema = ProjectSchema::new(crate::catalog::ProjectCatalog::default().tags());
+        let schema = ProjectSchema::new(crate::catalog::ProjectCatalog::default().tags()).unwrap();
         for name in ["scroll-view", "text-input", "text-area", "render-slot"] {
             assert!(schema.tag(name).is_none(), "{name}");
         }

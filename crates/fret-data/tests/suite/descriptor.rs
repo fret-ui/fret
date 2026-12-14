@@ -1,7 +1,7 @@
 use fret_core::{UiTree, layout::DisplayMode};
 use fret_data::schema::{DescriptorCatalog, DescriptorError, PortPhase, TagDescriptor};
 use fret_data::{
-    DataStore, parse_blueprint,
+    DataStore,
     patch::CustomTagSpec,
     schema::{CommitPolicy, ControlPortSpec, PartSpec, PortKind, PropSpec, PropType},
 };
@@ -85,7 +85,9 @@ const MATERIAL_TAG: CustomTagSpec =
 const BADGE_TAG: CustomTagSpec = CustomTagSpec::new("badge", &[])
     .with_properties(&[PropSpec::new("caption", PropType::Text)])
     .with_authoring_descriptor(|| {
-        let mut descriptor = BADGE_TAG.descriptor("test-controls", 1, "test-controls.badge");
+        let mut descriptor = BADGE_TAG
+            .try_descriptor("test-controls", 1, "test-controls.badge")
+            .unwrap();
         descriptor.positional = Some("caption".into());
         descriptor
             .properties
@@ -112,8 +114,10 @@ fn descriptor_positional_property_and_alias_share_one_input() {
 }
 
 fn material_descriptor() -> TagDescriptor {
-    let base = MATERIAL_TAG.descriptor("test-effects", 1, "test-effects.reflected-material");
-    TagDescriptor::from_json(&base.canonical_json().replace(
+    let base = MATERIAL_TAG
+        .try_descriptor("test-effects", 1, "test-effects.reflected-material")
+        .unwrap();
+    TagDescriptor::from_json(&base.try_canonical_json().unwrap().replace(
         r#""material_uniforms":[]"#,
         r#""material_uniforms":[
             {"name":"amount","type":"float","offset":0,"required":true},
@@ -204,11 +208,12 @@ fn lexical_numbers_and_unsigned_tags_have_canonical_defaults() {
     let descriptor = load(&with_default("List", "[333333333.33333329, 0.5]")).unwrap();
     assert!(
         descriptor
-            .canonical_json()
+            .try_canonical_json()
+            .unwrap()
             .contains(r#""default":[333333333.3333333,0.5]"#)
     );
     let valid = load(&with_default("u64", r#"{"$u64":"18446744073709551615"}"#)).unwrap();
-    assert_eq!(load(&valid.canonical_json()).unwrap(), valid);
+    assert_eq!(load(&valid.try_canonical_json().unwrap()).unwrap(), valid);
     for invalid in [
         "18446744073709551615",
         "1e500",
@@ -229,7 +234,10 @@ fn lexical_numbers_and_unsigned_tags_have_canonical_defaults() {
         ),
     ] {
         let descriptor = load(&with_default(kind, value)).unwrap();
-        assert_eq!(load(&descriptor.canonical_json()).unwrap(), descriptor);
+        assert_eq!(
+            load(&descriptor.try_canonical_json().unwrap()).unwrap(),
+            descriptor
+        );
     }
     assert!(load(&with_default("Map<Int>", r#"{"$u64":"account"}"#)).is_err());
     assert!(
@@ -286,10 +294,10 @@ const RUNTIME_TAG: CustomTagSpec = CustomTagSpec::new("Scrubber", &[])
     .with_port_commit_policies(&[("visible", &[CommitPolicy::Blur, CommitPolicy::Change])]);
 
 fn locked_a() -> TagDescriptor {
-    RUNTIME_TAG.descriptor("a", 3, "a.scrubber")
+    RUNTIME_TAG.try_descriptor("a", 3, "a.scrubber").unwrap()
 }
 fn locked_b() -> TagDescriptor {
-    RUNTIME_TAG.descriptor("b", 3, "b.scrubber")
+    RUNTIME_TAG.try_descriptor("b", 3, "b.scrubber").unwrap()
 }
 
 #[test]
@@ -300,13 +308,14 @@ fn runtime_lock_checks_stable_identity_and_independent_behavior_metadata() {
     let first = RUNTIME_TAG.with_authoring_descriptor(locked_a);
     let second = RUNTIME_TAG.with_authoring_descriptor(locked_b);
     let source = || {
-        parse_blueprint(
+        fret_data::blueprint::parse_blueprint_with_tags(
             r#"@fret(1)
 export component Main() {
     Scrubber &first(visible: true) { frame as part track }
     Scrubber &second(visible: false) { frame as part track }
 }
 "#,
+            &[RUNTIME_TAG],
         )
         .unwrap()
     };
@@ -350,17 +359,17 @@ fn frozen_scrubber_descriptor_round_trips_and_pins_behavior_digest() {
     let descriptor = load(SCRUBBER).unwrap();
     assert_eq!(descriptor.ports[0].phase, PortPhase::Presence);
     assert_eq!(
-        descriptor.digest(),
+        descriptor.try_digest().unwrap(),
         "3765d693ddfe34774091efac5d3953eaf743fbfcedabd669d5f9aa036589fb5f"
     );
-    let json = descriptor.canonical_json();
+    let json = descriptor.try_canonical_json().unwrap();
     let restored = load(&json).unwrap();
     assert_eq!(descriptor, restored);
     let mut catalog = DescriptorCatalog::default();
     catalog.register(descriptor.clone()).unwrap();
     assert!(catalog.register(restored).is_err());
     catalog
-        .validate_behavior("timeline", "Scrubber", &descriptor.digest())
+        .validate_behavior("timeline", "Scrubber", &descriptor.try_digest().unwrap())
         .unwrap();
     assert!(
         catalog
@@ -400,7 +409,7 @@ fn canonical_defaults_preserve_null_sort_utf16_keys_and_reject_duplicates() {
     };
     let authored = source(r#"{"\u0000":"\n/","\ue000":null,"😀":[3,2,1]}"#);
     let descriptor = load(&authored).unwrap();
-    let json = descriptor.canonical_json();
+    let json = descriptor.try_canonical_json().unwrap();
     assert!(json.contains(&format!(
         r#""default":{{"\u0000":"\n/","😀":[3,2,1],"{}":null}}"#,
         '\u{e000}'
@@ -412,7 +421,8 @@ fn canonical_defaults_preserve_null_sort_utf16_keys_and_reject_duplicates() {
     assert!(
         load(&explicit_null)
             .unwrap()
-            .canonical_json()
+            .try_canonical_json()
+            .unwrap()
             .contains(r#""default":null"#)
     );
 }
@@ -428,7 +438,12 @@ fn canonicalization_rejects_signed_integer_rounding_recursively() {
         assert!(load(&with_default(kind, value)).is_err(), "{value}");
     }
     let exact = load(&with_default("Int", "9007199254740992")).unwrap();
-    assert!(exact.canonical_json().contains("9007199254740992"));
+    assert!(
+        exact
+            .try_canonical_json()
+            .unwrap()
+            .contains("9007199254740992")
+    );
     assert!(load(&with_default("Int?", "1")).is_err());
     assert!(load(&with_default("List<Int?>", "[null,1]")).is_ok());
 }
@@ -440,12 +455,28 @@ fn canonicalization_preserves_optional_member_presence() {
         r#""forward":true,"required":false,"aliases":[]"#,
     );
     let descriptor = load(&explicit).unwrap();
-    assert!(descriptor.canonical_json().contains(r#""required":false"#));
-    assert!(descriptor.canonical_json().contains(r#""aliases":[]"#));
-    assert_ne!(descriptor.digest(), load(SCRUBBER).unwrap().digest());
+    assert!(
+        descriptor
+            .try_canonical_json()
+            .unwrap()
+            .contains(r#""required":false"#)
+    );
+    assert!(
+        descriptor
+            .try_canonical_json()
+            .unwrap()
+            .contains(r#""aliases":[]"#)
+    );
+    assert_ne!(
+        descriptor.try_digest().unwrap(),
+        load(SCRUBBER).unwrap().try_digest().unwrap()
+    );
     assert_eq!(
-        descriptor.canonical_json(),
-        load(&descriptor.canonical_json()).unwrap().canonical_json()
+        descriptor.try_canonical_json().unwrap(),
+        load(&descriptor.try_canonical_json().unwrap())
+            .unwrap()
+            .try_canonical_json()
+            .unwrap()
     );
 }
 
@@ -516,16 +547,22 @@ fn manifest_pins_the_canonical_registry_and_rejects_unordered_tags() {
         },
     )
     .unwrap();
-    assert_eq!(manifest.tags[0].descriptor, locked_a().digest());
-    assert_eq!(manifest.tags[1].descriptor, locked_b().digest());
-    let pinned = manifest.digest();
-    let canonical = manifest.canonical_json();
+    assert_eq!(
+        manifest.tags[0].descriptor,
+        locked_a().try_digest().unwrap()
+    );
+    assert_eq!(
+        manifest.tags[1].descriptor,
+        locked_b().try_digest().unwrap()
+    );
+    let pinned = manifest.try_digest().unwrap();
+    let canonical = manifest.try_canonical_json().unwrap();
     let mut decoded = EngineSchemaManifest::from_json(&canonical).unwrap();
-    assert_eq!(decoded.digest(), pinned);
+    assert_eq!(decoded.try_digest().unwrap(), pinned);
     decoded.engine_contract += 1;
-    assert_ne!(decoded.digest(), pinned);
+    assert_ne!(decoded.try_digest().unwrap(), pinned);
     decoded.tags.reverse();
-    assert!(EngineSchemaManifest::from_json(&decoded.canonical_json()).is_err());
+    assert!(EngineSchemaManifest::from_json(&decoded.try_canonical_json().unwrap()).is_err());
     assert!(
         EngineSchemaManifest::from_json(&canonical.replace(
             r#""descriptor_schema":1"#,
@@ -579,10 +616,10 @@ fn projected_part_roles_and_routes_are_declared() {
         "popover",
         "other",
     ] {
-        let descriptor =
-            CustomTagSpec::new(tag, &[])
-                .with_parts(PARTS)
-                .descriptor("third-party", 1, tag);
+        let descriptor = CustomTagSpec::new(tag, &[])
+            .with_parts(PARTS)
+            .try_descriptor("third-party", 1, tag)
+            .unwrap();
         let anchor = descriptor.part("anchor").unwrap();
         assert_eq!(anchor.role, PartRole::Decorator);
         assert_eq!(
@@ -591,8 +628,51 @@ fn projected_part_roles_and_routes_are_declared() {
         );
         let default = CustomTagSpec::new(tag, &[])
             .with_parts(const { &[PartSpec::required("trigger")] })
-            .descriptor("fret-base", 1, tag);
+            .try_descriptor("fret-base", 1, tag)
+            .unwrap();
         assert_eq!(default.part("trigger").unwrap().role, PartRole::Primary);
         assert!(default.part("trigger").unwrap().routes.is_empty());
+    }
+}
+
+#[test]
+fn direct_descriptor_serialization_errors_cannot_become_digest_pins() {
+    let descriptor: TagDescriptor =
+        serde_json::from_str(&with_default("Int", "9007199254740993")).unwrap();
+    assert!(descriptor.try_canonical_json().is_err());
+    assert!(descriptor.try_digest().is_err());
+    let mut catalog = DescriptorCatalog::default();
+    assert!(catalog.register(descriptor).is_err());
+    assert_eq!(catalog.iter().count(), 0);
+}
+
+#[test]
+fn port_without_default_only_projects_the_live_property() {
+    let mut port = ControlPortSpec::value(PortKind::Bool);
+    port.default_prop = None;
+    let properties: Vec<_> = port.value_properties().collect();
+    assert_eq!(properties.len(), 1);
+    assert_eq!(properties[0].name, "value");
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn out_of_range_part_cardinality_is_rejected_during_projection() {
+    const LIMIT: usize = u32::MAX as usize;
+    const MIN_OVERFLOW: &[PartSpec] = &[PartSpec {
+        min_count: LIMIT + 1,
+        max_count: Some(LIMIT),
+        ..PartSpec::optional("track")
+    }];
+    const MAX_OVERFLOW: &[PartSpec] = &[PartSpec {
+        max_count: Some(LIMIT + 1),
+        ..PartSpec::optional("track")
+    }];
+    for parts in [MIN_OVERFLOW, MAX_OVERFLOW] {
+        let tag = CustomTagSpec::new("scrubber", &[]).with_parts(parts);
+        let error = tag
+            .try_descriptor("timeline", 1, "timeline.scrubber")
+            .unwrap_err();
+        assert!(error.0.contains("part `track` count exceeds u32"));
     }
 }

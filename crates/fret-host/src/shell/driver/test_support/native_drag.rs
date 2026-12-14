@@ -154,7 +154,13 @@ fn cross_window_drag_forwards_native_modifier_changes_to_live_session() {
         active: Some(ActiveDrag {
             window: HostWindowId::PRIMARY,
             surface: ORIGIN,
-            state: Drag::Transfer(origin.tree.take_drag_session().unwrap()),
+            state: Drag::Transfer(
+                origin
+                    .tree
+                    .take_transfer_drag(origin.tree.drag_session().unwrap().pointer_sequence())
+                    .map(|(_, session)| session)
+                    .unwrap(),
+            ),
         }),
         ..Default::default()
     };
@@ -193,8 +199,13 @@ fn cross_window_drag_forwards_native_modifier_changes_to_live_session() {
     }
 
     let receiver = &mut surfaces.get_mut(&RECEIVER).unwrap().0;
-    mouse.active.as_mut().unwrap().state =
-        Drag::Transfer(receiver.tree.take_drag_session().unwrap());
+    mouse.active.as_mut().unwrap().state = Drag::Transfer(
+        receiver
+            .tree
+            .take_transfer_drag(receiver.tree.drag_session().unwrap().pointer_sequence())
+            .map(|(_, session)| session)
+            .unwrap(),
+    );
     mouse.set_modifiers(
         &mut surfaces,
         (ModifiersState::CONTROL | ModifiersState::ALT).into(),
@@ -202,11 +213,11 @@ fn cross_window_drag_forwards_native_modifier_changes_to_live_session() {
     );
     let receiver = &mut surfaces.get_mut(&RECEIVER).unwrap().0;
     assert!(mouse.attach_transfer(CHILD, RECEIVER, receiver, [5.0, 5.0]));
-    let response = receiver.controls.dispatch(
-        &mut receiver.tree,
-        &mut receiver.store,
+    let response = receiver.tree.dispatch_transfer_drag(
         receiver.root,
-        Mouse::Up(PointerButton::Primary).at(PointerId::Mouse, [5.0, 5.0]),
+        receiver.tree.drag_session().unwrap().pointer_sequence(),
+        Mouse::Up(PointerButton::Primary),
+        [5.0, 5.0],
         Default::default(),
     );
     assert!(response.consumed);
@@ -264,9 +275,11 @@ fn pane_drag_transfer_clears_origin_hover_and_delivers_drag_end() {
     assert_eq!(origin.tree.pointer_hit_in(root, pointer), None);
     assert!(!origin.tree.pointer_hovers(pointer, root));
 
-    let _ = receiver.tree.dispatch(
+    let _ = receiver.tree.dispatch_transfer_drag(
         receiver.root,
-        Mouse::Up(PointerButton::Primary).at(pointer, [5.0, 5.0]),
+        receiver.tree.drag_session().unwrap().pointer_sequence(),
+        Mouse::Up(PointerButton::Primary),
+        [5.0, 5.0],
         Default::default(),
     );
     assert!(receiver.tree.drain_actions().any(|action| matches!(action,
@@ -304,7 +317,13 @@ fn pane_drag_end_and_cancel_sync_window_modifiers_to_active_pane() {
             active: Some(ActiveDrag {
                 window: HostWindowId::PRIMARY,
                 surface: ORIGIN,
-                state: Drag::Transfer(origin.tree.take_drag_session().unwrap()),
+                state: Drag::Transfer(
+                    origin
+                        .tree
+                        .take_transfer_drag(origin.tree.drag_session().unwrap().pointer_sequence())
+                        .map(|(_, session)| session)
+                        .unwrap(),
+                ),
             }),
             ..Default::default()
         };
@@ -330,9 +349,12 @@ fn pane_drag_end_and_cancel_sync_window_modifiers_to_active_pane() {
 
         if complete_drop {
             let receiver = &mut surfaces.get_mut(&RECEIVER).unwrap().0;
-            let _ = receiver.tree.dispatch(
+            let key = receiver.tree.drag_session().unwrap().pointer_sequence();
+            let _ = receiver.tree.dispatch_transfer_drag(
                 receiver.root,
-                Mouse::Up(PointerButton::Primary).at(PointerId::Mouse, [5.0, 5.0]),
+                key,
+                Mouse::Up(PointerButton::Primary),
+                [5.0, 5.0],
                 Default::default(),
             );
         }
@@ -405,7 +427,13 @@ fn closing_drag_origin_flushes_cancel_before_destroying_the_surface() {
             active: Some(ActiveDrag {
                 window: HostWindowId::PRIMARY,
                 surface: ORIGIN,
-                state: Drag::Transfer(origin.tree.take_drag_session().unwrap()),
+                state: Drag::Transfer(
+                    origin
+                        .tree
+                        .take_transfer_drag(origin.tree.drag_session().unwrap().pointer_sequence())
+                        .map(|(_, session)| session)
+                        .unwrap(),
+                ),
             }),
             ..Default::default()
         };
@@ -415,11 +443,11 @@ fn closing_drag_origin_flushes_cancel_before_destroying_the_surface() {
             .set_drop_target(receiver.root, Some(DropTarget::new(KIND)));
         if attached {
             assert!(mouse.attach_transfer(CHILD, RECEIVER, &mut receiver, [5.0, 5.0]));
-            let response = receiver.controls.dispatch(
-                &mut receiver.tree,
-                &mut receiver.store,
+            let response = receiver.tree.dispatch_transfer_drag(
                 receiver.root,
-                Mouse::Move([2.0, 0.0]).at(PointerId::Mouse, [7.0, 5.0]),
+                receiver.tree.drag_session().unwrap().pointer_sequence(),
+                Mouse::Move([2.0, 0.0]),
+                [7.0, 5.0],
                 Default::default(),
             );
             assert!(response.consumed);
@@ -502,7 +530,10 @@ fn ordinary_drag_can_drop_on_the_same_tree_after_moving_windows() {
     );
     assert!(tree.drag_session().is_some());
 
-    let session = tree.take_drag_session().unwrap();
+    let session = tree
+        .take_transfer_drag(tree.drag_session().unwrap().pointer_sequence())
+        .map(|(_, session)| session)
+        .unwrap();
     let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
     let mut drag = MouseDrag {
         active: Some(ActiveDrag {
@@ -516,9 +547,11 @@ fn ordinary_drag_can_drop_on_the_same_tree_after_moving_windows() {
     assert!(drag.take(Some(HostWindowId::PRIMARY)).is_none());
     assert!(drag.attached_to(CHILD));
 
-    let _ = ui.tree.dispatch(
+    let _ = ui.tree.dispatch_transfer_drag(
         root,
-        Mouse::Up(button).at(pointer, [50.0, 5.0]),
+        ui.tree.drag_session().unwrap().pointer_sequence(),
+        Mouse::Up(button),
+        [50.0, 5.0],
         Default::default(),
     );
     assert!(matches!(
@@ -535,13 +568,18 @@ fn only_available_overlays_on_the_destination_surface_block_a_native_drag() {
     let other = tree.spawn(NodeKind::Box, NodeStyle::default());
     let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
     let menu = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(other, Layer::new(menu, LayerKind::Menu))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        other,
+        Layer::new(menu, LayerKind::Menu),
+    ))
+    .unwrap();
     let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
     assert!(!has_active_overlay(&ui));
 
     let layer = Layer::new(modal, LayerKind::Modal);
-    ui.tree.open_layer(root, layer).unwrap();
+    ui.tree
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+        .unwrap();
     assert!(has_active_overlay(&ui));
     let _ = ui.tree.close_layer(modal);
 
@@ -557,7 +595,9 @@ fn only_available_overlays_on_the_destination_surface_block_a_native_drag() {
                 ))
             })
             .unwrap();
-        ui.tree.open_layer(root, layer).unwrap();
+        ui.tree
+            .open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+            .unwrap();
         assert!(ui.tree.layers().contains(modal));
         assert!(!has_active_overlay(&ui));
         ui.tree
@@ -706,7 +746,11 @@ impl crate::session::driver::Driver<()> {
         );
         let mut layer = Layer::new(modal, LayerKind::Modal);
         layer.placement_target = Some(PlacementTarget::ViewportCenter);
-        ui.tree.open_layer(ui.root, layer).unwrap();
+        ui.tree
+            .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                ui.root, layer,
+            ))
+            .unwrap();
         ui.tree
             .set_drag_source(modal, Some(DragPayload::new(KIND, 42)));
         driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
@@ -758,7 +802,10 @@ impl crate::session::driver::Driver<()> {
         assert!(driver.session.drag.attached_at(PRIMARY, ORIGIN));
         let ui = &mut driver.session.surfaces.get_mut(&ORIGIN).unwrap().0;
         ui.tree
-            .open_layer(ui.root, Layer::new(modal, LayerKind::Popover))
+            .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                ui.root,
+                Layer::new(modal, LayerKind::Popover),
+            ))
             .unwrap();
         let ui = &driver.session.surfaces[&ORIGIN].0;
         let drag = ui.tree.drag_session().unwrap();

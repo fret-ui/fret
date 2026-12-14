@@ -271,8 +271,7 @@ impl Target {
             size,
         );
         input.rtl = self.rtl;
-        let pipeline =
-            PlacementPipeline::from_legacy_placement(placement, PlacementSize::empty(), true);
+        let pipeline = PlacementPipeline::from_placement(placement, PlacementSize::empty(), true);
         let plan = FloatingEngine::resolve(input, &pipeline);
         let caps = plan.constraints().max;
         let fitted = std::array::from_fn(|axis| size[axis].min(caps[axis].unwrap_or(f32::MAX)));
@@ -2018,7 +2017,13 @@ mod presence_tests {
         let popover = Layer::new(layer, LayerKind::Popover).with(|layer| {
             layer.anchor = Some(parent.root);
         });
-        parent.tree.open_layer(parent.root, popover).unwrap();
+        parent
+            .tree
+            .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                parent.root,
+                popover,
+            ))
+            .unwrap();
         let opening = parent.tree.layer_open_generation(layer).unwrap();
         let edge = issue(q, &child, &parent, anchor);
         let authorized = |parent: &HostedSurface| {
@@ -2028,7 +2033,13 @@ mod presence_tests {
         assert!(authorized(&parent));
         assert!(parent.tree.close_layer(layer));
         assert!(!authorized(&parent));
-        parent.tree.open_layer(parent.root, popover).unwrap();
+        parent
+            .tree
+            .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                parent.root,
+                popover,
+            ))
+            .unwrap();
         assert_ne!(parent.tree.layer_open_generation(layer), Some(opening));
         assert_eq!(
             parent.tree.occupant_id(anchor),

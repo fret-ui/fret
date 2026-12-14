@@ -5,7 +5,8 @@ use fret_core::{
     layout::{LayoutPass, ViewportMetrics},
 };
 use fret_data::{
-    DataStore, parse_blueprint,
+    DataStore,
+    blueprint::parse_blueprint_with_tags,
     patch::{MountOptions, MountedBlueprint},
 };
 use fret_table::{
@@ -47,7 +48,7 @@ impl Fixture {
         let mut store = DataStore::new();
         let height = store.path("row_height");
         let _ = store.set(height, fret_core::layout::Length::Px(10.5).into());
-        let mounted = parse_blueprint(source)
+        let mounted = parse_blueprint_with_tags(source, &[DATA_TABLE_TAG])
             .unwrap()
             .compile(&[DATA_TABLE_TAG])
             .unwrap()
@@ -92,7 +93,7 @@ impl Fixture {
             .reload_mount_with(
                 &mut self.tree,
                 &mut self.mounted,
-                parse_blueprint(source).unwrap(),
+                parse_blueprint_with_tags(source, &[DATA_TABLE_TAG]).unwrap(),
                 &mut (),
             )
             .unwrap();

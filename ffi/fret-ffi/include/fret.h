@@ -47,7 +47,7 @@ typedef struct FretChainedStruct {
     const struct FretChainedStruct *next_in_chain;
 } FretChainedStruct;
 
-enum { FRET_CHAIN_SESSION_LIMITS = 1 };
+enum { FRET_CHAIN_SESSION_LIMITS = 1, FRET_CHAIN_ASSET_INPUT_ROLES = 2 };
 enum { FRET_DIRECTION_LTR = 0, FRET_DIRECTION_RTL = 1 };
 
 /* Vtable invariants match C allocation plus explicit alignment. Every callback receives
@@ -129,8 +129,17 @@ typedef struct FretNameList {
     const FretBytes *names; /* Nonempty UTF-8 names, each borrowed for the load call. */
     size_t count;
 } FretNameList;
+typedef struct FretInputRole {
+    FretBytes name; /* Unique nonempty UTF-8 role name. */
+    uint32_t seat; /* Host seat ID used by fret_session_navigate. */
+} FretInputRole;
+typedef struct FretAssetInputRoles {
+    FretChainedStruct chain; /* FRET_CHAIN_ASSET_INPUT_ROLES. */
+    const FretInputRole *roles; /* Borrowed for the load call. */
+    size_t count;
+} FretAssetInputRoles;
 typedef struct FretAssetDesc {
-    const FretChainedStruct *next_in_chain;
+    const FretChainedStruct *next_in_chain; /* Optional FretAssetInputRoles. */
     FretBytes bytes; /* ABI v1 App .fretb. */
     FretBytes entry_name; /* Component name, defaults to Main when empty. */
     uint8_t host_schema_hash[16]; /* Trusted build-time hash of the five 0x0A tables. */

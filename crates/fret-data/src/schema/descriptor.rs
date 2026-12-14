@@ -1638,7 +1638,7 @@ impl TagDescriptor {
             descriptor == decoded,
             "typed descriptor changes under JCS canonicalization",
         )?;
-        let projection = json::to_string(&descriptor);
+        let projection = json::try_to_string(&descriptor).map_err(json_error)?;
         if canonical != projection {
             descriptor.canonical_input = CanonicalInput(Some((canonical, projection)));
         }
@@ -1646,17 +1646,17 @@ impl TagDescriptor {
     }
 
     /// Canonical UTF-8 JSON with object keys sorted by UTF-16 code units.
-    pub fn canonical_json(&self) -> String {
-        let current = json::to_string(self);
-        match &self.canonical_input.0 {
+    pub fn try_canonical_json(&self) -> Result<String, DescriptorError> {
+        let current = json::try_to_string(self).map_err(json_error)?;
+        Ok(match &self.canonical_input.0 {
             Some((original, projection)) if projection == &current => original.clone(),
             _ => current,
-        }
+        })
     }
 
-    /// Returns the SHA-256 digest of the canonical descriptor.
-    pub fn digest(&self) -> String {
-        super::sha256::digest(self.canonical_json().as_bytes())
+    /// Returns the SHA-256 digest, or an error if canonicalization fails.
+    pub fn try_digest(&self) -> Result<String, DescriptorError> {
+        Ok(super::sha256::digest(self.try_canonical_json()?.as_bytes()))
     }
 
     /// Resolves property aliases against the merged common and tag-local slots.
@@ -1767,6 +1767,7 @@ impl DescriptorCatalog {
     /// Validates and adds a tag descriptor to the catalog.
     pub fn register(&mut self, descriptor: TagDescriptor) -> Result<(), DescriptorError> {
         validate_descriptor(&descriptor)?;
+        descriptor.try_canonical_json()?;
         let id = (descriptor.package.clone(), descriptor.key.clone());
         require(
             !self.tags.contains_key(&id),
@@ -1790,14 +1791,14 @@ impl DescriptorCatalog {
         package: &str,
     ) -> Result<(), DescriptorError> {
         let actual = registration
-            .authoring_descriptor()
+            .try_authoring_descriptor()?
             .ok_or_else(|| DescriptorError("runtime tag has no independent descriptor".into()))?;
         validate_descriptor(&actual)?;
         require(
             actual.package == package && actual.key == registration.tag,
             "runtime tag identity mismatch",
         )?;
-        let projected = registration.descriptor(package, actual.contract, &actual.behavior);
+        let projected = registration.try_descriptor(package, actual.contract, &actual.behavior)?;
         require(
             actual.property_coercions == projected.property_coercions
                 && actual.port_domains == projected.port_domains
@@ -1862,7 +1863,7 @@ impl DescriptorCatalog {
                 });
             require(compatible, "runtime port property contract mismatch")?;
         }
-        self.validate_behavior(package, registration.tag, &actual.digest())
+        self.validate_behavior(package, registration.tag, &actual.try_digest()?)
     }
 
     /// Checks that the registered descriptor matches the runtime behavior contract.
@@ -1872,10 +1873,11 @@ impl DescriptorCatalog {
         key: &str,
         digest: &str,
     ) -> Result<(), DescriptorError> {
-        require(
-            self.get(package, key).is_some_and(|d| d.digest() == digest),
-            "runtime behavior descriptor digest mismatch",
-        )
+        let matches = match self.get(package, key) {
+            Some(descriptor) => descriptor.try_digest()? == digest,
+            None => false,
+        };
+        require(matches, "runtime behavior descriptor digest mismatch")
     }
 }
 
@@ -1939,9 +1941,25 @@ fn enum_variant_id(name: &str, existing: &BTreeSet<String>) -> String {
     id
 }
 
+pub(crate) fn part_counts(part: &super::PartSpec) -> Result<(u32, Option<u32>), DescriptorError> {
+    let count = |value| {
+        u32::try_from(value)
+            .map_err(|_| DescriptorError(format!("part `{}` count exceeds u32", part.name)))
+    };
+    Ok((
+        count(part.min_count)?,
+        part.max_count.map(count).transpose()?,
+    ))
+}
+
 impl TagSpec {
     /// Projects the effective authoring contract from a host registration.
-    pub fn descriptor(&self, package: &str, contract: u32, behavior: &str) -> TagDescriptor {
+    pub fn try_descriptor(
+        &self,
+        package: &str,
+        contract: u32,
+        behavior: &str,
+    ) -> Result<TagDescriptor, DescriptorError> {
         let types = self.record_types();
         let mut type_ids: BTreeSet<String> = types.iter().map(|ty| ty.id.clone()).collect();
         let mut variants = Vec::new();
@@ -2129,32 +2147,35 @@ impl TagSpec {
         let mut parts: Vec<_> = self
             .parts()
             .iter()
-            .map(|part| PartDescriptor {
-                id: part.name.into(),
-                role: part.role,
-                routes: part.routes.iter().map(|route| (*route).into()).collect(),
-                placement: match part.placement {
-                    PartPlacement::DirectChild => Placement::Child,
-                    PartPlacement::Descendant => Placement::Descendant,
-                    PartPlacement::DescendantOf(_) => Placement::DescendantOf,
-                    PartPlacement::DirectChildOrChildOf(_) => Placement::ChildOrChildOf,
-                },
-                parent: match part.placement {
-                    PartPlacement::DescendantOf(parent)
-                    | PartPlacement::DirectChildOrChildOf(parent) => Some(parent.into()),
-                    _ => None,
-                },
-                required_when: part.required_when.map(str::to_owned),
-                min: part.min_count.try_into().expect("part minimum"),
-                max: part.max_count.map(|n| n.try_into().expect("part maximum")),
-                key: metadata
-                    .keyed_parts
-                    .iter()
-                    .any(|id| id.0 == part.name)
-                    .then(|| "item-key".into()),
-                pair: part.paired_key.map(str::to_owned),
+            .map(|part| {
+                let (min, max) = part_counts(part)?;
+                Ok(PartDescriptor {
+                    id: part.name.into(),
+                    role: part.role,
+                    routes: part.routes.iter().map(|route| (*route).into()).collect(),
+                    placement: match part.placement {
+                        PartPlacement::DirectChild => Placement::Child,
+                        PartPlacement::Descendant => Placement::Descendant,
+                        PartPlacement::DescendantOf(_) => Placement::DescendantOf,
+                        PartPlacement::DirectChildOrChildOf(_) => Placement::ChildOrChildOf,
+                    },
+                    parent: match part.placement {
+                        PartPlacement::DescendantOf(parent)
+                        | PartPlacement::DirectChildOrChildOf(parent) => Some(parent.into()),
+                        _ => None,
+                    },
+                    required_when: part.required_when.map(str::to_owned),
+                    min,
+                    max,
+                    key: metadata
+                        .keyed_parts
+                        .iter()
+                        .any(|id| id.0 == part.name)
+                        .then(|| "item-key".into()),
+                    pair: part.paired_key.map(str::to_owned),
+                })
             })
-            .collect();
+            .collect::<Result<_, DescriptorError>>()?;
         if let Some((role, routes)) = self.root_part {
             parts.push(PartDescriptor {
                 id: "root".into(),
@@ -2231,7 +2252,7 @@ impl TagSpec {
                     .collect(),
             })
             .collect();
-        TagDescriptor {
+        Ok(TagDescriptor {
             schema: DESCRIPTOR_SCHEMA,
             package: package.into(),
             key: self.tag.into(),
@@ -2296,7 +2317,7 @@ impl TagSpec {
                 }),
             },
             canonical_input: CanonicalInput::default(),
-        }
+        })
     }
 }
 

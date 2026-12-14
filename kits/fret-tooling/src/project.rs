@@ -262,16 +262,10 @@ where
 
 type CheckedModule = Result<Option<Arc<CompiledModule>>, Arc<BlueprintError>>;
 
-/// Read-only access to the verified project image through `ProjectCompilation`.
-#[derive(Debug)]
-pub struct VerifiedProjectBundle {
-    pub bundle: Option<FretBundle>,
-}
-
 #[derive(Debug)]
 pub struct ProjectCompilation {
     pub diagnostics: Vec<Diagnostic>,
-    image: VerifiedProjectBundle,
+    bundle: Option<FretBundle>,
     abi: Option<AbiSnapshot>,
     pub sources: BTreeMap<PathBuf, Source>,
     pub(crate) component_contracts: ComponentContracts,
@@ -289,19 +283,10 @@ pub struct ProjectCompilation {
     checked: OnceLock<CheckedModule>,
 }
 
-// Borrowing the bundle field remains supported for project readers.
-impl std::ops::Deref for ProjectCompilation {
-    type Target = VerifiedProjectBundle;
-
-    fn deref(&self) -> &Self::Target {
-        &self.image
-    }
-}
-
 impl ProjectCompilation {
     /// The loader-verified App image from this compilation.
     pub fn bundle(&self) -> Option<&FretBundle> {
-        self.image.bundle.as_ref()
+        self.bundle.as_ref()
     }
 
     /// The exact bytes of the loader-verified App image.
@@ -317,7 +302,7 @@ impl ProjectCompilation {
 
     /// Consumes the compilation and returns the verified App bytes.
     pub fn into_fretb(self) -> Option<Vec<u8>> {
-        self.image.bundle.and(self.compiler_output.fretb)
+        self.bundle.and(self.compiler_output.fretb)
     }
 
     /// The ABI snapshot associated with this compilation.
@@ -827,7 +812,7 @@ pub fn compile_project_with_source_budget(
         });
     Some(ProjectCompilation {
         diagnostics,
-        image: VerifiedProjectBundle { bundle },
+        bundle,
         abi: compiler_output.abi_snapshot.take(),
         sources: sources.into_inner(),
         component_contracts: std::mem::take(&mut compiler_output.component_contracts),

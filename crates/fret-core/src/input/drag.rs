@@ -1001,15 +1001,6 @@ impl UiTree {
         }
     }
 
-    /// Overrides the effect when exactly one transfer is attached.
-    #[deprecated(note = "Use set_transfer_drag_effect_override with a PointerSequenceKey")]
-    pub fn set_drag_effect_override(&mut self, effect: Option<DragEffect>) -> bool {
-        let Some(key) = self.single_transfer_key() else {
-            return false;
-        };
-        self.set_transfer_drag_effect_override(key, effect)
-    }
-
     /// Overrides an exact transfer. `None` restores modifier-based resolution.
     pub fn set_transfer_drag_effect_override(
         &mut self,
@@ -1077,12 +1068,6 @@ impl UiTree {
         }
     }
 
-    fn single_transfer_key(&self) -> Option<PointerSequenceKey> {
-        let mut transfers = self.input.arena.transfers();
-        let key = transfers.next()?.1.session.pointer_sequence();
-        transfers.next().is_none().then_some(key)
-    }
-
     pub(super) fn transfer_ids(&self) -> SmallVec<[GestureId; GestureArena::MAX_SEQUENCES]> {
         self.input.arena.transfers().map(|(id, _)| id).collect()
     }
@@ -1139,12 +1124,6 @@ impl UiTree {
         for preview in previews {
             self.mark_dirty(preview, DirtyFlags::PAINT);
         }
-    }
-
-    /// Detaches the single attached transfer. Use [`Self::take_transfer_drag`] for concurrent transfers.
-    pub fn take_drag_session(&mut self) -> Option<DragSession> {
-        self.take_transfer_drag(self.single_transfer_key()?)
-            .map(|(_, session)| session)
     }
 
     /// Detaches the transfer belonging to a specific physical press.
@@ -1339,21 +1318,6 @@ impl UiTree {
             self.reconcile_active_pointer_hover();
         }
     }
-    /// Attaches a detached drag at the receiver's surface-local position.
-    /// Returns the session when the receiver cannot admit it.
-    #[expect(
-        clippy::result_large_err,
-        reason = "The existing transport API returns the untouched inline payload on rejection"
-    )]
-    pub fn resume_drag_session(
-        &mut self,
-        root: NodeId,
-        drag: DragSession,
-        point: [f32; 2],
-    ) -> Result<(), DragSession> {
-        self.resume_transfer(root, drag, point, TransferRoute::Pointer)
-            .map_or(Ok(()), Err)
-    }
 
     /// Attaches a transfer using the source credential carried by the host.
     #[expect(
@@ -1367,29 +1331,8 @@ impl UiTree {
         drag: DragSession,
         point: [f32; 2],
     ) -> Result<(), DragSession> {
-        if handoff != drag.handoff() {
+        if handoff != drag.handoff() || !drag.is_live() || !self.is_available(root) {
             return Err(drag);
-        }
-        self.resume_transfer(root, drag, point, TransferRoute::Explicit)
-            .map_or(Ok(()), Err)
-    }
-
-    fn resume_transfer(
-        &mut self,
-        root: NodeId,
-        drag: DragSession,
-        point: [f32; 2],
-        route: TransferRoute,
-    ) -> Option<DragSession> {
-        if !drag.is_live()
-            || !self.is_available(root)
-            || route == TransferRoute::Pointer
-                && (self
-                    .pointer_transfer_for(drag.key.device, drag.pointer())
-                    .is_some()
-                    || self.capture_for(drag.key.device, drag.pointer()).is_some())
-        {
-            return Some(drag);
         }
         let Ok(id) = self.begin_admitted_pointer_sequence(
             root,
@@ -1398,7 +1341,7 @@ impl UiTree {
             point,
             self.input_time_ns(),
         ) else {
-            return Some(drag);
+            return Err(drag);
         };
         let registered = self.input.arena.register(
             id,
@@ -1419,11 +1362,11 @@ impl UiTree {
         );
         debug_assert!(registered.is_ok());
         self.input.arena.adopt_transfer(id);
-        let result = self.attach_transfer(id, root, drag, point, route);
+        let result = self.attach_transfer(id, root, drag, point, TransferRoute::Explicit);
         if result.is_some() {
             let _ = self.input.arena.cancel(id);
         }
-        result
+        result.map_or(Ok(()), Err)
     }
 
     fn attach_transfer(
@@ -1491,7 +1434,10 @@ impl UiTree {
             },
         );
         if self
-            .open_layer(root, Layer::new(preview, LayerKind::Persistent))
+            .open_presentation(crate::behaviors::OpenPresentation::surface(
+                root,
+                Layer::new(preview, LayerKind::Persistent),
+            ))
             .is_err()
         {
             let transfer = self.input.arena.detach_transfer(id, true)?;

@@ -1383,7 +1383,7 @@ mod tests {
         layout::{LayoutPass, ViewportMetrics},
         semantics::{SemanticsActions, SemanticsFlags, SemanticsNode, SemanticsNumeric},
     };
-    use fret_data::parse_blueprint;
+    use fret_data::blueprint::parse_blueprint_with_tags;
 
     const ACCESSIBLE_PANEL: &str = r#"@fret(1)
 action pick() = "fret.devtools.pick"
@@ -1465,10 +1465,13 @@ export component Row() {
             }
             col as part elements {"#,
         );
-        let module = parse_blueprint(&source)
-            .unwrap()
-            .compile(&[DevToolsParts::TAGS, fret_base::CONTROL_TAGS].concat())
-            .unwrap();
+        let module = parse_blueprint_with_tags(
+            &source,
+            &[DevToolsParts::TAGS, fret_base::CONTROL_TAGS].concat(),
+        )
+        .unwrap()
+        .compile(&[DevToolsParts::TAGS, fret_base::CONTROL_TAGS].concat())
+        .unwrap();
         let skin = DevToolsSkin::new(module, "Panel", "Row", 20.0, 4);
         let mut tree = UiTree::new();
         let mut store = DataStore::new();
@@ -1616,7 +1619,7 @@ export component Row() {
             r#"text(elements?.accessibility?.role ?? "")"#,
             r#"if elements?.accessibility?.numeric != null { frame &numeric }"#,
         );
-        let module = parse_blueprint(&source)
+        let module = parse_blueprint_with_tags(&source, DevToolsParts::TAGS)
             .unwrap()
             .compile(DevToolsParts::TAGS)
             .unwrap();
@@ -1678,7 +1681,7 @@ export component Row() {
 
     #[test]
     fn hierarchy_overflow_checks_only_the_inspected_surface_when_returning_to_elements() {
-        let module = parse_blueprint(ACCESSIBLE_PANEL)
+        let module = parse_blueprint_with_tags(ACCESSIBLE_PANEL, DevToolsParts::TAGS)
             .unwrap()
             .compile(DevToolsParts::TAGS)
             .unwrap();

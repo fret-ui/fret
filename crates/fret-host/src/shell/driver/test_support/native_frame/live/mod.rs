@@ -10,7 +10,8 @@ use self::dock::{
     dropped_dock_frame_keeps_pointer_and_accessibility_routes,
 };
 use self::modal::{
-    PopupFocusScenario, modal_and_failed_publication_cancel_original_key_release,
+    PopupFocusScenario, failed_publish_releases_captured_touch_and_blurs_the_inactive_pane,
+    modal_and_failed_publication_cancel_original_key_release,
     modal_sibling_retires_captured_touch_before_deferred_blur,
     nested_native_modal_owns_the_window_family, semantic_flush_modal_retires_ime_in_the_same_wait,
     window_modal_cancels_background_key_chord,
@@ -56,6 +57,7 @@ fn native_window_driver_regressions() {
             docked_middle_drag_keeps_its_pane_through_an_interleaved_primary_click(events, &proxy);
             modal_sibling_retires_captured_touch_before_deferred_blur(events, &proxy);
             modal_and_failed_publication_cancel_original_key_release(events, &proxy);
+            failed_publish_releases_captured_touch_and_blurs_the_inactive_pane(events, &proxy);
             semantic_flush_modal_retires_ime_in_the_same_wait(events, &proxy);
             Driver::<()>::native_dock_escape(events, &proxy);
             Driver::<()>::native_drag_across_panes(events, &proxy);

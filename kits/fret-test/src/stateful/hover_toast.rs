@@ -293,10 +293,12 @@ fn toast_timer(frames: &mut FrameAudit<'_>, observed: &mut Observations) {
         "hidden ancestor suspends the paused toast",
     );
     assert_eq!(timer(&ui), ToastTimer::Suspended(remaining));
-    assert!(
-        !ui.tree
-            .can_interact_in(ui.root(), body, Interaction::Pointer)
-    );
+    assert!(!ui.tree.can_interact_for_seat(
+        ui.root(),
+        fret_core::SeatId::PRIMARY,
+        body,
+        Interaction::Pointer
+    ));
     assert_ne!(ui.tree.hit_test(ui.root(), last_hit), Some(body));
     leave(&mut ui, MOUSE_A);
     frames.present(

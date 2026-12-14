@@ -959,15 +959,16 @@ export component Main() {
         .expect("capture P1 local portal host");
     let p1_modal_ok = node(&ui, "p1_modal_ok");
     ui.tree
-        .open_portal(
-            host,
-            Layer::new(p1_modal, LayerKind::Modal).with(|layer| {
-                layer.initial_focus = Some(p1_modal_ok);
-                layer.dismiss_on_escape = true;
-            }),
-            Some(g00),
-            None,
-            SeatId::PRIMARY,
+        .open_presentation(
+            fret_core::behaviors::OpenPresentation::portal_panel(
+                host,
+                Layer::new(p1_modal, LayerKind::Modal).with(|layer| {
+                    layer.initial_focus = Some(p1_modal_ok);
+                    layer.dismiss_on_escape = true;
+                }),
+                ui.tree.capture_presentation_seat(SeatId::PRIMARY),
+            )
+            .with_source(fret_core::behaviors::PresentationSource::Anchor(g00)),
         )
         .unwrap();
     ui.pump(FRAME).unwrap();

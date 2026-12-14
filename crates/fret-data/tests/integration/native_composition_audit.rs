@@ -12,6 +12,11 @@ fn bundle(source: &str) -> FretBundle {
     FretBundle::compile_single_module(source).unwrap_or_else(|error| panic!("{error:#?}"))
 }
 
+fn bundle_with_tags(source: &str, tags: &[fret_data::patch::TagSpec]) -> FretBundle {
+    FretBundle::compile_single_module_with_tags(source, tags)
+        .unwrap_or_else(|error| panic!("{error:#?}"))
+}
+
 fn assert_error(source: &str, code: &str) {
     let Err(BundleError::Compile(diagnostics)) = FretBundle::compile_single_module(source) else {
         panic!("expected a source diagnostic for {source}");
@@ -210,7 +215,7 @@ fn forwarded_controller_root_is_a_part_only_when_selected_by_its_owner() {
         TagSpec::new("audit_control", &[]).with_parts(PARTS),
         TagSpec::new("audit_button", &[]).with_parts(&[]),
     ];
-    let bundle = bundle(
+    let bundle = bundle_with_tags(
         r#"@fret(1)
 component Press(id: String) wraps headless::AuditButton {
     row(key: id) as export part trigger: Skin<Paint>
@@ -226,6 +231,7 @@ export component Main() {
     }
 }
 "#,
+        &tags,
     );
     let mut tree = UiTree::new();
     let mount = bundle
@@ -255,7 +261,7 @@ export component Main() {
 
 #[test]
 fn component_call_projects_lexical_seat_and_decorator_owner() {
-    let bundle = bundle(
+    let bundle = bundle_with_tags(
         r#"@fret(1)
 component Primary() { button { text("Save") } }
 component Decorator() { audit_decorator }
@@ -267,6 +273,7 @@ export component Main() {
     }
 }
 "#,
+        &[fret_data::patch::TagSpec::new("audit_decorator", &[])],
     );
     let mut tree = UiTree::new();
     let tags = [fret_data::patch::TagSpec::new("audit_decorator", &[])
@@ -300,7 +307,7 @@ export component Main() {
 #[test]
 fn attached_trigger_counts_once_in_the_decorator_anatomy() {
     use fret_data::schema::{ControlAttachErrorKind, PartPlacement, PartRole, PartSpec};
-    use fret_data::{parse_blueprint, patch::TagSpec, runtime::BundleError};
+    use fret_data::{blueprint::parse_blueprint_with_tags, patch::TagSpec, runtime::BundleError};
 
     const SOURCE: &str = r#"@fret(1)
 component Decorator() {
@@ -320,14 +327,17 @@ export component Main() {
         PartSpec::required("content"),
     ];
     let tags = [TagSpec::new("audit_decorator", &[]).with_parts(PARTS)];
-    parse_blueprint(SOURCE).unwrap().compile(&tags).unwrap();
+    parse_blueprint_with_tags(SOURCE, &tags)
+        .unwrap()
+        .compile(&tags)
+        .unwrap();
     let options = BundleMountOptions {
         tags: &tags,
         ..Default::default()
     };
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let mut mount = bundle(SOURCE)
+    let mut mount = bundle_with_tags(SOURCE, &tags)
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
     let primary = mount.named_node("save").unwrap();
@@ -356,7 +366,13 @@ export component Main() {
         ),
     ] {
         let error = mount
-            .reload(&bundle(&invalid), "Main", &mut tree, &mut store, options)
+            .reload(
+                &bundle_with_tags(&invalid, &tags),
+                "Main",
+                &mut tree,
+                &mut store,
+                options,
+            )
             .unwrap_err();
         assert!(
             matches!(error, BundleError::ControlPart(part)
@@ -374,7 +390,7 @@ fn text(tree: &UiTree, node: fret_core::NodeId) -> &str {
 #[test]
 fn registered_anatomy_checks_definite_source_and_active_bundle_parts() {
     use fret_data::schema::{ControlAttachErrorKind, PartPlacement, PartSpec};
-    use fret_data::{parse_blueprint, patch::TagSpec, runtime::BundleError};
+    use fret_data::{blueprint::parse_blueprint_with_tags, patch::TagSpec, runtime::BundleError};
 
     const PARTS: &[PartSpec] = &[PartSpec::required("trigger")
         .with_max_count(1)
@@ -401,26 +417,28 @@ fn registered_anatomy_checks_definite_source_and_active_bundle_parts() {
         ),
     ] {
         let source = format!("@fret(1)\nexport component Main() {{ audit_control {{ {body} }} }}");
-        let error = parse_blueprint(&source)
+        let error = parse_blueprint_with_tags(&source, &tags)
             .unwrap()
             .compile(&tags)
             .unwrap_err();
         assert_eq!(error.control_attachment().unwrap().kind, kind);
     }
 
-    let valid = bundle(
+    let valid = bundle_with_tags(
         r#"@fret(1)
 export component Main() {
     audit_control &control { button &trigger as part trigger }
 }
 "#,
+        &tags,
     );
-    let invalid = bundle(
+    let invalid = bundle_with_tags(
         r#"@fret(1)
 export component Main() {
     audit_control &control { if false { button &trigger as part trigger } }
 }
 "#,
+        &tags,
     );
     let options = BundleMountOptions {
         tags: &tags,

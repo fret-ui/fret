@@ -608,7 +608,10 @@ impl Driver<()> {
             let ui = driver.session.surface_mut(id).unwrap();
             let modal = ui.tree.spawn(NodeKind::Box, NodeStyle::default());
             ui.tree
-                .open_layer(ui.root, Layer::new(modal, LayerKind::Modal))
+                .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                    ui.root,
+                    Layer::new(modal, LayerKind::Modal),
+                ))
                 .unwrap();
             modal
         };
@@ -1014,7 +1017,10 @@ impl Driver<()> {
         let ui = &mut driver.session.surfaces.get_mut(&FLOATING).unwrap().0;
         let modal = ui.tree.spawn(NodeKind::Box, NodeStyle::default());
         ui.tree
-            .open_layer(ui.root, Layer::new(modal, LayerKind::Modal))
+            .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                ui.root,
+                Layer::new(modal, LayerKind::Modal),
+            ))
             .unwrap();
 
         driver.native_test_event(events, PRIMARY, WindowEvent::CloseRequested);

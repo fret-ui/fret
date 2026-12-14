@@ -1,7 +1,7 @@
 use fret_core::{UiTree, layout::Length};
 use fret_data::{
     DataStore, UiValue, ValueKind,
-    blueprint::parse_blueprint,
+    blueprint::{parse_blueprint, parse_blueprint_with_tags},
     patch::{
         CustomPropSpec, CustomTagSpec, MountDelta, mount_blueprint_with_tags, patch_blueprint,
     },
@@ -34,7 +34,7 @@ export component Main() { gauge(unit: "kg") }"#;
     let error = mount_blueprint_with_tags(
         &mut tree,
         &mut store,
-        parse_blueprint(missing).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(missing, &tags).unwrap(),
         "Main",
         None,
         &tags,
@@ -49,7 +49,7 @@ export component Main() {
     out current: Int = level
     gauge &stable(level: level, unit: "kg")
 }"#;
-    let mut mounted = parse_blueprint(valid)
+    let mut mounted = parse_blueprint_with_tags(valid, &tags)
         .unwrap()
         .compile(&tags)
         .unwrap()
@@ -68,7 +68,7 @@ export component Main() {
         &mut tree,
         &mut store,
         &mut mounted,
-        parse_blueprint(invalid).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(invalid, &tags).unwrap(),
     )
     .unwrap_err();
     assert!(
@@ -110,10 +110,11 @@ fn custom_tag_render_property_names_keep_the_types_declared_by_the_tag() {
     let mounted = mount_blueprint_with_tags(
         &mut tree,
         &mut store,
-        parse_blueprint(
+        fret_data::blueprint::parse_blueprint_with_tags(
             r#"@fret(1)
 export component Main() { gauge(fit: "width", view_box: 4) }
 "#,
+            &tags,
         )
         .unwrap(),
         "Main",
@@ -174,7 +175,7 @@ export component Main() {
     let mut store = DataStore::new();
     let hint = store.path("hint");
     let _ = store.set(hint, UiValue::Str("first".into()));
-    let mut mounted = parse_blueprint(source)
+    let mut mounted = parse_blueprint_with_tags(source, &tags)
         .unwrap()
         .compile(&tags)
         .unwrap()
@@ -216,7 +217,7 @@ export component Main() {
         &mut tree,
         &mut store,
         &mut mounted,
-        parse_blueprint(&valid).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(&valid, &tags).unwrap(),
     )
     .unwrap();
     assert_eq!(tree.children(mounted.root()), &[id]);
@@ -233,7 +234,7 @@ export component Main() {
         &mut tree,
         &mut store,
         &mut mounted,
-        parse_blueprint(&invalid).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(&invalid, &tags).unwrap(),
     )
     .unwrap_err();
     assert!(
@@ -257,12 +258,15 @@ fn retagging_a_custom_controller_clears_its_retired_projection() {
 
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let mut mount = parse_blueprint("@fret(1)\nexport component Main() { catalog &items }")
-        .unwrap()
-        .compile(&[CustomTagSpec::new("catalog", &[])])
-        .unwrap()
-        .mount(&mut tree, &mut store, "Main", TRACK_CHANGES)
-        .unwrap();
+    let mut mount = parse_blueprint_with_tags(
+        "@fret(1)\nexport component Main() { catalog &items }",
+        &[CustomTagSpec::new("catalog", &[])],
+    )
+    .unwrap()
+    .compile(&[CustomTagSpec::new("catalog", &[])])
+    .unwrap()
+    .mount(&mut tree, &mut store, "Main", TRACK_CHANGES)
+    .unwrap();
     let root = mount.root();
     let node = tree.children(root)[0];
     let occupant = tree.occupant_id(node).unwrap();

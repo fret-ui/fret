@@ -103,7 +103,7 @@ fn project_schema_keeps_the_exact_authoring_descriptor() {
         .iter()
         .find(|tag| tag["package"] == "timeline" && tag["name"] == "Scrubber")
         .unwrap();
-    assert_eq!(tag["digest"], descriptor.digest());
+    assert_eq!(tag["digest"], descriptor.try_digest().unwrap());
     let prop = |name: &str| {
         tag["properties"]
             .as_array()
@@ -186,7 +186,7 @@ fn catalog_snapshots_preserve_types_and_survive_many_hot_edits() {
 
     let project = |contract: &TagDescriptor| {
         ProjectCatalog::load(None, Some(Path::new("controls.json")), |_| {
-            Ok(contract.canonical_json())
+            Ok(contract.try_canonical_json().unwrap())
         })
         .unwrap()
     };
@@ -206,7 +206,10 @@ fn catalog_snapshots_preserve_types_and_survive_many_hot_edits() {
         changed.key = format!("Scrubber{index}");
         let edited = project(&changed);
         let reloaded = edited.descriptors().get("timeline", &changed.key).unwrap();
-        assert_eq!(reloaded.canonical_json(), changed.canonical_json());
+        assert_eq!(
+            reloaded.try_canonical_json().unwrap(),
+            changed.try_canonical_json().unwrap()
+        );
         assert!(
             edited
                 .descriptors()
@@ -216,7 +219,10 @@ fn catalog_snapshots_preserve_types_and_survive_many_hot_edits() {
         assert!(edited.descriptors().get("timeline", "Scrubber").is_none());
     }
     assert_eq!(descriptor.key, "Scrubber");
-    assert_eq!(descriptor.canonical_json(), contract.canonical_json());
+    assert_eq!(
+        descriptor.try_canonical_json().unwrap(),
+        contract.try_canonical_json().unwrap()
+    );
 }
 
 fn scrubber_json() -> &'static str {
@@ -308,7 +314,7 @@ fn generated_skin_rejects_a_required_key_unavailable_on_part_nodes() {
 #[test]
 fn external_forms_keep_the_shared_canonical_bytes_and_digest() {
     let descriptor = scrubber();
-    let digest = descriptor.digest();
+    let digest = descriptor.try_digest().unwrap();
     assert_eq!(
         digest,
         "7abb59692ccbc7c8b67f1cd4f0f68fc764149d0a59fc4614168f23d2beddd16b"
@@ -326,8 +332,11 @@ fn external_forms_keep_the_shared_canonical_bytes_and_digest() {
     ] {
         let catalog = load_descriptor_catalog_json(&input).unwrap();
         let loaded = catalog.get("timeline", "Scrubber").unwrap();
-        assert_eq!(loaded.canonical_json(), descriptor.canonical_json());
-        assert_eq!(loaded.digest(), digest);
+        assert_eq!(
+            loaded.try_canonical_json().unwrap(),
+            descriptor.try_canonical_json().unwrap()
+        );
+        assert_eq!(loaded.try_digest().unwrap(), digest);
     }
     let numeric = object.replace(
         r#""properties": ["#,
@@ -338,7 +347,8 @@ fn external_forms_keep_the_shared_canonical_bytes_and_digest() {
         catalog
             .get("timeline", "Scrubber")
             .unwrap()
-            .canonical_json()
+            .try_canonical_json()
+            .unwrap()
             .contains(r#""default":[333333333.3333333,0.5]"#)
     );
 }
@@ -485,7 +495,7 @@ fn scrubber_docs_and_skin_are_driven_by_the_descriptor() {
     assert!(skin.contains("col as part track"));
     assert!(!skin.contains("as part marker"));
     assert!(fret_syntax::parse(&skin).is_ok());
-    let docs = symbol_docs(tag);
+    let docs = symbol_docs(tag).unwrap();
     for item in [
         "timeline::Scrubber",
         "visibility` - Presence",
@@ -494,7 +504,7 @@ fn scrubber_docs_and_skin_are_driven_by_the_descriptor() {
         "marker-label",
         "Owner `track`",
         "shown",
-        &tag.digest(),
+        &tag.try_digest().unwrap(),
         &skin,
     ] {
         assert!(docs.contains(item), "{item}");

@@ -1308,13 +1308,17 @@ fn event_choices<'a>(
 
 fn descriptor_detail(tag: &TagDescriptor, node: &SyntaxNode) -> String {
     let mut detail = format!(
-        "{}::{} (contract {})\nFocus: {}\nDigest: {}",
-        tag.package,
-        tag.key,
-        tag.contract,
-        tag.focus.owner,
-        tag.digest()
+        "{}::{} (contract {})\nFocus: {}",
+        tag.package, tag.key, tag.contract, tag.focus.owner,
     );
+    match tag.try_digest() {
+        Ok(digest) => {
+            let _ = write!(detail, "\nDigest: {digest}");
+        }
+        Err(error) => {
+            let _ = write!(detail, "\nDigest unavailable ({error})");
+        }
+    }
     let topology = match tag.key.as_str() {
         "row" => Some("Horizontal row"),
         "col" => Some("Vertical column"),

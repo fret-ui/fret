@@ -2373,8 +2373,11 @@ mod tests {
             .unwrap();
         assert!(tree.set_focus_in(surface, inside));
         assert!(tree.set_focus_for_seat(surface, SeatId(1), outside));
-        tree.open_layer(surface, Layer::new(local, LayerKind::Modal))
-            .unwrap();
+        tree.open_presentation(crate::behaviors::OpenPresentation::surface(
+            surface,
+            Layer::new(local, LayerKind::Modal),
+        ))
+        .unwrap();
         assert_eq!(tree.active_modal_for(surface, inside).unwrap().root, local);
         assert!(tree.active_modal_for(surface, outside).is_none());
         assert_eq!(tree.focused(), Some(local_item));
@@ -2393,8 +2396,11 @@ mod tests {
         assert!(tree.active_modal_for(surface, inside).is_none());
         assert!(tree.can_interact_in(surface, inside, Interaction::Pointer));
 
-        tree.open_layer(surface, Layer::new(global, LayerKind::Modal))
-            .unwrap();
+        tree.open_presentation(crate::behaviors::OpenPresentation::surface(
+            surface,
+            Layer::new(global, LayerKind::Modal),
+        ))
+        .unwrap();
         assert_eq!(tree.active_modal_for(surface, inside).unwrap().root, global);
         assert_eq!(
             tree.active_modal_for(surface, outside).unwrap().root,

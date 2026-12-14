@@ -146,7 +146,10 @@ export component Main() { frame }
         PointerPhase::Move([12.0, 0.0]).at(pointer, [16.0, 4.0]),
         Default::default(),
     );
-    let drag = source.take_drag_session().unwrap();
+    let drag = source
+        .take_transfer_drag(source.drag_session().unwrap().pointer_sequence())
+        .map(|(_, session)| session)
+        .unwrap();
 
     let drop = target.spawn(NodeKind::Box, Default::default());
     target
@@ -161,27 +164,41 @@ export component Main() { frame }
             allow_ui_descendant: false,
         }),
     );
-    target.resume_drag_session(drop, drag, [8.0, 8.0]).unwrap();
-    let _ = target.dispatch(
+    target
+        .resume_transfer_drag(drop, drag.handoff(), drag, [8.0, 8.0])
+        .unwrap();
+    let key = target.drag_session().unwrap().pointer_sequence();
+    let _ = target.dispatch_transfer_drag(
         drop,
-        PointerPhase::Move([1.0, 0.0]).at(pointer, [9.0, 8.0]),
+        key,
+        PointerPhase::Move([1.0, 0.0]),
+        [9.0, 8.0],
         Default::default(),
     );
     assert!(target.drag_over().is_some());
     target.reset_interactive_state(drop);
     assert!(target.drag_over().is_none());
     assert!(target.drag_session().is_some());
-    let _ = target.dispatch(
+    let _ = target.dispatch_transfer_drag(
         drop,
-        PointerPhase::Move([1.0, 0.0]).at(pointer, [10.0, 8.0]),
+        key,
+        PointerPhase::Move([1.0, 0.0]),
+        [10.0, 8.0],
         Default::default(),
     );
     assert!(target.drag_over().is_some());
 
-    let drag = target.take_drag_session().unwrap();
+    let drag = target
+        .take_transfer_drag(target.drag_session().unwrap().pointer_sequence())
+        .map(|(_, session)| session)
+        .unwrap();
     patch_blueprint(&mut source, &mut store, &mut mount, document()).unwrap();
     assert_eq!(source.children(root), [node]);
-    assert!(target.resume_drag_session(drop, drag, [9.0, 8.0]).is_err());
+    assert!(
+        target
+            .resume_transfer_drag(drop, drag.handoff(), drag, [9.0, 8.0])
+            .is_err()
+    );
     assert!(target.drag_session().is_none() && target.drag_over().is_none());
     assert!(target.drain_actions().next().is_none());
 }
@@ -241,13 +258,21 @@ export component Main() {{
             PointerPhase::Move([12.0, 0.0]).at(pointer, [16.0, 4.0]),
             Default::default(),
         );
-        receiver
-            .resume_drag_session(target, origin.take_drag_session().unwrap(), [8.0, 8.0])
-            .unwrap();
+        {
+            let session = origin
+                .take_transfer_drag(origin.drag_session().unwrap().pointer_sequence())
+                .map(|(_, session)| session)
+                .unwrap();
+            receiver.resume_transfer_drag(target, session.handoff(), session, [8.0, 8.0])
+        }
+        .unwrap();
+        let key = receiver.drag_session().unwrap().pointer_sequence();
         let release = |tree: &mut UiTree| {
-            let _ = tree.dispatch(
+            let _ = tree.dispatch_transfer_drag(
                 target,
-                PointerPhase::Up(button).at(pointer, [8.0, 8.0]),
+                key,
+                PointerPhase::Up(button),
+                [8.0, 8.0],
                 Default::default(),
             );
         };

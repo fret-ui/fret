@@ -52,8 +52,10 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
     schema_parts: &schema_parts(PARTS),
     ports: &value_ports(PAGE),
     properties: &[
-        PAGE.value_properties()[0],
-        PAGE.value_properties()[1],
+        PAGE.value_and_default_properties()
+            .expect("port declares a default")[0],
+        PAGE.value_and_default_properties()
+            .expect("port declares a default")[1],
         PropSpec::new("orientation", PropType::Enum(&["horizontal", "vertical"])),
         PropSpec::new("wrap", PropType::Bool),
         PropSpec::new("loop", PropType::Bool),

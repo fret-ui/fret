@@ -894,7 +894,8 @@ fn dirty_bindings_wait_behind_hidden_ancestors_and_closed_layers() {
         tree.append_child(parent, child).unwrap();
     }
     let layer = Layer::new(overlay, LayerKind::Popover);
-    tree.open_layer(root, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+        .unwrap();
     assert!(tree.close_layer(overlay));
     for node in [panel_text, overlay_text] {
         store.replace_bindings(&tree, node, [("value".into(), path, None)]);
@@ -908,7 +909,8 @@ fn dirty_bindings_wait_behind_hidden_ancestors_and_closed_layers() {
         assert_eq!(tree.kind(node), Some(&NodeKind::Text("stale".into())));
     }
     tree.append_child(root, panel).unwrap();
-    tree.open_layer(root, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+        .unwrap();
     tree.clear_dirty();
     let stats = store.flush(&mut tree);
     assert_eq!((stats.bindings_evaluated, stats.bindings_patched), (2, 2));

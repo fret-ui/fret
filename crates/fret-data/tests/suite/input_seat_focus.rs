@@ -191,8 +191,11 @@ fn source_and_abi_v1_focus_policies_install_real_focus_scopes() {
         assert_eq!(tree.navigation_scope(memory_last), memory);
         assert!(tree.set_focus_in(root, memory_last));
         assert!(tree.set_focus_in(root, after));
-        tree.open_layer(root, Layer::new(memory, LayerKind::Modal))
-            .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root,
+            Layer::new(memory, LayerKind::Modal),
+        ))
+        .unwrap();
         assert_eq!(tree.focused(), Some(memory_last));
         assert!(tree.close_layer(memory));
         assert!(tree.set_focus_in(root, second));

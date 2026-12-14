@@ -44,6 +44,11 @@ wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["CanvasRenderingContext2d", "HtmlCanvasElement", "ImageData", "Performance", "Window"] }
 wgpu = "30.0.2"
 
+[dev-dependencies]
+fret-core = { path = "../../crates/fret-core" }
+fret-data = { path = "../../crates/fret-data", default-features = false }
+serde = "1"
+
 # Keep dependency optimization aligned with the root workspace.
 [profile.dev]
 debug = "line-tables-only"

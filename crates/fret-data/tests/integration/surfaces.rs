@@ -1168,8 +1168,11 @@ fn laid_out_surfaces_snap_their_clip_edges_independently() {
 
     let (overlay, item) = add_surface(&mut tree, &mut text, 1.0);
     assert_ne!(tree.surface_mapping(overlay), two_mapping);
-    tree.open_layer(two, Layer::new(overlay, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        two,
+        Layer::new(overlay, LayerKind::Popover),
+    ))
+    .unwrap();
     assert_eq!(tree.surface_mapping(overlay), two_mapping);
     assert_eq!(tree.surface_mapping(item), two_mapping);
 }

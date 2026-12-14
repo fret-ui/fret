@@ -371,12 +371,12 @@ fn external_controls_receive_validated_semantic_requests_without_write_bindings(
     );
 
     let modal = spawn_box(&mut tree);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         number,
         Layer::new(modal, LayerKind::Modal).with(|layer| {
             layer.block_shortcuts = true;
         }),
-    )
+    ))
     .unwrap();
     assert_eq!(
         bridge.action(&mut tree, request(&bridge, number, Action::Increment, None)),

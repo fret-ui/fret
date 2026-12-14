@@ -554,11 +554,11 @@ fn retired_overlay_keeps_native_momentum_off_the_page_after_escape_or_click() {
                         .unwrap();
                 }
                 tree.set_click_action(popup, Some(ActionId(1)));
-                tree.open_layer(
+                tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
                     root,
                     Layer::new(popup, LayerKind::Popover)
                         .with(|layer| layer.dismiss_on_escape = true),
-                )
+                ))
                 .unwrap();
                 tree.layout(LayoutPass::new(ViewportMetrics::new([120.0, 100.0])));
                 let rect = tree.visual_bounds(popup).unwrap();
@@ -655,10 +655,10 @@ fn retired_overlay_keeps_native_momentum_off_the_page_after_escape_or_click() {
     let popup = tree.spawn(NodeKind::Box, scroller(90.0, 60.0));
     tree.spawn_child(popup, NodeKind::Box, box_style(90.0, 180.0))
         .unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(popup, LayerKind::Popover).with(|layer| layer.dismiss_on_blur = true),
-    )
+    ))
     .unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([120.0, 100.0])));
     let rect = tree.visual_bounds(popup).unwrap();
@@ -804,13 +804,11 @@ fn fractional_wheel_tail_records_a_panel_modal_with_no_backdrop_hit_node() {
     let host = tree
         .capture_portal_host(root, panel, PortalClip::Surface, PortalModal::Local)
         .unwrap();
-    tree.open_portal(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::portal_panel(
         host,
         Layer::new(modal, LayerKind::Modal),
-        None,
-        None,
-        SeatId::PRIMARY,
-    )
+        tree.capture_presentation_seat(SeatId::PRIMARY),
+    ))
     .unwrap();
     tree.layout(
         LayoutPass::new(ViewportMetrics::new([240.0, 200.0])).for_root(root, RootSizing::Surface),

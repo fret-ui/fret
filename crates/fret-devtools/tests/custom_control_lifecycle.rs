@@ -1,6 +1,7 @@
 use fret_core::{EditPhase, PointerButton, PointerId, UiTree, UiValue, input::PointerPhase};
 use fret_data::{
-    DataStore, parse_blueprint,
+    DataStore,
+    blueprint::parse_blueprint_with_tags,
     patch::{CustomTagSpec, MountDelta, MountOptions, MountedBlueprint, patch_blueprint},
 };
 
@@ -43,7 +44,7 @@ fn mounted_scene() -> (Scene, DataStore, MountedBlueprint) {
     let path = store.path("key_time");
     assert!(store.set(path, START.into()));
     let timeline = Timeline::new(&tree, path, START);
-    let mount = parse_blueprint(SOURCE)
+    let mount = parse_blueprint_with_tags(SOURCE, &[TAG])
         .unwrap()
         .compile(&[TAG])
         .unwrap()
@@ -102,7 +103,7 @@ fn mount_reload_preserves_navigation_capture_and_the_live_undo_transaction() {
         &mut scene.tree,
         &mut store,
         &mut mount,
-        parse_blueprint(&revised).unwrap(),
+        parse_blueprint_with_tags(&revised, &[TAG]).unwrap(),
     )
     .unwrap();
     let delta = mount.take_delta(&mut store);

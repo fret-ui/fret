@@ -471,8 +471,11 @@ fn a_modal_or_active_ime_cancels_the_waiting_shortcut_without_firing_it() {
     };
     assert!(prefix(&mut tree).consumed);
     let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(surface, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
     assert!(tree.pending_key_chord().is_none());
     let _ = prefix(&mut tree);
     assert!(tree.pending_key_chord().is_none());
@@ -549,14 +552,20 @@ fn unrelated_overlays_leave_the_prefix_in_its_own_surface() {
         )]
     ));
     let tooltip = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(surface, Layer::new(tooltip, LayerKind::Tooltip))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        Layer::new(tooltip, LayerKind::Tooltip),
+    ))
+    .unwrap();
     assert!(key(&mut tree, surface, KeyCode::Function(2)).consumed);
     assert!(tree.close_layer(tooltip));
     let other_surface = tree.spawn(NodeKind::Box, NodeStyle::default());
     let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(other_surface, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        other_surface,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
     assert_eq!(tree.pending_key_chord().unwrap().surface, surface);
     assert!(key(&mut tree, surface, KeyCode::Function(3)).consumed);
     assert_eq!(action_ids(&mut tree), [action]);

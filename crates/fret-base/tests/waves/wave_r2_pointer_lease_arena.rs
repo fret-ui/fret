@@ -775,7 +775,7 @@ fn descendant_hover_lock_parks_the_parent_until_the_lock_clears() {
     let root = scene.root();
     scene
         .tree
-        .open_layer(
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             Layer::new(child, LayerKind::Popover).with(|layer| {
                 layer.anchor = Some(anchor);
@@ -785,7 +785,7 @@ fn descendant_hover_lock_parks_the_parent_until_the_lock_clears() {
                     ..Default::default()
                 });
             }),
-        )
+        ))
         .unwrap();
     scene.layout();
     scene.hover(DEFAULT, "child-panel");

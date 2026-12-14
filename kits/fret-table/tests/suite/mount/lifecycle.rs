@@ -143,7 +143,7 @@ fn reactive_configuration_and_hot_reload_keep_keyed_state_and_clean_retagged_nod
     assert_eq!(through_clip(&ui.tree, cell), Some(row));
 
     let bad_source = SOURCE.replace("row_height: row_height", "row_height: missing_height");
-    let err = parse_blueprint(&bad_source).unwrap_err();
+    let err = fret_data::blueprint::parse_blueprint_with_tags(&bad_source, &[fret_table::DATA_TABLE_TAG]).unwrap_err();
     assert!(err.message.contains("missing_height"));
     assert_eq!(ui.mounted.tag(ui.id), Some("data_table"));
     ui.reload(&SOURCE.replace("row_height: row_height, ", ""));

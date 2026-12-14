@@ -2164,6 +2164,9 @@ impl<A: HostApp> Driver<A> {
         );
         let intercepted = match intercepted {
             Ok(Some(intercepted)) => intercepted,
+            Ok(None) if matches!(sample.event, InputEvent::KeyUp { .. }) => {
+                return self.cleanup_input(id, (target, surface), sample, stamp, fence.as_ref());
+            }
             Ok(None) => {
                 if ui.tree.has_dirty_visuals() {
                     window.request_redraw();
@@ -2190,7 +2193,7 @@ impl<A: HostApp> Driver<A> {
         ) && intercept_skips_input(&event, intercepted)
         {
             if let Some(fence) = &fence {
-                cancel_intercepted_key_release(ui, &event, fence.seat.seat);
+                cancel_intercepted_key_release(ui, &event, fence.seat, device);
             }
             cancel_intercepted_key_chord(ui, &event);
             if let Some(lock) = ui.tree.take_pointer_lock_request() {
@@ -2459,7 +2462,7 @@ impl<A: HostApp> Driver<A> {
     }
 
     pub(super) fn blur_dock_pane(&mut self, event_loop: &dyn ActiveEventLoop, surface: SurfaceId) {
-        let Some((ui, _)) = self.session.surfaces.get(&surface) else {
+        let Some((ui, _)) = self.session.surfaces.get_mut(&surface) else {
             return;
         };
         let event = if ui.active_touches.is_empty() {
@@ -2467,6 +2470,8 @@ impl<A: HostApp> Driver<A> {
         } else {
             // Fret's window blur retires pointer capture. Defer it until the pane's
             // contacts finish, while ending its native composition immediately.
+            ui.controls
+                .retire_keyboard_interactions(&mut ui.tree, ui.root);
             InputEvent::ImePreedit {
                 text: String::new().into(),
                 selection_utf16: None,

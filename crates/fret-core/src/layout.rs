@@ -4063,11 +4063,11 @@ mod tests {
         let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
         for _ in 0..100 {
             let root = tree.spawn(NodeKind::Box, NodeStyle::default());
-            tree.open_layer(
+            tree.open_presentation(crate::behaviors::OpenPresentation::surface(
                 surface,
                 Layer::new(root, LayerKind::Persistent)
                     .with(|layer| layer.placement_target = Some(PlacementTarget::ViewportCenter)),
-            )
+            ))
             .unwrap();
         }
         let pass = || LayoutPass::new(ViewportMetrics::new([240.0, 180.0]));
@@ -4217,12 +4217,15 @@ mod tests {
         let registration = tree
             .register_domain_hit(host, panel, 1_i64.into(), 1, Rect::new(9.0, 5.0, 7.0, 3.0))
             .unwrap();
-        tree.open_portal(
-            host,
-            Layer::new(popup, LayerKind::Persistent),
-            None,
-            Some(&registration.hit()),
-            SeatId::PRIMARY,
+        tree.open_presentation(
+            crate::behaviors::OpenPresentation::portal_panel(
+                host,
+                Layer::new(popup, LayerKind::Persistent),
+                tree.capture_presentation_seat(SeatId::PRIMARY),
+            )
+            .with_source(crate::behaviors::PresentationSource::DomainHit(
+                &registration.hit(),
+            )),
         )
         .unwrap();
         tree.layout(LayoutPass::new(metrics));
@@ -4507,14 +4510,14 @@ mod tests {
             })
             .unwrap();
         let popup = tree.spawn(NodeKind::Box, NodeStyle::default());
-        tree.open_layer(
+        tree.open_presentation(crate::behaviors::OpenPresentation::surface(
             root,
             Layer::new(popup, LayerKind::Popover).with(|layer| {
                 layer.anchor = Some(anchor);
                 layer.placement = Some(Placement::default());
                 layer.placement_size = PlacementSize::MATCH_ANCHOR_WIDTH;
             }),
-        )
+        ))
         .unwrap();
         let metrics = ViewportMetrics::new([160.0, 80.0]);
         tree.layout(LayoutPass::new(metrics));

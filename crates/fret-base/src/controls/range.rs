@@ -111,8 +111,12 @@ pub(crate) const SLIDER: ControlSpec = ControlSpec {
     metadata: crate::spec::TagMetadata::RESETTABLE,
     schema_parts: &schema_parts(SLIDER_PARTS),
     properties: &[
-        SLIDER_VALUE.value_properties()[0],
-        SLIDER_VALUE.value_properties()[1],
+        SLIDER_VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[0],
+        SLIDER_VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[1],
         PropSpec::new("min", PropType::Scalar),
         PropSpec::new("max", PropType::Scalar),
         PropSpec::new("minimum", PropType::Scalar),
@@ -151,8 +155,12 @@ pub(crate) const SPLIT_PANE: ControlSpec = ControlSpec {
     metadata: crate::spec::TagMetadata::EMPTY,
     schema_parts: &schema_parts(SPLIT_PARTS),
     properties: &[
-        NUMBER_VALUE.value_properties()[0],
-        NUMBER_VALUE.value_properties()[1],
+        NUMBER_VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[0],
+        NUMBER_VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[1],
         ORIENTATION,
         STEP,
         PropSpec::new("min-first", PropType::Scalar),
@@ -190,8 +198,12 @@ pub(crate) const SCROLL_BAR: ControlSpec = ControlSpec {
     metadata: crate::spec::TagMetadata::EMPTY,
     schema_parts: &schema_parts(SCROLL_PARTS),
     properties: &[
-        NUMBER_VALUE.value_properties()[0],
-        NUMBER_VALUE.value_properties()[1],
+        NUMBER_VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[0],
+        NUMBER_VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[1],
         ORIENTATION,
         STEP,
         MIN_THUMB,

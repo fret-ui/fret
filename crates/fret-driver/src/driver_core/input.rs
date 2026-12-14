@@ -45,7 +45,10 @@ pub fn dispatch_cleanup(
         scroll,
         pointer: (device, press),
     } = input;
-    let device = device.unwrap_or_default();
+    let device = press
+        .map(|press| press.device)
+        .or(device)
+        .unwrap_or_default();
     let context = tree.input_context(root, event, device, None);
     if seat.seat != context.seat || !tree.is_seat_stamp_live(seat) {
         return InputResponse {
@@ -54,21 +57,31 @@ pub fn dispatch_cleanup(
         };
     }
     if let InputEvent::KeyUp { stroke } = event {
-        controls.cancel_intercepted_key_release_for_seat(tree, root, seat.seat, stroke);
+        controls.cancel_intercepted_key_release_for_device(tree, root, seat, device, stroke);
         return InputResponse {
             consumed: true,
             ..Default::default()
         };
     }
+    if matches!(event, InputEvent::WindowFocus(false)) {
+        controls.retire_surface_input_captures(tree, root, false);
+    }
     // Native touch IDs belong to one contact. The stamped release can end a
     // contact that a controller consumed before Core saw its PointerDown.
-    let ends_native_touch = event.pointer_id().is_some_and(|id| {
-        matches!(id, PointerId::Touch(_))
-            && press.is_some_and(|press| press.device == device && press.pointer == id)
-    }) && matches!(
-        event,
-        InputEvent::PointerUp { .. } | InputEvent::PointerCancel { .. }
-    );
+    let released_press = press.filter(|press| {
+        press.device == device
+            && match event {
+                InputEvent::PointerUp { id, button, .. } => {
+                    press.pointer == *id && press.button == *button
+                }
+                InputEvent::PointerCancel { id } => press.pointer == *id,
+                _ => false,
+            }
+    });
+    let ends_native_touch =
+        released_press.is_some_and(|press| matches!(press.pointer, PointerId::Touch(_)));
+    let captured = released_press
+        .is_some_and(|press| controls.cancel_captured_pointer_for_cleanup(tree, root, press));
     let before = controls.capture_input_with_sequence(tree, event, origin, (Some(device), press));
     let mut response = if let Some(scroll) = scroll {
         tree.dispatch_scroll_sample_with_options(
@@ -95,6 +108,7 @@ pub fn dispatch_cleanup(
     if !response.suppressed {
         controls.route_host_input(tree, store, root, event, before, &mut response);
     }
+    response.consumed |= captured;
     response
 }
 
@@ -399,7 +413,7 @@ export component Main() {
             button,
             sequence: PhysicalSequenceId(11),
         };
-        let pointer = (Some(FIRST_MOUSE), Some(press));
+        let pointer = (Some(InputDeviceId::DEFAULT), Some(press));
         assert!(
             send(
                 &mut tree,
@@ -432,5 +446,90 @@ export component Main() {
         );
         assert!(response.suppressed, "Core must not own the consumed press");
         assert!(active_touches.is_empty());
+        assert!(
+            response.consumed,
+            "cleanup must retire the control-owned press"
+        );
+        let response = send(
+            &mut tree,
+            &mut store,
+            &mut controls,
+            &mut active_touches,
+            &InputEvent::PointerUp { id, button, point },
+            pointer,
+        );
+        assert!(
+            response.suppressed,
+            "the consumed release must not be retained after cleanup"
+        );
+
+        assert!(tree.set_focus_for_seat(mount.root(), PLAYER, trigger));
+        assert!(
+            send(
+                &mut tree,
+                &mut store,
+                &mut controls,
+                &mut active_touches,
+                &confirm,
+                (None, None)
+            )
+            .consumed
+        );
+        let press = PointerSequenceKey {
+            sequence: PhysicalSequenceId(12),
+            ..press
+        };
+        let pointer = (Some(InputDeviceId::DEFAULT), Some(press));
+        assert!(
+            send(
+                &mut tree,
+                &mut store,
+                &mut controls,
+                &mut active_touches,
+                &InputEvent::PointerDown { id, button, point },
+                pointer
+            )
+            .consumed
+        );
+        let blur = InputEvent::WindowFocus(false);
+        let seat = tree.seat_stamp(tree.seat_for_input(&blur, InputDeviceId::DEFAULT));
+        dispatch_cleanup(
+            InputTarget {
+                tree: &mut tree,
+                store: &mut store,
+                controls: &mut controls,
+                root: mount.root(),
+                active_touches: &mut active_touches,
+            },
+            DriverInput {
+                event: &blur,
+                origin: InputOrigin::Real,
+                scroll: None,
+                pointer: (None, None),
+            },
+            seat,
+        );
+        assert!(!tree.window_has_focus(mount.root()));
+        assert!(active_touches.is_empty());
+        send(
+            &mut tree,
+            &mut store,
+            &mut controls,
+            &mut active_touches,
+            &InputEvent::WindowFocus(true),
+            (None, None),
+        );
+        let stale = send(
+            &mut tree,
+            &mut store,
+            &mut controls,
+            &mut active_touches,
+            &InputEvent::PointerUp { id, button, point },
+            pointer,
+        );
+        assert!(
+            stale.suppressed,
+            "blur must retire captured presses before refocus"
+        );
     }
 }

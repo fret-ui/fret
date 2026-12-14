@@ -50,8 +50,11 @@ fn named_exit_tracks_finish_together_at_the_last_timeline() {
         popup,
         &[(fret_core::EventKind::AnimationEnd, ActionId(123))],
     );
-    tree.open_layer(root, Layer::new(popup, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(popup, LayerKind::Popover),
+    ))
+    .unwrap();
     tree.layout(pass(root));
     assert!(tree.retire_layer(popup));
     let _ = tree.tick_animations(0.05);
@@ -119,8 +122,16 @@ fn parent_exit_retires_a_mixed_layer_chain_and_keeps_its_exit_paint() {
                 layer.parent_layer = Some(select);
                 layer.anchor = Some(option);
             });
-            tree.open_layer(surface, modal_layer).unwrap();
-            tree.open_layer(surface, select_layer).unwrap();
+            tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                surface,
+                modal_layer,
+            ))
+            .unwrap();
+            tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                surface,
+                select_layer,
+            ))
+            .unwrap();
             tree.layout(pass(surface));
             let host = host(&tree, surface, surface);
             let open_tip = |tree: &mut UiTree| {
@@ -174,7 +185,11 @@ fn parent_exit_retires_a_mixed_layer_chain_and_keeps_its_exit_paint() {
                     assert!(!tree.animation_running(id));
                     assert!(tree.exit_snapshot_bounds(id).is_none());
                 }
-                tree.open_layer(surface, select_layer).unwrap();
+                tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+                    surface,
+                    select_layer,
+                ))
+                .unwrap();
                 let reopened_tip = open_tip(&mut tree);
                 assert_ne!(reopened_tip, tip_opening);
                 let _ = tree.tick_animations(0.40);
@@ -516,7 +531,8 @@ fn reversing_exit_retains_each_seats_original_command_route_and_queued_opener() 
         &queued
     ));
     assert!(tree.close_presentation(reopened));
-    tree.open_layer(root, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+        .unwrap();
     assert_eq!(
         tree.layer_command_context(popup, seats[0])
             .unwrap()

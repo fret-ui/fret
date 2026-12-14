@@ -425,20 +425,8 @@ impl PlacementPipeline {
         Ok(self)
     }
 
-    /// Adapts independent physical flip, slide, and resize bits without changing their priorities.
-    pub fn from_legacy_placement(
-        placement: Placement,
-        size: PlacementSize,
-        anchored: bool,
-    ) -> Self {
-        Self::from_placement(placement, size, anchored)
-    }
-
-    pub(super) fn from_placement(
-        placement: Placement,
-        size: PlacementSize,
-        anchored: bool,
-    ) -> Self {
+    /// Builds a pipeline from physical placement and its independent axis adjustments.
+    pub fn from_placement(placement: Placement, size: PlacementSize, anchored: bool) -> Self {
         let mut stages = Stage::EXPLICIT_REFERENCE_CLIP;
         stages.set(Stage::REFERENCE_ORIGIN, !anchored);
         stages.set(Stage::PHYSICAL_SIDE, placement.side.axis() == 0);

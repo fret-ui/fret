@@ -1023,8 +1023,12 @@ fn anchored_portal_uses_all_eight_viewport_placements_and_hit_order() {
     let host = tree
         .capture_portal_host(surface, panel, PortalClip::Surface, PortalModal::Local)
         .unwrap();
-    tree.open_portal_overlay(host, Layer::new(overlay, LayerKind::Persistent), None)
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::portal_overlay(
+        host,
+        Layer::new(overlay, LayerKind::Persistent),
+        tree.capture_presentation_seat(fret_core::SeatId::PRIMARY),
+    ))
+    .unwrap();
     for (placement, [x, y]) in [
         (TopStart, [90., 48.]),
         (Top, [95., 48.]),
@@ -1176,8 +1180,12 @@ fn anchored_portal_has_twelve_logical_placements_in_both_direction_islands() {
         let host = tree
             .capture_portal_host(surface, panel, PortalClip::Surface, PortalModal::Local)
             .unwrap();
-        tree.open_portal_overlay(host, Layer::new(overlay, LayerKind::Persistent), None)
-            .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::portal_overlay(
+            host,
+            Layer::new(overlay, LayerKind::Persistent),
+            tree.capture_presentation_seat(fret_core::SeatId::PRIMARY),
+        ))
+        .unwrap();
         for (logical, ltr, rtl_origin, sides, align, align_attr) in cases {
             let [x, y] = if rtl { rtl_origin } else { ltr };
             let side = sides[usize::from(rtl)];
@@ -1240,13 +1248,13 @@ fn virtual_caret_layers_use_popup_direction_without_a_live_anchor() {
         NodeKind::Box,
         fixed(20., 12.).with(|style| style.direction = LayoutDirection::Rtl),
     );
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         Layer::new(popup, LayerKind::Popover).with(|layer| {
             layer.placement_target = Some(PlacementTarget::Rect(caret));
             layer.placement = Some(Placement::default());
         }),
-    )
+    ))
     .unwrap();
     tree.layout(pass(200., 160.));
     let placed = tree.layer_placement(popup).unwrap();
@@ -1294,7 +1302,7 @@ fn floating_legacy_resize_caps_local_layout_in_a_scaled_portal() {
             AnchorPlacement::BottomStart,
         );
         spec.measurement = measurement;
-        spec.policy.pipeline = PlacementPipeline::from_legacy_placement(
+        spec.policy.pipeline = PlacementPipeline::from_placement(
             Placement {
                 adjustments: PlacementAdjustments::RESIZE_X,
                 ..Placement::default()
@@ -2114,13 +2122,13 @@ fn clean_layout_skips_the_dependents_of_a_detached_retained_layer() {
     let grandchild = child(&mut tree, dependent, fixed(7., 5.));
     let other = child(&mut tree, surface, fixed(24., 10.));
     for (root, target) in [(upstream, anchor), (dependent, upstream)] {
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             Layer::new(root, LayerKind::Persistent).with(|layer| {
                 layer.placement_target = Some(PlacementTarget::Anchor(target));
                 layer.placement_size = PlacementSize::MATCH_ANCHOR_WIDTH;
             }),
-        )
+        ))
         .unwrap();
     }
     let viewport = ViewportMetrics::new([240., 180.]);
@@ -2164,8 +2172,15 @@ fn portal_mirrors_logical_alignment_and_flips_or_clamps_once() {
         flip: true,
         clamp_to_viewport: true,
     };
-    tree.open_portal_overlay(host, Layer::new(overlay, LayerKind::Persistent), Some(spec))
-        .unwrap();
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_overlay(
+            host,
+            Layer::new(overlay, LayerKind::Persistent),
+            tree.capture_presentation_seat(fret_core::SeatId::PRIMARY),
+        )
+        .with_floating(fret_core::behaviors::FloatingSpec::from_anchor(spec)),
+    )
+    .unwrap();
     tree.layout(pass(200., 160.));
     assert_eq!(
         tree.visual_bounds(overlay),
@@ -2219,16 +2234,21 @@ fn portal_position_follows_anchor_transforms_and_retires_with_the_anchor() {
     let host = tree
         .capture_portal_host(surface, panel, PortalClip::Surface, PortalModal::Local)
         .unwrap();
-    tree.open_portal_overlay(
-        host,
-        Layer::new(overlay, LayerKind::Persistent),
-        Some(AnchorPlacementSpec {
-            target: anchor,
-            placement: AnchorPlacement::Bottom,
-            offset: [0.; 2],
-            flip: false,
-            clamp_to_viewport: false,
-        }),
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_overlay(
+            host,
+            Layer::new(overlay, LayerKind::Persistent),
+            tree.capture_presentation_seat(fret_core::SeatId::PRIMARY),
+        )
+        .with_floating(fret_core::behaviors::FloatingSpec::from_anchor(
+            AnchorPlacementSpec {
+                target: anchor,
+                placement: AnchorPlacement::Bottom,
+                offset: [0.; 2],
+                flip: false,
+                clamp_to_viewport: false,
+            },
+        )),
     )
     .unwrap();
     tree.layout(pass(200., 160.));
@@ -2264,16 +2284,21 @@ fn unprojectable_anchor_hides_a_portal_until_the_anchor_returns() {
     let host = tree
         .capture_portal_host(surface, panel, PortalClip::Surface, PortalModal::Local)
         .unwrap();
-    tree.open_portal_overlay(
-        host,
-        Layer::new(overlay, LayerKind::Persistent),
-        Some(AnchorPlacementSpec {
-            target: anchor,
-            placement: AnchorPlacement::Bottom,
-            offset: [0.; 2],
-            flip: false,
-            clamp_to_viewport: false,
-        }),
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_overlay(
+            host,
+            Layer::new(overlay, LayerKind::Persistent),
+            tree.capture_presentation_seat(fret_core::SeatId::PRIMARY),
+        )
+        .with_floating(fret_core::behaviors::FloatingSpec::from_anchor(
+            AnchorPlacementSpec {
+                target: anchor,
+                placement: AnchorPlacement::Bottom,
+                offset: [0.; 2],
+                flip: false,
+                clamp_to_viewport: false,
+            },
+        )),
     )
     .unwrap();
     let mut list = DrawList::new();
@@ -2345,16 +2370,21 @@ fn projective_portal_clamp_contains_the_reprojected_overlay() {
     let host = tree
         .capture_portal_host(surface, panel, PortalClip::Surface, PortalModal::Local)
         .unwrap();
-    tree.open_portal_overlay(
-        host,
-        Layer::new(overlay, LayerKind::Persistent),
-        Some(AnchorPlacementSpec {
-            target: anchor,
-            placement: AnchorPlacement::End,
-            offset: [0.; 2],
-            flip: false,
-            clamp_to_viewport: true,
-        }),
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_overlay(
+            host,
+            Layer::new(overlay, LayerKind::Persistent),
+            tree.capture_presentation_seat(fret_core::SeatId::PRIMARY),
+        )
+        .with_floating(fret_core::behaviors::FloatingSpec::from_anchor(
+            AnchorPlacementSpec {
+                target: anchor,
+                placement: AnchorPlacement::End,
+                offset: [0.; 2],
+                flip: false,
+                clamp_to_viewport: true,
+            },
+        )),
     )
     .unwrap();
     tree.layout(pass(200., 160.));
@@ -2425,8 +2455,15 @@ fn rotated_perspective_portal_clamps_to_a_feasible_origin_and_keeps_its_local_pi
         flip: false,
         clamp_to_viewport: false,
     };
-    tree.open_portal_overlay(host, Layer::new(overlay, LayerKind::Persistent), Some(spec))
-        .unwrap();
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_overlay(
+            host,
+            Layer::new(overlay, LayerKind::Persistent),
+            tree.capture_presentation_seat(fret_core::SeatId::PRIMARY),
+        )
+        .with_floating(fret_core::behaviors::FloatingSpec::from_anchor(spec)),
+    )
+    .unwrap();
     tree.layout(pass(200., 160.));
     let close = |actual: f32, expected: f32| {
         assert!((actual - expected).abs() < 0.002, "{actual} != {expected}")
@@ -2754,16 +2791,21 @@ fn stable_layout_reuses_warmed_storage_without_allocating() {
     let host = tree
         .capture_portal_host(surface, panel, PortalClip::Surface, PortalModal::Local)
         .unwrap();
-    tree.open_portal_overlay(
-        host,
-        Layer::new(overlay, LayerKind::Persistent),
-        Some(AnchorPlacementSpec {
-            target: anchor,
-            placement: AnchorPlacement::Bottom,
-            offset: [0.; 2],
-            flip: true,
-            clamp_to_viewport: true,
-        }),
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_overlay(
+            host,
+            Layer::new(overlay, LayerKind::Persistent),
+            tree.capture_presentation_seat(fret_core::SeatId::PRIMARY),
+        )
+        .with_floating(fret_core::behaviors::FloatingSpec::from_anchor(
+            AnchorPlacementSpec {
+                target: anchor,
+                placement: AnchorPlacement::Bottom,
+                offset: [0.; 2],
+                flip: true,
+                clamp_to_viewport: true,
+            },
+        )),
     )
     .unwrap();
     tree.layout(pass(200., 160.));

@@ -140,7 +140,10 @@ fn devtools_pick_is_clickable_above_a_modal() {
         .spawn_child(ui.root, NodeKind::Box, NodeStyle::default())
         .unwrap();
     ui.tree
-        .open_layer(ui.root, Layer::new(modal, LayerKind::Modal))
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            ui.root,
+            Layer::new(modal, LayerKind::Modal),
+        ))
         .unwrap();
     let f12 = InputEvent::KeyDown {
         stroke: KeyStroke::logical(KeyCode::Function(12), Default::default()),

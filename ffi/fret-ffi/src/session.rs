@@ -5,7 +5,7 @@ use fret_base::{
 };
 use fret_core::{
     ChangeReason, Direction, FrameClockSample, InputEvent, NodeEligibility, NodeId, NodeKind,
-    NodeStyle, OccupantId, UiAction, UiTree,
+    NodeStyle, OccupantId, SeatId, UiAction, UiTree,
     input::DispatchOptions,
     layout::ViewportMetrics,
     paint::PaintCache,
@@ -62,6 +62,7 @@ pub(crate) struct AppAsset<'a> {
     pub(crate) host_schema_hash: [u8; 16],
     pub(crate) externs: &'a [&'a str],
     pub(crate) actions: &'a [&'a str],
+    pub(crate) input_roles: &'a [(&'a str, SeatId)],
 }
 
 struct App {
@@ -526,6 +527,7 @@ impl Session {
             host_schema_hash,
             externs,
             actions,
+            input_roles,
         } = asset;
         let profile = MountProfile {
             max_app_bundle_bytes: self.max_asset as u32,
@@ -555,6 +557,17 @@ impl Session {
             .collect();
         extern_paths.sort_unstable();
         extern_paths.dedup();
+        let mut role_names = BTreeSet::new();
+        if input_roles
+            .iter()
+            .any(|(name, _)| !fret_data::patch::valid_input_role(name) || !role_names.insert(*name))
+        {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        let input_roles: Vec<_> = input_roles
+            .iter()
+            .map(|&(name, seat)| (name.into(), seat))
+            .collect();
         let mount = bundle
             .mount(
                 if entry.is_empty() { "Main" } else { entry },
@@ -563,6 +576,7 @@ impl Session {
                 BundleMountOptions {
                     extern_paths: &extern_paths,
                     actions,
+                    input_roles: &input_roles,
                     tags: CONTROL_TAGS,
                     host_schema_hash: Some(host_schema_hash),
                     environment: Some(self.size.environment()),
@@ -1425,6 +1439,7 @@ export component Main() {
                 host_schema_hash: output.abi_snapshot.unwrap().host_schema_hash,
                 externs: &[],
                 actions: &["measured"],
+                input_roles: &[],
             })
             .unwrap();
         let ui = &mut session.ui;

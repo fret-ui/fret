@@ -291,7 +291,11 @@ fn legacy_pending_updates_publish_only_final_placement_metrics() {
             PlacementTarget::Rect(Rect::new(x, y, 30.0, 10.0)),
         )
     };
-    tree.open_layer(root, layer(20.0, 20.0)).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        layer(20.0, 20.0),
+    ))
+    .unwrap();
     tree.layout(full_pass());
     let before = tree.layer_placement(popup).unwrap();
     let revision = tree.placement_metrics_revision();
@@ -356,10 +360,10 @@ fn clean_pass_with_a_hundred_positioned_surface_layers_allocates_and_solves_noth
             10.0 + (index % 10) as f32 * 16.0,
             10.0 + (index / 10) as f32 * 14.0,
         ];
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             positioned_layer(popup, LayerKind::Persistent, PlacementTarget::Point(point)),
-        )
+        ))
         .unwrap();
         (popup, Rect::new(point[0], point[1], 10.0, 6.0))
     });
@@ -460,10 +464,15 @@ fn declarative_portal_solves_once_and_transform_frames_publish_metrics_once() {
     .unwrap();
     request.floating = Some(spec);
     tree.open_presentation(request).unwrap();
-    tree.open_portal_overlay(
-        host,
-        Layer::new(short, LayerKind::Persistent),
-        Some(anchor_spec(anchor, AnchorPlacement::BottomStart)),
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_overlay(
+            host,
+            Layer::new(short, LayerKind::Persistent),
+            tree.capture_presentation_seat(fret_core::SeatId::PRIMARY),
+        )
+        .with_floating(fret_core::behaviors::FloatingSpec::from_anchor(
+            anchor_spec(anchor, AnchorPlacement::BottomStart),
+        )),
     )
     .unwrap();
     assert_eq!(tree.placement_status(tall), Some(PlacementStatus::Pending));
@@ -594,10 +603,15 @@ fn warmed_scoped_placement_is_allocation_free_with_many_roots_and_deep_transform
     let anchor = child(&mut tree, branch, [10.0, 20.0, 24.0, 10.0]);
     let portal = child(&mut tree, surface, [0.0, 0.0, 10.0, 6.0]);
     let host = host(&tree, surface, surface);
-    tree.open_portal_overlay(
-        host,
-        Layer::new(portal, LayerKind::Persistent),
-        Some(anchor_spec(anchor, AnchorPlacement::BottomStart)),
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_overlay(
+            host,
+            Layer::new(portal, LayerKind::Persistent),
+            tree.capture_presentation_seat(fret_core::SeatId::PRIMARY),
+        )
+        .with_floating(fret_core::behaviors::FloatingSpec::from_anchor(
+            anchor_spec(anchor, AnchorPlacement::BottomStart),
+        )),
     )
     .unwrap();
     let virtual_root = child(&mut tree, surface, [0.0, 0.0, 9.0, 5.0]);

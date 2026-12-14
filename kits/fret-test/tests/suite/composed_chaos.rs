@@ -406,11 +406,12 @@ enum Mutation {
 
 fn row_menu_retires_on_mutation(collection: Collection, mutation: Mutation) {
     let source = collection.source();
+    let tags = [CONTROL_TAGS, &[DATA_TABLE_TAG]].concat();
     let mut ui = FretTester::mount_with_options(
-        parse_blueprint(&source).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(&source, &tags).unwrap(),
         "Main",
         SIZE,
-        &[CONTROL_TAGS, &[DATA_TABLE_TAG]].concat(),
+        &tags,
         DataStore::new(),
         MountOptions {
             track_changes: true,
@@ -495,7 +496,10 @@ fn row_menu_retires_on_mutation(collection: Collection, mutation: Mutation) {
                 .replace("key: \"rows\"", "key: \"replacement-rows\"");
             let replacement =
                 format!("{replacement}\ncomponent ReplacementRows() {{ {definition} }}");
-            ui.reload(parse_blueprint(&replacement).unwrap()).unwrap();
+            ui.reload(
+                fret_data::blueprint::parse_blueprint_with_tags(&replacement, &tags).unwrap(),
+            )
+            .unwrap();
             ui.pump_with_mount_deltas(Duration::ZERO, |tree, store, mount, delta| {
                 tables.apply_delta(tree, store, Some(mount), delta, |_, _| {});
             })

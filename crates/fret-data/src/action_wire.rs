@@ -497,7 +497,9 @@ impl TypeHashes<'_> {
         if let Some(hash) = self.hashes.get(&id) {
             return *hash;
         }
-        let ty = self.graph.get_type(id).expect("linked type");
+        let Some(ty) = self.graph.get_type(id) else {
+            return SchemaHash::tagged("unlinked").0;
+        };
         let hash = match ty {
             Type::Value => SchemaHash::tagged("value"),
             Type::RowKey => SchemaHash::tagged("row-key"),
@@ -563,7 +565,9 @@ impl TypeHashes<'_> {
     }
 
     fn nominal(&mut self, id: TypeId) -> SchemaHash {
-        let (name, members) = self.graph.nominal_type(id).expect("linked nominal type");
+        let Some((name, members)) = self.graph.nominal_type(id) else {
+            return SchemaHash::tagged("unlinked-nominal");
+        };
         let mut hash = SchemaHash::tagged("nominal");
         // Executable records can qualify a type or expand its generic arguments.
         // The wire uses its authored symbol and linked members in either form.
@@ -1032,11 +1036,14 @@ fn encode_value(
             if js_safe && !is_js_safe_int(*value) {
                 return Err(ActionWireError::UnsafeJsInteger);
             }
-            write!(output, "{value}").unwrap();
+            write!(output, "{value}").map_err(|_| ActionWireError::InvalidValue)?;
         }
-        UiValue::F64(value) if value.is_finite() => write!(output, "{value:e}").unwrap(),
+        UiValue::F64(value) if value.is_finite() => {
+            write!(output, "{value:e}").map_err(|_| ActionWireError::InvalidValue)?;
+        }
         UiValue::U64(value) if depth + 1 < MAX_WIRE_DEPTH => {
-            write!(output, "{{\"$u64\":\"{value}\"}}").unwrap();
+            write!(output, "{{\"$u64\":\"{value}\"}}")
+                .map_err(|_| ActionWireError::InvalidValue)?;
         }
         UiValue::Str(value) => quote(value, output),
         UiValue::Length(length)

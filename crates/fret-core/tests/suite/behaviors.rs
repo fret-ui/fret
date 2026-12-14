@@ -65,7 +65,10 @@ fn placed_layer_with_fade(iterations: AnimationIterations) -> (UiTree, NodeId, L
             ..Animation::default()
         })),
     );
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     (tree, surface, layer)
 }
 
@@ -171,7 +174,10 @@ fn closing_before_reopen_placement_discards_the_exit_sample() {
     let _ = tree.tick_animations(1.0);
     assert!(!tree.layers().contains(layer.root));
 
-    tree.open_layer(surface, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface, layer,
+    ))
+    .unwrap();
     place_fading_layer(&mut tree);
     assert_eq!(opacity(&tree, layer.root), 0.0);
 }
@@ -183,7 +189,10 @@ fn a_second_exit_starts_from_the_pending_or_live_entrance_sample() {
         place_fading_layer(&mut tree);
         let _ = tree.tick_animations(1.0);
         exit_halfway(&mut tree, layer.root);
-        tree.open_layer(surface, layer).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface, layer,
+        ))
+        .unwrap();
         let from = if after_layout {
             place_fading_layer(&mut tree);
             assert!(tree.tick_animations(0.25));
@@ -199,7 +208,10 @@ fn a_second_exit_starts_from_the_pending_or_live_entrance_sample() {
         let _ = tree.tick_animations(0.5);
         assert!(!tree.layers().contains(layer.root));
 
-        tree.open_layer(surface, layer).unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface, layer,
+        ))
+        .unwrap();
         place_fading_layer(&mut tree);
         assert_eq!(opacity(&tree, layer.root), 0.0);
     }
@@ -652,27 +664,27 @@ fn removing_ancestor_of_layer_restores_return_focus_and_modal_respects_inner_tra
     tree.append_child(owner, menu).unwrap();
     child(&mut tree, menu, Rect::new(0.0, 0.0, 10.0, 10.0));
     tree.set_focus(Some(opener));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(menu, LayerKind::Menu).with(|layer| {
             layer.dismiss_on_escape = true;
             layer.dismiss_on_backdrop = true;
             layer.dismiss_on_blur = true;
         }),
-    )
+    ))
     .unwrap();
     let _ = tree.remove_subtree(owner);
     assert_eq!(tree.focused(), Some(opener));
     let popover = tree.spawn(NodeKind::Box, NodeStyle::default());
     let option = child(&mut tree, popover, Rect::new(0.0, 0.0, 10.0, 10.0));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(popover, LayerKind::Popover).with(|layer| {
             layer.dismiss_on_escape = true;
             layer.dismiss_on_backdrop = true;
             layer.dismiss_on_blur = true;
         }),
-    )
+    ))
     .unwrap();
     tree.set_focus(Some(option));
     let _ = tree.remove_subtree(popover);
@@ -689,12 +701,12 @@ fn removing_ancestor_of_layer_restores_return_focus_and_modal_respects_inner_tra
             ..Default::default()
         }),
     );
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(modal, LayerKind::Modal).with(|layer| {
             layer.block_shortcuts = true;
         }),
-    )
+    ))
     .unwrap();
     assert_eq!(tree.focused(), Some(a));
     tree.set_focus(Some(b));
@@ -736,13 +748,13 @@ fn escape_dismisses_a_layer_with_a_synchronous_exit() {
             })),
         );
         assert!(tree.set_focus_in(surface, trigger));
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             Layer::new(layer, LayerKind::Popover).with(|layer| {
                 layer.dismiss_on_escape = true;
                 layer.initial_focus = Some(option);
             }),
-        )
+        ))
         .unwrap();
         assert_eq!(tree.focused(), Some(option));
         assert!(
@@ -968,8 +980,11 @@ fn resetting_anchors_restores_saved_focus_or_focuses_the_exposed_modal() {
     let popup = tree.spawn(NodeKind::Box, NodeStyle::default());
     let item = child(&mut tree, popup, Rect::new(0.0, 0.0, 20.0, 20.0));
     tree.set_focus(Some(opener));
-    tree.open_layer(root, layer(popup, LayerKind::Popover, Some(anchor)))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        layer(popup, LayerKind::Popover, Some(anchor)),
+    ))
+    .unwrap();
     tree.set_focus(Some(item));
     tree.reset_interactive_subtrees([anchor]);
     assert!(!tree.layers().contains(popup));
@@ -977,13 +992,19 @@ fn resetting_anchors_restores_saved_focus_or_focuses_the_exposed_modal() {
 
     let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
     let first = child(&mut tree, modal, Rect::new(0.0, 0.0, 20.0, 20.0));
-    tree.open_layer(root, layer(modal, LayerKind::Modal, None))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        layer(modal, LayerKind::Modal, None),
+    ))
+    .unwrap();
     assert_eq!(tree.focused(), Some(first));
     tree.set_focus(None);
     let empty_modal = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(root, layer(empty_modal, LayerKind::Modal, Some(anchor)))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        layer(empty_modal, LayerKind::Modal, Some(anchor)),
+    ))
+    .unwrap();
     assert_eq!(tree.focused(), Some(empty_modal));
     tree.reset_interactive_subtrees([anchor]);
     assert!(!tree.layers().contains(empty_modal));

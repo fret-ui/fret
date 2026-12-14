@@ -1,10 +1,5 @@
 //! Atomic publication, rollback checkpoints, and staged writes.
 
-#![cfg_attr(
-    not(test),
-    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
-)]
-
 use super::projections::refresh_row_indices;
 use super::*;
 

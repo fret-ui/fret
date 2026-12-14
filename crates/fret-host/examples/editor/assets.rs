@@ -55,6 +55,7 @@ impl AssetBrowser {
             "asset_tile.fret",
             &[("asset_tile.fret", source)],
             STUDIO_REGISTRY,
+            fret_base::CONTROL_TAGS,
         )?
         .compile(fret_base::CONTROL_TAGS)?;
         Ok(Self {

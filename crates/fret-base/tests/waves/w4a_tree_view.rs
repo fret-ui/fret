@@ -471,10 +471,10 @@ fn tree_projects_the_navigating_seat_and_discards_retired_cursors() {
     );
     scene
         .tree
-        .open_layer(
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             Layer::new(modal, LayerKind::Modal).with(|layer| layer.initial_focus = Some(modal)),
-        )
+        ))
         .unwrap();
     assert_eq!(scene.tree.focused_for_seat(second_seat), Some(modal));
     assert!(scene.tree.close_layer(modal));

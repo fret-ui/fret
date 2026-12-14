@@ -384,11 +384,17 @@ pub(super) fn intercept_skips_input(event: &InputEvent, intercepted: bool) -> bo
 pub(super) fn cancel_intercepted_key_release(
     ui: &mut HostedSurface,
     event: &InputEvent,
-    seat: fret_core::SeatId,
+    seat: fret_core::SeatStamp,
+    device: InputDeviceId,
 ) {
     if let InputEvent::KeyUp { stroke } = event {
-        ui.controls
-            .cancel_intercepted_key_release_for_seat(&mut ui.tree, ui.root, seat, stroke);
+        ui.controls.cancel_intercepted_key_release_for_device(
+            &mut ui.tree,
+            ui.root,
+            seat,
+            device,
+            stroke,
+        );
     }
 }
 
@@ -425,7 +431,7 @@ pub(super) fn surface_input_after_intercept(
 ) -> Option<InputResponse> {
     if intercept_skips_input(event, intercepted) {
         let seat = ui.tree.seat_for_input(event, InputDeviceId::DEFAULT);
-        cancel_intercepted_key_release(ui, event, seat);
+        cancel_intercepted_key_release(ui, event, ui.tree.seat_stamp(seat), InputDeviceId::DEFAULT);
         return None;
     }
     let mut response = surface_input_with_origin(ui, event, origin, clipboard);

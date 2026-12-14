@@ -75,7 +75,7 @@ fn reload_fixtures_match_compiler_output() {
             BINDINGS_RELOAD,
         ),
     ] {
-        let module = fret_data::parse_blueprint(&source)
+        let module = fret_data::blueprint::parse_blueprint_with_tags(&source, &[DIALOG])
             .unwrap()
             .compile(&[DIALOG])
             .unwrap();

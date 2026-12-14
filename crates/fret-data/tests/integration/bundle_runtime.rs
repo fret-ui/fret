@@ -1178,8 +1178,8 @@ export component ModHost() { Items() { export part card = item } }
         fs.insert_text("host/fret.toml", "[package]\nname = 'mod_host'\nversion = '1.4.2'\nrole = 'app'\nentry = 'src/main.fret'\n[exports]\n'.' = 'src/main.fret'\n[dependencies]\ninventory = { path = '../inventory' }\nshop = { path = '../shop' }\n");
         fs.insert_text("patch/fret.toml", "[package]\nname = 'mod_patch'\nversion = '1.0.0'\nrole = 'mod'\nentry = 'src/main.fret'\n[mod]\ntarget = 'mod_host'\ntarget_version = '>=1.0, <2.0'\n");
         for (package, caps) in [("inventory", "Paint"), ("shop", "Paint, Transform")] {
-            fs.insert_text(&format!("{package}/fret.toml"), format!("[package]\nname = '{package}'\nversion = '1.0.0'\nrole = 'library'\n[exports]\n'.' = 'src/card.fret'\n"));
-            fs.insert_text(&format!("{package}/src/card.fret"), format!("@fret(1)\nexport component Card() {{ row(key: \"{package}\", opacity: 0.875) as export part surface: Skin<{caps}> }}\n"));
+            fs.insert_text(format!("{package}/fret.toml"), format!("[package]\nname = '{package}'\nversion = '1.0.0'\nrole = 'library'\n[exports]\n'.' = 'src/card.fret'\n"));
+            fs.insert_text(format!("{package}/src/card.fret"), format!("@fret(1)\nexport component Card() {{ row(key: \"{package}\", opacity: 0.875) as export part surface: Skin<{caps}> }}\n"));
         }
         let options = CompileOptions::default();
         let host = FretBundle::compile_package(&fs, "host", None, &options).unwrap();

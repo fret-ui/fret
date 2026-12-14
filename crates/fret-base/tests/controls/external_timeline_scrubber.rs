@@ -16,7 +16,8 @@ use fret_core::{
     semantics::{ControlSemantics, SemanticsActions, SemanticsNumeric, SemanticsRole},
 };
 use fret_data::{
-    DataStore, PathId, UiValue, parse_blueprint,
+    DataStore, PathId, UiValue,
+    blueprint::parse_blueprint_with_tags,
     patch::{CustomTagSpec, MountDelta, MountOptions, MountedBlueprint},
     schema::PartSpec,
 };
@@ -45,7 +46,11 @@ const TAG: CustomTagSpec = CustomTagSpec::new("timeline_scrubber", &[])
         PartSpec::required(PLAYHEAD.0),
         PartSpec::required(HANDLE.0),
     ])
-    .with_properties(&VALUE.value_properties())
+    .with_properties(
+        &VALUE
+            .value_and_default_properties()
+            .expect("port declares a default"),
+    )
     .with_control_metadata(&[VALUE], RULES)
     .with_control_behavior(ControlMetadata {
         focus_owner: Some(HANDLE),
@@ -322,7 +327,7 @@ fn timeline_scrubber_uses_the_public_mount_projection_and_port_protocol() {
     let alternate = store.path("alternate");
     assert!(store.set(path, UiValue::F64(10.0)));
     assert!(store.set(alternate, UiValue::F64(70.0)));
-    let mut mount = parse_blueprint(SOURCE)
+    let mut mount = parse_blueprint_with_tags(SOURCE, TAGS)
         .unwrap()
         .compile(TAGS)
         .unwrap()
@@ -546,7 +551,7 @@ fn timeline_scrubber_uses_the_public_mount_projection_and_port_protocol() {
         .reload_mount_with(
             &mut tree,
             &mut mount,
-            parse_blueprint(&rebound).unwrap(),
+            parse_blueprint_with_tags(&rebound, TAGS).unwrap(),
             &mut (),
         )
         .unwrap();
@@ -566,7 +571,7 @@ fn timeline_scrubber_uses_the_public_mount_projection_and_port_protocol() {
         .reload_mount_with(
             &mut tree,
             &mut mount,
-            parse_blueprint(&local).unwrap(),
+            parse_blueprint_with_tags(&local, TAGS).unwrap(),
             &mut (),
         )
         .unwrap();
@@ -615,7 +620,7 @@ export component Timeline() {
     let mut store = DataStore::new();
     let path = store.path("playback");
     assert!(store.set(path, UiValue::F64(10.0)));
-    let mut mount = parse_blueprint(source)
+    let mut mount = parse_blueprint_with_tags(source, TAGS)
         .unwrap()
         .compile(TAGS)
         .unwrap()
@@ -771,7 +776,7 @@ fn external_edit_requires_owned_parts_and_a_current_part_session() {
     let mut store = DataStore::new();
     let path = store.path("playback");
     assert!(store.set(path, UiValue::F64(10.0)));
-    let mount = parse_blueprint(&source)
+    let mount = parse_blueprint_with_tags(&source, TAGS)
         .unwrap()
         .compile(TAGS)
         .unwrap()
@@ -933,7 +938,7 @@ fn nested_boundary_retires_previously_owned_descendant_parts() {
         PartSpec::optional(HANDLE.0),
     ];
     let tags = [TAG.with_parts(OUTER_PARTS), TAGS[1]];
-    let mut mount = parse_blueprint(&source)
+    let mut mount = parse_blueprint_with_tags(&source, &tags)
         .unwrap()
         .compile(&tags)
         .unwrap()
@@ -971,7 +976,7 @@ fn nested_boundary_retires_previously_owned_descendant_parts() {
         .reload_mount_with(
             &mut tree,
             &mut mount,
-            parse_blueprint(&rebound).unwrap(),
+            parse_blueprint_with_tags(&rebound, TAGS).unwrap(),
             &mut (),
         )
         .unwrap();
@@ -1012,7 +1017,7 @@ fn nested_boundary_retires_previously_owned_descendant_parts() {
         .reload_mount_with(
             &mut tree,
             &mut mount,
-            parse_blueprint(&source).unwrap(),
+            parse_blueprint_with_tags(&source, TAGS).unwrap(),
             &mut (),
         )
         .unwrap();

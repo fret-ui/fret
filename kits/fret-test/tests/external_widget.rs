@@ -39,7 +39,7 @@ fn number_fixture(source: &str) -> (FretTester, DragNumber, PathKey<f64>) {
     let _ = store.set_typed(path, 10.0);
     let mut number = DragNumber::new(path.id(), store.get_typed(path).unwrap());
     let mut ui = FretTester::mount_with_options(
-        parse_blueprint(source).unwrap(),
+        fret_data::blueprint::parse_blueprint_with_tags(source, &[DRAG_NUMBER_TAG]).unwrap(),
         "Main",
         (120.0, 72.0),
         &[DRAG_NUMBER_TAG],
@@ -324,7 +324,10 @@ fn keyed_custom_tag_reload_keeps_the_active_scrub_and_ime_draft() {
             "        text(\"Added\", h: 16px)\n        external_drag_number",
         )
         .replace("caption: \"Exposure\"", "caption: \"Gain\"");
-    ui.reload(parse_blueprint(&changed).unwrap()).unwrap();
+    ui.reload(
+        fret_data::blueprint::parse_blueprint_with_tags(&changed, &[DRAG_NUMBER_TAG]).unwrap(),
+    )
+    .unwrap();
     let delta = sync_number(&mut ui, &mut number);
     assert!(delta.props_changed.contains(&anchor));
     assert!(!delta.sessions_reset.contains(&anchor));
@@ -370,8 +373,14 @@ fn keyed_custom_tag_reload_keeps_the_active_scrub_and_ime_draft() {
         ui.tree.marked_range_utf16(field),
         Some(fret_core::Utf16Range::new(0, 2))
     );
-    ui.reload(parse_blueprint(&changed.replace("Gain", "Exposure gain")).unwrap())
-        .unwrap();
+    ui.reload(
+        fret_data::blueprint::parse_blueprint_with_tags(
+            &changed.replace("Gain", "Exposure gain"),
+            &[DRAG_NUMBER_TAG],
+        )
+        .unwrap(),
+    )
+    .unwrap();
     assert!(
         !sync_number(&mut ui, &mut number)
             .sessions_reset
@@ -416,8 +425,11 @@ fn replacing_an_anonymous_widget_cancels_the_external_edit_session() {
     );
 
     let caption_changed = source.replace("Exposure", "Gain");
-    ui.reload(parse_blueprint(&caption_changed).unwrap())
-        .unwrap();
+    ui.reload(
+        fret_data::blueprint::parse_blueprint_with_tags(&caption_changed, &[DRAG_NUMBER_TAG])
+            .unwrap(),
+    )
+    .unwrap();
     let delta = sync_number(&mut ui, &mut number);
     assert!(delta.props_changed.contains(&anchor));
     assert!(!delta.sessions_reset.contains(&anchor));
@@ -439,7 +451,10 @@ export component Main() {
     }
 }
 "#;
-    ui.reload(parse_blueprint(replacement).unwrap()).unwrap();
+    ui.reload(
+        fret_data::blueprint::parse_blueprint_with_tags(replacement, &[DRAG_NUMBER_TAG]).unwrap(),
+    )
+    .unwrap();
     let delta = sync_number(&mut ui, &mut number);
     let new_field = number.field();
     let new_anchor = ui.tree.parent(new_field).unwrap();

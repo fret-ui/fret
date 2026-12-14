@@ -15,11 +15,11 @@ use fret_core::{
 use fret_data::{
     DataStore, SurfaceEnvironment, UiBlueprint,
     asset::{
-        AssetBytes, AssetProvider, AssetUri, LoadOutcome, MemoryAssetProvider, PackageRoots,
-        load_blueprint,
+        AssetBytes, AssetLoader, AssetProvider, AssetUri, LoadOutcome, MemoryAssetProvider,
+        PackageRoots,
     },
     i18n::document_direction,
-    patch::{CompiledModule, EnvironmentScope, MountOptions},
+    patch::{CompiledModule, CustomTagSpec, EnvironmentScope, MountOptions},
 };
 use fret_tooling::project::{EmbeddedPackages, ProjectFiles, compile_project};
 
@@ -54,13 +54,14 @@ impl<'a> MemoryFixtureAssets<'a> {
     }
 
     pub fn load(self, entry: &str) -> Result<UiBlueprint, StepError> {
-        self.load_revision(entry, &[])
+        self.load_revision(entry, &[], &[])
     }
 
     fn load_revision(
         self,
         entry: &str,
         replacements: &[(&str, &str)],
+        tags: &[CustomTagSpec],
     ) -> Result<UiBlueprint, StepError> {
         if let Some(packages) = self.packages {
             return self.load_project(packages, entry, replacements);
@@ -85,7 +86,9 @@ impl<'a> MemoryFixtureAssets<'a> {
             ));
         }
         let uri = AssetUri::new(entry).map_err(|error| StepError::contract(error.to_string()))?;
-        match load_blueprint(&mut assets, &uri)
+        match AssetLoader::new(&mut assets, &mut Default::default())
+            .with_custom_tags(tags)
+            .load(&uri)
             .map_err(|error| StepError::contract(format!("load {entry}: {error}")))?
         {
             LoadOutcome::Ready(blueprint) => Ok(blueprint),
@@ -223,7 +226,6 @@ impl<'a> MatrixSession<'a> {
         let module = match compiled {
             Some(module) => Arc::clone(module),
             None => {
-                let blueprint = fixture.assets.load(fixture.entry)?;
                 let custom_tags;
                 let tags = if fixture.custom_tags.is_empty() {
                     CONTROL_TAGS
@@ -231,6 +233,7 @@ impl<'a> MatrixSession<'a> {
                     custom_tags = [CONTROL_TAGS, fixture.custom_tags].concat();
                     &custom_tags
                 };
+                let blueprint = fixture.assets.load_revision(fixture.entry, &[], tags)?;
                 let module = blueprint.compile(tags).map_err(TestError::from)?;
                 Arc::clone(compiled.insert(module))
             }
@@ -564,11 +567,15 @@ impl<'a> MatrixSession<'a> {
                     require(!fixture.reload.is_empty(), || {
                         "fixture needs a reload source revision".into()
                     })?;
-                    ui.reload(
-                        fixture
-                            .assets
-                            .load_revision(fixture.entry, fixture.reload)?,
-                    )?;
+                    let tags = ui
+                        .mounted()
+                        .ok_or(TestError::Unmounted)?
+                        .module()
+                        .custom_tags();
+                    let next = fixture
+                        .assets
+                        .load_revision(fixture.entry, fixture.reload, tags)?;
+                    ui.reload(next)?;
                     Ok(())
                 })?;
             }

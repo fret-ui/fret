@@ -349,8 +349,11 @@ fn a_lagged_projection_reattaches_children_when_shown_again() {
             .unwrap();
     }
     tree.set_pseudo_state(exiting, PseudoState::EXITING, true);
-    tree.open_layer(root, Layer::new(popup, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(popup, LayerKind::Popover),
+    ))
+    .unwrap();
     assert!(tree.close_layer(popup));
     for offset in 1..=8192 {
         tree.node_mut(stable)
@@ -394,8 +397,11 @@ fn a_lagged_projection_reattaches_children_when_shown_again() {
         [access_id(&bridge, descendant)]
     );
 
-    tree.open_layer(root, Layer::new(popup, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(popup, LayerKind::Popover),
+    ))
+    .unwrap();
     let reopened = update(&mut bridge, &tree, root, &mut text);
     consumer.update_and_process_changes(reopened, &mut IgnoreChanges);
     assert_eq!(
@@ -654,8 +660,11 @@ fn scroll_updates_preserve_child_topology_and_labels_in_the_same_frame() {
     }
 
     scroll_to(&mut tree, 3.0);
-    tree.open_layer(root, Layer::new(child, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(child, LayerKind::Popover),
+    ))
+    .unwrap();
     publish(&mut bridge, &tree, &mut consumer);
     assert_eq!(parent(&consumer, access_id(&bridge, child)), Some(window));
     assert!(tree.close_layer(child));

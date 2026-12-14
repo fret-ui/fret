@@ -1352,7 +1352,12 @@ fn replacing_a_core_opening_retires_its_pending_close() {
     scene.key(KeyCode::Escape);
     let close = scene.pending();
     assert!(scene.tree.close_layer(panel));
-    scene.tree.open_layer(surface, layer).unwrap();
+    scene
+        .tree
+        .open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            surface, layer,
+        ))
+        .unwrap();
     scene.base.sync_overlay_layout(&mut scene.tree, surface);
     assert!(!scene.ack(
         close,

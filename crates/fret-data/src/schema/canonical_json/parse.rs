@@ -271,7 +271,11 @@ impl<'de> de::Deserializer<'de> for JsonValue {
         match self {
             Self::String(value) => visitor.visit_enum(value.into_deserializer()),
             Self::Object(fields) if fields.len() == 1 => {
-                visitor.visit_enum(JsonVariant(fields.into_iter().next().expect("one field")))
+                let field = fields
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| Error("expected JSON enum name".into()))?;
+                visitor.visit_enum(JsonVariant(field))
             }
             _ => Err(Error("expected JSON enum name".into())),
         }

@@ -84,7 +84,8 @@ fn reopening_a_retained_dialog_revokes_actions_from_the_previous_opening() {
     let button = box_node(&mut tree, Some(dialog));
     tree.set_click_action(button, Some(ActionId(1)));
     let layer = Layer::new(dialog, LayerKind::Modal);
-    tree.open_layer(root, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+        .unwrap();
 
     let mut projection = Projection::new(TreeId::ROOT);
     let mut consumer = Tree::new(projection.update(&mut tree, root), true);
@@ -108,7 +109,8 @@ fn reopening_a_retained_dialog_revokes_actions_from_the_previous_opening() {
         projection.bridge.action(&mut tree, stale.clone()),
         ActionResult::Ignored
     );
-    tree.open_layer(root, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+        .unwrap();
     assert!(occupant.is_live_in(&tree));
     assert_ne!(tree.layer_open_generation(dialog), Some(opening));
     assert_eq!(
@@ -261,8 +263,11 @@ fn attaching_a_layer_to_the_projection_dirties_its_authored_parent() {
     let mut consumer = Tree::new(projection.update(&mut tree, root), true);
     let mut stream = tree.subscribe_a11y();
 
-    tree.open_layer(root, Layer::new(popup, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(popup, LayerKind::Popover),
+    ))
+    .unwrap();
     assert!(
         stream
             .pull(&tree)
@@ -338,8 +343,11 @@ fn modal_scope_blocks_stale_background_requests_and_keeps_its_descendant_overlay
     let unrelated_button = box_node(&mut tree, Some(unrelated));
     tree.set_click_action(background, Some(ActionId(1)));
     tree.set_click_action(unrelated_button, Some(ActionId(2)));
-    tree.open_layer(root, Layer::new(unrelated, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(unrelated, LayerKind::Popover),
+    ))
+    .unwrap();
     let mut projection = Projection::new(TreeId::ROOT);
     let mut consumer = Tree::new(projection.update(&mut tree, root), true);
     let covered = [root, background, unrelated, unrelated_button].map(|id| projection.id(id));
@@ -354,34 +362,43 @@ fn modal_scope_blocks_stale_background_requests_and_keeps_its_descendant_overlay
             })))
         })
         .unwrap();
-    tree.open_layer(root, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
     let popup = box_node(&mut tree, None);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(popup, LayerKind::Popover).with(|layer| {
             layer.anchor = Some(anchor);
         }),
-    )
+    ))
     .unwrap();
     let nested = box_node(&mut tree, None);
     let nested_button = box_node(&mut tree, Some(nested));
     tree.set_click_action(nested_button, Some(ActionId(3)));
-    tree.open_layer(popup, Layer::new(nested, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        popup,
+        Layer::new(nested, LayerKind::Popover),
+    ))
+    .unwrap();
     let other_surface = box_node(&mut tree, None);
     let foreign = box_node(&mut tree, None);
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         other_surface,
         Layer::new(foreign, LayerKind::Popover).with(|layer| {
             layer.anchor = Some(anchor);
         }),
-    )
+    ))
     .unwrap();
 
     assert!(tree.close_layer(unrelated));
-    tree.open_layer(root, Layer::new(unrelated, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(unrelated, LayerKind::Popover),
+    ))
+    .unwrap();
     assert!(!tree.can_interact_in(
         root,
         unrelated_button,
@@ -468,8 +485,11 @@ fn mount_modal_suppresses_its_background_and_preserves_sibling_actions() {
     let mut projection = Projection::new(TreeId::ROOT);
     let mut consumer = Tree::new(projection.update(&mut tree, root), true);
 
-    tree.open_layer(root, Layer::new(dialog, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(dialog, LayerKind::Modal),
+    ))
+    .unwrap();
     assert_eq!(
         tree.active_modal_for(root, left_button).unwrap().root,
         dialog
@@ -621,8 +641,11 @@ fn context_menu_blur_and_tooltip_actions_stay_in_the_projected_surface() {
     tree.node_mut(anchor)
         .and_then(|mut node| node.set_bounds(Rect::new(10.0, 10.0, 50.0, 20.0)))
         .unwrap();
-    tree.open_layer(window, Layer::new(layer, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        window,
+        Layer::new(layer, LayerKind::Popover),
+    ))
+    .unwrap();
     tree.set_event_actions(layer, &[(EventKind::ContextMenu, ActionId(1))]);
     tree.set_tooltip(anchor, Some(Tooltip::new(tooltip)))
         .unwrap();

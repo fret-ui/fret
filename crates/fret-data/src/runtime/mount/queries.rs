@@ -664,7 +664,7 @@ pub(super) fn extent_viewport(
     })
 }
 
-fn container_axes(bundle: &FretBundle, dag: u32) -> u8 {
+pub(super) fn container_axes(bundle: &FretBundle, dag: u32) -> u8 {
     let Some(dag) = bundle.dag(dag) else { return 0 };
     dag.sources()
         .filter(|source| source.opcode == OP_LOAD_CONTAINER && source.a < 2)
@@ -775,15 +775,12 @@ impl MountedBundle {
                 }
             }
         }
-        let mut event_sites = FxHashMap::<usize, ()>::default();
-        let event_axes = if self.event_sites.is_empty() {
-            0
-        } else {
-            (0..self.bundle.dag_count() as u32)
-                .fold(0, |axes, dag| axes | container_axes(&self.bundle, dag))
-        };
-        if event_axes != 0 {
-            event_sites.extend(self.event_sites.iter().map(|site| (site.node, ())));
+        let mut event_axes_by_node = FxHashMap::<usize, u8>::default();
+        for site in &self.event_sites {
+            let axes = self.event_site_container_axes(site);
+            if axes != 0 {
+                *event_axes_by_node.entry(site.node).or_default() |= axes;
+            }
         }
         for (index, node) in self.nodes.iter().enumerate() {
             let mut hosts = [None; 2];
@@ -841,11 +838,7 @@ impl MountedBundle {
                     projection: None,
                 });
             }
-            let event_axes = if event_sites.contains_key(&index) {
-                event_axes
-            } else {
-                0
-            };
+            let event_axes = event_axes_by_node.remove(&index).unwrap_or_default();
             if !declarations.is_empty() || exact != 0 || event_axes != 0 {
                 for (axis, host) in hosts.iter_mut().enumerate() {
                     let bit = 1 << axis;

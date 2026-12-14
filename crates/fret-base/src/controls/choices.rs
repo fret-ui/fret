@@ -8,7 +8,7 @@ use fret_core::{
     input::{
         ArenaCandidateId, CandidateState, ControlKeys, CueTrigger, DragAxis, GamepadAxis,
         GestureCollector, GestureId, GestureRegistration, GestureSpec, InputDeviceId, NavDirection,
-        OwnerStamp, SequencePhase,
+        OwnerStamp, PhysicalKey, SequencePhase,
     },
     semantics::{Orientation, SemanticsRole as Role},
 };
@@ -176,8 +176,10 @@ pub(crate) const SWITCH: ControlSpec = ControlSpec {
     parts: &SWITCH_PARTS,
     schema_parts: &schema_parts(SWITCH_PARTS),
     properties: &[
-        BOOL.value_properties()[0],
-        BOOL.value_properties()[1],
+        BOOL.value_and_default_properties()
+            .expect("port declares a default")[0],
+        BOOL.value_and_default_properties()
+            .expect("port declares a default")[1],
         ENTER,
     ],
     projections: &[
@@ -196,7 +198,9 @@ pub(crate) const CHECKBOX: ControlSpec = ControlSpec {
     ports: &value_ports(VALUE),
     parts: &CHECK_PARTS,
     schema_parts: &schema_parts(CHECK_PARTS),
-    properties: &VALUE.value_properties(),
+    properties: &VALUE
+        .value_and_default_properties()
+        .expect("port declares a default"),
     projections: &[
         project(None, Role::Box, CHECKED, STATUS),
         project(Some(TRIGGER), Role::CheckBox, CHECKED, STATUS),
@@ -231,8 +235,12 @@ pub(crate) const RADIO_GROUP: ControlSpec = ControlSpec {
     ports: &value_ports(VALUE),
     schema_parts: &schema_parts(RADIO_PARTS),
     properties: &[
-        VALUE.value_properties()[0],
-        VALUE.value_properties()[1],
+        VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[0],
+        VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[1],
         ORIENTATION,
         PropSpec::new("activation", PropType::Enum(&["automatic", "manual"])),
         ENTER,
@@ -260,8 +268,12 @@ pub(crate) const TOGGLE_GROUP: ControlSpec = ControlSpec {
     schema_parts: &schema_parts(ITEM_PARTS),
     ports: &value_ports(VALUE),
     properties: &[
-        VALUE.value_properties()[0],
-        VALUE.value_properties()[1],
+        VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[0],
+        VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[1],
         ORIENTATION,
         PropSpec::new("multiple", PropType::Bool),
         PropSpec::new("allow-empty", PropType::Bool),
@@ -369,7 +381,11 @@ enum HoldInput {
         started_ns: u64,
         resumed: Duration,
     },
-    Key(HoldKey),
+    Key {
+        logical: HoldKey,
+        physical: Option<PhysicalKey>,
+        device: InputDeviceId,
+    },
     GamepadSouth,
     GamepadTrigger(GamepadAxis),
     Confirm,
@@ -440,13 +456,21 @@ impl HoldKey {
     }
 
     fn from_key_with_binding(key: &KeyCode, binding: Option<HoldBinding>) -> Option<Self> {
-        Self::from_key(key).or_else(|| match (key, binding) {
-            (KeyCode::Character(text), Some(HoldBinding::Char(expected))) => {
-                let mut chars = text.chars();
-                let ch = chars.next()?.to_ascii_lowercase();
-                (chars.next().is_none() && ch == expected).then_some(Self::Char(expected))
-            }
-            _ => None,
+        let logical = Self::from_logical_key(key)?;
+        match logical {
+            Self::Char(ch) => (binding == Some(HoldBinding::Char(ch))).then_some(logical),
+            _ => Some(logical),
+        }
+    }
+
+    fn from_logical_key(key: &KeyCode) -> Option<Self> {
+        Self::from_key(key).or_else(|| {
+            let KeyCode::Character(text) = key else {
+                return None;
+            };
+            let mut chars = text.chars();
+            let ch = chars.next()?.to_ascii_lowercase();
+            chars.next().is_none().then_some(Self::Char(ch))
         })
     }
 }
@@ -523,35 +547,43 @@ impl Hold {
                             Some(CandidateState::Pending | CandidateState::Claimed)
                         )
                 }
-                HoldInput::Key(_)
+                HoldInput::Key { .. }
                 | HoldInput::GamepadSouth
                 | HoldInput::GamepadTrigger(_)
                 | HoldInput::Confirm => true,
             }
     }
 
-    fn released_early_by(
-        self,
-        event: &InputEvent,
-        seat: SeatId,
-        device: InputDeviceId,
-        binding: Option<HoldBinding>,
-    ) -> bool {
+    fn released_early_by(self, event: &InputEvent, seat: SeatId, device: InputDeviceId) -> bool {
         if seat != self.seat() || self.decaying {
             return false;
         }
-        self.released_key(event, binding)
+        self.released_key(event, device)
             || matches!((event, self.input), (
                 InputEvent::PointerUp { id, button: PointerButton::Primary, .. },
                 HoldInput::Pointer { contact, .. },
             ) if contact == (device, *id))
     }
 
-    fn released_key(self, event: &InputEvent, binding: Option<HoldBinding>) -> bool {
-        match (event, self.input) {
-            (InputEvent::KeyUp { stroke }, HoldInput::Key(key)) => {
-                HoldKey::from_key_with_binding(&stroke.key, binding) == Some(key)
+    fn matches_key_release(self, stroke: &KeyStroke, released_device: InputDeviceId) -> bool {
+        let HoldInput::Key {
+            logical,
+            physical,
+            device,
+        } = self.input
+        else {
+            return false;
+        };
+        device == released_device
+            && match (physical, stroke.physical_key) {
+                (Some(pressed), Some(released)) => pressed == released,
+                _ => HoldKey::from_logical_key(&stroke.key) == Some(logical),
             }
+    }
+
+    fn released_key(self, event: &InputEvent, device: InputDeviceId) -> bool {
+        match (event, self.input) {
+            (InputEvent::KeyUp { stroke }, _) => self.matches_key_release(stroke, device),
             (
                 InputEvent::GamepadButton {
                     button: KeyCode::GamepadSouth,
@@ -572,7 +604,6 @@ impl Hold {
         tree: &UiTree,
         event: &InputEvent,
         context: fret_core::input::InputContext<'_>,
-        binding: Option<HoldBinding>,
     ) -> bool {
         let fret_core::input::InputContext { seat, device, .. } = context;
         if seat != self.seat() {
@@ -596,7 +627,7 @@ impl Hold {
                     .hit_at(tree, *point)
                     .is_none_or(|hit| !within(tree, hit, self.target))
             }
-            _ => self.released_key(event, binding),
+            _ => self.released_key(event, device),
         }
     }
 }
@@ -1620,10 +1651,68 @@ impl BaseRuntime {
         seat: SeatId,
         stroke: &KeyStroke,
     ) {
-        if tree.cancel_control_space_on_key_up_for_seat(surface, seat, stroke) {
+        let stamp = tree.seat_stamp(seat);
+        self.cancel_intercepted_key_release_for_device(
+            tree,
+            surface,
+            stamp,
+            InputDeviceId::DEFAULT,
+            stroke,
+        );
+    }
+
+    /// Retires an intercepted keyboard release with its original seat and device.
+    pub fn cancel_intercepted_key_release_for_device(
+        &mut self,
+        tree: &mut UiTree,
+        surface: NodeId,
+        seat: SeatStamp,
+        device: InputDeviceId,
+        stroke: &KeyStroke,
+    ) {
+        if !tree.is_seat_stamp_live(seat) {
+            return;
+        }
+        if tree.cancel_control_space_on_key_up_for_seat(surface, seat.seat, stroke) {
             self.button_space
                 .0
-                .retain(|press| !press.is_for(surface, seat));
+                .retain(|press| !press.is_for(surface, seat.seat));
+        }
+        self.cancel_captured_key_release_for_cleanup(surface, seat, device, stroke);
+        self.retire_holds(tree, |hold| {
+            hold.surface == surface
+                && hold.seat_stamp == seat
+                && hold.matches_key_release(stroke, device)
+        });
+    }
+
+    /// Retires keyboard state when a host moves keyboard focus away while pointer input remains live.
+    pub fn retire_keyboard_interactions(&mut self, tree: &mut UiTree, surface: NodeId) {
+        tree.retire_surface_keyboard_input(surface);
+        self.button_space
+            .0
+            .retain(|press| press.lease.surface != surface);
+        self.retire_keyboard_captures(surface);
+        self.retire_holds(tree, |hold| {
+            hold.surface == surface && matches!(hold.input, HoldInput::Key { .. })
+        });
+    }
+
+    fn retire_holds(&mut self, tree: &mut UiTree, matches: impl Fn(Hold) -> bool) {
+        let released: SmallVec<[ControlId; 2]> = self
+            .timed
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let Behavior::Choices(choices) = &self.controls[id].behavior else {
+                    return false;
+                };
+                choices.hold.is_some_and(&matches)
+            })
+            .collect();
+        for id in released {
+            self.end_hold(tree, id);
+            self.project(tree, id);
         }
     }
 
@@ -1737,16 +1826,14 @@ impl BaseRuntime {
                     && choices.decay_rate > 0.0
                     && let Some(hold) = hold
                     && hold.elapsed < hold.duration
-                    && hold.released_early_by(event, seat, device, choices.hold_binding)
+                    && hold.released_early_by(event, seat, device)
                 {
                     consumed_cancel = true;
                     decaying.push(id);
                     return false;
                 }
                 let explicit = !outside_mount
-                    && hold.is_some_and(|hold| {
-                        hold.cancelled_by(tree, event, context, choices.hold_binding)
-                    });
+                    && hold.is_some_and(|hold| hold.cancelled_by(tree, event, context));
                 consumed_cancel |= explicit;
                 explicit || hold.is_some_and(|hold| !hold.live(tree, control))
             })
@@ -2162,7 +2249,14 @@ impl BaseRuntime {
                 let Some(key) = HoldKey::from_key_with_binding(&stroke.key, binding) else {
                     return false;
                 };
-                (target, HoldInput::Key(key))
+                (
+                    target,
+                    HoldInput::Key {
+                        logical: key,
+                        physical: stroke.physical_key,
+                        device: input.pointer_device,
+                    },
+                )
             }
             InputEvent::GamepadButton {
                 button: KeyCode::GamepadSouth,

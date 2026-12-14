@@ -642,7 +642,10 @@ impl PlayInEditor {
         };
         let layer =
             Layer::new(modal, LayerKind::Modal).with(|layer| layer.anchor = Some(self.panes[pane]));
-        self.ui.tree.open_layer(root, layer).unwrap();
+        self.ui
+            .tree
+            .open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+            .unwrap();
         self.stacks[pane]
             .push(&mut self.ui.tree, layer.root, InputRoutePolicy::UI_ONLY)
             .unwrap();

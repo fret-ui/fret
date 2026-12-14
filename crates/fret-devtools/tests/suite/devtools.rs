@@ -19,6 +19,7 @@ use fret_core::{
 };
 use fret_data::{
     ColorScheme, DataStore, PathPrivacy, SurfaceEnvironment, UiValue,
+    blueprint::parse_blueprint_with_tags,
     expr::CompiledExpr,
     parse_blueprint,
     patch::{EnvironmentScope, MountOptions, MountedBlueprint, mount_blueprint},
@@ -129,7 +130,7 @@ const SUBJECT: &str = r#"
 "#;
 
 fn skin(source: &str) -> DevToolsSkin {
-    let module = parse_blueprint(source)
+    let module = parse_blueprint_with_tags(source, DevToolsParts::TAGS)
         .unwrap()
         .compile(DevToolsParts::TAGS)
         .unwrap();

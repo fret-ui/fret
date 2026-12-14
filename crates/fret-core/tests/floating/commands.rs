@@ -83,8 +83,11 @@ fn a_recycled_layer_root_drops_its_queued_command_opener() {
     assert!(!previous.is_live_in(&tree));
     assert!(context.is_valid_in(&tree));
     assert!(!tree.clear_next_command_opener(parked));
-    tree.open_layer(root, Layer::new(parked, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(parked, LayerKind::Popover),
+    ))
+    .unwrap();
     assert_eq!(tree.layer_logical_opener(parked), None);
 }
 
@@ -103,12 +106,19 @@ fn queued_command_context_rechecks_the_fallback_revision() {
     assert!(!context.is_valid_in(&tree));
     let before = snapshot(&tree);
     let layer = Layer::new(popup, LayerKind::Popover);
-    assert_eq!(tree.open_layer(root, layer), Err(TreeError::InvalidLayer));
+    assert_eq!(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer)),
+        Err(TreeError::InvalidLayer)
+    );
     assert_eq!(snapshot(&tree), before);
-    assert_eq!(tree.open_layer(root, layer), Err(TreeError::InvalidLayer));
+    assert_eq!(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer)),
+        Err(TreeError::InvalidLayer)
+    );
     assert!(tree.clear_next_command_opener(popup));
     assert!(!tree.clear_next_command_opener(popup));
-    tree.open_layer(root, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+        .unwrap();
     assert_eq!(tree.layer_logical_opener(popup), None);
     assert!(tree.close_layer(popup));
     let context = Arc::new(
@@ -116,7 +126,8 @@ fn queued_command_context_rechecks_the_fallback_revision() {
             .unwrap(),
     );
     assert!(tree.set_next_layer_command_context(popup, context));
-    tree.open_layer(root, layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(root, layer))
+        .unwrap();
     assert_eq!(tree.layer_logical_opener(popup), tree.occupant_id(opener));
 }
 
@@ -142,8 +153,15 @@ fn revoking_a_domain_hit_invalidates_queued_commands_and_pending_pointer_dismiss
     let hit = registration.hit();
     let layer = managed(popup, LayerKind::Popover)
         .with(|layer| layer.outside_press = OutsidePressPolicy::Sloppy);
-    tree.open_portal(host, layer, None, Some(&hit), SeatId::PRIMARY)
-        .unwrap();
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_panel(
+            host,
+            layer,
+            tree.capture_presentation_seat(SeatId::PRIMARY),
+        )
+        .with_source(fret_core::behaviors::PresentationSource::DomainHit(&hit)),
+    )
+    .unwrap();
     tree.layout(pass(root));
     let context = Arc::clone(tree.layer_command_context(popup, SeatId::PRIMARY).unwrap());
     assert_eq!(context.target(), canvas);
@@ -161,7 +179,10 @@ fn revoking_a_domain_hit_invalidates_queued_commands_and_pending_pointer_dismiss
     assert!(!tree.has_pending_outside_press(popup));
     assert!(!tree.has_pending_dismiss_attempt(popup));
     assert_eq!(
-        tree.open_layer(root, Layer::new(deferred, LayerKind::Popover)),
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root,
+            Layer::new(deferred, LayerKind::Popover)
+        )),
         Err(TreeError::InvalidLayer)
     );
     assert_eq!(tree.opening_id(deferred), None);
@@ -188,12 +209,20 @@ fn a_queued_command_cannot_open_a_portal_for_a_different_seat() {
     let before = snapshot(&tree);
     let layer = Layer::new(popup, LayerKind::Popover);
     assert_eq!(
-        tree.open_portal_overlay_for_seat(host, layer, None, SeatId(8)),
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::portal_overlay(
+            host,
+            layer,
+            tree.capture_presentation_seat(SeatId(8))
+        )),
         Err(TreeError::InvalidLayer)
     );
     assert_eq!(snapshot(&tree), before);
-    tree.open_portal_overlay_for_seat(host, layer, None, seat)
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::portal_overlay(
+        host,
+        layer,
+        tree.capture_presentation_seat(seat),
+    ))
+    .unwrap();
     assert_eq!(tree.presentation_seat(popup), Some(tree.seat_stamp(seat)));
     assert_eq!(
         tree.layer_command_context(popup, seat).unwrap().seat(),

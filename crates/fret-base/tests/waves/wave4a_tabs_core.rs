@@ -926,7 +926,13 @@ export component Main() {
                 .spawn_child(surface, NodeKind::Box, NodeStyle::default())
                 .unwrap();
             ui.tree
-                .open_layer_for_seat(surface, Layer::new(modal, LayerKind::Modal), seat)
+                .open_presentation(
+                    fret_core::behaviors::OpenPresentation::surface(
+                        surface,
+                        Layer::new(modal, LayerKind::Modal),
+                    )
+                    .with_seat(ui.tree.capture_presentation_seat(seat)),
+                )
                 .unwrap();
             assert_eq!(ui.tree.focused_for_seat(seat), Some(modal));
 

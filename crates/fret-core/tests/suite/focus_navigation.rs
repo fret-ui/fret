@@ -235,13 +235,16 @@ fn tab_crosses_a_popover_in_both_directions_and_wraps_inside_its_modal() {
     let first = focusable(&mut tree, popup);
     let last = focusable(&mut tree, popup);
 
-    tree.open_layer(surface, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
     assert!(tree.set_focus_in(surface, opener));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         Layer::new(popup, LayerKind::Popover).with(|layer| layer.anchor = Some(opener)),
-    )
+    ))
     .unwrap();
     assert!(tree.set_focus_for_seat(surface, SeatId(1), next));
     tree.set_logical_tab_target(
@@ -291,8 +294,11 @@ fn closing_a_modal_restores_each_seat_without_using_a_recycled_return_address() 
     let second = SeatId(1);
     assert!(tree.set_focus_in(surface, recycled));
     assert!(tree.set_focus_for_seat(surface, second, stable));
-    tree.open_layer(surface, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
     assert_eq!(tree.focused(), Some(item));
     assert_eq!(tree.focused_for_seat(second), Some(item));
 

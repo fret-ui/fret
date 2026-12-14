@@ -199,15 +199,15 @@ fn reparenting_an_anchor_between_tooltips_inheriting_different_mounts_retires_th
         tree.set_mount_interaction_limits(mount, Arc::downgrade(&lifetime), 2, 0)
             .unwrap();
     }
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(tip_a, LayerKind::Tooltip).with(|layer| layer.anchor = Some(left_host)),
-    )
+    ))
     .unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(tip_b, LayerKind::Tooltip).with(|layer| layer.anchor = Some(right_host)),
-    )
+    ))
     .unwrap();
     let mut request = floating_layer(
         root,
@@ -245,15 +245,15 @@ fn reparenting_a_nested_tooltip_into_its_parent_tooltips_effective_mount_closes_
         tree.set_mount_interaction_limits(mount, Arc::downgrade(&lifetime), 1, 0)
             .unwrap();
     }
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(inner, LayerKind::Tooltip).with(|layer| layer.anchor = Some(anchor_b)),
-    )
+    ))
     .unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(outer, LayerKind::Tooltip).with(|layer| layer.anchor = Some(anchor_a)),
-    )
+    ))
     .unwrap();
     assert_eq!(
         tree.check_mount_interaction_limits(mount_b, 0, 0),
@@ -336,14 +336,14 @@ fn placement_cycles_isolate_their_dependents_without_blocking_another_surface() 
         );
     }
 
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         second,
         positioned_layer(
             independent,
             LayerKind::Persistent,
             PlacementTarget::ViewportCenter,
         ),
-    )
+    ))
     .unwrap();
     tree.layout(full_pass());
     assert_eq!(
@@ -389,13 +389,13 @@ fn portal_host_and_anchor_edges_settle_in_one_frame_across_paint_ranks() {
         let mut request = overlay(&tree, host, Layer::new(downstream, LayerKind::Popover));
         request.floating = (!nested_host).then_some(floating(reference));
         tree.open_presentation(request).unwrap();
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
             Layer::new(native, LayerKind::Popover).with(|layer| {
                 layer.placement_target = Some(PlacementTarget::Anchor(downstream));
                 layer.placement = Some(Placement::default());
             }),
-        )
+        ))
         .unwrap();
         let paint: Vec<_> = tree
             .layers()

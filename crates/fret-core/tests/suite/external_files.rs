@@ -59,8 +59,11 @@ fn external_file_hover_moves_and_clears_and_drop_rechecks_the_live_target() {
 
     let _ = tree.dispatch(root, hover(), Default::default());
     let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(root, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
     assert!(!tree.pseudo_state(first).contains(PseudoState::DRAG_OVER));
     let drop = |x| InputEvent::ExternalFileDrop {
         paths: paths.to_vec(),

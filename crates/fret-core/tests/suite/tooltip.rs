@@ -425,8 +425,11 @@ fn window_refocus_does_not_show_the_keyboard_focused_tooltip_again() {
     assert!(tree.layers().contains(left_tip));
 
     let modal = box_at(&mut tree, None, Rect::new(70.0, 0.0, 60.0, 60.0), true);
-    tree.open_layer(root, Layer::new(modal, LayerKind::Modal))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(modal, LayerKind::Modal),
+    ))
+    .unwrap();
     assert!(tree.close_layer(modal));
     assert_eq!(tree.focus_cause(), FocusCause::Restored);
     assert!(tree.focus_visible());
@@ -642,13 +645,13 @@ fn focused_tooltip_and_anchored_popup_detach_in_the_round_corner() {
     assert!(key(&mut tree, root, KeyCode::Tab, false).consumed);
     assert_eq!(tree.focused(), Some(anchor));
     assert!(tree.layers().contains(tip));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(popup, LayerKind::Popover).with(|layer| {
             layer.placement_target = Some(PlacementTarget::Anchor(anchor));
             layer.hide_when_detached = true;
         }),
-    )
+    ))
     .unwrap();
     layout(&mut tree);
     assert!(tree.layer_placement(popup).is_some());

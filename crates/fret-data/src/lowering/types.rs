@@ -628,17 +628,18 @@ pub(crate) fn bundle_types(
 }
 
 fn link_registered_types(linker: &mut Linker, tags: &[CustomTagSpec]) -> Parsed<()> {
-    let (descriptors, fallback) = tags.iter().fold(
-        (Vec::new(), Vec::new()),
-        |(mut descriptors, mut fallback), tag| {
-            if let Some(descriptor) = tag.authoring_descriptor() {
-                descriptors.push(descriptor);
-            } else {
-                fallback.extend(tag.record_types());
-            }
-            (descriptors, fallback)
-        },
-    );
+    let mut descriptors = Vec::new();
+    let mut fallback = Vec::new();
+    for tag in tags {
+        if let Some(descriptor) = tag
+            .try_authoring_descriptor()
+            .map_err(|error| invalid(SourceSpan::default(), error.to_string()))?
+        {
+            descriptors.push(descriptor);
+        } else {
+            fallback.extend(tag.record_types());
+        }
+    }
     for descriptor in &descriptors {
         linker.register_adapters(descriptor)?;
     }

@@ -26,15 +26,21 @@ fn sibling_eviction_and_revoked_domain_hits_fail_before_mutation() {
     let lifetime = Arc::new(());
     tree.set_mount_interaction_limits(mount, Arc::downgrade(&lifetime), 3, 2)
         .unwrap();
-    tree.open_layer(surface, Layer::new(parent, LayerKind::Menu))
-        .unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        Layer::new(parent, LayerKind::Menu),
+    ))
+    .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface,
         Layer::new(old, LayerKind::Menu).with(|layer| layer.parent_layer = Some(parent)),
-    )
+    ))
     .unwrap();
-    tree.open_layer(surface, managed(managed_root, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        surface,
+        managed(managed_root, LayerKind::Popover),
+    ))
+    .unwrap();
     tree.layout(pass(surface));
     let attempt = receipt(&mut tree, surface, SeatId::PRIMARY);
     assert_eq!(attempt.root, managed_root);
@@ -54,10 +60,15 @@ fn sibling_eviction_and_revoked_domain_hits_fail_before_mutation() {
     let before = snapshot(&tree);
     let menu = Layer::new(next, LayerKind::Menu).with(|layer| layer.parent_layer = Some(parent));
     assert_eq!(
-        tree.open_portal_overlay(
-            host,
-            menu,
-            Some(anchor_spec(old_anchor, AnchorPlacement::BottomStart))
+        tree.open_presentation(
+            fret_core::behaviors::OpenPresentation::portal_overlay(
+                host,
+                menu,
+                tree.capture_presentation_seat(fret_core::SeatId::PRIMARY)
+            )
+            .with_floating(fret_core::behaviors::FloatingSpec::from_anchor(
+                anchor_spec(old_anchor, AnchorPlacement::BottomStart)
+            ))
         ),
         Err(TreeError::InvalidLayer)
     );
@@ -77,10 +88,15 @@ fn sibling_eviction_and_revoked_domain_hits_fail_before_mutation() {
     assert!(tree.resolve_dismiss_attempt(attempt, false));
 
     // A valid sibling can claim the reservation vacated by its predecessor.
-    tree.open_portal_overlay(
-        host,
-        menu,
-        Some(anchor_spec(canvas, AnchorPlacement::BottomStart)),
+    tree.open_presentation(
+        fret_core::behaviors::OpenPresentation::portal_overlay(
+            host,
+            menu,
+            tree.capture_presentation_seat(fret_core::SeatId::PRIMARY),
+        )
+        .with_floating(fret_core::behaviors::FloatingSpec::from_anchor(
+            anchor_spec(canvas, AnchorPlacement::BottomStart),
+        )),
     )
     .unwrap();
     assert!(tree.opening_id(old).is_none());
@@ -272,5 +288,37 @@ fn typed_openings_reject_a_retired_seat_from_another_tree() {
     assert!(
         tree.open_presentation(OpenPresentation::portal_panel(host, layer, local))
             .is_ok()
+    );
+}
+
+#[test]
+fn explicit_command_context_wins_over_the_current_input_seat() {
+    let mut tree = UiTree::new();
+    let surface = surface(&mut tree);
+    let anchor = child(&mut tree, surface, [0.0, 0.0, 30.0, 20.0]);
+    let panel = child(&mut tree, surface, [30.0, 0.0, 30.0, 20.0]);
+    let command_seat = SeatId(2);
+    tree.layout(pass(surface));
+    let command = Arc::new(
+        tree.capture_command_context(surface, command_seat, Some(anchor))
+            .unwrap(),
+    );
+    let request = OpenPresentation::surface(surface, Layer::new(panel, LayerKind::Popover))
+        .with_source(PresentationSource::CommandContext(command));
+    let conflicting = request
+        .clone()
+        .with_seat(tree.capture_presentation_seat(SeatId::PRIMARY));
+    tree.with_input_origin(surface, SeatId::PRIMARY, |tree| {
+        assert_eq!(
+            tree.open_presentation(conflicting),
+            Err(TreeError::InvalidLayer)
+        );
+        tree.open_presentation(request).unwrap();
+    });
+    assert_eq!(
+        tree.layer_command_context(panel, command_seat)
+            .unwrap()
+            .seat(),
+        command_seat
     );
 }

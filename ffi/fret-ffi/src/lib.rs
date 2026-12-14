@@ -307,17 +307,34 @@ session_call! {
     /// Verifies an ABI v1 App bundle against the host schema hash and mounts its entry.
     fn fret_session_load_fretb(asset: *const FretAssetDesc) |s, _generation| {
         let FretAssetDesc { next_in_chain, bytes, entry_name, host_schema_hash, externs, actions } = descriptor(asset)?;
-        no_chain(next_in_chain)?;
         if bytes.len > s.max_asset || entry_name.len > s.max_asset {
             return Err(FRET_ERR_CAPACITY);
         }
         let mut name_budget = s.max_asset;
+        let roles = if next_in_chain.is_null() {
+            &[]
+        } else {
+            let header = descriptor(next_in_chain)?;
+            if header.s_type != FRET_CHAIN_ASSET_INPUT_ROLES {
+                return Err(FRET_ERR_UNSUPPORTED);
+            }
+            no_chain(header.next_in_chain)?;
+            let bindings: FretAssetInputRoles = descriptor(next_in_chain.cast())?;
+            let size = bindings.count.checked_mul(mem::size_of::<FretInputRole>()).ok_or(FRET_ERR_CAPACITY)?;
+            name_budget = name_budget.checked_sub(size).ok_or(FRET_ERR_CAPACITY)?;
+            read_slice(bindings.roles, bindings.count)?
+        };
+        let input_roles = roles.iter().map(|role| {
+            name_budget = name_budget.checked_sub(role.name.len).ok_or(FRET_ERR_CAPACITY)?;
+            Ok((role.name.utf8()?, SeatId(role.seat)))
+        }).collect::<FretResult<Vec<_>>>()?;
         s.load(AppAsset {
             bytes: bytes.read()?,
             entry: entry_name.utf8()?,
             host_schema_hash,
             externs: &externs.read(&mut name_budget)?,
             actions: &actions.read(&mut name_budget)?,
+            input_roles: &input_roles,
         })
     }
 }

@@ -34,8 +34,11 @@ fn layers_are_not_published_while_their_surface_is_hidden_or_disabled() {
                 ))
             })
             .unwrap();
-        tree.open_layer(root, Layer::new(popup, LayerKind::Modal))
-            .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            root,
+            Layer::new(popup, LayerKind::Modal),
+        ))
+        .unwrap();
         let mut bridge = Accessibility::default();
         bridge.set_active(true);
         let mut text = TextLayoutCache::new();
@@ -76,8 +79,11 @@ fn an_open_layer_inherits_privacy_from_its_physical_owner() {
             ))
         })
         .unwrap();
-    tree.open_layer(root, Layer::new(popup, LayerKind::Popover))
-        .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(popup, LayerKind::Popover),
+    ))
+    .unwrap();
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
     let mut text = TextLayoutCache::new();
@@ -128,22 +134,22 @@ fn an_unblocking_popover_accepts_accesskit_actions_above_a_trapped_modal_or_menu
                 ..Default::default()
             }),
         );
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             Layer::new(modal, kind).with(|layer| {
                 layer.block_shortcuts = true;
             }),
-        )
+        ))
         .unwrap();
         assert_eq!(tree.focused(), Some(blocked));
         let popover = spawn_box(&mut tree);
         let editor = spawn_input(&mut tree, popover, "front");
-        tree.open_layer(
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             Layer::new(popover, LayerKind::Popover).with(|layer| {
                 layer.anchor = Some(blocked);
             }),
-        )
+        ))
         .unwrap();
         let mut bridge = Accessibility::default();
         bridge.set_active(true);
@@ -199,12 +205,12 @@ fn detached_modal_enters_and_leaves_the_native_root() {
     bridge.set_active(true);
     let first = update(&mut bridge, &tree, root, &mut text);
     assert!(!contains(&bridge, &first, dialog));
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(dialog, LayerKind::Modal).with(|layer| {
             layer.block_shortcuts = true;
         }),
-    )
+    ))
     .unwrap();
     let opened = update(&mut bridge, &tree, root, &mut text);
     let window = window_id(&first);
@@ -272,12 +278,15 @@ fn submenu_layers_follow_their_logical_menu_item_in_incremental_updates() {
             ..Default::default()
         })
         .unwrap();
-    tree.open_layer(root, Layer::new(dialog, LayerKind::Modal))
-        .unwrap();
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        Layer::new(dialog, LayerKind::Modal),
+    ))
+    .unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(menu, LayerKind::Menu).with(|layer| layer.parent_layer = Some(dialog)),
-    )
+    ))
     .unwrap();
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
@@ -294,7 +303,11 @@ fn submenu_layers_follow_their_logical_menu_item_in_incremental_updates() {
         layer.placement_target = Some(PlacementTarget::Point([120.0, 80.0]));
         layer.initial_focus = Some(item);
     });
-    tree.open_layer(root, submenu_layer).unwrap();
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        root,
+        submenu_layer,
+    ))
+    .unwrap();
     tree.layout(LayoutPass::new(viewport));
 
     let opened = update(&mut bridge, &tree, root, &mut text);

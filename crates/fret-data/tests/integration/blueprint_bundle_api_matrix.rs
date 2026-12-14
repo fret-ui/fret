@@ -7,6 +7,7 @@ use fret_core::{
 };
 use fret_data::{
     DataStore, ReadScopedPath, UiValue,
+    blueprint::parse_blueprint_with_tags,
     frame::{EditSettlement, SurfaceFrameInput},
     parse_blueprint,
     patch::{
@@ -31,7 +32,10 @@ fn mount(
     source: &str,
     tags: &[CustomTagSpec],
 ) -> MountedBlueprint {
-    let module = parse_blueprint(source).unwrap().compile(tags).unwrap();
+    let module = parse_blueprint_with_tags(source, tags)
+        .unwrap()
+        .compile(tags)
+        .unwrap();
     assert!(module.fretb_bytes().is_some());
     module
         .mount(
@@ -197,8 +201,11 @@ fn presence_callbacks_read_the_same_published_sample_and_freeze_the_layer() {
         let detail = view.named_node("detail").unwrap();
         assert!(view.take_delta(&mut store).spawned.contains(&detail));
         assert_eq!(view.presence_value(&store, owner), Some(&true.into()));
-        tree.open_layer(view.root(), Layer::new(panel, LayerKind::Modal))
-            .unwrap();
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            view.root(),
+            Layer::new(panel, LayerKind::Modal),
+        ))
+        .unwrap();
         tree.set_exit_transition(panel, true);
         let shown = view.state_path(None, "shown").unwrap();
         let message = view.state_path(None, "message").unwrap();

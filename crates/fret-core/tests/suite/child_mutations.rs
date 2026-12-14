@@ -100,10 +100,10 @@ fn remove_children_detaches_anchored_layers_and_coalesces_parent_invalidation() 
         .unwrap();
     let descendant = tree.spawn_child(branch, NodeKind::Box, fixed).unwrap();
     let popup = tree.spawn(NodeKind::Box, NodeStyle::default());
-    tree.open_layer(
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
         Layer::new(popup, LayerKind::Popover).with(|layer| layer.anchor = Some(anchor)),
-    )
+    ))
     .unwrap();
     let layout = |tree: &mut UiTree| {
         tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 200.0])));

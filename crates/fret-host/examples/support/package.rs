@@ -66,6 +66,7 @@ pub(super) fn compile(
     entry: &str,
     modules: &[(&str, &str)],
     registries: &[(&str, &str)],
+    tags: &[fret_data::patch::CustomTagSpec],
 ) -> Result<UiBlueprint, Box<dyn std::error::Error>> {
     let mut manifest = format!(
         "[package]\nname = \"host_example\"\nversion = \"1.0.0\"\nrole = \"app\"\nentry = \"src/{entry}\"\n\n[dependencies]\n"
@@ -104,5 +105,9 @@ pub(super) fn compile(
             files.extend(cached.iter().cloned());
         }
     }
-    Ok(UiBlueprint::from_package_files("host-example", files)?)
+    Ok(UiBlueprint::from_package_files_with_tags(
+        "host-example",
+        files,
+        tags,
+    )?)
 }
