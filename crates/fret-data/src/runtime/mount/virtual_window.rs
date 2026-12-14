@@ -111,7 +111,10 @@ impl EditPin {
             && (tree
                 .active_ime_editors_by_seat()
                 .any(|owner| owner == (self.seat, self.editor.node))
-                || tree.focused_for_seat(self.seat) == Some(self.editor.node))
+                || (tree.focused_for_seat(self.seat) == Some(self.editor.node)
+                    && tree
+                        .text_edit(self.editor.node)
+                        .is_some_and(|edit| edit.config().is_some())))
     }
 
     fn is_admitted(&self, admitted: &AdmittedWindow) -> bool {
@@ -148,10 +151,15 @@ impl MountedBundle {
             }
             for window in windows {
                 let mut ime_seats = SmallVec::<[SeatId; 2]>::new();
-                // Each seat supplies one focused occupant and at most one pending
-                // IME owner in the window. Dispatched compositions take precedence.
+                // Each seat supplies one focused editable text input and at most one
+                // pending IME owner in the window. Non-editable focused controls
+                // (such as buttons or rows) obey the pool capacity and recycle normally.
                 let focused = tree
                     .focused_seats()
+                    .filter(|(_, editor)| {
+                        tree.text_edit(*editor)
+                            .is_some_and(|edit| edit.config().is_some())
+                    })
                     .map(|(seat, editor)| (seat, editor, false));
                 let composing = tree
                     .active_ime_editors_by_seat()
