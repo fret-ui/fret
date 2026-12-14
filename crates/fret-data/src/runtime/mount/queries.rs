@@ -666,14 +666,17 @@ pub(super) fn extent_input(extents: [Option<f32>; 2], axis: u16) -> Option<vm::I
     ))
 }
 
-pub(super) fn extent_viewport(
+pub(super) fn extent_root_font_size(
     environment: Option<crate::SurfaceEnvironment>,
     extents: [Option<f32>; 2],
-    query_guard: bool,
-) -> Option<ViewportMetrics> {
-    environment.map(|env| env.viewport).or_else(|| {
-        (query_guard || extents.iter().any(Option::is_some)).then(|| query_units(None).0)
-    })
+    default_root_font_size: bool,
+) -> Option<f32> {
+    environment
+        .map(|env| env.viewport.root_font_size)
+        .or_else(|| {
+            (default_root_font_size || extents.iter().any(Option::is_some))
+                .then(|| query_units(None).0.root_font_size)
+        })
 }
 
 pub(super) fn container_axes(bundle: &FretBundle, dag: u32) -> u8 {

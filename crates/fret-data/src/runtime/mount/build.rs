@@ -44,6 +44,17 @@ pub(super) struct VirtualSource {
     pub(super) handle: UiValue,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum VirtualExtent {
+    Static(vm::LengthValue),
+    Dynamic {
+        dag: u32,
+        instance: usize,
+        theme_parent: Option<usize>,
+        cached: Option<vm::LengthValue>,
+    },
+}
+
 pub(super) struct VirtualWindow {
     pub(super) budget: WindowBudget,
     pub(super) admitted: Arc<AdmittedWindow>,
@@ -51,7 +62,7 @@ pub(super) struct VirtualWindow {
     pub(super) rows: Vec<VirtualRow>,
     pub(super) identity: u64,
     pub(super) parent: Option<usize>,
-    pub(super) extents: [Option<vm::LengthValue>; 2],
+    pub(super) extents: [Option<VirtualExtent>; 2],
     pub(super) geometry: WindowGeometry,
     pub(super) grid_placements: Option<Vec<super::virtual_window::Placement>>,
     pub(super) edit_pins: SmallVec<[EditPin; 1]>,
@@ -2980,46 +2991,7 @@ impl Build<'_> {
         if !(1..=MAX_MOUNT_NODES).contains(&capacity) {
             return Err(QUOTA.into());
         }
-        let mut extent = |name| -> Result<Option<vm::LengthValue>, BundleError> {
-            let Some(binding) = binding(name) else {
-                return Ok(None);
-            };
-            let length = if let Some(crate::runtime::bundle::Constant {
-                ty: fret_loader::TY_LENGTH_ID,
-                value: crate::runtime::bundle::ConstantValue::Bits(bits),
-            }) = rom::literal(&bundle, binding.dag)
-            {
-                vm::LengthValue::from_bits(bits).ok_or(rom::INVALID)?
-            } else {
-                self.loop_dags.push(LoopRead::new(site, binding.dag));
-                let input = style::Inputs::app(
-                    self.mount,
-                    self.store,
-                    Some(site.instance),
-                    site.theme_parent,
-                    Some(self.tree),
-                );
-                vm::evaluate_with(&bundle, binding.dag, &input, self.tree, |value, _| {
-                    value.value().as_length()
-                })
-                .ok()
-                .flatten()
-                .ok_or(rom::INVALID)?
-            };
-            if length.has_percent()
-                || matches!(length, vm::LengthValue::Unit(_, amount) if !amount.is_finite() || amount <= 0.0)
-            {
-                return Err(rom::INVALID.into());
-            }
-            Ok(Some(length))
-        };
-        let row_extent = match extent("@virtual:extent")? {
-            Some(length) => Some(length),
-            None => extent("@virtual:row_extent")?,
-        };
-        let col_extent = extent("@virtual:col_extent")?;
-        let extents = [row_extent, col_extent];
-        let grid = extents[1].is_some();
+        let grid = binding("@virtual:col_extent").is_some();
         let budget = WindowBudget {
             rows: integer("@virtual:rows", capacity)?,
             columns: grid
@@ -3037,8 +3009,9 @@ impl Build<'_> {
                 self.store,
                 Some(site.instance),
                 site.theme_parent,
-                None,
-            );
+                Some(self.tree),
+            )
+            .with_default_root_font_size();
             style::owned(&bundle, *when, &input, self.tree).and_then(|value| value.as_bool())
                 == Some(true)
         } else {
@@ -3084,6 +3057,76 @@ impl Build<'_> {
         if !visible {
             return Ok(None);
         }
+        let mut extent = |name| -> Result<Option<VirtualExtent>, BundleError> {
+            let Some(binding) = binding(name) else {
+                return Ok(None);
+            };
+            if let Some(crate::runtime::bundle::Constant {
+                ty: fret_loader::TY_LENGTH_ID,
+                value: crate::runtime::bundle::ConstantValue::Bits(bits),
+            }) = rom::literal(&bundle, binding.dag)
+            {
+                let length = vm::LengthValue::from_bits(bits).ok_or(rom::INVALID)?;
+                validate_virtual_extent_length(length, self.mount.environment)?;
+                return Ok(Some(VirtualExtent::Static(length)));
+            }
+            self.loop_dags.push(LoopRead::new(site, binding.dag));
+            let input = style::Inputs::app(
+                self.mount,
+                self.store,
+                Some(site.instance),
+                site.theme_parent,
+                Some(self.tree),
+            )
+            .with_default_root_font_size();
+            match vm::evaluate_with(&bundle, binding.dag, &input, self.tree, |value, _| {
+                value.value().as_length()
+            }) {
+                Ok(Some(length)) => {
+                    validate_virtual_extent_length(length, self.mount.environment)?;
+                    Ok(Some(VirtualExtent::Dynamic {
+                        dag: binding.dag,
+                        instance: site.instance,
+                        theme_parent: site.theme_parent,
+                        cached: Some(length),
+                    }))
+                }
+                Err(vm::VmFault::MissingInput) if self.mount.environment.is_none() => {
+                    let probe = input
+                        .with_viewport(fret_core::layout::ViewportMetrics::new([100.0, 100.0]));
+                    let viewport_only =
+                        vm::evaluate_with(&bundle, binding.dag, &probe, self.tree, |value, _| {
+                            value.value().as_length()
+                        })
+                        .ok()
+                        .flatten()
+                        .is_some();
+                    if viewport_only {
+                        Ok(Some(VirtualExtent::Dynamic {
+                            dag: binding.dag,
+                            instance: site.instance,
+                            theme_parent: site.theme_parent,
+                            cached: None,
+                        }))
+                    } else {
+                        Err(super::mount_error(
+                            "E205",
+                            "active virtual extent could not be evaluated",
+                        ))
+                    }
+                }
+                _ => Err(super::mount_error(
+                    "E205",
+                    "active virtual extent could not be evaluated",
+                )),
+            }
+        };
+        let row = if binding("@virtual:extent").is_some() {
+            "@virtual:extent"
+        } else {
+            "@virtual:row_extent"
+        };
+        let extents = [extent(row)?, extent("@virtual:col_extent")?];
         let snapshot = self
             .mount
             .virtual_adapters
@@ -3132,12 +3175,50 @@ impl Build<'_> {
     }
 }
 
+fn validate_virtual_extent_length(
+    length: vm::LengthValue,
+    environment: Option<crate::SurfaceEnvironment>,
+) -> Result<(), BundleError> {
+    if length.has_percent()
+        || matches!(length, vm::LengthValue::Unit(_, amount) if !amount.is_finite() || amount <= 0.0)
+    {
+        return Err(super::mount_error(
+            "E205",
+            "virtual extent requires a positive non-percent length",
+        ));
+    }
+    let has_viewport = length.terms().any(|(unit, _)| unit.viewport());
+    if !has_viewport || environment.is_some() {
+        let viewport = environment.map(|env| env.viewport);
+        let root_font_size = Some(environment.map_or_else(
+            || fret_core::layout::ViewportMetrics::new([0.0; 2]).root_font_size,
+            |env| env.viewport.root_font_size,
+        ));
+        let density = environment.map_or(1.0, |env| env.scale);
+        let pixels = length
+            .pixels_with(viewport, root_font_size, density)
+            .map_err(|_| {
+                super::mount_error(
+                    "E205",
+                    "virtual extent requires a positive non-percent length",
+                )
+            })? as f32;
+        if !pixels.is_finite() || pixels <= 0.0 {
+            return Err(super::mount_error(
+                "E205",
+                "virtual extent requires a positive non-percent length",
+            ));
+        }
+    }
+    Ok(())
+}
+
 type AdmittedLoop = (
     SmolStr,
     VirtualAdapterSnapshot,
     WindowBudget,
     u16,
-    [Option<vm::LengthValue>; 2],
+    [Option<VirtualExtent>; 2],
     AdmittedItems,
 );
 

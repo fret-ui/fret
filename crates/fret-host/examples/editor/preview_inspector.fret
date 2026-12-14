@@ -139,7 +139,7 @@ export component PreviewInspector() {
                                 stack(w: .fill, h: inventory.result_extent) as part result_rows {
                                     for mesh in @virtual(
                                         asset_picker_rows,
-                                        extent: 1.5rem,
+                                        extent: 1.5rem * $view.hud_scale,
                                         capacity: 8,
                                         overscan: 1,
                                         when: inventory.result_extent > 0dp,

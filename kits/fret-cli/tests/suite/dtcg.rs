@@ -599,7 +599,7 @@ fn rejects_fret_that_cannot_export_a_standalone_token_document() {
         ),
         ("tokens Shape { a: Bool = true }", "literal or a bare token"),
         ("tokens Shape { a: Number = 1 2 }", "expected"),
-        ("tokens Shape { a: Length = 50vw }", "px or rem"),
+        ("tokens Shape { a: Length = 50% }", "px or rem"),
         (
             "tokens Shape { a: Number = host.path }",
             "literal or a bare token",
@@ -625,6 +625,43 @@ tokens Shape { a: String = "[]" }"#,
     assert_eq!(
         assert_round_trip(&json!({})),
         "@fret(1)\n\nexport tokens DtcgTokens {\n}\n"
+    );
+}
+
+#[test]
+fn viewport_lengths_export_as_authored_source() {
+    let tokens = export("@fret(1)\ntokens Shape { a: Length = 50vw }", None);
+    assert_eq!(tokens["a"], json!({ "$type": "string", "$value": "50vw" }));
+
+    for invalid_source in [
+        "@fret(1)\ntokens Shape { a: Length = $Shape.missing + 1dp }",
+        "@fret(1)\ntokens Shape { a: Length = 50% + 1dp }",
+        "@fret(1)\ntokens Shape { a: Length = nonexistent(42) }",
+    ] {
+        assert!(
+            fret_to_dtcg(invalid_source, None).is_err(),
+            "expected invalid Length expression to be rejected: {invalid_source}"
+        );
+    }
+
+    let imported = dtcg_to_fret(
+        &json!({
+            "radius": {
+                "$type": "dimension",
+                "$value": { "value": 8, "unit": "px" },
+                "$extensions": { "fret": { "unit": "dp" } }
+            }
+        })
+        .to_string(),
+        None,
+    )
+    .unwrap();
+    let edited = imported.replace("8dp", "50vw");
+    assert_ne!(edited, imported);
+    let exported = export(&edited, None);
+    assert_eq!(
+        exported["radius"],
+        json!({ "$type": "string", "$value": "50vw" })
     );
 }
 

@@ -114,9 +114,9 @@ fn examples_compile() {
         }
         if entry == "editor.fret" {
             manifest.push_str(
-                "\n[dependencies]\n\"@fret_ui/studio\" = { path = \"../registries/fret-ui-studio\" }\n",
+                "\n[dependencies]\n\"@fret_ui/studio\" = { path = \"../registries/fret-ui-studio\" }\n\"@fret_ui/app\" = { path = \"../registries/fret-ui-app\" }\n",
             );
-            for registry in ["fret-ui-studio", "fret-ui-icons"] {
+            for registry in ["fret-ui-studio", "fret-ui-app", "fret-ui-icons"] {
                 let mut files = Vec::new();
                 files_in(&root.join("registries").join(registry), &mut files)
                     .expect("discover Studio package resources");
@@ -130,10 +130,17 @@ fn examples_compile() {
 
         let output = compile_package(&package, "example", None, &options);
         let Some(bytes) = output.fretb.filter(|_| {
-            !output
-                .diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.severity == Severity::Error)
+            output.diagnostics.iter().all(|diagnostic| {
+                diagnostic.severity == Severity::Warning
+                    && matches!(
+                        (entry, diagnostic.code.as_str()),
+                        ("editor.fret", "positional_slot_fill_cross_package")
+                            | (
+                                "hud.fret" | "phantom_hud.fret" | "sandbox_hud.fret",
+                                "fixed_height_text_leaf"
+                            )
+                    )
+            })
         }) else {
             failures.push(format!("{entry}: {:#?}", output.diagnostics));
             continue;

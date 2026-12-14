@@ -29,7 +29,6 @@ fn builtin_studio_workspace_emits_its_reachable_actions() {
         &[
             "fret-ui-studio.asset.choose",
             "fret-ui-studio.assets.select",
-            "fret-ui-studio.color.edit",
             "fret-ui-studio.console.clear",
             "fret-ui-studio.dock.close",
             "fret-ui-studio.outliner.rename",
@@ -37,6 +36,8 @@ fn builtin_studio_workspace_emits_its_reachable_actions() {
             "fret-ui-studio.property.keyframe",
             "fret-ui-studio.property.reset",
             "fret-ui-studio.tools.activate",
+            "studio.gallery.tint.open",
+            "studio.gallery.tint.close",
         ],
     );
 }

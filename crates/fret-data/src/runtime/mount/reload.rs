@@ -2230,9 +2230,9 @@ impl MountedBundle {
         };
         let prepared = self
             .prepare_reload(bundle, entry, store, options, tree, reconcile)
-            .and_then(|(mut candidate, staging)| {
+            .and_then(|(mut candidate, mut staging)| {
                 let plan = self.plan_reload(&candidate, &staging, tree, store, reconcile)?;
-                candidate.admit_virtual_extents(tree, |index| {
+                candidate.admit_virtual_extents(&mut staging, tree, store, |index| {
                     plan.previous[index]
                         .map(|prior| self.nodes[prior].node)
                         .or_else(|| plan.reopening.get(&index).map(|exit| exit.node))

@@ -23,7 +23,7 @@ import "@fret_ui/studio" as workbench
 import { studio_dark } from "@fret_ui/studio/themes"
 "#;
     let minimal = r#"
-tree_view &outline(key: "outline", row_template: "MinimalRow", row_capacity: 16, drag_kind: 7, a11y_label: "Outliner", row_height: 24, indentation: 12, h: 150px) {
+tree_view &outline(key: "outline", row_template: "MinimalRow", row_capacity: 16, drag_kind: 7, a11y_label: "Outliner", row_height: 24.0 * $view.text_a11y_scale, indentation: 12, h: 150px) {
     scroll_view &rows(key: "rows", h: 100%, axis: .y) {
         host_slot &outline_content(key: "outline_content") as part content
     }

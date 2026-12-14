@@ -123,12 +123,13 @@ pub fn load_entry_with_manifest(
     Ok((entry, loader.modules))
 }
 
-pub(super) fn color_probe(
+fn probe_project(
     modules: &BTreeMap<AssetUri, Module>,
     entry: &AssetUri,
-    query: &str,
     theme: Option<&str>,
-) -> Option<fret_render::Color> {
+    component_name: &str,
+    component_body: &str,
+) -> Option<fret_tooling::project::ProjectCompilation> {
     use fret_tooling::project::{MemoryPackageFs, compile_project};
     use std::{fmt::Write as _, path::Path};
 
@@ -139,9 +140,13 @@ pub(super) fn color_probe(
         .collect();
     let mut fs = MemoryPackageFs::new();
     let entry_name = names.get(entry)?;
-    fs.insert_bytes("probe/fret.toml", format!(
-        "[package]\nname = 'probe'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/{entry_name}'\n"
-    ).into_bytes());
+    fs.insert_bytes(
+        "probe/fret.toml",
+        format!(
+            "[package]\nname = 'probe'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/{entry_name}'\n"
+        )
+        .into_bytes(),
+    );
     for (uri, module) in modules {
         let name = names.get(uri)?;
         let mut text = module.syntax.syntax().text().to_owned();
@@ -157,11 +162,30 @@ pub(super) fn color_probe(
         }
         if uri == entry {
             let theme = theme.map_or_else(String::new, |name| format!(" @theme(apply: {name})"));
-            writeln!(text, "\nexport component DtcgColorProbe() {{ row{theme} {{ text(\"probe\", color: {query}) }} }}").ok()?;
+            writeln!(
+                text,
+                "\nexport component {component_name}() {{ row{theme} {{ {component_body} }} }}"
+            )
+            .ok()?;
         }
         fs.insert_bytes(format!("probe/src/{name}"), text.into_bytes());
     }
-    let project = compile_project(&fs, Path::new("probe"), |path| path.display().to_string())?;
+    compile_project(&fs, Path::new("probe"), |path| path.display().to_string())
+}
+
+pub(super) fn color_probe(
+    modules: &BTreeMap<AssetUri, Module>,
+    entry: &AssetUri,
+    query: &str,
+    theme: Option<&str>,
+) -> Option<fret_render::Color> {
+    let project = probe_project(
+        modules,
+        entry,
+        theme,
+        "DtcgColorProbe",
+        &format!("text(\"probe\", color: {query})"),
+    )?;
     let bundle = project.bundle()?;
     let mut tree = fret_core::UiTree::new();
     let mount = bundle
@@ -180,6 +204,28 @@ pub(super) fn color_probe(
     };
     tree.node_typography_ink(*node)?;
     Some(tree.node_foreground(*node))
+}
+
+pub(super) fn length_probe(
+    modules: &BTreeMap<AssetUri, Module>,
+    entry: &AssetUri,
+    query: &str,
+    theme: Option<&str>,
+) -> bool {
+    probe_project(
+        modules,
+        entry,
+        theme,
+        "DtcgLengthProbe",
+        &format!("frame(w: {query})"),
+    )
+    .is_some_and(|project| {
+        project.bundle().is_some()
+            || project.diagnostics.iter().all(|diag| {
+                diag.severity != fret_tooling::Severity::Error
+                    || matches!(diag.code, "E604" | "E605" | "E606")
+            })
+    })
 }
 
 struct Loader<'a, Manifest> {

@@ -851,6 +851,7 @@ dependencies = [
  "fret-a11y",
  "fret-base",
  "fret-bindgen",
+ "fret-compiler",
  "fret-core",
  "fret-data",
  "fret-datetime",

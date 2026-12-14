@@ -15,10 +15,102 @@ use crate::{
 };
 
 use super::{
-    AstNode, Expr, K, Lints, Source, SyntaxNode, ast, dot, is_true, key, literal, name, skins,
-    ungroup,
+    AstNode, Expr, K, Lints, Source, SyntaxNode, ast, dot, is_true, key, literal, name,
+    sizing::inline_property, skins, ungroup,
 };
 use guards::{CHECKED, CONTRAST, DISABLED, Guard, HOVER, RTL, SELECTED};
+
+fn constant_loop_key(expr: &Expr) -> bool {
+    let Some(expr) = ungroup(expr.clone()) else {
+        return false;
+    };
+    if dot(&expr).is_some() {
+        return true;
+    }
+    if let Some(token) = literal(&expr) {
+        return matches!(token.kind(), K::String | K::Raw | K::NumCandidate)
+            || matches!(token.text(), "true" | "false" | "null");
+    }
+    if let Expr::Prefix(prefix) = expr
+        && prefix
+            .operator()
+            .is_some_and(|op| matches!(op.kind(), K::Minus | K::Bang))
+        && let Some(operand) = prefix.operand()
+    {
+        return constant_loop_key(&operand);
+    }
+    false
+}
+
+fn singleton_iterable(
+    expr: Option<Expr>,
+    locals: &std::collections::BTreeMap<String, Expr>,
+) -> bool {
+    fn check(expr: Expr, locals: &std::collections::BTreeMap<String, Expr>, depth: usize) -> bool {
+        if depth >= 8 {
+            return false;
+        }
+        let Some(expr) = ungroup(expr) else {
+            return false;
+        };
+        match expr {
+            Expr::List(list) => list.elements().count() <= 1,
+            Expr::Ternary(ternary) => {
+                let mut operands = ternary.operands();
+                operands.next().is_some()
+                    && operands
+                        .next()
+                        .is_some_and(|yes| check(yes, locals, depth + 1))
+                    && operands
+                        .next()
+                        .is_some_and(|no| check(no, locals, depth + 1))
+            }
+            Expr::Match(choice) => {
+                let mut arms = choice.arms().peekable();
+                arms.peek().is_some()
+                    && arms.all(|arm| arm.value().is_some_and(|v| check(v, locals, depth + 1)))
+            }
+            Expr::Name(ident) => ident
+                .name()
+                .and_then(|ident| locals.get(&name(ident)))
+                .cloned()
+                .is_some_and(|init| check(init, locals, depth + 1)),
+            _ => false,
+        }
+    }
+
+    expr.is_some_and(|expr| check(expr, locals, 0))
+}
+
+fn skin_covers_property(items: &[skins::Item<'_>], property: &str) -> bool {
+    if items.is_empty() || items.iter().any(|item| item.syntax.is_none()) {
+        return false;
+    }
+    let mut guards = Vec::new();
+    let mut scopes: Vec<*const skins::Bindings> = Vec::new();
+    for item in items {
+        let ptr = std::rc::Rc::as_ptr(&item.bindings);
+        let scope = match scopes.iter().position(|&p| p == ptr) {
+            Some(index) => index + 1,
+            None => {
+                scopes.push(ptr);
+                scopes.len()
+            }
+        };
+        guards::properties(
+            item.syntax.clone().into_iter(),
+            &Guard::default(),
+            &item.bindings,
+            scope,
+            &mut |prop, guard| {
+                if key(prop.key()).as_deref() == Some(property) {
+                    guards.push(guard.clone());
+                }
+            },
+        );
+    }
+    Guard::default().is_covered_by(&guards)
+}
 
 fn logical_length(property: &str) -> bool {
     use BuiltinProp::*;
@@ -247,6 +339,27 @@ fn layout_literals(node: &SyntaxNode, visit: &mut impl FnMut(ast::LiteralExpr)) 
     }
 }
 
+fn scroll_ancestor(node: &SyntaxNode) -> Option<ast::Node> {
+    std::iter::successors(node.parent(), |ancestor| ancestor.parent())
+        .take_while(|ancestor| ancestor.kind() != K::ComponentBody)
+        .cloned()
+        .filter_map(ast::Node::cast)
+        .find(|ancestor| {
+            ancestor
+                .name()
+                .is_some_and(|tag| name(tag) == "scroll_view")
+        })
+}
+
+fn fixed_extent(value: &Expr, accepts_number: bool) -> bool {
+    literal(value).is_some_and(|token| {
+        token.kind() == K::NumCandidate
+            && (token.text().ends_with("dp")
+                || token.text().ends_with("px")
+                || accepts_number && token.text().replace('_', "").parse::<f64>().is_ok())
+    })
+}
+
 impl Lints<'_, '_> {
     pub(super) fn semantic_props(&mut self, component: &ast::Component) {
         const RULE: &str = "string_semantic_prop";
@@ -319,6 +432,7 @@ impl Lints<'_, '_> {
                 self.craft_property(&property, value);
             }
         } else if let Some(directive) = ast::DirectiveAttachment::cast(node.clone()) {
+            self.virtual_extent(&directive);
             let lengths: &[&str] = match directive.builtin() {
                 Some(fret_syntax::BuiltinDirective::AnchorTo) => &["gap", "cross_offset", "margin"],
                 Some(fret_syntax::BuiltinDirective::Virtual) => {
@@ -348,6 +462,187 @@ impl Lints<'_, '_> {
             let rules = rules(node.children(), &skins::Bindings::default(), 0);
             self.dashed_borders(&rules);
             self.hover_rules(&rules, &[], &mut BTreeSet::new());
+        }
+    }
+
+    fn virtual_extent(&mut self, directive: &ast::DirectiveAttachment) {
+        if directive.builtin() != Some(fret_syntax::BuiltinDirective::Virtual) {
+            return;
+        }
+        for option in directive
+            .payload()
+            .iter()
+            .flat_map(ast::DirectivePayload::virtual_options)
+        {
+            let Some(property) = key(option.key()) else {
+                continue;
+            };
+            if matches!(property.as_str(), "extent" | "row_extent")
+                && let Some(value) = option.value().filter(|value| fixed_extent(value, false))
+                && (property == "row_extent"
+                    || scroll_ancestor(directive.syntax()).is_none_or(|scroll| {
+                        !matches!(
+                            inline_property(&scroll, &["axis"])
+                                .as_ref()
+                                .and_then(dot)
+                                .as_deref(),
+                            Some("x" | "row")
+                        )
+                    }))
+            {
+                self.emit(
+                    "fixed_virtual_row_extent",
+                    value.syntax(),
+                    "use a text-scale-aware virtual row extent",
+                );
+            }
+        }
+    }
+
+    pub(super) fn component_keys(&mut self, body: &SyntaxNode) {
+        let mut locals = std::collections::BTreeMap::new();
+        for child in body.children() {
+            if let Some(binding) = ast::Let::cast(child)
+                && let Some(binder) = binding.pattern().and_then(|p| p.binder())
+                && let Some(value) = binding.expression()
+            {
+                locals.insert(binder.syntax().text().trim().to_owned(), value);
+            }
+        }
+        self.key_block(
+            body,
+            &locals,
+            &mut BTreeSet::new(),
+            &mut std::collections::BTreeMap::new(),
+            &Guard::default(),
+        );
+    }
+
+    fn key_block(
+        &mut self,
+        body: &SyntaxNode,
+        locals: &std::collections::BTreeMap<String, Expr>,
+        ancestors: &mut BTreeSet<String>,
+        siblings: &mut std::collections::BTreeMap<String, Vec<Guard>>,
+        active: &Guard,
+    ) {
+        if active.is_empty() {
+            return;
+        }
+        if let Some(if_node) = ast::IfNode::cast(body.clone()) {
+            let bindings = skins::Bindings::default();
+            let cond_expr = if_node.condition().and_then(|c| c.expression());
+            let then_cond = cond_expr
+                .as_ref()
+                .and_then(|expr| Guard::from_condition(expr.clone(), &bindings, 0, false));
+            let else_cond = cond_expr
+                .as_ref()
+                .and_then(|expr| Guard::from_condition(expr.clone(), &bindings, 0, true));
+            let (then_guard, else_guard) = match (then_cond, else_cond) {
+                (Some(yes), Some(no)) => (
+                    active.and(&yes).unwrap_or_else(|| active.clone()),
+                    active.and(&no).unwrap_or_else(|| active.clone()),
+                ),
+                _ => {
+                    let tag = format!("__if_{}", body.range().start);
+                    (
+                        active
+                            .and(&Guard::equal(0, tag.clone(), "then".into()))
+                            .unwrap_or_else(|| active.clone()),
+                        active
+                            .and(&Guard::equal(0, tag, "else".into()))
+                            .unwrap_or_else(|| active.clone()),
+                    )
+                }
+            };
+            if let Some(then_body) = if_node.then_body() {
+                self.key_block(then_body.syntax(), locals, ancestors, siblings, &then_guard);
+            }
+            if let Some(else_branch) = if_node.else_branch() {
+                if let Some(nested) = else_branch.if_node() {
+                    self.key_block(nested.syntax(), locals, ancestors, siblings, &else_guard);
+                } else if let Some(else_body) = else_branch.body() {
+                    self.key_block(else_body.syntax(), locals, ancestors, siblings, &else_guard);
+                }
+            }
+            return;
+        }
+        if let Some(match_node) = ast::MatchNode::cast(body.clone()) {
+            let tag = format!("__match_{}", body.range().start);
+            for (index, arm) in match_node.arms().enumerate() {
+                let arm_guard = active
+                    .and(&Guard::equal(0, tag.clone(), index.to_string()))
+                    .unwrap_or_else(|| active.clone());
+                if let Some(arm_body) = arm.body() {
+                    self.key_block(arm_body.syntax(), locals, ancestors, siblings, &arm_guard);
+                }
+            }
+            return;
+        }
+        for child in body.children() {
+            if let Some(node) = ast::Node::cast(child.clone()) {
+                let value = inline_property(&node, &["key"]).and_then(|value| {
+                    let token = literal(&value)
+                        .filter(|token| matches!(token.kind(), K::String | K::Raw))?;
+                    Some((value, fret_syntax::decode_string_literal(token.text())?))
+                });
+                let mut added = None;
+                if let Some((value, key)) = value {
+                    let entries = siblings.entry(key.clone()).or_default();
+                    let duplicate = entries.iter().any(|existing| existing.overlaps(active));
+                    entries.push(active.clone());
+                    if ancestors.contains(&key) || duplicate {
+                        self.emit(
+                            "duplicate_or_shadowed_key",
+                            value.syntax(),
+                            format!("literal key {key:?} also identifies a sibling or ancestor"),
+                        );
+                    }
+                    if ancestors.insert(key.clone()) {
+                        added = Some(key);
+                    }
+                }
+                if let Some(body) = node.body() {
+                    self.key_block(
+                        body.syntax(),
+                        locals,
+                        ancestors,
+                        &mut std::collections::BTreeMap::new(),
+                        &Guard::default(),
+                    );
+                }
+                if let Some(key) = added {
+                    ancestors.remove(&key);
+                }
+            } else if matches!(child.kind(), K::IfNode | K::MatchNode) {
+                self.key_block(&child, locals, ancestors, siblings, active);
+            } else if let Some(for_node) = ast::ForNode::cast(child.clone()) {
+                if let Some(source) = for_node.source()
+                    && source.virtualization().is_none()
+                    && let Some(key_expr) = source.key_expression()
+                    && constant_loop_key(&key_expr)
+                    && !singleton_iterable(source.iterable(), locals)
+                {
+                    self.emit(
+                        "duplicate_or_shadowed_key",
+                        key_expr.syntax(),
+                        "constant loop key collides across iterations",
+                    );
+                }
+                if let Some(body) = for_node.body() {
+                    self.key_block(body.syntax(), locals, ancestors, siblings, active);
+                }
+            } else if matches!(child.kind(), K::Slot | K::FillSlot)
+                && let Some(body) = ast::child::<ast::Body>(&child)
+            {
+                self.key_block(
+                    body.syntax(),
+                    locals,
+                    ancestors,
+                    &mut std::collections::BTreeMap::new(),
+                    &Guard::default(),
+                );
+            }
         }
     }
 
@@ -393,6 +688,31 @@ impl Lints<'_, '_> {
 
     fn craft_node(&mut self, node: &ast::Node) {
         let tag = node.name().map(name);
+        if tag.as_deref() == Some("tree_view")
+            && let Some(value) =
+                inline_property(node, &["row_height"]).filter(|value| fixed_extent(value, true))
+        {
+            self.emit(
+                "fixed_virtual_row_extent",
+                value.syntax(),
+                "use a text-scale-aware tree row height",
+            );
+        }
+        if tag.as_deref() == Some("scroll_view")
+            && scroll_ancestor(node.syntax()).is_some()
+            && inline_property(node, &["overscroll"]).is_none()
+            && !inline_property(node, &["skin"]).is_some_and(|skin| {
+                skins::variants(self.source, skin)
+                    .iter()
+                    .all(|items| skin_covers_property(items, "overscroll"))
+            })
+        {
+            self.emit(
+                "nested_scroll_missing_overscroll",
+                node.syntax(),
+                "set overscroll explicitly on the nested scroll_view",
+            );
+        }
         if tag.as_deref() == Some("spacer")
             && let Some(first) = node.actuals().and_then(|args| args.arguments().next())
             && first.key().is_none()
@@ -411,6 +731,9 @@ impl Lints<'_, '_> {
             .as_deref()
             .and_then(|tag| tag.rsplit("::").next())
             .is_some_and(|tag| matches!(tag, "icon" | "Icon"));
+        if icon {
+            self.mirrored_icon_rotation(node);
+        }
         let check_icon = icon
             && self
                 .manifest

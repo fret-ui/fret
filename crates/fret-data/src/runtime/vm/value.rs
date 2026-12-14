@@ -551,7 +551,12 @@ impl<'a> Read<'_, 'a> {
     }
 
     pub(super) fn compare_lengths(self, a: LengthValue, b: LengthValue) -> VmResult<(f64, f64)> {
-        a.compare_with(b, self.scope.inputs.viewport(), self.scope.inputs.density())
+        a.compare_with(
+            b,
+            self.scope.inputs.viewport(),
+            self.scope.inputs.root_font_size(),
+            self.scope.inputs.density(),
+        )
     }
 
     pub(super) fn size_bounds(self, slot: ValSlot<'a>) -> VmResult<[ValSlot<'a>; 3]> {

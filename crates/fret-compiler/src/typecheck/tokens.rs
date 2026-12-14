@@ -105,6 +105,7 @@ pub(crate) struct ThemeTable {
 pub(super) struct TokenEval {
     overlay: Option<(SchemaKey, ThemeFields)>,
     theme: Option<SchemaKey>,
+    imported_schema: Option<SchemaKey>,
     values: BTreeMap<(SchemaKey, String), EvaluatedToken>,
     affected: Vec<bool>,
 }
@@ -116,6 +117,23 @@ struct EvaluatedToken {
 }
 
 type ThemeFields = BTreeMap<String, (usize, ast::Expr)>;
+
+fn query_path(query: &ast::Query) -> Option<(String, String)> {
+    let path = query.path()?;
+    let schema = path
+        .head()
+        .map(|t| t.text().to_owned())
+        .collect::<Vec<_>>()
+        .join("::");
+    let key = path
+        .segments()
+        .filter_map(|part| match part {
+            ast::TokenSegment::Field(k) => Some(segment(&super::key(&k))),
+            ast::TokenSegment::StringIndex(t) => string(t).map(|s| segment(&s)),
+        })
+        .collect();
+    Some((schema, key))
+}
 
 impl Checker<'_> {
     pub(super) fn collect_tokens(&mut self) {
@@ -281,19 +299,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn token_query(&mut self, site: Site, ast: &ast::Query) -> Option<Expr> {
-        let path = ast.path()?;
-        let n = path
-            .head()
-            .map(|t| t.text().to_owned())
-            .collect::<Vec<_>>()
-            .join("::");
-        let key = path
-            .segments()
-            .filter_map(|s| match s {
-                ast::TokenSegment::Field(k) => Some(segment(&super::key(&k))),
-                ast::TokenSegment::StringIndex(t) => string(t).map(|s| segment(&s)),
-            })
-            .collect::<String>();
+        let (n, key) = query_path(ast)?;
         if matches!(n.as_str(), "view" | "env") {
             let mod_hdr = self.role == PackageRole::Mod
                 && self.profile.allow_mod_hdr_headroom
@@ -432,6 +438,11 @@ impl Checker<'_> {
             .and_then(|(_, fields)| fields.get(key))
             .cloned();
         let affected = override_.is_some();
+        let imported_host_slot = override_.is_none()
+            && self
+                .token_eval
+                .as_ref()
+                .is_some_and(|eval| eval.imported_schema.is_some());
         let (module, expr) = override_.unwrap_or_else(|| (schema.0, slot.expr.clone()));
         let reach = self.token_eval.as_ref()?.theme.unwrap_or(schema);
         let site = Site {
@@ -439,7 +450,7 @@ impl Checker<'_> {
             owner: 0,
             scope: Scope::Token,
             pseudo: false,
-            reach: Some(projection::Reach::Declaration(reach)),
+            reach: (!imported_host_slot).then_some(projection::Reach::Declaration(reach)),
         };
         if self.token_active.len() >= 128
             || !self
@@ -613,21 +624,42 @@ impl Checker<'_> {
             .get(&schema_id)?
             .id
             .is_none();
-        let override_keys: BTreeSet<_> = overlay.keys().cloned().collect();
+        let explicit_keys: BTreeSet<String> = overlay.keys().cloned().collect();
         self.token_eval = Some(TokenEval {
             overlay: Some((schema_id, overlay)),
             theme: Some(origin),
+            imported_schema: imported.then_some(schema_id),
             ..TokenEval::default()
         });
         let mut values = BTreeMap::new();
         let mut diff_mask = 0;
         for key in keys {
-            if imported && !override_keys.contains(&key) {
-                continue;
+            if imported {
+                let slot = self
+                    .checked
+                    .tokens
+                    .definitions
+                    .get(&schema_id)?
+                    .fields
+                    .get(&key)?;
+                if slot.abi.slot_type_tag == TEXT_STYLE_TAG {
+                    if explicit_keys.contains(&key) {
+                        self.token_operand(site, theme.syntax(), schema_id, &key);
+                    }
+                    continue;
+                }
             }
             if let Some(EvaluatedToken { value, affected }) = self.evaluate_token(schema_id, &key) {
                 if imported {
-                    self.token_operand(site, theme.syntax(), schema_id, &key);
+                    if !affected {
+                        continue;
+                    }
+                    if self
+                        .token_operand(site, theme.syntax(), schema_id, &key)
+                        .is_none()
+                    {
+                        continue;
+                    }
                 }
                 let slot = self
                     .checked
@@ -637,7 +669,7 @@ impl Checker<'_> {
                     .fields
                     .get(&key)?;
                 // A theme stack must replace each affected slot, even at its schema baseline.
-                if affected || slot.value.as_ref() != Some(&value) {
+                if affected || (!imported && slot.value.as_ref() != Some(&value)) {
                     diff_mask |= slot_diff_mask(slot);
                     values.insert(key, value);
                 }

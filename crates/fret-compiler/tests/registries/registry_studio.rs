@@ -68,6 +68,7 @@ entry = "src/main.fret"
 
 const APP_SOURCE: &str = r##"@fret(1)
 import { Icons } from "@fret_ui/icons"
+import { GalleryTint } from "@fret_ui/studio/gallery"
 import {
     AssetGrid, AssetPickerPopover, AssetPickerRow, AssetReferenceField, AssetTile, Breadcrumb,
     CanvasEditors, ColorField, ColorPickerPalette, ColorPickerPopover, CommandPalette, ContextMenu,
@@ -98,6 +99,7 @@ export component RegistryStudio() {
         ]) {
         col(w: 1fr, h: .fit, gap: 8dp) {
             Gallery(w: 1fr, h: 740dp, palette <=> palette, density <=> density)
+            GalleryTint()
             MenuBar(menus: [{ id: 1u64, label: "File", items: [{ id: 2u64, label: "Open scene" }] }])
             Breadcrumb(items: [{ id: 1u64, label: "Scenes" }, { id: 2u64, label: "Observatory" }])
             DockTabBar(tabs: [{ id: 1u64, label: "Viewport", closable: true, dirty: true }])

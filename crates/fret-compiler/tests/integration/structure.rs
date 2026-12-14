@@ -716,6 +716,39 @@ fn virtual_extents_accept_dynamic_lengths_and_reject_invalid_constants() {
 }
 
 #[test]
+fn conditional_virtual_window_accepts_a_mixed_unit_max_extent() {
+    let output = app(r#"
+struct Inventory { result_extent: Length = 80dp }
+extern readonly asset_picker_rows: VirtualAdapter<Int>
+
+export component PreviewInspector() {
+    state inventory: Inventory = {}
+    scroll_view(w: 120dp, h: 80dp, axis: .y) {
+        stack(w: .fill, h: inventory.result_extent) {
+            for mesh in @virtual(asset_picker_rows, extent: max(24dp, 1.4rem + 6dp), capacity: 8, overscan: 1, when: inventory.result_extent > 0dp) {
+                text(f"{mesh}")
+            }
+        }
+    }
+}
+"#);
+    clean(&output);
+    assert!(output.fretb.is_some());
+}
+
+#[test]
+fn module_computed_cannot_read_a_scoped_theme_token() {
+    let output = app(r#"
+tokens StudioDensityTokens { density { row: Length = 1.5rem } }
+computed row_extent: Length = max(24dp, $StudioDensityTokens.density.row + 6dp)
+
+export component App() { frame(h: row_extent) }
+"#);
+    contains(&output, "E413");
+    assert!(output.diagnostics.iter().all(|d| d.code != "E608"));
+}
+
+#[test]
 fn struct_literal_fields_do_not_trigger_style_property_validators() {
     clean(&app(r#"struct SwatchSpec {
     color: Color,

@@ -28,6 +28,7 @@ pub enum LintLevel {
 }
 
 /// Thematic lint groups addressable as group-level entries in `fret.toml [lints]`.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LintGroup {
@@ -35,6 +36,10 @@ pub enum LintGroup {
     Manifest,
     /// Single-slot sizing, Taffy constraints, scroll viewports, split scopes, and RTL edges.
     Layout,
+    /// Component authoring conventions for text scaling, scrolling, and stable identity.
+    Craft,
+    /// Mirroring and direction-sensitive presentation.
+    Rtl,
     /// Multi-`@theme` geometry invalidation, Mod admission quotas, exit snapshot duration, and 120 Hz hot loops.
     Perf,
     /// Two-level `Secret` ergonomics and dead nullability/match patterns.
@@ -53,6 +58,8 @@ impl LintGroup {
         match self {
             Self::Manifest => "manifest",
             Self::Layout => "layout",
+            Self::Craft => "craft",
+            Self::Rtl => "rtl",
             Self::Perf => "perf",
             Self::Security => "security",
             Self::A11y => "a11y",
@@ -66,6 +73,8 @@ impl LintGroup {
         match name {
             "manifest" => Some(Self::Manifest),
             "layout" => Some(Self::Layout),
+            "craft" => Some(Self::Craft),
+            "rtl" => Some(Self::Rtl),
             "perf" => Some(Self::Perf),
             "security" => Some(Self::Security),
             "a11y" => Some(Self::A11y),
@@ -284,6 +293,30 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         group: LintGroup::Layout,
         default_level: LintLevel::Warn,
         summary: "controller requires a non-wrapping linear layout topology instead of a wrapping flow container",
+    },
+    LintRuleSpec {
+        name: "fixed_virtual_row_extent",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Warn,
+        summary: "a literal virtual row extent cannot grow with accessibility text scaling",
+    },
+    LintRuleSpec {
+        name: "nested_scroll_missing_overscroll",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Warn,
+        summary: "a nested scroll_view leaves its overscroll policy implicit",
+    },
+    LintRuleSpec {
+        name: "rtl_mirrored_rotated_icon",
+        group: LintGroup::Rtl,
+        default_level: LintLevel::Warn,
+        summary: "an automatically mirrored icon has a directional rotation without an RTL rotation rule",
+    },
+    LintRuleSpec {
+        name: "duplicate_or_shadowed_key",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Warn,
+        summary: "two sibling nodes or an ancestor and descendant use the same literal key",
     },
     // Perf group (120Hz HUD, multi-@theme & Mod quotas)
     LintRuleSpec {

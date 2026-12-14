@@ -12,6 +12,7 @@ extern readonly selected: RowKey? = "assets.selected"
 action select_asset(id: RowKey) = "assets.select"
 
 export component AssetList() {
+    let row_extent = 1.5rem
     scroll_view &viewport(
         axis: .y,
         w: 280dp,
@@ -20,10 +21,10 @@ export component AssetList() {
         role: .listbox,
         a11y_label: "Assets",
     ) {
-        for item in @virtual(catalog, extent: 24dp, capacity: 32, overscan: 4) {
+        for item in @virtual(catalog, extent: row_extent, capacity: 32, overscan: 4) {
             row &option(
                 w: 1fr,
-                h: 24dp,
+                h: row_extent,
                 align_y: .center,
                 pad_x: 8dp,
                 role: .option,

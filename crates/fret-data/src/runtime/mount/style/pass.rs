@@ -926,7 +926,8 @@ impl MountedBundle {
             return;
         };
         let (source, theme_parent, binding) = live.input(Some(target));
-        let inputs = Inputs::app(self, store, source, theme_parent, Some(tree));
+        let inputs = Inputs::app(self, store, source, theme_parent, Some(tree))
+            .with_default_root_font_size();
         let value = owned(&self.bundle, binding, &inputs, tree).unwrap_or_default();
         let instance = &mut self.instances[target];
         if opcode == fret_loader::OP_LOAD_CONTEXT {

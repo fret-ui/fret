@@ -1381,6 +1381,7 @@ pub(super) fn check_source_lints(
                     }
                 }
                 if let Some(body) = component.body() {
+                    lints.component_keys(body.syntax());
                     if has_overlay_dismiss_event(body.syntax()) {
                         component_has_open_dismiss = true;
                     }

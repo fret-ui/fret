@@ -2834,7 +2834,11 @@ impl vm::VmInputs for Inputs<'_> {
     }
 
     fn viewport(&self) -> Option<fret_core::layout::ViewportMetrics> {
-        super::queries::extent_viewport(self.environment, self.container, false)
+        self.environment.map(|env| env.viewport)
+    }
+
+    fn root_font_size(&self) -> Option<f32> {
+        super::queries::extent_root_font_size(self.environment, self.container, false)
     }
 
     fn localize(

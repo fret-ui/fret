@@ -1,5 +1,5 @@
 @fret(1)
-extern readonly trace_rows: VirtualAdapter<String> = "demo.trace_rows"
+extern readonly trace_rows: VirtualAdapter<String>
 
 export tokens TraceTokens as trace {
     surface: Color = #0e1c2a
@@ -16,9 +16,10 @@ skin TraceRow {
 }
 
 export component Demo() {
+    let row_extent = 1.625rem
     col &terminal(
-        w: .fill,
-        h: .fill,
+        w: $view.w,
+        h: $view.h,
         pad: 16dp,
         gap: 8dp,
         bg: $trace.surface,
@@ -33,6 +34,7 @@ export component Demo() {
             selectable: false,
         )
         scroll_view &viewport(
+            key: "trace-viewport",
             w: .fill,
             h: 1fr,
             axis: .y,
@@ -40,8 +42,8 @@ export component Demo() {
             bg: $trace.viewport,
             radius: 6dp,
         ) {
-            for entry in @virtual(trace_rows, extent: 26dp, capacity: 32, overscan: 2) {
-                row(w: .fill, h: 26dp, align_y: .center, skin: TraceRow) {
+            for entry in @virtual(trace_rows, extent: row_extent, capacity: 32, overscan: 2) {
+                row(w: .fill, h: row_extent, align_y: .center, skin: TraceRow) {
                     text(entry, w: 1fr, truncate: true, selectable: true)
                 }
             }

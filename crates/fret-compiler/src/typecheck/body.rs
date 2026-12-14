@@ -307,6 +307,23 @@ impl Checker<'_> {
         };
         let init =
             init.and_then(|value| self.constrain_value(site, node, site.module, declared, value));
+        if node.kind() == K::Computed
+            && init.as_ref().is_some_and(|value| {
+                value.preorder().any(|expr| {
+                    matches!(
+                        expr.kind,
+                        ExprKind::Load {
+                            opcode: OP_LOAD_TOKEN,
+                            a: 2..,
+                            ..
+                        }
+                    )
+                })
+            })
+        {
+            self.error(site, node, "E413", "a module-level computed has no lexical theme scope; read the theme token inside a component");
+            return None;
+        }
         if is_constant {
             if let Some(value) = &init
                 && self.mod_site(site)

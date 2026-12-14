@@ -32,8 +32,11 @@ ACTIONS = {
         "GalleryPasswordSubmit", "GalleryToastPreview",
         "ShowcasePaletteDismiss", "ShowcasePaletteOpen", "ShowcasePalettePick",
     },
-    # Studio's Gallery exports outliner row actions for its tree toolbar.
+    # Studio's Gallery exports preview search/tint and outliner row actions.
     "studio": {
+        "StudioGalleryPreviewSearch",
+        "StudioGalleryTintClose",
+        "StudioGalleryTintOpen",
         "StudioOutlinerLayer",
         "StudioOutlinerLock",
         "StudioOutlinerVisibility",

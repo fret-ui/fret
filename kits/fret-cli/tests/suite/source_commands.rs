@@ -642,6 +642,12 @@ fn exports_coexisting_token_schemas_and_their_reexported_themes() {
     assert_eq!(app["control"]["disabled_fill_mix"]["$value"], 0.22);
     assert_eq!(app["status"]["danger_solid"]["$value"]["hex"], "#f87171");
     assert_eq!(app["font"]["line_height"]["$value"], 1.4);
+    assert_eq!(app["radius"]["full"]["$type"], "string");
+    assert_eq!(
+        app["radius"]["full"]["$value"],
+        "$app.radius.md == 0dp ? 0dp : 50vmax"
+    );
+    assert_eq!(app["radius"]["pill"]["$value"], "{app.radius.full}");
     let studio = &tokens["studio"];
     assert_eq!(studio["scrub"]["fill"]["$value"]["hex"], "#252f3e");
     assert_eq!(studio["axis"]["x"]["base"]["$value"]["hex"], "#ef7676");

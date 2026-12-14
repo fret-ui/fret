@@ -504,40 +504,89 @@ fn axis_count(snapshot: &VirtualAdapterSnapshot, axis: VirtualAxis) -> usize {
     }
 }
 
+fn invalid_extent_error() -> BundleError {
+    super::mount_error(
+        "E205",
+        "virtual extent requires a positive non-percent length",
+    )
+}
+
 fn resolve_extent(
-    length: Option<vm::LengthValue>,
+    mount: &MountedBundle,
+    store: &DataStore,
+    tree: &mut UiTree,
+    extent: Option<super::build::VirtualExtent>,
     environment: Option<crate::SurfaceEnvironment>,
     size: [f32; 2],
 ) -> Result<Option<f32>, BundleError> {
-    let Some(length) = length else {
+    let Some(extent) = extent else {
         return Ok(None);
     };
-    if environment.is_none() && size == [0.0; 2] && length.terms().any(|(unit, _)| unit.viewport())
-    {
+    let has_known_viewport = environment.is_some() || size != [0.0; 2];
+    let density = environment.map_or(1.0, |env| env.scale);
+    let known_viewport = environment
+        .map(|env| env.viewport)
+        .or_else(|| (size != [0.0; 2]).then(|| fret_core::layout::ViewportMetrics::new(size)));
+    let root_font_size = Some(environment.map_or_else(
+        || fret_core::layout::ViewportMetrics::new([0.0; 2]).root_font_size,
+        |env| env.viewport.root_font_size,
+    ));
+    let length = match extent {
+        super::build::VirtualExtent::Static(length) => length,
+        super::build::VirtualExtent::Dynamic {
+            dag,
+            instance,
+            theme_parent,
+            cached,
+        } => {
+            if let Some(viewport) = known_viewport {
+                let input =
+                    style::Inputs::app(mount, store, Some(instance), theme_parent, Some(tree))
+                        .with_default_root_font_size()
+                        .with_viewport(viewport);
+                vm::evaluate_with(&mount.bundle, dag, &input, tree, |value, _| {
+                    value.value().as_length()
+                })
+                .ok()
+                .flatten()
+                .ok_or_else(|| {
+                    super::mount_error("E205", "active virtual extent could not be evaluated")
+                })?
+            } else if let Some(length) = cached {
+                length
+            } else {
+                // Use the adapter estimate until the first layout supplies a viewport.
+                return Ok(None);
+            }
+        }
+    };
+    if length.has_percent() {
+        return Err(invalid_extent_error());
+    }
+    if !has_known_viewport && length.terms().any(|(unit, _)| unit.viewport()) {
         // Use the adapter estimate until the first layout supplies a viewport.
         return Ok(None);
     }
-    let density = environment.map_or(1.0, |env| env.scale);
-    let viewport = environment.map_or_else(
-        || fret_core::layout::ViewportMetrics::new(size),
-        |env| env.viewport,
-    );
     let extent = length
-        .pixels(Some(viewport), density)
-        .map_err(|_| geometry_error())? as f32;
+        .pixels_with(known_viewport, root_font_size, density)
+        .map_err(|_| invalid_extent_error())? as f32;
     if !extent.is_finite() || extent <= 0.0 {
-        return Err(geometry_error());
+        return Err(invalid_extent_error());
     }
     Ok(Some(extent))
 }
 
 fn resolve_extents(
-    lengths: [Option<vm::LengthValue>; 2],
+    mount: &MountedBundle,
+    store: &DataStore,
+    tree: &mut UiTree,
+    extents: [Option<super::build::VirtualExtent>; 2],
     environment: Option<crate::SurfaceEnvironment>,
     size: [f32; 2],
 ) -> Result<[Option<f32>; 2], BundleError> {
-    let [row, column] = lengths.map(|length| resolve_extent(length, environment, size));
-    Ok([row?, column?])
+    let row = resolve_extent(mount, store, tree, extents[0], environment, size)?;
+    let column = resolve_extent(mount, store, tree, extents[1], environment, size)?;
+    Ok([row, column])
 }
 
 fn viewport_size(tree: &UiTree, parent: NodeId) -> [f32; 2] {
@@ -1109,19 +1158,36 @@ impl VirtualWindow {
 impl MountedBundle {
     pub(super) fn admit_virtual_extents(
         &mut self,
+        staging: &mut UiTree,
         tree: &UiTree,
+        store: &DataStore,
         retained_parent: impl Fn(usize) -> Option<NodeId>,
     ) -> Result<(), BundleError> {
-        for window in self.virtual_windows.values_mut().flatten() {
-            let Some(parent) = window.parent else {
-                continue;
+        let mut admitted = smallvec::SmallVec::<[Option<[Option<f32>; 2]>; 4]>::new();
+        for window in self.virtual_windows.values().flatten() {
+            let estimate = match window.parent {
+                Some(parent) => {
+                    let size = retained_parent(parent)
+                        .map_or([0.0; 2], |parent| viewport_size(tree, parent));
+                    Some(resolve_extents(
+                        self,
+                        store,
+                        staging,
+                        window.extents,
+                        self.environment,
+                        size,
+                    )?)
+                }
+                None => None,
             };
-            let size =
-                retained_parent(parent).map_or([0.0; 2], |parent| viewport_size(tree, parent));
-            // Reuse the admitted estimate on publication, even if the viewport's
-            // scroll configuration changes before its next layout.
-            window.geometry.admitted_estimate =
-                Some(resolve_extents(window.extents, self.environment, size)?);
+            admitted.push(estimate);
+        }
+        for (window, estimate) in self.virtual_windows.values_mut().flatten().zip(admitted) {
+            if let Some(estimate) = estimate {
+                // Reuse the admitted estimate on publication, even if the viewport's
+                // scroll configuration changes before its next layout.
+                window.geometry.admitted_estimate = Some(estimate);
+            }
         }
         Ok(())
     }
@@ -1168,9 +1234,33 @@ impl MountedBundle {
         for scroll in self.virtual_scrolls.values_mut() {
             *scroll = ScrollGeometry::default();
         }
+        let mut resolved_estimates = smallvec::SmallVec::<[Option<[Option<f32>; 2]>; 4]>::new();
+        for window in self.virtual_windows.values().flatten() {
+            let estimate = if window.geometry.admitted_estimate.is_some() {
+                None
+            } else if let Some(parent_index) = window.parent {
+                let parent = self.nodes[parent_index].node;
+                let (viewport, viewport_node) =
+                    retained_viewport(parent_index).unwrap_or((&*tree, parent));
+                let size = viewport_size(viewport, viewport_node);
+                Some(resolve_extents(
+                    self,
+                    store,
+                    tree,
+                    window.extents,
+                    self.environment,
+                    size,
+                )?)
+            } else {
+                None
+            };
+            resolved_estimates.push(estimate);
+        }
+        let mut resolved_estimates = resolved_estimates.into_iter();
         for (adapter, windows) in &mut self.virtual_windows {
             let snapshot = self.virtual_adapters.get(adapter).ok_or(rom::INVALID)?;
             for window in windows {
+                let resolved_estimate = resolved_estimates.next().flatten();
                 let WindowScroll {
                     mapping: axes,
                     offset,
@@ -1216,7 +1306,7 @@ impl MountedBundle {
                     .map(|locale| blake3_64(locale.as_bytes()));
                 let estimate = match geometry.admitted_estimate.take() {
                     Some(estimate) => estimate,
-                    None => resolve_extents(window.extents, environment, size)?,
+                    None => resolved_estimate.unwrap_or([None; 2]),
                 };
                 let constraints = Constraints {
                     cross,

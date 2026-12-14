@@ -11,8 +11,10 @@ use fret_core::{UiTree, text::TextContent};
 use fret_data::{
     DataStore,
     asset::{
-        AssetBytes, AssetProvider, AssetStatus, CompositeAssetProvider, LoadOutcome, load_blueprint,
+        AssetBytes, AssetLoadMode, AssetLoader, AssetLoaderConfig, AssetProvider, AssetStatus,
+        CompositeAssetProvider, LoadOutcome,
     },
+    blueprint::SourceStore,
     patch::MountOptions,
 };
 use fret_host::hot_reload::{FsAssetProvider, LiveBlueprint, ReloadOutcome};
@@ -71,7 +73,12 @@ export component Button() {{
         )
     };
     fs::write(&file, definition("Initial")).unwrap();
-    let LoadOutcome::Ready(source) = load_blueprint(&mut provider, &uri).unwrap() else {
+    let mut sources = SourceStore::default();
+    let LoadOutcome::Ready(source) = AssetLoader::new(&mut provider, &mut sources)
+        .with_config(AssetLoaderConfig::default().with_load_mode(AssetLoadMode::Document))
+        .load(&uri)
+        .unwrap()
+    else {
         panic!("expected available assets");
     };
     let mut reload = LiveBlueprint::new(uri, &source);

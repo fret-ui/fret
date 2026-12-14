@@ -77,7 +77,8 @@ pub(super) struct Inputs<'a> {
     skin: Option<&'a rom::Skin>,
     cascade: Cascade,
     container: [Option<f32>; 2],
-    container_units: bool,
+    default_root_font_size: bool,
+    viewport_override: Option<fret_core::layout::ViewportMetrics>,
     override_guards: Option<&'a std::collections::BTreeMap<u32, rom::OverrideGuard>>,
 }
 
@@ -124,7 +125,8 @@ impl<'a> Inputs<'a> {
             skin_params: None,
             skin: None,
             cascade: Cascade::All,
-            container_units: false,
+            default_root_font_size: false,
+            viewport_override: None,
             override_guards: None,
             container: node
                 .filter(|_| retained.is_some())
@@ -140,6 +142,16 @@ impl<'a> Inputs<'a> {
     ) -> Self {
         self.environment = environment;
         self.probe = probe;
+        self
+    }
+
+    pub(super) fn with_default_root_font_size(mut self) -> Self {
+        self.default_root_font_size = true;
+        self
+    }
+
+    pub(super) fn with_viewport(mut self, viewport: fret_core::layout::ViewportMetrics) -> Self {
+        self.viewport_override = Some(viewport);
         self
     }
 
@@ -395,7 +407,20 @@ impl vm::VmInputs for Inputs<'_> {
     }
 
     fn viewport(&self) -> Option<fret_core::layout::ViewportMetrics> {
-        super::queries::extent_viewport(self.environment, self.container, self.container_units)
+        self.viewport_override
+            .or_else(|| self.environment.map(|env| env.viewport))
+    }
+
+    fn root_font_size(&self) -> Option<f32> {
+        self.viewport_override
+            .map(|viewport| viewport.root_font_size)
+            .or_else(|| {
+                super::queries::extent_root_font_size(
+                    self.environment,
+                    self.container,
+                    self.default_root_font_size,
+                )
+            })
     }
 
     fn localize(
@@ -683,7 +708,7 @@ impl MountedBundle {
     ) {
         let input = Inputs {
             propagate_computed_faults: true,
-            ..Inputs::app(self, store, None, None, Some(tree))
+            ..Inputs::app(self, store, None, None, Some(tree)).with_default_root_font_size()
         };
         match owned_result(&self.bundle, dag, &input, &mut vm::Scratch::Live(tree)) {
             Ok(value) => {
@@ -829,7 +854,7 @@ fn query_gates_pass(
             if let Some(matched) = matched {
                 return matched;
             }
-            guard.container_units = true;
+            guard = guard.with_default_root_font_size();
         }
         guard.instance = Some(gate.instance);
         vm::evaluate_in_with(inputs.image.bundle, gate.dag, &guard, tree, |result, _| {

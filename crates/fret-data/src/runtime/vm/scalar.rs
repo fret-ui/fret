@@ -212,7 +212,12 @@ impl LengthValue {
         match self {
             Self::Unit(unit, value) => Ok(Self::Unit(unit, value.abs())),
             linear => {
-                if linear.pixels(scope.inputs.viewport(), scope.inputs.density())? < 0.0 {
+                if linear.pixels_with(
+                    scope.inputs.viewport(),
+                    scope.inputs.root_font_size(),
+                    scope.inputs.density(),
+                )? < 0.0
+                {
                     linear.scale(-1.0, false)
                 } else {
                     Ok(linear)
@@ -226,14 +231,24 @@ impl LengthValue {
         viewport: Option<ViewportMetrics>,
         density: f32,
     ) -> VmResult<f64> {
+        self.pixels_with(viewport, viewport.map(|v| v.root_font_size), density)
+    }
+
+    pub(in crate::runtime) fn pixels_with(
+        self,
+        viewport: Option<ViewportMetrics>,
+        root_font_size: Option<f32>,
+        density: f32,
+    ) -> VmResult<f64> {
         let mut pixels = 0.0;
         for (unit, coefficient) in self.terms() {
             let factor = match unit {
                 LengthUnit::Px => 1.0,
                 LengthUnit::Dp => density_scale(density)?,
                 LengthUnit::Rem => {
-                    let ViewportMetrics { root_font_size, .. } =
-                        viewport.ok_or(VmFault::MissingInput)?;
+                    let root_font_size = root_font_size
+                        .or_else(|| viewport.map(|v| v.root_font_size))
+                        .ok_or(VmFault::MissingInput)?;
                     density_scale(root_font_size)?
                 }
                 LengthUnit::Percent => return Err(VmFault::Type),
@@ -269,6 +284,7 @@ impl LengthValue {
         self,
         other: Self,
         viewport: Option<ViewportMetrics>,
+        root_font_size: Option<f32>,
         density: f32,
     ) -> VmResult<(f64, f64)> {
         if self.has_percent() || other.has_percent() {
@@ -280,8 +296,8 @@ impl LengthValue {
             return Ok(values);
         }
         Ok((
-            self.pixels(viewport, density)?,
-            other.pixels(viewport, density)?,
+            self.pixels_with(viewport, root_font_size, density)?,
+            other.pixels_with(viewport, root_font_size, density)?,
         ))
     }
 }

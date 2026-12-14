@@ -190,7 +190,7 @@
         "actions": { "assets.select": { "fields": { "id": "RowKey" } } },
         "nodes": [
           { "tag": "scroll_view", "properties": { "axis": ".y", "role": ".listbox", "h": "256dp" } },
-          { "tag": "for", "properties": { "@virtual": "catalog", "extent": "24dp", "capacity": 32, "overscan": 4 } },
+          { "tag": "for", "properties": { "@virtual": "catalog", "extent": null, "capacity": 32, "overscan": 4 } },
           { "tag": "row", "properties": { "part": "option", "role": ".option", "disabled": null } }
         ]
       }

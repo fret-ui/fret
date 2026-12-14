@@ -3,11 +3,113 @@
 
 use crate::PackageRole;
 
+use super::craft::guards::{self, Guard, RTL};
 use super::sizing::{SkinValue, inline_property, skin_property};
 use super::{
     AstNode, Expr, K, Lints, PackageManifest, Source, SyntaxNode, actual, actual_value, ast, dot,
-    key, name, skins, ungroup,
+    is_true, key, literal, name, skins, ungroup,
 };
+
+fn directional_angle(value: Expr) -> bool {
+    let Some(value) = ungroup(value) else {
+        return false;
+    };
+    let value = match value {
+        Expr::Prefix(prefix) if prefix.operator().is_some_and(|op| op.kind() == K::Minus) => {
+            prefix.operand()
+        }
+        value => Some(value),
+    };
+    let Some(token) = value.as_ref().and_then(literal) else {
+        return false;
+    };
+    [("deg", 180.0), ("rad", std::f64::consts::PI), ("turn", 0.5)]
+        .into_iter()
+        .find_map(|(unit, half_turn)| {
+            let angle = token.text().strip_suffix(unit)?.replace('_', "");
+            Some((angle.parse::<f64>().ok()?.abs(), half_turn))
+        })
+        .is_some_and(|(angle, half_turn)| angle != 0.0 && angle != half_turn)
+}
+
+fn rotation(property: &str, value: Expr) -> Option<Expr> {
+    match property {
+        "rotate" => Some(value),
+        "transform" => {
+            let Expr::Record(record) = ungroup(value)? else {
+                return None;
+            };
+            record
+                .fields()
+                .find(|field| key(field.key()).as_deref() == Some("rotate"))?
+                .value()
+        }
+        _ => None,
+    }
+}
+
+#[derive(Clone, Default)]
+struct Rotations {
+    resting: Vec<(Guard, bool)>,
+    response: Vec<(Guard, bool)>,
+}
+
+impl Rotations {
+    fn read(
+        &mut self,
+        entries: impl Iterator<Item = SyntaxNode>,
+        bindings: &skins::Bindings,
+        scope: usize,
+    ) {
+        guards::properties(
+            entries,
+            &Guard::default(),
+            bindings,
+            scope,
+            &mut |prop, guard| {
+                if let Some(angle) = key(prop.key()).and_then(|key| rotation(&key, prop.value()?)) {
+                    let entry = (guard.clone(), directional_angle(angle));
+                    if guard.is_unconditional() {
+                        self.resting.push(entry);
+                    } else {
+                        self.response.push(entry);
+                    }
+                }
+            },
+        );
+    }
+
+    fn has_uncovered_rtl(&self, inline: &Self) -> bool {
+        let mut cascade = Vec::with_capacity(
+            self.resting.len() + inline.resting.len() + self.response.len() + inline.response.len(),
+        );
+        // Runtime cascade applies resting skin -> resting inline -> conditional skin -> conditional inline.
+        cascade.extend(self.resting.iter().cloned());
+        cascade.extend(inline.resting.iter().cloned());
+        cascade.extend(self.response.iter().cloned());
+        cascade.extend(inline.response.iter().cloned());
+        let rtl = Guard::bit(RTL);
+        for (index, (guard, directional)) in cascade.iter().enumerate() {
+            if !directional || guard.requires(RTL) {
+                continue;
+            }
+            let Some(rtl_state) = guard.and(&rtl) else {
+                continue;
+            };
+            if rtl_state.is_empty() {
+                continue;
+            }
+            let later: Vec<Guard> = cascade[index + 1..]
+                .iter()
+                .map(|(guard, _)| guard.clone())
+                .collect();
+            if !rtl_state.is_covered_by(&later) {
+                return true;
+            }
+        }
+        false
+    }
+}
 
 fn rtl_locale(locale: &str) -> bool {
     let mut parts = locale.split('-');
@@ -155,6 +257,65 @@ struct Direction {
 }
 
 impl Lints<'_, '_> {
+    pub(super) fn mirrored_icon_rotation(&mut self, node: &ast::Node) {
+        let mirror = inline_property(node, &["mirror_rtl"]).map(|value| is_true(Some(value)));
+        let skin = inline_property(node, &["skin"]);
+        if mirror == Some(false) || (mirror.is_none() && skin.is_none()) {
+            return;
+        }
+        let mut inline = Rotations::default();
+        if let Some(actuals) = node.actuals() {
+            for arg in actuals.arguments() {
+                if let Some(angle) =
+                    key(arg.key()).and_then(|key| rotation(&key, actual_value(&arg)?))
+                {
+                    inline
+                        .resting
+                        .push((Guard::default(), directional_angle(angle)));
+                }
+            }
+        }
+        inline.read(
+            node.items().map(|item| item.syntax().clone()),
+            &skins::Bindings::default(),
+            0,
+        );
+        let variants = skin.map_or_else(
+            || vec![Vec::new()],
+            |skin| skins::variants(self.source, skin),
+        );
+        if variants.into_iter().any(|variant| {
+            let mirrored =
+                mirror.unwrap_or_else(|| match skin_property(&variant, &["mirror_rtl"]) {
+                    Some(SkinValue::Value((_, value))) => is_true(Some(value)),
+                    _ => false,
+                });
+            if !mirrored {
+                return false;
+            }
+            let mut rotations = Rotations::default();
+            let mut scopes: Vec<*const skins::Bindings> = Vec::new();
+            for item in variant {
+                let ptr = std::rc::Rc::as_ptr(&item.bindings);
+                let scope = match scopes.iter().position(|&p| p == ptr) {
+                    Some(index) => index + 1,
+                    None => {
+                        scopes.push(ptr);
+                        scopes.len()
+                    }
+                };
+                rotations.read(item.syntax.into_iter(), &item.bindings, scope);
+            }
+            rotations.has_uncovered_rtl(&inline)
+        }) {
+            self.emit(
+                "rtl_mirrored_rotated_icon",
+                node.syntax(),
+                "set an explicit rotation in `when .rtl` for this mirrored icon",
+            );
+        }
+    }
+
     pub(super) fn physical_node(
         &mut self,
         node: &ast::Node,

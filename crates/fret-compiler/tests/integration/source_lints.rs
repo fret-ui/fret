@@ -77,6 +77,190 @@ export component App() {
 "#;
 
 #[test]
+fn fixed_virtual_row_extent_checks_only_bare_vertical_literals() {
+    let source = r#"
+tokens Density as density { row: Length = 1.5rem }
+fn row_extent() -> Length = 1.5rem
+export component App(adapter: VirtualAdapter<Int>, step: Length = 1.5rem, height: Number = 24.0) {
+    col {
+        scroll_view(w: 120dp, h: 80dp, axis: .y) {
+            for item in @virtual(adapter, extent: (24dp)) { frame }
+        }
+        scroll_view(w: 120dp, h: 80dp, axis: .x) {
+            for item in @virtual(adapter, extent: 24dp) { frame }
+        }
+        scroll_view(w: 120dp, h: 80dp, axis: .row) {
+            for item in @virtual(adapter, extent: 24dp) { frame }
+        }
+        scroll_view(w: 120dp, h: 80dp, axis: .both) {
+            for item, (r, c) in @virtual(adapter, row_extent: 24px, col_extent: 48dp) { frame }
+        }
+        tree_view(row_height: 24)
+        tree_view(row_height: 24.0)
+        tree_view(row_height: height)
+    }
+}
+"#;
+    let rule = "fixed_virtual_row_extent";
+    expect_warnings(source, rule, 4);
+    for extent in [
+        "1.5rem",
+        "$density.row",
+        "step",
+        "row_extent()",
+        "24dp * $view.text_a11y_scale",
+    ] {
+        let clean = source
+            .replace("(24dp)", extent)
+            .replace("24px", extent)
+            .replace("row_height: 24.0", "row_height: height")
+            .replace("row_height: 24", "row_height: height");
+        expect_warnings(&clean, rule, 0);
+    }
+}
+
+#[test]
+fn nested_scroll_missing_overscroll_checks_lexical_ancestors_and_attached_skins() {
+    expect_warnings(
+        r#"
+skin Contained { overscroll: .contain }
+skin Inherited { ...Contained }
+skin Exhaustive(pass: Bool) {
+    when pass { overscroll: .propagate }
+    when !pass { overscroll: .contain }
+}
+skin Partial(pass: Bool) {
+    when pass { overscroll: .contain }
+}
+component Separate() { scroll_view(w: 80dp, h: 80dp) }
+export component App(show: Bool) {
+    col {
+        scroll_view(w: 240dp, h: 180dp) {
+            scroll_view(w: 80dp, h: 80dp)
+            if show { col(h: .fit) { scroll_view(w: 80dp, h: 80dp) } }
+            scroll_view(w: 80dp, h: 80dp, overscroll: .propagate)
+            scroll_view(w: 80dp, h: 80dp, skin: Inherited)
+            scroll_view(w: 80dp, h: 80dp, skin: Exhaustive(pass: show))
+            scroll_view(w: 80dp, h: 80dp, skin: Partial(pass: show))
+            Separate()
+        }
+        scroll_view(w: 80dp, h: 80dp)
+    }
+}
+"#,
+        "nested_scroll_missing_overscroll",
+        3,
+    );
+}
+
+#[test]
+fn rtl_mirrored_rotated_icon_checks_inline_and_attached_rotations() {
+    expect_warnings(
+        r#"
+skin Rotated { rotate: -45deg }
+skin Paired { ...Rotated; when .rtl { rotate: 45deg } }
+skin RtlOnly { when .rtl { rotate: 0deg } }
+skin Unpaired { when .hover || .rtl { rotate: 90deg } }
+skin Mirrored { mirror_rtl: true; rotate: 0.25turn }
+skin HighContrastOnlyRtl {
+    rotate: 90deg
+    when .rtl && .high_contrast { rotate: -90deg }
+}
+export component App(angle: Angle = 45deg, show: Bool = false) {
+    row {
+        icon(mirror_rtl: true, rotate: 90deg)
+        icon(mirror_rtl: true) { when .hover { rotate: -90deg } }
+        icon(mirror_rtl: true, skin: Rotated)
+        icon(mirror_rtl: true, skin: Unpaired)
+        icon(skin: Mirrored)
+        icon(mirror_rtl: false, skin: Mirrored)
+        icon(mirror_rtl: true, rotate: 1rad)
+        icon(mirror_rtl: true, rotate: 0deg)
+        icon(mirror_rtl: true, rotate: 180deg)
+        icon(mirror_rtl: true, rotate: -180deg)
+        icon(mirror_rtl: true, rotate: -0.5turn)
+        icon(mirror_rtl: true, rotate: angle)
+        icon(mirror_rtl: false, rotate: 90deg)
+        icon(mirror_rtl: true, skin: Paired)
+        icon(mirror_rtl: true, rotate: 90deg, skin: RtlOnly)
+        icon(mirror_rtl: true, skin: Rotated) { when .rtl { transform: { rotate: 45deg } } }
+        icon(mirror_rtl: true, skin: Rotated, rotate: 0deg)
+        icon(mirror_rtl: true, rotate: 45deg) {
+            when .rtl && show { rotate: -45deg }
+        }
+        icon(mirror_rtl: true, skin: HighContrastOnlyRtl)
+        icon(mirror_rtl: true, rotate: 45deg) {
+            when .rtl && show { rotate: -45deg }
+            when .rtl && !show { rotate: -30deg }
+        }
+    }
+}
+"#,
+        "rtl_mirrored_rotated_icon",
+        8,
+    );
+}
+
+#[test]
+fn duplicate_or_shadowed_key_tracks_ancestors_and_feasible_siblings() {
+    expect_warnings(
+        r##"
+enum Mode { A, B }
+component Forward(...root: Props<Layout>) { row(...root) }
+export component App(show: Bool, mode: Mode, dynamic: String) {
+    col(key: "ancestor") {
+        row { if show { Forward(key: "ancestor") } }
+        row(key: "direct")
+        row(key: "direct")
+        if show { row(key: "branch") } else { row(key: "branch") }
+        row(key: "branch")
+        if show { row(key: "complementary") }
+        if !show { row(key: "complementary") }
+        if false { row(key: "never") }
+        row(key: "never")
+        if mode == .A { row(key: "discrete") }
+        if mode == .B { row(key: "discrete") }
+        match show {
+            true => { row(key: "arm") }
+            false => { row(key: "arm") }
+        }
+        row { frame(key: "different_parent") }
+        row { frame(key: "different_parent") }
+        for item in ["a", "b"] key item { row(key: item) }
+        for i in [1, 2] key "same" { text(f"{i}") }
+        frame(key: "outside")
+        for i in ["a", "b"] key i { frame(key: "outside") }
+        frame(key: r#"rawkey"#)
+        frame(key: "rawkey")
+        row(key: dynamic)
+        row(key: dynamic)
+        row(item_key: "item")
+        row(item_key: "item")
+    }
+}
+"##,
+        "duplicate_or_shadowed_key",
+        6,
+    );
+}
+
+fn expect_warnings(source: &str, rule: &str, expected: usize) {
+    let output = check(source, "");
+    assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
+    let warnings = output
+        .diagnostics
+        .iter()
+        .filter(|diag| diag.code == rule)
+        .collect::<Vec<_>>();
+    assert_eq!(warnings.len(), expected, "{warnings:#?}");
+    assert!(
+        warnings
+            .iter()
+            .all(|diag| diag.severity == Severity::Warning && diag.span.is_some())
+    );
+}
+
+#[test]
 fn craft_lints_have_precise_triggers_and_respect_the_manifest() {
     for (rule, bad, clean) in [
         (

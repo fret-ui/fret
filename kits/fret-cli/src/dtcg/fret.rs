@@ -14,7 +14,7 @@ use fret_tooling::syntax::{
 
 use super::json::{self, Number, Value};
 use super::reference::{MAX_REFERENCE_DEPTH, Reference, ResolvedToken};
-use super::source::{Module, color_probe, position};
+use super::source::{Module, color_probe, length_probe, position};
 use super::value::{self, Kind, Projection};
 use super::{ColorLayer, ColorSlot, Document, Error, Object, Token, invalid, join, validate_path};
 
@@ -793,35 +793,61 @@ impl Interchange {
         }
     }
 
+    fn slot_query(
+        &self,
+        schema: usize,
+        path: &str,
+        theme: Option<usize>,
+    ) -> Option<(&AssetUri, String, Option<&str>)> {
+        let base = &self.layers[schema];
+        let (uri, name, theme) = if let Some(layer) = theme.map(|id| &self.layers[id]) {
+            (
+                &layer.uri,
+                layer.theme.as_ref()?.schema.as_str(),
+                Some(layer.name.as_str()),
+            )
+        } else {
+            (&base.uri, base.name.as_str(), None)
+        };
+        let query = path.split('.').fold(format!("${name}"), |mut query, part| {
+            if is_value_name(part) {
+                write!(query, ".{part}").ok();
+            } else {
+                query.push('[');
+                quote(&mut query, part);
+                query.push(']');
+            }
+            query
+        });
+        Some((uri, query, theme))
+    }
+
     fn probe<'a>(
         &'a self,
         modules: &'a BTreeMap<AssetUri, Module>,
     ) -> impl Fn(usize, &str, Option<usize>) -> Option<Color> + 'a {
         let cache = RefCell::new(BTreeMap::new());
         move |schema, path, theme| {
-            let base = &self.layers[schema];
             let key = (schema, path.to_owned(), theme);
             *cache.borrow_mut().entry(key).or_insert_with(|| {
-                let (uri, name, theme) = if let Some(layer) = theme.map(|id| &self.layers[id]) {
-                    (
-                        &layer.uri,
-                        layer.theme.as_ref()?.schema.as_str(),
-                        Some(layer.name.as_str()),
-                    )
-                } else {
-                    (&base.uri, base.name.as_str(), None)
-                };
-                let query = path.split('.').fold(format!("${name}"), |mut query, part| {
-                    if is_value_name(part) {
-                        write!(query, ".{part}").ok();
-                    } else {
-                        query.push('[');
-                        quote(&mut query, part);
-                        query.push(']');
-                    }
-                    query
-                });
+                let (uri, query, theme) = self.slot_query(schema, path, theme)?;
                 color_probe(modules, uri, &query, theme)
+            })
+        }
+    }
+
+    fn length_validator<'a>(
+        &'a self,
+        modules: &'a BTreeMap<AssetUri, Module>,
+    ) -> impl Fn(usize, &str, Option<usize>) -> bool + 'a {
+        let cache = RefCell::new(BTreeMap::new());
+        move |schema, path, theme| {
+            let key = (schema, path.to_owned(), theme);
+            *cache.borrow_mut().entry(key).or_insert_with(|| {
+                let Some((uri, query, theme)) = self.slot_query(schema, path, theme) else {
+                    return false;
+                };
+                length_probe(modules, uri, &query, theme)
             })
         }
     }
@@ -887,10 +913,14 @@ impl Interchange {
             }
         }
         let probe = self.probe(modules);
+        let valid_length = self.length_validator(modules);
         for (path, (schema, layer, local)) in &active {
             let theme = themes.last().copied().filter(|_| selected == Some(*schema));
-            let color = || probe(*schema, local, theme);
-            let token = self.read_token(&document, path, *schema, *layer, local, color)?;
+            let probes = TokenProbes {
+                color: || probe(*schema, local, theme),
+                valid_length: || valid_length(*schema, local, theme),
+            };
+            let token = self.read_token(&document, path, *schema, *layer, local, probes)?;
             document.tokens.insert(path.clone(), token);
         }
         Ok(document)
@@ -933,15 +963,19 @@ impl Interchange {
         Ok(())
     }
 
-    fn read_token(
+    fn read_token<C, L>(
         &self,
         document: &Document,
         path: &str,
         schema: usize,
         id: usize,
         local: &str,
-        color: impl FnOnce() -> Option<Color>,
-    ) -> Result<Token, Error> {
+        probes: TokenProbes<C, L>,
+    ) -> Result<Token, Error>
+    where
+        C: FnOnce() -> Option<Color>,
+        L: FnOnce() -> bool,
+    {
         let base = &self.layers[schema];
         let layer = &self.layers[id];
         let field = &layer.fields[local];
@@ -987,7 +1021,7 @@ impl Interchange {
                         .map_err(|error| invalid(path, format!("invalid token JSON: {error}")))?,
                 )
             } else {
-                read_literal(ty, &field.expr, expected, original, preview, path, color)?
+                read_literal(ty, &field.expr, expected, original, preview, path, probes)?
             };
             if kind == Kind::Dimension {
                 set_logical_pixels(
@@ -995,13 +1029,17 @@ impl Interchange {
                     field.expr.syntax().text().trim().ends_with("dp"),
                     path,
                 )?;
+            } else if ty == "Length" {
+                set_logical_pixels(&mut properties, false, path)?;
             }
-            if expected.is_none()
+            let type_changed = expected.is_some_and(|expected| expected != kind);
+            if type_changed
+                || expected.is_none()
                 || document.inherited_kind(path)? != Some(kind) && !properties.contains_key("$type")
             {
                 properties.insert("$type".into(), Value::from(kind.as_str()));
             }
-            if let Some(original) = original {
+            if !type_changed && let Some(original) = original {
                 if let Some(preview) = preview
                     && matches!(
                         Reference::read(original, path)?,
@@ -1168,15 +1206,28 @@ fn literal_string(expr: &ast::Expr) -> Option<String> {
     decode_string_literal(literal.value()?.text())
 }
 
-fn read_literal(
+struct TokenProbes<C, L> {
+    color: C,
+    valid_length: L,
+}
+
+fn read_literal<C, L>(
     ty: &str,
     expr: &ast::Expr,
     expected: Option<Kind>,
     original: Option<&Value>,
     preview: Option<&Value>,
     path: &str,
-    resolve_color: impl FnOnce() -> Option<Color>,
-) -> Result<(Kind, Value), Error> {
+    probes: TokenProbes<C, L>,
+) -> Result<(Kind, Value), Error>
+where
+    C: FnOnce() -> Option<Color>,
+    L: FnOnce() -> bool,
+{
+    let TokenProbes {
+        color: resolve_color,
+        valid_length,
+    } = probes;
     let raw = expr.syntax().text().trim();
     let invalid_value = || invalid(path, "expected a typed literal or a bare token reference");
     let (kind, value) = match ty {
@@ -1211,11 +1262,19 @@ fn read_literal(
         }
         "Length" => {
             let logical = raw.strip_suffix("dp").map(|number| format!("{number}px"));
-            (
-                Kind::Dimension,
-                quantity(logical.as_deref().unwrap_or(raw), &["px", "rem"])
-                    .ok_or_else(|| invalid(path, "dimension unit must be dp, px or rem"))?,
-            )
+            match quantity(logical.as_deref().unwrap_or(raw), &["px", "rem"]) {
+                Some(value) => (Kind::Dimension, value),
+                // DTCG has no portable representation for viewport units and length expressions.
+                None if (matches!(
+                    expr,
+                    ast::Expr::Ternary(_) | ast::Expr::Binary(_) | ast::Expr::Call(_)
+                ) || quantity(raw, &["vw", "vh", "vmin", "vmax"]).is_some())
+                    && valid_length() =>
+                {
+                    (Kind::String, Value::from(raw))
+                }
+                None => return Err(invalid(path, "dimension unit must be dp, px or rem")),
+            }
         }
         "Duration" => (
             Kind::Duration,
@@ -1267,7 +1326,9 @@ fn read_literal(
         ),
         _ => return Err(invalid_value()),
     };
-    if expected.is_some_and(|expected| expected != kind) {
+    let length_fallback =
+        ty == "Length" && expected == Some(Kind::Dimension) && kind == Kind::String;
+    if expected.is_some_and(|expected| expected != kind) && !length_fallback {
         return Err(invalid(path, "token value does not match its DTCG type"));
     }
     Ok((kind, value))
