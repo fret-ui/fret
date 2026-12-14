@@ -17,6 +17,6 @@ export theme hud_high_contrast for GameTokens {
     halo = #000000
     outline_width = 2px
     halo_blur = 0px
-    focus_width = 3px
+    focus_width = 3dp
     disabled_opacity = 1.0
 }

@@ -264,6 +264,7 @@ component TimelineModeControl(inout mode: String = "DopeSheet") wraps headless::
                 w: .fit,
                 align_y: .center,
                 skin: StudioSelectionSkin,
+                pad_x: $StudioTokens.space.xs,
                 item_key: choice.id,
                 a11y_label: choice.label,
             ) as part item {

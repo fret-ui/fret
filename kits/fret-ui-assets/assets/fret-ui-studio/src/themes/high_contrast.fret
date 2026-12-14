@@ -43,7 +43,7 @@ export theme studio_high_contrast for StudioTokens {
         control = #A8A8BA
         strong = #DCDCE8
         focus = #FFD43B
-        choice_focus_width = 4px
+        choice_focus_width = 4dp
     }
     rim {
         highlight = #FFFFFF29

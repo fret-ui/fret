@@ -4,6 +4,8 @@
 
 import "@fret_ui/game" as game
 
+import { Hotbar, HotbarSlot } from "@fret_ui/hud_recipes"
+
 const teams: List<game::ScoreboardTeam> = [
     {
         id: 1u64,
@@ -107,6 +109,197 @@ export component Story() {
                         game::ActionPromptChip(glyph: "B", action_label: "Back", tone: .Danger)
                         game::ActionPromptChip(glyph: "X", action_label: "Compare")
                     }
+                }
+            }
+        }
+    }
+}
+
+const prompts: List<game::PromptBinding> = [
+    { id: 1u64, action_label: "Interact", keyboard: "E", gamepad: "A" },
+    { id: 2u64, action_label: "Map", keyboard: "M", gamepad: "Y" },
+]
+
+const abilities: List<HotbarSlot> = [
+    { id: 1u64, label: "Pulse", binding: "1" },
+    { id: 2u64, label: "Ward", binding: "2", cooldown: 0.42, cooldown_text: "4 s" },
+    { id: 3u64, label: "Blink", binding: "3" },
+    { id: 4u64, label: "Medkit", binding: "4", count: 3 },
+]
+
+component RelayBackdrop() {
+    stack(
+        w: .fill,
+        h: .fill,
+        direction: .ltr,
+        overflow: .clip,
+        hit: .none,
+        a11y: .decorative,
+        bg: linear_gradient(180deg, [(#111827, 0.0), (#375461, 0.52), (#151d2c, 1.0)]),
+    ) {
+        frame(
+            w: 56%,
+            h: 74%,
+            anchor: .center,
+            bg: radial_gradient([(#9adacc55, 0.0), (#54839124, 0.55), (#54839100, 1.0)]),
+        )
+        frame(
+            w: 36%,
+            h: 56%,
+            anchor: .bottom_start,
+            offset_x: -8vw,
+            offset_y: 13vh,
+            transform: { rotate: 24deg },
+            bg: #223644,
+        )
+        frame(
+            w: 44%,
+            h: 60%,
+            anchor: .bottom_end,
+            offset_x: 12vw,
+            offset_y: 17vh,
+            transform: { rotate: -28deg },
+            bg: #253846,
+        )
+        // The relay and its beam stay at the world position when the HUD mirrors.
+        frame(w: 3dp, h: 38%, anchor: .top, offset_y: 15vh, bg: #80dfc49c)
+        frame(w: 12%, h: 33%, anchor: .center, offset_y: 8vh, bg: #202d3b)
+        frame(w: 7%, h: 25%, anchor: .center, offset_y: 5vh, bg: #344c55)
+        frame(w: 2%, h: 22%, anchor: .center, offset_y: 5vh, bg: #80dfc4)
+        frame(w: 30%, h: 5%, anchor: .center, offset_y: 22vh, bg: #15222e)
+        frame(
+            w: .fill,
+            h: 30%,
+            anchor: .bottom,
+            bg: linear_gradient(180deg, [(#172630, 0.0), (#0b1220, 1.0)]),
+        )
+        frame(w: 1px, h: 12dp, anchor: .center, bg: #c7efe6a0)
+        frame(w: 12dp, h: 1px, anchor: .center, bg: #c7efe6a0)
+    }
+}
+
+export component FullscreenHud(viewport: game::HudViewport = .Desktop, show_hud: Bool = true) {
+    stack(w: 100vw, h: 100vh)
+        @theme(
+            apply: [
+                viewport == game::HudViewport::Desktop ? game::desktop : null,
+                viewport == game::HudViewport::Handheld ? game::handheld : null,
+                viewport == game::HudViewport::Tv ? game::tv : null,
+                $env.prefers_high_contrast ? game::hud_high_contrast : null,
+            ],
+        ) {
+        RelayBackdrop()
+        if show_hud {
+            game::HudSafeFrame(band: .Title, w: 100%, h: 100%) {
+                fill content {
+                    game::ObjectiveBanner(
+                        title: "Restore the relay",
+                        progress: 0.65,
+                        urgency: .Urgent,
+                        w: 44%,
+                        anchor: .top,
+                    )
+                    game::PartyFrame(
+                        key: "party",
+                        w: 25%,
+                        anchor: .top_start,
+                        members: [
+                            {
+                                id: 1u64,
+                                name: "Iris",
+                                role_label: "Vanguard",
+                                health: 0.74,
+                                shield: 0.32,
+                                leader: true,
+                            },
+                            { id: 2u64, name: "Moss", role_label: "Medic", downed: true },
+                        ],
+                    )
+                    col(w: 26%, anchor: .top_end, gap: $game::GameTokens.space_lg) {
+                        game::PerfOverlay(
+                            key: "telemetry",
+                            fps: 120.0,
+                            frame_ms: 8.3,
+                            draw_calls: 28,
+                            memory_mib: 312.4,
+                            w: .fill,
+                        )
+                        game::ToastQueue(
+                            key: "toasts",
+                            w: .fill,
+                            notifications: [
+                                {
+                                    id: 1u64,
+                                    kind: .Loot,
+                                    title: "Relay key",
+                                    detail: "Added to your pack",
+                                },
+                                { id: 2u64, kind: .System, title: "Checkpoint saved" },
+                            ],
+                        )
+                    }
+                    game::WorldMarkerPin(
+                        key: "relay-pin",
+                        label: "North relay",
+                        distance: "142 m",
+                        faction: .Friendly,
+                        anchor: .center,
+                        offset_y: -16vh,
+                    )
+                    col(
+                        key: "vitals",
+                        w: 24%,
+                        anchor: .bottom_start,
+                        gap: 6dp,
+                        skin: game::HudPanelSkin,
+                    ) {
+                        game::VitalBar(
+                            label: "Health",
+                            current: 0.74,
+                            ghost: 0.89,
+                            shield: 0.13,
+                            readout: "740 / 1000",
+                            backing: false,
+                            w: .fill,
+                        )
+                        game::VitalBar(
+                            label: "Energy",
+                            kind: .Mana,
+                            current: 0.48,
+                            readout: "48 / 100",
+                            backing: false,
+                            w: .fill,
+                        )
+                    }
+                    col(
+                        key: "abilities",
+                        w: 46%,
+                        anchor: .bottom,
+                        align_x: .center,
+                        gap: 6dp,
+                        pad_bottom: 8dp,
+                    ) {
+                        game::AuraStrip(
+                            effects: [
+                                { id: 1u64, label: "Rally", stacks: 2, remaining_seconds: 8.3 },
+                                { id: 2u64, label: "Chilled", polarity: .Debuff },
+                            ],
+                        )
+                        game::CastBar(
+                            spell: "Arc relay",
+                            progress: 0.58,
+                            remaining_seconds: 1.4,
+                            w: .fill,
+                        )
+                        Hotbar(slots: abilities, current: 1u64, align_x: .center, w: .fill)
+                    }
+                    game::PromptLegend(
+                        key: "prompts",
+                        w: 23%,
+                        anchor: .bottom_end,
+                        prompts: prompts,
+                        device: viewport == game::HudViewport::Desktop ? .Keyboard : .Gamepad,
+                    )
                 }
             }
         }

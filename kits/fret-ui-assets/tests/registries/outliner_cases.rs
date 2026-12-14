@@ -168,9 +168,9 @@ export component Fixture() {
     assert_eq!(indent(&tester), 16.0);
     let theme = "themes/dark.fret";
     let source = std::str::from_utf8(&pack.assets[theme].0).unwrap();
-    let spacing = "xl: Length = 12px";
+    let spacing = "xl: Length = 12dp";
     assert!(source.contains(spacing));
-    pack.replace(theme, source.replace(spacing, "xl: Length = 19px"));
+    pack.replace(theme, source.replace(spacing, "xl: Length = 19dp"));
     tester.reload(pack.load("indentation.fret")).unwrap();
     tester.pump(Duration::ZERO).unwrap();
     assert_eq!(indent(&tester), 23.0);

@@ -19,6 +19,8 @@ mod dynamic_state_goldens;
 mod fixtures;
 #[path = "registries/gallery.rs"]
 mod gallery;
+#[path = "gpu_goldens/game_hud.rs"]
+mod game_hud;
 #[path = "fixtures/inspector_color.rs"]
 mod inspector_color;
 #[path = "registries/outliner.rs"]

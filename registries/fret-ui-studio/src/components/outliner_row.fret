@@ -117,8 +117,14 @@ export component OutlinerRow(
             Icon(glyph: icon, size: 14dp, a11y: .decorative)
         }
         stack(w: 1fr, h: .fit) {
-            text(label, w: 1fr, display: editing ? .none : .auto, truncate: true, selectable: false)
-                as export part label: Skin<Paint, Typography>
+            text(
+                label,
+                w: 1fr,
+                display: editing ? .none : .auto,
+                truncate: true,
+                max_lines: 1,
+                selectable: false,
+            ) as export part label: Skin<Paint, Typography>
             text_input(
                 w: 1fr,
                 display: editing ? .auto : .none,
@@ -134,9 +140,9 @@ export component OutlinerRow(
     }
 }
 
-// The virtual axis takes logical pixels. The Studio body uses 12px at 1× with 1.4× leading.
+// The Studio body uses 12dp at 1× with 1.4× leading.
 export(package) fn outliner_pool_row_height(text_scale: Number) -> Length {
-    max($StudioDensityTokens.density.row, 16.8px * text_scale + 4px)
+    max($StudioDensityTokens.density.row, 16.8dp * text_scale + 4dp)
 }
 
 export(package) component OutlinerPoolRow(

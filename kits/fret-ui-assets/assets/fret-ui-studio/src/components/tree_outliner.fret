@@ -75,8 +75,43 @@ export struct WorkbenchOutlinerRowProjection {
     disabled: Bool = false
 }
 
-// Pooled mounts install native events without attaching nested headless controllers.
-component OutlinerIconButton(
+skin OutlinerActionSkin {
+    ...StudioIconButtonSkin
+    w: $StudioDensityTokens.density.row - 4dp
+    when !.hover && !.pressed {
+        bg: #0000
+        border_color: #0000
+    }
+}
+
+component OutlinerActionGlyph(glyph: AssetRef<Icon>, ink: Color) {
+    icon(glyph, size: 12dp, anchor: .center, color: ink, a11y: .decorative, hit: .none)
+}
+
+export(package) component OutlinerActionButton(
+    key: String,
+    label: String,
+    glyph: AssetRef<Icon>,
+    available: Bool,
+    disabled: Bool,
+    ink: Color = $StudioTokens.text.secondary,
+) wraps headless::Button {
+    event activate()
+
+    stack(
+        key: key,
+        skin: OutlinerActionSkin,
+        display: available ? .auto : .none,
+        a11y_label: label,
+        disabled: disabled,
+    ) as export part accessory: Skin<Paint> {
+        on press => emit self::activate()
+        OutlinerActionGlyph(glyph: glyph, ink: disabled ? $StudioTokens.text.disabled : ink)
+    }
+}
+
+// Recycled row templates have a fixed structure and dispatch native events.
+component OutlinerPoolActionButton(
     key: String,
     label: String,
     glyph: AssetRef<Icon>,
@@ -88,54 +123,41 @@ component OutlinerIconButton(
 
     button(
         key: key,
-        skin: StudioIconButtonSkin,
+        skin: OutlinerActionSkin,
         display: available ? .auto : .none,
-        disabled: disabled,
         a11y_label: label,
+        disabled: disabled,
     ) as export part accessory: Skin<Paint> {
         on click => emit self::activate()
-        icon(
-            glyph,
-            size: 16px,
-            anchor: .center,
-            color: disabled ? $StudioTokens.text.disabled : ink,
-            a11y: .decorative,
-            hit: .none,
-        )
+        OutlinerActionGlyph(glyph: glyph, ink: disabled ? $StudioTokens.text.disabled : ink)
     }
 }
 
-export(package) component WorkbenchOutlinerActions(
-    label: String,
-    visible: Bool,
-    locked: Bool,
-    actions: OutlinerActions,
-    disabled: Bool,
-) {
+component OutlinerPoolActions(label: String, actions: OutlinerActions, disabled: Bool) {
     event visibility()
     event lock()
     event layer()
 
-    OutlinerIconButton(
+    OutlinerPoolActionButton(
         key: "visibility",
-        label: visible ? f"Hide {label}" : f"Show {label}",
-        glyph: visible ? $Icons.eye : $Icons.eye_off,
+        label: actions.visible ? f"Hide {label}" : f"Show {label}",
+        glyph: actions.visible ? $Icons.eye : $Icons.eye_off,
         available: actions.can_toggle_visibility,
         disabled: disabled,
-        ink: visible ? $StudioTokens.text.secondary : $StudioTokens.text.muted,
+        ink: actions.visible ? $StudioTokens.text.secondary : $StudioTokens.text.muted,
     ) {
         on activate => emit self::visibility()
     }
-    OutlinerIconButton(
+    OutlinerPoolActionButton(
         key: "lock",
-        label: locked ? f"Unlock {label}" : f"Lock {label}",
-        glyph: locked ? $Icons.lock : $Icons.unlock,
+        label: actions.locked ? f"Unlock {label}" : f"Lock {label}",
+        glyph: actions.locked ? $Icons.lock : $Icons.unlock,
         available: actions.can_toggle_lock,
         disabled: disabled,
     ) {
         on activate => emit self::lock()
     }
-    OutlinerIconButton(
+    OutlinerPoolActionButton(
         key: "layer",
         label: f"Change layer for {label}",
         glyph: $Icons.layers,
@@ -161,10 +183,8 @@ export(package) component WorkbenchOutlinerPoolRow() {
         export part input = input: Skin<Paint, Typography>
         export part label = label: Skin<Paint, Typography>
         fill accessories {
-            WorkbenchOutlinerActions(
+            OutlinerPoolActions(
                 label: label,
-                visible: actions.visible,
-                locked: actions.locked,
                 actions: actions,
                 disabled: current?.disabled ?? false,
             ) as export part layer = layer: Skin<Paint> {
@@ -278,8 +298,9 @@ export component TreeOutliner(
                 value <=>? selection,
                 selection_mode: .multiple,
                 row_template: !suspended ? row_template : null,
-                row_height: outliner_pool_row_height($view.text_a11y_scale),
-                indentation: $StudioTokens.space.xl + $StudioTokens.space.sm,
+                // TreeView reads logical pixels for the virtual axis and depth offsets.
+                row_height: outliner_pool_row_height($view.text_a11y_scale) * $view.hud_scale,
+                indentation: ($StudioTokens.space.xl + $StudioTokens.space.sm) * $view.hud_scale,
                 row_capacity: row_capacity,
                 row_overscan: 2,
                 drag_kind: suspended ? null : drag_kind,

@@ -53,10 +53,11 @@ skin AssetTileSkin(lifting: Bool = false, drop_rejected: Bool = false) {
 component AssetTileBody(label: String, kind_label: String, glyph: AssetRef<Icon>) {
     row(
         w: 1fr,
-        h: 1fr,
+        h: clamp(48dp, .fit, 72dp),
         align_x: .center,
         align_y: .center,
         gap: $StudioTokens.space.sm,
+        pad_x: $StudioTokens.space.xs,
         bg: $StudioTokens.surface.input,
         hit: .none,
     ) as export part preview: Skin<Paint> {
@@ -66,11 +67,12 @@ component AssetTileBody(label: String, kind_label: String, glyph: AssetRef<Icon>
     }
     row(
         w: 1fr,
-        h: clamp($StudioDensityTokens.density.row, .fit, 56dp),
+        h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
         pad_x: $StudioTokens.space.sm,
+        pad_y: 2dp,
         align_y: .center,
     ) {
-        text(label, w: 1fr, truncate: true, max_lines: 1, selectable: false)
+        text(label, w: 1fr, overflow_wrap: .anywhere, selectable: false)
             as export part caption: Skin<Paint, Typography>
     }
 }
@@ -98,8 +100,8 @@ export component AssetTile(
     state lifting: Bool = false
 
     col &tile(
-        w: 112dp,
-        h: 74dp,
+        w: clamp(0dp, 112dp, 100%),
+        h: clamp(74dp, .fit, .unbounded),
         overflow: .clip,
         skin: AssetTileSkin(lifting: lifting, drop_rejected: drop_rejected),
         ...root,
@@ -134,8 +136,8 @@ export component AssetTile(
 component AssetGridTiles(assets: List<AssetItem>, tile_width: Length, tile_height: Length) {
     for asset in assets key asset.id {
         col(
-            w: tile_width,
-            h: tile_height,
+            w: clamp(0dp, tile_width, 100%),
+            h: clamp(tile_height, .fit, .unbounded),
             overflow: .clip,
             skin: AssetTileSkin(),
             item_key: asset.id,
