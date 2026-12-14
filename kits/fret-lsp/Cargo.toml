@@ -11,7 +11,7 @@ readme = "README.md"
 exclude = ["/tests/"]
 
 [dependencies]
-dunce = "1"
+dunce.workspace = true
 fret-data = { workspace = true, features = ["source"] }
 fret-syntax.workspace = true
 fret-tooling.workspace = true

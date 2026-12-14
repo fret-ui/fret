@@ -115,6 +115,7 @@ windows-registry = "0.5"
 winsafe = { version = "0.0.29", default-features = false, features = ["user"] }
 
 [dev-dependencies]
+font-test-data = { workspace = true }
 fret-data = { workspace = true, features = ["hot-reload"] }
 serde_json = "1"
 ttf-noto-sans = { workspace = true, features = ["bold", "bold_italic"] }

@@ -1,11 +1,11 @@
 use std::{
     fmt,
-    hint::black_box,
     ops::{Deref, Range},
     sync::Arc,
 };
 
 use smol_str::SmolStr;
+use zeroize::Zeroize;
 
 const INLINE_BYTES: usize = 24;
 
@@ -28,8 +28,7 @@ struct InlineText {
 
 impl InlineText {
     fn scrub(&mut self) {
-        self.bytes.fill(0);
-        black_box(self.bytes.as_slice());
+        self.bytes.zeroize();
         self.len = 0;
     }
 }
@@ -48,17 +47,24 @@ impl ScrubbedHeap {
         self.0.replace_range(range, text);
         let len = self.0.len();
         if len < old_len {
-            // The suffix moved left. Clear the vacated bytes before shortening again.
-            self.0.extend(std::iter::repeat_n('\0', old_len - len));
-            black_box(&self.0.as_bytes()[len..]);
-            self.0.truncate(len);
+            // The suffix moved left. Volatile-scrub the vacated bytes in place without reallocating.
+            let mut bytes = std::mem::take(&mut self.0).into_bytes();
+            bytes.resize(old_len, 0);
+            bytes[len..old_len].zeroize();
+            bytes.truncate(len);
+            if let Ok(restored) = String::from_utf8(bytes) {
+                self.0 = restored;
+            }
         }
     }
 
     fn take_scrubbed(&mut self) -> Vec<u8> {
         let mut bytes = std::mem::take(&mut self.0).into_bytes();
-        bytes.fill(0);
-        black_box(bytes.as_slice());
+        let len = bytes.len();
+        let cap = bytes.capacity();
+        bytes.resize(cap, 0);
+        bytes.as_mut_slice().zeroize();
+        bytes.truncate(len);
         bytes
     }
 }
@@ -110,7 +116,7 @@ impl EditBuffer {
                     .bytes
                     .copy_within(range.end..usize::from(inline.len), end);
                 inline.bytes[range.start..end].copy_from_slice(text.as_bytes());
-                inline.bytes[len..].fill(0);
+                inline.bytes[len..].zeroize();
                 inline.len = len as u8;
                 return true;
             }

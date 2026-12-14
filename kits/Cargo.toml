@@ -56,6 +56,7 @@ accesskit_consumer = "0.39.2"
 arbitrary = "1.5"
 base64 = "0.23"
 bitflags = "2"
+dunce = "1"
 jiff = { version = "1.1", default-features = false, features = ["alloc"] }
 png = "0.18"
 pollster = "1"

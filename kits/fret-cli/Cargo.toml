@@ -21,6 +21,7 @@ workspace = true
 gpu = ["dep:fret-wgpu", "dep:pollster", "dep:wgpu"]
 
 [dependencies]
+dunce.workspace = true
 fret-a11y.workspace = true
 fret-core.workspace = true
 fret-cpu.workspace = true

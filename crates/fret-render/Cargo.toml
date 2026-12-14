@@ -28,3 +28,6 @@ serde = { workspace = true }
 skrifa = { workspace = true, optional = true }
 smallvec = { workspace = true }
 zeno = { workspace = true, optional = true }
+
+[dev-dependencies]
+font-test-data = { workspace = true }

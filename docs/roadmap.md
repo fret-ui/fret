@@ -205,3 +205,23 @@ High-leverage, hostless-compatible UI protocols benchmarked against mature open-
 - **`[PLANNED]` Shared Infinite-Canvas Viewport Primitives & Typed Navigation Stack (`kits/`)**
   - *Reference benchmarks*: tldraw / Excalidraw (pan/zoom camera, LOD grid, marquee, smart alignment guides shared across `fret-canvas`, `fret-graph`, and `fret-timeline`), TanStack Router / GoRouter (declarative page/menu stack with dirty-state leave guards).
 
+---
+
+## Track 8 — Rust-Grade Core Slimming, Orthogonality & Single-Source Consolidation (Anchor Consumer: Nara Engine)
+
+Guided by Rust's own design ethic — **make illegal states unrepresentable, compose a few orthogonal zero-cost primitives instead of ad-hoc glue, delete dual legacy paths ruthlessly, and deliver `rustc`-grade diagnostics** — continuously tighten engine LOC and eliminate structural duplication as Fret matures inside Nara:
+
+- **`[IN PROGRESS]` Wave D11–D12 — Thorough Root-Cause Refactoring & Legacy Eradication (`D11-0 -> D11-A/B/C -> D11-I -> D12-0 -> D12-A/B -> D12-I`)**
+  - **Single physical input & presentation identity**: Unify `Capture`/arena/drag/scroll/tooltip/popup on monotonic `PhysicalSequenceId`, existing `TransferDragIdentity`, `OpeningId`-stamped popup lifecycle, unconditional host termination fence, and a 3-state authoritative `SessionPointerLock`; delete all remaining `legacy_*` dual paths across `fret-core`.
+  - **Compiler-owned single source of truth & checked reachability projection**: Unify `AuthoringSchema` in zero-dep `fret-loader`, checked reachability projection preserving byte-identical `0x0A` HostBus & Mod targets, explicit capability-aware `PackageLoader` (unifying CLI/LSP/Host/Bevy/WASM on real `fret.toml`), 6-way tag resolution eliminating silent empty-`Box` typos, `FretBundle`-driven recursive `preview --data` decoding, `dunce` Windows path handling, and `zeroize` secret scrubbing within existing heap budgets.
+  - **Hard resource invariants, packaging hygiene & flagship interactive verification**: Zero `src/` packaging escapes (with crate-root boundary ratchet), `fret-wgpu` FIFO glyph negative cache & exact-once texture/Vello revision publication, dock-pane host focus-clip boundary, runtime text-scale-aware virtual row extents, two-phase unmounted virtual reveal, strict `DragNumber` wheel gating, end-to-end live-click smoke suites across all flagship apps, and quadratic hot-path elimination across kits/FFI/Bevy.
+- **`[PLANNED]` Headless Control Composable Primitives (`fret-base` Slimming)**
+  - *Reference benchmarks*: Zag.js composable state primitives, React Aria (`useControlledState` / `useFocusable` / `usePress`).
+  - Extract a minimal `ControlledChannel<T>` (unifying controlled, read-only controlled, and self-backed state transitions) and typed property reader (`TypedProps`) to collapse repetitive control boilerplate across `form`, `range`, `collection`, `menus`, and `layers`, eliminating asymmetric controlled/uncontrolled edge cases.
+- **`[PLANNED]` Unified Mount & Reload Reconciler (`fret-data` Slimming)**
+  - *Reference benchmarks*: Flutter `Element.updateChild`, React Fiber, Dioxus `DiffState`.
+  - Converge first-time mount (`build.rs`) and incremental hot reload (`reload.rs`) onto one shared reconciliation pipeline (treating initial mount as reconciliation from an empty tree) so cold-mount vs. reload semantic drift becomes structurally impossible.
+- **`[PLANNED]` Staged Host Input Pipeline & `AppHost` Shell Consolidation (`fret-host` & Examples)**
+  - Break the monolithic `shell/driver/input.rs` router into small, pure, testable input stages and migrate standalone examples (`live_hud`, `phantom_hud`, `three_kingdoms_menu`, `editor`) onto the shared `AppHost` shell so every desktop/engine host automatically inherits modifier cleanup, gamepad polling, IME fencing, multi-window pointer lock, and deferred dirty-close confirmation.
+
+

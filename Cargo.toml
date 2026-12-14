@@ -57,6 +57,7 @@ ttf-noto-sans = "0.1"
 wgpu = "30.0.2"
 winit = "0.31.0-beta.4"
 zeno = "0.3"
+zeroize = "1.9"
 
 fret-syntax = { version = "0.1.0", path = "crates/fret-syntax" }
 fret-loader = { version = "0.1.0", path = "crates/fret-loader" }

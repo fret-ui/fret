@@ -13,6 +13,7 @@ use super::{SourceSnapshot, SourceSpan, UiBlueprint, invalid, source_span};
 use crate::{UiValue, wire::write_json_string};
 
 pub(crate) mod globals;
+mod package;
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct SourceCompilation {

@@ -38,6 +38,7 @@ taffy = { workspace = true, features = ["content_size"] }
 thiserror = { workspace = true }
 ttf-noto-sans = { workspace = true, optional = true }
 unicode-segmentation = "1"
+zeroize = { workspace = true }
 
 [dev-dependencies]
 allocation-counter = "0.8"

@@ -24,14 +24,17 @@ pub(super) struct Write {
 
 /// Resolves a user path relative to a pinned canonical workspace, including missing suffixes.
 pub(super) fn workspace_path(root: &Path, path: &Path) -> CliResult<PathBuf> {
-    if root.canonicalize()? != root {
+    let simplified_root = dunce::simplified(root);
+    if dunce::canonicalize(root)? != simplified_root {
         return Err("workspace root changed".into());
     }
-    let relative = if path.is_absolute() {
-        path.strip_prefix(root)
+    let simplified_path = dunce::simplified(path);
+    let relative = if simplified_path.is_absolute() {
+        simplified_path
+            .strip_prefix(simplified_root)
             .map_err(|_| format!("{}: outside workspace", path.display()))?
     } else {
-        path
+        simplified_path
     };
     let mut current = root.to_owned();
     for component in relative.components() {
