@@ -103,6 +103,7 @@ pub trait MountPublication {
 
     fn prepare_bundle_controller(
         &mut self,
+        _tree: &UiTree,
         _store: &mut DataStore,
         _mount: &crate::runtime::MountedBundle,
         _candidate: ControllerCandidate<'_>,

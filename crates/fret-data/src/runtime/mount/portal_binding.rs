@@ -14,7 +14,10 @@ use fret_core::{
 use fret_loader::blake3_64;
 use smallvec::SmallVec;
 
-use super::{BundleError, DataStore, MountedBundle, mount_error, overlay, rom, tree_error};
+use super::{
+    BundleError, DataStore, MountedBundle, mount_error, overlay, rom, sandbox_interaction_error,
+    tree_error,
+};
 
 #[derive(Default)]
 pub(super) enum PortalBinding {
@@ -66,7 +69,44 @@ struct PortalTargets {
     anchored: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct PortalScope {
+    pub(super) mount: Option<NodeId>,
+    pub(super) command: Option<NodeId>,
+    pub(super) surface: NodeId,
+}
+
 impl MountedBundle {
+    pub(super) fn admit_portal_rebind(
+        &self,
+        staging: &mut UiTree,
+        store: &DataStore,
+        scope: impl Fn(usize) -> PortalScope,
+        keeps_host_opening: impl Fn(usize) -> bool,
+    ) -> Result<(), BundleError> {
+        for &index in &self.portal_sites {
+            let targets = self.portal_targets(index, staging, store)?;
+            let portal = scope(index);
+            let opens = staging.layer_surface(self.nodes[index].node).is_some()
+                && !keeps_host_opening(index);
+            if targets
+                .host
+                .into_iter()
+                .chain(targets.anchor)
+                .any(|target| {
+                    let target = scope(target);
+                    target.mount != portal.mount
+                        || opens
+                            && (target.command != portal.command
+                                || target.surface != portal.surface)
+                })
+            {
+                return Err(portal_error());
+            }
+        }
+        Ok(())
+    }
+
     /// Returns the current resolved declaration, including for controller-owned portals.
     pub fn portal_spec(
         &self,
@@ -212,14 +252,15 @@ impl MountedBundle {
                     opening
                 } else {
                     tree.replace_presentation(opening, request)
-                        .map_err(tree_error)?
+                        .map_err(sandbox_interaction_error)?
                 }
             } else {
                 if tree.layer_surface(id).is_some() {
                     // The owned opening can still be retained while its input route is inactive.
                     continue;
                 }
-                tree.open_presentation(request).map_err(tree_error)?
+                tree.open_presentation(request)
+                    .map_err(sandbox_interaction_error)?
             };
             match self.portal_bindings.entry(id).or_default() {
                 PortalBinding::Open {

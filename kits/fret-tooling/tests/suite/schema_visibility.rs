@@ -21,6 +21,78 @@ fn provider(sources: &[(&str, &'static str)]) -> MemoryAssetProvider {
     provider
 }
 
+#[test]
+fn project_schema_serializes_checked_materials_with_stable_package_paths() {
+    let mut files = MemoryPackageFs::new();
+    files.insert_text(
+        "app/fret.toml",
+        r#"
+[package]
+name = 'demo'
+version = '1.0.0'
+role = 'app'
+entry = 'src/main.fret'
+[dependencies]
+'@example/widgets' = { path = '../widgets' }
+"#,
+    );
+    files.insert_text(
+        "widgets/fret.toml",
+        r#"
+[package]
+name = '@example/widgets'
+version = '1.0.0'
+role = 'library'
+[exports]
+'.' = 'src/card.fret'
+"#,
+    );
+    files.insert_text("app/src/main.fret", r#"@fret(1)
+import { Card } from "@example/widgets"
+export component Main() { Card(); frame @material("glow", params: {offset: (0.0, 1.0), strength: 0.5}) }
+"#);
+    files.insert_text(
+        "widgets/src/card.fret",
+        r#"@fret(1)
+export component Card() { frame @material("glow", params: {strength: 1.0, offset: (0.0, 1.0)}) }
+"#,
+    );
+    let project =
+        compile_project(&files, Path::new("app"), |path| path.display().to_string()).unwrap();
+    assert!(project.diagnostics.is_empty(), "{:?}", project.diagnostics);
+    let [shader] = project.material_shaders() else {
+        panic!("{:?}", project.material_shaders())
+    };
+    assert_eq!(shader.name, "glow");
+    assert_eq!(shader.sites.len(), 2);
+
+    let mut schema = ProjectSchema::new(&[]);
+    schema.add_project(&project, None).unwrap();
+    let serialized = schema.to_json().unwrap();
+    schema.add_project(&project, None).unwrap();
+    assert_eq!(schema.to_json().unwrap(), serialized);
+    let json: Value = serde_json::from_str(&serialized).unwrap();
+    let [shader] = json["material_shaders"].as_array().unwrap().as_slice() else {
+        panic!("{json}")
+    };
+    assert_eq!(shader["name"], "glow");
+    assert_eq!(
+        shader["params"],
+        json!([
+            {"name": "offset", "type": "Vec2", "nullable": false, "has_default": false},
+            {"name": "strength", "type": "Number", "nullable": false, "has_default": false},
+        ])
+    );
+    let sites = shader["sites"].as_array().unwrap();
+    assert_eq!(
+        sites
+            .iter()
+            .map(|site| site["path"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["@example/widgets/src/card.fret", "src/main.fret"]
+    );
+}
+
 fn schema_for_root(provider: &mut MemoryAssetProvider, root: &str) -> Value {
     let uri = PackageRoots::new().resolve(root).unwrap();
     let LoadOutcome::Ready(blueprint) = load_blueprint(provider, &uri).unwrap() else {

@@ -3,7 +3,10 @@ use std::{
     path::Path,
 };
 
-use fret_compiler::{CompileOptions, ComponentContract, ComponentContracts, MemoryPackageFs};
+use fret_compiler::{
+    CompileOptions, CompileOutput, ComponentContract, MaterialShaderParam, MaterialShaderRef,
+    MemoryPackageFs,
+};
 use fret_data::{
     BlueprintError, UiBlueprint,
     asset::Visibility,
@@ -73,6 +76,11 @@ pub struct ProjectSchema {
     actions: BTreeMap<String, Value>,
     #[serde(serialize_with = "map_values")]
     assets: BTreeMap<String, Value>,
+    #[serde(
+        serialize_with = "map_values",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    material_shaders: BTreeMap<(String, Vec<MaterialShaderParam>), MaterialShaderRef>,
 }
 
 type Declarations = BTreeMap<(String, Option<String>, u32), Value>;
@@ -172,11 +180,13 @@ impl ProjectSchema {
             skins: BTreeMap::new(),
             actions: BTreeMap::new(),
             assets: BTreeMap::new(),
+            material_shaders: BTreeMap::new(),
         }
     }
 
     /// Adds authored contracts visible from the loaded root and host capabilities in the manifest.
     pub fn add(&mut self, blueprint: &UiBlueprint, manifest: &BlueprintManifest) {
+        self.add_material_shaders(blueprint.material_shaders(), |_| None);
         let modules = SourceModules::new(blueprint);
         let paths: BTreeMap<_, _> = modules
             .files()
@@ -189,10 +199,10 @@ impl ProjectSchema {
                 (file, format!("src/{}", relative.trim_start_matches('/')))
             })
             .collect();
-        let contracts = paths
+        let compilation = paths
             .get(&modules.root())
-            .map_or_else(ComponentContracts::new, |entry| {
-                document_contracts(
+            .map_or_else(CompileOutput::default, |entry| {
+                compile_document_contracts(
                     entry,
                     paths.iter().filter_map(|(&file, path)| {
                         Some((path.as_str(), blueprint.source_snapshot(file)?.bytes()))
@@ -200,7 +210,10 @@ impl ProjectSchema {
                 )
             });
         self.add_modules(&modules, manifest, |file, start| {
-            contracts.get(paths.get(&file)?)?.get(&start)
+            compilation
+                .component_contracts
+                .get(paths.get(&file)?)?
+                .get(&start)
         });
     }
 
@@ -247,7 +260,35 @@ impl ProjectSchema {
         for uri in project.schema_asset_uris() {
             self.asset(&uri);
         }
+        self.add_material_shaders(project.material_shaders(), |path| {
+            project.schema_module_uri(path)
+        });
         Ok(())
+    }
+
+    fn add_material_shaders(
+        &mut self,
+        shaders: &[MaterialShaderRef],
+        uri: impl Fn(&str) -> Option<String>,
+    ) {
+        for shader in shaders {
+            let entry = self
+                .material_shaders
+                .entry((shader.name.clone(), shader.params.clone()))
+                .or_insert_with(|| MaterialShaderRef {
+                    name: shader.name.clone(),
+                    params: shader.params.clone(),
+                    sites: BTreeSet::new(),
+                });
+            entry
+                .sites
+                .extend(shader.sites.iter().cloned().map(|mut site| {
+                    if let Some(path) = uri(&site.path) {
+                        site.path = path;
+                    }
+                    site
+                }));
+        }
     }
 
     fn add_bindings<'a>(
@@ -328,8 +369,14 @@ impl ProjectSchema {
     /// Imports are not expanded. Call this for each source to include its declarations.
     pub fn add_source(&mut self, uri: &str, source: &str) -> Result<(), BlueprintError> {
         const ENTRY: &str = "src/module.fret";
-        let contracts = document_contracts(ENTRY, std::iter::once((ENTRY, source.as_bytes())));
-        self.add_source_module(uri, &parse_module(source)?, contracts.get(ENTRY));
+        let compilation =
+            compile_document_contracts(ENTRY, std::iter::once((ENTRY, source.as_bytes())));
+        self.add_source_module(
+            uri,
+            &parse_module(source)?,
+            compilation.component_contracts.get(ENTRY),
+        );
+        self.add_material_shaders(&compilation.material_shaders, |_| Some(uri.to_owned()));
         Ok(())
     }
 
@@ -700,10 +747,10 @@ fn component_entry(node: &SyntaxNode, contract: Option<&ComponentContract>) -> V
         "wraps": component.wraps().and_then(|wraps| wraps.controller()).map(name)})
 }
 
-fn document_contracts<'a>(
+fn compile_document_contracts<'a>(
     entry: &str,
     files: impl Iterator<Item = (&'a str, &'a [u8])>,
-) -> ComponentContracts {
+) -> CompileOutput {
     // Use the same synthetic App layout as the source-backed loader for loose documents.
     let mut fs = MemoryPackageFs::new();
     fs.insert_text(
@@ -717,7 +764,6 @@ fn document_contracts<'a>(
         fs.insert_bytes(path, bytes.to_vec());
     }
     fret_compiler::compile_package_with_contracts(&fs, "", None, &CompileOptions::default())
-        .component_contracts
 }
 
 fn theme_entry(node: &SyntaxNode) -> Value {

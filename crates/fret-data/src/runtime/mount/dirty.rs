@@ -2235,12 +2235,28 @@ impl Invalidation {
         }
     }
 
+    pub(super) fn clear_consumed_bundle_changes(&self) {
+        if let Some(subscription) = &self.subscription {
+            subscription.drain(|_| {});
+        }
+    }
+
     pub(super) fn collect(&mut self, mount: &MountedBundle, store: &DataStore, tree: &mut UiTree) {
         // Structural admission samples the context before binding publication.
         // A scope switched during this flush must be probed on the next one.
         self.theme_generation = mount.motion_generation;
         if let Some(subscription) = &self.subscription {
             subscription.drain(|index| self.work.extend(&self.path_readers[index]));
+            // Phase B reads staged inputs directly. The subscription inbox is
+            // shared with live mounts and only receives committed changes.
+            if store.defers_publication_notifications() {
+                for index in store
+                    .staged_paths_since(0)
+                    .filter_map(|path| subscription.index(path))
+                {
+                    self.work.extend(&self.path_readers[index]);
+                }
+            }
         }
         if let Some(textures) = &mount.texture_inputs {
             textures.collect(|index| self.work.nodes.insert(index));

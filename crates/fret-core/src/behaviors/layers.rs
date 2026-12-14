@@ -762,13 +762,15 @@ impl UiTree {
 
     /// Peeks the queued command opener for this layer root without consuming it.
     pub fn peek_next_layer_command_context(&self, root: NodeId) -> Option<&Arc<CommandContext>> {
+        self.queued_layer_command_context(root)
+            .filter(|opener| opener.is_valid_in(self) && !self.is_within(opener.target(), root))
+    }
+
+    /// Reads the queued opener that opening admission will validate for this occupant.
+    #[doc(hidden)]
+    pub fn queued_layer_command_context(&self, root: NodeId) -> Option<&Arc<CommandContext>> {
         let (target, opener) = self.layers.next_command_openers.get(&root)?;
-        (self.occupant_id(root) == Some(*target)
-            && target.is_live_in(self)
-            && opener.surface_origin().tree == self.id()
-            && opener.is_valid_in(self)
-            && !self.is_within(opener.target(), root))
-        .then_some(opener)
+        target.is_live_in(self).then_some(opener)
     }
 
     /// Discards the queued command opener for this layer root, if present.
@@ -939,6 +941,33 @@ impl UiTree {
     #[doc(hidden)]
     pub fn close_layer_for_removal(&mut self, root: NodeId) {
         self.close_layer_with(root, LayerClose::Cancel);
+    }
+
+    /// Finds openings whose routed dependencies are removed by a mount replacement.
+    #[doc(hidden)]
+    pub fn layers_removed_with(&self, removes: impl Fn(NodeId) -> bool) -> SmallVec<[NodeId; 4]> {
+        self.layers_to_close(|_, node| removes(node))
+    }
+
+    /// Finds the openings that release their slots when a branch retires synchronously.
+    #[doc(hidden)]
+    pub fn layers_released_on_retire(&self, root: NodeId) -> impl Iterator<Item = NodeId> {
+        self.layer_exit_presentations(&self.layers_to_retire(root), root, false)
+            .into_iter()
+            .filter_map(|(node, presentation)| {
+                (presentation == ExitPresentation::Close).then_some(node)
+            })
+    }
+
+    /// Closes openings with an admitted removal before installing replacement limits.
+    #[doc(hidden)]
+    pub fn close_layers_for_mount_replacement(&mut self, removed: &[NodeId]) {
+        if removed.is_empty() {
+            return;
+        }
+        let recoveries = self.close_layers_where(LayerClose::Cancel, |_, id| removed.contains(&id));
+        self.restore_layer_focus(recoveries, |_, _| true);
+        self.reconcile_active_pointer_hover();
     }
 
     pub(super) fn finish_layer_exit(&mut self, root: NodeId) -> bool {

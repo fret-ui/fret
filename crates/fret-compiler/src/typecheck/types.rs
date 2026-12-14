@@ -291,6 +291,7 @@ impl Pattern {
 
 #[derive(Debug, Default)]
 pub(crate) struct Types {
+    schema_parameters: BTreeSet<Ty>,
     entries: Vec<Nominal>,
     interned: BTreeMap<TypeKey, Ty>,
     aliases: BTreeMap<TypeKey, Ty>,
@@ -431,7 +432,7 @@ impl Types {
         start: u32,
         name: &str,
     ) -> Result<Ty, TypeError> {
-        self.intern(
+        let ty = self.intern(
             TypeKey::SchemaParameter(module, start, name.to_owned()),
             Nominal {
                 kind: NominalTypeKind::Struct,
@@ -442,7 +443,29 @@ impl Types {
                 adapter: false,
                 arguments: Vec::new(),
             },
-        )
+        )?;
+        self.schema_parameters.insert(ty);
+        Ok(ty)
+    }
+
+    pub(super) fn has_schema_parameter(&self, ty: Ty) -> bool {
+        if self.schema_parameters.is_empty() {
+            return false;
+        }
+        let mut pending = vec![base(ty)];
+        let mut visited = BTreeSet::new();
+        while let Some(ty) = pending.pop() {
+            if self.schema_parameters.contains(&ty) {
+                return true;
+            }
+            if visited.insert(ty)
+                && let Some(nominal) = self.get(ty)
+            {
+                pending.extend(nominal.members.iter().map(|(_, ty)| base(*ty)));
+                pending.extend(nominal.arguments.iter().map(|&ty| base(ty)));
+            }
+        }
+        false
     }
 
     pub(crate) fn anonymous(

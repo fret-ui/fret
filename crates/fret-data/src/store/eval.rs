@@ -443,7 +443,7 @@ impl DataStore {
         pending: &mut ProjectionUpdates,
     ) {
         self.value_revision = self.value_revision.wrapping_add(1);
-        self.bundle_changes.changed(path);
+        self.mark_bundle_change(path);
         if self.journal.is_none() {
             self.notify(path, old, row_index.is_none());
         }

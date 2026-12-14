@@ -1,0 +1,454 @@
+use fret_base::{BaseRuntime, CONTROL_TAGS, ControlEvent, ControlId, ControlInput};
+use fret_core::{
+    ChangeSource, InputEvent, NodeId, SeatId, UiTree,
+    layout::{LayoutPass, RootSizing, ViewportMetrics},
+};
+use fret_data::{
+    DataStore, MountId, PathId, SandboxPolicy, UiValue,
+    patch::{PatchImpactReport, ReloadDecision, ReloadResetReason, TagSpec},
+    runtime::{BundleError, BundleMountOptions, FretBundle, MountedBundle},
+};
+
+pub(super) const ORIGINAL: &[u8] = include_bytes!("../fixtures/bundle_reload.fretb");
+pub(super) const PAINT: &[u8] = include_bytes!("../fixtures/bundle_reload_paint.fretb");
+pub(super) const STRUCTURE: &[u8] = include_bytes!("../fixtures/bundle_reload_structure.fretb");
+pub(super) const REPARENT: &[u8] = include_bytes!("../fixtures/bundle_reload_reparent.fretb");
+pub(super) const LAYER: &[u8] = include_bytes!("../fixtures/bundle_reload_layer.fretb");
+pub(super) const CLOSED: &[u8] = include_bytes!("../fixtures/bundle_reload_layer_closed.fretb");
+
+fn load(bytes: &[u8]) -> FretBundle {
+    FretBundle::from_fretb(bytes, &Default::default()).unwrap()
+}
+
+struct Scene {
+    tree: UiTree,
+    store: DataStore,
+    base: BaseRuntime,
+    mount: MountedBundle,
+    paths: [PathId; 2],
+    toggle: NodeId,
+    editor: NodeId,
+    control: ControlId,
+}
+
+impl Scene {
+    fn new(rows: usize, policy: Option<&SandboxPolicy>, namespace: Option<&MountId>) -> Self {
+        let (mut tree, mut store, mut base) =
+            (UiTree::new(), DataStore::new(), BaseRuntime::default());
+        let paths = [store.path("rows"), store.path("draft")];
+        assert!(
+            store.set(
+                paths[0],
+                (0..rows as i64)
+                    .map(UiValue::I64)
+                    .collect::<Vec<_>>()
+                    .into()
+            )
+        );
+        assert!(store.set(paths[1], "Original".into()));
+        let bundle = load(ORIGINAL);
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions {
+                    tags: CONTROL_TAGS,
+                    extern_paths: &paths,
+                    capture_properties: true,
+                    host_schema_hash: bundle.host_schema_hash(),
+                    sandbox: policy,
+                    namespace,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        base.attach_bundle(&mut tree, &mut store, &mount).unwrap();
+        base.flush_bundle(&mut tree, &mut store, &mut mount)
+            .unwrap();
+        let toggle = mount.named_node("toggle").unwrap();
+        let editor = mount.named_node("editor").unwrap();
+        let control = base.control(toggle).unwrap();
+        Self {
+            tree,
+            store,
+            base,
+            mount,
+            paths,
+            toggle,
+            editor,
+            control,
+        }
+    }
+
+    fn activate(&mut self) {
+        let trigger = self.mount.named_node("trigger").unwrap();
+        self.base
+            .handle(
+                &mut self.tree,
+                &mut self.store,
+                self.mount.root(),
+                ControlInput {
+                    target: trigger,
+                    seat: SeatId::PRIMARY,
+                    event: ControlEvent::Activate,
+                    source: ChangeSource::Keyboard,
+                },
+            )
+            .unwrap();
+    }
+
+    fn begin_draft(&mut self) {
+        let root = self.mount.root();
+        assert!(self.tree.set_focus_in(root, self.editor));
+        let _ = self.tree.dispatch(
+            root,
+            InputEvent::TextCommit(" draft".into()),
+            Default::default(),
+        );
+        assert_eq!(
+            self.tree.text_edit(self.editor).unwrap().draft(),
+            "Original draft"
+        );
+    }
+
+    fn reload(
+        &mut self,
+        bytes: &[u8],
+        policy: Option<&SandboxPolicy>,
+        tags: &[TagSpec],
+    ) -> Result<PatchImpactReport, BundleError> {
+        self.base.reload_bundle(
+            &mut self.tree,
+            &mut self.store,
+            &mut self.mount,
+            &load(bytes),
+            "Main",
+            BundleMountOptions {
+                tags,
+                extern_paths: &self.paths,
+                capture_properties: true,
+                sandbox: policy,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[track_caller]
+    fn assert_state(&self, image: &[u8], sample: &str) {
+        assert_eq!(
+            self.mount.bundle().header().content_blake3_128,
+            load(image).header().content_blake3_128
+        );
+        assert_eq!(self.base.control(self.toggle), Some(self.control));
+        assert_eq!(
+            self.base.state(self.control).unwrap().accepted_value(),
+            &UiValue::Bool(true)
+        );
+        assert_eq!(self.tree.focused(), Some(self.editor));
+        assert_eq!(
+            self.tree.text_edit(self.editor).unwrap().draft(),
+            "Original draft"
+        );
+        assert_eq!(
+            self.store.get(self.paths[1]),
+            Some(&UiValue::from("Original"))
+        );
+        assert_eq!(
+            self.tree
+                .text_content(self.mount.named_node("sample").unwrap())
+                .unwrap()
+                .as_str(),
+            sample
+        );
+    }
+}
+
+#[test]
+fn paint_and_structural_reload_preserve_live_controls_and_report_impact() {
+    let mut scene = Scene::new(2, None, None);
+    scene.activate();
+    scene
+        .base
+        .flush_bundle(&mut scene.tree, &mut scene.store, &mut scene.mount)
+        .unwrap();
+    scene.begin_draft();
+    let generation = scene.mount.structure_generation();
+    let editor = scene.tree.occupant_id(scene.editor).unwrap();
+    let toggle = scene.tree.occupant_id(scene.toggle).unwrap();
+    let paint = scene.mount.named_node("paint").unwrap();
+    let obsolete = scene.mount.named_node("obsolete").unwrap();
+
+    let impact = scene.reload(PAINT, None, CONTROL_TAGS).unwrap();
+    assert_eq!(scene.mount.structure_generation(), generation);
+    assert_eq!(scene.tree.style(paint).unwrap().opacity, 0.75);
+    assert!(impact.entering.is_empty());
+    assert!(
+        impact
+            .survivors
+            .iter()
+            .all(|entry| entry.current == Some(entry.previous)
+                && entry.decision == ReloadDecision::Preserve)
+    );
+    scene.assert_state(PAINT, "true");
+
+    let impact = scene.reload(STRUCTURE, None, CONTROL_TAGS).unwrap();
+    assert_eq!(scene.mount.structure_generation(), generation + 1);
+    assert_eq!(
+        scene
+            .tree
+            .children(scene.mount.named_node("expanded").unwrap())
+            .len(),
+        2
+    );
+    let ready = scene.mount.named_node("ready").unwrap();
+    assert!(impact.entering.contains(&ready));
+    assert_eq!(scene.tree.text_content(ready).unwrap().as_str(), "Ready");
+    assert!(
+        impact
+            .survivors
+            .iter()
+            .any(|entry| entry.previous == obsolete
+                && entry.current.is_none()
+                && entry.decision == ReloadDecision::Remove)
+    );
+    let retained = impact
+        .survivors
+        .iter()
+        .find(|entry| entry.previous == scene.editor)
+        .unwrap();
+    assert_eq!(retained.current, Some(scene.editor));
+    assert_eq!(retained.resources.focus, ReloadDecision::Preserve);
+    assert_eq!(retained.resources.editor, ReloadDecision::Preserve);
+    assert!(editor.is_live_in(&scene.tree) && toggle.is_live_in(&scene.tree));
+    scene.assert_state(STRUCTURE, "true");
+}
+
+#[test]
+fn rejected_reloads_preserve_every_live_projection_and_can_be_retried() {
+    let namespace = MountId("mod.bundle_reload".into());
+    let mut policy = SandboxPolicy::for_mount(namespace.clone());
+    policy.allow_read("rows");
+    policy.allow_read("draft");
+    policy.allow_write("draft");
+    policy.limits.max_nodes = 16;
+    let mut scene = Scene::new(32, Some(&policy), Some(&namespace));
+    scene.activate();
+    scene.begin_draft();
+    scene.assert_state(ORIGINAL, "false");
+    let _ = scene.base.take_delta();
+    let generation = scene.mount.structure_generation();
+    let nodes: Vec<_> = scene
+        .mount
+        .live_nodes()
+        .map(|node| scene.tree.occupant_id(node).unwrap())
+        .collect();
+    let revision = scene.store.value_revision();
+    let rows = scene.store.get(scene.paths[0]).unwrap().clone();
+    let mut impossible = policy.clone();
+    impossible.limits.max_nodes = 1;
+    let conflict = [TagSpec::new("toggle", &[])];
+    let mut corrupt = PAINT.to_vec();
+    corrupt[0] ^= 1;
+    assert!(FretBundle::from_fretb(&corrupt, &Default::default()).is_err());
+
+    for (image, policy, tags, message) in [
+        (LAYER, None, CONTROL_TAGS, "host binding hash"),
+        (
+            PAINT,
+            None,
+            conflict.as_slice(),
+            "conflicting built-in control descriptor",
+        ),
+        (
+            PAINT,
+            Some(&impossible),
+            CONTROL_TAGS,
+            "Nodes limit of 1 exceeded",
+        ),
+        (STRUCTURE, None, CONTROL_TAGS, "Nodes limit of 16 exceeded"),
+        (STRUCTURE, None, CONTROL_TAGS, "Nodes limit of 16 exceeded"),
+    ] {
+        let error = scene.reload(image, policy, tags).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .to_lowercase()
+                .contains(&message.to_lowercase()),
+            "{error}"
+        );
+        scene.assert_state(ORIGINAL, "false");
+        assert_eq!(scene.mount.structure_generation(), generation);
+        assert_eq!(scene.store.value_revision(), revision);
+        assert_eq!(scene.store.get(scene.paths[0]), Some(&rows));
+        assert_eq!(scene.mount.live_nodes().count(), nodes.len());
+        assert!(
+            nodes
+                .iter()
+                .all(|occupant| occupant.is_live_in(&scene.tree))
+        );
+        let delta = scene.base.take_delta();
+        assert!(delta.ports.is_empty() && delta.parts.is_empty() && delta.cancelled.is_empty());
+        assert_eq!(delta.part_nodes_visited, 0);
+    }
+
+    assert!(
+        scene
+            .store
+            .set(scene.paths[0], vec![UiValue::I64(1)].into())
+    );
+    let mut tighter = policy.clone();
+    tighter.limits.max_depth -= 1;
+    tighter.limits.max_nodes *= 2;
+    for (image, policy) in [
+        (STRUCTURE, Some(&tighter)),
+        (PAINT, None),
+        (STRUCTURE, None),
+    ] {
+        scene.reload(image, policy, CONTROL_TAGS).unwrap();
+        scene.assert_state(image, "true");
+        let limits = scene.mount.sandbox_policy().unwrap().limits;
+        assert_eq!(limits.max_depth, tighter.limits.max_depth);
+        assert_eq!(limits.max_nodes, 16);
+    }
+}
+
+#[test]
+fn mod_ownership_conflict_rejects_reparenting_before_any_live_changes() {
+    let mut scene = Scene::new(2, None, None);
+    scene.activate();
+    scene
+        .base
+        .flush_bundle(&mut scene.tree, &mut scene.store, &mut scene.mount)
+        .unwrap();
+    scene.begin_draft();
+    let _ = scene.base.take_delta();
+    let paint = scene.mount.named_node("paint").unwrap();
+    let obsolete = scene.mount.named_node("obsolete").unwrap();
+    let first = scene.tree.register_mod_runtime(Default::default());
+    let second = scene.tree.register_mod_runtime(Default::default());
+    assert!(scene.tree.mount_mod_runtime(first, paint));
+    assert!(scene.tree.mount_mod_runtime(second, obsolete));
+    let nodes: Vec<_> = std::iter::once(scene.mount.root())
+        .chain(scene.mount.live_nodes())
+        .map(|node| {
+            (
+                scene.tree.occupant_id(node).unwrap(),
+                scene.tree.children(node).to_vec(),
+            )
+        })
+        .collect();
+    let generation = scene.mount.structure_generation();
+    let revision = scene.store.value_revision();
+    let rows = scene.store.get(scene.paths[0]).unwrap().clone();
+
+    let error = scene.reload(REPARENT, None, CONTROL_TAGS).unwrap_err();
+    assert!(error.to_string().contains("Mod"), "{error}");
+    scene.assert_state(ORIGINAL, "true");
+    assert_eq!(scene.mount.structure_generation(), generation);
+    assert_eq!(scene.store.value_revision(), revision);
+    assert_eq!(scene.store.get(scene.paths[0]), Some(&rows));
+    for (occupant, children) in nodes {
+        assert!(occupant.is_live_in(&scene.tree));
+        assert_eq!(scene.tree.children(occupant.node), children);
+    }
+    let delta = scene.base.take_delta();
+    assert!(delta.ports.is_empty() && delta.parts.is_empty() && delta.cancelled.is_empty());
+    scene.reload(PAINT, None, CONTROL_TAGS).unwrap();
+    scene.assert_state(PAINT, "true");
+}
+
+#[test]
+fn reload_preserves_the_closing_layer_snapshot_and_restores_focus() {
+    let (mut tree, mut store, mut base) = (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let open = store.path("open");
+    assert!(store.set(open, true.into()));
+    let options = BundleMountOptions {
+        tags: CONTROL_TAGS,
+        extern_paths: &[open],
+        capture_properties: true,
+        ..Default::default()
+    };
+    let mut mount = load(LAYER)
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    let root = mount.root();
+    let trigger = mount.named_node("trigger").unwrap();
+    let panel = mount.named_node("panel").unwrap();
+    let caption = mount.named_node("caption").unwrap();
+    let inside = mount.named_node("inside").unwrap();
+    tree.layout(
+        LayoutPass::new(ViewportMetrics::new([240.0, 160.0])).for_root(root, RootSizing::Surface),
+    );
+    assert!(tree.set_focus_in(root, trigger));
+    base.attach_bundle(&mut tree, &mut store, &mount).unwrap();
+    base.flush_bundle(&mut tree, &mut store, &mut mount)
+        .unwrap();
+    let opening = tree.opening_id(panel).unwrap();
+    tree.set_exit_transition(panel, true);
+    assert!(tree.set_focus_in(root, inside));
+
+    let impact = base
+        .reload_bundle(
+            &mut tree,
+            &mut store,
+            &mut mount,
+            &load(CLOSED),
+            "Main",
+            options,
+        )
+        .unwrap();
+    assert!(tree.is_exiting_snapshot(panel));
+    assert_eq!(tree.retained_opening_id(panel), Some(opening));
+    assert!(tree.opening_id(panel).is_none());
+    assert_eq!(tree.text_content(caption).unwrap().as_str(), "Open");
+    assert_eq!(tree.focused(), Some(trigger));
+    let inside = impact
+        .survivors
+        .iter()
+        .find(|survivor| survivor.previous == inside)
+        .unwrap();
+    assert_eq!(inside.current, Some(inside.previous));
+    assert_eq!(
+        inside.resources.focus,
+        ReloadDecision::Reset(ReloadResetReason::RouteChanged)
+    );
+}
+
+#[test]
+fn reload_can_attach_an_unattached_bundle_with_settled_outputs() {
+    let (mut tree, mut store, mut base) = (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let rows = store.path("rows");
+    let draft = store.path("draft");
+    assert!(store.set(rows, vec![UiValue::I64(1)].into()));
+    assert!(store.set(draft, "Original".into()));
+    let options = BundleMountOptions {
+        tags: CONTROL_TAGS,
+        extern_paths: &[rows, draft],
+        ..Default::default()
+    };
+    let mut mount = load(ORIGINAL)
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    base.reload_bundle(
+        &mut tree,
+        &mut store,
+        &mut mount,
+        &load(STRUCTURE),
+        "Main",
+        options,
+    )
+    .unwrap();
+    let toggle = base.control(mount.named_node("toggle").unwrap()).unwrap();
+    let fresh = base.control(mount.named_node("fresh").unwrap()).unwrap();
+    assert_eq!(
+        base.state(toggle).unwrap().accepted_value(),
+        &UiValue::Bool(false)
+    );
+    assert_eq!(
+        base.state(fresh).unwrap().accepted_value(),
+        &UiValue::Bool(true)
+    );
+    assert!(mount.named_node("ready").is_some());
+    assert!(mount.named_node("expanded").is_none());
+}

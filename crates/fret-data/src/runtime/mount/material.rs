@@ -99,8 +99,8 @@ impl BundleMaterialBinding {
                     return None;
                 }
                 for (ordinal, descriptor) in self.uniforms.iter().enumerate() {
-                    // Mod images have no HostBus or source names. The shader grant
-                    // supplies the record field order, which is lexical in v1.
+                    // Mod material bindings encode fields in the same lexical order
+                    // as the host shader grant. Apps resolve the named record directly.
                     let index = if input.layer.is_some() {
                         ordinal
                     } else {

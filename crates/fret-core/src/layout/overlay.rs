@@ -158,9 +158,9 @@ impl PlacementDependencies {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct PlacementGraph {
-    indices: FxHashMap<NodeId, usize>,
-    nodes: Vec<PendingPlacement>,
+pub(super) struct PlacementGraph<N = NodeId> {
+    indices: FxHashMap<N, usize>,
+    nodes: Vec<PendingPlacement<N>>,
     edges: Vec<Dependent>,
     ordered: Vec<usize>,
     #[cfg(test)]
@@ -168,8 +168,8 @@ pub(super) struct PlacementGraph {
 }
 
 #[derive(Debug)]
-struct PendingPlacement {
-    root: NodeId,
+struct PendingPlacement<N> {
+    root: N,
     dependencies: PlacementDependencies,
     incoming: usize,
     first_dependent: Option<usize>,
@@ -182,8 +182,8 @@ struct Dependent {
     next: Option<usize>,
 }
 
-impl PlacementGraph {
-    pub(super) fn insert(&mut self, root: NodeId, dependencies: PlacementDependencies) {
+impl<N: Copy + Eq + std::hash::Hash> PlacementGraph<N> {
+    pub(super) fn insert(&mut self, root: N, dependencies: PlacementDependencies) {
         self.indices.insert(root, self.nodes.len());
         self.nodes.push(PendingPlacement {
             root,
@@ -194,17 +194,14 @@ impl PlacementGraph {
         });
     }
 
-    pub(super) fn order(&mut self, tree: &UiTree, proposed: Option<NodeId>) {
+    fn order_by(&mut self, boundary: impl Fn(usize, NodeId) -> Option<N>) {
         #[cfg(test)]
         {
             self.order_count += 1;
         }
         for index in 0..self.nodes.len() {
             for target in self.nodes[index].dependencies.nodes() {
-                // The proposal establishes a routing boundary before its first commit.
-                let dependency = std::iter::successors(Some(target), |&id| tree.parent(id))
-                    .find(|&id| tree.layers.is_layer_root(id) || proposed == Some(id));
-                let Some(dependency) = dependency
+                let Some(dependency) = boundary(index, target)
                     .and_then(|node| self.indices.get(&node).copied())
                     .filter(|&index| self.nodes[index].dependencies.positioned)
                 else {
@@ -240,7 +237,7 @@ impl PlacementGraph {
     }
 
     /// A failed visit defers every dependent until an upstream result is available.
-    pub(super) fn visit_ready(&mut self, mut visit: impl FnMut(NodeId) -> bool) {
+    pub(super) fn visit_ready(&mut self, mut visit: impl FnMut(N) -> bool) {
         for &index in &self.ordered {
             let node = &mut self.nodes[index];
             if node.blocked || !visit(node.root) {
@@ -255,7 +252,7 @@ impl PlacementGraph {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn ready(&self) -> impl Iterator<Item = NodeId> + '_ {
+    pub(super) fn ready(&self) -> impl Iterator<Item = N> + '_ {
         self.ordered.iter().filter_map(|&index| {
             let node = &self.nodes[index];
             (!node.blocked).then_some(node.root)
@@ -263,19 +260,19 @@ impl PlacementGraph {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn roots(&self) -> impl Iterator<Item = NodeId> + '_ {
+    pub(super) fn roots(&self) -> impl Iterator<Item = N> + '_ {
         self.nodes.iter().map(|node| node.root)
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn is_unavailable(&self, root: NodeId) -> bool {
+    pub(super) fn is_unavailable(&self, root: N) -> bool {
         self.indices.get(&root).is_some_and(|&index| {
             let node = &self.nodes[index];
             node.blocked || node.incoming != 0
         })
     }
 
-    pub(super) fn unresolved(&self) -> impl Iterator<Item = NodeId> + '_ {
+    pub(super) fn unresolved(&self) -> impl Iterator<Item = N> + '_ {
         self.nodes
             .iter()
             .filter(|node| node.incoming != 0)
@@ -304,7 +301,139 @@ pub(crate) fn normalize_anchor_offset(value: f32) -> f32 {
     super::node::solver_length(value, false)
 }
 
+impl PlacementGraph {
+    pub(super) fn order(&mut self, tree: &UiTree, proposed: Option<NodeId>) {
+        self.order_by(|_, target| {
+            // The proposal establishes a routing boundary before its first commit.
+            std::iter::successors(Some(target), |&id| tree.parent(id))
+                .find(|&id| tree.layers.is_layer_root(id) || proposed == Some(id))
+        });
+    }
+}
+
 impl UiTree {
+    /// Checks candidate portal dependencies together with live host-owned layers.
+    /// `survivors` maps staged nodes, including the mount root, to retained nodes.
+    #[doc(hidden)]
+    pub fn check_rebound_layer_placements(
+        &self,
+        staging: &Self,
+        survivors: impl Iterator<Item = (NodeId, NodeId)>,
+        releases: impl Fn(NodeId) -> bool,
+        unregisters: impl Fn(NodeId) -> bool,
+        keeps_host_opening: impl Fn(NodeId) -> bool,
+    ) -> Result<(), TreeError> {
+        #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+        struct Node {
+            id: NodeId,
+            staged: bool,
+        }
+
+        let live: FxHashMap<_, _> = survivors.collect();
+        let staged: FxHashMap<_, _> = live.iter().map(|(&staged, &live)| (live, staged)).collect();
+        let staged_node = |id| Node { id, staged: true };
+        let live_node = |id| {
+            staged
+                .get(&id)
+                .copied()
+                .map_or(Node { id, staged: false }, staged_node)
+        };
+        let mut graph = PlacementGraph::default();
+        let mut proposed = FxHashMap::default();
+        for (root, dependencies) in staging.layer_placement_dependencies(true) {
+            if live
+                .get(&root)
+                .is_none_or(|&node| !keeps_host_opening(node) || releases(node))
+            {
+                proposed.insert(root, dependencies);
+            }
+        }
+        if proposed.is_empty() {
+            return Ok(());
+        }
+        for (root, dependencies) in self.layer_placement_dependencies(true) {
+            if !releases(root)
+                && !self.layout.is_exiting(root)
+                && staged
+                    .get(&root)
+                    .is_none_or(|id| !proposed.contains_key(id))
+            {
+                graph.insert(live_node(root), dependencies);
+            }
+        }
+        let first_proposal = graph.nodes.len();
+        for (&root, &dependencies) in &proposed {
+            graph.insert(staged_node(root), dependencies);
+        }
+        let parent = |node: Node| {
+            if node.staged {
+                staging.parent(node.id).map(staged_node).or_else(|| {
+                    live.get(&node.id)
+                        .and_then(|&live| self.parent(live))
+                        .map(live_node)
+                })
+            } else {
+                self.parent(node.id).map(live_node)
+            }
+        };
+        let layer = |node: Node| {
+            if node.staged && staging.layers.is_layer_root(node.id) {
+                return true;
+            }
+            let live = if node.staged {
+                live.get(&node.id).copied()
+            } else {
+                Some(node.id)
+            };
+            live.is_some_and(|live| self.layers.is_layer_root(live) && !unregisters(live))
+        };
+        graph.order_by(|index, target| {
+            let target = if index < first_proposal {
+                live_node(target)
+            } else {
+                staged_node(target)
+            };
+            std::iter::successors(Some(target), |&node| parent(node)).find(|&node| layer(node))
+        });
+        if graph
+            .unresolved()
+            .any(|node| node.staged && proposed.contains_key(&node.id))
+        {
+            return Err(TreeError::InvalidLayer);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_layer_placement_replacement(
+        &self,
+        replacements: &[(NodeId, PlacementDependencies)],
+        releasing: impl Fn(NodeId) -> bool,
+    ) -> Result<(), TreeError> {
+        let mut graph = PlacementGraph::default();
+        for (root, dependencies) in self.layer_placement_dependencies(true) {
+            if !releasing(root)
+                && !self.layout.is_exiting(root)
+                && !replacements
+                    .iter()
+                    .any(|&(replacement, _)| replacement == root)
+            {
+                graph.insert(root, dependencies);
+            }
+        }
+        for &(root, dependencies) in replacements {
+            graph.insert(root, dependencies);
+        }
+        graph.order(self, None);
+        if graph.unresolved().any(|root| {
+            replacements
+                .iter()
+                .any(|&(replacement, _)| replacement == root)
+        }) {
+            return Err(TreeError::InvalidLayer);
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_placement_graph(
         &mut self,
         root: NodeId,

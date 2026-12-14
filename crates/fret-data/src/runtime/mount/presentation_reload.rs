@@ -575,8 +575,12 @@ impl MountedBundle {
         self.sandbox.is_none()
             && sandbox.is_none()
             && namespace.is_none()
-            && self.tags.is_empty()
-            && tags.is_empty()
+            && self.tags.len() == tags.len()
+            && self
+                .tags
+                .iter()
+                .zip(tags)
+                .all(|(old, new)| old.is_compatible_with(new))
             && self.textures.len() == textures.len()
             && textures
                 .iter()

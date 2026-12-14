@@ -498,6 +498,16 @@ impl DataStore {
             return Err(error.into());
         }
         store.commit_publication_inputs();
+        for group in &*groups {
+            for mount in &group.mounts {
+                if let Some(bundle) = &mount.mounted_bundle {
+                    bundle.clear_consumed_bundle_changes();
+                }
+            }
+            for bundle in &group.bundles {
+                bundle.clear_consumed_bundle_changes();
+            }
+        }
         if let Some(reduced) = batch
             .frame
             .environment

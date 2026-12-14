@@ -376,7 +376,7 @@ impl DataStore {
     }
 
     pub(super) fn remove_path_slot(&mut self, path: PathId) {
-        self.bundle_changes.changed(path);
+        self.mark_bundle_change(path);
         if let Some(lens) = self.value_lenses.remove(&path) {
             self.state.forget_projection(path);
             if let Entry::Occupied(mut entry) = self.nested_vector_readers.entry(lens.base) {

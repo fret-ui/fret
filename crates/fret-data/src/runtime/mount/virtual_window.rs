@@ -863,6 +863,39 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Result<bool, BundleError> {
+        self.project_virtual_geometry(tree, store, |_| None)
+    }
+
+    pub(super) fn prepare_virtual_reload(
+        &mut self,
+        staging: &mut UiTree,
+        tree: &UiTree,
+        store: &DataStore,
+        retained: impl Fn(usize) -> Option<NodeId>,
+    ) -> Result<(), BundleError> {
+        self.project_virtual_geometry(staging, store, |index| {
+            retained(index).map(|node| (tree, node))
+        })?;
+        Ok(())
+    }
+
+    pub(super) fn rebind_virtual_geometry(&mut self, live: impl Fn(NodeId) -> NodeId) {
+        self.virtual_placements = std::mem::take(&mut self.virtual_placements)
+            .into_iter()
+            .map(|(node, placement)| (live(node), placement))
+            .collect();
+        self.virtual_scrolls = std::mem::take(&mut self.virtual_scrolls)
+            .into_iter()
+            .map(|(node, extent)| (live(node), extent))
+            .collect();
+    }
+
+    fn project_virtual_geometry<'a>(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        retained_viewport: impl Fn(usize) -> Option<(&'a UiTree, NodeId)>,
+    ) -> Result<bool, BundleError> {
         let mut released = false;
         for extent in self.virtual_scrolls.values_mut() {
             *extent = [0.0; 2];
@@ -871,16 +904,19 @@ impl MountedBundle {
             let snapshot = self.virtual_adapters.get(adapter).ok_or(rom::INVALID)?;
             for window in windows {
                 let axes = window.scroll_axes(&self.nodes, tree);
-                let Some(parent) = window.parent.map(|parent| self.nodes[parent].node) else {
+                let Some(parent_index) = window.parent else {
                     continue;
                 };
-                let scroll = tree.scroll_offset(parent);
-                let size = viewport_size(tree, parent);
+                let parent = self.nodes[parent_index].node;
+                let retained = retained_viewport(parent_index);
+                let (viewport, viewport_node) = retained.unwrap_or((&*tree, parent));
+                let scroll = viewport.scroll_offset(viewport_node);
+                let size = viewport_size(viewport, viewport_node);
                 let mut sample = Sample {
                     axes,
                     size,
                     scroll,
-                    layout: tree.surface_geometry_revision(parent),
+                    layout: viewport.surface_geometry_revision(viewport_node),
                 };
                 let tracks = WindowTracks {
                     snapshot,
@@ -942,7 +978,10 @@ impl MountedBundle {
                     geometry.adjustments.clear();
                 }
                 geometry.constraints = Some(constraints);
-                if let Some(pending) = &geometry.anchor
+                // A retained viewport applies scroll compensation after the next
+                // live layout. Sampling its geometry here leaves its scroll state intact.
+                if retained.is_none()
+                    && let Some(pending) = &geometry.anchor
                     && pending.layout != sample.layout
                 {
                     let limits = tree.scroll_limit(parent);
@@ -1044,13 +1083,18 @@ impl MountedBundle {
                 }
             }
         }
+        self.publish_virtual_extents(tree)?;
+        Ok(released)
+    }
+
+    pub(super) fn publish_virtual_extents(&self, tree: &mut UiTree) -> Result<(), BundleError> {
         for (&parent, &extent) in &self.virtual_scrolls {
             tree.node_mut(parent)
                 .map_err(tree_error)?
                 .set_scroll_content_extent(extent)
                 .map_err(tree_error)?;
         }
-        Ok(released)
+        Ok(())
     }
 }
 

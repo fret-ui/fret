@@ -645,6 +645,118 @@ fn sparse_rows(
 }
 
 #[test]
+fn reload_rejects_virtual_geometry_from_the_retained_viewport_before_publication() {
+    #[derive(Debug)]
+    struct VisibleKeys;
+
+    impl VirtualKeyOracle for VisibleKeys {
+        fn revision(&self) -> VirtualRevision {
+            VirtualRevision {
+                generation: 1,
+                revision: 1,
+            }
+        }
+
+        fn key_at(
+            &self,
+            _: VirtualRevision,
+            _: VirtualAxis,
+            index: usize,
+        ) -> Result<Option<ValueKey>, VirtualAdapterError> {
+            if index < 2 {
+                Ok(Some(ValueKey::U64(index as u64)))
+            } else {
+                Err(VirtualAdapterError::InvalidGeometry)
+            }
+        }
+
+        fn index_of(
+            &self,
+            _: VirtualRevision,
+            _: VirtualAxis,
+            key: &ValueKey,
+        ) -> Result<Option<usize>, VirtualAdapterError> {
+            Ok(match key {
+                ValueKey::U64(index @ 0..=1) => Some(*index as usize),
+                _ => None,
+            })
+        }
+    }
+
+    let before = r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+export component Main() {
+    scroll_view &list(w: 120px, h: 60px, axis: .y) { frame &content(w: 120px, h: 300px) }
+}
+"#;
+    let after = r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+export component Main() {
+    scroll_view &list(w: 120px, h: 60px) {
+        for item in @virtual(rows, capacity: 2, overscan: 0) { text(f"{item}") }
+    }
+}
+"#;
+    let mut adapters = VirtualAdapters::default();
+    let oracle = Arc::new(VisibleKeys);
+    adapters
+        .insert(
+            "rows",
+            VirtualWindowSnapshot::new(
+                oracle.revision(),
+                oracle,
+                VirtualAxisWindow {
+                    count: 16,
+                    visible: 0..2,
+                    sticky: vec![],
+                    pinned: vec![],
+                    sizes: VirtualAxisSize::Fixed(20.0),
+                },
+                None,
+                (0..2).map(|row| VirtualWindowItem {
+                    row,
+                    column: None,
+                    value: (row as i64).into(),
+                    fields: vec![],
+                }),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let options = BundleMountOptions {
+        virtual_adapters: Some(&adapters),
+        ..Default::default()
+    };
+    let base = FretBundle::compile_single_module(before).unwrap();
+    let replacement = FretBundle::compile_single_module(after).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = base.mount("Main", &mut tree, &mut store, options).unwrap();
+    let list = mount.named_node("list").unwrap();
+    let content = mount.named_node("content").unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([120.0, 60.0])));
+    assert!(tree.set_scroll_offset(list, [0.0, 100.0]));
+
+    let error = store
+        .reload_bundle_with(
+            &mut tree,
+            &mut mount,
+            &replacement,
+            "Main",
+            options,
+            &mut (),
+        )
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        BundleError::VirtualAdapter(VirtualAdapterError::InvalidGeometry)
+    ));
+    assert_eq!(mount.named_node("content"), Some(content));
+    assert_eq!(tree.children(list), [content]);
+    assert_eq!(tree.scroll_offset(list), [0.0, 100.0]);
+}
+
+#[test]
 fn focused_row_reclaims_overscan_but_yields_to_a_full_visible_window() {
     let (mut tree, mut store, mut mounted) = mount_binary_rows(
         r#"@fret(1)

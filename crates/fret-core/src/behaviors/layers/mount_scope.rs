@@ -42,15 +42,13 @@ impl UiTree {
         max_overlays: usize,
         max_timers: usize,
     ) -> Result<(), TreeError> {
-        self.kind(root).ok_or(TreeError::MissingNode)?;
-        self.check_mount_interaction_limits(root, max_overlays, max_timers)?;
+        self.check_mount_interaction_replacement(root, max_overlays, max_timers, 0, |_| false)?;
         let installing = !self.layers.mounts.contains_key(&root);
         let adopting: SmallVec<[_; 4]> = if installing {
             self.layers_adopted_by(root).collect()
         } else {
             SmallVec::new()
         };
-        self.validate_adopted_layer_placements(root, &adopting)?;
         self.register_retained_scope(
             root,
             ScopeKind::Mount,
@@ -123,29 +121,7 @@ impl UiTree {
         }
     }
 
-    fn validate_adopted_layer_placements(
-        &mut self,
-        mount: NodeId,
-        adopting: &[(NodeId, Option<NodeId>)],
-    ) -> Result<(), TreeError> {
-        for &(layer, _) in adopting {
-            self.scope_tree.assign_layer_mount(layer, Some(mount));
-        }
-        let result = adopting.iter().try_for_each(|&(layer, previous)| {
-            let dependencies = self.layers.placement_dependencies(layer, Some(mount));
-            if !self.layer_is_retiring(layer)
-                && dependencies != self.layers.placement_dependencies(layer, previous)
-            {
-                self.validate_placement_graph(layer, dependencies, &[])?;
-            }
-            Ok(())
-        });
-        for &(layer, previous) in adopting {
-            self.scope_tree.assign_layer_mount(layer, previous);
-        }
-        result
-    }
-
+    /// Checks the limit and placement preconditions without releasing any existing layers.
     #[doc(hidden)]
     pub fn check_mount_interaction_limits(
         &self,
@@ -153,14 +129,64 @@ impl UiTree {
         max_overlays: usize,
         max_timers: usize,
     ) -> Result<(), TreeError> {
+        self.check_mount_interaction_replacement(root, max_overlays, max_timers, 0, |_| false)
+    }
+
+    /// Checks the limit and placement preconditions after the planned releases.
+    #[doc(hidden)]
+    pub fn check_mount_interaction_replacement(
+        &self,
+        root: NodeId,
+        max_overlays: usize,
+        max_timers: usize,
+        openings: usize,
+        releasing: impl Fn(NodeId) -> bool,
+    ) -> Result<(), TreeError> {
+        self.kind(root).ok_or(TreeError::MissingNode)?;
+        self.check_mount_overlay_replacement(root, max_overlays, openings, &releasing)?;
         if let Some(scope) = self.layers.mounts.get(&root) {
-            if scope.overlays > max_overlays {
-                return Err(TreeError::MountOverlayLimit(max_overlays));
-            }
             if scope.timers.load(Ordering::Relaxed) > max_timers {
                 return Err(TreeError::MountTimerLimit(max_timers));
             }
-        } else if self.layers_adopted_by(root).nth(max_overlays).is_some() {
+        } else {
+            let mut adopting = SmallVec::<[_; 4]>::new();
+            for (layer, previous) in self.layers_adopted_by(root) {
+                if !releasing(layer) && !self.layer_is_retiring(layer) {
+                    let next = self.layers.placement_dependencies(layer, Some(root));
+                    if next != self.layers.placement_dependencies(layer, previous) {
+                        adopting.push((layer, next));
+                    }
+                }
+            }
+            if !adopting.is_empty() {
+                self.check_layer_placement_replacement(&adopting, releasing)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks the overlay count after a candidate releases and opens layers under a new limit.
+    #[doc(hidden)]
+    pub fn check_mount_overlay_replacement(
+        &self,
+        root: NodeId,
+        max_overlays: usize,
+        openings: usize,
+        releasing: impl Fn(NodeId) -> bool,
+    ) -> Result<(), TreeError> {
+        let retained = if let Some(scope) = self.layers.mounts.get(&root) {
+            let released = self
+                .layers
+                .paint_order()
+                .filter(|layer| self.layer_mount(layer.root) == Some(root) && releasing(layer.root))
+                .count();
+            scope.overlays.saturating_sub(released)
+        } else {
+            self.layers_adopted_by(root)
+                .filter(|&(layer, _)| !releasing(layer))
+                .count()
+        };
+        if retained.saturating_add(openings) > max_overlays {
             return Err(TreeError::MountOverlayLimit(max_overlays));
         }
         Ok(())
@@ -510,6 +536,12 @@ impl UiTree {
     /// Reports whether two nodes share the same restricted mount or are both trusted.
     pub fn same_interaction_mount(&self, a: NodeId, b: NodeId) -> bool {
         self.mount_scope(a) == self.mount_scope(b)
+    }
+
+    /// Returns the restricted mount owning a node's interaction route.
+    #[doc(hidden)]
+    pub fn interaction_mount_owner(&self, node: NodeId) -> Option<NodeId> {
+        self.mount_scope(node)
     }
 
     pub(crate) fn mount_interaction_bounds(&self, owner: NodeId) -> Option<fret_render::Rect> {

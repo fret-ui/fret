@@ -91,24 +91,16 @@ impl UiTree {
         child: NodeId,
         parent: NodeId,
     ) -> Result<(), TreeError> {
-        let mut roots = self
-            .mod_runtime
+        check_mod_reparent(self.mod_roots(), child, parent, |node, root| {
+            self.is_lexically_within(node, root)
+        })
+    }
+
+    pub(super) fn mod_roots(&self) -> impl Iterator<Item = NodeId> + Clone + '_ {
+        self.mod_runtime
             .mounts
             .iter()
-            .filter_map(|mount| mount.root);
-        let Some(destination) = roots
-            .clone()
-            .find(|&root| self.is_lexically_within(parent, root))
-        else {
-            return Ok(());
-        };
-        if roots.any(|root| {
-            root != destination
-                && (self.is_lexically_within(root, child) || self.is_lexically_within(child, root))
-        }) {
-            return Err(TreeError::ModOwnershipConflict);
-        }
-        Ok(())
+            .filter_map(|mount| mount.root)
     }
 
     /// Records live resources as the mount realizes them. The first breach latches quarantine
@@ -190,4 +182,19 @@ impl UiTree {
     pub fn last_mod_frame_diagnostics(&self) -> &[ModFrameDiagnostic] {
         &self.mod_runtime.diagnostics
     }
+}
+
+pub(super) fn check_mod_reparent<N: Copy + Eq>(
+    mut roots: impl Iterator<Item = N> + Clone,
+    child: N,
+    parent: N,
+    within: impl Fn(N, N) -> bool,
+) -> Result<(), TreeError> {
+    let Some(destination) = roots.clone().find(|&root| within(parent, root)) else {
+        return Ok(());
+    };
+    if roots.any(|root| root != destination && (within(root, child) || within(child, root))) {
+        return Err(TreeError::ModOwnershipConflict);
+    }
+    Ok(())
 }

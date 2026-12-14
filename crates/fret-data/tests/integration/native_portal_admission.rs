@@ -31,6 +31,321 @@ fn layout(tree: &mut UiTree, root: fret_core::NodeId) {
 }
 
 #[test]
+fn binary_reload_admits_adopted_and_new_overlays_under_the_tightened_limit() {
+    use fret_data::{
+        MountId, SandboxPolicy,
+        runtime::{BundleMountOptions, FretBundle},
+    };
+
+    let prior = FretBundle::compile_single_module(
+        r#"@fret(1)
+export component Main() {
+    stack &host(key: "host") @portal_host(space: .local, clip: .panel, modal: .local)
+}
+"#,
+    )
+    .unwrap();
+    let next = FretBundle::compile_single_module(
+        r#"@fret(1)
+export component Main() {
+    stack &host(key: "host") @portal_host(space: .local, clip: .panel, modal: .local)
+    frame &new_portal(key: "portal") @portal(to: &host)
+}
+"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = prior
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let root = mount.root();
+    let host = mount.named_node("host").unwrap();
+    let panel = tree.spawn(NodeKind::Box, Default::default());
+    tree.append_child(host, panel).unwrap();
+    tree.open_layer(root, Layer::new(panel, LayerKind::Popover))
+        .unwrap();
+    let opening = tree.opening_id(panel).unwrap();
+
+    let namespace = MountId("mod.overlay_reload".into());
+    let mut policy = SandboxPolicy::for_mount(namespace.clone());
+    for limit in [1, 2, 1, 3] {
+        policy.limits.max_overlays = limit;
+        let before = mount.bundle().header().content_blake3_128;
+        let generation = mount.structure_generation();
+        let result = store.reload_bundle_with(
+            &mut tree,
+            &mut mount,
+            &next,
+            "Main",
+            BundleMountOptions {
+                sandbox: Some(&policy),
+                namespace: Some(&namespace),
+                ..Default::default()
+            },
+            &mut (),
+        );
+        if limit == 1 {
+            let error = result.unwrap_err();
+            assert!(
+                error.to_string().contains("overlay") || error.to_string().contains("Overlay"),
+                "{error}"
+            );
+            assert_eq!(mount.bundle().header().content_blake3_128, before);
+            assert_eq!(mount.structure_generation(), generation);
+        } else {
+            result.unwrap();
+            assert_eq!(mount.sandbox_policy().unwrap().limits.max_overlays, 2);
+            assert_eq!(tree.surface_layers(root).count(), 2);
+        }
+        assert_eq!(tree.opening_id(panel), Some(opening));
+        assert_eq!(tree.parent(panel), Some(host));
+    }
+}
+
+#[test]
+fn binary_reload_can_release_a_layer_and_tighten_its_mount_limit_together() {
+    use fret_data::{
+        MountId, SandboxPolicy,
+        runtime::{BundleMountOptions, FretBundle},
+    };
+
+    const SOURCE: &str = r#"@fret(1)
+export component Main() {
+    stack &host(key: "host") @portal_host(space: .local, clip: .panel, modal: .local)
+    frame &keep(key: "keep") @portal(to: &host)
+    frame &retire(open: true, key: "retire") @portal(to: &host)
+}
+"#;
+    let image = FretBundle::compile_single_module(SOURCE).unwrap();
+    let namespace = MountId("mod.layer_retirement".into());
+    let mut policy = SandboxPolicy::for_mount(namespace.clone());
+    policy.limits.max_overlays = 2;
+    let mut tighter = policy.clone();
+    tighter.limits.max_overlays = 1;
+
+    for (next, removed, animated_close) in [
+        (SOURCE.replace("open: true", "open: false"), false, true),
+        (
+            SOURCE.replace(
+                "frame &retire(open: true, key: \"retire\") @portal(to: &host)",
+                "frame &retire(key: \"retire\")",
+            ),
+            false,
+            false,
+        ),
+        (
+            SOURCE.replace(
+                "    frame &retire(open: true, key: \"retire\") @portal(to: &host)\n",
+                "",
+            ),
+            true,
+            false,
+        ),
+    ] {
+        let next = FretBundle::compile_single_module(&next).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let options = BundleMountOptions {
+            sandbox: Some(&policy),
+            namespace: Some(&namespace),
+            ..Default::default()
+        };
+        let mut mount = image.mount("Main", &mut tree, &mut store, options).unwrap();
+        let root = mount.root();
+        let keep = mount.named_node("keep").unwrap();
+        let retire = mount.named_node("retire").unwrap();
+        let keep_opening = tree.opening_id(keep).unwrap();
+        assert_eq!(tree.surface_layers(root).count(), 2);
+        let tightened_options = BundleMountOptions {
+            sandbox: Some(&tighter),
+            ..options
+        };
+        if animated_close {
+            let opening = tree.opening_id(retire).unwrap();
+            tree.set_exit_transition(retire, true);
+            let error = store
+                .reload_bundle_with(
+                    &mut tree,
+                    &mut mount,
+                    &next,
+                    "Main",
+                    tightened_options,
+                    &mut (),
+                )
+                .unwrap_err();
+            assert!(error.to_string().contains("Overlays limit of 1"), "{error}");
+            assert_eq!(tree.opening_id(retire), Some(opening));
+            assert_eq!(mount.sandbox_policy().unwrap().limits.max_overlays, 2);
+            tree.set_exit_transition(retire, false);
+        }
+
+        store
+            .reload_bundle_with(
+                &mut tree,
+                &mut mount,
+                &next,
+                "Main",
+                tightened_options,
+                &mut (),
+            )
+            .unwrap();
+        assert_eq!(mount.sandbox_policy().unwrap().limits.max_overlays, 1);
+        assert_eq!(tree.surface_layers(root).count(), 1);
+        assert_eq!(tree.opening_id(keep), Some(keep_opening));
+        assert_eq!(tree.retained_opening_id(retire), None);
+        assert_eq!(tree.kind(retire).is_none(), removed);
+        assert!(
+            store
+                .reload_bundle_with(&mut tree, &mut mount, &image, "Main", options, &mut ())
+                .is_err()
+        );
+        assert_eq!(tree.opening_id(keep), Some(keep_opening));
+        assert_eq!(tree.surface_layers(root).count(), 1);
+    }
+}
+
+#[test]
+fn reload_rejects_container_queries_that_cross_a_retained_host_layer() {
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    let prior = FretBundle::compile_single_module(
+        r#"@fret(1)
+export component Main() {
+    col &outer(w: 180px) {
+        frame &panel(w: 80px, h: 20px)
+    }
+}
+"#,
+    )
+    .unwrap();
+    let next = FretBundle::compile_single_module(
+        r#"@fret(1)
+export component Main() {
+    col &outer(w: 180px) @container(axis: .inline) {
+        frame &panel(w: 80px, h: 20px) {
+            when container.w > 100px { w: 100px }
+        }
+        frame &new_node
+    }
+}
+"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let options = BundleMountOptions::default();
+    let mut mount = prior.mount("Main", &mut tree, &mut store, options).unwrap();
+    let (outer, panel) = (
+        mount.named_node("outer").unwrap(),
+        mount.named_node("panel").unwrap(),
+    );
+    tree.open_layer(mount.root(), Layer::new(panel, LayerKind::Persistent))
+        .unwrap();
+    let opening = tree.opening_id(panel).unwrap();
+    let generation = mount.structure_generation();
+    let error = store
+        .reload_bundle_with(&mut tree, &mut mount, &next, "Main", options, &mut ())
+        .unwrap_err();
+    assert!(error.to_string().contains("container query"), "{error}");
+    assert_eq!(tree.opening_id(panel), Some(opening));
+    assert_eq!(tree.children(outer), [panel]);
+    assert_eq!(mount.structure_generation(), generation);
+    assert_eq!(mount.bundle().header(), prior.header());
+    tree.unregister_layer(panel);
+    store
+        .reload_bundle_with(&mut tree, &mut mount, &next, "Main", options, &mut ())
+        .unwrap();
+    assert!(mount.named_node("new_node").is_some());
+    assert_eq!(mount.named_node("panel"), Some(panel));
+}
+
+#[test]
+fn reload_rejects_a_portal_crossing_retained_host_scopes() {
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    let prior = FretBundle::compile_single_module(
+        r#"@fret(1)
+export component Main() {
+    stack &host @portal_host(space: .local, clip: .panel, modal: .local)
+}
+"#,
+    )
+    .unwrap();
+    let next = FretBundle::compile_single_module(
+        r#"@fret(1)
+export component Main() {
+    stack &host @portal_host(space: .local, clip: .panel, modal: .local)
+    frame &popup @portal(to: &host)
+}
+"#,
+    )
+    .unwrap();
+    for command_scope in [false, true] {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let options = BundleMountOptions::default();
+        let mut mount = prior.mount("Main", &mut tree, &mut store, options).unwrap();
+        let host = mount.named_node("host").unwrap();
+        let owner = std::sync::Arc::new(());
+        if command_scope {
+            tree.set_command_scope_owner(host, std::sync::Arc::downgrade(&owner));
+        } else {
+            tree.set_mount_interaction_limits(host, std::sync::Arc::downgrade(&owner), 1, 1)
+                .unwrap();
+        }
+
+        let error = store
+            .reload_bundle_with(&mut tree, &mut mount, &next, "Main", options, &mut ())
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("portal host or anchor"),
+            "{error}"
+        );
+        assert_eq!(tree.children(mount.root()), [host]);
+        assert_eq!(mount.bundle().header(), prior.header());
+        assert!(mount.named_node("popup").is_none());
+    }
+}
+
+#[test]
+fn reload_rejects_a_placement_cycle_completed_by_a_host_overlay() {
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    const SOURCE: &str = r#"@fret(1)
+export component Main() {
+    stack &host @portal_host(space: .local, clip: .panel, modal: .local)
+    frame &anchor(size: 20px)
+}
+"#;
+    let prior = FretBundle::compile_single_module(SOURCE).unwrap();
+    let next = FretBundle::compile_single_module(&SOURCE.replace(
+        "frame &anchor(size: 20px)",
+        "frame &anchor(size: 20px) @portal(to: &host)",
+    ))
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let options = BundleMountOptions::default();
+    let mut mount = prior.mount("Main", &mut tree, &mut store, options).unwrap();
+    let host = mount.named_node("host").unwrap();
+    let anchor = mount.named_node("anchor").unwrap();
+    tree.open_layer(
+        mount.root(),
+        Layer::new(host, LayerKind::Persistent).with(|layer| {
+            layer.anchor = Some(anchor);
+            layer.placement = Some(Default::default());
+        }),
+    )
+    .unwrap();
+    let opening = tree.opening_id(host).unwrap();
+
+    let error = store
+        .reload_bundle_with(&mut tree, &mut mount, &next, "Main", options, &mut ())
+        .unwrap_err();
+    assert_eq!(error.diagnostic_code(), "E310");
+    assert_eq!(tree.opening_id(host), Some(opening));
+    assert!(tree.opening_id(anchor).is_none());
+    assert_eq!(tree.children(mount.root()), [host, anchor]);
+    assert_eq!(mount.bundle().header(), prior.header());
+}
+
+#[test]
 fn native_portal_uses_authored_blur_and_wheel_dismissal() {
     let source = r#"@fret(1)
 extern readonly dismiss: Bool = "dismiss"

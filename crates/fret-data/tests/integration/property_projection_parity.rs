@@ -1356,6 +1356,132 @@ export component Main() {
 }
 
 #[test]
+fn named_material_fields_keep_their_uniform_offsets_in_apps_and_mods() {
+    use fret_data::{
+        runtime::BundleMaterialBinding,
+        schema::{UniformDescriptor, UniformType},
+    };
+    use fret_render::MaterialId;
+
+    let mut fs = mod_workspace();
+    fs.insert_text(
+        "host/main.fret",
+        r#"@fret(1)
+struct Params { z: Number; a: Number }
+const initial: Params = {a: 0.25, z: 0.75}
+export component Main() {
+    frame &card(size: 24px) as export part card: Skin<Composite> @material("glow", params: initial)
+}
+"#,
+    );
+    fs.insert_text(
+        "patch/main.fret",
+        r#"@fret(1)
+struct Params { z: Number; a: Number }
+const replacement: Params = {a: 0.5, z: 1.0}
+@mod override Main {
+    part card { @material("glow", params: replacement) }
+}
+"#,
+    );
+    let options = CompileOptions {
+        pack_mod: true,
+        ..Default::default()
+    };
+    let output = compile_package(&fs, "host", None, &options);
+    let field_names: Vec<_> = output
+        .host_types
+        .nominal
+        .iter()
+        .map(|(&id, ty)| {
+            (
+                id,
+                ty.members
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    let records: Vec<_> = field_names
+        .iter()
+        .map(|(id, names)| (*id, names.as_slice()))
+        .collect();
+    let app = FretBundle::from_fretb(
+        output
+            .fretb
+            .as_deref()
+            .unwrap_or_else(|| panic!("{:#?}", output.diagnostics)),
+        &options.mount_profile,
+    )
+    .unwrap();
+    let output = compile_package(&fs, "patch", None, &options);
+    let bytes = output
+        .fretpak
+        .unwrap_or_else(|| panic!("{:#?}", output.diagnostics));
+    let archive = ModArchive::from_fretpak(&bytes, &options.mount_profile).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let path = store.path("glow");
+    assert!(store.set(path, 0.into()));
+    let uniforms = [("z", 0), ("a", 4)].map(|(name, offset)| UniformDescriptor {
+        name: name.into(),
+        kind: UniformType::Float,
+        offset,
+        required: true,
+        semantic: None,
+        default: None,
+    });
+    let binding = BundleMaterialBinding::new("glow", path, &uniforms).unwrap();
+    let id = MaterialId(13);
+    let generation = store
+        .material_registry_mut()
+        .register(id, binding.layout().clone())
+        .unwrap();
+    assert!(store.set_registered_material(path, id, generation).unwrap());
+    let mut mount = app
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                package: Some("projection_host"),
+                record_fields: &records,
+                materials: &[binding],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let draw_uniforms = |tree: &mut UiTree, mount: &MountedBundle| {
+        tree.layout(LayoutPass::new(ViewportMetrics::new([40.0, 40.0])));
+        let mut draw = DrawList::new();
+        extract_draw_list(
+            tree,
+            mount.root(),
+            &mut TextLayoutCache::new(),
+            &mut PaintCache::new(),
+            1.0,
+            &mut draw,
+        );
+        let bytes = draw
+            .commands()
+            .iter()
+            .find_map(|command| match command {
+                DrawCmd::CustomMaterial {
+                    material, payload, ..
+                } if *material == id => draw.material_payload(*payload),
+                _ => None,
+            })
+            .expect("the material has a uniform payload");
+        [0, 4].map(|offset| f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()))
+    };
+    assert_eq!(draw_uniforms(&mut tree, &mount), [0.75, 0.25]);
+    mount.mount_mod(&archive, &mut tree, &mut store).unwrap();
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(draw_uniforms(&mut tree, &mount), [1.0, 0.5]);
+}
+
+#[test]
 fn mod_allowlist_and_part_guards_survive_section_0x0e() {
     let mut fs = mod_workspace();
     let allowed = [

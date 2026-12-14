@@ -710,12 +710,7 @@ impl UiTree {
         let root = request.layer.root;
         let mount = self.layer_mount_owner(request.layer);
         if request.command.is_none() {
-            request.command = self
-                .layers
-                .next_command_openers
-                .get(&root)
-                .filter(|(target, _)| target.is_live_in(self))
-                .map(|(_, command)| Arc::clone(command));
+            request.command = self.queued_layer_command_context(root).cloned();
             if request.command.is_some()
                 && let Some(portal) = &mut request.portal
             {

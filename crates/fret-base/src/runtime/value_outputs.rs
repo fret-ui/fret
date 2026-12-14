@@ -90,6 +90,79 @@ impl BaseRuntime {
             mounted.delta = delta;
         }
     }
+
+    pub(super) fn stage_candidate_value(
+        &self,
+        tree: &UiTree,
+        store: &mut DataStore,
+        instance: InstanceId,
+        candidate: &ControllerCandidate<'_>,
+        edits: &mut ControllerProjections<'_>,
+    ) {
+        let Some(spec) = CONTROL_SPECS
+            .iter()
+            .find(|spec| spec.tag == candidate.tag())
+        else {
+            return;
+        };
+        let Some(port) = spec
+            .value_port()
+            .filter(|port| candidate.has_output(port.name))
+        else {
+            return;
+        };
+        let previous = candidate
+            .previous()
+            .and_then(|node| self.mount_control(instance, node))
+            .and_then(|id| self.state(id));
+        let value = if let Some(value) = candidate.property(store, port.name) {
+            let read = candidate.read_binding(port.name);
+            let write = candidate.write_binding(port.name);
+            let same_read = |previous: &ReadPort| match previous {
+                ReadPort::Literal => read.is_none(),
+                ReadPort::Binding(previous) => read == Some(previous),
+            };
+            previous
+                .filter(|control| {
+                    control.observed == value
+                        && match &control.port {
+                            ValuePort::Local(_) => false,
+                            ValuePort::Controlled { read, .. }
+                            | ValuePort::AuthoredControlled { read, .. } => {
+                                same_read(read) && write.is_none()
+                            }
+                            ValuePort::TwoWay {
+                                read,
+                                write: previous,
+                            } => same_read(read) && write == Some(*previous),
+                        }
+                })
+                .map_or(value, |control| control.accepted_value().clone())
+        } else if let Some(previous) = previous.filter(|control| {
+            control.value_state.local_edited && matches!(control.port, ValuePort::Local(_))
+        }) {
+            previous.accepted_value().clone()
+        } else if let Some(default) = port
+            .default_prop
+            .and_then(|name| candidate.property(store, name))
+        {
+            default
+        } else {
+            let mut behavior = Behavior::new(spec.kind);
+            let properties = candidate.evaluated_properties(store);
+            behavior.configure(
+                |key| {
+                    properties
+                        .iter()
+                        .rfind(|(name, _)| *name == key)
+                        .map_or(UiValue::Null, |(_, value)| value.clone())
+                },
+                self.timed.now(tree),
+            );
+            behavior.default_value()
+        };
+        edits.value(port.name, value);
+    }
 }
 
 /// Stages controller projections without consuming pending work or changing a controller.
@@ -102,6 +175,7 @@ pub(crate) struct BasePublication<'a> {
     resident_reloads: SmallVec<[(InstanceId, TreeViewPoolReloads); 2]>,
     replacement_pools: SmallVec<[(InstanceId, TreeViewPoolMounts); 2]>,
     candidate_tree_views: SmallVec<[InstanceId; 2]>,
+    attach_bundle: bool,
 }
 
 impl<'a> BasePublication<'a> {
@@ -116,7 +190,15 @@ impl<'a> BasePublication<'a> {
             resident_reloads: SmallVec::new(),
             replacement_pools: SmallVec::new(),
             candidate_tree_views: SmallVec::new(),
+            attach_bundle: false,
         }
+    }
+
+    pub(super) fn for_bundle_reload(controls: &'a mut BaseRuntime, mount: &MountedBundle) -> Self {
+        let attach = !controls.mount_controls.contains_key(&mount.root_instance());
+        let mut publication = Self::new(controls);
+        publication.attach_bundle = attach;
+        publication
     }
 
     pub(crate) fn with_additional(
@@ -232,7 +314,11 @@ impl MountPublication for BasePublication<'_> {
     }
 
     fn pending_bundle(&self, _tree: &UiTree, store: &DataStore, mount: &MountedBundle) -> bool {
-        self.controls.bundle_tabs_pending(store, mount)
+        self.attach_bundle
+            && mount
+                .live_nodes()
+                .any(|node| ControlMount::Bundle(mount).spec(node).is_some())
+            || self.controls.bundle_tabs_pending(store, mount)
     }
 
     fn retained_bundle_output(
@@ -247,18 +333,22 @@ impl MountPublication for BasePublication<'_> {
 
     fn prepare_bundle_controller(
         &mut self,
+        tree: &UiTree,
         store: &mut DataStore,
         mount: &MountedBundle,
         candidate: ControllerCandidate<'_>,
         edits: &mut ControllerProjections<'_>,
     ) {
+        let instance = mount.root_instance();
         self.controls.stage_tabs_candidate(
             store,
-            mount.root_instance(),
+            instance,
             &candidate,
             candidate.bundle_parts(),
             edits,
         );
+        self.controls
+            .stage_candidate_value(tree, store, instance, &candidate, edits);
     }
 
     fn commit_bundle(
@@ -272,6 +362,10 @@ impl MountPublication for BasePublication<'_> {
         let controls = &mut self.controls;
         if mount.root() == NodeId::default() {
             return;
+        }
+        if self.attach_bundle {
+            controls.attach_controls(tree, store, ControlMount::Bundle(mount), mount.live_nodes());
+            mount.observe_pending_spawns();
         }
         controls.finish_bundle_flush(tree, store, mount, presence, settlements);
         if mount.commit_resumed_bindings(tree, store) {
@@ -442,69 +536,7 @@ impl MountPublication for BasePublication<'_> {
             candidate.owned_parts(tree, mount),
             edits,
         );
-        let Some(spec) = CONTROL_SPECS
-            .iter()
-            .find(|spec| spec.tag == candidate.tag())
-        else {
-            return;
-        };
-        let Some(port) = spec
-            .value_port()
-            .filter(|port| candidate.has_output(port.name))
-        else {
-            return;
-        };
-        let previous = candidate
-            .previous()
-            .and_then(|node| controls.mount_control(mount.root_instance(), node))
-            .and_then(|id| controls.state(id));
-        let value = if let Some(value) = candidate.property(store, port.name) {
-            let read = candidate.read_binding(port.name);
-            let write = candidate.write_binding(port.name);
-            let same_read = |previous: &ReadPort| match previous {
-                ReadPort::Literal => read.is_none(),
-                ReadPort::Binding(previous) => read == Some(previous),
-            };
-            previous
-                .filter(|control| {
-                    control.observed == value
-                        && match &control.port {
-                            ValuePort::Local(_) => false,
-                            ValuePort::Controlled { read, .. }
-                            | ValuePort::AuthoredControlled { read, .. } => {
-                                same_read(read) && write.is_none()
-                            }
-                            ValuePort::TwoWay {
-                                read,
-                                write: previous,
-                            } => same_read(read) && write == Some(*previous),
-                        }
-                })
-                .map_or(value, |control| control.accepted_value().clone())
-        } else if let Some(previous) = previous.filter(|control| {
-            control.value_state.local_edited && matches!(control.port, crate::ValuePort::Local(_))
-        }) {
-            previous.accepted_value().clone()
-        } else if let Some(default) = port
-            .default_prop
-            .and_then(|name| candidate.property(store, name))
-        {
-            default
-        } else {
-            let mut behavior = Behavior::new(spec.kind);
-            let properties = candidate.evaluated_properties(store);
-            behavior.configure(
-                |key| {
-                    properties
-                        .iter()
-                        .rfind(|(name, _)| *name == key)
-                        .map_or(UiValue::Null, |(_, value)| value.clone())
-                },
-                controls.timed.now(tree),
-            );
-            behavior.default_value()
-        };
-        edits.value(port.name, value);
+        controls.stage_candidate_value(tree, store, mount.root_instance(), &candidate, edits);
     }
 
     fn has_resident_mounts(&self, mount: &MountedBlueprint, _reloading: bool) -> bool {

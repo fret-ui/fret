@@ -15,6 +15,7 @@ enum Projection {
     Field(u16),
     AnyIndex,
     Payload(u16),
+    NonNull,
 }
 
 pub(super) struct StaticValues<'a> {
@@ -63,10 +64,12 @@ impl<'a> StaticValues<'a> {
                         }) {
                             Some(true) => pending.push((right, projection)),
                             Some(false) => pending.push((left, projection)),
-                            None => pending.extend([
-                                (left.as_ref(), projection.clone()),
-                                (right.as_ref(), projection),
-                            ]),
+                            None => {
+                                pending.push((right, projection.clone()));
+                                // Apply the null test before any projection of the result.
+                                projection.push(Projection::NonNull);
+                                pending.push((left, projection));
+                            }
                         }
                     }
                     ExprKind::Unary {
@@ -121,34 +124,45 @@ impl<'a> StaticValues<'a> {
                         projection.push(Projection::Payload(*variant));
                         pending.push((value, projection));
                     }
-                    _ => match (projection.pop(), &value.kind) {
-                        (None, _) => return Some(Some(value)),
-                        (
-                            Some(Projection::Payload(expected)),
-                            ExprKind::Enum { variant, payload },
-                        ) => {
-                            if expected == *variant
-                                && let Some(value) = payload
-                            {
-                                pending.push((value, projection));
+                    _ => {
+                        if projection.last() == Some(&Projection::NonNull) {
+                            if value.ty == TY_NULL_LITERAL {
+                                continue;
+                            }
+                            while projection.last() == Some(&Projection::NonNull) {
+                                projection.pop();
                             }
                         }
-                        (Some(Projection::Field(field)), ExprKind::Composite { slots }) => {
-                            if let Some((_, value)) =
-                                slots.iter().find(|(index, _)| *index == field)
-                            {
-                                pending.push((value, projection));
-                            } else {
+                        match (projection.pop(), &value.kind) {
+                            (None, _) => return Some(Some(value)),
+                            (
+                                Some(Projection::Payload(expected)),
+                                ExprKind::Enum { variant, payload },
+                            ) => {
+                                if expected == *variant
+                                    && let Some(value) = payload
+                                {
+                                    pending.push((value, projection));
+                                }
+                            }
+                            (Some(Projection::Field(field)), ExprKind::Composite { slots }) => {
+                                if let Some((_, value)) =
+                                    slots.iter().find(|(index, _)| *index == field)
+                                {
+                                    pending.push((value, projection));
+                                } else {
+                                    return Some(None);
+                                }
+                            }
+                            (Some(Projection::AnyIndex), ExprKind::Composite { slots }) => {
+                                pending.extend(
+                                    slots.iter().map(|(_, value)| (value, projection.clone())),
+                                );
                                 return Some(None);
                             }
+                            _ => return Some(None),
                         }
-                        (Some(Projection::AnyIndex), ExprKind::Composite { slots }) => {
-                            pending
-                                .extend(slots.iter().map(|(_, value)| (value, projection.clone())));
-                            return Some(None);
-                        }
-                        _ => return Some(None),
-                    },
+                    }
                 }
             }
             None

@@ -12,6 +12,7 @@ mod contexts;
 mod directives;
 mod flow;
 mod handlers;
+mod materials;
 mod node;
 mod outputs;
 

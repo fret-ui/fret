@@ -143,6 +143,39 @@ impl Queries {
         self.staged_extents.clear();
     }
 
+    pub(super) fn admit_rebind(
+        &self,
+        staged_node: impl Fn(usize) -> NodeId,
+        route: impl Fn(NodeId) -> Option<NodeId>,
+        frozen_contents: impl Fn(NodeId) -> bool,
+    ) -> Result<(), BundleError> {
+        // The staged definitions have already passed set_container_query_scope.
+        // A host layer can split that route, and an exit can keep its old style.
+        for (&index, subscriber) in &self.subscribers {
+            let target = route(staged_node(index));
+            if subscriber
+                .hosts
+                .into_iter()
+                .flatten()
+                .any(|host| route(host) != target)
+            {
+                return Err(tree_error(fret_core::TreeError::InvalidContainerQuery));
+            }
+        }
+        for (&host, scope) in &self.scopes {
+            if let Some(definition) = &scope.definition
+                && (frozen_contents(host)
+                    || definition
+                        .rules
+                        .iter()
+                        .any(|rule| rule.layout.display.is_some() && frozen_contents(rule.target)))
+            {
+                return Err(tree_error(fret_core::TreeError::InvalidContainerQuery));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn rebind(
         &mut self,
         live: impl Fn(NodeId) -> NodeId,
