@@ -239,3 +239,109 @@ fn datatable_publishes_the_virtual_row_count_on_the_table_with_the_fixed_header(
         [header, row]
     );
 }
+
+#[test]
+fn hosted_table_rows_match_text_scale_and_reveal_the_last_row() {
+    for (registry, theme, viewport_key, body, expected) in [
+        (
+            "app",
+            "light",
+            "data_table_viewport",
+            "DataTable(viewport_height: 120)",
+            [30.0, 47.2],
+        ),
+        (
+            "studio",
+            "dark",
+            "studio_data_table_viewport",
+            "DataTable(viewport_height: 120dp)",
+            [28.4, 50.8],
+        ),
+    ] {
+        for (font_scale, expected) in [1.0, 2.0].into_iter().zip(expected) {
+            let mut tester = mount(
+                registry,
+                theme,
+                &format!(r#"import {{ DataTable }} from "@fret_ui/{registry}""#),
+                body,
+                DataStore::new(),
+            );
+            let viewport = fret_core::layout::ViewportMetrics::new([360.0, 420.0]);
+            let env =
+                fret_data::SurfaceEnvironment::new(viewport, 1.0, 1.0).with_font_scale(font_scale);
+            let root = tester.root();
+            tester
+                .store
+                .set_surface_environment(&tester.tree, root, env);
+            let mut tables = Tables::default();
+            tester
+                .pump_with_mount_deltas(Duration::ZERO, |tree, store, mount, delta| {
+                    tables.apply_delta(tree, store, Some(mount), delta, |_, _| {});
+                })
+                .unwrap();
+            let host = keyed(&tester, viewport_key);
+            let bounds = tester.tree.visual_bounds(host).unwrap();
+            let mounted = tables.get_mut(host).unwrap();
+            assert!(
+                (mounted.table.row_height() - expected).abs() < 0.01,
+                "{registry} at {font_scale}: {}",
+                mounted.table.row_height()
+            );
+            mounted
+                .table
+                .set_columns(vec![ColumnDef::new("Name", bounds.width)])
+                .unwrap();
+            let key = |index: usize| format!("Row {index:02}");
+            mounted
+                .table
+                .set_rows((0..40).map(|index| Row::new(key(index).as_str())).collect())
+                .unwrap();
+            let request = WindowRequest {
+                viewport: [f64::from(bounds.width), f64::from(bounds.height)],
+                ..Default::default()
+            };
+            let window = mounted.table.window(request);
+            mounted
+                .reconcile_nodes(&mut tester.tree, &window, |_, _| {})
+                .unwrap();
+            tester.pump(Duration::ZERO).unwrap();
+            let row = |table: &fret_table::MountedTable, index| {
+                table.row_node(&TableRowKey::Data(key(index).as_str().into()))
+            };
+            assert!(row(mounted, 39).is_none());
+            let first = row(mounted, 0).unwrap();
+            let first_bounds = tester.tree.visual_bounds(first).unwrap();
+            let second_bounds = tester.tree.visual_bounds(row(mounted, 1).unwrap()).unwrap();
+            assert!(
+                (first_bounds.height - expected).abs() < 0.01,
+                "{registry}: {first_bounds:?}"
+            );
+            assert!((second_bounds.y - first_bounds.y - expected).abs() < 0.01);
+            assert!(tester.tree.set_focus_in(root, first));
+            let navigate = InputEvent::KeyDown {
+                stroke: KeyStroke::logical(KeyCode::End, Default::default()),
+                repeat: false,
+            };
+            assert!(mounted.handle_row_key(&mut tester.tree, &window, &navigate));
+            let scroll = mounted.take_scroll_request_in(&tester.tree).unwrap();
+            assert!(scroll > f64::from(bounds.height));
+            let tail = mounted.table.window(WindowRequest {
+                scroll: [0.0, scroll],
+                ..request
+            });
+            mounted
+                .reconcile_nodes(&mut tester.tree, &tail, |_, _| {})
+                .unwrap();
+            tester.pump(Duration::ZERO).unwrap();
+            mounted.settle_focus(&mut tester.tree);
+            let last = row(mounted, 39).unwrap();
+            assert_eq!(tester.tree.focused(), Some(last));
+            let last_bounds = tester.tree.visual_bounds(last).unwrap();
+            assert!((last_bounds.height - expected).abs() < 0.01);
+            assert!(
+                bounds.intersection(last_bounds).unwrap().height >= expected - 0.01,
+                "{registry}: {last_bounds:?} inside {bounds:?}"
+            );
+        }
+    }
+}

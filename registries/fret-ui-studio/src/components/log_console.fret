@@ -320,6 +320,7 @@ export component LogConsole(
             w: 1fr,
             h: view_height,
             axis: .y,
+            overscroll: .contain,
             bg: $StudioTokens.surface.input,
             a11y_label: label,
         ) as export part viewport: Skin<Layout, Paint> {

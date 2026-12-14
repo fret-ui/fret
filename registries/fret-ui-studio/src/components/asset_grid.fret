@@ -207,6 +207,7 @@ component AssetListbox<Selection>(
             h: view_height,
             key: "assets-scroll",
             axis: .y,
+            overscroll: .contain,
             focusable: false,
             bg: $StudioTokens.surface.track,
         ) as export part content: Skin<Layout, Paint> {
@@ -250,8 +251,13 @@ component AssetGridViewport<Selection>(
                 }
             }
         } else {
-            scroll_view(w: 1fr, h: view_height, axis: .y, bg: $StudioTokens.surface.track)
-                as export part content: Skin<Layout, Paint> {
+            scroll_view(
+                w: 1fr,
+                h: view_height,
+                axis: .y,
+                overscroll: .contain,
+                bg: $StudioTokens.surface.track,
+            ) as export part content: Skin<Layout, Paint> {
                 AssetTileGrid(
                     label: label,
                     tile_width: tile_width,

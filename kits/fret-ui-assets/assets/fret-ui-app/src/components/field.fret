@@ -78,6 +78,7 @@ export component Field(
         error: error,
         labelled_by: &field_label,
         described_by: description != "" ? &field_hint : (error != "" ? &field_error_text : null),
+        aria_errormessage: error != "" ? &field_error_text : null,
         aria_invalid: error != "",
     ) as export part root: Skin<Layout, Paint, Typography> {
         if label != "" {

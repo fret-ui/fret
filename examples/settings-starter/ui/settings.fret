@@ -1,14 +1,14 @@
 @fret(1)
 extern settings_show_details: Bool = "settings.show_details"
 
-skin DetailsSwitch(checked: Bool) {
+skin DetailsSwitch {
     w: clamp(0dp, 248dp, 100%)
     h: clamp(44px, .fit, 100%)
     pad: 8px
     align_y: .center
     bg: #32465b
     radius: 8dp
-    when checked { bg: #245d51 }
+    when .checked { bg: #245d51 }
     when .focus_visible { outline: { color: #a1d4ff, width: 1px, offset: 2dp } }
 }
 
@@ -26,10 +26,40 @@ export component Settings() {
         switch &details(value <=> settings_show_details) {
             row &details_toggle(
                 key: "details-toggle",
-                skin: DetailsSwitch(checked: settings_show_details),
+                skin: DetailsSwitch,
                 a11y_label: "Show details",
             ) as export part trigger: Skin<Paint, Typography> {
-                text("Show details", font_size: 0.9375rem, selectable: false, hit: .none)
+                frame(
+                    key: "details-track",
+                    w: 32dp,
+                    h: 18dp,
+                    radius: 9dp,
+                    bg: #172331,
+                    hit: .none,
+                    a11y: .decorative,
+                ) @visual_from(&details_toggle, .checked) {
+                    when .checked { bg: #287d6a }
+                    frame(
+                        w: 14dp,
+                        h: 14dp,
+                        radius: 7dp,
+                        bg: #f2f6fa,
+                        anchor: .start,
+                        offset_x: 2dp,
+                        hit: .none,
+                        a11y: .decorative,
+                    ) @visual_from(&details_toggle, .checked) {
+                        when .checked { offset_x: 16dp }
+                    }
+                }
+                spacer(8dp)
+                text(
+                    "Show details",
+                    key: "details-label",
+                    font_size: 0.9375rem,
+                    selectable: false,
+                    hit: .none,
+                )
             }
         }
         text &details_status(

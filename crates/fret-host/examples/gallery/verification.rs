@@ -671,11 +671,11 @@ pub(super) fn verify_staples(
     );
     text_node(ui, "Review.png")?;
     assert!(text_node(ui, "Draft.jpeg").is_err());
-    let clear = by_label(ui, "Clear search")?;
+    let clear = by_label(ui, "Clear export filter")?;
     click(gallery, ui, clear)?;
     assert_eq!(ui.tree.text_edit(search).map(|edit| edit.draft()), Some(""));
     assert_eq!(ui.tree.focused(), Some(search));
-    assert!(by_label(ui, "Clear search").is_err());
+    assert!(by_label(ui, "Clear export filter").is_err());
     text_node(ui, "Review.png")?;
     text_node(ui, "Draft.jpeg")?;
     assert!(

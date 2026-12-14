@@ -1,0 +1,9 @@
+// fret-story {"schema": 1, "title": "Studio component gallery", "symbols": ["Gallery"], "viewport": [1152, 820]}
+@fret(1)
+@story("studio.gallery")
+
+import { Gallery } from "@fret_ui/studio/gallery"
+
+export component Story() {
+    Gallery(w: 100%, h: 720dp)
+}

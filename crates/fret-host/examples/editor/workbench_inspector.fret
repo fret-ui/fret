@@ -295,6 +295,7 @@ export component PropertyInspector() {
                                 icon(
                                     item.expanded == true ? $Icons.chevron_down : $Icons.chevron_right,
                                     size: 12dp,
+                                    mirror_rtl: item.expanded != true,
                                     a11y: .decorative,
                                 )
                                 text(item.label, font_weight: 600, selectable: false)

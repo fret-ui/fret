@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "../support/ux_smoke.rs"]
+mod ux_smoke;
+
 use std::{
     sync::mpsc,
     time::{Duration, Instant},
@@ -47,6 +51,16 @@ impl HeadlessEditor {
     ) -> Result<Vec<HostCommand>> {
         let mut input = frame_input(ui.root, size);
         input.delta_seconds = elapsed.as_secs_f32();
+        self.frame_with_input(id, ui, input, elapsed)
+    }
+
+    fn frame_with_input(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        input: SurfaceFrameInput,
+        elapsed: Duration,
+    ) -> Result<Vec<HostCommand>> {
         match id {
             SCENE => self.app.prepare_scene(ui, input, &mut self.text)?,
             CONSOLE => self.app.prepare_console(ui)?,
@@ -145,6 +159,18 @@ impl HeadlessEditor {
         mut capture: impl FnMut(&mut Self, &mut HostedSurface, [u32; 2], &str) -> Result<()>,
     ) -> Result<()> {
         let settle = Duration::from_millis(200);
+        let context_panel = find(scene, "context_panel")?;
+        self.open_outliner_context(scene, 0)?;
+        self.frame(SCENE, scene, SIZE, settle)?;
+        if !scene.tree.layers().contains(context_panel) {
+            return Err("Outliner context menu did not open".into());
+        }
+        capture(self, scene, SIZE, "editor-context-menu")?;
+        key(self, SCENE, scene, KeyCode::Escape, Modifiers::default())?;
+        self.frame(SCENE, scene, SIZE, settle)?;
+        if scene.tree.layers().contains(context_panel) {
+            return Err("Outliner context menu did not close".into());
+        }
         let palette = super::palette::control(scene).ok_or("Missing palette control")?;
         let palette_trigger = palette
             .part(fret_base::PartId("trigger"))
@@ -175,6 +201,25 @@ impl HeadlessEditor {
         self.frame(SCENE, scene, NARROW_SIZE, Duration::ZERO)?;
         capture(self, scene, NARROW_SIZE, "editor-inspector-narrow-280")?;
         self.frame(SCENE, scene, SIZE, Duration::ZERO)?;
+        Ok(())
+    }
+
+    fn open_outliner_context(&mut self, scene: &mut HostedSurface, object: u64) -> Result<()> {
+        self.frame(SCENE, scene, SIZE, Duration::ZERO)?;
+        let row = self
+            .app
+            .workspace
+            .hierarchy
+            .view()
+            .row_node_by_key(&fret_base::RowKey::Uint(object))
+            .ok_or("Missing Outliner row")?;
+        let position = center(scene, row);
+        for phase in [
+            PointerPhase::Down(PointerButton::Secondary),
+            PointerPhase::Up(PointerButton::Secondary),
+        ] {
+            point(self, SCENE, scene, phase, position)?;
+        }
         Ok(())
     }
 }
@@ -941,6 +986,37 @@ mod tests {
         key(editor, id, ui, KeyCode::Enter, Default::default())
     }
 
+    #[test]
+    fn flagship_right_click_runs_outliner_command() -> Result<()> {
+        with_workbench_stack(|| {
+            let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+            editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+            ux_smoke::assert_no_origin_ghost_buttons(&scene.tree);
+            editor.open_outliner_context(&mut scene, 0)?;
+            let context = find(&scene, "context_panel")?;
+            editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(110))?;
+            assert!(scene.tree.layers().contains(context));
+            let rename = labelled(&scene, "Rename")?;
+            click(&mut editor, SCENE, &mut scene, rename)?;
+            editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(200))?;
+            editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+            assert!(!scene.tree.layers().contains(context));
+            assert!(
+                scene
+                    .tree
+                    .focused()
+                    .is_some_and(|node| scene.tree.is_text_editing(node))
+            );
+            enter(&mut editor, SCENE, &mut scene, "Renamed from menu")?;
+            assert_eq!(
+                editor.app.workspace.document.targets.objects[0].name,
+                "Renamed from menu"
+            );
+            ux_smoke::assert_no_origin_ghost_buttons(&scene.tree);
+            Ok(())
+        })
+    }
+
     fn labelled(ui: &HostedSurface, name: &str) -> Result<NodeId> {
         let mut nodes = vec![ui.root];
         while let Some(node) = nodes.pop() {
@@ -985,7 +1061,7 @@ mod tests {
             assert_eq!(editor.app.pane_title(PREVIEW), Some("Preview *"));
             assert_eq!(
                 editor.app.close_decision(&[PREVIEW], CloseReason::Window),
-                CloseDecision::Cancel
+                CloseDecision::Defer
             );
             assert_eq!(
                 editor.app.close_decision(&[CONSOLE], CloseReason::Window),
@@ -995,7 +1071,7 @@ mod tests {
                 editor
                     .app
                     .close_decision(&[SCENE, CONSOLE, PREVIEW], CloseReason::SessionExit),
-                CloseDecision::Cancel
+                CloseDecision::Defer
             );
 
             for (menu, item, expected_visibility) in [
@@ -1049,6 +1125,57 @@ mod tests {
                 CloseDecision::Allow
             );
             assert_eq!(editor.app.workspace.document.history.undo_len(), 1);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn snap_orbit_accepts_one_checked_request_from_mouse_and_keyboard() -> Result<()> {
+        with_workbench_stack(|| {
+            let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+            let initial = editor.app.workspace.snap(&scene);
+            for (index, checked) in [initial, !initial, initial].into_iter().enumerate() {
+                let header = labelled(&scene, "View")?;
+                click(&mut editor, SCENE, &mut scene, header)?;
+                editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(200))?;
+                let entry = labelled(&scene, "Snap orbit to 15°")?;
+                assert_eq!(
+                    scene
+                        .tree
+                        .pseudo_state(entry)
+                        .contains(PseudoState::CHECKED),
+                    checked
+                );
+                if index == 2 {
+                    break;
+                }
+                if index == 1 {
+                    for _ in 0..4 {
+                        if scene.tree.focused() == Some(entry) {
+                            break;
+                        }
+                        key(
+                            &mut editor,
+                            SCENE,
+                            &mut scene,
+                            KeyCode::Arrow(NavDirection::Down),
+                            Default::default(),
+                        )?;
+                    }
+                    assert_eq!(scene.tree.focused(), Some(entry));
+                    key(
+                        &mut editor,
+                        SCENE,
+                        &mut scene,
+                        KeyCode::Enter,
+                        Default::default(),
+                    )?;
+                } else {
+                    click(&mut editor, SCENE, &mut scene, entry)?;
+                }
+                assert_eq!(editor.app.workspace.snap(&scene), !checked);
+                editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(200))?;
+            }
             Ok(())
         })
     }
@@ -1217,6 +1344,222 @@ mod tests {
                     Some(&fret_core::UiValue::U64(id.0))
                 );
             }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn preview_browser_reaches_first_middle_and_last_mesh_at_scaled_row_heights() -> Result<()> {
+        with_workbench_stack(|| {
+            use fret_inspector::asset::{AssetId, AssetInfo};
+
+            for (text_scale, hud_scale) in [(1.0, 1.0), (1.5, 1.0), (2.0, 1.0), (2.0, 1.25)] {
+                let (mut editor, _, _, mut preview) = HeadlessEditor::new()?;
+                for asset in [STAGE, super::super::studio::PROXY_MESH] {
+                    assert!(editor.app.workspace.studio.catalog.remove(asset).is_some());
+                }
+                for index in 0..21 {
+                    editor.app.workspace.studio.catalog.insert(AssetInfo {
+                        id: AssetId(10_000 + index),
+                        reference: format!("orbit-{index:02}").into(),
+                        name: format!("Orbit {index:02}").into(),
+                        asset_type: "Mesh".into(),
+                    })?;
+                }
+                let screen = UiSurface::ScreenOverlay {
+                    width: 520.0 * hud_scale,
+                    height: 500.0 * hud_scale,
+                    scale_factor: hud_scale,
+                };
+                let viewport =
+                    fret_core::layout::ViewportMetrics::new(screen.logical_size().into());
+                let environment =
+                    fret_data::SurfaceEnvironment::new(viewport, hud_scale, hud_scale)
+                        .with_font_scale(text_scale);
+                preview
+                    .store
+                    .set_surface_environment(&preview.tree, preview.root, environment);
+                let mut input = frame_input(preview.root, [520, 500]).for_surface(screen);
+                input.viewport = environment.viewport;
+                input.delta_seconds = 0.2;
+                let step = |editor: &mut HeadlessEditor,
+                            preview: &mut HostedSurface|
+                 -> Result<()> {
+                    editor.frame_with_input(PREVIEW, preview, input, Duration::from_millis(200))?;
+                    Ok(())
+                };
+                step(&mut editor, &mut preview)?;
+                let trigger = center(&preview, editor.app.preview.trigger);
+                for phase in [
+                    PointerPhase::Down(PointerButton::Primary),
+                    PointerPhase::Up(PointerButton::Primary),
+                ] {
+                    let (response, _) = editor.dispatch_input(
+                        PREVIEW,
+                        &mut preview,
+                        input,
+                        phase.at(PointerId::Mouse, trigger),
+                    )?;
+                    assert!(response.consumed);
+                }
+                step(&mut editor, &mut preview)?;
+                step(&mut editor, &mut preview)?;
+                let expected = 24.0 * text_scale * hud_scale;
+                let picker = &editor.app.preview.picker;
+                assert_eq!(picker.result_count(), 21);
+                let results = picker.parts().results;
+                assert!(picker.result_row(&preview.tree, AssetId(10_020)).is_none());
+                let viewport = preview.tree.visual_bounds(results).unwrap();
+                for index in [0, 10, 20] {
+                    if index != 0 {
+                        assert!(
+                            preview
+                                .tree
+                                .set_scroll_offset(results, [0.0, index as f32 * expected])
+                        );
+                        step(&mut editor, &mut preview)?;
+                    }
+                    let row = editor
+                        .app
+                        .preview
+                        .picker
+                        .result_row(&preview.tree, AssetId(10_000 + index))
+                        .ok_or("missing scaled mesh row")?;
+                    let bounds = preview.tree.visual_bounds(row).unwrap();
+                    assert!(
+                        (bounds.height - expected).abs() < 0.02,
+                        "{text_scale}x/{hud_scale}x index {index}: {bounds:?}"
+                    );
+                    assert!(
+                        viewport
+                            .intersection(bounds)
+                            .is_some_and(|visible| visible.height >= expected - 0.02)
+                    );
+                    let target = preview.tree.hit_test(preview.root, center(&preview, row));
+                    assert!(
+                        std::iter::successors(target, |&node| preview.tree.parent(node))
+                            .any(|node| node == row),
+                        "{text_scale}x/{hud_scale}x row {index} at {bounds:?}, hit {target:?}"
+                    );
+                }
+                let search = preview
+                    .controls
+                    .control(editor.app.preview.picker.parts().search)
+                    .unwrap();
+                let suggestions = preview
+                    .controls
+                    .state(search)
+                    .unwrap()
+                    .part(fret_base::PartId("content"))
+                    .unwrap();
+                let (response, _) = editor.dispatch_input(
+                    PREVIEW,
+                    &mut preview,
+                    input,
+                    InputEvent::TextCommit("Orbit 10".into()),
+                )?;
+                assert!(response.consumed);
+                step(&mut editor, &mut preview)?;
+                let option = preview
+                    .tree
+                    .children(suggestions)
+                    .iter()
+                    .copied()
+                    .find(|&node| {
+                        preview
+                            .tree
+                            .semantic_node(node)
+                            .and_then(|semantic| semantic.label)
+                            .as_deref()
+                            == Some("Orbit 10 - Mesh - orbit-10")
+                            && preview
+                                .tree
+                                .text_content(node)
+                                .is_some_and(|text| text.as_str() == "Orbit 10")
+                    })
+                    .ok_or("missing matching MeshSearch option")?;
+                let bounds = preview.tree.visual_bounds(option).unwrap();
+                assert!(
+                    (bounds.height - expected).abs() < 0.02 && bounds.width > 0.0,
+                    "{text_scale}x/{hud_scale}x suggestion {bounds:?}"
+                );
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn outliner_pool_rows_follow_the_controller_at_normal_and_double_text_scale() -> Result<()> {
+        with_workbench_stack(|| {
+            let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+            for (text_scale, expected) in [(1.0, 28.4), (2.0, 50.8)] {
+                let mut input = frame_input(scene.root, SIZE);
+                let environment = fret_data::SurfaceEnvironment::new(input.viewport, 1.0, 1.0)
+                    .with_font_scale(text_scale);
+                scene
+                    .store
+                    .set_surface_environment(&scene.tree, scene.root, environment);
+                input.viewport = environment.viewport;
+                for _ in 0..2 {
+                    editor.frame_with_input(SCENE, &mut scene, input, Duration::ZERO)?;
+                }
+                let rows = &editor.app.workspace.hierarchy;
+                let first = scene.tree.visual_bounds(rows.row(0).unwrap()).unwrap();
+                let second = scene.tree.visual_bounds(rows.row(1).unwrap()).unwrap();
+                assert!((first.height - expected).abs() < 0.02, "{first:?}");
+                assert!((second.height - expected).abs() < 0.02, "{second:?}");
+                assert!(
+                    (second.y - first.y - expected).abs() < 0.02,
+                    "{first:?} {second:?}"
+                );
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn console_double_text_scale_allocates_room_for_details_and_adjacent_rows() -> Result<()> {
+        with_workbench_stack(|| {
+            let (mut editor, _, mut logs, _) = HeadlessEditor::new()?;
+            editor.app.console.clear(&mut logs);
+            for _ in 0..3 {
+                editor.app.console.append(&mut logs);
+            }
+            assert!(editor.app.console.variable);
+            let mut input = frame_input(logs.root, [960, 480]);
+            let environment =
+                fret_data::SurfaceEnvironment::new(input.viewport, 1.0, 1.0).with_font_scale(2.0);
+            logs.store
+                .set_surface_environment(&logs.tree, logs.root, environment);
+            input.viewport = environment.viewport;
+            for _ in 0..3 {
+                editor.frame_with_input(CONSOLE, &mut logs, input, Duration::ZERO)?;
+            }
+            let pool = &editor.app.console.rows.pool;
+            let row = |index, key| -> Result<Rect> {
+                let mount = pool
+                    .row_mount(&index)
+                    .ok_or("missing mounted console row")?;
+                let node = logs
+                    .tree
+                    .find_by_key(mount.root(), key)
+                    .ok_or("missing console row part")?;
+                logs.tree
+                    .visual_bounds(node)
+                    .ok_or_else(|| "missing console part bounds".into())
+            };
+            let message = row(0, "message")?;
+            let detail = row(0, "detail")?;
+            let next = row(1, "message")?;
+            let third = row(2, "message")?;
+            let height = 1.4 * 32.0 + 6.0;
+            for bounds in [message, detail, next, third] {
+                assert!((bounds.height - height).abs() < 0.02, "{bounds:?}");
+                assert!(bounds.width > 0.0);
+            }
+            assert!((detail.y - message.y - height).abs() < 0.02);
+            assert!((next.y - detail.y - height).abs() < 0.02);
+            assert!((third.y - next.y - height).abs() < 0.02);
             Ok(())
         })
     }
@@ -2529,7 +2872,7 @@ mod tests {
     }
 
     fn dock_workflow() -> Result<()> {
-        let (mut editor, _, mut logs, _) = HeadlessEditor::new()?;
+        let (mut editor, mut scene_ui, mut logs, _) = HeadlessEditor::new()?;
         let (mut workspace, items) = editor_workspace(None)?;
         let docking::PaneItems {
             scene,
@@ -2847,11 +3190,41 @@ mod tests {
                 return Err("Expected one Preview close decision".into());
             };
             assert_eq!(item.item, preview);
+            let host_plan = workspace.plan_close(PRIMARY, vec![PREVIEW]);
             assert_eq!(
-                editor.app.close_decision(&[PREVIEW], CloseReason::Window),
-                decision
+                editor.app.on_close(&host_plan, CloseReason::Window),
+                CloseDecision::Defer
             );
-            let close = if decision == CloseDecision::Allow {
+            let secondary = workspace.plan_close(PRIMARY, vec![SCENE, PREVIEW]);
+            assert_eq!(
+                editor.app.on_close(&secondary, CloseReason::SessionExit),
+                CloseDecision::Cancel
+            );
+            editor.frame(SCENE, &mut scene_ui, SIZE, Duration::ZERO)?;
+            let button = labelled(
+                &scene_ui,
+                if decision == CloseDecision::Cancel {
+                    "Cancel"
+                } else {
+                    "Discard"
+                },
+            )?;
+            click(&mut editor, SCENE, &mut scene_ui, button)?;
+            let events = std::mem::take(&mut editor.app.close_events);
+            let [
+                fret_host::session::HostEvent::ResolveClose {
+                    plan: resolved,
+                    decision: actual,
+                },
+            ] = events.as_slice()
+            else {
+                return Err(format!("Expected one ResolveClose event, got {events:?}").into());
+            };
+            assert_eq!(resolved, &host_plan);
+            assert_eq!(*actual, decision);
+            assert!(editor.app.workspace.document.history.is_dirty());
+            assert!(editor.app.pending_close.is_none());
+            let close = if *actual == CloseDecision::Allow {
                 DockCloseDecision::Approve
             } else {
                 DockCloseDecision::Veto
@@ -2862,7 +3235,6 @@ mod tests {
                 settled.tabs().iter().any(|tab| tab.item == Some(preview)),
                 decision == CloseDecision::Cancel
             );
-            editor.app.workspace.document.history.mark_saved();
         }
         Ok(())
     }

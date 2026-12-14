@@ -52,6 +52,7 @@ pub(super) struct GalleryCollections {
     page_path: Option<PathId>,
     page: usize,
     bound_page: Option<usize>,
+    export_query: String,
     grid_seeded: bool,
     input: Option<SurfaceFrameInput>,
     geometry: Option<[[f32; 2]; 2]>,
@@ -195,6 +196,20 @@ impl GalleryCollections {
         );
         self.dirty |= self.page != page;
         self.page = page;
+        let query = runtime
+            .frame
+            .store
+            .find_path("showcase.export_query")
+            .and_then(|path| runtime.frame.store.get(path))
+            .and_then(UiValue::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        if query != self.export_query {
+            self.export_query = query;
+            self.bound_page = None;
+            self.dirty = true;
+        }
         let tree = &mut *runtime.frame.tree;
         let rtl = tree.root_direction() == fret_core::layout::Direction::Rtl;
         let palette = Palette::read(tree, mount)?;
@@ -248,11 +263,17 @@ impl GalleryCollections {
             &OLDER_EXPORTS
         };
         let [name_key, state_key] = EXPORT_COLUMNS.map(|(id, _)| RowKey::Uint(id).focus_key());
+        let matches_query = |name: &str| name.to_lowercase().contains(&self.export_query);
+        let row_count = exports
+            .iter()
+            .filter(|(_, name, _)| matches_query(name))
+            .count();
         if self.bound_page != Some(self.page) {
             table.table.set_rows(
                 exports
                     .iter()
                     .copied()
+                    .filter(|(_, name, _)| matches_query(name))
                     .map(|(id, name, status)| {
                         let mut row = Row::new(id);
                         row.cells.extend([
@@ -263,9 +284,19 @@ impl GalleryCollections {
                     })
                     .collect(),
             )?;
-            let _ = table.table.select_row(exports[0].0, false, false);
+            if let Some((id, _, _)) = exports.iter().find(|(_, name, _)| matches_query(name)) {
+                let _ = table.table.select_row(id, false, false);
+            }
             self.table_window = None;
             self.bound_page = Some(self.page);
+        }
+        if table.table.set_row_height(
+            table
+                .table
+                .row_height()
+                .max(1.4 * input.viewport.root_font_size + 8.0),
+        ) {
+            self.table_window = None;
         }
         let width = table_extent[0];
         if self.geometry.is_none_or(|old| old[0][0] != width)
@@ -340,7 +371,7 @@ impl GalleryCollections {
             let _ = row_node.apply_property("border-color", &UiValue::Color(palette.line));
             let _ = row_node.apply_property(
                 "border-bottom-width",
-                &UiValue::I64(i64::from(row.index + 1 != exports.len())),
+                &UiValue::I64(i64::from(row.index + 1 != row_count)),
             );
         }
         // Text styling follows the active palette, including already resident pooled cells.
@@ -651,7 +682,7 @@ fn couple_export_widths(
 fn style_caption(tree: &mut UiTree, id: NodeId, ink: Color, centered: bool) -> Result<()> {
     let mut node = tree.node_mut(id)?;
     node.set_text_color(ink)?;
-    let _ = node.apply_property("font-size", &13.into());
+    let _ = node.apply_property("font-size", &UiValue::Length(Length::Rem(0.8125)));
     let _ = node.apply_property(
         "font-family",
         &"Inter Variable, Noto Sans, sans-serif".into(),

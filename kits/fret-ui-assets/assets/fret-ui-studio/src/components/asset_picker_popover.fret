@@ -25,6 +25,10 @@ export struct AssetPickerItem {
     disabled: Bool = false
 }
 
+fn option_height(density: Length, text_scale: Number, hud_scale: Number) -> Number {
+    max(density / 1dp, 1.4 * 16 * text_scale + 6) * hud_scale
+}
+
 skin AssetPickerOptionSkin {
     ...StudioOptionSkin
     when .active && !.disabled {
@@ -43,8 +47,12 @@ export component AssetPickerRow(
     disabled: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
+    event choose(key: RowKey)
+
     row(
+        key: "asset-picker-option",
         w: 1fr,
+        h: option_height($StudioDensityTokens.density.row, $view.text_a11y_scale, $view.hud_scale) * 1px,
         align_y: .center,
         skin: AssetPickerOptionSkin,
         ...root,
@@ -52,6 +60,7 @@ export component AssetPickerRow(
         disabled: disabled,
         a11y_label: label,
     ) as export part item: Skin<Paint> {
+        on click => emit self::choose(row_key)
         text(label, w: 1fr, truncate: true, selectable: false)
             as export part label: Skin<Paint, Typography>
     }
@@ -61,7 +70,14 @@ export(package) component AssetPickerPoolRow() {
     state row_key: String = ""
     state label: String = ""
 
-    row(w: 1fr, align_y: .center, skin: AssetPickerOptionSkin, item_key: row_key, a11y_label: label)
+    row(
+        w: 1fr,
+        h: option_height($StudioDensityTokens.density.row, $view.text_a11y_scale, $view.hud_scale) * 1px,
+        align_y: .center,
+        skin: AssetPickerOptionSkin,
+        item_key: row_key,
+        a11y_label: label,
+    )
         as export part item: Skin<Paint> {
         text(label, w: 1fr, truncate: true, selectable: false)
             as export part label: Skin<Paint, Typography>
@@ -76,22 +92,36 @@ component AssetPickerResults(windowed: Bool, hidden: Bool) wraps headless::TreeV
         key: "asset_picker_results",
         display: hidden ? .none : .auto,
         row_template: windowed ? "AssetPickerPoolRow" : null,
-        row_height: $StudioDensityTokens.density.row,
+        row_height: option_height(
+            $StudioDensityTokens.density.row,
+            $view.text_a11y_scale,
+            $view.hud_scale,
+        ),
         indentation: 0,
         selection_mode: .single,
-        activate_on_click: true,
+        activate_on_click: windowed,
         a11y_label: "Matching assets",
     ) {
         when .focus_visible {
             outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus }
         }
-        scroll_view(w: 1fr, h: clamp(32dp, .fit, 168dp), axis: .y, focusable: false)
-            as export part viewport: Skin<Layout, Paint> {
+        scroll_view(
+            w: 1fr,
+            h: clamp(32dp, .fit, 168dp),
+            axis: .y,
+            overscroll: .contain,
+            focusable: false,
+        ) as export part viewport: Skin<Layout, Paint> {
             if windowed {
                 host_slot &asset_picker_content(w: 1fr, h: .fit, key: "asset-picker-content")
-                    as export part content: Skin<Layout, Paint>
+                    as export part content: Skin<Layout, Paint> {
+                    slot
+                }
+            } else {
+                col(w: 1fr, h: .fit) as export part content: Skin<Layout, Paint> {
+                    slot
+                }
             }
-            slot
         }
     }
 }
@@ -185,7 +215,12 @@ export component AssetPickerPopover(
                                     row_key: item.id,
                                     label: item.label,
                                     disabled: item.disabled,
-                                ) as part item = item
+                                ) as part item = item {
+                                    on choose(key) => {
+                                        set open = false
+                                        emit self::pick(key)
+                                    }
+                                }
                             }
                         }
                     }

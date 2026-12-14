@@ -6,6 +6,8 @@ import "@fret_ui/studio" as studio
 
 import { Icon, Icons } from "@fret_ui/icons"
 
+import { PreviewInspector, PreviewInventory } from "@fret_ui/studio"
+
 export {
     studio_dark as dark,
     studio_light as light,
@@ -18,11 +20,15 @@ extern readonly tool_items: List<studio::ToolItem>? = "gallery.tools"
 
 extern readonly active_tool: RowKey? = "gallery.active_tool"
 
+extern readonly outliner_preview_label: String? = "gallery.outliner_preview_label"
+
 extern outliner_selection: List<RowKey> = "gallery.outliner_selection"
 
-extern readonly tint_swatch: Color? = "gallery.tint"
+extern readonly paused_preview_label: String? = "gallery.paused_preview_label"
 
-extern readonly tint_label: String? = "gallery.tint_label"
+extern readonly preview_matches: List<studio::AssetPickerItem>? = "studio.workspace.preview.matches"
+
+action search_preview(String) = "studio.workspace.preview.search"
 
 extern readonly log_count: String? = "gallery.log_count"
 
@@ -41,8 +47,6 @@ action fret_ui_studio_property_reset(String) = "fret-ui-studio.property.reset"
 action fret_ui_studio_property_keyframe(String) = "fret-ui-studio.property.keyframe"
 
 action fret_ui_studio_property_copy(String) = "fret-ui-studio.property.copy"
-
-action fret_ui_studio_color_edit(String) = "fret-ui-studio.color.edit"
 
 action fret_ui_studio_asset_choose(String) = "fret-ui-studio.asset.choose"
 
@@ -83,9 +87,23 @@ export component Story() {
     Gallery()
 }
 
-export component Gallery() {
+export component Gallery(live_sync: Bool = true, project_name: String = "") {
+    let tile_width = max(96dp, 4.5rem)
+    let tile_height = max(72dp, 48dp + 1.4rem + 12dp)
     state position: studio::Vec3 = { x: 1.25, y: 0.0, z: -4.5 }
     state studio_exposure: Number? = default_exposure
+    state preview_open: Bool = false
+    state preview_mesh: String = ""
+    let preview_inventory: PreviewInventory = {
+        label: preview_mesh,
+        reference: preview_mesh,
+        status: preview_mesh == "" ? .Empty : .Resolved,
+        can_clear: preview_mesh != "",
+        inline_items: preview_matches ?? [
+            { id: 1u64, label: "Stage" },
+            { id: 2u64, label: "Camera rig" },
+        ],
+    }
     state studio_roughness: Number? = null
     state studio_tab: RowKey? = 1u64
     state studio_selected_asset: RowKey? = 4u64
@@ -181,8 +199,8 @@ export component Gallery() {
                 studio::AssetGrid &asset_library(
                     label: "Asset library",
                     assets: assets,
-                    tile_width: 96dp,
-                    tile_height: 60dp,
+                    tile_width: tile_width,
+                    tile_height: tile_height,
                     view_height: 132dp,
                     selection <=> studio_selected_asset,
                 ) as part asset_browser = asset_browser {
@@ -197,8 +215,8 @@ export component Gallery() {
                                 asset_key: asset.id,
                                 label: asset.label,
                                 kind_label: asset.kind_label,
-                                w: 96dp,
-                                h: 60dp,
+                                w: tile_width,
+                                h: tile_height,
                                 selected: studio_selected_asset == asset.id,
                             ) as part option = option {
                                 on select(key) => {
@@ -249,22 +267,20 @@ export component Gallery() {
                         }
                         studio::PropertyRow &tint_prop(label: "Tint") {
                             fill control {
-                                studio::ColorField &tint_control(
-                                    label: "Tint",
-                                    swatch: tint_swatch ?? $studio::StudioTokens.accent.primary,
-                                    caption: tint_label ?? "Cool blue",
-                                ) {
-                                    on activate => emit fret_ui_studio_color_edit("tint")
-                                }
+                                studio::GalleryTint()
                             }
                         }
                         studio::PropertyRow &mesh_prop(label: "Preview mesh") {
                             fill control {
                                 studio::AssetReferenceField &mesh_control(
                                     label: "Preview mesh",
+                                    reference: preview_mesh,
                                     placeholder: "Choose mesh...",
                                 ) {
-                                    on activate => emit fret_ui_studio_asset_choose("preview_mesh")
+                                    on activate => {
+                                        set preview_open = !preview_open
+                                        emit fret_ui_studio_asset_choose("preview_mesh")
+                                    }
                                 }
                             }
                         }
@@ -287,7 +303,30 @@ export component Gallery() {
                         }
                     }
                 }
+                if preview_open {
+                    PreviewInspector(inventory: preview_inventory, open <=> preview_open) {
+                        on open => set preview_open = true
+                        on dismiss => set preview_open = false
+                        on search(query) => emit search_preview(query)
+                        on pick(key) => {
+                            set preview_mesh = key == 1u64 ? "Stage" : "Camera rig"
+                            set preview_open = false
+                        }
+                        on clear => {
+                            set preview_mesh = ""
+                            set preview_open = false
+                        }
+                    }
+                }
+                if studio_tab == 2u64 {
+                    studio::TimelineEditor(
+                        playhead: 2.0,
+                        h: clamp(64dp, 1fr, 124dp),
+                        rows: [{ id: "exposure", label: "Exposure", top: 0dp, height: 26dp }],
+                    )
+                }
                 row &preview_card(
+                    key: "workspace-preview",
                     w: 100%,
                     h: clamp(48dp, 1fr, .unbounded),
                     align_y: .center,
@@ -305,12 +344,12 @@ export component Gallery() {
                     )
                     col {
                         text &preview_kicker(
-                            "ACTIVE CAMERA",
+                            !live_sync ? "PREVIEW PAUSED" : project_name != "" ? project_name : "ACTIVE OBJECT",
                             skin: WorkspaceKickerSkin,
                             selectable: false,
                         )
                         text &preview_name(
-                            "Camera Rig / 50 mm",
+                            !live_sync ? paused_preview_label ?? "Camera Rig / 50 mm" : preview_mesh != "" ? preview_mesh : outliner_preview_label ?? "Camera Rig / 50 mm",
                             skin: WorkspaceValueSkin,
                             selectable: false,
                         )
@@ -336,10 +375,11 @@ export component Gallery() {
 }
 
 component ExposureRow(inout! value: Number?) {
+    state keyed: Bool = true
     studio::PropertyRow(
         label: "Exposure",
         overridden: true,
-        keyframe_state: .Keyed,
+        keyframe_state: keyed ? .Keyed : .None,
         can_reset: true,
         can_keyframe: true,
     ) {
@@ -347,7 +387,10 @@ component ExposureRow(inout! value: Number?) {
             emit write_intent(value, default_exposure)
             emit fret_ui_studio_property_reset("exposure")
         }
-        on keyframe => emit fret_ui_studio_property_keyframe("exposure")
+        on keyframe => {
+            set keyed = !keyed
+            emit fret_ui_studio_property_keyframe("exposure")
+        }
         fill control {
             studio::ScrubNumber &exposure_control(
                 label: "EV",

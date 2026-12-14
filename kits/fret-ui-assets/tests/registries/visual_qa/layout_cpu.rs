@@ -22,10 +22,14 @@ fn breadcrumb_chevron_ink_points_toward_the_next_segment() {
             let nav = only(&ui, Finder::Role(role));
             let icon = ui
                 .tree
-                .children(nav)
-                .iter()
-                .copied()
-                .find(|&node| matches!(ui.tree.kind(node), Some(NodeKind::Icon(_))))
+                .node_ids()
+                .find(|&node| {
+                    matches!(ui.tree.kind(node), Some(NodeKind::Icon(_)))
+                        && std::iter::successors(ui.tree.parent(node), |&parent| {
+                            ui.tree.parent(parent)
+                        })
+                        .any(|parent| parent == nav)
+                })
                 .unwrap();
             let bounds = visual(&ui, icon);
             let clip = Rect::new(

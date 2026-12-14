@@ -5,6 +5,11 @@ import { AppDensityTokens } from "../themes/comfortable.fret"
 
 import { AppTextSkin, FocusSkin } from "./button.fret"
 
+fn resolved_track_radius(radius_md: Length, radius_full: Length, track_height: Length) -> Length = radius_md == 0dp ? 0dp : min(
+    radius_full,
+    track_height / 2,
+)
+
 export component Switch(
     inout checked: Bool = false,
     label: String = "Auto-save",
@@ -13,10 +18,12 @@ export component Switch(
 ) wraps headless::Switch {
     let high_contrast = $env.prefers_high_contrast || $AppTokens.border.strong == $AppTokens.text.primary
     let track_width = 34dp
+    let track_height = 20dp
     let thumb_size = 14dp
     let track_padding = 2dp
     let track_border = 1px
-    let thumb_travel = track_width - thumb_size - 2 * (track_padding + track_border)
+    let inset = track_padding + track_border
+    let thumb_travel = track_width - thumb_size - 2 * inset
     row &trigger(
         key: "switch",
         w: .fit,
@@ -24,7 +31,7 @@ export component Switch(
         gap: $AppTokens.space.md,
         align_y: .center,
         radius: $AppTokens.radius.sm,
-        cursor: .pointer,
+        cursor: .default,
         border: { width: 1px, color: #00000000 },
         skin: [AppTextSkin, FocusSkin(invalid: aria_invalid)],
         ...root,
@@ -51,10 +58,14 @@ export component Switch(
         row &track(
             key: "switch_track",
             w: track_width,
-            h: 20dp,
+            h: track_height,
             pad: track_padding,
             align_y: .center,
-            radius: $AppTokens.radius.pill,
+            radius: resolved_track_radius(
+                $AppTokens.radius.md,
+                $AppTokens.radius.pill,
+                track_height,
+            ),
             bg: $AppTokens.surface.input,
             border: { width: track_border, color: $AppTokens.border.strong },
             a11y: .decorative,
@@ -68,7 +79,17 @@ export component Switch(
                 key: "switch_thumb",
                 w: thumb_size,
                 h: thumb_size,
-                radius: $AppTokens.radius.pill,
+                radius: min(
+                    thumb_size / 2,
+                    max(
+                        0dp,
+                        resolved_track_radius(
+                            $AppTokens.radius.md,
+                            $AppTokens.radius.pill,
+                            track_height,
+                        ) - inset,
+                    ),
+                ),
                 bg: $AppTokens.text.muted,
                 transform: { x: 0px },
                 a11y: .decorative,

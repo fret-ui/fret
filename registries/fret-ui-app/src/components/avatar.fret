@@ -14,7 +14,7 @@ export component Avatar(
         w: max(size, 2rem),
         h: max(size, 2rem),
         bg: $AppTokens.surface.elevated,
-        radius: $AppTokens.radius.pill,
+        radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
         overflow: .clip,
         ...root,
         role: .img,

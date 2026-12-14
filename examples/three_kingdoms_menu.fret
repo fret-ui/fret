@@ -261,7 +261,12 @@ skin MicroTag {
     pad_y: 2px
 }
 
+skin MenuFocus {
+    when .focus_visible { outline: { width: 2px, color: $tk.gold, offset: 2px } }
+}
+
 skin HeroCard(active: Bool) {
+    ...MenuFocus
     w: 96px
     h: clamp(44px, .fit, 64px)
     pad: 2px
@@ -278,8 +283,9 @@ skin HeroCard(active: Bool) {
 }
 
 skin MenuRow(active: Bool) {
+    ...MenuFocus
     w: .fill
-    h: clamp(76px, .fit, 112px)
+    h: clamp(58px, .fit, 112px)
     bg: #17101f
     border: { width: 1px, color: #462436 }
     pad_x: 16px
@@ -288,13 +294,14 @@ skin MenuRow(active: Bool) {
         border_color: $tk.crimson
     }
     when active {
-        h: clamp(78px, .fit, 112px)
+        h: clamp(58px, .fit, 112px)
         bg: $tk.ivory
         border: { width: 2px, color: $tk.crimson }
     }
 }
 
 skin HudButton {
+    ...MenuFocus
     h: clamp(32px, .fit, 48px)
     bg: #120e1a
     border: { width: 1px, color: #7a6a74 }
@@ -308,7 +315,7 @@ skin HudButton {
 component MenuButton(...root: Props<Layout, Paint, A11y>) wraps headless::Button {
     event press()
 
-    stack(...root, hit: .opaque) as part trigger {
+    stack(skin: MenuFocus, ...root, hit: .opaque) as part trigger {
         on press => emit self::press()
         slot
     }
@@ -330,58 +337,73 @@ component PartyMenuItem(
 
     stack(
         w: 380px,
-        h: 82px,
+        h: 76px,
         offset_x: left_x,
         offset_y: top_y,
         x: 1px * slide_dx,
-        rotate: tilt,
-        scale: is_active ? pop_scale : 1.0,
         opacity: item_alpha,
         z_index: is_active ? 20 : 10,
         a11y_label: label,
+        skin: MenuFocus,
         hit: .opaque,
     ) as part trigger {
         on press => emit self::pick()
 
-        if is_active {
-            stack(w: 368px, h: 76px, offset_y: 2px, hit: .none) {
-                image(
-                    ribbon_texture,
-                    w: 364px,
-                    h: 74px,
-                    offset_x: -6px,
-                    offset_y: 6px,
-                    rotate: 1.2deg,
-                    tint: #0f0c14,
-                )
-                image(ribbon_texture, w: 362px, h: 76px, offset_x: -4px, tint: $tk.crimson)
-                image(
-                    ribbon_texture,
-                    w: 344px,
-                    h: 64px,
-                    offset_x: 4px,
-                    offset_y: 6px,
-                    tint: $tk.ivory,
-                )
-                row(w: 300px, h: 64px, offset_x: 18px, offset_y: 6px, align_y: .center, gap: 12px) {
-                    text(num, font_size: 16px, font_weight: 900, color: $tk.crimson)
-                    text(label, font_size: 52px, font_weight: 900, color: $tk.ink)
-                    text(sub, font_size: 15px, font_weight: 800, color: #241e29)
+        stack(w: .fill, h: .fill, rotate: tilt, scale: is_active ? pop_scale : 1.0, hit: .none) {
+            if is_active {
+                stack(w: 368px, h: 76px, offset_y: 2px, hit: .none) {
+                    image(
+                        ribbon_texture,
+                        w: 364px,
+                        h: 74px,
+                        offset_x: -6px,
+                        offset_y: 6px,
+                        rotate: 1.2deg,
+                        tint: #0f0c14,
+                    )
+                    image(ribbon_texture, w: 362px, h: 76px, offset_x: -4px, tint: $tk.crimson)
+                    image(
+                        ribbon_texture,
+                        w: 344px,
+                        h: 64px,
+                        offset_x: 4px,
+                        offset_y: 6px,
+                        tint: $tk.ivory,
+                    )
+                    row(
+                        w: 300px,
+                        h: 64px,
+                        offset_x: 18px,
+                        offset_y: 6px,
+                        align_y: .center,
+                        gap: 12px,
+                    ) {
+                        text(num, font_size: 16px, font_weight: 900, color: $tk.crimson)
+                        text(label, font_size: 52px, font_weight: 900, color: $tk.ink)
+                        text(sub, font_size: 15px, font_weight: 800, color: #241e29)
+                    }
+                    image(
+                        crown_texture,
+                        w: 56px,
+                        h: 43px,
+                        offset_x: 24px,
+                        offset_y: -26px,
+                        rotate: -5deg,
+                    )
                 }
-                image(
-                    crown_texture,
-                    w: 56px,
-                    h: 43px,
-                    offset_x: 24px,
-                    offset_y: -26px,
-                    rotate: -5deg,
-                )
-            }
-        } else {
-            row(h: 60px, offset_x: 8px, offset_y: 10px, align_y: .center, gap: 12px, hit: .none) {
-                text(num, skin: MicroTag, font_size: 13px, font_weight: 800)
-                text(label, skin: FloatingLabel)
-                text(sub, skin: MicroTag, font_size: 12px, font_weight: 800)
+            } else {
+                row(
+                    h: 60px,
+                    offset_x: 8px,
+                    offset_y: 10px,
+                    align_y: .center,
+                    gap: 12px,
+                    hit: .none,
+                ) {
+                    text(num, skin: MicroTag, font_size: 13px, font_weight: 800)
+                    text(label, skin: FloatingLabel)
+                    text(sub, skin: MicroTag, font_size: 12px, font_weight: 800)
+                }
             }
         }
     }
@@ -546,7 +568,7 @@ export component ThreeKingdomsMenu() {
             stack(w: .fill, h: .fill, hit: .passthrough) {
                 // Party heading
                 stack(w: 440px, h: 170px, x: 1px * header_dx, hit: .none, offset_x: -16px) {
-                    frame(w: 430px, h: 162px, bg: $tk.ivory)
+                    frame(w: 430px, h: 100vh <= 600px ? 110px : 162px, bg: $tk.ivory)
                     stack(w: 360px, h: 42px, bg: $tk.ink, offset_x: 8px) {
                         text(
                             "三国志 · 军议",
@@ -557,11 +579,21 @@ export component ThreeKingdomsMenu() {
                             offset_y: 10px,
                         )
                     }
-                    col(rotate: -7deg, gap: 0px, offset_x: 44px, offset_y: 48px) {
-                        text("PARTY", font_size: 62px, font_weight: 900, color: $tk.ink)
+                    col(
+                        rotate: -7deg,
+                        gap: 0px,
+                        offset_x: 44px,
+                        offset_y: 100vh <= 600px ? 36px : 48px,
+                    ) {
+                        text(
+                            "PARTY",
+                            font_size: 100vh <= 600px ? 36px : 62px,
+                            font_weight: 900,
+                            color: $tk.ink,
+                        )
                         text(
                             "MENU",
-                            font_size: 15px,
+                            font_size: 100vh <= 600px ? 13px : 15px,
                             font_weight: 900,
                             letter_spacing: 2px,
                             color: $tk.crimson,
@@ -574,7 +606,7 @@ export component ThreeKingdomsMenu() {
                     label: "兵装",
                     sub: "EQUIPMENT",
                     is_active: is_sel0,
-                    top_y: 166px,
+                    top_y: 100vh <= 600px ? 105px : 166px,
                     left_x: 42px,
                     tilt: -7.2deg,
                     slide_dx: item0_dx,
@@ -588,7 +620,7 @@ export component ThreeKingdomsMenu() {
                     label: "战法",
                     sub: "SKILLS",
                     is_active: is_sel1,
-                    top_y: 256px,
+                    top_y: 100vh <= 600px ? 184px : 256px,
                     left_x: 62px,
                     tilt: -4.2deg,
                     slide_dx: item1_dx,
@@ -602,7 +634,7 @@ export component ThreeKingdomsMenu() {
                     label: "军备",
                     sub: "ITEMS",
                     is_active: is_sel2,
-                    top_y: 342px,
+                    top_y: 100vh <= 600px ? 263px : 342px,
                     left_x: 42px,
                     tilt: -2.2deg,
                     slide_dx: item2_dx,
@@ -616,7 +648,7 @@ export component ThreeKingdomsMenu() {
                     label: "武将",
                     sub: "STATUS",
                     is_active: is_sel3,
-                    top_y: 426px,
+                    top_y: 100vh <= 600px ? 342px : 426px,
                     left_x: 58px,
                     tilt: -3.8deg,
                     slide_dx: item3_dx,
@@ -664,7 +696,13 @@ export component ThreeKingdomsMenu() {
                     }
                 }
                 // Context quote and keyboard shortcuts
-                stack(w: 492px, h: 86px, y: 1px * footer_dy, bg: #0f0c16, anchor: .bottom_start) {
+                stack(
+                    w: 100vw <= 1060px ? 420px : 492px,
+                    h: 86px,
+                    y: 1px * footer_dy,
+                    bg: #0f0c16,
+                    anchor: .bottom_start,
+                ) {
                     col(gap: 8px, offset_x: 22px, offset_y: 18px) {
                         text(footer_quote, font_size: 15px, font_weight: 800, color: $tk.ivory)
                         text(
@@ -676,8 +714,13 @@ export component ThreeKingdomsMenu() {
                     }
                 }
                 // Hero nameplate
-                stack(w: 540px, h: 156px, x: 1px * nameplate_dx, anchor: .bottom_end) {
-                    stack(w: 540px, h: 156px, bg: $tk.crimson, overflow: .clip, hit: .none) {
+                stack(
+                    w: 100vw <= 1060px ? 480px : 540px,
+                    h: 156px,
+                    x: 1px * nameplate_dx,
+                    anchor: .bottom_end,
+                ) {
+                    stack(w: .fill, h: .fill, bg: $tk.crimson, overflow: .clip, hit: .none) {
                         // Subtle transparent hero crest watermark inside crimson nameplate
                         image(
                             hero_crest_texture,
@@ -690,7 +733,7 @@ export component ThreeKingdomsMenu() {
                             hit: .none,
                         )
                     }
-                    col(rotate: -6.8deg, gap: 2px, hit: .none, offset_x: 44px, offset_y: 52px) {
+                    col(rotate: -6.8deg, gap: 2px, hit: .none, offset_x: 44px, offset_y: 34px) {
                         text(
                             hero_en_name,
                             font_size: 50px,
@@ -849,187 +892,199 @@ export component ThreeKingdomsMenu() {
                     }
                 }
                 // Right Workspace Panel: Interactive List (Equip / Skills / Items) OR Warlord Dossier (Status)
-                col(gap: 14px, w: 100% - 540px, h: 100% - 108px, offset_x: 492px, offset_y: 84px) {
-                    if sub_is_status {
-                        // 04 武将 — 5-Attribute Slanted Warlord Dossier
-                        frame(
-                            w: .fill,
-                            pad: 20px,
-                            bg: #16101e,
-                            border_width: 1px,
-                            border_color: #54283c,
-                        ) {
-                            col(gap: 10px) {
-                                text(
-                                    hero_cn_title,
-                                    font_size: 20px,
-                                    font_weight: 900,
-                                    color: $tk.gold,
-                                )
-                                text(
-                                    hero_bio,
-                                    font_size: 14px,
-                                    font_weight: 600,
-                                    color: $tk.ivory,
-                                    line_height: 1.571x,
-                                )
-                            }
-                        }
-                        // HP & SP Bars
-                        row(w: .fill, gap: 16px) {
-                            col(gap: 6px, w: 1fr) {
-                                text(
-                                    hero_hp_text,
-                                    font_size: 14px,
-                                    font_weight: 800,
-                                    color: #7ef2a6,
-                                )
-                                frame(w: .fill, h: 14px, bg: #24192b) {
-                                    frame(w: hero_hp_bar, h: 100%, bg: #38d97c)
-                                }
-                            }
-                            col(gap: 6px, w: 1fr) {
-                                text(
-                                    hero_sp_text,
-                                    font_size: 14px,
-                                    font_weight: 800,
-                                    color: #78c8ff,
-                                )
-                                frame(w: .fill, h: 14px, bg: #24192b) {
-                                    frame(w: hero_sp_bar, h: 100%, bg: #48a9ff)
-                                }
-                            }
-                        }
-                        // 5 Warlord Attributes (武力 / 统帅 / 智力 / 速度 / 魅力)
-                        col(
-                            w: .fill,
-                            gap: 12px,
-                            pad: 18px,
-                            bg: #130d1b,
-                            border_width: 1px,
-                            border_color: #462436,
-                        ) {
-                            StatMeter(
-                                label: "武力  STR",
-                                value: stat0_val,
-                                bar: stat0_bar,
-                                ink: $tk.crimson,
-                            )
-                            StatMeter(
-                                label: "统帅  LDR",
-                                value: stat1_val,
-                                bar: stat1_bar,
-                                ink: #e84b3c,
-                            )
-                            StatMeter(
-                                label: "智力  INT",
-                                value: stat2_val,
-                                bar: stat2_bar,
-                                ink: #4ea8ff,
-                            )
-                            StatMeter(
-                                label: "速度  AGI",
-                                value: stat3_val,
-                                bar: stat3_bar,
-                                ink: #3cd69b,
-                            )
-                            StatMeter(
-                                label: "魅力  CHA",
-                                value: stat4_val,
-                                bar: stat4_bar,
-                                ink: $tk.gold,
-                            )
-                        }
-                    } else {
-                        // 01 兵装 / 02 战法 / 03 军备 — 4 Interactive P5R Rows
-                        SubMenuRow(
-                            label: row0_name,
-                            meta: row0_meta,
-                            description: row0_desc,
-                            icon: row0_icon,
-                            active: row0_selected,
-                            equipped: row0_equipped,
-                        ) {
-                            on pick => emit sub_pick_0()
-                        }
-                        SubMenuRow(
-                            label: row1_name,
-                            meta: row1_meta,
-                            description: row1_desc,
-                            icon: row1_icon,
-                            active: row1_selected,
-                            equipped: row1_equipped,
-                        ) {
-                            on pick => emit sub_pick_1()
-                        }
-                        SubMenuRow(
-                            label: row2_name,
-                            meta: row2_meta,
-                            description: row2_desc,
-                            icon: row2_icon,
-                            active: row2_selected,
-                            equipped: row2_equipped,
-                        ) {
-                            on pick => emit sub_pick_2()
-                        }
-                        SubMenuRow(
-                            label: row3_name,
-                            meta: row3_meta,
-                            description: row3_desc,
-                            icon: row3_icon,
-                            active: row3_selected,
-                            equipped: row3_equipped,
-                        ) {
-                            on pick => emit sub_pick_3()
-                        }
-                        // Action Footer Bar inside Sub-screen
-                        row(
-                            w: .fill,
-                            h: 54px,
-                            bg: #130d1b,
-                            border_width: 1px,
-                            border_color: #462436,
-                            pad_start: 16px,
-                            pad_end: 14px,
-                            align_y: .center,
-                            align_x: .space_between,
-                        ) {
-                            col(gap: 2px) {
-                                text(
-                                    stat_delta_hint,
-                                    font_size: 14px,
-                                    font_weight: 800,
-                                    color: $tk.gold,
-                                )
-                                text(
-                                    sub_notice,
-                                    font_size: 12px,
-                                    font_weight: 700,
-                                    color: $tk.sub_muted,
-                                )
-                            }
-                            MenuButton &sub_confirm_btn(
-                                key: "sub-confirm",
-                                w: 158px,
-                                h: 38px,
-                                bg: $tk.crimson,
+                scroll_view(
+                    w: 100% - 480px,
+                    h: 100% - 108px,
+                    offset_x: 458px,
+                    offset_y: 84px,
+                    axis: .y,
+                    overscroll: .contain,
+                ) {
+                    col(gap: 100vh <= 600px ? 8px : 14px, w: .fill, h: .fit) {
+                        if sub_is_status {
+                            // 04 武将 — 5-Attribute Slanted Warlord Dossier
+                            frame(
+                                w: .fill,
+                                pad: 20px,
+                                bg: #16101e,
                                 border_width: 1px,
-                                border_color: $tk.ivory,
-                                align_y: .center,
-                                align_x: .center,
-                                a11y_label: sub_is_equip ? "换装" : (sub_is_skills ? "演武演示" : "使用军备"),
+                                border_color: #54283c,
                             ) {
-                                on press => emit sub_confirm()
-                                fill {
+                                col(gap: 10px) {
                                     text(
-                                        sub_is_equip ? "换装 [Enter]" : (
-                                            sub_is_skills ? "演武演示 [Enter]" : "使用军备 [Enter]"
-                                        ),
-                                        anchor: .center,
-                                        font_size: 14px,
+                                        hero_cn_title,
+                                        font_size: 20px,
                                         font_weight: 900,
-                                        color: $tk.ivory,
+                                        color: $tk.gold,
                                     )
+                                    text(
+                                        hero_bio,
+                                        font_size: 14px,
+                                        font_weight: 600,
+                                        color: $tk.ivory,
+                                        line_height: 1.571x,
+                                    )
+                                }
+                            }
+                            // HP & SP Bars
+                            row(w: .fill, gap: 16px) {
+                                col(gap: 6px, w: 1fr) {
+                                    text(
+                                        hero_hp_text,
+                                        font_size: 14px,
+                                        font_weight: 800,
+                                        color: #7ef2a6,
+                                    )
+                                    frame(w: .fill, h: 14px, bg: #24192b) {
+                                        frame(w: hero_hp_bar, h: 100%, bg: #38d97c)
+                                    }
+                                }
+                                col(gap: 6px, w: 1fr) {
+                                    text(
+                                        hero_sp_text,
+                                        font_size: 14px,
+                                        font_weight: 800,
+                                        color: #78c8ff,
+                                    )
+                                    frame(w: .fill, h: 14px, bg: #24192b) {
+                                        frame(w: hero_sp_bar, h: 100%, bg: #48a9ff)
+                                    }
+                                }
+                            }
+                            // 5 Warlord Attributes (武力 / 统帅 / 智力 / 速度 / 魅力)
+                            col(
+                                w: .fill,
+                                gap: 12px,
+                                pad: 18px,
+                                bg: #130d1b,
+                                border_width: 1px,
+                                border_color: #462436,
+                            ) {
+                                StatMeter(
+                                    label: "武力  STR",
+                                    value: stat0_val,
+                                    bar: stat0_bar,
+                                    ink: $tk.crimson,
+                                )
+                                StatMeter(
+                                    label: "统帅  LDR",
+                                    value: stat1_val,
+                                    bar: stat1_bar,
+                                    ink: #e84b3c,
+                                )
+                                StatMeter(
+                                    label: "智力  INT",
+                                    value: stat2_val,
+                                    bar: stat2_bar,
+                                    ink: #4ea8ff,
+                                )
+                                StatMeter(
+                                    label: "速度  AGI",
+                                    value: stat3_val,
+                                    bar: stat3_bar,
+                                    ink: #3cd69b,
+                                )
+                                StatMeter(
+                                    label: "魅力  CHA",
+                                    value: stat4_val,
+                                    bar: stat4_bar,
+                                    ink: $tk.gold,
+                                )
+                            }
+                        } else {
+                            // 01 兵装 / 02 战法 / 03 军备 — 4 Interactive P5R Rows
+                            SubMenuRow(
+                                label: row0_name,
+                                meta: row0_meta,
+                                description: row0_desc,
+                                icon: row0_icon,
+                                active: row0_selected,
+                                equipped: row0_equipped,
+                            ) {
+                                on pick => emit sub_pick_0()
+                            }
+                            SubMenuRow(
+                                label: row1_name,
+                                meta: row1_meta,
+                                description: row1_desc,
+                                icon: row1_icon,
+                                active: row1_selected,
+                                equipped: row1_equipped,
+                            ) {
+                                on pick => emit sub_pick_1()
+                            }
+                            SubMenuRow(
+                                label: row2_name,
+                                meta: row2_meta,
+                                description: row2_desc,
+                                icon: row2_icon,
+                                active: row2_selected,
+                                equipped: row2_equipped,
+                            ) {
+                                on pick => emit sub_pick_2()
+                            }
+                            SubMenuRow(
+                                label: row3_name,
+                                meta: row3_meta,
+                                description: row3_desc,
+                                icon: row3_icon,
+                                active: row3_selected,
+                                equipped: row3_equipped,
+                            ) {
+                                on pick => emit sub_pick_3()
+                            }
+                            // Action Footer Bar inside Sub-screen
+                            row(
+                                w: .fill,
+                                h: clamp(60px, .fit, .unbounded),
+                                pad_y: 4px,
+                                bg: #130d1b,
+                                border_width: 1px,
+                                border_color: #462436,
+                                pad_start: 16px,
+                                pad_end: 14px,
+                                align_y: .center,
+                                align_x: .space_between,
+                            ) {
+                                col(w: 1fr, gap: 2px, pad_end: 8px) {
+                                    text(
+                                        stat_delta_hint,
+                                        font_size: 14px,
+                                        font_weight: 800,
+                                        color: $tk.gold,
+                                    )
+                                    text(
+                                        sub_notice,
+                                        font_size: 12px,
+                                        font_weight: 700,
+                                        color: $tk.sub_muted,
+                                    )
+                                }
+                                MenuButton &sub_confirm_btn(
+                                    key: "sub-confirm",
+                                    w: 158px,
+                                    h: 38px,
+                                    bg: $tk.crimson,
+                                    border_width: 1px,
+                                    border_color: $tk.ivory,
+                                    align_y: .center,
+                                    align_x: .center,
+                                    a11y_label: sub_is_equip ? "换装" : (
+                                        sub_is_skills ? "演武演示" : "使用军备"
+                                    ),
+                                ) {
+                                    on press => emit sub_confirm()
+                                    fill {
+                                        text(
+                                            sub_is_equip ? "换装 [Enter]" : (
+                                                sub_is_skills ? "演武演示 [Enter]" : "使用军备 [Enter]"
+                                            ),
+                                            anchor: .center,
+                                            font_size: 14px,
+                                            font_weight: 900,
+                                            color: $tk.ivory,
+                                        )
+                                    }
                                 }
                             }
                         }

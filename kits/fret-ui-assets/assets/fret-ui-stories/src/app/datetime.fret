@@ -15,6 +15,10 @@ extern readonly date_view: DatePickerView? = "datetime.story.date"
 
 extern readonly time_view: TimePickerView? = "datetime.story.time"
 
+extern readonly date_field_view: DateFieldView? = "datetime.story.field"
+
+extern readonly date_time_view: DateTimePickerView? = "datetime.story.composite"
+
 action dismiss_date() = "datetime.story.dismiss_date"
 
 action choose_time(String) = "datetime.story.choose_time"
@@ -135,8 +139,8 @@ export component Story() {
         )
         flow(wrap: true, w: 100%, gap: $AppTokens.space.xl, align_y: .start) {
             col(w: clamp(0dp, 352dp, 100%), gap: $AppTokens.space.md) {
-                Calendar(view: calendar_view ?? sample_month, w: 100%)
-                DateField(view: sample_date_field, label: "Appointment date")
+                Calendar(key: "visit_calendar", view: calendar_view ?? sample_month, w: 100%)
+                DateField(view: date_field_view ?? sample_date_field, label: "Appointment date")
             }
             col(w: clamp(0dp, 320dp, 100%), gap: $AppTokens.space.md) {
                 DatePicker(
@@ -162,7 +166,7 @@ export component Story() {
                 }
                 Toggle(checked <=> show_slots, label: "Suggested times")
                 DateTimePicker(
-                    view: {
+                    view: date_time_view ?? {
                         value: "2026-02-14T09:30:00",
                         draft: null,
                         date: sample_date_field,

@@ -7,11 +7,10 @@ use fret_core::{InputEvent, InputResponse, NodeId, NodeKind, NodeStyle, PathId, 
 use fret_data::{DataStore, VirtualRowPool, patch::MountedBlueprint};
 use fret_host::session::HostedSurface;
 
-use super::{Result, STUDIO_REGISTRY, package, set_label, set_value};
+use super::{EDITOR_REGISTRIES, Result, package, set_label, set_value};
 
 pub(super) const LOG_COUNT: usize = 100_000;
-const ROW_HEIGHT: f64 = 24.0;
-const DETAIL_HEIGHT: f64 = 16.0;
+const ROW_HEIGHT: f32 = 28.4;
 const ROW_CAPACITY: usize = 512;
 const ROW_FIELDS: [&str; 5] = ["time", "level", "message", "repeats", "detail"];
 const ROW_SOURCE: &str = include_str!("console_row.fret");
@@ -57,7 +56,7 @@ impl Console {
             return Err("LogConsole requires a vertically scrolling host slot".into());
         };
         let paths = FilterPaths::new(&ui.store)?;
-        let row_height = ROW_HEIGHT;
+        let row_height = f64::from(ROW_HEIGHT);
         let filter = paths.filter(&ui.store);
         let view = LogView::new(LOG_COUNT, &filter);
         let variable = true;
@@ -71,7 +70,7 @@ impl Console {
                 package::compile(
                     "console_row.fret",
                     &[("console_row.fret", ROW_SOURCE)],
-                    STUDIO_REGISTRY,
+                    EDITOR_REGISTRIES,
                     fret_base::CONTROL_TAGS,
                 )?
                 .compile(fret_base::CONTROL_TAGS)?,
@@ -563,7 +562,7 @@ impl LogRow {
     fn height(self, row_height: f64, variable: bool) -> f64 {
         let (_, detail) = LOG_MESSAGES[log_level(self.first)];
         if variable && !detail.is_empty() {
-            row_height + DETAIL_HEIGHT
+            row_height * 2.0
         } else {
             row_height
         }
@@ -769,7 +768,7 @@ mod tests {
             let blueprint = package::compile(
                 "console.fret",
                 &[("console.fret", SOURCE)],
-                STUDIO_REGISTRY,
+                EDITOR_REGISTRIES,
                 fret_base::CONTROL_TAGS,
             )?;
             let mut text = editor_fonts(false);

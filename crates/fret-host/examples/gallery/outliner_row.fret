@@ -43,7 +43,10 @@ export component GalleryOutlinerRow() {
                 a11y: .decorative,
                 hit: .none,
             ) @visual_from(&fold, .open) {
-                when .open { rotate: 90deg }
+                when .open {
+                    rotate: 90deg
+                    when .rtl { rotate: -90deg }
+                }
             }
         }
         stack(w: 1fr, h: .fill, hit: .passthrough) {

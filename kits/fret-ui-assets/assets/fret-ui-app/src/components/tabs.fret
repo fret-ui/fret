@@ -26,7 +26,7 @@ skin TabSkin {
     font_size: $AppTokens.font.size_sm
     font_weight: 500
     color: $AppTokens.text.primary
-    cursor: .pointer
+    cursor: .default
     @transition(prop: .bg, duration: 80ms, curve: .ease_out)
     when .selected {
         bg: $AppTokens.surface.raised

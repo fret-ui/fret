@@ -26,6 +26,8 @@ extern readonly dialogue: Bool = "hud.dialogue"
 
 extern readonly cutin: Bool = "hud.cutin"
 
+extern readonly finisher_ready: Bool = "hud.finisher_ready"
+
 extern readonly paused: Bool = "hud.paused"
 
 extern readonly wheel: Bool = "hud.wheel"
@@ -157,6 +159,7 @@ component RiftCharge() wraps headless::HoldButton {
         h: 38px,
         hit: .passthrough,
         hold_duration: 700ms,
+        disabled: paused || !finisher_ready,
         cancel_threshold: 9px,
         cue_asset: ultimate_cue,
         cue_haptic: .heavy,
@@ -255,7 +258,14 @@ export component PhantomHud() {
                 frame(w: 143px, skin: RiftMeter) {
                     frame(w: hp_bar, bg: $rift.red, h: .fill)
                 }
-                text(hp_label, w: 56px, color: $rift.paper, letter_spacing: 0px, skin: RiftMicro)
+                text(
+                    hp_label,
+                    key: "hp-number",
+                    w: 56px,
+                    color: $rift.paper,
+                    letter_spacing: 0px,
+                    skin: RiftMicro,
+                )
             }
             row(h: 19px, gap: 8px, align_y: .center) {
                 text("SP", w: 26px, color: $rift.paper, skin: RiftMicro)
@@ -306,7 +316,12 @@ export component PhantomHud() {
         ) {
             text("FIELD COMMANDS", color: $rift.amber, hit: .none, skin: RiftMicro)
             row(gap: 6px, h: 40px, hit: .passthrough) {
-                button &strike(key: "strike", a11y_label: "STRIKE", skin: RiftCommand) {
+                button &strike(
+                    key: "strike",
+                    disabled: paused,
+                    a11y_label: "STRIKE",
+                    skin: RiftCommand,
+                ) {
                     on click => emit phantom_strike()
                     text("STRIKE", selectable: false)
                 }
@@ -316,7 +331,12 @@ export component PhantomHud() {
                 }
             }
             row(gap: 6px, h: 40px, hit: .passthrough) {
-                button &skills(key: "skills", a11y_label: "SKILLS", skin: RiftCommand) {
+                button &skills(
+                    key: "skills",
+                    disabled: paused,
+                    a11y_label: "SKILLS",
+                    skin: RiftCommand,
+                ) {
                     on click => emit phantom_wheel()
                     text("SKILLS", selectable: false)
                 }
@@ -385,9 +405,8 @@ export component PhantomHud() {
                 h: 126px,
                 bg: #221226f5,
                 hit: .none,
-                anchor: .bottom_start,
-                offset_x: 25%,
-                offset_y: -62px,
+                anchor: .bottom_center,
+                offset_y: -192px,
             ) {
                 nine_slice &dialogue_frame(
                     key: "dialogue-frame",

@@ -128,7 +128,8 @@ export tokens StudioTokens as studio {
         sm: Length = 3dp
         md: Length = 4dp
         lg: Length = 6dp
-        pill: Length = 999dp
+        full: Length = $studio.radius.md == 0dp ? 0dp : 50vmax
+        pill: Length = $studio.radius.full
     }
     font {
         sans: String = "Inter Variable, Inter, Noto Sans, system-ui, sans-serif"

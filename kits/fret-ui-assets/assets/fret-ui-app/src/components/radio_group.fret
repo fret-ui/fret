@@ -67,7 +67,7 @@ export component RadioGroup(
                             w: 16dp,
                             h: 16dp,
                             anchor: .center,
-                            radius: $AppTokens.radius.pill,
+                            radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                             border: { width: 1px, color: $AppTokens.border.strong },
                             bg: $AppTokens.surface.input,
                             a11y: .decorative,
@@ -93,7 +93,7 @@ export component RadioGroup(
                                 h: 8dp,
                                 anchor: .center,
                                 bg: $AppTokens.text.on_selection,
-                                radius: $AppTokens.radius.pill,
+                                radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                                 opacity: 0.0,
                                 a11y: .decorative,
                             ) as export part dot: Skin<Paint> @visual_from(&option, .checked) {

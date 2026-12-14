@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "../support/ux_smoke.rs"]
+mod ux_smoke;
+
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -56,6 +60,64 @@ pub(super) fn input_only(root: &Path) -> Result<()> {
     let (mut sources, blueprint) = initial_blueprint(&mut assets, &atlas)?;
     let mut hud = Hud::new(blueprint, hud::fonts(&mut assets)?, MaterialId(1), sprite)?;
     let now = Instant::now();
+    #[cfg(test)]
+    {
+        use fret_core::KeyCode;
+        hud.extract(SURFACE, now)?;
+        let shield = hud.node("shield").ok_or("missing Shield button")?;
+        let bounds = hud
+            .tree
+            .visual_bounds(shield)
+            .ok_or("Shield has no bounds")?;
+        let point = [
+            bounds.x + bounds.width / 2.0,
+            bounds.y + bounds.height / 2.0,
+        ];
+        for phase in [
+            PointerPhase::Down(PointerButton::Primary),
+            PointerPhase::Up(PointerButton::Primary),
+        ] {
+            assert!(
+                hud.dispatch(phase.at(PointerId::Mouse, point), now)?
+                    .0
+                    .consumed
+            );
+        }
+        let status = hud
+            .store
+            .find_path("hud.status")
+            .ok_or("HUD status missing")?;
+        assert_eq!(
+            hud.store.get(status).and_then(UiValue::as_str),
+            Some("Shield deployed")
+        );
+        let note = hud.node("note").ok_or("missing note editor")?;
+        let bounds = hud.tree.visual_bounds(note).ok_or("note has no bounds")?;
+        let point = [
+            bounds.x + bounds.width / 2.0,
+            bounds.y + bounds.height / 2.0,
+        ];
+        for phase in [
+            PointerPhase::Down(PointerButton::Primary),
+            PointerPhase::Up(PointerButton::Primary),
+        ] {
+            hud.dispatch(phase.at(PointerId::Mouse, point), now)?;
+        }
+        assert_eq!(hud.tree.focused(), Some(note));
+        let stroke = fret_core::KeyStroke::logical(KeyCode::Escape, Default::default());
+        hud.dispatch(
+            fret_core::InputEvent::KeyDown {
+                stroke: stroke.clone(),
+                repeat: false,
+            },
+            now,
+        )?;
+        hud.dispatch(fret_core::InputEvent::KeyUp { stroke }, now)?;
+        assert!(!hud.can_quit_on_escape());
+        ux_smoke::assert_no_origin_ghost_buttons(&hud.tree);
+        // Restart the acceptance fixture with its initial navigation state.
+        hud.tree.clear_focus_for_seat(fret_core::SeatId::PRIMARY);
+    }
     let focus = navigate(&mut hud, now)?;
     verify_amber_theme(&mut hud, focus, now)?;
     verify_inspector(&mut hud, now, |hud| hud.extract(SURFACE, now))?;

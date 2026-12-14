@@ -53,8 +53,14 @@ skin TimeDigitSkin {
 
 component TimeSlotList(slots: List<TimePickerSlot>, selected: String, label: String) wraps headless::Listbox {
     event change(String)
-    scroll_view(w: 100%, h: clamp(0dp, .fit, 200dp), axis: .y, value: selected, a11y_label: label)
-        as export part content: Skin<Paint> {
+    scroll_view(
+        w: 100%,
+        h: clamp(0dp, .fit, 200dp),
+        axis: .y,
+        overscroll: .contain,
+        value: selected,
+        a11y_label: label,
+    ) as export part content: Skin<Paint> {
         on change(key: time) => emit self::change(time)
         for item in slots key item.time {
             ChoiceRow(key_value: item.time, label: item.label)

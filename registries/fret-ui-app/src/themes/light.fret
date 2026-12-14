@@ -109,7 +109,8 @@ export tokens AppTokens as app {
         lg: Length = 10dp
         xl: Length = 14dp
         "2xl": Length = 16dp
-        pill: Length = 999dp
+        full: Length = $app.radius.md == 0dp ? 0dp : 50vmax
+        pill: Length = $app.radius.full
     }
     font {
         ui: String = "Inter Variable"

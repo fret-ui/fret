@@ -320,7 +320,7 @@ export component UndoToast(
                     row(
                         w: 100%,
                         h: 2px,
-                        radius: $AppTokens.radius.pill,
+                        radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                         overflow: .clip,
                         bg: $AppTokens.border.default,
                         a11y: .decorative,
@@ -328,7 +328,7 @@ export component UndoToast(
                         frame(
                             w: pct(clamp(0.0, fraction, 1.0) * 100.0),
                             h: 100%,
-                            radius: $AppTokens.radius.pill,
+                            radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                             bg: $AppTokens.accent.selection,
                             a11y: .decorative,
                         )

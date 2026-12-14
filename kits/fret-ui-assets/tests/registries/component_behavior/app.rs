@@ -975,3 +975,101 @@ Button(label: "Fallback", size: .Icon, variant: .Outline, test_id: "icon_fallbac
         "Button(size: Icon) without prefix/suffix slots should retain fallback caption text"
     );
 }
+
+#[test]
+fn standalone_gallery_filters_recent_exports_without_a_host_store() {
+    let mut ui = crate::fixtures::mount_registry_fixture(
+        "app",
+        "Fixture",
+        r#"@fret(1)
+        import { Gallery } from "@fret_ui/app/gallery"
+        export component Fixture() {
+            col(w: 100vw, h: 100vh) { Gallery(show_palette: false) }
+        }
+        "#
+        .to_owned(),
+        (1280.0, 880.0),
+        DataStore::new(),
+    );
+    let combo = only(
+        &ui,
+        Finder::Role(SemanticsRole::ComboBox).and(Finder::Label("Recent export filter")),
+    );
+    let root = ui.root();
+    let _ = ui.tree.scroll_into_view(root, combo);
+    ui.pump(Duration::ZERO).unwrap();
+    ui.click(&Finder::Id(combo), true).unwrap();
+    ui.pump(Duration::from_millis(200)).unwrap();
+    let control = ui
+        .base
+        .control(combo)
+        .unwrap_or_else(|| ui.base.part_owner(combo).unwrap().control);
+    let search = ui
+        .base
+        .state(control)
+        .unwrap()
+        .part(fret_base::PartId("input"))
+        .unwrap();
+    assert_eq!(ui.tree.focused(), Some(search));
+    assert!(ui.dispatch(InputEvent::TextCommit("draft".into())).consumed);
+    ui.pump(Duration::ZERO).unwrap();
+    key(&mut ui, KeyCode::Arrow(fret_core::NavDirection::Down));
+    key(&mut ui, KeyCode::Enter);
+    ui.pump(Duration::from_millis(200)).unwrap();
+    let visible = |text| {
+        ui.tree.node_ids().any(|node| {
+            ui.tree.eligibility(node).is_painted()
+                && ui
+                    .tree
+                    .text_content(node)
+                    .is_some_and(|value| value.as_str() == text)
+        })
+    };
+    assert!(visible("JPEG · 960 × 540"));
+    assert!(!visible("PNG · 1920 × 1080"));
+}
+
+#[test]
+fn breadcrumb_wraps_complete_segments_and_clips_long_links() {
+    let mut ui = mount(
+        "app",
+        "light",
+        r#"import "@fret_ui/app""#,
+        r#"
+        Breadcrumb(w: 132px, interactive: true, items: [
+            { id: 1, label: "Workspace" },
+            { id: 2, label: "An exceptionally long breadcrumb segment" },
+            { id: 3, label: "Current page" },
+        ])
+    "#,
+        DataStore::new(),
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    let nav = only(&ui, Finder::Role(SemanticsRole::Navigation));
+    let link = |label| {
+        only(
+            &ui,
+            Finder::Key("breadcrumb-link")
+                .and(Finder::Label(label))
+                .within(Finder::Id(nav)),
+        )
+    };
+    let first = link("Workspace");
+    let second = link("An exceptionally long breadcrumb segment");
+    let pair = ui.tree.parent(second).unwrap();
+    assert_ne!(pair, nav);
+    let [chevron, link] = *ui.tree.children(pair) else {
+        panic!("A wrapped segment must contain its own separator and link")
+    };
+    assert_eq!(link, second);
+    let bounds = |node| ui.tree.visual_bounds(node).unwrap();
+    let (nav, first, second, chevron) =
+        (bounds(nav), bounds(first), bounds(second), bounds(chevron));
+    assert!(second.y >= first.y + first.height);
+    assert!(chevron.y < second.y + second.height && chevron.y + chevron.height > second.y);
+    assert!(chevron.x + chevron.width <= second.x + 0.01);
+    assert!(second.x + second.width <= nav.x + nav.width + 0.01);
+    let caption = ui.tree.children(link)[0];
+    let caption = bounds(caption);
+    assert!(caption.width > 0.0 && caption.x + caption.width <= second.x + second.width + 0.01);
+}

@@ -94,11 +94,25 @@ impl FromStr for Selector {
 }
 
 impl SurfaceTree {
-    /// Matches exactly one node or returns a bounded view of the relevant public elements.
-    pub fn query(&self, selector: &Selector) -> Result<&SurfaceElement, TestError> {
+    pub fn find_all(&self, selector: &Selector) -> Vec<&SurfaceElement> {
+        self.match_indices(selector)
+            .into_iter()
+            .map(|i| &self.elements[i])
+            .collect()
+    }
+
+    fn sort_visually(&self, matches: &mut [usize]) {
+        matches.sort_by(|&a, &b| {
+            let (a, b) = (self.elements[a].bounds, self.elements[b].bounds);
+            a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x))
+        });
+    }
+
+    fn match_indices(&self, selector: &Selector) -> Vec<usize> {
         let mut matches = Vec::new();
         for (index, step) in selector.0.iter().enumerate() {
             if let Step::Nth(n) = step {
+                self.sort_visually(&mut matches);
                 let chosen = matches.get(*n).copied();
                 matches.clear();
                 matches.extend(chosen);
@@ -116,22 +130,64 @@ impl SurfaceTree {
                 }
             }
         }
+        self.sort_visually(&mut matches);
+        matches
+    }
+
+    /// Matches exactly one node or returns a bounded view of visible public elements.
+    pub fn query(&self, selector: &Selector) -> Result<&SurfaceElement, TestError> {
+        let matches = self.match_indices(selector);
         match matches.as_slice() {
             &[index] => Ok(&self.elements[index]),
             _ => {
-                let mut sample = String::new();
-                let selected = if matches.is_empty() {
-                    &self.elements[..self.elements.len().min(8)]
+                let mut sample = String::from("Visible labels and paths:\n");
+                let candidates: &[SurfaceElement] = if matches.is_empty() {
+                    &self.elements
                 } else {
                     &[]
                 };
-                for element in selected
+                for element in candidates
                     .iter()
-                    .chain(matches.iter().take(8).map(|&i| &self.elements[i]))
+                    .chain(matches.iter().map(|&i| &self.elements[i]))
+                    .filter(|item| item.visible || !matches.is_empty())
+                    .filter(|item| {
+                        item.label.is_some() || item.key.is_some() || item.test_id.is_some()
+                    })
+                    .take(24)
                 {
-                    let label = element.label.as_deref().unwrap_or_default();
-                    let label: String = label.chars().take(48).collect();
-                    let _ = writeln!(sample, "{:?} {label:?} {:?}", element.role, element.bounds);
+                    let label: String = element
+                        .label
+                        .as_deref()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(48)
+                        .collect();
+                    let mut path: Vec<_> = std::iter::successors(Some(element), |item| {
+                        self.elements.get(item.parent?.index)
+                    })
+                    .take(self.elements.len())
+                    .filter_map(|item| {
+                        item.key
+                            .as_deref()
+                            .or(item.test_id.as_deref())
+                            .or(item.label.as_deref())
+                    })
+                    .take(8)
+                    .map(|segment| segment.chars().take(48).collect::<String>())
+                    .collect();
+                    path.reverse();
+                    let _ = writeln!(
+                        sample,
+                        "{:?} {label:?} /{} {:?}{}",
+                        element.role,
+                        path.join("/"),
+                        element.bounds,
+                        if element.visible {
+                            ""
+                        } else {
+                            " (matched, hidden)"
+                        },
+                    );
                 }
                 let description = format!("{selector:?}").chars().take(240).collect();
                 Err(TestError::SelectorMatch {

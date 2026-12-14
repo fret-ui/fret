@@ -2,9 +2,9 @@
 
 use std::time::Duration;
 
-use fret_core::{DirtyFlags, KeyCode};
+use fret_core::{DirtyFlags, KeyCode, Modifiers, PointerButton};
 use fret_data::{DataStore, MountId, UiValue, parse_blueprint, patch::MountOptions};
-use fret_test::{Dt, FretTester, Role, Selector, SemanticAction, TestError};
+use fret_test::{ClickOptions, Dt, Finder, FretTester, Role, Selector, SemanticAction, TestError};
 
 const SOURCE: &str = r#"@fret(1)
 
@@ -13,17 +13,29 @@ state count: Int = 0
 state roughness: Number = 0.25
 
 export component Test() {
-    col(key: "panel", w: 100px, h: 80px, bg: #14181c) {
-        button(key: "save", a11y_label: "Save", w: 80px, h: 20px, bg: #ff0000) {
-            on click => set count = count + 1
+    col(w: 100px, h: 100px) {
+        button(key: "outside", a11y_label: "Save", w: 80px, h: 20px) {
+            on click => set count = count + 100
         }
-        button(a11y_label: "Save", w: 80px, h: 20px) {
-            on click => set count = count + 2
+        stack(key: "panel", w: 100px, h: 60px, bg: #14181c) {
+            button(key: "later", a11y_label: "Save", w: 80px, h: 20px, offset_y: 20px) {
+                on click => set count = count + 2
+                on context_menu => set count = count + 20
+            }
+            button(key: "save", a11y_label: "Save", w: 80px, h: 20px, bg: #ff0000) {
+                on click => set count = count + 1
+                on context_menu => set count = count + 10
+            }
+            drag_number &rough(key: "rough", value <=> roughness, min: 0.0, max: 1.0, offset_y: 40px) {
+                frame(w: 20px, h: 20px) as part handle
+                text_input(a11y_label: "Roughness", w: 60px, h: 20px) as part input
+            }
         }
-        drag_number &rough(key: "rough", value <=> roughness, min: 0.0, max: 1.0) {
-            frame(w: 20px, h: 20px) as part handle
-            text_input(a11y_label: "Roughness", w: 60px, h: 20px) as part input
+        stack(key: "clip", w: 100px, h: 10px, overflow: .clip) {
+            button(key: "clipped", a11y_label: "Clipped", offset_y: 12px, w: 80px, h: 6px)
         }
+        button(key: "zero", a11y_label: "Save", w: 0px, h: 0px)
+        button(key: "offscreen", a11y_label: "Offscreen", w: 80px, h: 20px, y: 120px)
     }
 }
 "#;
@@ -32,7 +44,7 @@ fn tester() -> FretTester {
     FretTester::mount_with_options(
         parse_blueprint(SOURCE).unwrap(),
         "Test",
-        (100.0, 80.0),
+        (100.0, 100.0),
         fret_base::CONTROL_TAGS,
         DataStore::new(),
         MountOptions {
@@ -68,7 +80,7 @@ fn snapshot_joins_painted_geometry_and_semantic_tokens() {
     );
     assert!(matches!(
         state.tree.query(&"role:button[Save]".parse().unwrap()),
-        Err(TestError::SelectorMatch { matches: 2, .. })
+        Err(TestError::SelectorMatch { matches: 4, .. })
     ));
     for invalid in [
         "",
@@ -94,6 +106,204 @@ fn snapshot_joins_painted_geometry_and_semantic_tokens() {
         Err(TestError::StaleCapture)
     ));
     assert_eq!(ui.store.get(count), Some(&UiValue::I64(1)));
+}
+
+#[test]
+fn scoping_orders_matches_and_secondary_click_keeps_existing_modifiers() {
+    let mut ui = tester();
+    let scope: Selector = "key:panel".parse().unwrap();
+    let matches = ui
+        .by_role(Role::Button, "Save")
+        .within(scope.clone())
+        .find_all()
+        .unwrap();
+    assert_eq!(matches.len(), 2);
+    assert_eq!(matches[0].key.as_deref(), Some("save"));
+    assert_eq!(matches[1].key.as_deref(), Some("later"));
+    assert!(matches[0].bounds.y < matches[1].bounds.y);
+    let nth = ui
+        .locator(
+            scope
+                .clone()
+                .then(Selector::by_role(Role::Button, "Save"))
+                .nth(0),
+        )
+        .resolve()
+        .unwrap();
+    assert_eq!(nth.key, matches[0].key);
+    let missing = ui
+        .by_role(Role::Button, "Missing")
+        .within(scope.clone())
+        .resolve()
+        .unwrap_err();
+    let error = missing.to_string();
+    assert!(error.contains("Visible labels and paths"), "{error}");
+    assert!(error.contains("panel") && error.contains("Save"), "{error}");
+    assert!(
+        !error.contains("Clipped") && !error.contains("Offscreen"),
+        "{error}"
+    );
+    let ambiguous = ui
+        .by_role(Role::Button, "Save")
+        .resolve()
+        .unwrap_err()
+        .to_string();
+    assert!(
+        ambiguous.contains("/zero") && ambiguous.contains("matched, hidden"),
+        "{ambiguous}"
+    );
+
+    let modifiers = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    ui.dispatch(fret_core::InputEvent::KeyUp {
+        stroke: fret_core::KeyStroke::logical(KeyCode::Modifier, modifiers),
+    });
+    let first = Selector::by_role(Role::Button, "Save").nth(0);
+    ui.locator(first)
+        .within(scope)
+        .click_with_options(
+            ClickOptions::default()
+                .with_button(PointerButton::Secondary)
+                .with_modifiers(Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                }),
+        )
+        .unwrap();
+    assert_eq!(ui.tree.input_modifiers(), modifiers);
+    let save = ui.tree.find_by_key(ui.root(), "save").unwrap();
+    let count = ui
+        .mounted()
+        .unwrap()
+        .module_local_path(&ui.store, save, "count")
+        .unwrap();
+    assert_eq!(ui.store.get(count), Some(&UiValue::I64(10)));
+    let state = ui.get_surface_state().unwrap();
+    ui.click(&Finder::Key("save"), true).unwrap();
+    assert_eq!(ui.store.get(count), Some(&UiValue::I64(11)));
+    assert_eq!(ui.tree.input_modifiers(), modifiers);
+    assert!(matches!(
+        ui.input(state.capture_id).click([10.0, 10.0]),
+        Err(TestError::StaleCapture)
+    ));
+    assert_eq!(ui.tree.input_modifiers(), modifiers);
+
+    let mut unchecked = ClickOptions::default().with_modifiers(Modifiers {
+        ctrl: true,
+        ..Default::default()
+    });
+    unchecked.warn_if_missed = false;
+    for (finder, expected) in [(Finder::Key("missing"), 0), (Finder::Label("Save"), 4)] {
+        assert!(
+            matches!(ui.click_with_options(&finder, unchecked), Err(TestError::Ambiguous { matches, .. }) if matches == expected)
+        );
+        assert_eq!(ui.tree.input_modifiers(), modifiers);
+    }
+    assert!(matches!(
+        ui.click_with_options(&Finder::Key("zero"), unchecked),
+        Err(TestError::Missed { .. })
+    ));
+    assert!(matches!(
+        ui.drag(&Finder::Key("zero"), [1.0, 0.0], false),
+        Err(TestError::Missed { .. })
+    ));
+    use fret_core::{PointerId, input::PointerPhase};
+    let bounds = ui.tree.visual_bounds(save).unwrap();
+    let center = [
+        bounds.x + bounds.width * 0.5,
+        bounds.y + bounds.height * 0.5,
+    ];
+    ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, center));
+    let capture = ui.tree.pointer_capture(PointerId::Mouse).unwrap();
+    assert_eq!(capture.target, save);
+    assert!(
+        matches!(ui.click_with_options(&Finder::Key("later"), unchecked), Err(TestError::Missed { hit: Some(owner), .. }) if owner == save)
+    );
+    assert!(
+        matches!(ui.drag(&Finder::Key("later"), [0.0, 8.0], false), Err(TestError::Missed { hit: Some(owner), .. }) if owner == save)
+    );
+    assert_eq!(ui.tree.pointer_capture(PointerId::Mouse), Some(capture));
+    ui.dispatch(fret_core::InputEvent::PointerCancel {
+        id: PointerId::Mouse,
+    });
+    assert_eq!(ui.tree.input_modifiers(), modifiers);
+    assert_eq!(ui.store.get(count), Some(&UiValue::I64(11)));
+}
+
+#[test]
+fn clicks_deliver_shift_range_and_ctrl_toggle_to_the_tree_view() {
+    let source = r#"@fret(1)
+export component Test() {
+    tree_view(key: "outline", w: 120px, h: 110px, row_height: 24px,
+              selection_mode: .multiple, row_template: "Row", row_capacity: 4) {
+        scroll_view(w: 120px, h: 110px, axis: .y) as part viewport {
+            host_slot(key: "rows", w: 100%) as part content
+        }
+    }
+}
+
+export component Row() {
+    state row_key: String = ""
+    state label: String = ""
+    frame(w: 100%, h: 24px) as part item {
+        text(label)
+    }
+}
+"#;
+    let mut ui = FretTester::mount(
+        parse_blueprint(source).unwrap(),
+        "Test",
+        (120.0, 110.0),
+        fret_base::CONTROL_TAGS,
+    )
+    .unwrap();
+    let outline = ui.tree.find_by_key(ui.root(), "outline").unwrap();
+    let control = ui.base.control(outline).unwrap();
+    ui.with_mount(|tree, store, base, _| {
+        base.set_tree_view_rows(
+            tree,
+            store,
+            control,
+            ["A", "B", "C", "D"].map(|key| fret_base::TreeRow::new(key, key)),
+        )
+        .unwrap();
+    })
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let selected = |ui: &FretTester| {
+        ["A", "B", "C", "D"].map(|key| {
+            let row = ui.base.tree_view(control).unwrap().row_node(key).unwrap();
+            ui.tree
+                .pseudo_state(row)
+                .contains(fret_core::PseudoState::SELECTED)
+        })
+    };
+    let row = |ui: &FretTester, key| ui.base.tree_view(control).unwrap().row_node(key).unwrap();
+    let (a, c, d) = (row(&ui, "A"), row(&ui, "C"), row(&ui, "D"));
+    ui.click(&Finder::Id(a), true).unwrap();
+    assert_eq!(selected(&ui), [true, false, false, false]);
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    ui.dispatch(fret_core::InputEvent::KeyUp {
+        stroke: fret_core::KeyStroke::logical(KeyCode::Modifier, shift),
+    });
+    ui.click(&Finder::Id(c), true).unwrap();
+    assert_eq!(selected(&ui), [true, true, true, false]);
+    assert_eq!(ui.tree.input_modifiers(), shift);
+    let ctrl = ClickOptions::default().with_modifiers(Modifiers {
+        ctrl: true,
+        ..Default::default()
+    });
+    ui.click_with_options(&Finder::Id(d), ctrl).unwrap();
+    assert_eq!(selected(&ui), [true, true, true, true]);
+    ui.click_with_options(&Finder::Id(c), ctrl).unwrap();
+    assert_eq!(selected(&ui), [true, true, false, true]);
+    assert_eq!(ui.tree.input_modifiers(), shift);
 }
 
 #[test]

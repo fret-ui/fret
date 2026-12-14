@@ -1573,6 +1573,17 @@ impl std::fmt::Debug for HostSession {
 type Surfaces = HashMap<SurfaceId, (Box<HostedSurface>, KeepLifecycle)>;
 
 impl HostSession {
+    /// Allocates a close request for this session's native or offscreen driver.
+    #[doc(hidden)]
+    pub fn plan_close(&mut self, window: HostWindowId, surfaces: Vec<SurfaceId>) -> ClosePlan {
+        self.next_close += 1;
+        ClosePlan {
+            window,
+            generation: self.next_close,
+            surfaces,
+        }
+    }
+
     fn surface_is_closing(&self, surface: SurfaceId) -> bool {
         self.closing_surfaces.contains_key(&surface)
             || self

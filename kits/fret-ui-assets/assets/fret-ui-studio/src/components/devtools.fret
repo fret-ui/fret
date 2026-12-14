@@ -264,6 +264,7 @@ export component DevTools(
                                 w: 1fr,
                                 h: clamp(44dp, 1fr, .unbounded),
                                 axis: .y,
+                                overscroll: .contain,
                                 bg: $StudioTokens.surface.input,
                             ) {
                                 for path in store_paths key path.id {
@@ -387,6 +388,7 @@ export component DevTools(
                                 w: 1fr,
                                 h: clamp(44dp, 1fr, .unbounded),
                                 axis: .y,
+                                overscroll: .contain,
                                 bg: $StudioTokens.surface.input,
                             ) as export part element_rows: Skin<Paint> {
                                 slot elements {

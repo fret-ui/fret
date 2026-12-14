@@ -15,7 +15,11 @@ import { AssetGrid, AssetItem } from "./components/asset_grid.fret"
 
 import { Breadcrumb, BreadcrumbItem } from "./components/breadcrumb.fret"
 
-import { ColorPickerPopover } from "./components/color_picker_popover.fret"
+import {
+    ColorPickerPopover,
+    ColorPickerView,
+    ColorPickerSwatches,
+} from "./components/color_picker_popover.fret"
 
 import { CommandItem, CommandPalette } from "./components/command_palette.fret"
 
@@ -55,7 +59,19 @@ import { Vec3, Vec3Row } from "./components/vec3_row.fret"
 
 import { WorkbenchOutliner } from "./components/workbench_outliner.fret"
 
-import { PreviewInspector } from "./components/workbench_preview.fret"
+import { AssetPickerItem } from "./components/asset_picker_popover.fret"
+
+import { PreviewInspector, PreviewInventory } from "./components/workbench_preview.fret"
+
+extern readonly live_tint: Color? = "studio.gallery.tint"
+
+action open_tint(Color) = "studio.gallery.tint.open"
+
+action close_tint() = "studio.gallery.tint.close"
+
+extern readonly preview_matches: List<AssetPickerItem>? = "studio.gallery.preview.matches"
+
+action search_preview(String) = "studio.gallery.preview.search"
 
 export enum GalleryPalette { Dark, Light, Slate, HighContrast }
 
@@ -140,6 +156,63 @@ const studio_menus: List<MenuItem> = [
     },
 ]
 
+export component GalleryTint() {
+    state tint: Color = #80ACDE
+    state tint_open: Bool = false
+    state tint_hex: String = "#80ACDE"
+    state tint_view: ColorPickerView = {
+        linear: #80ACDE,
+        plane_color: #0077FF,
+        hue: 211.9149,
+        saturation: 0.4234,
+        tone: 0.8706,
+        red: 0.502,
+        green: 0.6745,
+        blue: 0.8706,
+        hex: "#80ACDE",
+        plane_x: 42.34%,
+        plane_y: 12.94%,
+        hue_x: 58.87%,
+    }
+    state tint_swatches: ColorPickerSwatches = {
+        saved: [
+            { id: 1u64, color: #80ACDE, display: #80ACDE, label: "Sky blue" },
+            { id: 2u64, color: #D39866, display: #D39866, label: "Copper" },
+        ],
+    }
+
+    ColorPickerPopover(
+        label: "Tint",
+        open <=> tint_open,
+        hex <=> tint_hex,
+        picker_view <=> tint_view,
+        swatches <=> tint_swatches,
+        request_open: true,
+    ) {
+        on open => {
+            set tint_open = true
+            emit open_tint(live_tint ?? tint)
+        }
+        on dismiss => {
+            set tint_open = false
+            emit close_tint()
+        }
+        on saved_swatch(color) => set tint = color
+        on recent_swatch(color) => set tint = color
+        fill trigger {
+            frame(
+                w: 24dp,
+                h: 14dp,
+                bg: live_tint ?? tint,
+                radius: $StudioTokens.radius.xs,
+                hit: .none,
+                a11y: .decorative,
+            ) {}
+            text("Edit tint", truncate: true, selectable: false)
+        }
+    }
+}
+
 export component Gallery(
     inout palette: GalleryPalette = .Dark,
     inout density: GalleryDensity = .Compact,
@@ -153,7 +226,18 @@ export component Gallery(
     state position: Vec3 = { x: 1.12, y: 0.0, z: -2.48 }
     state focal_length: Number? = 50.0
     state keyed: Bool = true
-    state tint: Color = #80ACDE
+    state preview_mesh: String = ""
+    state preview_query: String = ""
+    let preview_inventory: PreviewInventory = {
+        label: preview_mesh,
+        reference: preview_mesh,
+        status: preview_mesh == "" ? .Empty : .Resolved,
+        can_clear: preview_mesh != "",
+        inline_items: preview_matches ?? [
+            { id: 1u64, label: "Telescope" },
+            { id: 2u64, label: "Camera" },
+        ],
+    }
     state preview_open: Bool = false
 
     col(
@@ -287,7 +371,13 @@ export component Gallery(
                 }
             }
             fill second {
-                scroll_view(w: 1fr, h: 1fr, axis: .y, bg: $StudioTokens.surface.panel) {
+                scroll_view(
+                    w: 1fr,
+                    h: 1fr,
+                    axis: .y,
+                    overscroll: .contain,
+                    bg: $StudioTokens.surface.panel,
+                ) {
                     col(w: 1fr, h: .fit, gap: $StudioTokens.space.sm, pad: $StudioTokens.space.sm) {
                         InspectorSection(label: "Telescope") {
                             fill {
@@ -315,49 +405,27 @@ export component Gallery(
                                         }
                                         PropertyRow(label: "Tint") {
                                             fill control {
-                                                ColorPickerPopover(
-                                                    label: "Tint",
-                                                    picker_view: { linear: tint, plane_color: tint },
-                                                    swatches: {
-                                                        saved: [
-                                                            {
-                                                                id: 1u64,
-                                                                color: #80ACDE,
-                                                                display: #80ACDE,
-                                                                label: "Sky blue",
-                                                            },
-                                                            {
-                                                                id: 2u64,
-                                                                color: #D39866,
-                                                                display: #D39866,
-                                                                label: "Copper",
-                                                            },
-                                                        ],
-                                                    },
-                                                ) {
-                                                    on saved_swatch(color) => set tint = color
-                                                    fill trigger {
-                                                        frame(
-                                                            w: 24dp,
-                                                            h: 14dp,
-                                                            bg: tint,
-                                                            radius: $StudioTokens.radius.xs,
-                                                            hit: .none,
-                                                            a11y: .decorative,
-                                                        ) {}
-                                                        text(
-                                                            "Edit tint",
-                                                            truncate: true,
-                                                            selectable: false,
-                                                        )
-                                                    }
-                                                }
+                                                GalleryTint()
                                             }
                                         }
                                     }
                                 }
-                                PreviewInspector(open <=> preview_open) {
+                                PreviewInspector(
+                                    inventory: preview_inventory,
+                                    open <=> preview_open,
+                                    query <=> preview_query,
+                                ) {
                                     on open => set preview_open = true
+                                    on dismiss => set preview_open = false
+                                    on search(query) => emit search_preview(query)
+                                    on pick(key) => {
+                                        set preview_mesh = key == 1u64 ? "Telescope" : "Camera"
+                                        set preview_open = false
+                                    }
+                                    on clear => {
+                                        set preview_mesh = ""
+                                        set preview_open = false
+                                    }
                                 }
                             }
                         }

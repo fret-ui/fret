@@ -1,6 +1,8 @@
 @fret(1)
 import "@fret_ui/studio" as studio
 
+import { ConfirmDialog, Button } from "@fret_ui/app"
+
 import { StudioTokens as Studio, StudioDensityTokens as Density } from "@fret_ui/studio/themes"
 
 export {
@@ -27,6 +29,8 @@ action editor_select_assets(List<RowKey>?) = "editor.select_assets"
 
 action editor_context_close() = "editor.context_close"
 
+action editor_resolve_close(String) = "editor.resolve_close"
+
 action editor_clear_log() = "editor.clear_log"
 
 action editor_append() = "editor.append"
@@ -38,6 +42,13 @@ action editor_asset_zoom_out() = "editor.asset_zoom_out"
 action editor_context(String) = "editor.context"
 
 action editor_context_command(RowKey) = "editor.context_command"
+
+struct EditorMenuCheck {
+    key: RowKey
+    checked: Bool
+}
+
+action editor_menu_check(EditorMenuCheck) = "editor.menu_check"
 
 action editor_menu_command(RowKey) = "editor.menu_command"
 
@@ -95,6 +106,8 @@ extern readonly editor_devtools_open: Bool? = "editor.devtools_open"
 extern readonly editor_status_text: String = "editor.status"
 
 extern readonly editor_selection_label: String = "editor.selection_label"
+
+extern readonly editor_close_pending: Bool? = "editor.close_pending"
 
 extern readonly editor_context_open: Bool = "editor.context_open"
 
@@ -166,7 +179,7 @@ skin WorkbenchButton {
     pad_x: $Studio.space.md
     font_size: $Studio.font.size_sm
     text_align: .center
-    cursor: .pointer
+    cursor: .default
     @transition(prop: .bg, duration: 80ms, curve: .ease_out)
     when .hover && !.disabled { bg: $Studio.surface.hover }
     when .pressed && !.disabled {
@@ -191,6 +204,9 @@ export component EditorWorkspace() {
             row(skin: WorkbenchToolbar) {
                 studio::MenuBar &editor_menu(menus: editor_menus, key: "menu_bar", w: .fit) {
                     on select(key) => emit editor_menu_command(key)
+                    on check(request) => emit editor_menu_check(
+                        { key: request.key, checked: request.checked },
+                    )
                 }
                 spacer(1fr)
                 studio::CommandPalette(
@@ -366,25 +382,42 @@ export component EditorWorkspace() {
             )
         }
         studio::ContextMenu &editor_context(
-            key: "context_panel",
+            show_trigger: false,
+            close_on_select: false,
             open: editor_context_open,
             items: editor_context_items,
             anchor: .top_start,
-            offset_x: 1px * editor_context_point.0,
-            offset_y: 1px * editor_context_point.1,
+            placement_point: editor_context_point,
             w: 0px,
             h: 0px,
         ) {
             on select(key) => emit editor_context_command(key)
             on dismiss => emit editor_context_close()
-            fill target {}
+        }
+        if editor_close_pending == true {
+            ConfirmDialog(
+                key: "editor_close_confirmation",
+                attached: true,
+                open: true,
+                title: "Discard unsaved changes?",
+                description: "Closing will discard your unsaved scene changes.",
+                request_cancel: true,
+            ) {
+                on cancel => emit editor_resolve_close("cancel")
+                fill footer {
+                    Button(label: "Cancel", variant: .Outline) {
+                        on activate => emit editor_resolve_close("cancel")
+                    }
+                    Button(label: "Discard", variant: .DestructiveSolid) {
+                        on activate => emit editor_resolve_close("discard")
+                    }
+                }
+            }
         }
     }
 }
 
 export component EditorConsole() {
-    computed console_row_height: Length = $Density.density.row
-
     col &console(skin: WorkbenchScreen) {
         row(skin: WorkbenchToolbar) {
             button &console_window(

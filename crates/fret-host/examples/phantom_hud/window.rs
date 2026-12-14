@@ -23,6 +23,14 @@ use super::{
 };
 
 pub fn capture_reel(dir: &std::path::Path) -> Result<()> {
+    capture_frames(dir, SIZE, true)
+}
+
+pub fn capture_ux(dir: &std::path::Path) -> Result<()> {
+    capture_frames(dir, [960, 640], false)
+}
+
+fn capture_frames(dir: &std::path::Path, size: [u32; 2], reel: bool) -> Result<()> {
     use std::fmt::Write as _;
 
     use fret_core::{KeyCode, KeyStroke, Modifiers as CoreModifiers, SeatId, input::GamepadAxis};
@@ -31,8 +39,8 @@ pub fn capture_reel(dir: &std::path::Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     let mut hud = Hud::new()?;
     let surface = UiSurface::ScreenOverlay {
-        width: SIZE[0] as f32,
-        height: SIZE[1] as f32,
+        width: size[0] as f32,
+        height: size[1] as f32,
         scale_factor: 1.0,
     };
     let instance = wgpu::Instance::default();
@@ -41,8 +49,8 @@ pub fn capture_reel(dir: &std::path::Path) -> Result<()> {
     let mut gpu = Gpu::new(&adapter, format, &hud)?;
 
     let extent = wgpu::Extent3d {
-        width: SIZE[0],
-        height: SIZE[1],
+        width: size[0],
+        height: size[1],
         depth_or_array_layers: 1,
     };
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -56,11 +64,11 @@ pub fn capture_reel(dir: &std::path::Path) -> Result<()> {
         view_formats: &[],
     });
     let view = target.create_view(&Default::default());
-    let stride = (SIZE[0] * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+    let stride = (size[0] * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
         * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Phantom reel readback"),
-        size: u64::from(stride) * u64::from(SIZE[1]),
+        size: u64::from(stride) * u64::from(size[1]),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -99,13 +107,17 @@ pub fn capture_reel(dir: &std::path::Path) -> Result<()> {
             let mapped = staging.get_mapped_range(..)?;
             mapped
                 .chunks_exact(stride as usize)
-                .flat_map(|row| row[..SIZE[0] as usize * 4].iter().copied())
+                .flat_map(|row| row[..size[0] as usize * 4].iter().copied())
                 .collect()
         };
         staging.unmap();
-        let name = format!("f{index:03}.png");
+        let name = if reel {
+            format!("f{index:03}.png")
+        } else {
+            "phantom-transmission.png".into()
+        };
         let file = std::fs::File::create(dir.join(&name))?;
-        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), SIZE[0], SIZE[1]);
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), size[0], size[1]);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
         enc.write_header()?.write_image_data(&rgba)?;
@@ -113,6 +125,15 @@ pub fn capture_reel(dir: &std::path::Path) -> Result<()> {
         index += 1;
         Ok(())
     };
+
+    if !reel {
+        hud.advance(surface, Duration::from_secs(3))?;
+        let _ = hud.dispatch(InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Character("r".into()), CoreModifiers::default()),
+            repeat: false,
+        })?;
+        return snap(&mut hud, &mut gpu, 2_500, 0);
+    }
 
     // 1. Live Reverse-Z 3D arena orbit + radial cooldown filling to Ready
     for _ in 0..10 {
@@ -131,6 +152,8 @@ pub fn capture_reel(dir: &std::path::Path) -> Result<()> {
         stroke: KeyStroke::logical(KeyCode::Character("r".into()), CoreModifiers::default()),
         repeat: false,
     })?;
+
+    hud.advance(surface, Duration::from_millis(400))?;
 
     // 3. Focus HoldButton and hold 750ms in <=50ms steps -> triggers frosted BackdropBlur + DstIn alpha cut-in!
     if let Some(trigger) = hud.node("ult-trigger") {

@@ -151,6 +151,7 @@ component InspectorChoiceField(
             w: 176dp,
             h: clamp(24dp, .fit, 220dp),
             axis: .y,
+            overscroll: .contain,
             bg: $StudioTokens.surface.overlay,
             border: { width: 1px, color: $StudioTokens.border.control },
             pad: $StudioTokens.space.xs,

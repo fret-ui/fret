@@ -26,7 +26,10 @@ export component ConsolePoolRow() {
         "success" => $StudioTokens.status.success,
         _ => $StudioTokens.status.info,
     }
-    let row_height = $StudioDensityTokens.density.row
+    let row_height = max(
+        $StudioDensityTokens.density.row / 1dp,
+        1.4 * 16 * $view.text_a11y_scale + 6,
+    ) * $view.hud_scale * 1px
     col(w: 1fr, pad_x: $StudioTokens.space.sm) {
         flow(w: 1fr, wrap: true, align_y: .start, gap: $StudioTokens.space.md) {
             text(
@@ -73,7 +76,9 @@ export component ConsolePoolRow() {
                 }
                 text(
                     detail,
+                    key: "detail",
                     w: 100%,
+                    h: row_height,
                     display: detail == "" ? .none : .auto,
                     pad_bottom: $StudioTokens.space.sm,
                     color: $StudioTokens.text.secondary,

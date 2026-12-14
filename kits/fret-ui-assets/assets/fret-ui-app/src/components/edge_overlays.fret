@@ -135,7 +135,7 @@ component EdgePanel(
                     h: 4dp,
                     anchor: .center,
                     bg: $AppTokens.border.strong,
-                    radius: $AppTokens.radius.pill,
+                    radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                     a11y: .decorative,
                     hit: .none,
                 )

@@ -81,6 +81,12 @@ action fret_ui_app_command_export_png() = "fret-ui-app.command.export-png"
 
 action fret_ui_app_command_export_jpeg() = "fret-ui-app.command.export-jpeg"
 
+extern file_search: String = "showcase.export_query"
+
+extern readonly show_review_export: Bool? = "showcase.export_review"
+
+extern readonly show_draft_export: Bool? = "showcase.export_draft"
+
 action showcase_palette_open() = "showcase.palette.open"
 
 action showcase_palette_dismiss() = "showcase.palette.dismiss"
@@ -88,7 +94,8 @@ action showcase_palette_dismiss() = "showcase.palette.dismiss"
 action showcase_palette_pick(RowKey) = "showcase.palette.pick"
 
 keymap GalleryShortcuts {
-    @shortcut("Primary+Shift+P", showcase_palette_open)
+    @shortcut("Primary+Shift+P", showcase_palette_open, allow_in_text_input: true)
+    @shortcut("Ctrl+K", showcase_palette_open, allow_in_text_input: true)
 }
 
 const default_quality: List<ChoiceItem> = [
@@ -173,7 +180,7 @@ component RenderQuality(inout selected: String? = "Balanced") wraps headless::Ra
             ) as part item {
                 frame(
                     size: 16dp,
-                    radius: $AppTokens.radius.pill,
+                    radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                     border: { width: 1px, color: $AppTokens.border.strong },
                     bg: $AppTokens.surface.input,
                     a11y: .decorative,
@@ -187,7 +194,7 @@ component RenderQuality(inout selected: String? = "Balanced") wraps headless::Ra
                         key: "radio_dot",
                         size: 8dp,
                         anchor: .center,
-                        radius: $AppTokens.radius.pill,
+                        radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                         bg: $AppTokens.text.on_selection,
                         opacity: 0.0,
                         a11y: .decorative,
@@ -223,7 +230,13 @@ component RecentExport(name: String, detail: String, label: String, tone: Status
     }
 }
 
-component GalleryWorkspace(inout selected_render_quality: String? = "Balanced") {
+component GalleryWorkspace(
+    hosted_collections: Bool,
+    inout selected_render_quality: String? = "Balanced",
+) {
+    state export_choice: RowKey? = 0u64
+    let show_review = hosted_collections ? show_review_export ?? true : export_choice != 2u64
+    let show_draft = hosted_collections ? show_draft_export ?? true : export_choice != 1u64
     state project_name: String = "Atlas"
     state samples: Number? = 8.0
     state show_grid: Bool? = false
@@ -232,7 +245,6 @@ component GalleryWorkspace(inout selected_render_quality: String? = "Balanced") 
     state quality: RowKey? = 2
     state preview_mode: RowKey? = 1
     state asset_choice: RowKey? = 1
-    state file_search: String = ""
     col(
         key: "workspace_page",
         w: 100%,
@@ -362,8 +374,25 @@ component GalleryWorkspace(inout selected_render_quality: String? = "Balanced") 
                             on confirm => emit gallery_export_confirm()
                         }
                     }
-                    SearchInput(query <=> file_search, label: "Find exports")
-                    if file_search == "" || file_search == "png" || file_search == "Review.png" {
+                    if hosted_collections {
+                        SearchInput(
+                            query <=> file_search,
+                            label: "Find exports",
+                            clear_label: "Clear export filter",
+                        )
+                    } else {
+                        Combobox(
+                            label: "Recent export filter",
+                            search_label: "Find exports",
+                            value <=> export_choice,
+                            items: [
+                                { id: 0u64, label: "All exports" },
+                                { id: 1u64, label: "Review.png" },
+                                { id: 2u64, label: "Draft.jpeg" },
+                            ],
+                        )
+                    }
+                    if show_review {
                         RecentExport(
                             name: "Review.png",
                             detail: "PNG · 1920 × 1080",
@@ -371,7 +400,7 @@ component GalleryWorkspace(inout selected_render_quality: String? = "Balanced") 
                             tone: .Success,
                         )
                     }
-                    if file_search == "" || file_search == "jpeg" || file_search == "Draft.jpeg" {
+                    if show_draft {
                         RecentExport(
                             name: "Draft.jpeg",
                             detail: "JPEG · 960 × 540",
@@ -379,7 +408,7 @@ component GalleryWorkspace(inout selected_render_quality: String? = "Balanced") 
                             tone: .Neutral,
                         )
                     }
-                    if file_search != "" && file_search != "png" && file_search != "jpeg" && file_search != "Review.png" && file_search != "Draft.jpeg" {
+                    if !show_review && !show_draft {
                         EmptyState(title: "No matching exports")
                     }
 
@@ -598,6 +627,13 @@ component GalleryCollections(hosted_collections: Bool) {
         )
         flow(w: 100%, dir: .row, wrap: true, gap: $AppTokens.space.lg) {
             CardFrame(title: "Export history", show_footer: false, w: clamp(280dp, 1fr, 640dp)) {
+                if hosted_collections && file_search != "" {
+                    SearchInput(
+                        query <=> file_search,
+                        label: "Find exports",
+                        clear_label: "Clear export filter",
+                    )
+                }
                 Toolbar(label: "Export actions") {
                     Button(label: "Export PNG", size: .Sm, variant: .Outline)
                         as part item = trigger {
@@ -742,7 +778,10 @@ export component Gallery(
                     GalleryCollections(hosted_collections: hosted_collections)
                 }
                 _ => {
-                    GalleryWorkspace(selected_render_quality <=>? selected_render_quality)
+                    GalleryWorkspace(
+                        hosted_collections: hosted_collections,
+                        selected_render_quality <=>? selected_render_quality,
+                    )
                 }
             }
         }

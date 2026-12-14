@@ -596,7 +596,8 @@ export component Main() {
             assert!(detail_box.height > 2.0 * 0.8125 * env.viewport.root_font_size);
             assert!(detail_box.y + detail_box.height <= content.y + content.height + 0.25);
         }
-        assert_eq!(row_bounds(&ui, "row"), (47.0, 47.0));
+        let expected = 47.0_f32.max(0.875 * 1.4 * env.viewport.root_font_size + 8.0);
+        assert_eq!(row_bounds(&ui, "row"), (expected, expected));
         assert!(ui.store.set(row_height, 59i64.into()));
         ui.pump_until_settled().unwrap();
         assert_eq!(row_bounds(&ui, "row"), (59.0, 59.0));

@@ -114,11 +114,21 @@ export component Carousel(
             }
             for slide, index in slides key slide.id {
                 if index % per_page == 0 {
+                    let dot_page = floor(index * 1.0 / per_page) + 1.0
+                    let current = clamp(
+                        min(1.0, page_count),
+                        (&carousel.page ?? page) * 1.0,
+                        page_count,
+                    ) == dot_page
                     frame(
                         skin: AppControl(high_contrast: $env.prefers_high_contrast),
-                        a11y_label: f"Page {floor(index * 1.0 / per_page) + 1.0:.0}",
+                        a11y_label: f"Page {dot_page:.0}",
                     ) as export part dot: Skin<Paint> {
-                        text(f"{floor(index * 1.0 / per_page) + 1.0:.0}", selectable: false)
+                        when current { bg: $AppTokens.accent.selection_subtle }
+                        when current && !.focus_visible {
+                            border_color: $AppTokens.accent.selection
+                        }
+                        text(f"{dot_page:.0}", selectable: false)
                     }
                 }
             }
