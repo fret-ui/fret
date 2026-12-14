@@ -234,7 +234,12 @@ impl<A: HostApp> Driver<A> {
         if let Some(window) = live_window(&mut host.windows, id)
             && window.active == Some(surface)
         {
-            window.show(None, &mut host.surfaces, Instant::now());
+            window.show(
+                None,
+                &mut host.surfaces,
+                (&mut host.pointer_lock, id),
+                Instant::now(),
+            );
         }
         self.actions_for_surface(event_loop, id, surface, None, InputResponse::default());
     }
@@ -286,6 +291,7 @@ impl<A: HostApp> Driver<A> {
             return;
         }
         self.session.revoke_window_close(id);
+        self.session.pointer_lock.forget_destroyed_window(id);
         if self.close_popup_at(event_loop, id) {
             return;
         }
@@ -307,10 +313,9 @@ impl<A: HostApp> Driver<A> {
         if let Some(surface) = surface {
             self.recover_dock_window(event_loop, surface, HostError::WindowUnavailable(id));
         } else {
-            let previous = self.session.active_document_context();
-            self.session.retire(event_loop, id);
-            self.sync_popups(event_loop, id);
-            self.publish_document_change(previous);
+            let surfaces = self.session.window_surfaces(id);
+            let close = self.make_close_plan(id, surfaces);
+            self.finish_window_closes(event_loop, vec![close]);
         }
     }
 

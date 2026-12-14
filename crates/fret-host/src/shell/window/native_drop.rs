@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::super::HostSession;
 use super::super::driver::FileDropTarget;
@@ -142,9 +143,19 @@ impl FileHover {
 #[derive(Debug, Default)]
 pub(in crate::session) struct FileDrag {
     hover: Option<(FileOffer, Option<PhysicalPosition<f64>>)>,
-    submitted: VecDeque<(FileOffer, FileDropTarget)>,
+    submitted: VecDeque<SubmittedDrop>,
     hover_changed: bool,
     published_at: Option<[f32; 2]>,
+}
+
+const MAX_SUBMITTED_DROPS: usize = 16;
+const DROP_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug)]
+struct SubmittedDrop {
+    offer: FileOffer,
+    target: FileDropTarget,
+    deadline: Instant,
 }
 
 impl FileDrag {
@@ -185,16 +196,41 @@ impl FileDrag {
         &mut self,
         id: DataTransferId,
         target: Option<FileDropTarget>,
+        now: Instant,
     ) {
         if let (Some((offer, _)), Some(target)) =
             (self.hover.take_if(|(offer, _)| offer.id == id), target)
             && !self
                 .submitted
                 .iter()
-                .any(|(submitted, _)| submitted.id == offer.id && submitted.serial == offer.serial)
+                .any(|drop| drop.offer.id == offer.id && drop.offer.serial == offer.serial)
         {
-            self.submitted.push_back((offer, target));
+            if self.submitted.len() == MAX_SUBMITTED_DROPS {
+                self.submitted.pop_front();
+            }
+            self.submitted.push_back(SubmittedDrop {
+                offer,
+                target,
+                deadline: now + DROP_TIMEOUT,
+            });
         }
+    }
+
+    pub(in crate::session) fn retire_submitted(
+        &mut self,
+        mut retire: impl FnMut(&FileDropTarget) -> bool,
+    ) {
+        self.submitted.retain(|drop| !retire(&drop.target));
+    }
+
+    pub(in crate::session) fn prune_submitted(
+        &mut self,
+        now: Instant,
+        mut live: impl FnMut(&FileDropTarget) -> bool,
+    ) -> Option<Instant> {
+        self.submitted
+            .retain(|drop| now < drop.deadline && live(&drop.target));
+        self.submitted.iter().map(|drop| drop.deadline).min()
     }
 
     fn leave_offer(&mut self, id: DataTransferId) {
@@ -212,11 +248,9 @@ impl FileDrag {
         paths: impl FnOnce() -> std::io::Result<Vec<PathBuf>>,
     ) {
         let matches = |offer: &FileOffer| offer.id == id && offer.serial == serial;
-        if let Some(index) = self.submitted.iter().position(|(offer, _)| matches(offer)) {
-            if let Some((offer, _)) = self.submitted.get_mut(index)
-                && offer.paths.is_none()
-                && !offer.receive(paths)
-            {
+        if let Some(index) = self.submitted.iter().position(|drop| matches(&drop.offer)) {
+            let offer = &mut self.submitted[index].offer;
+            if offer.paths.is_none() && !offer.receive(paths) {
                 self.submitted.remove(index);
             }
         } else if let Some((offer, _)) = &mut self.hover
@@ -241,10 +275,7 @@ impl FileDrag {
     pub(in crate::session) fn pending(&self) -> bool {
         self.published_at.is_some()
             || self.is_hovering()
-            || self
-                .submitted
-                .iter()
-                .any(|(offer, _)| offer.paths.is_some())
+            || self.submitted.iter().any(|drop| drop.offer.paths.is_some())
     }
 
     pub(in crate::session) fn invalidate_hover(&mut self) {
@@ -255,8 +286,8 @@ impl FileDrag {
         let index = self
             .submitted
             .iter()
-            .position(|(offer, _)| offer.paths.is_some())?;
-        let (offer, target) = self.submitted.remove(index)?;
+            .position(|drop| drop.offer.paths.is_some())?;
+        let SubmittedDrop { offer, target, .. } = self.submitted.remove(index)?;
         // Core clears file hover while delivering a drop. Re-publish any newer hover.
         self.invalidate_hover();
         Some((target, offer.paths?.to_vec()))
@@ -312,5 +343,5 @@ pub(super) fn winit_file_drag(
 }
 
 #[cfg(test)]
-#[path = "../../../tests/support/native_files.rs"]
+#[path = "test_support/native_files.rs"]
 mod tests;

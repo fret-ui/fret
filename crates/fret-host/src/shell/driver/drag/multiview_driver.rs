@@ -4,7 +4,7 @@ use winit::event_loop::{ActiveEventLoop, DeviceEvents};
 use super::super::Driver;
 use super::*;
 use crate::session::{
-    HostApp, HostSession, LockOwner,
+    HostApp, HostSession,
     window::{PointerCaptureFallback, native_drop_target, supports_desktop_hit},
 };
 
@@ -97,7 +97,7 @@ impl<A: HostApp> Driver<A> {
             return Some((surface, local));
         }
         let window = &host.windows[&id];
-        if window.lock != LockOwner::None
+        if host.pointer_lock.held_in(id)
             || window.occluded
             || window.popup.is_some()
             || !mapping.contains_logical_point(point)
@@ -459,7 +459,7 @@ impl HostSession {
             let response = drag.cancel(&mut self.surfaces, window_input);
             if let Some(window) = self.windows.get_mut(&id) {
                 if response.as_ref().is_some_and(|response| response.pointer_lock == Some(false)) {
-                    window.pointer_lock(false, true, PointerCaptureFallback::Cancel);
+                    self.pointer_lock.widget(id, window, None, false, true, PointerCaptureFallback::Cancel);
                 }
                 window.extracted = None;
                 window.request_redraw();

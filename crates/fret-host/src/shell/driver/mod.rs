@@ -15,7 +15,7 @@ pub(super) use drag::MouseDrag;
 pub(super) use input::DockScroll;
 pub(super) use input::FileDropTarget;
 
-use std::time::Instant;
+use std::{collections::BTreeMap, time::Instant};
 
 use accesskit_xplat::WindowEvent as AccessEventKind;
 use fret_core::behaviors::KeepLifecycle;
@@ -47,10 +47,12 @@ pub(super) struct Driver<A> {
     pub(super) check_popup_lifetimes: bool,
     pub(super) popup_work_area_check: Option<Instant>,
     pub(super) popup_outside_presses: super::popup::PopupOutsidePresses,
+    pub(super) popup_blurs: Vec<super::PopupOpening>,
     pub(super) window_ids: Vec<HostWindowId>,
     popup_escape: bool,
     dispatch_interrupted_by_redraw: bool,
     pending_raw_releases: Vec<input::PendingRawRelease>,
+    semantic_flushes: BTreeMap<SurfaceId, Option<Instant>>,
     #[cfg(feature = "backend-wgpu")]
     pub(super) gpu_recovery: GpuRecovery,
     #[cfg(feature = "backend-wgpu")]
@@ -109,10 +111,12 @@ impl<A> Driver<A> {
             check_popup_lifetimes: false,
             popup_work_area_check: None,
             popup_outside_presses: Default::default(),
+            popup_blurs: Vec::new(),
             window_ids: Vec::new(),
             popup_escape: false,
             dispatch_interrupted_by_redraw: false,
             pending_raw_releases: Vec::new(),
+            semantic_flushes: BTreeMap::new(),
             #[cfg(feature = "backend-wgpu")]
             gpu_recovery: Default::default(),
             #[cfg(feature = "backend-wgpu")]
@@ -121,7 +125,7 @@ impl<A> Driver<A> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ModalInputLock {
     pub(super) window: HostWindowId,
     pane: Option<SurfaceId>,
@@ -279,6 +283,10 @@ impl HostSession {
         let lock = outer
             .map(|(outer, _)| outer.innermost(candidates(), |id| self.authorized_popup_owner(id)));
         self.modal_lock_window_id = outer.map(|(lock, _)| lock.window);
+        if self.modal_shortcut_lock != lock {
+            self.modal_shortcut_lock = lock;
+            self.cancel_blocked_window_chords(lock);
+        }
         let focus = lock.and_then(|lock| {
             let window = self.windows.get(&lock.window)?;
             Some((lock.window, window.popup.is_some()))
@@ -304,6 +312,26 @@ impl HostSession {
             }
         }
         lock
+    }
+
+    fn cancel_blocked_window_chords(&mut self, lock: Option<ModalInputLock>) {
+        let Some(lock) = lock else {
+            return;
+        };
+        let blocked: Vec<_> = self
+            .windows
+            .iter()
+            .filter_map(|(&id, window)| {
+                (!window.retiring && lock.blocks_target(self, id, window.active))
+                    .then_some(window.active)
+                    .flatten()
+            })
+            .collect();
+        for surface in blocked {
+            if let Some((ui, _)) = self.surfaces.get_mut(&surface) {
+                ui.tree.cancel_key_chord(ui.root);
+            }
+        }
     }
 
     fn modal_blocks_window(&mut self, id: HostWindowId) -> bool {
@@ -791,6 +819,7 @@ impl<A: HostApp> Driver<A> {
             OpenPopup(popup) => self.open_popup(event_loop, popup, NativePopupPolicy::Menu)?,
             OpenPopupWithPolicy { popup, policy } => self.open_popup(event_loop, popup, policy)?,
             ClosePopup(surface) => self.close_popup(event_loop, surface),
+            ClosePopupOpening(opening) => self.close_popup_opening(event_loop, opening),
             Zoom { window: id, factor } => {
                 if let Some(window) = live_window(&mut host.windows, id)
                     && factor.is_finite()
@@ -830,13 +859,16 @@ impl<A: HostApp> Driver<A> {
             }
             #[cfg(feature = "backend-wgpu")]
             ResumeGraphics => host.resume_graphics(&mut self.app)?,
-            Redraw(surface) | FlushSemantics(surface) => {
-                let flush = matches!(command, FlushSemantics(_));
+            Redraw(surface) => {
                 if let Some(id) = host.window_for_surface(surface)
                     && let Some(window) = live_window(&mut host.windows, id)
                 {
-                    window.semantic_flush |= flush;
                     window.request_redraw();
+                }
+            }
+            FlushSemantics(surface) => {
+                if host.window_for_surface(surface).is_some() {
+                    self.semantic_flushes.insert(surface, None);
                 }
             }
             #[cfg(feature = "vello")]
@@ -844,9 +876,14 @@ impl<A: HostApp> Driver<A> {
                 let _ = host.remove_vello_layer(texture);
             }
             SetPointerLock { window: id, owner } => {
+                let blocked =
+                    owner != fret_core::LockOwner::None && host.modal_blocks_target(id, None);
                 let window =
                     live_window(&mut host.windows, id).ok_or(HostError::WindowUnavailable(id))?;
-                if !window.set_lock(owner) {
+                if blocked
+                    || owner != fret_core::LockOwner::None && !window.has_focus()
+                    || !host.pointer_lock.set(id, window, owner)
+                {
                     return Err(HostError::PointerLockRejected(id));
                 }
             }
@@ -1175,7 +1212,13 @@ impl<A: HostApp> Driver<A> {
 
     pub(super) fn suspend(&mut self, event_loop: &dyn ActiveEventLoop, surface: SurfaceId) {
         self.settle_surface_drag(event_loop, surface);
+        self.semantic_flushes.remove(&surface);
         let host = &mut self.session;
+        for window in host.windows.values_mut() {
+            window
+                .files
+                .retire_submitted(|target| target.surface() == surface);
+        }
         let id = host
             .window_for_surface(surface)
             .unwrap_or(HostWindowId::PRIMARY);
@@ -1406,7 +1449,6 @@ impl<A: HostApp> Driver<A> {
                     match event {
                         AccessEventKind::InitialTreeRequested => {
                             dock.a11y.set_active(true);
-                            self.request_dock_redraw();
                         }
                         AccessEventKind::AccessibilityDeactivated => dock.a11y.set_active(false),
                         AccessEventKind::ActionRequested(request) => {
@@ -1573,7 +1615,9 @@ impl<A: HostApp> Driver<A> {
                 match event {
                     AccessEventKind::InitialTreeRequested => {
                         window.set_accessibility_active(true);
-                        window.semantic_flush = true;
+                        if let Some(surface) = window.active {
+                            self.semantic_flushes.insert(surface, None);
+                        }
                     }
                     AccessEventKind::AccessibilityDeactivated => {
                         window.set_accessibility_active(false)
@@ -1688,7 +1732,7 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/support/native_shutdown.rs"]
+#[path = "test_support/native_shutdown.rs"]
 pub(in crate::session) mod native_shutdown;
 
 #[cfg(test)]

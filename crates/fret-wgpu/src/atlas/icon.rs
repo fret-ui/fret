@@ -8,7 +8,7 @@ use crate::renderer::RenderError;
 const MAX_EMPTY_ICONS: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct IconRasterSource {
+pub(crate) struct AtlasRasterSource {
     pub draw_list: DrawListCacheKey,
     pub logical_size: (f32, f32),
     pub scale: f32,
@@ -21,7 +21,7 @@ pub(crate) struct IconRasterCursor {
     visited: usize,
     start: usize,
     next: Option<usize>,
-    source: Option<(IconRasterSource, u32, u64)>,
+    source: Option<(AtlasRasterSource, u32, u64)>,
     resolved_prefix: usize,
     first_unresolved: Option<usize>,
 }
@@ -31,7 +31,7 @@ impl GlyphAtlas {
         &self,
         device: &wgpu::Device,
         cursor: &mut IconRasterCursor,
-        source: Option<IconRasterSource>,
+        source: Option<AtlasRasterSource>,
     ) {
         let source = source.map(|source| {
             (

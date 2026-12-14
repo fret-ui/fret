@@ -10,7 +10,7 @@ use super::{HostApp, HostError, HostedSurface};
 use crate::SurfaceId;
 
 #[cfg(test)]
-#[path = "../../tests/support/mixed_mounts.rs"]
+#[path = "test_support/mixed_mounts.rs"]
 mod tests;
 
 impl HostedSurface {

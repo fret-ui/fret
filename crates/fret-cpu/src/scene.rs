@@ -30,7 +30,7 @@ pub(crate) struct Scene {
     pub layers: Vec<Layer>,
     clips: Vec<Clip>,
     transforms: Vec<Option<Space>>,
-    clip_stack: Vec<usize>,
+    clip_stack: Vec<(usize, Option<usize>)>,
     layer_stack: Vec<usize>,
 }
 
@@ -46,6 +46,7 @@ pub(crate) struct Draw {
     pub command: usize,
     pub space: Space,
     pub clip: Option<usize>,
+    pub ring_clip: Option<usize>,
     pub bounds: PixelRect,
     pub masks: Range<usize>,
     pub ring_visible: bool,
@@ -99,7 +100,10 @@ impl Scene {
         for (index, command) in setup.list.commands().iter().enumerate() {
             validate_paint(setup.list, command)?;
             let space = self.transforms.last().copied().flatten();
-            let clip = self.clip_stack.last().copied();
+            let (clip, ring_clip) = self
+                .clip_stack
+                .last()
+                .map_or((None, None), |&(clip, ring)| (Some(clip), ring));
             let clip_bounds = clip.map_or(setup.extent, |id| self.clips[id].bounds);
             let parent = self.layer_stack.last().copied();
             let visible = parent.is_none_or(|id| self.layers[id].active);
@@ -140,34 +144,50 @@ impl Scene {
                         .list
                         .resolve_clip(shape, snap)
                         .ok_or(CpuRenderError::InvalidDrawList)?;
-                    let surface_bounds = space
-                        .filter(|_| !contour.is_empty())
-                        .and_then(|space| {
-                            let parent = clip.map_or(surface, |id| self.clips[id].surface_bounds);
-                            if contour.axes == [false; 2] {
-                                return Some(parent);
-                            }
-                            let mut bounds = contour.coarse_bounds(space.world);
-                            if contour.polygon().is_some()
-                                || contour.radii != [0.0; 4]
-                                || snap.is_none()
-                            {
-                                // Shaped clips include their AA fringe in the coarse bounds.
-                                bounds = bounds.outset(Default::default(), setup.scale.recip());
-                            }
-                            parent.intersection(bounds)
-                        })
-                        .unwrap_or_default();
-                    let bounds = PixelRect::cover(surface_bounds, clip_bounds, setup.scale, 0.0);
-                    self.clip_stack.push(self.clips.len());
-                    self.clips.push(Clip {
-                        shape,
-                        space,
-                        snap,
-                        parent: clip,
-                        surface_bounds,
-                        bounds,
-                    });
+                    let make_clip = |parent: Option<usize>| {
+                        let parent_surface =
+                            parent.map_or(surface, |id| self.clips[id].surface_bounds);
+                        let parent_pixels = parent.map_or(setup.extent, |id| self.clips[id].bounds);
+                        let surface_bounds = space
+                            .filter(|_| !contour.is_empty())
+                            .and_then(|space| {
+                                if contour.axes == [false; 2] {
+                                    return Some(parent_surface);
+                                }
+                                let mut bounds = contour.coarse_bounds(space.world);
+                                if !contour.hard
+                                    && (contour.polygon().is_some()
+                                        || contour.radii != [0.0; 4]
+                                        || snap.is_none())
+                                {
+                                    // Shaped clips include their AA fringe in the coarse bounds.
+                                    bounds = bounds.outset(Default::default(), setup.scale.recip());
+                                }
+                                parent_surface.intersection(bounds)
+                            })
+                            .unwrap_or_default();
+                        let bounds =
+                            PixelRect::cover(surface_bounds, parent_pixels, setup.scale, 0.0);
+                        Clip {
+                            shape,
+                            space,
+                            snap,
+                            parent,
+                            surface_bounds,
+                            bounds,
+                        }
+                    };
+                    let full = make_clip(clip);
+                    let hard = contour.hard.then(|| make_clip(ring_clip));
+                    let id = self.clips.len();
+                    self.clips.push(full);
+                    let ring_clip = if let Some(hard) = hard {
+                        self.clips.push(hard);
+                        Some(id + 1)
+                    } else {
+                        ring_clip
+                    };
+                    self.clip_stack.push((id, ring_clip));
                 }
                 DrawCmd::PopClip => {
                     if depths[0] <= layer_depths[0] {
@@ -240,6 +260,7 @@ impl Scene {
                                 command: index,
                                 space,
                                 clip,
+                                ring_clip,
                                 bounds: clip_bounds,
                                 masks: 0..0,
                                 ring_visible: false,
@@ -298,7 +319,8 @@ impl Scene {
                 draw.space.bounds(
                     quad.bounds(),
                     if draw.ring_visible {
-                        setup.extent
+                        draw.ring_clip
+                            .map_or(setup.extent, |id| self.clips[id].bounds)
                     } else {
                         draw.bounds
                     },
@@ -307,12 +329,26 @@ impl Scene {
                 )
             }
             DrawCmd::Sprite {
-                bounds, texture, ..
+                bounds,
+                texture,
+                paint,
+                ..
             }
             | DrawCmd::ExternalTexture {
-                bounds, texture, ..
+                bounds,
+                texture,
+                paint,
+                ..
             } => {
-                let bounds = draw_bounds(snapped(bounds), 0.0);
+                let corners = paint
+                    .and_then(|id| setup.list.texture_paint(id))
+                    .map_or_else(Default::default, |paint| paint.corners);
+                let pad = if draw.space.antialias_texture_edges(corners) {
+                    1.0
+                } else {
+                    0.0
+                };
+                let bounds = draw_bounds(snapped(bounds), pad);
                 if !setup.textures.contains_key(&texture) {
                     stats.missing_textures += usize::from(setup.intersects(bounds));
                     return;

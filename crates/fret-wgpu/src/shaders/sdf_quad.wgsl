@@ -19,11 +19,11 @@ struct GradientPayload {
 fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> FretVertex {
     let word = instance * 4u;
     let refs = fret_instances[word + 3u];
-    if refs.w != 0u {
-        return scroll_vertex(vertex, word, refs);
-    }
     let style = fret_float_word(word + 2u);
     let flags = bitcast<u32>(style.y);
+    if refs.w != 0u && (flags & RING_FLAG) == 0u {
+        return scroll_vertex(vertex, word, refs);
+    }
     var pad = style.w;
     if (flags & OUTSET_AA_FLAG) != 0u {
         pad += 1.5 / max(fret_globals.scale_factor, 0.00001);
@@ -380,6 +380,7 @@ struct QuadFragment {
     p: vec2<f32>,
     pixel_to_local: mat2x2<f32>,
     clip: f32,
+    ring_clip: f32,
     simple_scroll: bool,
 }
 
@@ -389,7 +390,8 @@ fn quad_fragment(input: FretVertex) -> QuadFragment {
     let style = fret_float_word(word + 2u);
     let refs = fret_instances[word + 3u];
     var simple_scroll = false;
-    if refs.w != 0u {
+    let has_ring = (bitcast<u32>(style.y) & RING_FLAG) != 0u;
+    if refs.w != 0u && !has_ring {
         let offset = fret_float_word(fret_aux_record(refs.w));
         bounds = scroll_bounds(word, offset);
         simple_scroll = refs.y == 0u && all(offset == vec4<f32>(0.0));
@@ -400,7 +402,8 @@ fn quad_fragment(input: FretVertex) -> QuadFragment {
     // Taking them on the smooth coordinates keeps both sides of a thin quad from cancelling.
     let pixel_to_local = mat2x2<f32>(dpdx(p), dpdy(p));
     let clip = fret_clip_coverage(input, refs.x);
-    return QuadFragment(style, refs, size, p, pixel_to_local, clip, simple_scroll);
+    let ring_clip = fret_clip_coverage(input, select(0u, refs.w, has_ring));
+    return QuadFragment(style, refs, size, p, pixel_to_local, clip, ring_clip, simple_scroll);
 }
 
 fn border_side(p: vec2<f32>, half_size: vec2<f32>, widths: vec4<f32>) -> u32 {
@@ -497,12 +500,12 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
             let pixel = max(length(pixel_to_local[0]), length(pixel_to_local[1]));
             dash = dash_coverage(p, size, radii, widths, pixel, aa);
         }
-        if has_ring && !fret_outside_clip(input, fret_viewport_clip()) {
+        if has_ring && quad.ring_clip > 0.0 {
             let offset = bitcast<f32>(header.y);
             let width = bitcast<f32>(header.x);
             let far_edge = ring_coverage(sdf_coverage(distance - (offset + width), aa));
             let near_edge = ring_coverage(sdf_coverage(distance - offset, aa));
-            let ring_color = fret_float_word(base);
+            let ring_color = fret_float_word(base) * quad.ring_clip;
             ring = ring_color * (far_edge - near_edge);
             // Subtract the ring's overlap with each contour before partitioning into
             // fill and border bands. Coincident AA edges share the same samples.

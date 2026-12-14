@@ -812,32 +812,109 @@ fn empty_glyph_variants_reuse_recent_misses_without_growing_the_atlas() {
     let mut batch = DrawList::new();
     // Both lists resolve local font ID zero to the same immutable database.
     batch.set_font_scope(fret_render::FontScope::new(list.font_scope().namespace, 0));
-    let spaces: Vec<_> = (512..=768)
+    let spaces: Vec<_> = (512..1535)
         .map(|size_px_q4| {
             space.key.size_px_q4 = size_px_q4;
             space
         })
         .collect();
     batch.push_glyph_run(&spaces, Color::WHITE);
+    for (rasters, deferred) in [(384, 639), (384, 255), (255, 0)] {
+        let stats = renderer
+            .prepare_with_resolver(&mut state, &queue, &batch, TARGET, SURFACE, &resolve)
+            .unwrap();
+        assert_eq!((stats.glyph_instances, stats.atlas_upload_bytes), (0, 0));
+        assert_eq!(
+            (stats.atlas_rasterizations, stats.deferred_glyph_rasters),
+            (rasters, deferred)
+        );
+    }
+    assert_eq!(renderer.glyph_atlas_page_count(), 0);
+    renderer
+        .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+        .unwrap();
+    space.key.size_px_q4 = 1535;
+    batch.clear();
+    batch.push_glyph_run(&[space], Color::WHITE);
     let stats = renderer
         .prepare_with_resolver(&mut state, &queue, &batch, TARGET, SURFACE, &resolve)
         .unwrap();
-    assert_eq!((stats.glyph_instances, stats.atlas_upload_bytes), (0, 0));
     assert_eq!(
         (stats.atlas_rasterizations, stats.deferred_glyph_rasters),
-        (257, 0)
+        (1, 0)
     );
-    assert_eq!(renderer.glyph_atlas_page_count(), 0);
-    list.glyphs_mut()[0].key.size_px_q4 = 256;
     assert!(matches!(
         renderer.prepare(&mut state, &queue, &list, TARGET, SURFACE),
         Err(RenderError::MissingFont(0))
     ));
-    list.clear();
-    list.push_glyph_run(&[space], Color::WHITE);
-    renderer
-        .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+    for size_px_q4 in [512, 1534, 1535] {
+        list.glyphs_mut()[0].key.size_px_q4 = size_px_q4;
+        let stats = renderer
+            .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+            .unwrap();
+        assert_eq!(
+            (stats.atlas_rasterizations, stats.atlas_upload_bytes),
+            (0, 0)
+        );
+    }
+}
+
+#[test]
+fn a_visible_glyph_behind_more_empty_variants_than_the_fifo_holds_converges() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let font = font_test_data::AHEM;
+    let mut space = positioned_glyph(font, ' ', 16, 8.0, 24.0);
+    let mut glyphs: Vec<_> = (512..1664)
+        .map(|size_px_q4| {
+            space.key.size_px_q4 = size_px_q4;
+            space
+        })
+        .collect();
+    glyphs.push(positioned_glyph(font, 'A', 16, 8.0, 24.0));
+    let mut list = DrawList::new();
+    list.push_glyph_run(&glyphs, Color::WHITE);
+    let resolve = font_resolver(|_| Some(regular_font(font)));
+    let first = renderer
+        .prepare_with_resolver(&mut state, &queue, &list, TARGET, SURFACE, &resolve)
         .unwrap();
+    assert_eq!(
+        (first.atlas_rasterizations, first.glyph_instances),
+        (384, 0)
+    );
+    assert!(first.deferred_glyph_rasters > 0);
+    for _ in 0..2 {
+        let stats = renderer
+            .prepare_with_resolver(&mut state, &queue, &list, TARGET, SURFACE, &resolve)
+            .unwrap();
+        assert_eq!(
+            (stats.atlas_rasterizations, stats.glyph_instances),
+            (384, 0)
+        );
+        assert!(stats.deferred_glyph_rasters > 0);
+    }
+    let last = renderer
+        .prepare_with_resolver(&mut state, &queue, &list, TARGET, SURFACE, &resolve)
+        .unwrap();
+    assert_eq!(
+        (
+            last.atlas_rasterizations,
+            last.glyph_instances,
+            last.deferred_glyph_rasters
+        ),
+        (1, 1, 0)
+    );
+    assert!(!state.has_deferred_glyphs());
+    let pixels = render_pixels(
+        &device,
+        &queue,
+        &renderer,
+        &state,
+        [projection()],
+        (TARGET, None),
+    );
+    assert!(pixels.iter().any(|pixel| pixel[3] > 0));
 }
 
 #[test]

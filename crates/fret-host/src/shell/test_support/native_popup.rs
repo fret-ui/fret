@@ -1017,13 +1017,9 @@ fn unavailable_global_origin_opens_an_anchored_owner_layer_without_a_window() {
         repeat: false,
     };
     let outside = |phase: PointerPhase| phase.at(PointerId::Mouse, [300.0, 200.0]);
-    for (index, dismiss) in [
-        escape(),
-        outside(PointerPhase::Up(PointerButton::Primary)),
-        InputEvent::WindowFocus(false),
-    ]
-    .into_iter()
-    .enumerate()
+    for (index, dismiss) in [escape(), outside(PointerPhase::Up(PointerButton::Primary))]
+        .into_iter()
+        .enumerate()
     {
         let _ = state
             .0
@@ -1107,9 +1103,10 @@ fn unavailable_global_origin_opens_an_anchored_owner_layer_without_a_window() {
     }
     assert!(intercepted && ui.tree.window_has_focus(root));
     assert!(popups.contains(ui, request.surface));
-    assert!(!popups.sync_owner(Some(ui), true, None));
-    assert!(!popups.sync_owner(Some(ui), true, Some(true)));
-    assert!(popups.sync_owner(Some(ui), true, Some(false)));
+    let opening = ui.tree.opening_id(fallback_root).unwrap();
+    assert!(!popups.sync_owner(Some(ui), true));
+    assert!(!popups.dismiss_blur(ui, request.surface, opening, true));
+    assert!(popups.dismiss_blur(ui, request.surface, opening, false));
     assert!(!popups.contains(ui, request.surface));
     assert_eq!(ui.tree.layer_surface(fallback_root), None);
     assert_eq!(ui.tree.focused(), Some(anchor));
@@ -1129,9 +1126,10 @@ fn unavailable_global_origin_opens_an_anchored_owner_layer_without_a_window() {
         let _ = ui.tree.dispatch(root, event, Default::default());
         assert!(popups.contains(ui, request.surface));
     }
-    assert!(!popups.sync_owner(Some(ui), true, Some(false)));
+    let opening = ui.tree.opening_id(fallback_root).unwrap();
+    assert!(!popups.dismiss_blur(ui, request.surface, opening, false));
     assert!(popups.contains(ui, request.surface));
-    assert!(popups.sync_owner(Some(ui), false, None));
+    assert!(popups.sync_owner(Some(ui), false));
     assert!(!popups.contains(ui, request.surface));
     assert_eq!(window_creations, 0);
 }
@@ -1254,7 +1252,8 @@ impl super::Driver<()> {
         proxy: &crate::session::HostEventProxy,
     ) {
         use crate::session::{
-            ActiveDocumentPane, FrameRequests, HostCommand, SharedCpuContext, driver::Driver,
+            ActiveDocumentPane, FrameRequests, HostCommand, HostEvent, HostEventProxy,
+            PopupOpening, SharedCpuContext, driver::Driver,
         };
         use winit::event::{ButtonSource, ElementState, MouseButton, WindowEvent};
 
@@ -1274,8 +1273,13 @@ impl super::Driver<()> {
             before_popup_frames: i64,
             owner_clicks: usize,
             restorable: Option<(SurfaceId, HostedSurface)>,
+            openings: Vec<(SurfaceId, PopupOpening)>,
         }
         impl HostApp for App {
+            fn on_popup_opened(&mut self, surface: SurfaceId, opening: PopupOpening) {
+                self.openings.push((surface, opening));
+            }
+
             fn flush_surface_mounts(
                 &mut self,
                 id: SurfaceId,
@@ -1401,6 +1405,7 @@ impl super::Driver<()> {
             .window_for_surface(POPUP)
             .expect("native popup window");
         assert_ne!(popup, PRIMARY);
+        assert!(matches!(driver.app.openings.as_slice(), [(POPUP, _)]));
         let native = driver.session.windows[&popup].window.id();
         assert_eq!(driver.session.windows[&popup].pending, Some(POPUP));
 
@@ -1516,6 +1521,68 @@ impl super::Driver<()> {
         );
         let ui = &driver.session.surfaces[&SurfaceId::ROOT].0;
         assert_eq!(ui.tree.layer_surface(fallback), Some(ui.root));
+
+        let surface = unavailable_geometry.surface;
+        let (opened_surface, first) = *driver.app.openings.last().unwrap();
+        assert_eq!(opened_surface, surface);
+        let (commands, receiver) = HostEventProxy::channel(events.create_proxy());
+        driver.session.events = Some(receiver);
+        let proxy_command = |driver: &mut Driver<App>, command| {
+            use winit::application::ApplicationHandler;
+            commands
+                .send_event(HostEvent::Commands(vec![command]))
+                .unwrap();
+            driver.proxy_wake_up(events);
+            driver.session.events.as_mut().unwrap().finish_tick();
+        };
+        let ui = driver.session.surface_mut(SurfaceId::ROOT).unwrap();
+        ui.tree.set_exit_transition(fallback, true);
+        proxy_command(&mut driver, HostCommand::ClosePopupOpening(first));
+        assert!(
+            driver.session.surfaces[&SurfaceId::ROOT]
+                .0
+                .tree
+                .opening_id(fallback)
+                .is_none()
+        );
+        driver.app.restorable = Some((surface, box_surface(90.0, 32.0, Color::BLACK)));
+        driver.native_test_command(events, HostCommand::OpenPopup(unavailable_geometry));
+        let (opened_surface, second) = *driver.app.openings.last().unwrap();
+        assert_eq!(opened_surface, surface);
+        assert_ne!(second, first);
+        proxy_command(&mut driver, HostCommand::ClosePopupOpening(first));
+        assert_eq!(driver.session.popup_opening(surface), Some(second));
+
+        driver.capture_popup_blurs(PRIMARY, false);
+        driver.native_test_command(events, HostCommand::ClosePopup(surface));
+        driver.app.restorable = Some((surface, box_surface(90.0, 32.0, Color::BLACK)));
+        driver.native_test_command(events, HostCommand::OpenPopup(unavailable_geometry));
+        let third = driver.session.popup_opening(surface).unwrap();
+        assert_ne!(third, second);
+        driver
+            .session
+            .windows
+            .get_mut(&PRIMARY)
+            .unwrap()
+            .set_focused(false);
+        driver.dismiss_inactive_popups(events);
+        assert_eq!(driver.session.popup_opening(surface), Some(third));
+        assert!(
+            driver.session.surfaces[&SurfaceId::ROOT]
+                .0
+                .tree
+                .opening_id(fallback)
+                .is_some()
+        );
+        let (_, third) = *driver.app.openings.last().unwrap();
+        proxy_command(&mut driver, HostCommand::ClosePopupOpening(third));
+        assert!(
+            driver.session.surfaces[&SurfaceId::ROOT]
+                .0
+                .tree
+                .opening_id(fallback)
+                .is_none()
+        );
     }
 }
 

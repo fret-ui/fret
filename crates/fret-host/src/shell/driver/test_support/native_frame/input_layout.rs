@@ -352,12 +352,8 @@ fn property_row_aligns_a_mixed_font_label_and_numeric_editor() {
     let field = tree.find_by_key(mount.root(), "field").unwrap();
     let mut text = TextLayoutCache::new();
     assert!(text.register_font_bytes(ttf_noto_sans::REGULAR) > 0);
-    assert!(
-        text.register_font_bytes(include_bytes!(
-            "../../../../../kits/fret-test/tests/fixtures/FiraMono-subset.ttf"
-        )) > 0
-    );
-    for (id, family, size) in [(label, "Noto Sans", 15), (field, "Fira Mono", 20)] {
+    assert!(text.register_font_bytes(font_test_data::AHEM) > 0);
+    for (id, family, size) in [(label, "Noto Sans", 15), (field, "Ahem", 20)] {
         let mut node = tree.node_mut(id).unwrap();
         assert!(node.apply_property("align-self", &UiValue::Str("baseline".into())));
         assert!(node.apply_property("font-family", &UiValue::Str(family.into())));

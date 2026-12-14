@@ -270,7 +270,7 @@ impl<'a> VelloPrepass<'a> {
         let view_changed = reused_target.is_none();
         let renderer = &mut *self.renderer;
         let raster = renderer.conversion.raster_view(&renderer.device, backing);
-        let target = reused_target.unwrap_or_else(|| {
+        let mut target = reused_target.unwrap_or_else(|| {
             renderer
                 .conversion
                 .layer_target(&renderer.device, backing, options, &raster)
@@ -327,6 +327,12 @@ impl<'a> VelloPrepass<'a> {
             // Record every write to a committed view, even if a subsequent update
             // replaces or evicts this candidate before submission.
             self.in_place_writes.insert(id);
+        }
+        if view_changed
+            && self.in_place_writes.contains(&id)
+            && let Some(committed) = renderer.external_texture(id)
+        {
+            target.texture.coalesce_replaced_producer_write(committed);
         }
         self.pending.insert(
             id,
@@ -426,9 +432,16 @@ impl<'a> VelloPrepass<'a> {
         if let Some(backend) = self.renderer.backend.as_mut().filter(|_| self.used_backend) {
             backend.needs_reset = false;
         }
-        self.in_place_writes.clear();
+        for id in self.in_place_writes.drain() {
+            // A prepared pass can still lease the written view after this batch
+            // replaces or removes its registration.
+            if let Some(layer) = self.renderer.layers.get(&id) {
+                layer.target.texture.publish_producer_write();
+            }
+        }
         for (id, layer) in self.pending.drain() {
-            if let Some(layer) = layer {
+            if let Some(mut layer) = layer {
+                layer.target.texture.clear_replaced_producer_write();
                 self.renderer.layers.insert(id, layer);
             } else {
                 self.renderer.layers.remove(&id);
@@ -450,6 +463,7 @@ impl Drop for VelloPrepass<'_> {
         for id in self.in_place_writes.drain() {
             if let Some(layer) = self.renderer.layers.get_mut(&id) {
                 layer.revision = None;
+                layer.target.texture.publish_producer_write();
             }
         }
         self.pending.clear();

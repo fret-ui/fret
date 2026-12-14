@@ -1,6 +1,305 @@
 use super::*;
 
 #[test]
+fn empty_preedit_fence_cannot_end_a_replacement_editor_composition() {
+    use fret_core::{FocusMode, NodeKind, NodeStyle};
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let [first, replacement] = ["first", "replacement"].map(|label| {
+        let editor = tree
+            .spawn_child(
+                root,
+                NodeKind::Text(label.into()),
+                NodeStyle::default().with(|style| style.focus_mode = FocusMode::All),
+            )
+            .unwrap();
+        tree.set_text_input(editor, Some(Default::default()));
+        editor
+    });
+    let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+    let mut clear = InputEvent::ImePreedit {
+        text: Default::default(),
+        selection_utf16: None,
+    };
+    let stamp = InputStamp::Unstamped;
+    assert!(ui.tree.set_focus_in(root, first));
+    let fence = InputFence::capture(&ui, &clear, stamp).unwrap();
+    assert!(degrade_for_cleanup(&mut clear, stamp));
+    assert!(fence.matches_tree(&ui, &clear, stamp));
+
+    assert!(ui.tree.set_focus_in(root, replacement));
+    dispatch_stamped_input(
+        &mut ui,
+        &InputEvent::ImePreedit {
+            text: "draft".into(),
+            selection_utf16: None,
+        },
+        InputOrigin::Real,
+        stamp,
+        |_| None,
+    );
+    let marked = ui.tree.marked_range_utf16(replacement).unwrap();
+    assert!(!fence.matches_tree(&ui, &clear, stamp));
+    assert_eq!(ui.tree.marked_range_utf16(replacement), Some(marked));
+}
+
+#[cfg(feature = "backend-cpu")]
+impl Driver<()> {
+    pub(in crate::session) fn native_input_cleanup_fence(
+        events: &dyn ActiveEventLoop,
+        proxy: &crate::session::HostEventProxy,
+    ) {
+        use crate::session::{UiSurfaceRuntime, driver::publication_fixture::queue_edit};
+        use fret_core::layout::Length;
+        use fret_core::{
+            ActionId, EditMode, EditPhase, KeyCode, KeyStroke, NodeKind, NodeStyle,
+            PhysicalSequenceId,
+        };
+
+        #[derive(Default)]
+        struct App {
+            fail: bool,
+            replacements: Option<NodeId>,
+            interceptions: usize,
+            errors: usize,
+            clicks: usize,
+        }
+        impl HostApp for App {
+            fn flush_surface_mounts(
+                &mut self,
+                _: SurfaceId,
+                _: &mut UiSurfaceRuntime<'_>,
+            ) -> Result<(), fret_data::BlueprintError> {
+                if self.fail {
+                    return Err(fret_data::BlueprintError::new(
+                        Default::default(),
+                        "input mount failure",
+                    ));
+                }
+                Ok(())
+            }
+            fn intercept_input(
+                &mut self,
+                _: SurfaceId,
+                ui: &mut HostedSurface,
+                _: &InputEvent,
+            ) -> bool {
+                self.interceptions += 1;
+                if let Some(node) = self.replacements.take() {
+                    assert!(ui.tree.set_focus_in(ui.root, node));
+                    dispatch_stamped_input(
+                        ui,
+                        &InputEvent::ImePreedit {
+                            text: "new marked text".into(),
+                            selection_utf16: None,
+                        },
+                        InputOrigin::Real,
+                        InputStamp::Unstamped,
+                        |_| None,
+                    );
+                }
+                false
+            }
+            fn on_error(&mut self, _: HostWindowId, _: &str) {
+                self.errors += 1;
+            }
+            fn unhandled_action(&mut self, _: SurfaceId, action: fret_core::UiAction) {
+                self.clicks += usize::from(matches!(
+                    action,
+                    fret_core::UiAction::Trigger {
+                        action: ActionId(7),
+                        ..
+                    }
+                ));
+            }
+        }
+
+        let id = HostWindowId::PRIMARY;
+        let surface = SurfaceId::ROOT;
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Percent(100.0);
+                style.height = Length::Percent(100.0);
+            }),
+        );
+        tree.set_click_action(root, Some(ActionId(7)));
+        let editors = ["first", "replacement"].map(|label| {
+            let editor = tree
+                .spawn_child(
+                    root,
+                    NodeKind::Text(label.into()),
+                    NodeStyle::default().with(|style| style.focus_mode = fret_core::FocusMode::All),
+                )
+                .unwrap();
+            tree.set_text_input(editor, Some(Default::default()));
+            editor
+        });
+        let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+        let path = ui.store.path("value");
+        assert!(ui.store.set(path, 0.into()));
+        let session = Driver::<App>::native_test_session(ui);
+        let mut driver = Driver::open_native_test_window(session, App::default(), events, proxy);
+        driver.native_test_event(events, id, WindowEvent::RedrawRequested);
+        driver.native_test_event(events, id, WindowEvent::Focused(true));
+
+        for (index, pending) in [false, true].into_iter().enumerate() {
+            let point = [150.0, 70.0];
+            let press = PhysicalPress {
+                sequence: PhysicalSequenceId(index as u64 + 1),
+                device: InputDeviceId::DEFAULT,
+                pointer: PointerId::Mouse,
+                button: PointerButton::Primary,
+            };
+            let stamp = InputStamp::for_press(Some(press));
+            let down = InputEvent::PointerDown {
+                id: press.pointer,
+                point,
+                button: press.button,
+            };
+            let up = InputEvent::PointerUp {
+                id: press.pointer,
+                point,
+                button: press.button,
+            };
+            driver.dispatch_to(events, id, None, down.clone().into(), stamp);
+            assert!(
+                driver.session.surfaces[&surface]
+                    .0
+                    .tree
+                    .pointer_capture_for_device(press.device, press.pointer)
+                    .is_some()
+            );
+            if pending {
+                queue_edit(
+                    &mut driver.session.surfaces.get_mut(&surface).unwrap().0,
+                    root,
+                    path,
+                    1.into(),
+                );
+            }
+            let interceptions = driver.app.interceptions;
+            let errors = driver.app.errors;
+            driver.app.fail = true;
+            let response = driver.dispatch_to(events, id, None, up.clone().into(), stamp);
+            assert!(response.suppressed && response.consumed);
+            assert_eq!(driver.app.errors, errors + 1);
+            assert_eq!(driver.app.interceptions, interceptions);
+            assert!(
+                driver.session.surfaces[&surface]
+                    .0
+                    .tree
+                    .pointer_capture_for_device(press.device, press.pointer)
+                    .is_none()
+            );
+
+            driver.app.fail = false;
+            driver.actions_for_surface(events, id, surface, None, InputResponse::default());
+            let newer = PhysicalPress {
+                sequence: PhysicalSequenceId(10 + index as u64),
+                ..press
+            };
+            let replacement = InputStamp::for_press(Some(newer));
+            driver.dispatch_to(events, id, None, down.into(), replacement);
+            driver.app.fail = true;
+            let replay = driver.dispatch_to(events, id, None, up.into(), stamp);
+            assert!(replay.suppressed && !replay.consumed);
+            assert!(
+                driver.session.surfaces[&surface]
+                    .0
+                    .tree
+                    .pointer_capture_for_device(press.device, press.pointer)
+                    .is_some()
+            );
+            driver.app.fail = false;
+            driver.dispatch_to(
+                events,
+                id,
+                None,
+                InputEvent::PointerCancel { id: press.pointer }.into(),
+                replacement,
+            );
+        }
+        assert_eq!(driver.app.clicks, 0);
+
+        let ui = &mut driver.session.surfaces.get_mut(&surface).unwrap().0;
+        ui.tree.emit_path_edit(
+            root,
+            path,
+            EditMode::RelativeDelta(0.0),
+            EditPhase::Begin,
+            fret_core::ChangeSource::Mouse,
+        );
+        assert!(
+            !driver
+                .actions_for_surface(events, id, surface, None, InputResponse::default())
+                .suppressed
+        );
+        assert!(
+            !driver.session.surfaces[&surface]
+                .0
+                .delivered_edits
+                .is_empty()
+        );
+        driver.app.fail = true;
+        let interceptions = driver.app.interceptions;
+        let response = driver.dispatch(
+            events,
+            id,
+            InputEvent::KeyDown {
+                stroke: KeyStroke {
+                    key: KeyCode::Escape,
+                    physical_key: None,
+                    modifiers: Default::default(),
+                },
+                repeat: false,
+            },
+        );
+        assert!(response.suppressed);
+        assert_eq!(driver.app.interceptions, interceptions);
+        assert!(
+            driver.session.surfaces[&surface]
+                .0
+                .delivered_edits
+                .is_empty()
+        );
+
+        driver.app.fail = false;
+        let ui = &mut driver.session.surfaces.get_mut(&surface).unwrap().0;
+        assert!(ui.tree.set_focus_in(root, editors[0]));
+        driver.app.replacements = Some(editors[1]);
+        let clear = InputEvent::ImePreedit {
+            text: Default::default(),
+            selection_utf16: None,
+        };
+        let interceptions = driver.app.interceptions;
+        let errors = driver.app.errors;
+        assert!(driver.dispatch(events, id, clear.clone()).suppressed);
+        assert_eq!(driver.app.interceptions, interceptions + 1);
+        assert_eq!(driver.app.errors, errors);
+        assert!(
+            driver.session.surfaces[&surface]
+                .0
+                .tree
+                .marked_range_utf16(editors[1])
+                .is_some()
+        );
+        driver.app.fail = true;
+        assert!(driver.dispatch(events, id, clear).suppressed);
+        assert_eq!(driver.app.interceptions, interceptions + 1);
+        assert!(
+            driver.session.surfaces[&surface]
+                .0
+                .tree
+                .marked_range_utf16(editors[1])
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn blocked_native_popup_touch_end_cancels_its_original_capture() {
     use super::super::ModalInputLock;
     use crate::session::input::TouchPositions;
@@ -893,11 +1192,11 @@ fn locked_relative_burst_coalesces_without_counting_absolute_cursor_events() {
     let owner = LockOwner::FretWidget;
     for index in 1..=10 {
         let step = f64::from(index);
-        batch.push(id, InputDeviceId(1), owner, [1.25, -2.5]);
-        batch.cursor_moved(
+        batch.push_with_generation(id, InputDeviceId(1), (owner, 1), [1.25, -2.5]);
+        batch.cursor_moved_with_generation(
             id,
             InputDeviceId(1),
-            owner,
+            (owner, 1),
             &mut cursor,
             PhysicalPosition::new(25.0 * step, 12.5 * step),
         );
@@ -1081,4 +1380,104 @@ fn changing_dpi_retires_mouse_and_touch_captures_before_the_scaled_tail() {
             ..
         }
     ));
+}
+
+#[cfg(feature = "backend-cpu")]
+impl Driver<()> {
+    pub(in crate::session) fn native_interleaved_pointer_lock_releases(
+        events: &dyn ActiveEventLoop,
+        proxy: &crate::session::HostEventProxy,
+    ) {
+        use fret_core::layout::Length;
+        use fret_core::{NodeKind, NodeStyle, PhysicalSequenceId, input::PointerCapture};
+
+        let id = HostWindowId::PRIMARY;
+        for order in [[0, 1], [1, 0]] {
+            let mut tree = UiTree::new();
+            let root = tree.spawn(
+                NodeKind::Box,
+                NodeStyle::default().with(|style| {
+                    style.width = Length::Px(100.0);
+                    style.height = Length::Px(100.0);
+                }),
+            );
+            let ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+            let session = Self::native_test_session(ui);
+            let mut driver = Self::open_native_test_window(session, (), events, proxy);
+            driver.native_test_event(events, id, WindowEvent::RedrawRequested);
+            let presses = [1, 2].map(|n| PhysicalPress {
+                device: InputDeviceId(n),
+                pointer: PointerId::Mouse,
+                button: PointerButton::Primary,
+                sequence: PhysicalSequenceId(n),
+            });
+            let point = [24.0; 2];
+            for (index, press) in presses.into_iter().enumerate() {
+                let stamp = InputStamp::for_press(Some(press));
+                driver.dispatch_to(
+                    events,
+                    id,
+                    None,
+                    Mouse::Down(press.button).at(press.pointer, point).into(),
+                    stamp,
+                );
+                let ui = driver.session.surface_mut(SurfaceId::ROOT).unwrap();
+                assert!(ui.tree.capture_pointer_for_device(
+                    press.device,
+                    PointerCapture {
+                        id: press.pointer,
+                        target: root,
+                        button: press.button,
+                        pointer_lock: true,
+                        cancel_on_escape: true,
+                    }
+                ));
+                let request = ui.tree.take_pointer_lock_request();
+                assert_eq!(request, Some(true));
+                if index == 0 {
+                    let mapping = driver.session.windows[&id].input_mapping();
+                    driver.session.pointer_lock.adopt_scrub(id, press, mapping);
+                }
+                driver.actions_with_press(
+                    events,
+                    id,
+                    None,
+                    InputResponse {
+                        pointer_lock: request,
+                        ..Default::default()
+                    },
+                    Some(press),
+                );
+            }
+            let ui = driver.session.surface_mut(SurfaceId::ROOT).unwrap();
+            assert!(
+                ui.tree
+                    .pointer_capture_for_device(presses[0].device, PointerId::Mouse)
+                    .is_some()
+            );
+            assert!(
+                ui.tree
+                    .pointer_capture_for_device(presses[1].device, PointerId::Mouse)
+                    .is_none()
+            );
+            assert_eq!(
+                driver.session.pointer_lock.scrub_press(id),
+                Some(presses[0])
+            );
+            for index in order {
+                let press = presses[index];
+                driver.dispatch_to(
+                    events,
+                    id,
+                    None,
+                    Mouse::Up(press.button).at(press.pointer, point).into(),
+                    InputStamp::for_press(Some(press)),
+                );
+                if index == 0 {
+                    assert!(!driver.session.pointer_lock.held_in(id));
+                }
+            }
+            assert!(!driver.session.pointer_lock.held_in(id));
+        }
+    }
 }

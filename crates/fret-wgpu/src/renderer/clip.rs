@@ -12,6 +12,7 @@ const POLYGON: u32 = 1 << 4;
 const PLANAR: u32 = 1 << 5;
 const AFFINE_BOX: u32 = 1 << 6;
 const BOUNDED_AA: u32 = 1 << 7;
+const HARD_BOX: u32 = 1 << 8;
 const CLIP_NONE: u32 = 0;
 
 #[derive(Debug, Clone, Copy)]
@@ -109,7 +110,7 @@ impl Geometry {
         let aligned = axis_aligned(matrix);
         let rounded = radii != [0.0; 4];
         let shaped = polygon.is_some() || rounded || transformed.is_none() || !aligned;
-        let transformed = if shaped {
+        let transformed = if shaped && !shape.hard {
             transformed.zip(screen_scale).map(|(bounds, scale)| {
                 let pad = scale.recip();
                 Bounds {
@@ -148,10 +149,13 @@ impl Geometry {
             ClipState::EMPTY.safe
         };
         let bounded_aa = shaped && !safe.is_empty();
-        let flags = (u32::from(planar) * PLANAR) | (u32::from(bounded_aa) * BOUNDED_AA);
+        let flags = (u32::from(planar) * PLANAR)
+            | (u32::from(bounded_aa) * BOUNDED_AA)
+            | (u32::from(shape.hard) * HARD_BOX);
 
         let mut shaped_parent = parent.shaped_chain;
-        let affine_box = shaped && planar && !rounded && polygon.is_none() && affine_xy(matrix);
+        let affine_box =
+            shaped && !shape.hard && planar && !rounded && polygon.is_none() && affine_xy(matrix);
         let mut bounds = shape.bounds;
         if affine_box && let Some(index) = shaped_parent.checked_sub(1) {
             let previous = &self.clip_records[index as usize];
@@ -229,6 +233,20 @@ impl Geometry {
         })
     }
 
+    pub(super) fn texture_aa_padding(
+        &self,
+        corners: Corners,
+        transform: usize,
+        screen_scale: Option<f32>,
+    ) -> f32 {
+        let matrix = self.transforms[transform];
+        if corners == Corners::default() && affine_xy(matrix) && !axis_aligned(matrix) {
+            screen_scale.map_or(0.0, f32::recip)
+        } else {
+            0.0
+        }
+    }
+
     pub(super) fn texture_clip(
         &mut self,
         parent: ClipState,
@@ -238,7 +256,7 @@ impl Geometry {
         screen_scale: Option<f32>,
         max_paths: u32,
     ) -> Result<ClipState, RenderError> {
-        if corners == Corners::default() {
+        if corners == Corners::default() && axis_aligned(self.transforms[transform]) {
             return Ok(parent);
         }
         self.clip_shape(

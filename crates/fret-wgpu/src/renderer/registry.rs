@@ -137,6 +137,10 @@ impl WgpuUiRenderer {
             TextureBinding {
                 group,
                 owner: desc.owner,
+                #[cfg(feature = "vello")]
+                producer_revision: desc.producer_revision,
+                #[cfg(feature = "vello")]
+                replaced_producer_write: desc.replaced_producer_write,
             },
         ))
     }
@@ -176,10 +180,9 @@ impl WgpuUiRenderer {
         if self.check_texture_mutation(id).is_err() {
             return false;
         }
-        self.textures.get(&id).is_some_and(|slot| {
-            slot.mark_updated();
-            true
-        })
+        self.textures
+            .get(&id)
+            .is_some_and(|slot| slot.mark_updated())
     }
 
     /// Removes the registry entry. Previously prepared states may still draw it.

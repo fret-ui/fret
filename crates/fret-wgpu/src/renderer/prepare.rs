@@ -6,7 +6,11 @@ use std::{
     sync::{Arc, PoisonError},
 };
 
-use crate::{FrameRingUpload, atlas::GlyphAtlas, batch::BatchBreak};
+use crate::{
+    FrameRingUpload,
+    atlas::{AtlasRasterSource, GlyphAtlas},
+    batch::BatchBreak,
+};
 use fret_render::{
     BlendMode, DrawCmd, DrawList, FontResolver, MaterialId, Rect, TextureId, UiSurface,
     font_resolver,
@@ -898,9 +902,24 @@ impl WgpuUiRenderer {
             state.observe_retained_capacity(&self.device);
             return Ok((state.last_stats, PaintUploads::default()));
         }
-        state
-            .glyph_ink
-            .begin_frame(signature.draw_list, atlas_revision);
+        let private_revision = state
+            .sandbox
+            .as_ref()
+            .map_or(self.private_atlas.as_deref(), |sandbox| {
+                sandbox.private.as_deref()
+            })
+            .map_or(0, GlyphAtlas::revision);
+        state.glyph_ink.begin_frame(
+            AtlasRasterSource {
+                draw_list: signature.draw_list,
+                logical_size: signature.logical_size,
+                scale: signature.scale,
+                world_space: signature.world_space,
+                pixel_extent,
+            },
+            atlas_revision,
+            private_revision,
+        );
         let mut pass = PreparedPass {
             queue: uploads.queue().cloned(),
             signature,
@@ -1638,7 +1657,7 @@ impl Geometry {
                         .0;
                 }
                 DrawCmd::PushClip(clip_shape) if group_depth.is_none() => {
-                    self.clips.push(clip);
+                    self.clips.push((clip, clip));
                     clip = self.clip_shape(
                         clip,
                         list.resolve_clip(clip_shape, snap)
@@ -1650,7 +1669,7 @@ impl Geometry {
                     stats.clip_changes += 1;
                 }
                 DrawCmd::PopClip if group_depth.is_none() => {
-                    clip = self.clips.pop().ok_or(RenderError::UnbalancedDrawList)?;
+                    (clip, _) = self.clips.pop().ok_or(RenderError::UnbalancedDrawList)?;
                     stats.clip_changes += 1;
                 }
                 DrawCmd::SdfQuad {

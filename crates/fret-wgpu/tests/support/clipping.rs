@@ -1000,6 +1000,178 @@ fn rounded_sprite_and_external_texture_corners_intersect_parent_clips() {
 }
 
 #[test]
+fn rotated_and_skewed_sharp_textures_match_cpu_edge_coverage() {
+    check_sharp_texture_edge_coverage(false);
+}
+
+#[test]
+fn exact_45_degree_rotated_and_mirrored_texture_edges_match_cpu() {
+    check_sharp_texture_edge_coverage(true);
+}
+
+fn check_sharp_texture_edge_coverage(exact: bool) {
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuTexture, CpuUiRenderer};
+    use fret_render::{Affine2d, DamageRegion, font_resolver};
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let texture_id = TextureId(7);
+    let backing = texture(
+        &device,
+        1,
+        1,
+        FORMAT,
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+    );
+    put(&queue, &backing, &[255; 4]);
+    renderer
+        .register_external_texture(texture_id, texture_desc(&backing))
+        .unwrap();
+    let mut cpu = CpuUiRenderer::new();
+    cpu.register_texture(texture_id, CpuTexture::from_rgba8(1, 1, &[255; 4]).unwrap());
+    let mut list = DrawList::new();
+    let extent = SIDE as f32;
+    // Keep the skewed fringe clear of adapter-dependent rounding at the sRGB toe.
+    let background = if exact {
+        Color::BLACK
+    } else {
+        Color::from_linear(0.08, 0.08, 0.08, 1.0)
+    };
+    list.push(quad(Rect::new(0.0, 0.0, extent, extent), background));
+    let (sin, cos) = 0.31_f32.sin_cos();
+    let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+    let axes = if exact {
+        [
+            ([diagonal, diagonal], [-diagonal, diagonal]),
+            ([-diagonal, -diagonal], [-diagonal, diagonal]),
+        ]
+    } else {
+        [([cos, sin], [-sin, cos]), ([1.0, 0.28], [-0.17, 1.0])]
+    };
+    for (row, (x_axis, y_axis)) in axes.into_iter().enumerate() {
+        for (column, external) in [false, true].into_iter().enumerate() {
+            let origin = if exact {
+                [
+                    32.0 + column as f32 * 64.0,
+                    if row == 0 { 12.0 } else { 96.0 },
+                ]
+            } else {
+                [18.23 + column as f32 * 56.0, 10.35 + row as f32 * 56.0]
+            };
+            list.push_transform(Affine2d::from_cols(x_axis, y_axis, origin).matrix());
+            let bounds = if exact {
+                let side = 12.0 / diagonal;
+                Rect::new(0.0, 0.0, side, side)
+            } else {
+                Rect::new(0.0, 0.0, 32.0, 29.0)
+            };
+            if external {
+                list.push_external_texture(
+                    bounds,
+                    texture_id,
+                    UvRect::FULL,
+                    Color::WHITE,
+                    Corners::default(),
+                );
+            } else {
+                list.push_sprite(
+                    bounds,
+                    texture_id,
+                    UvRect::FULL,
+                    Color::WHITE,
+                    Default::default(),
+                );
+            }
+            list.push(DrawCmd::PopTransform);
+        }
+    }
+    let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
+    let stats = renderer
+        .prepare(&mut state, &queue, &list, target, SURFACE)
+        .unwrap();
+    assert_eq!((stats.sprite_instances, stats.external_textures), (2, 2));
+    let gpu = render_pixels(
+        &device,
+        &queue,
+        &renderer,
+        &state,
+        [projection()],
+        (target, None),
+    );
+    let mut software = vec![[0_u8; 4]; gpu.len()];
+    cpu.render(
+        &list,
+        CpuTarget {
+            pixels: software.as_flattened_mut(),
+            width: SIDE,
+            height: SIDE,
+            stride: SIDE as usize * 4,
+            format: CpuPixelFormat::Rgba8Srgb,
+            scale_factor: 1.0,
+        },
+        DamageRegion::FULL,
+        &font_resolver(|_| None),
+    )
+    .unwrap();
+    for row in 0..2 {
+        for column in 0..2 {
+            let mut fringe = 0;
+            for y in row * 64..(row + 1) * 64 {
+                for x in column * 64..(column + 1) * 64 {
+                    fringe += usize::from((100..250).contains(&at(&gpu, x, y)[0]));
+                }
+            }
+            assert!(
+                fringe >= 12,
+                "missing edge coverage in quadrant {column}, {row}: {fringe} pixels"
+            );
+        }
+    }
+    if exact {
+        for shift in [0, 64] {
+            // Each center lies on an edge, on opposite local sides of the two quads.
+            for (x, y) in [
+                (36 + shift, 16),
+                (35 + shift, 32),
+                (27 + shift, 91),
+                (12 + shift, 91),
+            ] {
+                let [red, _, _, _] = at(&gpu, x, y);
+                assert!(red.abs_diff(188) <= 1, "pixel ({x}, {y}) has red={red}");
+            }
+        }
+    }
+    let diff: Vec<_> = gpu
+        .iter()
+        .zip(&software)
+        .map(|(&a, &b)| super::gpu_harness::channel_deltas(a, b))
+        .collect();
+    super::gpu_harness::capture_parity_artifacts(
+        [SIDE; 2],
+        if exact {
+            "exact-45-degree-textures"
+        } else {
+            "oriented-textures"
+        },
+        &gpu,
+        &software,
+        &diff,
+    );
+    let (worst, delta) = diff
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, pixel)| pixel.iter().max().copied().unwrap())
+        .unwrap();
+    assert!(
+        delta.iter().all(|&channel| channel <= 2),
+        "pixel {worst}: GPU {:?}, CPU {:?}",
+        gpu[worst],
+        software[worst]
+    );
+}
+
+#[test]
 fn oriented_and_projective_clips_keep_their_own_transform_and_one_batch() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();

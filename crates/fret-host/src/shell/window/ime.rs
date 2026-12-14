@@ -1316,5 +1316,5 @@ mod ime_session_tests {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/support/native_text.rs"]
+#[path = "test_support/native_text.rs"]
 mod native_text;

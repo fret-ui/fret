@@ -519,14 +519,139 @@ mod native_mime {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+mod x11_incr {
+    use std::{
+        collections::VecDeque,
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    pub(super) struct Offer {
+        pub(super) target: u32,
+        pub(super) bytes: Vec<u8>,
+    }
+
+    pub(super) struct Transfer {
+        pub(super) offer: Arc<Offer>,
+        sent: usize,
+        pub(super) last_progress: Instant,
+    }
+
+    impl Transfer {
+        pub(super) fn next_chunk(&mut self, size: usize) -> &[u8] {
+            let start = self.sent;
+            self.sent = start.saturating_add(size).min(self.offer.bytes.len());
+            &self.offer.bytes[start..self.sent]
+        }
+    }
+
+    const MAX_INCR_TRANSFERS: usize = 16;
+    pub(super) type Transfers = VecDeque<((u32, u32), Transfer)>;
+    const INCR_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+
+    pub(super) fn reap_transfers(
+        transfers: &mut Transfers,
+        now: Instant,
+        mut stop_watching: impl FnMut(&Transfers, u32),
+    ) {
+        let mut index = 0;
+        while let Some(&((window, _), ref transfer)) = transfers.get(index) {
+            if now.duration_since(transfer.last_progress) >= INCR_IDLE_TIMEOUT {
+                transfers.remove(index);
+                stop_watching(transfers, window);
+            } else {
+                index += 1;
+            }
+        }
+    }
+
+    pub(super) fn admit_transfer(
+        transfers: &mut Transfers,
+        key: (u32, u32),
+        offer: Arc<Offer>,
+        now: Instant,
+        start: impl FnOnce(&Transfers, &Offer) -> bool,
+    ) -> bool {
+        if transfers.len() >= MAX_INCR_TRANSFERS || !start(transfers, &offer) {
+            return false;
+        }
+        transfers.push_back((
+            key,
+            Transfer {
+                offer,
+                sent: 0,
+                last_progress: now,
+            },
+        ));
+        true
+    }
+
+    #[test]
+    fn incr_rejects_the_seventeenth_request_until_an_existing_transfer_is_idle() {
+        let now = Instant::now();
+        let mut transfers = Transfers::new();
+        let offer = Arc::new(Offer {
+            target: 1,
+            bytes: vec![1, 2, 3, 4],
+        });
+        for window in 1..=16 {
+            assert!(admit_transfer(
+                &mut transfers,
+                (window, 1),
+                Arc::clone(&offer),
+                now,
+                |_, _| true
+            ));
+        }
+        let progress = now + INCR_IDLE_TIMEOUT / 2;
+        for (_, transfer) in &mut transfers {
+            assert_eq!(transfer.offer.target, 1);
+            assert_eq!(transfer.next_chunk(2), [1, 2]);
+            transfer.last_progress = progress;
+        }
+        let later = now + INCR_IDLE_TIMEOUT;
+        reap_transfers(&mut transfers, later, |_, _| {
+            panic!("active transfer retired")
+        });
+        let accepted = admit_transfer(
+            &mut transfers,
+            (17, 1),
+            Arc::clone(&offer),
+            later,
+            |_, _| panic!("a full queue must reject before touching the requestor's property"),
+        );
+        assert!(!accepted);
+        assert_eq!(transfers.len(), 16);
+        let (key, transfer) = transfers.front_mut().unwrap();
+        assert_eq!(*key, (1, 1));
+        assert_eq!(transfer.next_chunk(2), [3, 4]);
+        assert!(transfer.next_chunk(2).is_empty());
+
+        transfers[1].1.last_progress = now;
+        let mut retired = Vec::new();
+        reap_transfers(&mut transfers, later, |_, window| retired.push(window));
+        assert_eq!(retired, [2]);
+        assert!(admit_transfer(
+            &mut transfers,
+            (17, 1),
+            offer,
+            later,
+            |_, _| true
+        ));
+        assert_eq!(transfers.len(), 16);
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use std::{
-        collections::{HashMap, hash_map::Entry},
         env,
         io::Read,
+        net::Shutdown,
+        os::{fd::AsFd, unix::net::UnixStream},
         sync::{Arc, Mutex},
-        thread,
+        thread::{self, JoinHandle},
         time::{Duration, Instant},
     };
 
@@ -534,6 +659,7 @@ mod linux {
     use x11rb::{
         COPY_DEPTH_FROM_PARENT, CURRENT_TIME, NONE,
         connection::{Connection, RequestConnection},
+        errors::ReplyError,
         protocol::{
             Event,
             xproto::{
@@ -546,7 +672,10 @@ mod linux {
         wrapper::ConnectionExt as _,
     };
 
-    use super::{ClipboardError, native_error};
+    use super::{
+        ClipboardError, native_error,
+        x11_incr::{Offer, Transfers, admit_transfer, reap_transfers},
+    };
 
     pub(super) fn has_display() -> bool {
         env::var_os("WAYLAND_DISPLAY").is_some() || env::var_os("DISPLAY").is_some()
@@ -570,7 +699,10 @@ mod linux {
 
         pub(super) fn get(&mut self, mime: &str, limit: usize) -> Result<Vec<u8>, ClipboardError> {
             match self.backend()? {
-                Backend::X11(clipboard) => read_x11(&clipboard.reader, mime, limit),
+                Backend::X11(clipboard) => {
+                    clipboard.reap_writer();
+                    read_x11(&clipboard.reader, mime, limit)
+                }
                 Backend::Wayland => {
                     let (pipe, _) = paste::get_contents(
                         paste::ClipboardType::Regular,
@@ -688,18 +820,35 @@ mod linux {
     }
 
     impl X11Clipboard {
+        fn reap_writer(&mut self) {
+            if self
+                .writer
+                .as_ref()
+                .is_some_and(|writer| writer.worker.as_ref().is_some_and(JoinHandle::is_finished))
+            {
+                self.writer = None;
+            }
+        }
+
         fn write(&mut self, mime: &str, bytes: &[u8]) -> Result<(), ClipboardError> {
-            match &mut self.writer {
+            u32::try_from(bytes.len()).map_err(|_| ClipboardError::PayloadTooLarge)?;
+            self.reap_writer();
+            let result = match &mut self.writer {
                 Some(writer) => writer,
                 empty => empty.insert(X11Writer::open()?),
             }
-            .write(mime, bytes)
+            .write(mime, bytes);
+            match result {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(native_error("X11 clipboard owner changed while writing")),
+                Err(error) => {
+                    if matches!(error, ReplyError::ConnectionError(_)) {
+                        self.writer = None;
+                    }
+                    Err(native_error(error))
+                }
+            }
         }
-    }
-
-    struct Offer {
-        target: Atom,
-        bytes: Vec<u8>,
     }
 
     type SharedOffer = Mutex<Option<Arc<Offer>>>;
@@ -707,6 +856,8 @@ mod linux {
     struct X11Writer {
         owner: Arc<X11Window>,
         offer: Arc<SharedOffer>,
+        wake: UnixStream,
+        worker: Option<JoinHandle<()>>,
     }
 
     impl X11Writer {
@@ -714,42 +865,69 @@ mod linux {
             let owner = Arc::new(X11Window::open()?);
             let targets = atom(&owner.connection, false, "TARGETS")?;
             let incr = atom(&owner.connection, false, "INCR")?;
+            // The duplicate uses shutdown(2) for both UNIX and TCP displays. It
+            // can wake even a worker blocked in a protocol round trip.
+            let wake = UnixStream::from(
+                owner
+                    .connection
+                    .stream()
+                    .as_fd()
+                    .try_clone_to_owned()
+                    .map_err(native_error)?,
+            );
             let offer = Arc::new(Mutex::new(None));
             let (worker, served) = (Arc::clone(&owner), Arc::clone(&offer));
-            thread::Builder::new()
+            let worker = thread::Builder::new()
                 .name("fret-clipboard-x11".into())
                 .spawn(move || serve_x11(&worker, &served, targets, incr))
                 .map_err(native_error)?;
-            Ok(Self { owner, offer })
+            Ok(Self {
+                owner,
+                offer,
+                wake,
+                worker: Some(worker),
+            })
         }
 
-        fn write(&self, mime: &str, bytes: &[u8]) -> Result<(), ClipboardError> {
+        fn write(&self, mime: &str, bytes: &[u8]) -> Result<bool, ReplyError> {
             let owner = &self.owner;
             let connection = &owner.connection;
-            u32::try_from(bytes.len()).map_err(|_| ClipboardError::PayloadTooLarge)?;
-            let target = atom(connection, false, mime)?;
+            let target = connection
+                .intern_atom(false, mime.as_bytes())?
+                .reply()?
+                .atom;
             let next = Arc::new(Offer {
                 target,
                 bytes: bytes.to_vec(),
             });
-            let mut offer = self.offer.lock().map_err(native_error)?;
+            let mut offer = self
+                .offer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             connection
-                .set_selection_owner(owner.window, owner.clipboard, CURRENT_TIME)
-                .map_err(native_error)?
-                .check()
-                .map_err(native_error)?;
-            if selection_owner(owner)? != owner.window {
-                return Err(native_error("X11 clipboard owner changed while writing"));
+                .set_selection_owner(owner.window, owner.clipboard, CURRENT_TIME)?
+                .check()?;
+            if connection
+                .get_selection_owner(owner.clipboard)?
+                .reply()?
+                .owner
+                != owner.window
+            {
+                return Ok(false);
             }
             *offer = Some(next);
-            Ok(())
+            Ok(true)
         }
     }
 
     impl Drop for X11Writer {
         fn drop(&mut self) {
-            let _ = self.owner.connection.destroy_window(self.owner.window);
-            let _ = self.owner.connection.flush();
+            // Disconnect wakes pending X11 reads and writes and releases this
+            // connection's owner window and event subscriptions on the server.
+            let _ = self.wake.shutdown(Shutdown::Both);
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
         }
     }
 
@@ -787,6 +965,9 @@ mod linux {
                         && event.selection == owner.clipboard
                         && event.requestor != owner.window =>
                 {
+                    reap_transfers(&mut transfers, Instant::now(), |transfers, window| {
+                        stop_watching_transfer(connection, transfers, window);
+                    });
                     let property = if event.property == NONE {
                         event.target
                     } else {
@@ -795,7 +976,7 @@ mod linux {
                     let offer = published.lock().ok().and_then(|offer| offer.clone());
                     let accepted = offer.is_some_and(|offer| {
                         let key = (event.requestor, property);
-                        if transfers.contains_key(&key) {
+                        if transfers.iter().any(|(active, _)| *active == key) {
                             return false;
                         }
                         if event.target == targets {
@@ -815,19 +996,29 @@ mod linux {
                         if offer.bytes.len() <= max_chunk {
                             return send_chunk(connection, key, offer.target, &offer.bytes);
                         }
-                        start_transfer(connection, &mut transfers, key, incr, offer)
+                        admit_transfer(
+                            &mut transfers,
+                            key,
+                            offer,
+                            Instant::now(),
+                            |transfers, offer| {
+                                start_transfer(connection, transfers, key, incr, offer)
+                            },
+                        )
                     });
                     notify_x11(connection, event, if accepted { property } else { NONE });
                 }
                 Event::PropertyNotify(event) if event.state == Property::DELETE => {
                     let key = (event.window, event.atom);
-                    if let Entry::Occupied(mut entry) = transfers.entry(key) {
-                        let transfer = entry.get_mut();
+                    if let Some(index) = transfers.iter().position(|(active, _)| *active == key) {
+                        let transfer = &mut transfers[index].1;
                         let target = transfer.offer.target;
                         let chunk = transfer.next_chunk(max_chunk);
                         if !send_chunk(connection, key, target, chunk) || chunk.is_empty() {
-                            entry.remove();
+                            transfers.remove(index);
                             stop_watching_transfer(connection, &transfers, event.window);
+                        } else {
+                            transfer.last_progress = Instant::now();
                         }
                     }
                 }
@@ -840,34 +1031,19 @@ mod linux {
                 }
                 Event::DestroyNotify(event) if event.window == owner.window => break,
                 Event::DestroyNotify(event) => {
-                    transfers.retain(|&(window, _), _| window != event.window)
+                    transfers.retain(|((window, _), _)| *window != event.window);
                 }
                 _ => {}
             }
         }
     }
 
-    struct Transfer {
-        offer: Arc<Offer>,
-        sent: usize,
-    }
-
-    impl Transfer {
-        fn next_chunk(&mut self, size: usize) -> &[u8] {
-            let start = self.sent;
-            self.sent = start.saturating_add(size).min(self.offer.bytes.len());
-            &self.offer.bytes[start..self.sent]
-        }
-    }
-
-    type Transfers = HashMap<(Window, Atom), Transfer>;
-
     fn start_transfer(
         connection: &RustConnection,
-        transfers: &mut Transfers,
+        transfers: &Transfers,
         key: (Window, Atom),
         incr: Atom,
-        offer: Arc<Offer>,
+        offer: &Offer,
     ) -> bool {
         let (window, property) = key;
         if !watch_transfer(
@@ -890,12 +1066,14 @@ mod linux {
             stop_watching_transfer(connection, transfers, window);
             return false;
         }
-        transfers.insert(key, Transfer { offer, sent: 0 });
         true
     }
 
     fn stop_watching_transfer(connection: &RustConnection, transfers: &Transfers, window: Window) {
-        if !transfers.keys().any(|&(requestor, _)| requestor == window) {
+        if !transfers
+            .iter()
+            .any(|((requestor, _), _)| *requestor == window)
+        {
             watch_transfer(connection, window, EventMask::NO_EVENT);
         }
     }

@@ -1,6 +1,8 @@
 use std::time::{Duration, Instant};
 
-use fret_core::{CursorIcon, LockOwner, SurfaceMapping, UiScalePolicy, UiScaleSnap, layout::Edges};
+#[cfg(test)]
+use fret_core::LockOwner;
+use fret_core::{CursorIcon, SurfaceMapping, UiScalePolicy, UiScaleSnap, layout::Edges};
 use fret_render::UiSurface;
 use winit::{
     dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize},
@@ -51,6 +53,7 @@ pub(in crate::session) trait PlatformWindowSeam {
     fn supports_surrounding_text(&self) -> bool;
     fn ime_update(&self, update: ImeUpdate) -> bool;
 
+    #[cfg(test)]
     fn release_pointer_capture(&self, owner: &mut LockOwner, show_cursor: bool) -> bool {
         let released = apply_cursor_lock(
             owner,
@@ -373,6 +376,7 @@ pub enum CursorGrab {
     Confine,
 }
 
+#[cfg(test)]
 pub(in crate::session) fn apply_cursor_lock(
     current: &mut LockOwner,
     owner: LockOwner,
@@ -492,5 +496,5 @@ fn failed_native_cursor_release_still_clears_ownership_and_reveals_the_cursor() 
 }
 
 #[cfg(test)]
-#[path = "../../../tests/support/window_seam.rs"]
+#[path = "test_support/window_seam.rs"]
 pub(super) mod tests;

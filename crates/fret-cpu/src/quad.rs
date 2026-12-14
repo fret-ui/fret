@@ -8,6 +8,7 @@ use fret_render::{
     PixelSnap, QuadDecorationView, Rect, ResolvedShadow,
 };
 
+use crate::geometry::axis_aligned;
 use crate::pixel::{Pixel, lerp, linear_to_srgb, premultiply, scale, src_over, srgb_to_linear};
 
 const CLEAR: Pixel = [0.0; 4];
@@ -248,7 +249,12 @@ impl Quad {
     }
 
     #[inline]
-    pub(crate) fn paint(&self, point: [f32; 2], clip: f32) -> Pixel {
+    #[cfg(test)]
+    fn paint(&self, point: [f32; 2], clip: f32) -> Pixel {
+        self.paint_clipped(point, clip, 1.0)
+    }
+
+    pub(crate) fn paint_clipped(&self, point: [f32; 2], clip: f32, ring_clip: f32) -> Pixel {
         let Some(style) = &self.style else {
             if clip > 0.0 && inside_rect(self.rect, [true; 2], point) {
                 return scale(self.fill, clip * self.opacity);
@@ -259,26 +265,34 @@ impl Quad {
             return CLEAR;
         }
         let point = centered(point, self.rect, style.outer.half);
-        let color = style.paint(point, self.footprint, self.fill, clip);
+        let color = style.paint(point, self.footprint, self.fill, clip, ring_clip);
         scale(color, self.opacity)
     }
 }
 
 impl QuadStyle {
-    fn paint(&self, point: [f32; 2], footprint: Footprint, fill: Pixel, clip: f32) -> Pixel {
+    fn paint(
+        &self,
+        point: [f32; 2],
+        footprint: Footprint,
+        fill: Pixel,
+        clip: f32,
+        ring_clip: f32,
+    ) -> Pixel {
         let edge = self.outer.edge(point, footprint);
         let mut ring = CLEAR;
         let mut edges = [0.0; 2];
         let mut ring_alpha = 0.0;
-        if let Some(style) = &self.ring {
+        if let Some(style) = &self.ring
+            && ring_clip > 0.0
+        {
             edges = [style.offset, style.offset + style.width]
                 .map(|offset| ring_coverage(edge.coverage(offset)));
-            ring_alpha = style.color[3];
-            ring = scale(style.color, edges[1] - edges[0]);
+            ring_alpha = style.color[3] * ring_clip;
+            ring = scale(style.color, (edges[1] - edges[0]) * ring_clip);
         }
         let ring_overlap =
             |coverage: f32| (edges[1].min(coverage) - edges[0].min(coverage)) * ring_alpha;
-        // The caller bounds focus rings to the surface. Their coverage skips ancestor clips.
         if clip <= 0.0 {
             return ring;
         }
@@ -424,7 +438,7 @@ pub(crate) fn clip_coverage(
         return 0.0;
     }
     if contour.radii == [0.0; 4] {
-        if axis_aligned(pixel_to_local) || contour.axes == [false; 2] {
+        if contour.hard || axis_aligned(pixel_to_local) || contour.axes == [false; 2] {
             return if inside_rect(contour.bounds, contour.axes, point) {
                 1.0
             } else {
@@ -1010,10 +1024,6 @@ fn valid_rect(rect: Rect) -> bool {
         && rect.y.is_finite()
         && (rect.x + rect.width).is_finite()
         && (rect.y + rect.height).is_finite()
-}
-
-fn axis_aligned([[xx, xy], [yx, yy]]: Footprint) -> bool {
-    (xy == 0.0 && yx == 0.0) || (xx == 0.0 && yy == 0.0)
 }
 
 fn centered([x, y]: [f32; 2], rect: Rect, [hw, hh]: [f32; 2]) -> [f32; 2] {

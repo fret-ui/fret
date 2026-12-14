@@ -16,6 +16,93 @@ use super::helpers::{App, CLICK, PRIMARY, SIBLING, UTILITY, button};
 use crate::session::{HostCommand, HostEvent, HostEventProxy, HostedSurface, NativeKey};
 use crate::{HostWindowId, SurfaceId};
 
+pub(super) fn window_modal_cancels_background_key_chord(
+    events: &dyn ActiveEventLoop,
+    proxy: &HostEventProxy,
+) {
+    use fret_core::behaviors::{Layer, LayerKind};
+    use fret_core::{ActionId, KeyBinding, KeyChord, KeyCode, KeyStroke};
+
+    let stroke = |key| KeyStroke::logical(KeyCode::Function(key), Modifiers::default());
+    let prefix = stroke(2);
+    let mut ui = button();
+    ui.tree.keymap_mut().bind(KeyBinding::new(
+        KeyChord::single(prefix.clone()),
+        ActionId(1),
+    ));
+    ui.tree.keymap_mut().bind(KeyBinding::new(
+        KeyChord::new([prefix.clone().into(), stroke(3).into()]).unwrap(),
+        ActionId(2),
+    ));
+    let mut session = Driver::<App>::native_test_session(ui);
+    assert!(session.add_tab(UTILITY, button(), KeepLifecycle::Keep));
+    let config = session.config.clone();
+    let mut driver = Driver::open_native_test_window(session, App::default(), events, proxy);
+    driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+    driver.native_test_event(events, PRIMARY, WindowEvent::Focused(true));
+    driver.native_test_command(
+        events,
+        HostCommand::OpenWindow {
+            surface: UTILITY,
+            config,
+        },
+    );
+    let secondary = driver.session.window_for_surface(UTILITY).unwrap();
+    driver.native_test_event(events, secondary, WindowEvent::RedrawRequested);
+    assert!(
+        driver
+            .dispatch(
+                events,
+                PRIMARY,
+                InputEvent::KeyDown {
+                    stroke: prefix,
+                    repeat: false
+                }
+            )
+            .consumed
+    );
+    assert!(
+        driver.session.surfaces[&SURFACE]
+            .0
+            .tree
+            .pending_key_chord()
+            .is_some()
+    );
+    let utility = driver.session.surface_mut(UTILITY).unwrap();
+    let modal = utility.tree.spawn(NodeKind::Box, NodeStyle::default());
+    utility
+        .tree
+        .open_layer(utility.root, Layer::new(modal, LayerKind::Modal))
+        .unwrap();
+
+    // Update routing before the background window receives its native blur.
+    assert_eq!(driver.session.modal_input_lock().unwrap().window, secondary);
+    let background = &driver.session.surfaces[&SURFACE].0;
+    assert!(background.tree.window_has_focus(background.root));
+    assert!(background.tree.pending_key_chord().is_none());
+    assert!(
+        driver
+            .session
+            .surface_mut(UTILITY)
+            .unwrap()
+            .tree
+            .close_layer(modal)
+    );
+    assert!(driver.session.modal_input_lock().is_none());
+    driver.advance_window_shortcut_clock(
+        events,
+        PRIMARY,
+        std::time::Instant::now() + std::time::Duration::from_secs(2),
+    );
+    assert!(
+        driver.session.surfaces[&SURFACE]
+            .0
+            .tree
+            .pending_actions()
+            .is_empty()
+    );
+}
+
 pub(super) fn modal_sibling_retires_captured_touch_before_deferred_blur(
     events: &dyn ActiveEventLoop,
     proxy: &HostEventProxy,
@@ -593,4 +680,256 @@ impl PopupFocusScenario {
         }
         false
     }
+}
+
+pub(super) fn modal_and_failed_publication_cancel_original_key_release(
+    events: &dyn ActiveEventLoop,
+    proxy: &HostEventProxy,
+) {
+    use crate::session::{HostApp, UiSurfaceRuntime};
+    use fret_core::behaviors::{Layer, LayerKind};
+    use fret_core::{KeyCode, KeyStroke, PseudoState};
+    use fret_data::{BlueprintError, DataStore, parse_blueprint, patch::MountedBlueprint};
+
+    struct App {
+        mount: MountedBlueprint,
+        fail: bool,
+        errors: usize,
+        presses: usize,
+    }
+    impl HostApp for App {
+        fn flush_surface_mounts(
+            &mut self,
+            id: SurfaceId,
+            runtime: &mut UiSurfaceRuntime<'_>,
+        ) -> Result<(), BlueprintError> {
+            if id == SURFACE {
+                if self.fail {
+                    return Err(BlueprintError::new(
+                        Default::default(),
+                        "injected publication failure",
+                    ));
+                }
+                return runtime.flush(std::iter::once(&mut self.mount));
+            }
+            runtime.flush(std::iter::empty())
+        }
+        fn unhandled_action(&mut self, _: SurfaceId, action: fret_core::UiAction) {
+            self.presses += usize::from(matches!(action, fret_core::UiAction::Trigger { .. }));
+        }
+        fn on_error(&mut self, _: HostWindowId, _: &str) {
+            self.errors += 1;
+        }
+    }
+
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut controls = fret_base::BaseRuntime::default();
+    let mount = controls
+        .mount(
+            &mut tree,
+            &mut store,
+            parse_blueprint(
+                r#"@fret(1)
+action pressed()
+export component Main() {
+    base_button {
+        on press => emit pressed()
+        frame(key: "hit", w: 100dp, h: 24dp) as part trigger
+    }
+}
+"#,
+            )
+            .unwrap(),
+            "Main",
+            Default::default(),
+        )
+        .unwrap();
+    let root = mount.root();
+    let hit = tree.find_by_key(root, "hit").unwrap();
+    let ui = HostedSurface::new(tree, store, controls, root);
+    let mut session = Driver::<App>::native_test_session(ui);
+    assert!(session.add_tab(UTILITY, button(), KeepLifecycle::Keep));
+    let config = session.config.clone();
+    let mut driver = Driver::open_native_test_window(
+        session,
+        App {
+            mount,
+            fail: false,
+            errors: 0,
+            presses: 0,
+        },
+        events,
+        proxy,
+    );
+    driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+    driver.native_test_event(events, PRIMARY, WindowEvent::Focused(true));
+    driver.native_test_command(
+        events,
+        HostCommand::OpenWindow {
+            surface: UTILITY,
+            config,
+        },
+    );
+    let secondary = driver.session.window_for_surface(UTILITY).unwrap();
+    driver.native_test_event(events, secondary, WindowEvent::RedrawRequested);
+    let stroke = KeyStroke::logical(KeyCode::Space, Default::default());
+    let down = InputEvent::KeyDown {
+        stroke: stroke.clone(),
+        repeat: false,
+    };
+    let up = InputEvent::KeyUp { stroke };
+    for modal in [false, true] {
+        let ui = driver.session.surface_mut(SURFACE).unwrap();
+        assert!(ui.tree.set_focus_in(root, hit) || ui.tree.focused() == Some(hit));
+        assert!(driver.dispatch(events, PRIMARY, down.clone()).consumed);
+        assert!(
+            driver
+                .session
+                .surface_mut(SURFACE)
+                .unwrap()
+                .tree
+                .pseudo_state(hit)
+                .contains(PseudoState::ACTIVE)
+        );
+        let layer = if modal {
+            let utility = driver.session.surface_mut(UTILITY).unwrap();
+            let panel = utility.tree.spawn(NodeKind::Box, NodeStyle::default());
+            utility
+                .tree
+                .open_layer(utility.root, Layer::new(panel, LayerKind::Modal))
+                .unwrap();
+            Some(panel)
+        } else {
+            driver.app.fail = true;
+            None
+        };
+        let response = driver.dispatch(events, PRIMARY, up.clone());
+        assert!(response.consumed && response.suppressed);
+        assert!(
+            !driver
+                .session
+                .surface_mut(SURFACE)
+                .unwrap()
+                .tree
+                .pseudo_state(hit)
+                .contains(PseudoState::ACTIVE)
+        );
+        assert_eq!(driver.app.presses, 0);
+        driver.app.fail = false;
+        if let Some(panel) = layer {
+            assert!(
+                driver
+                    .session
+                    .surface_mut(UTILITY)
+                    .unwrap()
+                    .tree
+                    .close_layer(panel)
+            );
+        }
+    }
+    assert_eq!(driver.app.errors, 1);
+    driver.dispatch(events, PRIMARY, down);
+    driver.dispatch(events, PRIMARY, up);
+    assert_eq!(driver.app.presses, 1);
+}
+
+pub(super) fn semantic_flush_modal_retires_ime_in_the_same_wait(
+    events: &dyn ActiveEventLoop,
+    proxy: &HostEventProxy,
+) {
+    use crate::session::{HostApp, UiSurfaceRuntime};
+    use fret_core::{
+        FocusMode,
+        behaviors::{Layer, LayerKind},
+    };
+    use fret_data::BlueprintError;
+    use winit::event::Ime;
+
+    struct App {
+        modal_root: NodeId,
+        open_modal: bool,
+    }
+    impl HostApp for App {
+        fn flush_surface_mounts(
+            &mut self,
+            id: SurfaceId,
+            runtime: &mut UiSurfaceRuntime<'_>,
+        ) -> Result<(), BlueprintError> {
+            if id == UTILITY && std::mem::take(&mut self.open_modal) {
+                let tree = &mut runtime.frame.tree;
+                let layer = tree.spawn(NodeKind::Box, NodeStyle::default());
+                tree.open_layer(self.modal_root, Layer::new(layer, LayerKind::Modal))
+                    .unwrap();
+            }
+            runtime.flush(std::iter::empty())
+        }
+    }
+    let mut tree = UiTree::new();
+    let editor = tree.spawn(
+        NodeKind::Text("draft".into()),
+        NodeStyle::default().with(|style| {
+            style.focus_mode = FocusMode::All;
+            style.width = Length::Px(180.0);
+            style.height = Length::Px(28.0);
+        }),
+    );
+    tree.set_text_input(editor, Some(Default::default()));
+    assert!(tree.set_focus_in(editor, editor));
+    let ui = HostedSurface::new(tree, Default::default(), Default::default(), editor);
+    let mut session = Driver::<App>::native_test_session(ui);
+    let utility = button();
+    let modal_root = utility.root;
+    assert!(session.add_tab(UTILITY, utility, KeepLifecycle::Keep));
+    let config = session.config.clone();
+    let mut driver = Driver::open_native_test_window(
+        session,
+        App {
+            modal_root,
+            open_modal: false,
+        },
+        events,
+        proxy,
+    );
+    driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+    driver.native_test_command(
+        events,
+        HostCommand::OpenWindow {
+            surface: UTILITY,
+            config,
+        },
+    );
+    let secondary = driver.session.window_for_surface(UTILITY).unwrap();
+    driver.native_test_event(events, secondary, WindowEvent::RedrawRequested);
+    driver.native_test_event(events, PRIMARY, WindowEvent::Focused(true));
+    driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+    driver.about_to_wait(events);
+    driver.native_test_event(events, PRIMARY, WindowEvent::Ime(Ime::Enabled));
+    driver.native_test_event(
+        events,
+        PRIMARY,
+        WindowEvent::Ime(Ime::Preedit("marked".into(), Some((0, 6)))),
+    );
+    assert!(
+        driver
+            .session
+            .surface_mut(SURFACE)
+            .unwrap()
+            .tree
+            .marked_range_utf16(editor)
+            .is_some()
+    );
+    driver.app.open_modal = true;
+    driver.native_test_command(events, HostCommand::FlushSemantics(UTILITY));
+    driver.about_to_wait(events);
+    assert!(driver.session.modal_blocks_window(PRIMARY));
+    assert!(
+        driver
+            .session
+            .surface_mut(SURFACE)
+            .unwrap()
+            .tree
+            .marked_range_utf16(editor)
+            .is_none()
+    );
 }

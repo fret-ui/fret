@@ -15,7 +15,7 @@ struct BgImagePayload {
 
 @vertex
 fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> FretVertex {
-    return fret_primitive_vertex(vertex, instance * 4u);
+    return fret_image_vertex(vertex, instance * 4u);
 }
 
 const SLICE_EPSILON: f32 = 0.00001;
@@ -82,7 +82,8 @@ struct FittedImage {
     outside: bool,
 }
 
-fn fit_image(unit: vec2<f32>, dst_size: vec2<f32>, image_size: vec2<f32>, fit: u32) -> FittedImage {
+fn fit_image(raw_unit: vec2<f32>, dst_size: vec2<f32>, image_size: vec2<f32>, fit: u32) -> FittedImage {
+    let unit = saturate(raw_unit);
     if fit >= 1u && fit <= 3u && all(image_size > vec2<f32>(0.0)) {
         // Use the live view extent so a texture swap can reuse prepared instance data.
         let ratio = dst_size / image_size;
@@ -123,8 +124,9 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
         outside = outside || !radial_contains(t, fill.y, fill.z, fill.w);
     }
     // Letterbox fragments still supply the unclamped neighbors for texture gradients.
-    let fitted_dx = dpdx(fitted.unit);
-    let fitted_dy = dpdy(fitted.unit);
+    let fit_scale = fret_float_word(word).zw / size;
+    let fitted_dx = dpdx(input.unit) * fit_scale;
+    let fitted_dy = dpdy(input.unit) * fit_scale;
     var grad_scale = uv.zw - uv.xy;
     if refs.z != 0u {
         let insets = fret_float_word(fret_aux_record(refs.z));

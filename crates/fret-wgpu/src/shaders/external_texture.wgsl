@@ -16,7 +16,7 @@ struct FilterParams {
 
 @vertex
 fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> FretVertex {
-    return fret_primitive_vertex(vertex, instance * 4u);
+    return fret_image_vertex(vertex, instance * 4u);
 }
 
 @vertex
@@ -189,7 +189,8 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     let word = input.instance;
     let refs = fret_instances[word + 3u];
     let rect = fret_float_word(word + 2u);
-    let uv = fret_mix_uv(rect, input.unit);
+    let unit = select(input.unit, saturate(input.unit), (refs.y & FRET_EXPAND_AFFINE_IMAGE_EDGE) != 0u);
+    let uv = fret_mix_uv(rect, unit);
     let span = rect.zw - rect.xy;
     let dx = dpdx(input.unit) * span;
     let dy = dpdy(input.unit) * span;

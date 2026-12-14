@@ -409,7 +409,7 @@ struct ResourceRevisions {
 
 #[derive(Debug, Default)]
 struct Geometry {
-    clips: Vec<ClipState>,
+    clips: Vec<(ClipState, ClipState)>,
     clip_records: Vec<clip::ClipRecord>,
     polygon_planes: Vec<clip::GpuClip>,
     transform_stack: Vec<(usize, fret_render::SnapMode)>,

@@ -42,9 +42,9 @@ use super::Driver;
 use super::dock_paint::{DockPalette, Painter, compose_pane, compose_surface};
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 use super::drag::MOUSE_CANCEL;
+use super::input::RawReleaseWait;
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 use super::input::apply_input_lock;
-use super::input::{RawReleaseWait, redraw_after_input};
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use super::{ActionDelivery, ActionServices, deliver_host_effects, publish_host_effects};
 #[cfg(feature = "backend-cpu")]
@@ -638,6 +638,10 @@ fn acquire_window_texture(
     };
     // wgpu reports acquisition OOM through the error scope and device loss via its observer.
     let mut scopes = Some(GpuErrorScopes::new(&gpu.device));
+    #[cfg(test)]
+    {
+        window.gpu_acquires += 1;
+    }
     let acquired = graphics.surface.get_current_texture();
     let error = (!matches!(acquired, Acquire::Success(_) | Acquire::Suboptimal(_)))
         .then(|| scopes.take().and_then(GpuErrorScopes::resolve))
@@ -740,47 +744,14 @@ fn control_timer_redraw<'a>(
     }
 }
 
-type ActiveSurface<'ui> = Option<(SurfaceId, &'ui mut HostedSurface)>;
-
-fn flush_active_semantics<'ui>(
-    active: ActiveSurface<'ui>,
-    pending: &mut bool,
+fn flush_surface_semantics(
+    surface: SurfaceId,
+    ui: &mut HostedSurface,
     app: &mut impl HostApp,
     text: &mut TextLayoutCache,
-) -> Result<(ActiveSurface<'ui>, bool), HostError> {
-    let Some((surface, ui)) = active else {
-        return Ok((None, false));
-    };
-    let redraw = if *pending {
-        ui.flush_mounts_with_app(surface, None, text, app)?;
-        *pending = false;
-        redraw_after_input(&ui.tree, false)
-    } else {
-        false
-    };
-    Ok((Some((surface, ui)), redraw))
-}
-
-fn flush_window_semantics(
-    id: HostWindowId,
-    window: &mut NativeWindow,
-    surfaces: &mut Surfaces,
-    app: &mut impl HostApp,
-    text: &mut TextLayoutCache,
-    now: Instant,
-) -> Option<Instant> {
-    let active = window.active_surface(surfaces);
-    let (ui, redraw) = match flush_active_semantics(active, &mut window.semantic_flush, app, text) {
-        Ok(update) => update,
-        Err(error) => {
-            app.on_error(id, &error.to_string());
-            return None;
-        }
-    };
-    if redraw {
-        window.request_redraw();
-    }
-    window.publish_accessibility(ui, app, text, now)
+) -> Result<bool, HostError> {
+    ui.flush_mounts_with_app(surface, None, text, app)?;
+    Ok(ui.tree.has_dirty_visuals())
 }
 
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
@@ -832,7 +803,12 @@ impl<A: HostApp> Driver<A> {
             .take_if(|pending| *pending == surface)
             .is_some()
         {
-            let previous = window.show(Some(surface), &mut host.surfaces, Instant::now());
+            let previous = window.show(
+                Some(surface),
+                &mut host.surfaces,
+                (&mut host.pointer_lock, id),
+                Instant::now(),
+            );
             window.reveal();
             if activate {
                 window.activate();
@@ -958,12 +934,11 @@ impl<A: HostApp> Driver<A> {
                 && let Some(ui) = ui.as_deref_mut()
             {
                 let unlock = ui.tree.take_pointer_lock_request().filter(|&lock| !lock);
-                apply_input_lock(
-                    &ui.tree,
-                    unlock,
-                    window.scrub_press,
-                    |lock, hide, fallback| window.pointer_lock(lock, hide, fallback),
-                );
+                let press = host.pointer_lock.scrub_press(id);
+                apply_input_lock(&ui.tree, unlock, press, |lock, hide, fallback| {
+                    host.pointer_lock
+                        .widget(id, window, press, lock, hide, fallback)
+                });
             }
             if blocked {
                 window.retire_ime_session(ui);
@@ -1854,7 +1829,12 @@ impl<A: HostApp> Driver<A> {
             }
             return;
         }
-        let previous = window.show(target, &mut host.surfaces, Instant::now());
+        let previous = window.show(
+            target,
+            &mut host.surfaces,
+            (&mut host.pointer_lock, id),
+            Instant::now(),
+        );
         window.pane_placement = placement;
         if let Some(previous) = previous {
             if let Some(target) = target {
@@ -1899,6 +1879,7 @@ impl<A: HostApp> Driver<A> {
                     dock: &dock.dock,
                     bindings: &dock.bindings,
                 }),
+                |surface| !self.semantic_flushes.contains_key(&surface),
             ),
             window.active.filter(|_| window.has_focus()),
             frame.mapping,
@@ -1943,17 +1924,24 @@ impl<A: HostApp> Driver<A> {
                     .flatten()
             },
             |driver, response| {
-                let applied = if let Some((window, _, ui, _)) = driver.session.active_mut(id) {
+                let host = &mut driver.session;
+                let applied = if let Some(window) = live_window(&mut host.windows, id)
+                    && let Some((_, ui)) = window.active_surface(&mut host.surfaces)
+                {
+                    let press = host.pointer_lock.scrub_press(id);
                     apply_input_lock(
                         &ui.tree,
                         response.pointer_lock,
-                        window.scrub_press,
-                        |lock, hide, fallback| window.pointer_lock(lock, hide, fallback),
+                        press,
+                        |lock, hide, fallback| {
+                            host.pointer_lock
+                                .widget(id, window, press, lock, hide, fallback)
+                        },
                     )
                 } else {
                     true
                 };
-                if !applied {
+                if super::input::failed_lock_acquisition(response.pointer_lock, applied) {
                     driver.dispatch(
                         event_loop,
                         id,
@@ -1970,10 +1958,10 @@ impl<A: HostApp> Driver<A> {
         {
             window.publish_compositor_layers(id, &mut self.app);
         }
-        if (id != HostWindowId::PRIMARY || self.session.dock.is_none())
+        if !self.semantic_flushes.contains_key(&surface)
+            && (id != HostWindowId::PRIMARY || self.session.dock.is_none())
             && let Some(window) = live_window(&mut self.session.windows, id)
         {
-            window.semantic_flush = false;
             let ui = window.active_surface(&mut self.session.surfaces);
             window.publish_accessibility(ui, &mut self.app, &mut self.session.text, Instant::now());
         }
@@ -2022,6 +2010,7 @@ impl<A: HostApp> Driver<A> {
                 window
             };
             drop(window);
+            self.session.pointer_lock.forget_destroyed_window(id);
             if let Some(dock) = &mut self.session.dock {
                 dock.native.windows.remove(&id);
             }
@@ -2103,6 +2092,70 @@ impl<A: HostApp> Driver<A> {
         Ok(())
     }
 
+    fn flush_pending_semantics(&mut self, event_loop: &dyn ActiveEventLoop, now: Instant) -> bool {
+        let mut dock_changed = false;
+        for (surface, retry) in std::mem::take(&mut self.semantic_flushes) {
+            let Some(id) = self.session.window_for_surface(surface) else {
+                continue;
+            };
+            if retry.is_some_and(|due| now < due) {
+                self.semantic_flushes.entry(surface).or_insert(retry);
+                continue;
+            }
+            let Some((ui, _)) = self.session.surfaces.get_mut(&surface) else {
+                continue;
+            };
+            let redraw = if ui.store.has_pending_publication(&ui.tree) {
+                let response = self.actions_for_surface(
+                    event_loop,
+                    id,
+                    surface,
+                    None,
+                    InputResponse::default(),
+                );
+                (!response.suppressed).then(|| {
+                    self.session
+                        .surfaces
+                        .get(&surface)
+                        .is_some_and(|(ui, _)| ui.tree.has_dirty_visuals())
+                })
+            } else {
+                match flush_surface_semantics(surface, ui, &mut self.app, &mut self.session.text) {
+                    Ok(redraw) => Some(redraw),
+                    Err(error) => {
+                        self.app.on_error(id, &error.to_string());
+                        None
+                    }
+                }
+            };
+            let host = &mut self.session;
+            if host.window_for_surface(surface) != Some(id) {
+                continue;
+            }
+            let Some(redraw) = redraw else {
+                self.semantic_flushes
+                    .entry(surface)
+                    .or_insert(Some(now + PLATFORM_RETRY_DELAY));
+                continue;
+            };
+            if let Some(window) = live_window(&mut host.windows, id) {
+                let visible = if let Some(dock) =
+                    host.dock.as_ref().filter(|_| id == HostWindowId::PRIMARY)
+                {
+                    let presented = dock.placement(surface).is_some();
+                    dock_changed |= presented;
+                    presented
+                } else {
+                    window.active == Some(surface)
+                };
+                if visible && redraw {
+                    window.request_redraw();
+                }
+            }
+        }
+        dock_changed
+    }
+
     pub(super) fn wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.resolve_exit(event_loop);
         self.flush_mouse_motion(event_loop);
@@ -2125,9 +2178,12 @@ impl<A: HostApp> Driver<A> {
         if std::mem::take(&mut self.check_popup_lifetimes) {
             self.dismiss_inactive_popups(event_loop);
         }
+        let file_drop_deadline = self.prune_file_drops(now);
         let hovering_files = self.dispatch_file_batch(event_loop);
         self.settle_native_drags(event_loop);
         self.drain_transferred_drag_events(event_loop);
+        let now = Instant::now();
+        let dock_semantics_changed = self.flush_pending_semantics(event_loop, now);
         let modal = self.session.modal_input_lock();
         if modal.is_some()
             && (self.session.dock_modal_pane().is_some()
@@ -2135,18 +2191,19 @@ impl<A: HostApp> Driver<A> {
         {
             let _ = self.cancel_dock_pointer(event_loop, HostWindowId::PRIMARY);
         }
+        let modal = self.session.modal_input_lock();
         let mut blocked_ime = std::mem::take(&mut self.window_ids);
         blocked_ime.extend(self.session.windows.iter().filter_map(|(&id, window)| {
             (!self.session.popup_route_is_live(id)
                 || modal.is_some_and(|lock| lock.blocks_target(&self.session, id, window.active)))
             .then_some(id)
         }));
-        let now = Instant::now();
-        if self
-            .session
-            .dock
-            .as_ref()
-            .is_some_and(|dock| dock.a11y.needs_publish())
+        if dock_semantics_changed
+            || self
+                .session
+                .dock
+                .as_ref()
+                .is_some_and(|dock| dock.a11y.needs_publish())
         {
             self.publish_dock_accessibility(now);
         }
@@ -2155,17 +2212,15 @@ impl<A: HostApp> Driver<A> {
             .dock
             .as_ref()
             .and_then(|dock| dock.a11y.next_scroll_update);
-        let mut retry_platform_release = false;
+        let mut retry_platform_release = host.pointer_lock.retry(&mut host.windows);
         for (&id, window) in &mut host.windows {
-            if !(window.retiring || id == HostWindowId::PRIMARY && host.dock.is_some()) {
-                let next = flush_window_semantics(
-                    id,
-                    window,
-                    &mut host.surfaces,
-                    &mut self.app,
-                    &mut host.text,
-                    now,
-                );
+            if !(window.retiring || id == HostWindowId::PRIMARY && host.dock.is_some())
+                && !window
+                    .active
+                    .is_some_and(|surface| self.semantic_flushes.contains_key(&surface))
+            {
+                let active = window.active_surface(&mut host.surfaces);
+                let next = window.publish_accessibility(active, &mut self.app, &mut host.text, now);
                 a11y_deadline = a11y_deadline.into_iter().chain(next).min();
             }
             let ui = window
@@ -2178,8 +2233,7 @@ impl<A: HostApp> Driver<A> {
             }
             window.finish_ime_event_batch();
             if !window.retiring {
-                retry_platform_release |=
-                    window.retry_capture_release() || window.ime_disable_pending();
+                retry_platform_release |= window.ime_disable_pending();
             }
         }
         blocked_ime.clear();
@@ -2242,7 +2296,13 @@ impl<A: HostApp> Driver<A> {
             .chain(dock_scroll)
             .chain(dock_timer)
             .chain(a11y_deadline)
+            .chain(
+                self.semantic_flushes
+                    .values()
+                    .map(|retry| retry.unwrap_or(now)),
+            )
             .chain(raw_release_deadline)
+            .chain(file_drop_deadline)
             .chain(retry_platform_release.then(|| now + PLATFORM_RETRY_DELAY))
             .chain(self.session.shutdown_deadline)
             .min();
@@ -2433,11 +2493,11 @@ fn present_clear(
 }
 
 #[cfg(all(test, feature = "backend-wgpu"))]
-#[path = "../../../tests/support/native_gpu_submission.rs"]
+#[path = "test_support/native_gpu_submission.rs"]
 mod native_gpu_submission;
 
 #[cfg(test)]
-#[path = "../../../tests/support/native_frame.rs"]
+#[path = "test_support/native_frame.rs"]
 mod native_frame;
 
 #[cfg(test)]
@@ -2446,6 +2506,32 @@ mod tests {
     use fret_core::{
         GamepadRepeatSettings, InputEvent, NavDirection, NodeKind, NodeStyle, SeatId, UiTree,
     };
+
+    #[test]
+    fn redraw_cancels_a_failed_acquisition_but_not_a_pending_native_release() {
+        use super::super::input::{apply_input_lock, failed_lock_acquisition};
+
+        let tree = UiTree::new();
+        for request in [false, true] {
+            let mut cancellations = Vec::new();
+            assert!(finish_presentation(
+                &mut cancellations,
+                |_| true,
+                |_| Some(request),
+                |cancellations, response| {
+                    let applied =
+                        apply_input_lock(&tree, response.pointer_lock, None, |lock, _, _| {
+                            assert_eq!(lock, request);
+                            false
+                        });
+                    if failed_lock_acquisition(response.pointer_lock, applied) {
+                        cancellations.push(super::super::drag::MOUSE_CANCEL);
+                    }
+                },
+            ));
+            assert_eq!(cancellations.len(), usize::from(request));
+        }
+    }
 
     #[cfg(feature = "backend-wgpu")]
     #[test]

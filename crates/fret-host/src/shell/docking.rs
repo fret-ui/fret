@@ -856,6 +856,7 @@ fn dock_rect(rect: LogicalRect, mapping: SurfaceMapping) -> accesskit::Rect {
 pub(super) struct PaneAccessibility {
     pub(super) bridge: crate::a11y::Accessibility,
     sampled_at: Option<Instant>,
+    published_tree: Option<accesskit::TreeId>,
 }
 
 pub(super) struct DockA11yChrome<'a> {
@@ -913,12 +914,23 @@ impl DockAccessibility {
         now: Instant,
         deliver: impl FnMut(accesskit::TreeUpdate),
     ) {
-        self.publish_with_chrome((panes, None), focused, mapping, context, now, deliver);
+        self.publish_with_chrome(
+            (panes, None, |_| true),
+            focused,
+            mapping,
+            context,
+            now,
+            deliver,
+        );
     }
 
     pub(super) fn publish_with_chrome(
         &mut self,
-        (panes, chrome): (&[(SurfaceId, PanePlacement)], Option<DockA11yChrome<'_>>),
+        (panes, chrome, ready): (
+            &[(SurfaceId, PanePlacement)],
+            Option<DockA11yChrome<'_>>,
+            impl Fn(SurfaceId) -> bool,
+        ),
         focused: Option<SurfaceId>,
         mapping: SurfaceMapping,
         (surfaces, text, app): (
@@ -1056,9 +1068,21 @@ impl DockAccessibility {
             let Some((ui, _)) = surfaces.get_mut(&surface) else {
                 continue;
             };
+            let ready = ready(surface);
+            let published_tree = if ready {
+                ui.tree_id
+            } else if let Some(tree) = self
+                .panes
+                .get(&surface)
+                .and_then(|pane| pane.published_tree)
+            {
+                tree
+            } else {
+                continue;
+            };
             let graft_id = NodeId(surface.0);
             let mut graft = Node::new(Role::GenericContainer);
-            graft.set_tree_id(ui.tree_id);
+            graft.set_tree_id(published_tree);
             let origin = [pane.layout_bounds.x, pane.layout_bounds.y];
             let Some(clip) = pane.clip.intersection(pane.layout_bounds) else {
                 continue;
@@ -1075,12 +1099,19 @@ impl DockAccessibility {
             graft.set_transform(Affine::new([scale, 0.0, 0.0, scale, x, y]));
             children.push(graft_id);
             nodes.push((graft_id, graft));
+            if focused == Some(surface) {
+                focus = Some((graft_id, published_tree));
+            }
+            if !ready {
+                continue;
+            }
             let a11y = self.panes.entry(surface).or_insert_with(|| {
                 let mut bridge = crate::a11y::Accessibility::default();
                 bridge.set_active(true);
                 PaneAccessibility {
                     bridge,
                     sampled_at: None,
+                    published_tree: None,
                 }
             });
             app.publish_virtual_viewports(surface, ui, &mut a11y.bridge);
@@ -1105,9 +1136,7 @@ impl DockAccessibility {
                 .into_iter()
                 .chain(a11y.bridge.next_scroll_update_after().map(|dt| now + dt))
                 .min();
-            if focused == Some(surface) {
-                focus = Some((graft_id, ui.tree_id));
-            }
+            a11y.published_tree = Some(ui.tree_id);
         }
         let mut root = Node::new(Role::Window);
         root.set_children(children);

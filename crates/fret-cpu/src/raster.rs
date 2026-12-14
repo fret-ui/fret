@@ -1,5 +1,5 @@
 use fret_render::{
-    BlendMode, ClipBox, ColorTransfer, DrawCmd, DrawList, TextureId,
+    BlendMode, ClipBox, ColorTransfer, DrawCmd, DrawList, Rect, TextureId,
     glyph::{GammaParams, GlyphCoverage},
 };
 use rustc_hash::FxHashMap;
@@ -255,7 +255,12 @@ impl Frame<'_> {
                     Quad::new(self.list, command, snap, derivative, |_| draw.ring_visible)
                 {
                     paint_pixels(canvas, pixels, |x, y| {
-                        let color = quad.paint(local(x, y), clip(x, y));
+                        let ring_clip = if draw.ring_visible {
+                            self.coverage(draw.ring_clip, x, y)
+                        } else {
+                            0.0
+                        };
+                        let color = quad.paint_clipped(local(x, y), clip(x, y), ring_clip);
                         if root {
                             dither_srgb(color, x, y)
                         } else {
@@ -302,9 +307,14 @@ impl Frame<'_> {
                     .unwrap_or_default();
                 let bounds = snapped(bounds);
                 let contour = ClipBox::new(bounds, paint_params.corners).resolve(None);
+                let antialias = draw.space.antialias_texture_edges(paint_params.corners);
                 let sprite = Sprite {
                     texture,
-                    bounds,
+                    bounds: if antialias {
+                        Rect::new(0.0, 0.0, bounds.width, bounds.height)
+                    } else {
+                        bounds
+                    },
                     uv,
                     tint,
                     paint: paint_params,
@@ -315,10 +325,21 @@ impl Frame<'_> {
                 };
                 paint_pixels(canvas, pixels, |x, y| {
                     let point = local(x, y);
-                    if !contains(bounds, point) {
+                    if !antialias && !contains(bounds, point) {
                         return [0.0; 4];
                     }
                     let coverage = clip(x, y).min(clip_coverage(contour, point, derivative));
+                    if coverage == 0.0 {
+                        return [0.0; 4];
+                    }
+                    let point = if antialias {
+                        [
+                            (point[0] - bounds.x).clamp(0.0, bounds.width),
+                            (point[1] - bounds.y).clamp(0.0, bounds.height),
+                        ]
+                    } else {
+                        point
+                    };
                     let sample = match bg_image {
                         Some((image, payload)) => sprite.sample_bg_image(point, payload, image),
                         None => sprite.sample(point),

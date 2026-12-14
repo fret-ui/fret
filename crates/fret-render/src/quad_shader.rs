@@ -29,6 +29,7 @@ const FRET_POLYGON_CLIP: u32 = 16u;
 const FRET_PLANAR_CLIP: u32 = 32u;
 const FRET_AFFINE_BOX_CLIP: u32 = 64u;
 const FRET_BOUNDED_CLIP_AA: u32 = 128u;
+const FRET_HARD_BOX_CLIP: u32 = 256u;
 
 struct FretClip {
     rect: vec4<f32>,
@@ -258,7 +259,10 @@ fn fret_clip_coverage(input: FretVertex, handle: u32) -> f32 {
             let ly = fret_clip_local(clip, dy);
             let polygon = (clip.refs.y & FRET_POLYGON_CLIP) != 0u;
             var shape_coverage: f32;
-            if polygon || any(clip.radii > vec4<f32>(0.0)) {
+            if (clip.refs.y & FRET_HARD_BOX_CLIP) != 0u {
+                let point = local.xy / local.z - clip.bounds.xy;
+                shape_coverage = select(0.0, 1.0, all(point >= vec2<f32>(0.0)) && all(point < clip.bounds.zw));
+            } else if polygon || any(clip.radii > vec4<f32>(0.0)) {
                 let point = local.xy / local.z;
                 let footprint = mat2x2<f32>((lx.xy - point * lx.z) / local.z,
                                              (ly.xy - point * ly.z) / local.z);

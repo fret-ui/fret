@@ -527,6 +527,8 @@ mod tests {
                 .group
         };
         let committed = binding(&original);
+        let original_slot = renderer.textures.get(&id).unwrap();
+        assert_eq!(original_slot.content_revision(), 0);
         assert_eq!(binding(&candidate), committed);
         {
             let mut transaction = renderer.texture_transaction();
@@ -570,6 +572,12 @@ mod tests {
         renderer.check_recording_state(&candidate).unwrap();
         assert_eq!(binding(&candidate), committed);
 
+        assert_eq!(original_slot.content_revision(), 0);
+        renderer
+            .update_external_texture(id, desc("direct"))
+            .unwrap();
+        assert_eq!(original_slot.content_revision(), 1);
+        let committed = binding(&original);
         let mut transaction = renderer.texture_transaction();
         transaction.stage(id, Some(desc("published"))).unwrap();
         assert_eq!(
@@ -581,9 +589,129 @@ mod tests {
         );
         let published = binding(&candidate);
         assert_eq!(binding(&original), committed);
+        assert_eq!(original_slot.content_revision(), 1);
         assert_ne!(published, committed);
         transaction.commit().unwrap();
         assert_eq!(binding(&original), published);
         assert_eq!(binding(&candidate), published);
+        assert_eq!(original_slot.content_revision(), 2);
+        let published_slot = renderer.textures.get(&id).unwrap();
+        assert_eq!(published_slot.content_revision(), 2);
+        assert!(renderer.mark_texture_updated(id));
+        assert_eq!(original_slot.content_revision(), 3);
+        assert_eq!(published_slot.content_revision(), 3);
+    }
+
+    #[cfg(feature = "vello")]
+    #[test]
+    fn vello_in_place_batches_publish_once_to_registrations_of_the_written_view() {
+        use crate::{VelloLayerId, VelloLayerRenderer, vello_layer::vello_gpu};
+
+        let (mut renderer, device, queue) = renderer_for_prepare();
+        let mut layers = VelloLayerRenderer::new(&device, &queue);
+        let id = VelloLayerId(1);
+        let texture = TextureId(id.0);
+        let alias = TextureId(2);
+        let scene = vello_gpu::Scene::new(16, 16);
+        let bindings = vello_gpu::TextureBindings::new();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut pass = layers.begin_prepass();
+        assert!(
+            pass.render(&mut encoder, id, 1, &scene, &bindings, Default::default())
+                .unwrap()
+        );
+        pass.submitted(&queue.submit([encoder.finish()]));
+        let desc = layers.external_texture(id).unwrap();
+        for texture in [texture, alias] {
+            renderer
+                .register_external_texture(texture, desc.clone())
+                .unwrap();
+        }
+        let slot = renderer.textures.get(&texture).unwrap();
+        let alias_slot = renderer.textures.get(&alias).unwrap();
+        let geometry_revision = slot.geometry_revision;
+
+        for (revision, acknowledge, expected) in [(2, true, 1), (4, false, 2)] {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let mut pass = layers.begin_prepass();
+            for revision in [revision, revision + 1] {
+                assert!(
+                    !pass
+                        .render(
+                            &mut encoder,
+                            id,
+                            revision,
+                            &scene,
+                            &bindings,
+                            Default::default()
+                        )
+                        .unwrap()
+                );
+            }
+            assert_eq!(slot.content_revision(), expected - 1);
+            let submission = queue.submit([encoder.finish()]);
+            if acknowledge {
+                pass.submitted(&submission);
+            } else {
+                drop(pass);
+            }
+            assert_eq!(slot.content_revision(), expected);
+            assert_eq!(alias_slot.content_revision(), expected);
+            assert_eq!(slot.geometry_revision, geometry_revision);
+        }
+
+        for (vello_first, (small, large)) in [(false, (16, 48)), (true, (48, 96))] {
+            let main = renderer.textures.get(&texture).unwrap();
+            let before = main.content_revision();
+            let old_alias = TextureId(3);
+            renderer
+                .register_external_texture(old_alias, layers.external_texture(id).unwrap().clone())
+                .unwrap();
+            let old_alias = renderer.textures.get(&old_alias).unwrap();
+            let alias_before = old_alias.content_revision();
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let mut pass = layers.begin_prepass();
+            assert!(
+                !pass
+                    .render(
+                        &mut encoder,
+                        id,
+                        6,
+                        &vello_gpu::Scene::new(small, small),
+                        &bindings,
+                        Default::default()
+                    )
+                    .unwrap()
+            );
+            assert!(
+                pass.render(
+                    &mut encoder,
+                    id,
+                    7,
+                    &vello_gpu::Scene::new(large, large),
+                    &bindings,
+                    Default::default()
+                )
+                .unwrap()
+            );
+            let mut transaction = renderer.texture_transaction();
+            let pass = pass
+                .stage_registry(|id, desc| transaction.stage(TextureId(id.0), desc))
+                .unwrap();
+            let submitted = queue.submit([encoder.finish()]);
+            if vello_first {
+                pass.submitted(&submitted);
+                transaction.submitted(&submitted).unwrap();
+            } else {
+                transaction.submitted(&submitted).unwrap();
+                pass.submitted(&submitted);
+            }
+            assert_eq!(old_alias.content_revision(), alias_before + 1);
+            assert_eq!(alias_slot.content_revision(), 3);
+            assert_eq!(main.content_revision(), before + 1);
+            let current = renderer.textures.get(&texture).unwrap();
+            assert_eq!(current.content_revision(), before + 1);
+            assert_eq!(current.geometry_revision, geometry_revision);
+        }
     }
 }

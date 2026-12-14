@@ -1,7 +1,7 @@
 //! Native windows, shared renderer resources, and per-window input and presentation state.
 
 #[cfg(test)]
-#[path = "../../tests/support/bundle_fixture.rs"]
+#[path = "test_support/bundle_fixture.rs"]
 mod bundle_fixture;
 mod clipboard;
 mod commands;
@@ -23,11 +23,11 @@ mod inspection;
 mod inspector;
 mod key;
 #[cfg(test)]
-#[path = "../../tests/support/mount_delta.rs"]
+#[path = "test_support/mount_delta.rs"]
 mod mount_delta_tests;
 mod mounts;
 #[cfg(test)]
-#[path = "../../tests/support/native_backend.rs"]
+#[path = "test_support/native_backend.rs"]
 mod native_backend_tests;
 mod popup;
 mod window;
@@ -45,7 +45,7 @@ pub use gpu::VectorFrame;
 pub use gpu::{DeviceErrorState, SharedGpuConfig, SharedGpuContext};
 pub use inspection::BundleStyleProperty;
 pub use key::{NativeKey, gamepad_button_key};
-pub use popup::{NativePopup, NativePopupPolicy};
+pub use popup::{NativePopup, NativePopupPolicy, PopupOpening};
 pub use window::{ContinuousGrab, ContinuousGrabMode, CursorGrab, SurfaceCoordinates};
 pub use winit::icon::Icon;
 pub use winit::monitor::Fullscreen;
@@ -1018,7 +1018,10 @@ records! {
         OpenPopup(NativePopup),
         /// Opens a popup with an explicit activation and dismissal policy.
         OpenPopupWithPolicy { popup: NativePopup, policy: NativePopupPolicy },
+        /// Closes the popup currently presented for this surface.
         ClosePopup(SurfaceId),
+        /// Closes a captured opening if it is still current.
+        ClosePopupOpening(PopupOpening),
         Zoom { window: HostWindowId, factor: f64 },
         /// Delivers the committed workspace to [`HostApp::workspace_snapshot`].
         SnapshotWorkspace,
@@ -1031,10 +1034,11 @@ records! {
         /// Rebuilds GPU presentation resources and requests a frame on each visible window.
         #[cfg(feature = "backend-wgpu")]
         ResumeGraphics,
-        /// Flushes mounted bindings and native semantics for the presenting window.
+        /// Flushes mounted bindings and native semantics. Visual changes schedule a redraw.
         FlushSemantics(SurfaceId),
         #[cfg(feature = "vello")]
         RemoveVelloLayer(fret_render::TextureId),
+        /// Acquires capture in the focused window, or releases that window's capture.
         SetPointerLock { window: HostWindowId, owner: LockOwner },
         /// Sets the native title. Titles containing NUL bytes are reported to [`HostApp::on_error`].
         SetTitle { window: HostWindowId, title: String },
@@ -1357,6 +1361,11 @@ pub trait HostApp {
         runtime.flush_with_bundles(mounts, bundles, |_, _, _, _| {})
     }
 
+    /// Delivers the credential for a newly opened native or in-tree popup.
+    /// Each reopen receives a new credential. Use [`HostCommand::ClosePopupOpening`]
+    /// through [`HostEventProxy`] to close that opening from deferred work.
+    fn on_popup_opened(&mut self, _surface: SurfaceId, _opening: PopupOpening) {}
+
     /// Runs before the session destroys a surface, while its tree and store are still available.
     /// Application-owned mounts can unmount here and dispatch their final deltas.
     fn on_surface_destroyed(&mut self, _id: SurfaceId, _ui: &mut HostedSurface) {}
@@ -1524,8 +1533,10 @@ records! {
         config: HostConfig, surfaces: Surfaces, windows: Windows, native: HashMap<WindowId, HostWindowId>,
         text: TextLayoutCache,
         dock: Option<Box<DockContainer>>, drag: MouseDrag, driver: HostSessionDriver,
+        pointer_lock: window::PointerLock,
         monitor_work_areas: docking::native_dock::MonitorWorkAreas,
         modal_lock_window_id: Option<HostWindowId>,
+        modal_shortcut_lock: Option<driver::ModalInputLock>,
         modal_focus_owner: Option<(HostWindowId, bool)>,
         documents: Vec<ActiveDocumentPane>, next_close: u64,
         // Previously presented tabs retain their owner while hidden.
@@ -1705,9 +1716,10 @@ impl HostSession {
                 config, surfaces: HashMap::from([(SurfaceId::ROOT, (primary, KeepLifecycle::Keep))]),
                 text,
                 on_action: None, texture_wake_revision: 0,
-                windows: HashMap::new(), native: HashMap::new(), dock: None, modal_lock_window_id: None, modal_focus_owner: None,
+                windows: HashMap::new(), native: HashMap::new(), dock: None, modal_lock_window_id: None, modal_shortcut_lock: None, modal_focus_owner: None,
                 monitor_work_areas: Default::default(),
                 drag: MouseDrag::default(), driver: HostSessionDriver::default(),
+                pointer_lock: Default::default(),
                 documents: Vec::new(), tab_owners: HashMap::new(), next_close: 0, deferred_pane_close: HashMap::new(),
                 clipboard: ClipboardService::default(),
                 #[cfg(target_os = "linux")]

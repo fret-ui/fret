@@ -1,13 +1,12 @@
 //! Device-shared bind group layouts and external texture registrations.
 
+#[cfg(feature = "vello")]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     any::Any,
     borrow::Cow,
     num::NonZeroU64,
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use fret_render::{
@@ -426,6 +425,10 @@ mod sampler_tests;
 pub struct ExternalTextureDesc {
     source: TextureSource,
     view_format: Option<wgpu::TextureFormat>,
+    #[cfg(feature = "vello")]
+    pub(super) producer_revision: Option<Arc<AtomicU64>>,
+    #[cfg(feature = "vello")]
+    pub(super) replaced_producer_write: Option<ProducerWrite>,
     /// Transfer of RGB values returned by sampling the view.
     pub transfer: ColorTransfer,
     /// Whether the sampled RGB is premultiplied by alpha.
@@ -461,6 +464,10 @@ impl ExternalTextureDesc {
         Self {
             source: TextureSource::View(view),
             view_format: None,
+            #[cfg(feature = "vello")]
+            producer_revision: None,
+            #[cfg(feature = "vello")]
+            replaced_producer_write: None,
             transfer,
             alpha,
             sampler,
@@ -534,6 +541,10 @@ impl ExternalTextureDesc {
                 view: view.map_label(|label| label.map(str::to_owned)),
             },
             view_format,
+            #[cfg(feature = "vello")]
+            producer_revision: None,
+            #[cfg(feature = "vello")]
+            replaced_producer_write: None,
             transfer,
             alpha,
             sampler,
@@ -550,8 +561,32 @@ impl ExternalTextureDesc {
     ) -> Self {
         Self {
             view_format: Some(view.texture().format()),
+            producer_revision: Some(Arc::default()),
             ..Self::new(view, transfer, alpha, sampler)
         }
+    }
+
+    #[cfg(feature = "vello")]
+    pub(crate) fn publish_producer_write(&self) {
+        if let Some(revision) = &self.producer_revision {
+            revision.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(feature = "vello")]
+    pub(crate) fn coalesce_replaced_producer_write(&mut self, old: &Self) {
+        self.replaced_producer_write =
+            old.producer_revision
+                .as_ref()
+                .map(|revision| ProducerWrite {
+                    revision: Arc::clone(revision),
+                    baseline: revision.load(Ordering::Relaxed),
+                });
+    }
+
+    #[cfg(feature = "vello")]
+    pub(crate) fn clear_replaced_producer_write(&mut self) {
+        self.replaced_producer_write = None;
     }
 
     pub(super) fn resolve_view(&self) -> Cow<'_, wgpu::TextureView> {
@@ -577,17 +612,72 @@ impl ExternalTextureDesc {
 pub(super) struct TextureBinding {
     pub group: wgpu::BindGroup,
     pub owner: Option<TextureLease>,
+    #[cfg(feature = "vello")]
+    pub producer_revision: Option<Arc<AtomicU64>>,
+    #[cfg(feature = "vello")]
+    pub replaced_producer_write: Option<ProducerWrite>,
+}
+
+#[cfg(feature = "vello")]
+#[derive(Debug, Clone)]
+pub(super) struct ProducerWrite {
+    revision: Arc<AtomicU64>,
+    baseline: u64,
 }
 
 #[derive(Debug)]
 pub(super) struct TextureSlot {
     pub geometry_revision: u64,
     pub flags: u32,
-    content_revision: AtomicU64,
     binding: SlotBinding,
 }
 
-type PublishedBinding = Arc<Mutex<TextureBinding>>;
+type PublishedBinding = Arc<Mutex<RegisteredBinding>>;
+
+#[derive(Debug)]
+pub(super) struct RegisteredBinding {
+    binding: TextureBinding,
+    revision: u64,
+    #[cfg(feature = "vello")]
+    producer_baseline: u64,
+}
+
+impl RegisteredBinding {
+    fn new(binding: TextureBinding, revision: u64) -> Self {
+        #[cfg(feature = "vello")]
+        let binding = TextureBinding {
+            replaced_producer_write: None,
+            ..binding
+        };
+        Self {
+            #[cfg(feature = "vello")]
+            producer_baseline: Self::producer_revision(&binding),
+            binding,
+            revision,
+        }
+    }
+
+    #[cfg(feature = "vello")]
+    fn producer_revision(binding: &TextureBinding) -> u64 {
+        binding
+            .producer_revision
+            .as_ref()
+            .map_or(0, |revision| revision.load(Ordering::Relaxed))
+    }
+
+    fn content_revision(&self) -> u64 {
+        #[cfg(feature = "vello")]
+        return self.revision_at(Self::producer_revision(&self.binding));
+        #[cfg(not(feature = "vello"))]
+        self.revision
+    }
+
+    #[cfg(feature = "vello")]
+    fn revision_at(&self, producer_revision: u64) -> u64 {
+        self.revision
+            .wrapping_add(producer_revision.wrapping_sub(self.producer_baseline))
+    }
+}
 
 #[derive(Debug)]
 enum SlotBinding {
@@ -608,8 +698,9 @@ impl TextureSlot {
         Self {
             geometry_revision,
             flags,
-            content_revision: AtomicU64::new(0),
-            binding: SlotBinding::Published(Arc::new(Mutex::new(binding))),
+            binding: SlotBinding::Published(Arc::new(Mutex::new(RegisteredBinding::new(
+                binding, 0,
+            )))),
         }
     }
 
@@ -617,17 +708,26 @@ impl TextureSlot {
         Self {
             geometry_revision,
             flags,
-            content_revision: AtomicU64::new(0),
             binding: SlotBinding::Candidate(Mutex::new(CandidateBinding::Pending(binding))),
         }
     }
 
-    pub(super) fn mark_updated(&self) {
-        self.content_revision.fetch_add(1, Ordering::Relaxed);
+    pub(super) fn mark_updated(&self) -> bool {
+        let Some(published) = self.published_binding() else {
+            return false;
+        };
+        let mut binding = published.lock().unwrap_or_else(PoisonError::into_inner);
+        binding.revision = binding.revision.wrapping_add(1);
+        true
     }
 
     pub(super) fn content_revision(&self) -> u64 {
-        self.content_revision.load(Ordering::Relaxed)
+        self.published_binding().map_or(0, |binding| {
+            binding
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .content_revision()
+        })
     }
 
     fn published_binding(&self) -> Option<PublishedBinding> {
@@ -669,7 +769,9 @@ impl TextureSlot {
             drop(candidate);
             Some(old)
         } else {
-            *candidate = CandidateBinding::Published(Arc::new(Mutex::new(binding)));
+            *candidate = CandidateBinding::Published(Arc::new(Mutex::new(RegisteredBinding::new(
+                binding, 0,
+            ))));
             None
         }
     }
@@ -701,6 +803,7 @@ impl TextureSlot {
             binding
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
+                .binding
                 .clone()
         };
         match &self.binding {
@@ -717,11 +820,33 @@ impl TextureSlot {
 }
 
 fn replace_texture_binding(
-    published: &Mutex<TextureBinding>,
+    published: &Mutex<RegisteredBinding>,
     binding: TextureBinding,
 ) -> TextureBinding {
-    std::mem::replace(
-        &mut *published.lock().unwrap_or_else(PoisonError::into_inner),
-        binding,
-    )
+    let mut published = published.lock().unwrap_or_else(PoisonError::into_inner);
+    #[cfg(not(feature = "vello"))]
+    let revision = published.content_revision().wrapping_add(1);
+    #[cfg(feature = "vello")]
+    let revision = {
+        let producer_revision = RegisteredBinding::producer_revision(&published.binding);
+        let coalesced = binding
+            .replaced_producer_write
+            .as_ref()
+            .is_some_and(|write| {
+                published
+                    .binding
+                    .producer_revision
+                    .as_ref()
+                    .is_some_and(|producer| {
+                        Arc::ptr_eq(producer, &write.revision)
+                            && producer_revision != write.baseline
+                    })
+            });
+        // The old view's same-batch redraw can already have advanced this slot.
+        // Other slots still bound to that view observe the write through the producer.
+        published
+            .revision_at(producer_revision)
+            .wrapping_add(u64::from(!coalesced))
+    };
+    std::mem::replace(&mut *published, RegisteredBinding::new(binding, revision)).binding
 }

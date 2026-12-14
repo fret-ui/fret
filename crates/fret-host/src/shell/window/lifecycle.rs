@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fret_core::LockOwner;
 #[cfg(target_os = "macos")]
 use winit::platform::macos::WindowAttributesMacOS;
 use winit::{
@@ -209,11 +208,11 @@ impl HostSession {
             self.clear_drag(event_loop, Some(id));
             self.drag.native.forget_window(id);
             let Some(window) = live_window(&mut self.windows, id) else { return; };
-            window.show(None, &mut self.surfaces, Instant::now());
+            window.show(None, &mut self.surfaces, (&mut self.pointer_lock, id), Instant::now());
             window.pending = None;
             window.retiring = true;
             window.window.set_visible(false);
-            window.set_lock(LockOwner::None);
+            window.files = Default::default();
             let Some(proxy) = self.proxy.clone() else { return; };
             #[cfg(feature = "backend-wgpu")]
             if let Some(gpu) = self.rendering.gpu.as_ref().filter(|gpu| !gpu.errors.is_lost()) {

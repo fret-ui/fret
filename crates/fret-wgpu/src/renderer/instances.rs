@@ -70,6 +70,7 @@ pub(crate) struct ImageInstance {
 impl ImageInstance {
     // Premultiplied color with sampling clamped to the occupied layer texels.
     pub(super) const ISOLATED_LAYER_FLAGS: u32 = 1 | 4;
+    pub(super) const EXPAND_AFFINE_EDGE: u32 = 1 << 12;
 
     pub fn new(bounds: Rect, tint: Color, uv: UvRect, clip: u32, flags: u32) -> Self {
         Self {

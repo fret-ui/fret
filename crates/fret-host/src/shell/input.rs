@@ -359,12 +359,8 @@ pub(super) fn dispatch_surface_input(
     response
 }
 
-pub(super) fn intercept_skips_input(
-    ui: &mut HostedSurface,
-    event: &InputEvent,
-    intercepted: bool,
-) -> bool {
-    if intercepted
+pub(super) fn intercept_skips_input(event: &InputEvent, intercepted: bool) -> bool {
+    intercepted
         && !matches!(
             event,
             InputEvent::WindowFocus(_)
@@ -373,15 +369,27 @@ pub(super) fn intercept_skips_input(
                     phase: ScrollPhase::Cancelled,
                     ..
                 }
+                | InputEvent::Pinch {
+                    phase: ScrollPhase::Cancelled,
+                    ..
+                }
+                | InputEvent::Rotate {
+                    phase: ScrollPhase::Cancelled,
+                    ..
+                }
         )
-    {
-        if let InputEvent::KeyUp { stroke } = event {
-            ui.controls
-                .cancel_intercepted_key_release(&mut ui.tree, ui.root, stroke);
-        }
-        return true;
+        && !matches!(event, InputEvent::ImePreedit { text, .. } if text.is_empty())
+}
+
+pub(super) fn cancel_intercepted_key_release(
+    ui: &mut HostedSurface,
+    event: &InputEvent,
+    seat: fret_core::SeatId,
+) {
+    if let InputEvent::KeyUp { stroke } = event {
+        ui.controls
+            .cancel_intercepted_key_release_for_seat(&mut ui.tree, ui.root, seat, stroke);
     }
-    false
 }
 
 pub(super) fn prepare_native_input<A: HostApp>(
@@ -415,7 +423,9 @@ pub(super) fn surface_input_after_intercept(
     intercepted: bool,
     clipboard: impl FnOnce(Option<&str>) -> Option<String>,
 ) -> Option<InputResponse> {
-    if intercept_skips_input(ui, event, intercepted) {
+    if intercept_skips_input(event, intercepted) {
+        let seat = ui.tree.seat_for_input(event, InputDeviceId::DEFAULT);
+        cancel_intercepted_key_release(ui, event, seat);
         return None;
     }
     let mut response = surface_input_with_origin(ui, event, origin, clipboard);
@@ -439,11 +449,11 @@ pub(super) fn cancel_intercepted_key_chord(ui: &mut HostedSurface, event: &Input
 use super::NativeKey;
 
 #[cfg(test)]
-#[path = "../../tests/support/native_clipboard.rs"]
+#[path = "test_support/native_clipboard.rs"]
 mod native_clipboard;
 
 #[cfg(test)]
-#[path = "../../tests/support/native_pointer.rs"]
+#[path = "test_support/native_pointer.rs"]
 mod native_pointer;
 
 #[cfg(test)]

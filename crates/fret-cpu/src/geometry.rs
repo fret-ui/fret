@@ -1,4 +1,4 @@
-use fret_render::{Affine2d, PixelSnap, Rect, SnapMode};
+use fret_render::{Affine2d, Corners, PixelSnap, Rect, SnapMode};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PixelRect {
@@ -121,6 +121,10 @@ impl Space {
         (self.snap == SnapMode::Pixel).then(|| PixelSnap::with_origin(scale, self.world, origin))?
     }
 
+    pub fn antialias_texture_edges(self, corners: Corners) -> bool {
+        corners == Corners::default() && !axis_aligned(self.derivative)
+    }
+
     pub fn bounds(self, rect: Rect, extent: PixelRect, scale: f32, pad: f32) -> PixelRect {
         if rect.width > 0.0 && rect.height > 0.0 {
             PixelRect::cover(self.world.bounds(rect), extent, scale, pad)
@@ -140,4 +144,8 @@ pub(crate) fn affine([x, y, z, t]: [[f32; 4]; 4]) -> Option<Affine2d> {
 
 pub(crate) fn contains(rect: Rect, [x, y]: [f32; 2]) -> bool {
     x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
+}
+
+pub(crate) fn axis_aligned([[xx, xy], [yx, yy]]: [[f32; 2]; 2]) -> bool {
+    (xy == 0.0 && yx == 0.0) || (xx == 0.0 && yy == 0.0)
 }

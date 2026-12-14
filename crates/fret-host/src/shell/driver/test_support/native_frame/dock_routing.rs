@@ -58,6 +58,7 @@ fn publish_accessibility(host: &mut HostSession, focused: SurfaceId) {
                 dock: &dock.dock,
                 bindings: &dock.bindings,
             }),
+            |_| true,
         ),
         Some(focused),
         frame.mapping,
@@ -507,6 +508,7 @@ fn dock_chrome_publishes_tablist_tabs_close_and_overflow_actions() {
                 dock: &dock,
                 bindings: &bindings,
             }),
+            |_| true,
         ),
         Some(s1),
         mapping,
@@ -638,6 +640,7 @@ fn dock_modal_projection_withdraws_background_panes_tabs_and_close_actions() {
                     dock: &dock.dock,
                     bindings: &dock.bindings,
                 }),
+                |_| true,
             ),
             Some(background),
             mapping,
@@ -760,4 +763,103 @@ fn dock_container_show_reveals_clipped_tab_via_ensure_tab_visible() {
             .any(|tab| tab.key == dockspace::TabKey::Item(ItemId::try_new(s4.0).unwrap())),
         "activated tab must appear in visible strip tabs after reveal"
     );
+}
+
+#[test]
+fn dock_accessibility_keeps_the_failed_pane_and_publishes_the_healthy_pane() {
+    use fret_core::semantics::{SemanticsNode, SemanticsRole};
+    use std::time::Instant;
+
+    let ids = [SURFACE, SIBLING];
+    let mut host = session(
+        DockNode::equal_split(
+            Axis::Horizontal,
+            ids.map(|id| DockNode::pane(ItemId::try_new(id.0).unwrap())),
+        )
+        .unwrap(),
+    );
+    let label = |ui: &mut HostedSurface, label: &str| {
+        ui.tree
+            .node_mut(ui.root)
+            .unwrap()
+            .set_semantics(Some(SemanticsNode::default().with(|node| {
+                node.role = SemanticsRole::Status;
+                node.label = Some(label.into());
+            })))
+            .unwrap();
+    };
+    let mapping = SurfaceCoordinates::new([800, 600], 1.0, 1.0).mapping();
+    let tree_ids = ids.map(|id| {
+        let (ui, _) = host.surfaces.get_mut(&id).unwrap();
+        label(ui, "Published");
+        ui.tree_id
+    });
+    let dock = host.dock.as_mut().unwrap();
+    let frame = dock
+        .prepare(&(), &mut host.text, mapping.logical_size(), 1.0)
+        .unwrap();
+    let panes: Vec<_> = frame
+        .panes()
+        .iter()
+        .map(|&pane| (dock.surface(pane.item), pane))
+        .collect();
+    dock.a11y.set_active(true);
+    let mut publish = |surfaces: &mut crate::session::Surfaces,
+                       failed: Option<SurfaceId>,
+                       consumer: &mut Consumer| {
+        dock.a11y.publish_with_chrome(
+            (
+                &panes,
+                Some(DockA11yChrome {
+                    surface: &frame,
+                    dock: &dock.dock,
+                    bindings: &dock.bindings,
+                }),
+                |id| failed != Some(id),
+            ),
+            Some(SURFACE),
+            mapping,
+            (surfaces, &mut host.text, &mut ()),
+            Instant::now(),
+            |update| consumer.deliver(update),
+        );
+        ids.map(|id| {
+            dock.a11y.panes[&id]
+                .bridge
+                .published_id(surfaces[&id].0.root)
+                .unwrap()
+        })
+    };
+    let mut consumer = Consumer::default();
+    let nodes = publish(&mut host.surfaces, None, &mut consumer);
+    label(
+        &mut host.surfaces.get_mut(&SURFACE).unwrap().0,
+        "Partial failed update",
+    );
+    label(
+        &mut host.surfaces.get_mut(&SIBLING).unwrap().0,
+        "Healthy update",
+    );
+    assert_eq!(
+        publish(&mut host.surfaces, Some(SURFACE), &mut consumer),
+        nodes
+    );
+    let labels = |consumer: &Consumer| {
+        std::array::from_fn::<_, 2, _>(|i| {
+            consumer
+                .tree()
+                .state()
+                .node_by_tree_local_id(nodes[i], tree_ids[i])
+                .unwrap()
+                .label()
+                .unwrap()
+        })
+    };
+    assert_eq!(labels(&consumer), ["Published", "Healthy update"]);
+    label(
+        &mut host.surfaces.get_mut(&SURFACE).unwrap().0,
+        "Recovered update",
+    );
+    publish(&mut host.surfaces, None, &mut consumer);
+    assert_eq!(labels(&consumer), ["Recovered update", "Healthy update"]);
 }

@@ -476,10 +476,7 @@ mod tests {
     }
 
     fn test_painter() -> Painter<'static> {
-        let font = FontRef::new(include_bytes!(
-            "../../../fret-wgpu/tests/fixtures/atlas_cjk.otf"
-        ))
-        .unwrap();
+        let font = FontRef::new(font_test_data::AHEM).unwrap();
         Painter {
             outlines: font.outline_glyphs(),
             location: LocationRef::default(),
@@ -533,7 +530,11 @@ mod tests {
         use skrifa::raw::types::Point as FontPoint;
 
         let mut painter = test_painter();
-        let glyph = GlyphId::new(1);
+        let glyph = FontRef::new(font_test_data::AHEM)
+            .unwrap()
+            .charmap()
+            .map('A')
+            .unwrap();
         painter.push_clip_glyph(glyph);
         let outline_work = painter.path.work() * OUTLINE_WORK;
         assert!(outline_work > 0);

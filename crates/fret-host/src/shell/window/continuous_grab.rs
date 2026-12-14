@@ -6,6 +6,7 @@
 //! always comes from exactly one source, and restores the original cursor
 //! position on release, Escape cancel, or window blur.
 
+#[cfg(test)]
 use fret_core::LockOwner;
 use winit::dpi::PhysicalPosition;
 
@@ -56,10 +57,12 @@ impl ContinuousGrab {
         !matches!(self.mode, ContinuousGrabMode::Inactive)
     }
 
+    #[cfg(test)]
     pub(super) fn needs_release(&self) -> bool {
         self.is_active() || self.release_pending
     }
 
+    #[cfg(test)]
     pub(super) fn release_pending(&self) -> bool {
         self.release_pending
     }
@@ -249,6 +252,7 @@ impl ContinuousGrab {
         !self.release_pending
     }
 
+    #[cfg(test)]
     pub(super) fn release_pointer_capture(
         &mut self,
         window: &(impl PlatformWindowSeam + ?Sized),

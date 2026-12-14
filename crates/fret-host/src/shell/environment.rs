@@ -180,5 +180,5 @@ impl HostEnvironment {
 }
 
 #[cfg(test)]
-#[path = "../../tests/support/native_environment.rs"]
+#[path = "test_support/native_environment.rs"]
 mod tests;
