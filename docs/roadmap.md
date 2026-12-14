@@ -177,3 +177,31 @@ Distilled from LoopUI, `egui_kittest`, Slint Live-Preview, and W3C DTCG 2025.10:
   - Completed under archived Plan 19: public API surface audit + `compile_fail` boundary guards, manual line-by-line audit for safe Rust, `@fret(1)` grammar and `DrawList` ABI freeze, optional typed Action Payload Schemas in `fret-bindgen`, separate-repo `fret-bevy` bridge, and a reproducible public downstream integration/upgrade receipt.
 - **`[EXPLORATORY]` Adjacent Hostless GPU Verticals**
   - Audio plugin UIs (`nih-plug` / `baseview` alternative with rock-solid HiDPI & drag handling), CAD / robotics / scientific 3D visualization workbenches, and evaluating Linebender `subduction` OS compositor integration.
+
+---
+
+## Track 7 — Cross-Component UI Infrastructure Abstractions (Post-D10 Waves)
+
+High-leverage, hostless-compatible UI protocols benchmarked against mature open-source architectures (while preserving Fret's compiled static topology, single-node `O(1)` selector firewall, and zero-alloc steady-state budget):
+
+- **`[PLANNED]` Declarative Layout & Shared-Element FLIP Transitions (`fret-core`, `fret-compiler`, `fret-data`)**
+  - *Reference benchmarks*: Framer Motion (`layout` / `layoutId`), Flutter (`Hero`), CSS View Transitions.
+  - Lift the existing core FLIP primitive (`behaviors/motion/flip.rs`) to declarative `@fret(1)` layout-transition bindings with scale-compensated child/radius correction for tab indicators, segmented controls, dock tab reorders, and inventory item flights without frame flicker.
+- **`[PLANNED]` Unified Command Descriptor Registry, Context Predicates & Transactional Undo/Redo + Form State (`fret-core`, `fret-base`, `kits/`)**
+  - *Reference benchmarks*: VS Code (`CommandService` / `ContextKeyService` / `MenuRegistry`), Blender (`Operator` / `UndoGroup`), TanStack Form.
+  - Project menus, context menus, toolbars, command palettes, and keymaps from one single-source command descriptor (`label`, `icon`, `shortcut`, `enabled`, `checked`); add document-level coalesced transaction history (merging 60fps `ScrubNumber` drags and multi-object edits into atomic undo entries) and headless form-transaction state (`touched`/`dirty`, cross-field and async validation hooks).
+- **`[PLANNED]` Headless Collection Data Pipeline & O(1) Selection Model (`kits/fret-table`, `kits/fret-grid`)**
+  - *Reference benchmarks*: TanStack Table v8, AG Grid (`RowModel`), React Aria (`SelectionManager`).
+  - Provide reusable left/right column pinning, column visibility/order persistence, TreeGrid expansion/grouping, hybrid client/host sorting & filtering, and `SelectionModel::AllExcept(excluded)` so `Ctrl+A` over 100k+ rows runs in O(1) memory.
+- **`[PLANNED]` Cross-Node Selectable Document Scope (`fret-core`, `fret-base`)**
+  - *Reference benchmarks*: Browser `Selection`/`Range`, Zed Rope multi-block text selection.
+  - Support contiguous drag-selection and copy across sibling `text` nodes inside a declared selection scope (`LogConsole`, DevTools diagnostics, error details, streaming prose) alongside virtualized large-log views.
+- **`[PLANNED]` Gamepad-First Activatable Input Action Stack & Adaptive Prompt Router (`fret-core`, `kits/fret-game`)**
+  - *Reference benchmarks*: Unreal CommonUI (`CommonInputSubsystem` / `InputActionRouter`), W3C Focusgroup / Spatial Navigation.
+  - Add an activatable panel input-routing stack (automatically muting underlying HUD bindings when modals, radial menus, or overlays activate) paired with automatic controller-vendor glyph switching (Keyboard+Mouse / Xbox / DualSense / Switch / Steam Deck).
+- **`[PLANNED]` Typed OS Drag/Clipboard Negotiation & Native macOS Global MenuBar (`fret-host`)**
+  - *Reference benchmarks*: GPUI (Zed), Flutter (`SuperClipboard`), `muda`.
+  - Add MIME/custom-type lazy clipboard & cross-process drag payload negotiation unified with Fret `DropTarget` preview semantics, plus macOS global top MenuBar projection driven by the shared Command Descriptor registry.
+- **`[PLANNED]` Shared Infinite-Canvas Viewport Primitives & Typed Navigation Stack (`kits/`)**
+  - *Reference benchmarks*: tldraw / Excalidraw (pan/zoom camera, LOD grid, marquee, smart alignment guides shared across `fret-canvas`, `fret-graph`, and `fret-timeline`), TanStack Router / GoRouter (declarative page/menu stack with dirty-state leave guards).
+
