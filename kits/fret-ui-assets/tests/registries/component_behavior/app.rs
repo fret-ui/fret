@@ -29,7 +29,7 @@ fn number_field_stepper_uses_the_uncommitted_display_value() {
     let mut ui = mount(
         "app",
         "light",
-        r#"import "@fret_ui/app/components/field.fret"
+        r#"import "@fret_ui/app/core"
         extern amount: Number?"#,
         "NumberField(value <=> amount, min: 0, max: 5)",
         store,
@@ -72,7 +72,7 @@ fn app_hover_overlays_delay_dismissal_for_the_authored_duration() {
         let mut ui = mount(
             "app",
             "light",
-            r#"import "@fret_ui/app/components/tooltip.fret""#,
+            r#"import "@fret_ui/app/core""#,
             body,
             DataStore::new(),
         );
@@ -94,8 +94,8 @@ fn app_dialog_nonmodal_and_popover_autofocus_opt_out_reach_base() {
     let mut ui = mount(
         "app",
         "light",
-        r#"import "@fret_ui/app/components/dialog.fret"
-        import "@fret_ui/app/components/popover.fret"
+        r#"import "@fret_ui/app/core"
+        import "@fret_ui/app/core"
         state opened: Bool = false
         action outside_pressed()"#,
         r#"
@@ -173,9 +173,7 @@ fn app_accordion_and_field_project_controller_and_authored_state() {
         "light",
         r#"@fret(1)
 
-import "@fret_ui/app/components/accordion.fret"
-
-import "@fret_ui/app/components/field.fret"
+import "@fret_ui/app/core"
 extern readonly sections: List<AccordionItem>
 extern expanded: List<RowKey>?
 extern readonly error: String
@@ -275,7 +273,7 @@ fn app_flipped_popover_keeps_the_bottom_pivot_and_title_on_close() {
         "light",
         r#"@fret(1)
 
-import "@fret_ui/app/components/popover.fret"
+import "@fret_ui/app/core"
 extern open: Bool
 extern readonly title: String
 "#,
@@ -331,7 +329,7 @@ fn embedded_toast_paints_its_dismiss_icon_on_the_first_frame() {
         "light",
         r#"@fret(1)
 
-import "@fret_ui/app/components/toast.fret"
+import "@fret_ui/app/core"
 "#,
         r#"Toast(open: true, show_dismiss: true) as part close = close"#,
         DataStore::new(),
@@ -358,7 +356,7 @@ fn vertical_slider_drags_up_and_fills_from_the_bottom() {
         "light",
         r#"@fret(1)
 
-import "@fret_ui/app/components/slider.fret"
+import "@fret_ui/app/core"
 
 extern slider_level: Number = "host.level"
 "#,
@@ -406,7 +404,7 @@ fn field_text_is_centered_and_invalid_border_survives_keyboard_focus() {
         "light",
         r#"@fret(1)
 
-import "@fret_ui/app/components/field.fret"
+import "@fret_ui/app/core"
 extern name: String = "host.name"
 extern count: Number? = "host.count"
 "#,
@@ -468,13 +466,9 @@ fn segments_tabs_and_password_submit_paint_press_without_advancing_time() {
             theme,
             r#"@fret(1)
 
-import "@fret_ui/app/components/segmented_control.fret"
+import "@fret_ui/app/core"
 
-import "@fret_ui/app/components/tabs.fret"
-
-import "@fret_ui/app/components/password_input.fret"
-
-import { AppTokens } from "@fret_ui/app/themes/light.fret"
+import { AppTokens } from "@fret_ui/app/themes"
 extern password: Secret<String> = "host.password"
 action test_submit() = "test.submit"
 "#,
@@ -595,7 +589,7 @@ fn command_palette_shows_empty_state_only_when_the_query_has_no_matches() {
         "light",
         r#"@fret(1)
 
-import "@fret_ui/app/components/command_palette.fret"
+import "@fret_ui/app/core"
 extern query: String = "host.query"
 extern readonly matches: List<CommandItem> = "host.matches"
 "#,
@@ -683,7 +677,7 @@ fn custom_tooltip_trigger_has_one_tab_stop_and_shows_on_focus_or_hover() {
         "light",
         r#"@fret(1)
 
-import "@fret_ui/app/components/tooltip.fret"
+import "@fret_ui/app/core"
 "#,
         r#"
 Tooltip(message: "Open document settings", attached: true) {
@@ -742,7 +736,7 @@ fn app_button_variants_press_immediately_and_keep_legible_affordances() {
             theme,
             r#"@fret(1)
 
-import "@fret_ui/app/components/button.fret"
+import "@fret_ui/app/core"
 "#,
             r#"
             Button &solid(label: "Apply")
@@ -867,8 +861,7 @@ fn wave2c_dialog_embedded_confirm_dialog_root_style_and_icon_button_regressions(
         "app",
         "dark",
         r#"
-        import "@fret_ui/app/components/dialog.fret"
-        import "@fret_ui/app/components/confirm_dialog.fret"
+        import "@fret_ui/app/core"
         extern embedded_open: Bool
         extern confirm_open: Bool
         action confirmed()
@@ -937,7 +930,7 @@ ConfirmDialog(open <=> confirm_open, title: "Archive project")
     let mut ui = mount(
         "app",
         "dark",
-        r#"import "@fret_ui/app/components/button.fret""#,
+        r#"import "@fret_ui/app/core""#,
         r#"
 Button(label: "Close panel", size: .Icon, variant: .Ghost, test_id: "icon_with_prefix") {
     fill prefix {

@@ -23,7 +23,7 @@ fn datagrid_tiles_keep_selected_fill_and_border_on_hover() {
         "light",
         r#"@fret(1)
 
-import "@fret_ui/app/components/data_grid.fret"
+import "@fret_ui/app"
 "#,
         r#"
 DataGrid() {
@@ -62,7 +62,7 @@ fn datagrid_viewport_is_a_tab_stop_and_routes_arrow_navigation() {
         "light",
         r#"@fret(1)
 
-import "@fret_ui/app/components/data_grid.fret"
+import "@fret_ui/app"
 "#,
         r#"
 button &before(key: "before", w: 70px, h: 28px, a11y_label: "Before")
@@ -139,7 +139,7 @@ fn datatable_keeps_its_fixed_header_in_the_same_semantic_table_as_its_rows() {
     let mut tester = mount(
         "app",
         "light",
-        r#"import "@fret_ui/app/components/data_table.fret"
+        r#"import "@fret_ui/app"
         extern readonly columns: List<DataTableColumn> = "host.columns"
         extern readonly rows: List<DataTableRow> = "host.rows""#,
         r#"DataTable(label: "Exports", columns: columns, rows: rows, viewport_height: 48)"#,
@@ -188,7 +188,7 @@ fn datatable_publishes_the_virtual_row_count_on_the_table_with_the_fixed_header(
     let mut tester = mount(
         "app",
         "light",
-        r#"import "@fret_ui/app/components/data_table.fret"
+        r#"import "@fret_ui/app"
         extern readonly columns: List<DataTableColumn> = "host.columns""#,
         r#"DataTable(label: "Exports", columns: columns, viewport_height: 30)"#,
         store,

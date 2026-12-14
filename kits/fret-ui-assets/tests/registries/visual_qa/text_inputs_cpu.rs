@@ -9,9 +9,9 @@ fn visual_qa_single_line_editors_center_and_keep_frame_clicks() {
         "app",
         r#"@fret(1)
 
-import { AppTokens, light } from "@fret_ui/app/themes/light.fret"
-import { Input, NumberField } from "@fret_ui/app/components/field.fret"
-import { SearchInput } from "@fret_ui/app/components/search_input.fret"
+import { AppTokens, light } from "@fret_ui/app/themes"
+import { Input, NumberField } from "@fret_ui/app/core"
+import { SearchInput } from "@fret_ui/app/core"
 
 extern query: String = "query"
 

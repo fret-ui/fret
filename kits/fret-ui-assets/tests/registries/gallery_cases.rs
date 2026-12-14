@@ -91,7 +91,6 @@ export component Fixture() {{
 fn registries_preserve_live_nodes_and_focus_on_reload() {
     for (kind, size) in [("app", APP_SIZE), ("studio", STUDIO_SIZE)] {
         let mut pack = RegistryFixture::read(kind);
-        let prefix = format!("@fret_ui/{kind}/");
         let extra = if kind == "app" {
             r#"
 frame &reload_scroll(key: "reload_scroll", inset_end: 16px, offset_y: 16px, anchor: .bottom_start) {
@@ -103,7 +102,7 @@ frame &reload_scroll(key: "reload_scroll", inset_end: 16px, offset_y: 16px, anch
         } else {
             ""
         };
-        let blueprint = revision_with_content(&mut pack, "light", size, &prefix, false, extra);
+        let blueprint = revision_with_content(&mut pack, "light", size, false, extra);
         let mut tester = prepare_gallery(
             blueprint.clone(),
             size,
@@ -222,7 +221,7 @@ frame &reload_scroll(key: "reload_scroll", inset_end: 16px, offset_y: 16px, anch
         };
         assert!(theme_source.contains(before), "{kind} light palette");
         pack.replace(theme_file, theme_source.replace(before, after));
-        let updated = revision_with_content(&mut pack, "light", size, &prefix, false, extra);
+        let updated = revision_with_content(&mut pack, "light", size, false, extra);
         tester
             .reload(updated)
             .unwrap_or_else(|error| panic!("{kind} reload: {error}"));
@@ -275,14 +274,8 @@ fn reload_scroll_viewport(tester: &FretTester) -> NodeId {
 fn named_and_namespaced_registry_imports_render_identically() {
     for (kind, size, theme) in [("app", APP_SIZE, "light"), ("studio", STUDIO_SIZE, "dark")] {
         let mut pack = RegistryFixture::read(kind);
-        let prefix = format!("@fret_ui/{kind}/");
-        let named = mount_gallery(
-            revision(&mut pack, theme, size, &prefix, false),
-            size,
-            false,
-        );
-        let namespaced =
-            mount_gallery(revision(&mut pack, theme, size, &prefix, true), size, false);
+        let named = mount_gallery(revision(&mut pack, theme, size, false), size, false);
+        let namespaced = mount_gallery(revision(&mut pack, theme, size, true), size, false);
         assert_eq!(
             named.draw_list().fingerprint(),
             namespaced.draw_list().fingerprint(),
@@ -311,7 +304,7 @@ fn set_workspace_palette(tester: &mut FretTester, palette: &str) {
 #[test]
 fn app_gallery_keeps_checked_styles_in_rtl() {
     let mut pack = RegistryFixture::read("app");
-    let source = revision(&mut pack, "light", APP_SIZE, "@fret_ui/app/", false);
+    let source = revision(&mut pack, "light", APP_SIZE, false);
     let ltr = mount_gallery(source.clone(), APP_SIZE, false);
     let rtl = mount_gallery(source, APP_SIZE, true);
 

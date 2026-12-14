@@ -80,7 +80,7 @@ fn hud_feedback_uses_the_input_seat_and_is_silent_without_an_asset() {
             };
             let source = format!(
                 r#"@fret(1)
-import {{ {component} }} from "@fret_ui/hud_recipes/{module}.fret"
+import {{ {component} }} from "@fret_ui/hud_recipes"
 extern selection: String?
 action activated()
 export component Main() {{

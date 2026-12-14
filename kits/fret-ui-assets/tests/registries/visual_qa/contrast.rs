@@ -22,15 +22,15 @@ use crate::{
 
 fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
     const SURFACES: [&str; 3] = ["base", "raised", "elevated"];
-    let (module, declarations, control) = if registry == "app" {
+    let (component, declarations, control) = if registry == "app" {
         (
-            "button",
+            "Button",
             "",
             r#"Button(label: "Apply", variant: .Outline, w: 136px)"#,
         )
     } else {
         (
-            "scrub_number",
+            "ScrubNumber",
             "state number: Number? = 12.0",
             r#"ScrubNumber(value <=> number, w: 136px)"#,
         )
@@ -50,7 +50,7 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
     let mut ui = mount_with_declarations(
         registry,
         theme,
-        &[module],
+        &[component],
         declarations,
         &body,
         DataStore::new(),
@@ -289,7 +289,7 @@ fn assert_disabled_button_contrast(theme: &str) {
             )
         })
         .join("\n");
-    let mut ui = mount("app", theme, &["button"], &body, DataStore::new());
+    let mut ui = mount("app", theme, &["Button"], &body, DataStore::new());
     settle(&mut ui);
     assert!(
         !ui.draw_list()
@@ -387,7 +387,7 @@ fn visual_qa_keyboard_and_gamepad_focus_rings() {
     let mut ui = mount(
         "app",
         "high-contrast",
-        &["button"],
+        &["Button"],
         r#"
 row(gap: 24px) {
     Button(label: "First", variant: .Outline)

@@ -1,8 +1,6 @@
 @fret(1)
 
-import { Button } from "@fret_ui/app/components/button.fret"
-import { AppTokens } from "@fret_ui/app/themes/light.fret"
-import { dark } from "@fret_ui/app/themes/dark.fret"
+import { AppTokens, Button, dark } from "@fret_ui/app/core"
 
 export component Main() {
     state selected: Bool = false

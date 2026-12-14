@@ -5,7 +5,6 @@ role = "library"
 
 [exports]
 "." = "src/index.fret"
-"./index.fret" = "src/index.fret"
 
 [assets]
 include = ["assets/icons/*.svg"]

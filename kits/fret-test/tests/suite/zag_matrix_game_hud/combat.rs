@@ -12,9 +12,9 @@ use fret_render::BorderStyle;
 const SIZE: (f32, f32) = (680.0, 380.0);
 const BARS: &str = r#"@fret(1)
 
-import { Hotbar } from "@fret_ui/hud_recipes/hotbar.fret"
+import { Hotbar } from "@fret_ui/hud_recipes"
 
-import { CrossHotbar, CrossTrigger } from "@fret_ui/hud_recipes/cross_hotbar.fret"
+import { CrossHotbar, CrossTrigger } from "@fret_ui/hud_recipes"
 
 extern cooldown: Number
 
@@ -196,7 +196,7 @@ fn cooldown_queue_opt_in_keeps_feedback_and_respects_resource_priority() {
 
 const VITALS: &str = r#"@fret(1)
 
-import { VitalBar } from "@fret_ui/game/components/combat_vitals.fret"
+import { VitalBar } from "@fret_ui/game"
 
 extern health: Number
 
@@ -283,7 +283,7 @@ fn combat_vital_shield_adds_a_separate_fill_and_critical_health_clears_after_hea
 
 const CAST: &str = r#"@fret(1)
 
-import { CastBar, CastStatus } from "@fret_ui/game/components/cast_bar.fret"
+import { CastBar, CastStatus } from "@fret_ui/game"
 
 extern phase: Int
 
@@ -349,7 +349,7 @@ fn cast_terminal_states_replace_progress_and_ticks_with_distinct_statuses() {
 
 const AURAS: &str = r#"@fret(1)
 
-import { AuraStrip } from "@fret_ui/game/components/aura_strip.fret"
+import { AuraStrip } from "@fret_ui/game"
 
 extern remaining: Number
 
@@ -427,7 +427,7 @@ fn aura_expiry_updates_duration_stacks_and_border_without_rekeying_effects() {
 
 const REPLACE_SLOT: &str = r#"@fret(1)
 
-import { CrossHotbar, CrossHotbarAction, CrossTrigger } from "@fret_ui/hud_recipes/cross_hotbar.fret"
+import { CrossHotbar, CrossHotbarAction, CrossTrigger } from "@fret_ui/hud_recipes"
 
 extern ability: CrossHotbarAction?
 

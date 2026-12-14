@@ -19,7 +19,7 @@ const PAINT: u8 = 1 << 1;
 const TYPOGRAPHY: u8 = 1 << 3;
 const MOTION: u8 = 1 << 5;
 
-const GAME_MODULES: [&str; 26] = [
+const GAME_MODULES: [&str; 27] = [
     "src/components/aura_strip.fret",
     "src/components/cast_bar.fret",
     "src/components/combat_vitals.fret",
@@ -41,6 +41,7 @@ const GAME_MODULES: [&str; 26] = [
     "src/components/turn_timeline.fret",
     "src/components/world_marker_pin.fret",
     "src/index.fret",
+    "src/themes.fret",
     "src/themes/desktop.fret",
     "src/themes/handheld.fret",
     "src/themes/high_contrast.fret",
@@ -260,11 +261,15 @@ fn game_and_hud_module_inventories_are_canonical() {
             .read_utf8(&format!("{package}/{MANIFEST_FILENAME}"))
             .expect("registry manifest");
         let manifest: toml::Table = manifest.parse().expect("registry manifest TOML");
-        let mut expected_exports = BTreeMap::from([(".".to_owned(), "src/index.fret")]);
-        for &path in modules {
-            let export = path.strip_prefix("src/").expect("src module");
-            expected_exports.insert(format!("./{export}"), path);
+        let mut expected_exports = BTreeMap::from([(".", "src/index.fret")]);
+        if package == GAME {
+            expected_exports.extend([
+                ("./themes", "src/themes.fret"),
+                ("./tokens", "src/tokens.fret"),
+            ]);
+        }
 
+        for &path in modules {
             let full = format!("{package}/{path}");
             let source = package_fs.read_utf8(&full).expect("registry module");
             assert_eq!(
@@ -281,7 +286,7 @@ fn game_and_hud_module_inventories_are_canonical() {
             .as_table()
             .expect("registry exports table")
             .iter()
-            .map(|(name, path)| (name.clone(), path.as_str().expect("module path")))
+            .map(|(name, path)| (name.as_str(), path.as_str().expect("module path")))
             .collect();
         assert_eq!(exports, expected_exports, "{package} manifest exports");
     }

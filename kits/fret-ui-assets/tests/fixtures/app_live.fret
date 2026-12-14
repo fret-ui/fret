@@ -1,6 +1,6 @@
 @fret(1)
 
-import { AlertDialog, Autocomplete, Avatar, Breadcrumb, Button, ButtonGroup, CapacityMeter, Carousel, CarouselSlide, CheckboxGroup, ChoiceItem, ContextMenu, DateField, DateTimePicker, Empty, FileDropzone, Input, MenuItem, Progress, RangeSlider, Select, Skeleton, SparkBar, StepItem, Stepper, Tag, Toast, Toggle, ToggleGroup, light } from "@fret_ui/app/index.fret"
+import { AlertDialog, Autocomplete, Avatar, Breadcrumb, Button, ButtonGroup, CapacityMeter, Carousel, CarouselSlide, CheckboxGroup, ChoiceItem, ContextMenu, DateField, DateTimePicker, Empty, FileDropzone, Input, MenuItem, Progress, RangeSlider, Select, Skeleton, SparkBar, StepItem, Stepper, Tag, Toast, Toggle, ToggleGroup, light } from "@fret_ui/app"
 
 extern initial_range: List<Number> = "initial_range"
 

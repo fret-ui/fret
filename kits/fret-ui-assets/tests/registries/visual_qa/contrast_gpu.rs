@@ -9,7 +9,7 @@ fn gpu_app_empty_input_placeholder_glyphs_meet_contrast_targets() {
         let mut ui = mount_with_declarations(
             "app",
             theme,
-            &["field", "search_input"],
+            &["Input", "SearchInput"],
             "extern readonly empty_value: String\nextern readonly hint: String",
             r#"
 Input(value: empty_value, placeholder: hint, w: 260px)

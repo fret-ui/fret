@@ -1,7 +1,7 @@
 @fret(1)
-import { StudioTokens } from "@fret_ui/studio/themes/dark.fret"
+import { StudioTokens } from "@fret_ui/studio/themes"
 
-import { PropertyRow } from "@fret_ui/studio/components/property_row.fret"
+import { PropertyRow } from "@fret_ui/studio"
 
 export {
     studio_dark as dark,

@@ -716,7 +716,7 @@ mod tests {
 
     const SOURCE: &str = r#"
         @fret(1)
-        import { LogConsole, LogSeverityCounts } from "@fret_ui/studio/components/log_console.fret"
+        import { LogConsole, LogSeverityCounts } from "@fret_ui/studio"
 
         extern readonly log_title: String = "editor.log_title"
         extern readonly log_count: String? = "editor.log_count"

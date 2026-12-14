@@ -41,7 +41,7 @@ fn mount(theme: &str, rtl: bool, size: (f32, f32), body: &str, store: DataStore)
     let source = format!(
         r#"@fret(1)
 import "@fret_ui/app"
-import {{ {theme} }} from "@fret_ui/app/themes/{theme}.fret"
+import {{ {theme} }} from "@fret_ui/app/themes"
 extern readonly month: CalendarView = "{MONTH}"
 extern readonly date: DatePickerView = "{DATE_PICKER}"
 extern readonly time: TimePickerView = "{TIME_PICKER}"

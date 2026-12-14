@@ -1,7 +1,5 @@
 @fret(1)
-import { StudioTokens } from "@fret_ui/studio/themes/dark.fret"
-
-import { StudioDensityTokens } from "@fret_ui/studio/themes/density.fret"
+import { StudioTokens, StudioDensityTokens } from "@fret_ui/studio/themes"
 
 skin LogTimeSkin {
     font_family: $StudioTokens.font.mono

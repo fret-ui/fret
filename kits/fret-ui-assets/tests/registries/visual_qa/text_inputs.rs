@@ -25,7 +25,7 @@ fn visual_qa_password_input_symmetric_inset() {
         let mut ui = mount_with_declarations(
             "app",
             theme,
-            &["password_input"],
+            &["PasswordInput"],
             PASSWORD_DECLARATIONS,
             r#"PasswordInput(value <=> password, show_submit: true, w: 260px) {
     on submit => emit login_submit()
@@ -194,7 +194,7 @@ fn typed_password(password: &str) -> (FretTester, NodeId) {
     let mut ui = mount_with_declarations(
         "app",
         "light",
-        &["password_input"],
+        &["PasswordInput"],
         PASSWORD_DECLARATIONS,
         r#"PasswordInput(value <=> password, label: "Account password", description: "Required to unlock", show_submit: true) {
     on submit => emit login_submit()

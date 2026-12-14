@@ -42,7 +42,7 @@ fn commit(ui: &mut FretTester, path: &str) -> UiAction {
 fn split_panel_disabled_drag_and_double_click_reset_share_host_ratio() {
     let mut ui = mount(
         r#"
-import "@fret_ui/studio/components/split_panel.fret"
+import "@fret_ui/studio"
 extern ratio: Number
 extern disabled: Bool
 "#,
@@ -146,7 +146,7 @@ fn painted_text(ui: &FretTester, value: &str) -> Option<fret_core::NodeId> {
 #[test]
 fn narrow_log_console_reflows_the_same_selectable_message_at_double_text_scale() {
     let mut ui = mount(
-        r#"import "@fret_ui/studio/components/log_console.fret""#,
+        r#"import "@fret_ui/studio""#,
         r#"
 LogConsole(
     label: "Build log",
@@ -215,7 +215,7 @@ fn apply_preferences(ui: &mut FretTester, scale: f32, high_contrast: bool) {
 fn workbench_high_contrast_active_marker_does_not_replace_the_committed_selection() {
     let mut ui = mount(
         r#"
-import "@fret_ui/studio/components/workbench_inspector.fret"
+import "@fret_ui/studio"
 action edit_property(InspectorEditRequest)
 "#,
         r#"
@@ -305,7 +305,7 @@ PropertyInspector(
 fn log_console_query_to_zero_and_back_retires_the_empty_projection() {
     let mut ui = mount(
         r#"
-import "@fret_ui/studio/components/log_console.fret"
+import "@fret_ui/studio"
 extern readonly rows: List<LogEntry>
 action search_logs(String) = "studio.search-logs"
 "#,
@@ -384,7 +384,7 @@ fn log_rows(query: &str) -> UiValue {
 fn command_palette_keeps_the_current_inset_during_press_and_executes_one_registered_command() {
     let mut ui = mount(
         r#"
-import "@fret_ui/studio/components/command_palette.fret"
+import "@fret_ui/studio"
 state opened: Bool = false
 state query: String = ""
 "#,
@@ -449,7 +449,7 @@ state query: String = ""
 fn dock_tabs_keep_dirty_labels_and_selected_panel_during_an_rtl_veto() {
     let mut ui = mount(
         r#"
-import "@fret_ui/studio/components/dock_tab_bar.fret"
+import "@fret_ui/studio"
 extern active: RowKey?
 "#,
         r#"
@@ -492,7 +492,7 @@ DockTabBar(active <=> active, tabs: [
 fn tool_strip_toggle_and_radio_requests_follow_host_acceptance() {
     let mut ui = mount(
         r#"
-import "@fret_ui/studio/components/tool_strip.fret"
+import "@fret_ui/studio"
 extern enabled: Bool
 extern active: RowKey
 action selected(RowKey) = "studio.tool"
@@ -555,7 +555,7 @@ ToolStrip(active_key: active, tools: [
 fn narrow_rtl_dock_reveals_the_last_tab_and_preserves_the_insertion_edge_on_close_veto() {
     let mut ui = mount(
         r#"
-import "@fret_ui/studio/components/dock_tab_bar.fret"
+import "@fret_ui/studio"
 extern active: RowKey?
 action close_tab(RowKey)
 "#,

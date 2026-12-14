@@ -22,7 +22,7 @@ entry = "src/main.fret"
 "#;
 
 const MAIN: &str = r#"@fret(1)
-import { Menu } from "@fret_ui/app/components/menu.fret"
+import { Menu } from "@fret_ui/app/core"
 action selected(RowKey)
 action inner_activated()
 component TestTrigger() wraps headless::Button {

@@ -42,13 +42,13 @@ overlay when replacing files in an embedded package.
 
 ## App core
 
-The package export `@fret_ui/app/core.fret` exposes the App components that use Fret primitives
+The package export `@fret_ui/app/core` exposes the App components that use Fret primitives
 and `fret-base` controls. The root export `@fret_ui/app` also exports `Calendar`, `DatePicker`, `TimePicker`,
 `DataTable`, and `DataGrid`.
 
 ```fret
 @fret(1)
-import { Button, dark } from "@fret_ui/app/core.fret"
+import { Button, dark } from "@fret_ui/app/core"
 
 export component Main() {
     col() @theme(apply: dark) { Button(label: "Apply") }

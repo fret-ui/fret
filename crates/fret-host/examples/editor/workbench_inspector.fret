@@ -1,15 +1,11 @@
 @fret(1)
-import { Select } from "@fret_ui/app/components/select.fret"
+import { Select } from "@fret_ui/app/core"
 
 import { Icons } from "@fret_ui/icons"
 
-import { StudioTokens } from "@fret_ui/studio/themes/dark.fret"
+import { StudioTokens, StudioDensityTokens as Density } from "@fret_ui/studio/themes"
 
-import { StudioDensityTokens as Density } from "@fret_ui/studio/themes/density.fret"
-
-import { PropertyRow } from "@fret_ui/studio/components/property_row.fret"
-
-import { ScrubAxis } from "@fret_ui/studio/components/scrub_number.fret"
+import { PropertyRow, ScrubAxis } from "@fret_ui/studio"
 
 import { InspectorColor } from "./inspector_color.fret"
 

@@ -301,11 +301,11 @@ fn studio_high_contrast_keeps_number_text_legible_over_full_fills() {
         "Fixture",
         r#"@fret(1)
 
-import { studio_high_contrast } from "@fret_ui/studio/themes/high_contrast.fret"
+import { studio_high_contrast } from "@fret_ui/studio/themes"
 
-import { ScrubNumber } from "@fret_ui/studio/components/scrub_number.fret"
+import { ScrubNumber } from "@fret_ui/studio"
 
-import { PropertyRow } from "@fret_ui/studio/components/property_row.fret"
+import { PropertyRow } from "@fret_ui/studio"
 
 extern value: Number?
 
@@ -361,11 +361,11 @@ fn app_high_contrast_separates_slider_fill_track_and_card() {
         "Fixture",
         r#"@fret(1)
 
-import { high_contrast } from "@fret_ui/app/themes/high_contrast.fret"
+import { high_contrast } from "@fret_ui/app/themes"
 
-import { Card } from "@fret_ui/app/components/card.fret"
+import { Card } from "@fret_ui/app/core"
 
-import { Slider } from "@fret_ui/app/components/slider.fret"
+import { Slider } from "@fret_ui/app/core"
 
 extern value: Number
 

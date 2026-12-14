@@ -555,7 +555,7 @@ fn exports_coexisting_token_schemas_and_their_reexported_themes() {
     let icon_catalog: serde_json::Value = serde_json::from_str(&fret(&[
         "tokens",
         "fret-to-dtcg",
-        "@fret_ui/icons/index.fret",
+        "@fret_ui/icons",
         "--builtin",
     ]))
     .unwrap();

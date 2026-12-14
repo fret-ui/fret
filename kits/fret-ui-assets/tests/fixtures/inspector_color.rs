@@ -15,9 +15,9 @@ pub fn scene() -> String {
     format!(
         r#"@fret(1)
 
-import {{ StudioTokens }} from "@fret_ui/studio/themes/dark.fret"
+import {{ StudioTokens }} from "@fret_ui/studio/themes"
 
-import {{ InspectorColorEdit, InspectorEditRequest as StudioEditRequest, InspectorModel as StudioModel, PropertyInspector }} from "@fret_ui/studio/components/workbench_inspector.fret"
+import {{ InspectorColorEdit, InspectorEditRequest as StudioEditRequest, InspectorModel as StudioModel, PropertyInspector }} from "@fret_ui/studio"
 
 {model_types}
 

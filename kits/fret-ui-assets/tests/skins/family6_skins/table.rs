@@ -25,9 +25,9 @@ pub(super) const TABLE_SKINS: [(&str, &str, &str, &str); 2] = [
     (
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { DataTable, DataTableColumn } from "@fret_ui/app/components/data_table.fret"
+import { DataTable, DataTableColumn } from "@fret_ui/app"
 
 extern headings: List<DataTableColumn>
 

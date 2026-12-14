@@ -13,13 +13,13 @@ use super::{
 
 const RANGE_SLIDER: &str = r#"@fret(1)
 
-import { AppTokens } from "@fret_ui/app/themes/light.fret"
+import { AppTokens } from "@fret_ui/app/themes"
 
-import { high_contrast } from "@fret_ui/app/themes/high_contrast.fret"
+import { high_contrast } from "@fret_ui/app/themes"
 
-import { RangeSlider } from "@fret_ui/app/components/slider.fret"
+import { RangeSlider } from "@fret_ui/app/core"
 
-import { ScrollArea } from "@fret_ui/app/components/scroll_area.fret"
+import { ScrollArea } from "@fret_ui/app/core"
 
 extern values: List<Number>
 
@@ -146,11 +146,11 @@ fn track_drag_across_range_thumbs_keeps_active_paint_on_the_captured_thumb() {
 
 const METERS: &str = r#"@fret(1)
 
-import { AppTokens } from "@fret_ui/app/themes/light.fret"
+import { AppTokens } from "@fret_ui/app/themes"
 
-import { high_contrast } from "@fret_ui/app/themes/high_contrast.fret"
+import { high_contrast } from "@fret_ui/app/themes"
 
-import { Progress, SparkBar, CapacityMeter } from "@fret_ui/app/components/progress.fret"
+import { Progress, SparkBar, CapacityMeter } from "@fret_ui/app/core"
 
 extern reading: Number?
 
@@ -333,9 +333,9 @@ fn slider_track_commit_normalizes_and_disabled_thumb_drag_rolls_back() {
         let mut ui = super::mount(
             r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { Slider } from "@fret_ui/app/components/slider.fret"
+import { Slider } from "@fret_ui/app/core"
 
 extern reading: Number
 

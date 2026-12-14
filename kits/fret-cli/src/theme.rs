@@ -435,9 +435,7 @@ export component BrandToggle(inout checked: Bool = false) wraps headless::Toggle
 }
 "#;
 
-const STUDIO_TOKENS: &str = "import { StudioTokens } from \"@fret_ui/studio/themes/dark.fret\"\n";
+const STUDIO_TOKENS: &str = "import { StudioTokens } from \"@fret_ui/studio/themes\"\n";
 
 const STUDIO_THEME_IMPORTS: &str = "\
-import { StudioTokens, studio_dark } from \"@fret_ui/studio/themes/dark.fret\"\n\
-import { studio_light } from \"@fret_ui/studio/themes/light.fret\"\n\
-import { studio_high_contrast } from \"@fret_ui/studio/themes/high_contrast.fret\"\n";
+import { StudioTokens, studio_dark, studio_light, studio_high_contrast } from \"@fret_ui/studio/themes\"\n";

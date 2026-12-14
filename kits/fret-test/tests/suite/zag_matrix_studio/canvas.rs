@@ -81,7 +81,7 @@ fn node_graph_minimap_and_canvas_focus_keep_the_active_node_through_cancel_and_n
     let mut ui = mount(
         r#"@fret(1)
 
-import { NodeGraph, GraphViewState } from "@fret_ui/studio/components/node_graph.fret"
+import { NodeGraph, GraphViewState } from "@fret_ui/studio"
 
 extern readonly graph: GraphViewState = "graph.view"
 
@@ -264,7 +264,7 @@ fn timeline_editor_switches_the_focused_tool_and_retries_a_cancelled_scrub_by_ke
     let mut ui = mount(
         r#"@fret(1)
 
-import { TimelineEditor, TimelineTrackRow, TimelineRulerTick } from "@fret_ui/studio/components/timeline_editor.fret"
+import { TimelineEditor, TimelineTrackRow, TimelineRulerTick } from "@fret_ui/studio"
 
 extern readonly rows: List<TimelineTrackRow> = "timeline.rows"
 

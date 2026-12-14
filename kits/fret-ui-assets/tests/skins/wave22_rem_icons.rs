@@ -121,7 +121,7 @@ fn official_font_tokens_scale_the_painted_component_text() {
         let mut source = format!(
             r#"@fret(1)
 
-import {{ Button, AppTokens, {palette} }} from "@fret_ui/app/core.fret"
+import {{ Button, AppTokens, {palette} }} from "@fret_ui/app/core"
 import {{ InspectorSection, StatusBar, StudioTokens, studio_{palette} }} from "@fret_ui/studio"
 
 export component Fixture() {{

@@ -300,7 +300,7 @@ pub(super) fn all_components_are_live<'a>(
 fn app_components_are_live_across_gallery_pages_and_catalog_fixture() {
     let size = [APP_SIZE[0], 1280];
     let mut pack = RegistryFixture::read("app");
-    let gallery = revision(&mut pack, "light", size, "@fret_ui/app/", false);
+    let gallery = revision(&mut pack, "light", size, false);
     let mut ui = mount_gallery(gallery.clone(), size, false);
     let section = gallery_section(&ui);
     let mut sources = BTreeSet::new();
@@ -487,9 +487,9 @@ fn app_catalog_tokens_match_the_registry() {
 pub(super) fn assert_registry_token_values(registry: &'static str) {
     use std::fmt::Write;
 
-    let (schema, base) = match registry {
-        "app" => ("AppTokens", "light"),
-        "studio" => ("StudioTokens", "dark"),
+    let schema = match registry {
+        "app" => "AppTokens",
+        "studio" => "StudioTokens",
         _ => panic!("unknown registry {registry}"),
     };
     let probes: Vec<_> = TOKENS
@@ -517,7 +517,7 @@ pub(super) fn assert_registry_token_values(registry: &'static str) {
         "Fixture",
         format!(
             r#"@fret(1)
-import {{ {schema} }} from "@fret_ui/{registry}/themes/{base}.fret"
+import {{ {schema} }} from "@fret_ui/{registry}/themes"
 export component Fixture() {{
     col {{
         {body}

@@ -4,7 +4,7 @@
 
 import "@fret_ui/app" as app
 
-import { ButtonSurfaceSkin } from "@fret_ui/app/components/button.fret"
+import { ButtonSurfaceSkin } from "@fret_ui/app/core"
 
 import { Icon, Icons } from "@fret_ui/icons"
 

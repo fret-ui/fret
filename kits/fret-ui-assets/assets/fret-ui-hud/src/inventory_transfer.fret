@@ -1,7 +1,5 @@
 @fret(1)
-import { GameTokens, GameViewportTokens } from "@fret_ui/game"
-
-import { HudActionSurfaceSkin } from "@fret_ui/game/components/primitives.fret"
+import { GameTokens, GameViewportTokens, HudActionSurfaceSkin } from "@fret_ui/game"
 
 export struct TransferSlotItem {
     id: RowKey;

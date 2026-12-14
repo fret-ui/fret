@@ -2,9 +2,9 @@
 fn game_hud_vitals_and_cast_bars_preserve_geometry_in_ltr_and_rtl() {
     let source = r#"@fret(1)
 
-import { GameTokens } from "@fret_ui/game/tokens.fret"
-import { CastBar } from "@fret_ui/game/components/cast_bar.fret"
-import { VitalBar } from "@fret_ui/game/components/combat_vitals.fret"
+import { GameTokens } from "@fret_ui/game/tokens"
+import { CastBar } from "@fret_ui/game"
+import { VitalBar } from "@fret_ui/game"
 
 export component Scene() {
     col(w: 100%, h: 100%, pad: 16px, gap: 12px, bg: $GameTokens.curtain) {
@@ -82,7 +82,7 @@ fn radial_wheel_chips_and_hub_fit(count: usize, explicit_size: Option<u32>) {
     let size_arg = explicit_size.map_or_else(String::new, |dp| format!(", size: {dp}"));
     let source = format!(
         r#"@fret(1)
-import {{ RadialWheel }} from "@fret_ui/hud_recipes/radial_wheel.fret"
+import {{ RadialWheel }} from "@fret_ui/hud_recipes"
 extern readonly angle: Int
 
 export component Scene() {{
@@ -287,7 +287,7 @@ fn radial_wheel_eight_at_264dp_chips_and_hub_fit() {
 #[test]
 fn keybind_recapture_retires_the_cancel_notice_and_its_description() {
     let source = r#"@fret(1)
-import { KeybindCapture } from "@fret_ui/hud_recipes/keybind_capture.fret"
+import { KeybindCapture } from "@fret_ui/hud_recipes"
 extern readonly capturing: Bool
 extern readonly conflict: String
 action cancelled()
@@ -377,7 +377,7 @@ export component Scene() {
 #[test]
 fn default_keybind_capture_rearms_and_cancels_before_time_advances() {
     let source = r#"@fret(1)
-import { KeybindCapture } from "@fret_ui/hud_recipes/keybind_capture.fret"
+import { KeybindCapture } from "@fret_ui/hud_recipes"
 action cancelled()
 
 export component Scene() {
@@ -578,7 +578,7 @@ fn standalone_vitals_and_resource_labels_have_contrast_over_white() {
         let source = format!(
             r##"@fret(1)
 import {{ VitalBar, hud_high_contrast }} from "@fret_ui/game"
-import {{ ResourceBar }} from "@fret_ui/hud_recipes/resource_bar.fret"
+import {{ ResourceBar }} from "@fret_ui/hud_recipes"
 
 export component Scene() {{
     col(w: 100%, h: 100%, bg: #fff, pad: 12dp, gap: 12dp) @theme(apply: {theme}) {{

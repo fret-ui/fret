@@ -62,11 +62,11 @@ entry = "src/play_in_editor.fret"
 "#;
 
 const PLAY_IN_EDITOR: &[u8] = br#"@fret(1)
-import { GameTokens } from "@fret_ui/game/tokens.fret"
+import { GameTokens } from "@fret_ui/game/tokens"
 
-import { PauseMenuShell } from "@fret_ui/game/components/pause_menu_shell.fret"
+import { PauseMenuShell } from "@fret_ui/game"
 
-import { StudioTokens } from "@fret_ui/studio/themes/dark.fret"
+import { StudioTokens } from "@fret_ui/studio/themes"
 
 extern readonly pause_open: Bool = "editor.pause_open"
 

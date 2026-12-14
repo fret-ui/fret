@@ -18,8 +18,7 @@ use super::{
 };
 
 const NUMBERS: &str = r#"
-import "@fret_ui/studio/components/scrub_number.fret"
-import "@fret_ui/studio/components/property_row.fret"
+import "@fret_ui/studio"
 extern gain: Number?
 "#;
 
@@ -347,8 +346,7 @@ fn typed_mixed_value_unifies_the_selection_only_after_the_host_receipt() {
 }
 
 const VECTORS: &str = r#"
-import "@fret_ui/studio/components/vec3_row.fret"
-import "@fret_ui/studio/components/vec_rows.fret"
+import "@fret_ui/studio"
 "#;
 
 fn values(ui: &FretTester, controls: &[ControlId], displayed: bool) -> Vec<f64> {

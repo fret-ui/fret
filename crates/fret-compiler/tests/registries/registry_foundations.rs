@@ -67,26 +67,37 @@ entry = "src/main.fret"
 "#;
 
 const APP_SOURCE: &str = r#"@fret(1)
-import { AppDensityTokens, comfortable } from "@fret_ui/app/themes/comfortable.fret"
-import { dark } from "@fret_ui/app/themes/dark.fret"
-import { high_contrast } from "@fret_ui/app/themes/high_contrast.fret"
-import { AppTokens, light } from "@fret_ui/app/themes/light.fret"
-import { GameTokens } from "@fret_ui/game/tokens.fret"
-import { GameViewportTokens, desktop } from "@fret_ui/game/themes/desktop.fret"
-import { handheld } from "@fret_ui/game/themes/handheld.fret"
-import { hud_high_contrast } from "@fret_ui/game/themes/high_contrast.fret"
-import { tv } from "@fret_ui/game/themes/tv.fret"
-import { Icons } from "@fret_ui/icons"
-import { Icon } from "@fret_ui/icons/index.fret"
-import { StudioTokens, studio_dark } from "@fret_ui/studio/themes/dark.fret"
-import { StudioDensityTokens, compact, studio_comfortable, touch } from "@fret_ui/studio/themes/density.fret"
-import { studio_high_contrast } from "@fret_ui/studio/themes/high_contrast.fret"
-import { studio_light } from "@fret_ui/studio/themes/light.fret"
-import { slate_dark } from "@fret_ui/studio/themes/slate_dark.fret"
+import {
+    AppDensityTokens,
+    AppTokens,
+    compact as app_compact,
+    comfortable,
+    dark,
+    high_contrast,
+    light,
+} from "@fret_ui/app/themes"
+
+import { GameTokens } from "@fret_ui/game/tokens"
+
+import { GameViewportTokens, desktop, handheld, hud_high_contrast, tv } from "@fret_ui/game/themes"
+
+import { Icons, Icon } from "@fret_ui/icons"
+
+import {
+    StudioTokens,
+    studio_dark,
+    StudioDensityTokens,
+    compact,
+    studio_comfortable,
+    touch,
+    studio_high_contrast,
+    studio_light,
+    slate_dark,
+} from "@fret_ui/studio/themes"
 
 export component RegistryFoundations(contrast: Bool = false) {
     col(bg: $AppTokens.surface.base, gap: $AppTokens.space.sm, text_style: $AppTokens.font.body)
-        @theme(apply: [contrast ? high_contrast : dark, comfortable]) {
+        @theme(apply: [contrast ? high_contrast : dark, contrast ? app_compact : comfortable]) {
         icon($Icons.check, size: 16px)
         Icon(glyph: $Icons.warning, size: 20px, color: null, a11y_label: "Warning")
         row(h: clamp($AppDensityTokens.control.height, .fit, .unbounded), align_y: .center) {
@@ -366,6 +377,7 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
     let schemas = raw.u32_le(0).expect("token schema count");
     assert_eq!(schemas, 7);
     let expected_themes = BTreeSet::from([
+        "app_compact",
         "compact",
         "comfortable",
         "dark",
@@ -411,7 +423,7 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
             let fields = header.u32_le(8).unwrap();
             assert_eq!(
                 fields == 0,
-                matches!(name, "desktop" | "light" | "studio_dark"),
+                matches!(name, "app_compact" | "desktop" | "light" | "studio_dark"),
                 "{name} overrides"
             );
             fields

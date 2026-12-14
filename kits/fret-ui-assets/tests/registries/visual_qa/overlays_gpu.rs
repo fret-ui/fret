@@ -7,7 +7,7 @@ fn gpu_app_modal_scrim_composites_in_linear_light() {
         let mut ui = mount_with_declarations(
             "app",
             theme,
-            &["dialog"],
+            &["Dialog"],
             r#"extern overlay_open: Bool = "open""#,
             r#"
 frame(w: 128px, h: 128px, bg: #A0A0A0)

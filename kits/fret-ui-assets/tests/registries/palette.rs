@@ -93,14 +93,12 @@ pub(super) fn registry_palette(registry: &'static str, theme: &str) -> impl Fn(&
         ("studio", "high-contrast") => (5, "StudioTokens", "dark", "studio_high_contrast"),
         _ => panic!("unknown palette {registry}/{theme}"),
     };
-    let colors =
-        PALETTES[index].get_or_init(|| palette_colors(registry, theme, schema, base, theme_name));
+    let colors = PALETTES[index].get_or_init(|| palette_colors(registry, schema, base, theme_name));
     move |name: &str| colors[name.trim_start_matches('$').replace('-', "_").as_str()]
 }
 
 fn palette_colors(
     registry: &'static str,
-    theme: &str,
     schema: &str,
     base: &str,
     theme_name: &str,
@@ -123,23 +121,12 @@ fn palette_colors(
         )
         .unwrap();
     }
-    let theme_file = theme.replace('-', "_");
-    let imports = if base == theme_file {
-        format!(
-            "import {{ {schema}, {theme_name} }} from \"@fret_ui/{registry}/themes/{base}.fret\""
-        )
-    } else {
-        format!(
-            "import {{ {schema} }} from \"@fret_ui/{registry}/themes/{base}.fret\"\n\
-             import {{ {theme_name} }} from \"@fret_ui/{registry}/themes/{theme_file}.fret\""
-        )
-    };
     let tester = mount_registry_fixture(
         registry,
         "Fixture",
         format!(
             r#"@fret(1)
-{imports}
+import {{ {schema}, {theme_name} }} from "@fret_ui/{registry}/themes"
 export component Fixture() {{
     stack @theme(apply: {theme_name}) {{
         {probes}

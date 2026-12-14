@@ -9,8 +9,8 @@ use fret_test::FretTester;
 use super::{AccessFrame, click, keyed, labelled_role, mount, press, replace_text, tick};
 
 const WORKBENCH: &str = r#"
-import "@fret_ui/studio/components/workbench_color_picker.fret"
-import { ColorPickerView } from "@fret_ui/studio/components/color_picker_popover.fret"
+import "@fret_ui/studio"
+import { ColorPickerView } from "@fret_ui/studio"
 extern readonly locked: Bool
 extern popup_open: Bool
 extern picker_view: ColorPickerView
@@ -188,7 +188,7 @@ fn hdr_hex_error_is_related_to_the_focused_editor_and_escape_rolls_back_the_draf
 fn sdr_picker_exposes_hex_only_after_the_host_unlocks_its_color_session() {
     let mut ui = mount(
         r#"
-import "@fret_ui/studio/components/color_picker_popover.fret"
+import "@fret_ui/studio"
 state opened: Bool = false
 state picker_view: ColorPickerView = { readout: "hex" }
 extern readonly locked: Bool

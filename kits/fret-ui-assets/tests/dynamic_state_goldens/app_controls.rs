@@ -26,16 +26,14 @@ fn command_palette_press_preserves_the_current_row_inset() {
             "CommandPalette(open <=> open, query <=> query, commands: [{ id: 1, label: \"Align\" }])"
         };
         for theme in ["light", "dark", "high_contrast"] {
-            let (theme_name, tokens, base_theme) = if registry == "studio" {
-                (format!("studio_{theme}"), "StudioTokens", "dark")
+            let (facade, theme_name, tokens) = if registry == "studio" {
+                ("@fret_ui/studio", format!("studio_{theme}"), "StudioTokens")
             } else {
-                (theme.to_owned(), "AppTokens", "light")
+                ("@fret_ui/app/core", theme.to_owned(), "AppTokens")
             };
             let source = format!(
                 r#"@fret(1)
-import {{ {theme_name} }} from "@fret_ui/{registry}/themes/{theme}.fret"
-import {{ {tokens} }} from "@fret_ui/{registry}/themes/{base_theme}.fret"
-import "@fret_ui/{registry}/components/command_palette.fret"
+import {{ CommandPalette, {tokens}, {theme_name} }} from "{facade}"
 export component Scene() {{
     state open: Bool = true
     {query}
@@ -102,16 +100,16 @@ export component Scene() {{
 fn app_invalid_controls_keep_a_border_and_add_a_halo_on_focus() {
     let source = r#"@fret(1)
 
-import { AppTokens } from "@fret_ui/app/themes/light.fret"
-import { dark } from "@fret_ui/app/themes/dark.fret"
+import { AppTokens } from "@fret_ui/app/themes"
+import { dark } from "@fret_ui/app/themes"
 
-import { SegmentedControl } from "@fret_ui/app/components/segmented_control.fret"
+import { SegmentedControl } from "@fret_ui/app/core"
 
-import { Slider } from "@fret_ui/app/components/slider.fret"
+import { Slider } from "@fret_ui/app/core"
 
-import { Switch } from "@fret_ui/app/components/switch.fret"
+import { Switch } from "@fret_ui/app/core"
 
-import { Toggle } from "@fret_ui/app/components/toggle.fret"
+import { Toggle } from "@fret_ui/app/core"
 
 export component Scene() {
     state writing: Bool = true
@@ -191,10 +189,10 @@ export component Scene() {
 fn gpu_dynamic_carousel_rotation_control() {
     let source = r#"@fret(1)
 
-import { AppTokens } from "@fret_ui/app/themes/light.fret"
-import { dark } from "@fret_ui/app/themes/dark.fret"
+import { AppTokens } from "@fret_ui/app/themes"
+import { dark } from "@fret_ui/app/themes"
 
-import { Carousel } from "@fret_ui/app/components/carousel.fret"
+import { Carousel } from "@fret_ui/app/core"
 
 export component Scene() {
     state page: Int = 1
@@ -262,9 +260,9 @@ fn gpu_dynamic_pagination_jumps_and_shrinks_the_window() {
 
     let source = r#"@fret(1)
 
-import { AppTokens, light } from "@fret_ui/app/themes/light.fret"
+import { AppTokens, light } from "@fret_ui/app/themes"
 
-import { Pagination } from "@fret_ui/app/components/pagination.fret"
+import { Pagination } from "@fret_ui/app/core"
 
 extern readonly page_count: Int
 
@@ -330,8 +328,8 @@ export component Scene() {
 fn gpu_dynamic_select_keeps_its_open_popup_after_selection() {
     let source = r#"@fret(1)
 
-import { AppTokens } from "@fret_ui/app/themes/light.fret"
-import { Select } from "@fret_ui/app/components/select.fret"
+import { AppTokens } from "@fret_ui/app/themes"
+import { Select } from "@fret_ui/app/core"
 
 export component Scene() {
     state choice: String? = "Linen"
@@ -363,10 +361,10 @@ export component Scene() {
 fn gpu_dynamic_file_dropzone_distinguishes_drag_validation_and_disabled() {
     let source = r#"@fret(1)
 
-import { AppTokens } from "@fret_ui/app/themes/light.fret"
-import { dark } from "@fret_ui/app/themes/dark.fret"
+import { AppTokens } from "@fret_ui/app/themes"
+import { dark } from "@fret_ui/app/themes"
 
-import { FileDropzone } from "@fret_ui/app/components/file_dropzone.fret"
+import { FileDropzone } from "@fret_ui/app/core"
 
 extern readonly invalid: Bool
 
@@ -422,10 +420,10 @@ export component Scene() {
 fn gpu_dynamic_select_collision_flip_and_focus_ring() {
     let source = r#"@fret(1)
 
-import { AppTokens } from "@fret_ui/app/themes/light.fret"
-import { dark } from "@fret_ui/app/themes/dark.fret"
+import { AppTokens } from "@fret_ui/app/themes"
+import { dark } from "@fret_ui/app/themes"
 
-import "@fret_ui/app/components/select.fret" as selects
+import "@fret_ui/app/core" as selects
 
 export component Scene() {
     state selected: String? = "vulkan"

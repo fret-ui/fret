@@ -17,17 +17,17 @@ use super::common::{IgnoreChanges, node};
 
 const OFFICIAL: &str = r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { Input } from "@fret_ui/app/components/field.fret"
+import { Input } from "@fret_ui/app/core"
 
-import { Form } from "@fret_ui/app/components/form.fret"
+import { Form } from "@fret_ui/app/core"
 
-import { ScrollArea } from "@fret_ui/app/components/scroll_area.fret"
+import { ScrollArea } from "@fret_ui/app/core"
 
-import "@fret_ui/studio/components/split_panel.fret" as studio
+import "@fret_ui/studio" as studio
 
-import { studio_dark } from "@fret_ui/studio/themes/dark.fret"
+import { studio_dark } from "@fret_ui/studio/themes"
 
 extern issue: String = "issue"
 
@@ -112,9 +112,9 @@ export component Main() {
 
 const INSPECTOR: &str = r#"@fret(1)
 
-import "@fret_ui/studio/themes/dark.fret"
+import "@fret_ui/studio/themes"
 
-import { PropertyInspector } from "@fret_ui/studio/components/workbench_inspector.fret"
+import { PropertyInspector } from "@fret_ui/studio"
 
 extern readonly driven: Bool
 
@@ -132,19 +132,19 @@ export component Main() {
 
 const APP_EDITORS: &str = r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { Field, NumberField } from "@fret_ui/app/components/field.fret"
+import { Field, NumberField } from "@fret_ui/app/core"
 
-import { Fieldset } from "@fret_ui/app/components/fieldset.fret"
+import { Fieldset } from "@fret_ui/app/core"
 
-import { Form } from "@fret_ui/app/components/form.fret"
+import { Form } from "@fret_ui/app/core"
 
-import { PasswordInput } from "@fret_ui/app/components/password_input.fret"
+import { PasswordInput } from "@fret_ui/app/core"
 
-import { Slider } from "@fret_ui/app/components/slider.fret"
+import { Slider } from "@fret_ui/app/core"
 
-import { TextArea } from "@fret_ui/app/components/text_area.fret"
+import { TextArea } from "@fret_ui/app/core"
 
 state quantity: Int = 2
 
@@ -365,9 +365,9 @@ fn app_custom_field_error_replaces_default_text_in_the_alert() {
     let ui = mount(
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { Field } from "@fret_ui/app/components/field.fret"
+import { Field } from "@fret_ui/app/core"
 
 export component Main() {
     Field(error: "Default error") {

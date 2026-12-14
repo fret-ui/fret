@@ -167,7 +167,7 @@ fn property_row_custom_slot_keeps_the_control_labelled() {
 
     let source = r#"
         @fret(1)
-        import { PropertyRow } from "@fret_ui/studio/components/property_row.fret"
+        import { PropertyRow } from "@fret_ui/studio"
 
         export component Inspector() {
             PropertyRow(label: "Exposure") {

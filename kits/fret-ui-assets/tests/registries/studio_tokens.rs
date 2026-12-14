@@ -20,9 +20,9 @@ fn studio_dark_inspector_divider_contrasts_with_adjacent_surfaces() {
         "Fixture",
         r#"@fret(1)
 
-import { studio_dark } from "@fret_ui/studio/themes/dark.fret"
+import { studio_dark } from "@fret_ui/studio/themes"
 
-import { InspectorSection } from "@fret_ui/studio/components/inspector_section.fret"
+import { InspectorSection } from "@fret_ui/studio"
 
 export component Fixture() {
     InspectorSection(label: "Transform", expanded: false) @theme(apply: studio_dark)
@@ -68,15 +68,15 @@ fn studio_chrome_and_density_layers_resolve_in_the_registry_namespace() {
         "Fixture",
         r#"@fret(1)
 
-import { StudioTokens, studio_dark } from "@fret_ui/studio/themes/dark.fret"
+import { StudioTokens, studio_dark } from "@fret_ui/studio/themes"
 
-import { StudioDensityTokens, compact, studio_comfortable } from "@fret_ui/studio/themes/density.fret"
+import { StudioDensityTokens, compact, studio_comfortable } from "@fret_ui/studio/themes"
 
-import { BreadcrumbItem } from "@fret_ui/studio/components/breadcrumb.fret"
+import { BreadcrumbItem } from "@fret_ui/studio"
 
 import { Icons } from "@fret_ui/icons"
 
-import "@fret_ui/studio/index.fret" as studio
+import "@fret_ui/studio" as studio
 
 extern readonly breadcrumbs: List<BreadcrumbItem>
 
@@ -193,9 +193,9 @@ fn studio_split_divider_animates_only_the_hover_paint() {
         "Fixture",
         r#"@fret(1)
 
-import { studio_dark } from "@fret_ui/studio/themes/dark.fret"
+import { studio_dark } from "@fret_ui/studio/themes"
 
-import { SplitPanel } from "@fret_ui/studio/components/split_panel.fret"
+import { SplitPanel } from "@fret_ui/studio"
 
 export component Fixture() {
     SplitPanel(w: 240px, h: 100px) @theme(apply: studio_dark)

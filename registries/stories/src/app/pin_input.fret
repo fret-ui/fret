@@ -2,10 +2,51 @@
 @fret(1)
 @story("app.pin-input")
 
-import { PinInputStory } from "@fret_ui/app/stories/pin_input.fret"
+import { AppTokens, PinInput } from "@fret_ui/app/core"
 
 export import "./support/themes/index.fret"
 
 export component Story() {
-    PinInputStory()
+    state sample: String = "28"
+    state retry: String = "138"
+    state inactive: String = "4729"
+    state completed: Bool = false
+    col(
+        w: 100vw,
+        h: clamp(100vh, .fit, .unbounded),
+        pad: $AppTokens.space.xl,
+        gap: $AppTokens.space.lg,
+        bg: $AppTokens.surface.base,
+        color: $AppTokens.text.primary,
+        text_style: $AppTokens.font.body,
+    ) {
+        col(test_id: "sample-code", gap: $AppTokens.space.xs) {
+            PinInput(value <=> sample, separator_at: 3) {
+                on complete => set completed = true
+            }
+            if completed {
+                text(
+                    "Code entered",
+                    role: .status,
+                    aria_live: .polite,
+                    color: $AppTokens.text.secondary,
+                    font_size: $AppTokens.font.size_sm,
+                    selectable: false,
+                )
+            }
+        }
+        PinInput(
+            value <=> retry,
+            label: "New code",
+            error: "The previous code expired.",
+            test_id: "invalid-code",
+        )
+        PinInput(
+            value <=> inactive,
+            label: "Code used",
+            length: 4,
+            disabled: true,
+            test_id: "disabled-code",
+        )
+    }
 }

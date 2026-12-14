@@ -42,7 +42,7 @@ fn official_checkbox_and_switch_parts_follow_the_shared_value() {
         "winner.fret",
         r#"@fret(1)
 
-import { Checkbox, Switch, light } from "@fret_ui/app/index.fret"
+import { Checkbox, Switch, light } from "@fret_ui/app"
 
 extern checkbox_value: Bool?
 
@@ -153,7 +153,7 @@ export component Fixture() {
 #[test]
 fn app_form_publishes_edits_and_accessible_names_without_host_glue() {
     let mut pack = RegistryFixture::read("app");
-    let source = revision(&mut pack, "light", APP_SIZE, "@fret_ui/app/", false);
+    let source = revision(&mut pack, "light", APP_SIZE, false);
     let manifest = source
         .clone()
         .compile(&tags())
@@ -309,7 +309,7 @@ fn app_form_projects_affixes_into_one_frame_and_links_the_control() {
         "affixes.fret",
         r#"@fret(1)
 
-import { Input, NumberField } from "@fret_ui/app/components/field.fret"
+import { Input, NumberField } from "@fret_ui/app/core"
 
 export component Fixture() {
     state name: String = "example"
@@ -408,8 +408,8 @@ fn number_field_formats_precision_and_commits_a_cleared_nullable_value() {
         "Fixture",
         r#"@fret(1)
 
-import { dark } from "@fret_ui/app/themes/dark.fret"
-import { NumberField } from "@fret_ui/app/components/field.fret"
+import { dark } from "@fret_ui/app/themes"
+import { NumberField } from "@fret_ui/app/core"
 
 export component Fixture() {
     state amount: Number? = 1.5
@@ -456,8 +456,8 @@ fn file_dropzone_keyboard_browse_and_invalid_drag_feedback_are_distinct() {
         "Fixture",
         r#"@fret(1)
 
-import { dark } from "@fret_ui/app/themes/dark.fret"
-import { FileDropzone } from "@fret_ui/app/components/file_dropzone.fret"
+import { dark } from "@fret_ui/app/themes"
+import { FileDropzone } from "@fret_ui/app/core"
 
 extern readonly disabled: Bool
 

@@ -2,8 +2,8 @@ fn app_gallery_source(theme: &str) -> String {
     format!(
         r#"@fret(1)
 
-import {{ Gallery }} from "@fret_ui/app/gallery.fret"
-import {{ {theme} }} from "@fret_ui/app/themes/{theme}.fret"
+import {{ Gallery }} from "@fret_ui/app/gallery"
+import {{ {theme} }} from "@fret_ui/app/themes"
 
 export component Scene() {{
     Gallery(w: 100%, h: 100%) @theme(apply: {theme})
@@ -36,7 +36,7 @@ fn studio_gallery_property_rows_never_overlap_across_viewports_themes_and_text_s
             format!(
                 r#"@fret(1)
 
-import {{ Gallery }} from "@fret_ui/studio/gallery.fret"
+import {{ Gallery }} from "@fret_ui/studio/gallery"
 
 export component Scene() {{
     Gallery(w: $view.w, h: $view.h, palette: .{palette})
@@ -287,7 +287,7 @@ fn assert_studio_gallery_text_contrast(name: &str, palette: &str, high_contrast:
                 format!(
                     r#"@fret(1)
 
-import {{ Gallery }} from "@fret_ui/studio/gallery.fret"
+import {{ Gallery }} from "@fret_ui/studio/gallery"
 
 export component Scene() {{
     Gallery(palette: {palette_expr})
@@ -495,9 +495,9 @@ fn top_pinned_single_line_text_is_centered_in_app_and_studio_components() {
     //    Breadcrumb current item, and horizontal ToolStrip trailing inline layout.
     let studio_source = r#"@fret(1)
 import { Icons } from "@fret_ui/icons"
-import { Gallery } from "@fret_ui/studio/gallery.fret"
-import { ToolStrip, ToolItem } from "@fret_ui/studio/components/tool_strip.fret"
-import { studio_dark } from "@fret_ui/studio/themes/dark.fret"
+import { Gallery } from "@fret_ui/studio/gallery"
+import { ToolStrip, ToolItem } from "@fret_ui/studio"
+import { studio_dark } from "@fret_ui/studio/themes"
 
 const strip_tools: List<ToolItem> = [
     { id: 1u64, label: "Select", icon: $Icons.check, shortcut: "Q", checked: true },

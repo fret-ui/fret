@@ -30,11 +30,11 @@ extern orientation: String
 
 extern show_move: Bool
 
-import "@fret_ui/app/components/menu.fret" as skin
+import "@fret_ui/app/core" as skin
 
-import "@fret_ui/app/components/toolbar.fret" as tools_skin
+import "@fret_ui/app/core" as tools_skin
 
-import { dark } from "@fret_ui/app/themes/dark.fret"
+import { dark } from "@fret_ui/app/themes"
 
 export component Main() {
     col(w: 100%, h: 100%, gap: 10px, pad: 24px) {
@@ -70,13 +70,13 @@ const STUDIO: &str = r#"@fret(1)
 
 action choose(RowKey) = "choose"
 
-import { MenuBar } from "@fret_ui/studio/components/menu_bar.fret"
+import { MenuBar } from "@fret_ui/studio"
 
-import { ContextMenu, MenuEntry, MenuItem } from "@fret_ui/studio/components/context_menu.fret"
+import { ContextMenu, MenuEntry, MenuItem } from "@fret_ui/studio"
 
-import "@fret_ui/studio/components/tool_strip.fret" as tools_skin
+import "@fret_ui/studio" as tools_skin
 
-import "@fret_ui/studio/themes/dark.fret"
+import "@fret_ui/studio/themes"
 
 extern items: List<MenuEntry>
 
@@ -484,9 +484,9 @@ fn official_menubar_drag_selects_checkables_and_emits_one_authored_callback() {
 fn app_context_menu_preserves_one_custom_button_tab_stop() {
     const CUSTOM: &str = r#"@fret(1)
 
-import "@fret_ui/app/components/menu.fret" as skin
+import "@fret_ui/app/core" as skin
 
-import { dark } from "@fret_ui/app/themes/dark.fret"
+import { dark } from "@fret_ui/app/themes"
 
 extern items: List<skin::MenuItem>
 
@@ -845,9 +845,9 @@ fn independent_skin_replays_controls_in_a_live_accesskit_consumer() {
 fn studio_context_menu_respects_disabled_single_tab_stop_and_default_target_contrast() {
     const STUDIO_CUSTOM: &str = r#"@fret(1)
 
-import "@fret_ui/studio/components/context_menu.fret" as skin
+import "@fret_ui/studio" as skin
 
-import { studio_dark } from "@fret_ui/studio/themes/dark.fret"
+import { studio_dark } from "@fret_ui/studio/themes"
 
 export component Main() {
     col(gap: 8px) @theme(apply: studio_dark) {
@@ -926,13 +926,13 @@ export component Main() {
 fn app_and_studio_long_menus_scroll_within_viewport_and_support_65_items_and_nested_submenus() {
     const LONG_APP_AND_STUDIO: &str = r#"@fret(1)
 
-import "@fret_ui/app/components/menu.fret" as app_skin
+import "@fret_ui/app/core" as app_skin
 
-import "@fret_ui/studio/components/context_menu.fret" as studio_skin
+import "@fret_ui/studio" as studio_skin
 
-import { dark } from "@fret_ui/app/themes/dark.fret"
+import { dark } from "@fret_ui/app/themes"
 
-import "@fret_ui/studio/themes/dark.fret" as studio_theme
+import "@fret_ui/studio/themes" as studio_theme
 
 extern app_items: List<app_skin::MenuItem>
 
@@ -1108,11 +1108,11 @@ export component Main() {
 fn studio_menubar_sibling_switch_projects_instant_group_attribute() {
     const BAR: &str = r#"@fret(1)
 
-import { MenuBar } from "@fret_ui/studio/components/menu_bar.fret"
+import { MenuBar } from "@fret_ui/studio"
 
-import "@fret_ui/studio/components/context_menu.fret"
+import "@fret_ui/studio"
 
-import "@fret_ui/studio/themes/dark.fret"
+import "@fret_ui/studio/themes"
 
 export component Main() {
     frame(w: 100%, h: 100%) {

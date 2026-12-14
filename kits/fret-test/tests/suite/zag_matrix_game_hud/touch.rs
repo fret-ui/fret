@@ -74,7 +74,7 @@ fn touch_controls_keep_one_stick_owner_and_clear_held_feedback_on_device_retirem
     let mut ui = mount(
         r#"@fret(1)
 
-import { TouchControls } from "@fret_ui/hud_recipes/touch_controls.fret"
+import { TouchControls } from "@fret_ui/hud_recipes"
 
 extern stick_x: Number
 

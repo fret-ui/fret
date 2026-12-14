@@ -21,9 +21,9 @@ pub(super) const GRID_SKINS: [(&str, &str); 2] = [
     (
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { DataGrid } from "@fret_ui/app/components/data_grid.fret"
+import { DataGrid } from "@fret_ui/app"
 
 export component Main() {
     DataGrid(viewport_height: 72, tile_width: 42, tile_height: 24, w: 300px) {
@@ -38,9 +38,9 @@ export component Main() {
     (
         r#"@fret(1)
 
-import "@fret_ui/studio/themes/light.fret"
+import "@fret_ui/studio/themes"
 
-import { AssetGrid } from "@fret_ui/studio/components/asset_grid.fret"
+import { AssetGrid } from "@fret_ui/studio"
 
 export component Main() {
     AssetGrid(view_height: 72px, tile_width: 42px, tile_height: 24px, w: 300px)
@@ -170,9 +170,9 @@ fn studio_asset_grid_branches_forward_the_same_typed_selection_request() {
     let mut ui = mount_with_store(
         r#"@fret(1)
 
-import "@fret_ui/studio/themes/light.fret"
+import "@fret_ui/studio/themes"
 
-import { AssetGrid, AssetTile } from "@fret_ui/studio/components/asset_grid.fret"
+import { AssetGrid, AssetTile } from "@fret_ui/studio"
 
 extern picked: RowKey?
 

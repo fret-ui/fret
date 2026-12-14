@@ -179,7 +179,7 @@ fn visual_qa_studio_inspector_zero_overflow_and_visible_controls() {
                 r#"@fret(1)
 
 import {{ InspectorModel as StudioModel, PropertyInspector, StudioTokens }} from "@fret_ui/studio"
-import {{ studio_{theme} }} from "@fret_ui/studio/themes/{theme}.fret"
+import {{ studio_{theme} }} from "@fret_ui/studio/themes"
 
 {model_types}
 
@@ -396,7 +396,7 @@ fn legacy_inspector_projects_text_numeric_controls_and_a_checked_mark() {
                 r#"@fret(1)
 
 import {{ ScrubNumber, StudioTokens }} from "@fret_ui/studio"
-import {{ studio_{theme} }} from "@fret_ui/studio/themes/{theme}.fret"
+import {{ studio_{theme} }} from "@fret_ui/studio/themes"
 
 {row_type}
 

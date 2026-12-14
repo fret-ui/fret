@@ -59,9 +59,9 @@ fn real_gallery_pages_and_editor_run_the_full_page_oracles() {
     let gallery = load(
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { Gallery } from "@fret_ui/app/gallery.fret"
+import { Gallery } from "@fret_ui/app/gallery"
 
 export component Main() {
     Gallery()

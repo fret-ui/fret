@@ -172,12 +172,12 @@ export component Scene() {
 fn app_component_craft_dialog_footer_ghost_close_invalid_borders_and_carousel_caption() {
     let source = r#"@fret(1)
 
-import { AppTokens, light } from "@fret_ui/app/themes/light.fret"
-import { Button } from "@fret_ui/app/components/button.fret"
-import { Carousel } from "@fret_ui/app/components/carousel.fret"
-import { Dialog } from "@fret_ui/app/components/dialog.fret"
-import { SegmentedControl } from "@fret_ui/app/components/segmented_control.fret"
-import { Switch } from "@fret_ui/app/components/switch.fret"
+import { AppTokens, light } from "@fret_ui/app/themes"
+import { Button } from "@fret_ui/app/core"
+import { Carousel } from "@fret_ui/app/core"
+import { Dialog } from "@fret_ui/app/core"
+import { SegmentedControl } from "@fret_ui/app/core"
+import { Switch } from "@fret_ui/app/core"
 
 export component Scene() {
     state writing: Bool = true
@@ -308,8 +308,8 @@ export component Scene() {
     // Focus toggle directly (Dialog is modal, so activate via programmatic focus + Enter or direct press on a non-modal scene).
     let carousel_only = r#"@fret(1)
 
-import { AppTokens, light } from "@fret_ui/app/themes/light.fret"
-import { Carousel } from "@fret_ui/app/components/carousel.fret"
+import { AppTokens, light } from "@fret_ui/app/themes"
+import { Carousel } from "@fret_ui/app/core"
 
 export component Scene() {
     state page: Int = 1

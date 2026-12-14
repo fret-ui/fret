@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn builtin_app_gallery_emits_its_reachable_actions() {
     assert_gallery_actions(
-        "@fret_ui/app/gallery.fret",
+        "@fret_ui/app/gallery",
         "Gallery",
         &[
             "fret-ui-app.command.export-png",

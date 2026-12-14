@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enforce Fret crate layering, hostless runtime boundaries, and the built-in WGSL manifest.
+"""Enforce Fret crate layering, runtime boundaries, and official library and shader exports.
 
 Following Goodhart's Law (ADR-0002 / ADR-0022), Fret enforces explicit responsibility boundaries
 and allowlisted manifests rather than arbitrary numeric count caps on crates, controls, or shaders.
@@ -23,6 +23,47 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+OFFICIAL_LIBRARY_FACADES = (
+    (
+        "registries/fret-ui-app/fret.toml",
+        "kits/fret-ui-assets/assets/fret-ui-app/fret.toml",
+        {
+            ".": "src/index.fret",
+            "./core": "src/core.fret",
+            "./themes": "src/themes.fret",
+            "./gallery": "src/gallery.fret",
+        },
+    ),
+    (
+        "registries/fret-ui-studio/fret.toml",
+        "kits/fret-ui-assets/assets/fret-ui-studio/fret.toml",
+        {
+            ".": "src/index.fret",
+            "./themes": "src/themes.fret",
+            "./gallery": "src/gallery.fret",
+        },
+    ),
+    (
+        "registries/fret-ui-game/fret.toml",
+        "kits/fret-ui-assets/assets/fret-ui-game/fret.toml",
+        {
+            ".": "src/index.fret",
+            "./themes": "src/themes.fret",
+            "./tokens": "src/tokens.fret",
+        },
+    ),
+    (
+        "registries/fret-ui-icons/fret.toml",
+        "kits/fret-ui-assets/assets/fret-ui-icons/fret.toml",
+        {".": "src/index.fret"},
+    ),
+    (
+        "registries/recipes/hud/fret.toml",
+        "kits/fret-ui-assets/assets/fret-ui-hud/fret.toml",
+        {".": "src/index.fret"},
+    ),
+)
 
 LEGACY_SOURCE_ROOTS = (
     "crates", "kits", "ffi", "bridges", "docs", "tools", "registries", "examples",
@@ -455,6 +496,24 @@ def check_base_floating(sources: dict[Path, str], errors: list[str]) -> None:
 def read_manifest(path: Path) -> dict:
     with path.open("rb") as file:
         return tomllib.load(file)
+
+
+def check_official_library_facades(errors: list[str]) -> None:
+    for source_manifest, mirror_manifest, expected in OFFICIAL_LIBRARY_FACADES:
+        for relative in (source_manifest, mirror_manifest):
+            try:
+                exports = read_manifest(ROOT / relative).get("exports")
+            except (OSError, ValueError) as error:
+                errors.append(f"{relative}: could not read library manifest: {error}")
+                continue
+            if not isinstance(exports, dict):
+                errors.append(f"{relative}: missing [exports] table for official library facades")
+                continue
+            for subpath in sorted(exports.keys() - expected.keys()):
+                errors.append(f"{relative}: [exports] entry {subpath!r} is outside the official library facades")
+            for subpath, module in expected.items():
+                if exports.get(subpath) != module:
+                    errors.append(f"{relative}: [exports] entry {subpath!r} must resolve to {module!r}")
 
 
 def in_families(name: str, families: set[str]) -> bool:
@@ -1307,6 +1366,7 @@ def main() -> int:
     check_base_seat_hygiene(base_sources, errors)
     check_base_floating(base_sources, errors)
     check_taffy_workspace(errors)
+    check_official_library_facades(errors)
     legacy_sources = collect_legacy_sources()
     check_no_legacy_artifacts(legacy_sources, errors)
     check_no_legacy_dsl(legacy_sources, errors)

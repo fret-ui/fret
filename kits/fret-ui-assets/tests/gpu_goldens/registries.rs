@@ -17,9 +17,8 @@ pub(super) fn path(name: &str) -> PathBuf {
 
 fn compare_goldens(kind: &'static str, size: [u32; 2], cases: &[(&str, &str, bool)]) {
     let mut pack = RegistryFixture::read(kind);
-    let prefix = format!("@fret_ui/{kind}/");
     for &(case, theme, rtl) in cases {
-        let source = revision(&mut pack, theme, size, &prefix, false);
+        let source = revision(&mut pack, theme, size, false);
         let tester = mount_gallery(source, size, rtl);
         let glyphs = tester.draw_list().glyphs();
         assert!(!glyphs.is_empty());

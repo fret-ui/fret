@@ -129,11 +129,11 @@ fn studio_label_divider_drags_from_hit_slop_and_resizes_every_property() {
 fn party_damage_trail_and_timeline_track_states_follow_host_updates() {
     let source = r#"@fret(1)
 
-import { StudioTokens } from "@fret_ui/studio/themes/dark.fret"
+import { StudioTokens } from "@fret_ui/studio/themes"
 
-import { TimelineEditor } from "@fret_ui/studio/components/timeline_editor.fret"
+import { TimelineEditor } from "@fret_ui/studio"
 
-import { PartyFrame } from "@fret_ui/game/components/party_frame.fret"
+import { PartyFrame } from "@fret_ui/game"
 
 extern readonly downed: Bool
 

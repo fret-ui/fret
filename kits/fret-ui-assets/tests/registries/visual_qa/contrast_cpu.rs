@@ -4,7 +4,7 @@ fn app_static_tab_panel_has_a_visible_keyboard_focus_stroke() {
         let mut ui = mount(
             "app",
             theme,
-            &["tabs"],
+            &["Tabs"],
             r#"
 Tabs(
     items: [{ id: 1u64, label: "Summary", content: "Static tab content" }],
@@ -55,7 +55,7 @@ fn registered_disabled_commands_keep_disabled_ink_and_cursor_while_hovered() {
         let mut ui = mount_with_declarations(
             registry,
             "light",
-            &["command_palette"],
+            &["CommandPalette"],
             r#"extern overlay_open: Bool = "open""#,
             body,
             store,

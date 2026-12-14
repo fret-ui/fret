@@ -31,10 +31,10 @@ entry = "src/main.fret"
 const SOURCE: &str = r#"@fret(1)
 
 import "@fret_ui/app" as app
-import "@fret_ui/app/themes/dark.fret" as app_theme
+import "@fret_ui/app/themes" as app_theme
 import "@fret_ui/studio" as studio
-import "@fret_ui/studio/gallery.fret" as gallery
-import "@fret_ui/studio/themes/dark.fret" as studio_theme
+import "@fret_ui/studio/gallery" as gallery
+import "@fret_ui/studio/themes" as studio_theme
 import "@fret_ui/icons" as icons
 
 extern readonly settings_open: Bool? = "settings_open"

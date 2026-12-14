@@ -40,10 +40,8 @@ fn submenu_item(id: u64, label: &str, kind: &str, disabled: bool, items: UiValue
 
 const APP_IMPORTS: &str = r#"
 
-import "@fret_ui/app/components/file_dropzone.fret"
-import "@fret_ui/app/components/stepper.fret"
-import "@fret_ui/app/components/carousel.fret"
-import "@fret_ui/app/themes/light.fret"
+import "@fret_ui/app/core"
+import "@fret_ui/app/themes"
 "#;
 
 fn active_carousel_slide(ui: &FretTester) -> NodeId {
@@ -122,8 +120,8 @@ col(role: .group, a11y_label: "Carousel") {
 }
 "##;
     let minimal_imports = r#"
-import { StepItem } from "@fret_ui/app/components/stepper.fret"
-import { CarouselSlide } from "@fret_ui/app/components/carousel.fret"
+import { StepItem } from "@fret_ui/app/core"
+import { CarouselSlide } from "@fret_ui/app/core"
 "#;
     for (imports, body) in [(APP_IMPORTS, official), (minimal_imports, minimal)] {
         let steps = [
@@ -390,9 +388,9 @@ fn carousel_clamps_async_shrinks_without_rewriting_the_page() {
 fn two_submenu_levels_route_keyboard_and_restore_focus() {
     let imports = r#"@fret(1)
 
-import "@fret_ui/app/components/menu.fret"
+import "@fret_ui/app/core"
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
 extern readonly items: List<MenuItem>
 "#;
@@ -537,9 +535,9 @@ menu() {
 fn tall_submenu_scrolls_to_last_enabled_item_and_rejects_unsupported_branches() {
     let imports = r#"@fret(1)
 
-import "@fret_ui/app/components/menu.fret"
+import "@fret_ui/app/core"
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
 extern readonly items: List<MenuItem>
 "#;

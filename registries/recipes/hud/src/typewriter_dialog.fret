@@ -5,9 +5,8 @@ import {
     HudPanelSkin,
     hud_fade_in,
     hud_fade_out,
+    HudActionSurfaceSkin,
 } from "@fret_ui/game"
-
-import { HudActionSurfaceSkin } from "@fret_ui/game/components/primitives.fret"
 
 export component TypewriterDialog(
     speaker: String = "",

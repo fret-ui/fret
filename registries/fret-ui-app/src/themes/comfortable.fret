@@ -11,6 +11,12 @@ export tokens AppDensityTokens as app_density {
     }
 }
 
+export theme app_compact for AppDensityTokens {
+    control {
+        height = 32dp
+    }
+}
+
 export theme comfortable for AppDensityTokens {
     control {
         height = 36dp

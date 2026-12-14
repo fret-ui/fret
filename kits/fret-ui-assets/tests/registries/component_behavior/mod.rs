@@ -30,7 +30,7 @@ fn mount(
         r#"
         @fret(1)
 
-        import {{ {theme_name} }} from "@fret_ui/{registry}/themes/{theme}.fret"
+        import {{ {theme_name} }} from "@fret_ui/{registry}/themes"
         {imports}
         export component Fixture() {{
             col(w: 360px, h: 420px, align_x: .start, pad: 8px, gap: 8px) @theme(apply: {theme_name}) {{

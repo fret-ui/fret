@@ -23,13 +23,13 @@ use super::{
 
 const PIN_FORM: &str = r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { Form } from "@fret_ui/app/components/form.fret"
+import { Form } from "@fret_ui/app/core"
 
-import { Field } from "@fret_ui/app/components/field.fret"
+import { Field } from "@fret_ui/app/core"
 
-import { PinInput } from "@fret_ui/app/components/pin_input.fret"
+import { PinInput } from "@fret_ui/app/core"
 
 extern code: String
 
@@ -68,9 +68,9 @@ fn setup(required: bool, masked: bool, rtl: bool) -> [(&'static str, UiValue); 4
 
 const NUMBER_REPEAT: &str = r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { NumberField } from "@fret_ui/app/components/field.fret"
+import { NumberField } from "@fret_ui/app/core"
 
 state count: Number? = 2
 
@@ -84,9 +84,9 @@ fn focused_input_high_contrast_selection_and_text_are_both_legible() {
     let mut ui = mount_at(
         r#"@fret(1)
 
-import { high_contrast } from "@fret_ui/app/themes/high_contrast.fret"
+import { high_contrast } from "@fret_ui/app/themes"
 
-import { Input } from "@fret_ui/app/components/field.fret"
+import { Input } from "@fret_ui/app/core"
 
 state value: String = "Selected text"
 
@@ -608,9 +608,9 @@ fn search_clear_preserves_preedit_selection_and_accepts_the_next_ime_update() {
     let mut ui = super::mount(
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { SearchInput } from "@fret_ui/app/components/search_input.fret"
+import { SearchInput } from "@fret_ui/app/core"
 
 extern query: String
 
@@ -672,9 +672,9 @@ fn password_paste_select_copy_and_cut_keep_plaintext_inside_the_editor() {
     let mut ui = mount(
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { PasswordInput } from "@fret_ui/app/components/password_input.fret"
+import { PasswordInput } from "@fret_ui/app/core"
 
 export component Main() {
     state secret: Secret<String> = ""
@@ -718,11 +718,11 @@ fn official_text_fields_keep_a_logical_selection_through_reverse_drags_and_soft_
     let mut ui = mount(
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { Input } from "@fret_ui/app/components/field.fret"
+import { Input } from "@fret_ui/app/core"
 
-import { TextArea } from "@fret_ui/app/components/text_area.fret"
+import { TextArea } from "@fret_ui/app/core"
 
 export component Main() {
     state line: String = "alpha beta gamma"

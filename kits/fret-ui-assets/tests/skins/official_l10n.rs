@@ -14,13 +14,13 @@ use fret_test::FretTester;
 
 const SOURCE: &[u8] = br#"@fret(1)
 
-import "@fret_ui/app/components/field.fret" as app
+import "@fret_ui/app/core" as app
 
-import "@fret_ui/studio/components/tree_outliner.fret" as studio
+import "@fret_ui/studio" as studio
 
-import { studio_dark } from "@fret_ui/studio/themes/dark.fret"
+import { studio_dark } from "@fret_ui/studio/themes"
 
-import { dark } from "@fret_ui/app/themes/dark.fret"
+import { dark } from "@fret_ui/app/themes"
 
 extern field_label: String
 

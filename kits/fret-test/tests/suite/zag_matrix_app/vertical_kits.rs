@@ -131,13 +131,13 @@ fn date_picker_keyboard_and_pointer_replay_navigation_veto_and_validation() {
     let mut ui = mount(
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { high_contrast } from "@fret_ui/app/themes/high_contrast.fret"
+import { high_contrast } from "@fret_ui/app/themes"
 
-import { DatePicker, DatePickerView } from "@fret_ui/app/components/date_picker.fret"
+import { DatePicker, DatePickerView } from "@fret_ui/app"
 
-import { CalendarView } from "@fret_ui/app/components/calendar.fret"
+import { CalendarView } from "@fret_ui/app"
 
 extern readonly date: DatePickerView = "date"
 
@@ -336,9 +336,9 @@ fn official_data_table_skips_disabled_rows_cancels_marquee_and_retires_scrolled_
     let mut ui = mount(
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { DataTable } from "@fret_ui/app/components/data_table.fret"
+import { DataTable } from "@fret_ui/app"
 
 export component Main() {
     col(w: 100vw, h: 100vh) {
@@ -503,9 +503,9 @@ fn official_data_grid_skips_disabled_tiles_and_keeps_host_selection_after_veto()
     let mut ui = mount(
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { DataGrid } from "@fret_ui/app/components/data_grid.fret"
+import { DataGrid } from "@fret_ui/app"
 
 extern picked: RowKey?
 

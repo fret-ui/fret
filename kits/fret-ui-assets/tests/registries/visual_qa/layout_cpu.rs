@@ -7,7 +7,7 @@ fn breadcrumb_chevron_ink_points_toward_the_next_segment() {
         let mut ui = mount(
             registry,
             "light",
-            &["breadcrumb"],
+            &["Breadcrumb"],
             r#"Breadcrumb(items: [{ id: 1u64, label: "Assets" }, { id: 2u64, label: "Meshes" }])"#,
             DataStore::new(),
         );
@@ -56,7 +56,7 @@ fn app_input_group_grows_to_fit_text_affixes_at_double_text_scale() {
     let mut ui = mount(
         "app",
         "light",
-        &["field"],
+        &["InputGroup"],
         r#"
 InputGroup(prefix_text: "Ågj", suffix_text: "Hg", w: 340px) {
     text_input &editor(key: "editor", value: "Name", w: 1fr, self_align_y: .stretch)
@@ -108,7 +108,7 @@ fn avatar_scrub_handle_and_log_detail_scale_without_clipping_at_double_text_scal
     let mut app_ui = mount(
         "app",
         "dark",
-        &["avatar"],
+        &["Avatar"],
         r#"Avatar(label: "Ada Lovelace", initials: "AL")"#,
         DataStore::new(),
     );
@@ -157,7 +157,7 @@ fn avatar_scrub_handle_and_log_detail_scale_without_clipping_at_double_text_scal
         format!(
             r#"@fret(1)
 
-import {{ LogRow, ScrubNumber, StudioTokens }} from "@fret_ui/studio/index.fret"
+import {{ LogRow, ScrubNumber, StudioTokens }} from "@fret_ui/studio"
 
 extern exposure: Number?
 
@@ -237,7 +237,7 @@ fn visual_qa_nested_scroll_area_isolated() {
     let mut ui = mount(
         "app",
         "light",
-        &["scroll_area"],
+        &["ScrollArea"],
         r#"
 scroll_view &outer(key: "outer", w: 240px, h: 192px, axis: .y, overscroll: .propagate) {
     col() {

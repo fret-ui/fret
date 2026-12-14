@@ -163,12 +163,15 @@ async fn import_completion_uses_declared_exports_and_preserves_string_delimiters
     for (version, (marked, expected)) in [
         (
             r#"import { Button } from "@fret_ui/ap|""#,
-            &["@fret_ui/app", "@fret_ui/app/components/button.fret"][..],
+            &[
+                "@fret_ui/app",
+                "@fret_ui/app/core",
+                "@fret_ui/app/gallery",
+                "@fret_ui/app/themes",
+            ][..],
         ),
-        (
-            r#"import "@fret_ui/app/components/but|ton.fret""#,
-            &["@fret_ui/app/components/button.fret"],
-        ),
+        (r#"import "@fret_ui/app/th|emes""#, &["@fret_ui/app/themes"]),
+        (r#"import "@fret_ui/app/comp|onents/button.fret""#, &[]),
         (
             r#"import "@|""#,
             &["@fret_ui/app", "@vendor/tile/public.fret"],

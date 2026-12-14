@@ -62,32 +62,28 @@ impl Kind {
 
     fn source(self, official: bool) -> String {
         if official && !matches!(self, Self::Listbox) {
-            let (package, module, component, params, state) = match self {
+            let (facade, component, params, state) = match self {
                 Self::Select => (
-                    "app",
-                    "select",
+                    "@fret_ui/app/core",
                     "Select",
                     "options: options, value <=> selected",
                     "state selected: RowKey? = null",
                 ),
                 Self::Combobox => (
-                    "app",
-                    "combobox",
+                    "@fret_ui/app/core",
                     "Combobox",
                     "items: options, value <=> selected",
                     "state selected: RowKey? = null",
                 ),
                 Self::Autocomplete => (
-                    "app",
-                    "combobox",
+                    "@fret_ui/app/core",
                     "Autocomplete",
                     "items: options, value <=> selected",
                     "state selected: RowKey? = null",
                 ),
-                Self::Palette => ("app", "command_palette", "CommandPalette", "", ""),
+                Self::Palette => ("@fret_ui/app/core", "CommandPalette", "", ""),
                 Self::StudioPalette => (
-                    "studio",
-                    "command_palette",
+                    "@fret_ui/studio",
                     "CommandPalette",
                     "open <=> open, query <=> query",
                     "",
@@ -95,12 +91,12 @@ impl Kind {
                 Self::Listbox => unreachable!(),
             };
             let options = if matches!(self, Self::Select | Self::Combobox | Self::Autocomplete) {
-                r#"import { ChoiceItem } from "@fret_ui/app/components/select.fret"
+                r#"import { ChoiceItem } from "@fret_ui/app/core"
 extern readonly options: List<ChoiceItem>"#
             } else {
                 ""
             };
-            let theme = if package == "studio" {
+            let theme = if matches!(self, Self::StudioPalette) {
                 "studio_dark"
             } else {
                 "dark"
@@ -112,8 +108,7 @@ extern readonly options: List<ChoiceItem>"#
             };
             return format!(
                 r#"@fret(1)
-import {{ {component} }} from "@fret_ui/{package}/components/{module}.fret"
-import {{ {theme} }} from "@fret_ui/{package}/themes/dark.fret"
+import {{ {component}, {theme} }} from "{facade}"
 {options}
 export component Main() {{
     {state}

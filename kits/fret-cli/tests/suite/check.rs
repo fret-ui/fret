@@ -917,7 +917,7 @@ fn directory_validation_detects_cycles_and_promotes_source_warnings() {
 #[test]
 fn builtin_library_indexes_resolve_the_palette_from_the_authored_modules() {
     for (package, template) in [("app", "Button"), ("studio", "ToolStrip")] {
-        let input = format!("@fret_ui/{package}/index.fret");
+        let input = format!("@fret_ui/{package}");
         success(&run(&["check", &input, "--builtin", "--format", "json"]));
 
         let component = if package == "app" {
@@ -925,7 +925,7 @@ fn builtin_library_indexes_resolve_the_palette_from_the_authored_modules() {
         } else {
             "tool_strip"
         };
-        let source = format!("@fret_ui/{package}/components/{component}.fret");
+        let source = format!("@fret_ui/{package}/src/components/{component}.fret");
         success(&run(&["check", &source, "--builtin", "--entry", template]));
     }
 }
@@ -1002,7 +1002,7 @@ role = "library"
 fn builtin_icon_index_checks_without_warnings() {
     success(&run(&[
         "check",
-        "@fret_ui/icons/index.fret",
+        "@fret_ui/icons",
         "--builtin",
         "--deny-warnings",
     ]));
@@ -1014,7 +1014,7 @@ fn cli_resolves_scoped_overlays_and_rejects_unscoped_roots() {
     let package = format!("@fret_ui/icons={}", root.display());
     let args = [
         "bindgen",
-        "@fret_ui/icons/index.fret",
+        "@fret_ui/icons",
         "--builtin",
         "--package",
         &package,

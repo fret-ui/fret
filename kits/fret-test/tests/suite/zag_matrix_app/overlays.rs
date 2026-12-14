@@ -26,9 +26,9 @@ fn command_palette_dismissal_keeps_live_relations_until_the_host_accepts() {
     let mut ui = mount(
         r#"@fret(1)
 
-import { dark } from "@fret_ui/app/themes/dark.fret"
+import { dark } from "@fret_ui/app/themes"
 
-import { CommandPalette } from "@fret_ui/app/components/command_palette.fret"
+import { CommandPalette } from "@fret_ui/app/core"
 
 extern shown: Bool
 
@@ -127,13 +127,9 @@ fn dialog_and_popover_descriptions_attach_and_retire_without_repeating_the_title
         let source = format!(
             r#"@fret(1)
 
-import {{ light }} from "@fret_ui/app/themes/light.fret"
+import {{ light }} from "@fret_ui/app/themes"
 
-import "@fret_ui/app/components/confirm_dialog.fret"
-
-import "@fret_ui/app/components/popover.fret"
-
-import "@fret_ui/app/components/edge_overlays.fret"
+import "@fret_ui/app/core"
 
 extern opened: Bool
 
@@ -187,11 +183,11 @@ export component Main() {{
 
 const SELECT_DIALOG: &str = r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { Dialog } from "@fret_ui/app/components/dialog.fret"
+import { Dialog } from "@fret_ui/app/core"
 
-import { Select } from "@fret_ui/app/components/select.fret"
+import { Select } from "@fret_ui/app/core"
 
 extern shown: Bool
 
@@ -289,9 +285,9 @@ fn official_drawer_swipe_waits_for_close_receipt_and_restores_the_opener() {
     let mut ui = mount(
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { Drawer } from "@fret_ui/app/components/edge_overlays.fret"
+import { Drawer } from "@fret_ui/app/core"
 
 extern shown: Bool
 
@@ -337,9 +333,9 @@ fn tooltip_reopen_preserves_exit_opacity_and_the_trigger_description_relation() 
     let mut ui = mount(
         r#"@fret(1)
 
-import { dark } from "@fret_ui/app/themes/dark.fret"
+import { dark } from "@fret_ui/app/themes"
 
-import { Tooltip } from "@fret_ui/app/components/tooltip.fret"
+import { Tooltip } from "@fret_ui/app/core"
 
 export component Main() {
     col(w: 100%, h: 100%, pad: 20px) {
@@ -395,9 +391,9 @@ fn hover_card_fits_a_short_viewport_and_wheel_reaches_its_tail_before_escape() {
     let mut ui = mount_at(
         r#"@fret(1)
 
-import { light } from "@fret_ui/app/themes/light.fret"
+import { light } from "@fret_ui/app/themes"
 
-import { HoverCard } from "@fret_ui/app/components/tooltip.fret"
+import { HoverCard } from "@fret_ui/app/core"
 
 extern detail: String
 
@@ -463,9 +459,9 @@ fn toast_scene(direction: &str) -> (FretTester, ControlId) {
     let source = format!(
         r#"@fret(1)
 
-import {{ light }} from "@fret_ui/app/themes/light.fret"
+import {{ light }} from "@fret_ui/app/themes"
 
-import {{ ToastViewport }} from "@fret_ui/app/components/toast.fret"
+import {{ ToastViewport }} from "@fret_ui/app/core"
 
 export component Main() {{
     col(w: 100%, h: 100%, pad: 72px, direction: .{direction}, align_x: .center) {{
@@ -680,12 +676,8 @@ fn official_overlays_dismiss_only_on_a_complete_outside_mouse_press() {
     ] {
         let source = format!(
             r#"@fret(1)
-import "@fret_ui/app/themes/light.fret"
-import "@fret_ui/app/components/dialog.fret"
-import "@fret_ui/app/components/confirm_dialog.fret"
-import "@fret_ui/app/components/edge_overlays.fret"
-import "@fret_ui/app/components/popover.fret"
-import "@fret_ui/app/components/menu.fret"
+import "@fret_ui/app/themes"
+import "@fret_ui/app/core"
 extern shown: {open_type}
 export component Main() {{
     col(w: 100%, h: 100%, pad: 24px, align_x: .start) {{

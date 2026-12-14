@@ -95,9 +95,16 @@ fn positioned(rect: Rect, style: &mut NodeStyle) {
 }
 
 fn studio_hud(tree: &mut UiTree, store: &mut DataStore) -> MountedBlueprint {
-    let source = include_str!("../../../fret-game/tests/fixtures/play_in_editor.fret")
-        .replace("\"./studio/", "\"@fret_ui/studio/")
-        .replace("\"./game/", "\"@fret_ui/game/");
+    let (_, body) = include_str!("../../../fret-game/tests/fixtures/play_in_editor.fret")
+        .split_once("\nextern ")
+        .expect("Play in Editor fixture declarations");
+    let source = format!(
+        r#"@fret(1)
+import {{ StatusBar, studio_dark, studio_light, studio_high_contrast }} from "@fret_ui/studio"
+import {{ ObjectiveBanner, GameTokens, desktop, tv, hud_high_contrast }} from "@fret_ui/game"
+
+extern {body}"#
+    );
     let blueprint = crate::package_fixtures::fixture(&source);
     for (key, value) in [
         ("play.health.shield", 0.8.into()),

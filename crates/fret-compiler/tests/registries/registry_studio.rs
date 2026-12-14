@@ -13,7 +13,7 @@ use crate::registry_support::{compile_clean_with_options, read_source, repo_root
 const STUDIO_PACKAGE: &str = "registries/fret-ui-studio";
 const ICONS_PACKAGE: &str = "registries/fret-ui-icons";
 
-const STUDIO_MODULES: [&str; 37] = [
+const STUDIO_MODULES: [&str; 38] = [
     "src/components/asset_grid.fret",
     "src/components/asset_picker_popover.fret",
     "src/components/breadcrumb.fret",
@@ -46,6 +46,7 @@ const STUDIO_MODULES: [&str; 37] = [
     "src/components/workbench_preview.fret",
     "src/gallery.fret",
     "src/index.fret",
+    "src/themes.fret",
     "src/themes/dark.fret",
     "src/themes/density.fret",
     "src/themes/high_contrast.fret",
@@ -269,15 +270,16 @@ fn studio_inventory_exports_and_format_are_canonical() {
     let manifest = fs::read_to_string(&manifest_path).expect("Studio manifest");
     let manifest: toml::Table = manifest.parse().expect("Studio manifest TOML");
     let exports = manifest["exports"].as_table().expect("Studio exports");
-    assert_eq!(exports.len(), STUDIO_MODULES.len() + 1);
-    assert_eq!(exports["."].as_str(), Some("src/index.fret"));
+    let expected = [
+        (".", "src/index.fret"),
+        ("./themes", "src/themes.fret"),
+        ("./gallery", "src/gallery.fret"),
+    ];
+    assert_eq!(exports.len(), expected.len());
+    for (export, path) in expected {
+        assert_eq!(exports[export].as_str(), Some(path), "{export}");
+    }
     for module in STUDIO_MODULES {
-        let public_path = format!("./{}", module.strip_prefix("src/").unwrap());
-        assert_eq!(
-            exports[&public_path].as_str(),
-            Some(module),
-            "{public_path}"
-        );
         let source = read_source(root.join(module))
             .unwrap_or_else(|error| panic!("failed to read {module}: {error}"));
         assert!(

@@ -22,9 +22,9 @@ fn mount_gallery(size: (f32, f32), store: DataStore) -> FretTester {
         format!(
             r#"@fret(1)
 
-import {{ light }} from "@fret_ui/app/themes/light.fret"
+import {{ light }} from "@fret_ui/app/themes"
 
-import {{ Gallery }} from "@fret_ui/app/gallery.fret"
+import {{ Gallery }} from "@fret_ui/app/gallery"
 
 export component Main() {{
     col &viewport(w: {width}px, h: {height}px) {{
@@ -60,7 +60,7 @@ fn app_gallery_fits_its_three_viewports_with_expanded_rtl_text() {
         .join("\n");
     let blueprint = package_fixtures::fixture_with_files(
         r#"@fret(1)
-import { Gallery } from "@fret_ui/app/gallery.fret"
+import { Gallery } from "@fret_ui/app/gallery"
 
 export component Main() {
     col(w: 100vw, h: 100vh) {
@@ -129,7 +129,7 @@ fn app_modal_samples_entrance_reversal_and_reduced_motion() {
         "Main",
         r#"@fret(1)
 
-import { Dialog, dark } from "@fret_ui/app/index.fret"
+import { Dialog, dark } from "@fret_ui/app"
 
 state open: Bool = false
 
