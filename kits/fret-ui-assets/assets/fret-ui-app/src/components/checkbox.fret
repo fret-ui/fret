@@ -27,8 +27,8 @@ export(package) skin ChoiceControlSkin(invalid: Bool = false) {
 }
 
 skin ChoiceMarkSkin(invalid: Bool = false) {
-    size: 16px
-    margin_top: max(0px, ($AppTokens.font.size_md * 1.4 - 16px) / 2)
+    size: 16dp
+    margin_top: max(0px, ($AppTokens.font.size_md * 1.4 - 16dp) / 2)
     radius: $AppTokens.radius.xs
     border: { width: 1px, color: $AppTokens.border.strong }
     bg: $AppTokens.surface.input
@@ -53,7 +53,7 @@ export(package) component CheckboxMark(invalid: Bool = false) {
 export(package) component CheckboxGlyph(mixed: Bool = false, ...root: Props<Paint>) {
     icon(
         mixed ? $Icons.minus : $Icons.check,
-        size: 12px,
+        size: 12dp,
         anchor: .center,
         color: $AppTokens.text.on_selection,
         opacity: 0.0,

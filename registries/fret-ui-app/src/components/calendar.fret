@@ -62,7 +62,6 @@ skin CalendarNavSkin(high_contrast: Bool) {
         border_width: high_contrast ? 1px : 0px
         color: $AppTokens.text.disabled
         border_color: $AppTokens.border.default
-        border_style: .dashed
         cursor: .auto
     }
 }
@@ -78,7 +77,7 @@ export component Calendar(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::Calendar {
     col(
-        w: clamp(0dp, 100%, 352px),
+        w: clamp(0dp, 100%, 352dp),
         h: .fit,
         gap: $AppTokens.space.sm,
         pad: embedded ? 0px : $AppTokens.space.sm,
@@ -129,24 +128,18 @@ export component CalendarBody(
         row(w: 100%, gap: $AppTokens.space.xs, align_y: .center) {
             row(
                 skin: CalendarNavSkin(high_contrast: high_contrast),
-                pad_x: 4px,
+                pad_x: 4dp,
                 a11y_label: previous_year_label,
             ) as export part previous_year: Skin<Paint> {
-                icon($Icons.chevron_left, size: 12px, a11y: .decorative) {
-                    when .rtl { transform: { scale_x: -1.0 } }
-                }
-                icon($Icons.chevron_left, size: 12px, a11y: .decorative) {
-                    when .rtl { transform: { scale_x: -1.0 } }
-                }
+                icon($Icons.chevron_left, size: 12dp, mirror_rtl: true, a11y: .decorative)
+                icon($Icons.chevron_left, size: 12dp, mirror_rtl: true, a11y: .decorative)
             }
             frame(
                 skin: CalendarNavSkin(high_contrast: high_contrast),
-                pad_x: 4px,
+                pad_x: 4dp,
                 a11y_label: years ? "Previous decade" : months ? previous_year_label : previous_month_label,
             ) as export part previous_month: Skin<Paint> {
-                icon($Icons.chevron_left, size: 14px, a11y: .decorative) {
-                    when .rtl { transform: { scale_x: -1.0 } }
-                }
+                icon($Icons.chevron_left, size: 14dp, mirror_rtl: true, a11y: .decorative)
             }
             frame(
                 w: 1fr,
@@ -157,24 +150,18 @@ export component CalendarBody(
             }
             frame(
                 skin: CalendarNavSkin(high_contrast: high_contrast),
-                pad_x: 4px,
+                pad_x: 4dp,
                 a11y_label: years ? "Next decade" : months ? next_year_label : next_month_label,
             ) as export part next_month: Skin<Paint> {
-                icon($Icons.chevron_right, size: 14px, a11y: .decorative) {
-                    when .rtl { transform: { scale_x: -1.0 } }
-                }
+                icon($Icons.chevron_right, size: 14dp, mirror_rtl: true, a11y: .decorative)
             }
             row(
                 skin: CalendarNavSkin(high_contrast: high_contrast),
-                pad_x: 4px,
+                pad_x: 4dp,
                 a11y_label: next_year_label,
             ) as export part next_year: Skin<Paint> {
-                icon($Icons.chevron_right, size: 12px, a11y: .decorative) {
-                    when .rtl { transform: { scale_x: -1.0 } }
-                }
-                icon($Icons.chevron_right, size: 12px, a11y: .decorative) {
-                    when .rtl { transform: { scale_x: -1.0 } }
-                }
+                icon($Icons.chevron_right, size: 12dp, mirror_rtl: true, a11y: .decorative)
+                icon($Icons.chevron_right, size: 12dp, mirror_rtl: true, a11y: .decorative)
             }
         }
         if len(view.weekdays) > 0 {

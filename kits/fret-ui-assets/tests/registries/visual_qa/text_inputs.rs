@@ -10,8 +10,8 @@ use fret_render::Color;
 use fret_test::{Finder, FretTester, check_a11y_invariants};
 
 use super::{
-    ScaleContext, assert_glyph_text, center, contains_ink, content, glyph_outline, glyphs_in, key,
-    mount_with_declarations, part_in, set_text_ink, settle, text_glyphs, visual,
+    SCALE, ScaleContext, assert_glyph_text, center, contains_ink, content, glyph_outline,
+    glyphs_in, key, mount_with_declarations, part_in, set_text_ink, settle, text_glyphs, visual,
 };
 gpu_only! { use super::{changed_points, pixels}; }
 use crate::{
@@ -50,7 +50,7 @@ fn visual_qa_password_input_symmetric_inset() {
         ];
         let smallest = insets.into_iter().fold(f32::INFINITY, f32::min);
         let largest = insets.into_iter().fold(f32::NEG_INFINITY, f32::max);
-        assert_eq!(button.height, 24.0, "{theme}");
+        assert_eq!(button.height, 24.0 * SCALE, "{theme}");
         assert!(
             smallest > 0.0 && largest - smallest <= 1.5,
             "{theme}: top, bottom and right insets {insets:?}"

@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use fret_base::{ControlEvent, ControlInput, PartId};
 use fret_core::{
-    ChangeSource, PointerId, SeatId, UiValue, behaviors::MotionProperty, input::PointerPhase,
-    layout::Direction,
+    ChangeSource, PointerId, PseudoState, SeatId, UiValue, behaviors::MotionProperty,
+    input::PointerPhase, layout::Direction,
 };
 use fret_data::DataStore;
 use fret_render::BorderStyle;
@@ -39,6 +39,18 @@ export component Scene() {
     let mut ui =
         mount_dynamic_scene_with_store(source, [320, 120], 1.0, Direction::Ltr, store, |_| {});
     let [accepted, next] = Finder::Key("tab").find(&ui.snapshot()).try_into().unwrap();
+    let selected_background = ui.tree.style(accepted).unwrap().background;
+    ui.hover(&Finder::Id(accepted), true).unwrap();
+    ui.pump(Duration::from_millis(100)).unwrap();
+    assert!(
+        ui.tree
+            .pseudo_state(accepted)
+            .contains(PseudoState::HOVERED)
+    );
+    assert_eq!(
+        ui.tree.style(accepted).unwrap().background,
+        selected_background
+    );
     let idle = ui.tree.style(next).unwrap().border_color;
     let root = ui.root();
     assert!(
@@ -62,8 +74,10 @@ export component Scene() {
     let pending = ui.tree.style(next).unwrap();
     assert_ne!(pending.border_color, idle);
     assert_eq!(
-        pending.decoration.unwrap().border_style,
-        BorderStyle::Dashed
+        pending
+            .decoration
+            .map_or(BorderStyle::Solid, |ink| ink.border_style),
+        BorderStyle::Solid
     );
 }
 

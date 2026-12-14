@@ -72,21 +72,23 @@ export tokens Icons {
     warning: AssetRef<Icon> = "assets/icons/warning.svg"
 }
 
-/// Keep a 24-unit outline glyph's stroke at 1.5px when sized in pixels.
+/// Keep a 24-unit outline glyph's stroke at 1.5dp for dp sizes and 1.5 pixels for px sizes.
 /// Pass `color: null` to inherit the surrounding text color.
 export component Icon(
     glyph: AssetRef<Icon>,
-    size: Length = 16px,
+    size: Length = 16dp,
     color: Color? = $Icons.default_color,
     mirror_rtl: Bool = false,
     ...root: Props<Layout, Paint, Typography, Hit, A11y>,
 ) {
+    // A px size leaves the dp quotient null. The view box transform supplies the density scaling.
+    let size_dp: Number? = size / 1dp
     icon(
         glyph,
         w: size,
         h: size,
         mirror_rtl: mirror_rtl,
-        stroke_width: 1.5px * (24px / max(1px, size)),
+        stroke_width: (1.5 * 1px) * (24.0 / max(1.0, size_dp ?? (size / 1px))),
         ...root,
     ) as export part root: Skin<Paint> {
         when color != null { color: color ?? $Icons.default_color }

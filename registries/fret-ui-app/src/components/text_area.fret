@@ -5,7 +5,7 @@ component TextAreaFrame(height: Int) {
     frame(
         key: "text_area_frame",
         w: 100%,
-        h: height * 1px,
+        h: height * 1dp,
         skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
     )
         as export part frame: Skin<Paint>

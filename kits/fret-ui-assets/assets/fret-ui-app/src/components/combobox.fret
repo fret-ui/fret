@@ -59,7 +59,7 @@ export component Combobox(
                 as export part value_label: Skin<Paint, Typography>
             Icon(
                 glyph: $Icons.chevron_down,
-                size: 16px,
+                size: 16dp,
                 color: $AppTokens.text.secondary,
                 a11y: .decorative,
             ) @visual_from(&trigger, .disabled) {
@@ -82,12 +82,12 @@ export component Combobox(
                 overscroll: .contain,
                 focusable: false,
             ) {
-                when (results_height * 1px) < 480dp {
-                    h: clamp(0dp, .fit, max(0px, results_height * 1px))
+                when (results_height * 1dp) < 480dp {
+                    h: clamp(0dp, .fit, max(0px, results_height * 1dp))
                 }
                 if virtualized {
                     if let window = adapter {
-                        for item in @virtual(window, extent: 28px, capacity: 64, overscan: 4) {
+                        for item in @virtual(window, extent: 28dp, capacity: 64, overscan: 4) {
                             ChoiceRow(
                                 key_value: item.id,
                                 label: item.label,
@@ -143,6 +143,7 @@ export component TagInput(
         multiple: true,
         value <=>? value,
         open <=>? open,
+        placement_gap: 0,
         disabled: disabled,
         aria_invalid: error != "",
         a11y_label: label,
@@ -183,7 +184,7 @@ export component TagInput(
                             ) as export part chip_remove: Skin<Paint> {
                                 Icon(
                                     glyph: $Icons.close,
-                                    size: 12px,
+                                    size: 12dp,
                                     color: $AppTokens.text.secondary,
                                     a11y: .decorative,
                                 ) @visual_from(&remove_chip, .disabled) {
@@ -299,12 +300,12 @@ export component Autocomplete<T>(
                 overscroll: .contain,
                 focusable: false,
             ) {
-                when (results_height * 1px) < 480dp {
-                    h: clamp(0dp, .fit, max(0px, results_height * 1px))
+                when (results_height * 1dp) < 480dp {
+                    h: clamp(0dp, .fit, max(0px, results_height * 1dp))
                 }
                 if virtualized {
                     if let window = adapter {
-                        for item in @virtual(window, extent: 28px, capacity: 64, overscan: 4) {
+                        for item in @virtual(window, extent: 28dp, capacity: 64, overscan: 4) {
                             ChoiceRow(
                                 key_value: item.id,
                                 label: item.label,

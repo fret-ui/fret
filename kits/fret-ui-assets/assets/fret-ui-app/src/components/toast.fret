@@ -57,7 +57,7 @@ component ToastCard(
         ) as export part toast_dismiss: Skin<Paint> {
             Icon(
                 glyph: $Icons.close,
-                size: 14px,
+                size: 14dp,
                 color: $AppTokens.text.secondary,
                 a11y: .decorative,
             )
@@ -129,9 +129,9 @@ component ToastPanel(
         role: match tone { .Danger => .alert, _ => .status },
         a11y_label: title,
     ) as export part panel: Skin<Paint, Typography> {
-        frame(w: 16px, h: 16px, a11y: .decorative) as export part indicator: Skin<Paint> {
+        frame(w: 16dp, h: 16dp, a11y: .decorative) as export part indicator: Skin<Paint> {
             if loading {
-                Spinner(size: 16px, label: title)
+                Spinner(size: 16dp, label: title)
             } else {
                 StatusIcon(tone: tone)
             }
@@ -152,7 +152,7 @@ component ToastDismiss(label: String) {
         fill prefix {
             Icon(
                 glyph: $Icons.close,
-                size: 14px,
+                size: 14dp,
                 color: $AppTokens.text.secondary,
                 a11y: .decorative,
             )
@@ -308,7 +308,7 @@ export component UndoToast(
                             fill prefix {
                                 Icon(
                                     glyph: $Icons.close,
-                                    size: 14px,
+                                    size: 14dp,
                                     color: $AppTokens.text.secondary,
                                     a11y: .decorative,
                                 )

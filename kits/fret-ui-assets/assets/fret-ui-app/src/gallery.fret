@@ -172,7 +172,7 @@ component RenderQuality(inout selected: String? = "Balanced") wraps headless::Ra
                 a11y_label: quality,
             ) as part item {
                 frame(
-                    size: 16px,
+                    size: 16dp,
                     radius: $AppTokens.radius.pill,
                     border: { width: 1px, color: $AppTokens.border.strong },
                     bg: $AppTokens.surface.input,
@@ -185,7 +185,7 @@ component RenderQuality(inout selected: String? = "Balanced") wraps headless::Ra
                     }
                     frame(
                         key: "radio_dot",
-                        size: 8px,
+                        size: 8dp,
                         anchor: .center,
                         radius: $AppTokens.radius.pill,
                         bg: $AppTokens.text.on_selection,
@@ -209,7 +209,7 @@ component RecentExport(name: String, detail: String, label: String, tone: Status
         pad_y: $AppTokens.space.sm,
         border_bottom: { width: 1px, color: $AppTokens.border.subtle },
     ) {
-        Icon(glyph: $Icons.file, size: 20px, color: $AppTokens.text.muted, a11y: .decorative)
+        Icon(glyph: $Icons.file, size: 20dp, color: $AppTokens.text.muted, a11y: .decorative)
         col(w: 1fr, gap: $AppTokens.space.xs) {
             text(name, selectable: true)
             text(
@@ -638,8 +638,8 @@ component GalleryCollections(hosted_collections: Bool) {
                                     "Depth",
                                 ] key preview {
                                     row(
-                                        w: 120px,
-                                        h: 72px,
+                                        w: 120dp,
+                                        h: 72dp,
                                         skin: GridTileSkin,
                                         align_x: .center,
                                         align_y: .center,
@@ -686,7 +686,7 @@ component GalleryCommandPalette() {
         fill trigger {
             Icon(
                 glyph: $Icons.search,
-                size: 14px,
+                size: 14dp,
                 color: $AppTokens.text.secondary,
                 a11y: .decorative,
             )

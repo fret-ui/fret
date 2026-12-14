@@ -44,7 +44,7 @@ export component FileDropzone(
             if show_icon {
                 Icon(
                     glyph: $Icons.folder_open,
-                    size: 24px,
+                    size: 24dp,
                     color: $AppTokens.text.secondary,
                     a11y: .decorative,
                 ) as export part icon: Skin<Paint>

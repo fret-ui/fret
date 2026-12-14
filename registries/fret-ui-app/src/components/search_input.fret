@@ -3,7 +3,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { EditorInk, FieldSkin } from "./field.fret"
+import { FieldSkin, SingleLineEditorInk } from "./field.fret"
 
 export component SearchInput(
     inout query: String = "",
@@ -37,8 +37,7 @@ export component SearchInput(
         text_input &editor(
             key: "search_input",
             w: 1fr,
-            self_align_y: .stretch,
-            skin: EditorInk,
+            skin: SingleLineEditorInk,
             value <=>? query using .change,
             placeholder: placeholder,
             a11y_label: label,
@@ -60,8 +59,8 @@ export component SearchInput(
         if query != "" {
             button(
                 key: "search_clear",
-                w: 24px,
-                h: 24px,
+                w: 24dp,
+                h: 24dp,
                 align_x: .center,
                 align_y: .center,
                 radius: $AppTokens.radius.xs,
@@ -78,7 +77,7 @@ export component SearchInput(
                 }
                 Icon(
                     glyph: $Icons.close,
-                    size: 14px,
+                    size: 14dp,
                     color: disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
                     a11y: .decorative,
                 )

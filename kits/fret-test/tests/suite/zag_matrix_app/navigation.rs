@@ -132,19 +132,16 @@ fn narrow_two_x_tabs_roam_and_distinguish_the_pending_preview_from_selection() {
             .unwrap();
         ui.layout();
         assert_eq!(ui.tree.state_attr(alpha, "data-state"), Some("selected"));
+        let alpha_style = ui.tree.style(alpha).unwrap();
+        let beta_style = ui.tree.style(beta).unwrap();
         assert_eq!(
-            ui.tree
-                .style(beta)
-                .unwrap()
+            beta_style
                 .decoration
-                .unwrap()
-                .border_style,
-            BorderStyle::Dashed
+                .map_or(BorderStyle::Solid, |decoration| decoration.border_style),
+            BorderStyle::Solid
         );
-        assert_ne!(
-            ui.tree.style(alpha).unwrap().background,
-            ui.tree.style(beta).unwrap().background
-        );
+        assert_ne!(alpha_style.border_color, beta_style.border_color);
+        assert_ne!(alpha_style.background, beta_style.background);
         let native = Projection::new(&ui);
         assert_eq!(native.node(alpha).is_selected(), Some(true));
         assert_eq!(native.node(beta).is_selected(), Some(false));

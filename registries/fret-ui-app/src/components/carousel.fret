@@ -50,11 +50,11 @@ export component Carousel(
                 when .checked { bg: $AppTokens.accent.selection_subtle }
                 when .checked && !.focus_visible { border_color: $AppTokens.accent.selection }
                 when autoplay > 0.0 && .checked { a11y_label: "Start slide rotation" }
-                icon($Icons.pause, size: 14px, a11y: .decorative)
+                icon($Icons.pause, size: 14dp, a11y: .decorative)
                     @visual_from(&autoplay_btn, .checked) {
                     when autoplay > 0.0 && .checked { display: .none }
                 }
-                icon($Icons.play, size: 14px, display: .none, a11y: .decorative)
+                icon($Icons.play, size: 14dp, display: .none, a11y: .decorative)
                     @visual_from(&autoplay_btn, .checked) {
                     when autoplay > 0.0 && .checked { display: .auto }
                 }

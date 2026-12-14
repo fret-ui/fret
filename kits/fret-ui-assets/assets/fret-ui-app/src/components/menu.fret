@@ -60,7 +60,7 @@ component MenuCaption(item: MenuItem, ...root: Props<Layout, Paint, Typography>)
         if let glyph = item.icon {
             Icon(
                 glyph: glyph,
-                size: 14px,
+                size: 14dp,
                 color: item.disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
                 a11y: .decorative,
             ) as export part icon: Skin<Paint>
@@ -109,7 +109,7 @@ component MenuOption(item: MenuItem, selected: RowKey?, close_on_select: Bool?) 
         }
         icon(
             $Icons.check,
-            size: 14px,
+            size: 14dp,
             color: item.disabled ? $AppTokens.text.disabled : $AppTokens.accent.selection,
             visible: item.id == selected,
             a11y: .decorative,
@@ -150,7 +150,7 @@ component MenuCheckbox(
         }
         icon(
             $Icons.check,
-            size: 14px,
+            size: 14dp,
             color: $AppTokens.accent.selection,
             opacity: 0.0,
             a11y: .decorative,
@@ -194,13 +194,13 @@ component MenuRadio(
             export part icon = icon;
             export part shortcut = shortcut
         }
-        frame(w: 14px, h: 14px, opacity: 0.0, a11y: .decorative, hit: .none)
+        frame(w: 14dp, h: 14dp, opacity: 0.0, a11y: .decorative, hit: .none)
             as export part indicator: Skin<Paint>
             @visual_from(&entry, .checked) {
             when .checked { opacity: 1.0 }
             frame(
-                w: 8px,
-                h: 8px,
+                w: 8dp,
+                h: 8dp,
                 radius: $AppTokens.radius.pill,
                 anchor: .center,
                 bg: item.disabled ? $AppTokens.text.disabled : $AppTokens.accent.selection,
@@ -284,11 +284,11 @@ component SubmenuPopup(item: MenuItem, ...root: Props<Layout, Paint, Typography,
                 MenuCaption(item: item)
                 icon(
                     $Icons.chevron_right,
-                    size: 14px,
+                    size: 14dp,
                     color: $AppTokens.text.muted,
+                    mirror_rtl: true,
                     a11y: .decorative,
                 ) @visual_from(&trigger, .disabled) {
-                    when .rtl { transform: { scale_x: -1.0 } }
                     when .disabled { color: $AppTokens.text.disabled }
                 }
             }
@@ -322,9 +322,7 @@ component MenuLeaves(items: List<MenuItem> = [], selected: RowKey?, close_on_sel
                 a11y_label: item.label,
             ) as export part entry: Skin<Paint, Typography> {
                 MenuCaption(item: item)
-                icon($Icons.chevron_right, size: 14px, a11y: .decorative) {
-                    when .rtl { transform: { scale_x: -1.0 } }
-                }
+                icon($Icons.chevron_right, size: 14dp, mirror_rtl: true, a11y: .decorative)
             }
         } else {
             MenuEntry(item: item, selected: selected, close_on_select: close_on_select)
@@ -448,12 +446,11 @@ export component Submenu(
                 MenuCaption(item: item)
                 icon(
                     $Icons.chevron_right,
-                    size: 14px,
+                    size: 14dp,
                     color: $AppTokens.text.muted,
+                    mirror_rtl: true,
                     a11y: .decorative,
-                ) {
-                    when .rtl { transform: { scale_x: -1.0 } }
-                }
+                )
             }
         }
         fill items {
@@ -497,7 +494,7 @@ export component Menu(
                 text(trigger_label, selectable: false)
                 Icon(
                     glyph: $Icons.chevron_down,
-                    size: 14px,
+                    size: 14dp,
                     color: $AppTokens.text.muted,
                     a11y: .decorative,
                 ) @visual_from(&trigger, .disabled) {

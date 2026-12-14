@@ -73,7 +73,7 @@ export(package) component ChoiceRow<K>(
         icon(
             $Icons.check,
             key: "choice_checkmark",
-            size: 16px,
+            size: 16dp,
             color: $AppTokens.accent.selection,
             opacity: 0.0,
             a11y: .decorative,
@@ -100,6 +100,7 @@ component SelectControl<K>(
     empty_label: String,
 ) wraps headless::Select {
     event dismiss()
+    let option_pad_x = $AppTokens.space.sm - $AppTokens.space.xs
     col(
         key: "select",
         w: 100%,
@@ -129,7 +130,7 @@ component SelectControl<K>(
             ) as export part value_label: Skin<Paint, Typography>
             Icon(
                 glyph: $Icons.chevron_down,
-                size: 16px,
+                size: 16dp,
                 color: $AppTokens.text.secondary,
                 a11y: .decorative,
             ) @visual_from(&trigger, .disabled) {
@@ -141,7 +142,7 @@ component SelectControl<K>(
             w: 272dp,
             skin: [OverlaySurfaceSkin, PopupMotionSkin],
             pad_y: $AppTokens.space.xs,
-            pad_x: 0dp,
+            pad_x: $AppTokens.space.xs,
         ) as export part content: Skin<Paint, Typography> {
             on dismiss => emit self::dismiss()
             scroll_view(
@@ -153,16 +154,17 @@ component SelectControl<K>(
                 focusable: false,
                 a11y_label: label,
             ) {
-                when (max_popup_height * 1px) < 480dp {
-                    h: clamp(0dp, .fit, max(0px, max_popup_height * 1px))
+                when (max_popup_height * 1dp) < 480dp {
+                    h: clamp(0dp, .fit, max(0dp, max_popup_height * 1dp))
                 }
                 if virtualized {
                     if let window = adapter {
-                        for item in @virtual(window, extent: 28px, capacity: 64, overscan: 4) {
+                        for item in @virtual(window, extent: 28dp, capacity: 64, overscan: 4) {
                             ChoiceRow(
                                 key_value: item.id,
                                 label: item.label,
                                 disabled: item.disabled,
+                                pad_x: option_pad_x,
                             ) as export part option = option {
                                 export part option_label = option_label
                             }
@@ -170,13 +172,18 @@ component SelectControl<K>(
                     }
                 } else {
                     for item in options key item.id {
-                        ChoiceRow(key_value: item.id, label: item.label, disabled: item.disabled)
-                            as export part option = option {
+                        ChoiceRow(
+                            key_value: item.id,
+                            label: item.label,
+                            disabled: item.disabled,
+                            pad_x: option_pad_x,
+                        ) as export part option = option {
                             export part option_label = option_label
                         }
                     }
                     for item in items key item {
-                        ChoiceRow(key_value: item, label: item) as export part option = option {
+                        ChoiceRow(key_value: item, label: item, pad_x: option_pad_x)
+                            as export part option = option {
                             export part option_label = option_label
                         }
                     }

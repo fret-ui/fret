@@ -32,7 +32,7 @@ skin TabSkin {
         bg: $AppTokens.surface.raised
         border_color: $AppTokens.border.default
     }
-    when .hover && !.disabled { bg: $AppTokens.surface.hover }
+    when .hover && !.selected && !.disabled { bg: $AppTokens.surface.hover }
     when .pressed && !.disabled {
         bg: $AppTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
@@ -40,7 +40,7 @@ skin TabSkin {
     when .active && !.selected && !.disabled && !.pressed {
         bg: $AppTokens.status.info_tint
         border_color: $AppTokens.status.info
-        border_style: .dashed
+        border_style: .solid
     }
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
     ...FocusSkin
@@ -101,7 +101,7 @@ export component Tabs(
                     for tab in items key tab.id {
                         row(
                             key: "tab",
-                            w: vertical ? 100% : clamp(72px, .fit, .unbounded),
+                            w: vertical ? 100% : clamp(72dp, .fit, .unbounded),
                             skin: TabSkin,
                             align_x: .center,
                             align_y: .center,
@@ -115,8 +115,8 @@ export component Tabs(
                             if tab.closable {
                                 frame(
                                     key: "tab_close",
-                                    w: 24px,
-                                    h: 24px,
+                                    w: 24dp,
+                                    h: 24dp,
                                     skin: NeutralFocusSkin,
                                     item_key: tab.id,
                                     a11y_label: f"Close {tab.label}",
@@ -125,7 +125,7 @@ export component Tabs(
                                     when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
                                     icon(
                                         $Icons.close,
-                                        size: 14px,
+                                        size: 14dp,
                                         anchor: .center,
                                         color: tab.disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
                                         a11y: .decorative,

@@ -26,12 +26,11 @@ export component Breadcrumb(
             if index > 0 {
                 icon(
                     $Icons.chevron_right,
-                    size: 14px,
+                    size: 14dp,
                     color: $AppTokens.text.muted,
+                    mirror_rtl: true,
                     a11y: .decorative,
-                ) {
-                    when .rtl { transform: { scale_x: -1.0 } }
-                }
+                )
             }
             if index + 1 == len(items) {
                 text(

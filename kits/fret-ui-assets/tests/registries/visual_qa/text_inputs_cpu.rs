@@ -1,5 +1,7 @@
 #[test]
-fn visual_qa_search_input_stretches_editor_without_clipping_descenders() {
+fn visual_qa_single_line_editors_center_and_keep_frame_clicks() {
+    use fret_core::{PointerButton, PointerId, input::PointerPhase};
+
     let mut store = DataStore::new();
     let query = store.path("query");
     assert!(store.set(query, "png".into()));
@@ -8,12 +10,17 @@ fn visual_qa_search_input_stretches_editor_without_clipping_descenders() {
         r#"@fret(1)
 
 import { AppTokens, light } from "@fret_ui/app/themes/light.fret"
+import { Input, NumberField } from "@fret_ui/app/components/field.fret"
 import { SearchInput } from "@fret_ui/app/components/search_input.fret"
 
 extern query: String = "query"
 
 export component Fixture() {
-    col(w: 320px, h: 120px, pad: 20px, bg: $AppTokens.surface.base) {
+    state name: String = "Export"
+    state amount: Number? = 42
+    col(w: 320px, h: 240px, pad: 20px, gap: 8px, bg: $AppTokens.surface.base) {
+        Input(label: "Title", value <=> name)
+        NumberField(label: "Quantity", value <=> amount)
         SearchInput(query <=> query, label: "Search exports", match_count: 1)
     }
 }
@@ -22,14 +29,8 @@ export component Fixture() {
         store,
     );
     settle(&mut ui);
-    let input = ui.tree.find_by_key(ui.root(), "search_input").unwrap();
-    let frame = ui.tree.parent(input).unwrap();
-    let input_rect = visual(&ui, input);
-    let frame_rect = visual(&ui, frame);
-    assert!(
-        input_rect.height >= frame_rect.height - 4.0,
-        "search editor must stretch to frame height instead of collapsing to cap-height: input={input_rect:?}, frame={frame_rect:?}"
-    );
+    let search = keyed(&ui, "search_input");
+    let input_rect = visual(&ui, search);
     let mut outlines = ScaleContext::new();
     let mut found = 0usize;
     for (_, glyph) in text_glyphs(&ui) {
@@ -43,4 +44,35 @@ export component Fixture() {
         }
     }
     assert_eq!(found, 3, "expected all 3 glyphs of `png` inside editor");
+    for key in ["input", "number_input", "search_input"] {
+        let editor = keyed(&ui, key);
+        let frame = ui.tree.parent(editor).unwrap();
+        let editor_rect = visual(&ui, editor);
+        let frame_rect = visual(&ui, frame);
+        let top = editor_rect.y - frame_rect.y;
+        let bottom = frame_rect.y + frame_rect.height - editor_rect.y - editor_rect.height;
+        assert!(
+            top > 2.0 && bottom > 2.0,
+            "{key}: editor should fit its line inside the frame"
+        );
+        assert!(
+            (top - bottom).abs() <= 1.0,
+            "{key}: editor insets {top} and {bottom}"
+        );
+        let point = [
+            editor_rect.x + editor_rect.width * 0.5,
+            frame_rect.y + top * 0.5,
+        ];
+        for phase in [
+            PointerPhase::Down(PointerButton::Primary),
+            PointerPhase::Up(PointerButton::Primary),
+        ] {
+            ui.dispatch(phase.at(PointerId::Mouse, point));
+        }
+        assert_eq!(
+            ui.tree.focused(),
+            Some(editor),
+            "clicking the frame focuses {key}"
+        );
+    }
 }

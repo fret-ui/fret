@@ -30,7 +30,7 @@ export component Stepper(
     ) as export part root: Skin<Paint> {
         for step, index in steps key step.id {
             if index > 0 {
-                frame(w: 16px, h: 1px, bg: $AppTokens.border.subtle, a11y: .decorative)
+                frame(w: 16dp, h: 1px, bg: $AppTokens.border.subtle, a11y: .decorative)
             }
             PressButton(
                 label: step.label,
@@ -54,7 +54,7 @@ export component Stepper(
                     if step.completed {
                         Icon(
                             glyph: $Icons.check,
-                            size: 14px,
+                            size: 14dp,
                             color: step.disabled ? $AppTokens.text.disabled : $AppTokens.status.success_ink,
                             a11y: .decorative,
                         )

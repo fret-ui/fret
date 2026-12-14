@@ -62,7 +62,7 @@ export component Accordion<T>(
                             icon(
                                 $Icons.chevron_down,
                                 key: "accordion_glyph",
-                                size: 16px,
+                                size: 16dp,
                                 color: $AppTokens.text.muted,
                                 a11y: .decorative,
                             )
@@ -118,7 +118,7 @@ export component Collapsible(
                 icon(
                     $Icons.chevron_down,
                     key: "collapsible_mark",
-                    size: 16px,
+                    size: 16dp,
                     color: $AppTokens.text.secondary,
                     a11y: .decorative,
                 )

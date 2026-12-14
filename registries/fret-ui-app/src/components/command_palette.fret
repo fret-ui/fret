@@ -175,7 +175,7 @@ component CommandPalettePanel(
         overscroll: .contain,
         focusable: false,
     ) as export part results: Skin<Paint> {
-        when (results_height * 1px) < 480dp { h: clamp(0dp, .fit, max(0px, results_height * 1px)) }
+        when (results_height * 1dp) < 480dp { h: clamp(0dp, .fit, max(0px, results_height * 1dp)) }
         text(empty_label, role: .status, color: $AppTokens.text.muted, selectable: false)
             as export part empty: Skin<Paint, Typography>
         for candidate in active_adapters key 0 {
@@ -254,7 +254,7 @@ export component CommandPalette(
                 slot trigger {
                     Icon(
                         glyph: $Icons.search,
-                        size: 16px,
+                        size: 16dp,
                         color: $AppTokens.text.secondary,
                         a11y: .decorative,
                     ) @visual_from(&palette_trigger, .disabled) {
