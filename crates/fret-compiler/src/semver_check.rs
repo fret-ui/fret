@@ -7,12 +7,18 @@
     clippy::indexing_slicing
 )]
 
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use fret_loader::SLOT_TYPE_TAG_DISCRETE_ENUM;
 use serde::{Deserialize, Serialize};
 
-use crate::diagnostics::{CompilerDiagnostic, ResolvedLintConfig};
+use crate::{
+    MaterialAbi,
+    diagnostics::{CompilerDiagnostic, ResolvedLintConfig},
+};
 
 /// Host-to-Mod and host FFI contracts recorded by an App build.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,9 +33,15 @@ pub struct AbiSnapshot {
     /// ABI descriptors keyed by canonical schema name and slot path.
     #[serde(deserialize_with = "deserialize_tokens")]
     pub exported_tokens: BTreeMap<String, ExportedTokenAbi>,
+    /// Public mountable names. Earlier snapshots did not record the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_entries: Option<BTreeSet<String>>,
     /// Reachable host attachments keyed by `(entry name, attachment key)`.
     #[serde(default, with = "pair_entries")]
     pub host_slots: BTreeMap<(String, String), HostSlotPresence>,
+    /// Material wire signatures keyed by shader name, when recorded by the compiler.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materials: Option<BTreeMap<String, MaterialAbi>>,
 }
 
 /// Whether a host attachment is present through every structural path of an entry.
@@ -130,6 +142,26 @@ pub fn diff_app_abi(
     manifest_path: &str,
 ) -> Vec<CompilerDiagnostic> {
     let mut diagnostics = Vec::new();
+    match (&old.public_entries, &new.public_entries) {
+        (Some(previous), Some(current)) => {
+            for entry in previous.difference(current) {
+                diagnostics.extend(CompilerDiagnostic::from_lint(
+                    lints,
+                    "app_breaking_entry_removed",
+                    manifest_path,
+                    None,
+                    format!("public mount entry `{entry}` was removed or renamed"),
+                ));
+            }
+        }
+        _ => diagnostics.extend(CompilerDiagnostic::from_lint(
+            lints,
+            "app_entry_snapshot_incomplete",
+            manifest_path,
+            None,
+            "Public entry comparison is incomplete. Regenerate the missing entry list from the original revision.",
+        )),
+    }
     for (key, &old_caps) in &old.export_parts {
         let (component, part) = key;
         let (rule, message) = match new.export_parts.get(key) {
@@ -192,6 +224,37 @@ pub fn diff_app_abi(
             None,
             format!("host_slot key `{key}` in entry `{entry}` {change}. Host attachments to it must be updated."),
         ));
+    }
+    if let (Some(old), Some(new)) = (&old.materials, &new.materials) {
+        for (name, before) in old {
+            let change = match new.get(name) {
+                None => "was removed".to_owned(),
+                Some(after) if before != after => format!(
+                    "changed parameter ABI from 0x{:016x} ({} bytes) to 0x{:016x} ({} bytes)",
+                    before.param_schema_hash,
+                    before.byte_size,
+                    after.param_schema_hash,
+                    after.byte_size,
+                ),
+                Some(_) => continue,
+            };
+            diagnostics.extend(CompilerDiagnostic::from_lint(
+                lints,
+                "app_material_abi_changed",
+                manifest_path,
+                None,
+                format!("material shader `{name}` {change}"),
+            ));
+        }
+        for name in new.keys().filter(|name| !old.contains_key(*name)) {
+            diagnostics.extend(CompilerDiagnostic::from_lint(
+                lints,
+                "app_material_abi_changed",
+                manifest_path,
+                None,
+                format!("material shader `{name}` was added"),
+            ));
+        }
     }
     if old.host_schema_hash != new.host_schema_hash {
         diagnostics.extend(CompilerDiagnostic::from_lint(

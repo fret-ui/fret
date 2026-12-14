@@ -97,10 +97,19 @@ fn check_nullable_ports(image: &FretBundle) {
     assert_eq!(port("shared").descriptor.port_kind, EntryPortKind::Out);
     assert_eq!(port("changed").event_fields, [(None, nullable.type_id)]);
     assert_eq!(port("changed").type_id, Some(nullable.type_id));
-    for name in ["mode", "unread", "selected"] {
+    for (name, variants) in [("mode", 2), ("unread", 1)] {
         assert!(port(name).descriptor.type_layout_hash != 0);
-        assert_eq!(port(name).type_id, None, "{name}");
+        let ty = port(name).type_id.unwrap();
+        assert_ne!(ty & NULLABLE_TYPE_BIT, 0, "{name}");
+        assert_eq!(
+            image.nominal_kind(ty),
+            Some(NominalTypeKind::Enum),
+            "{name}"
+        );
+        assert_eq!(image.child_count(ty), Some(variants), "{name}");
     }
+    assert!(port("selected").descriptor.type_layout_hash != 0);
+    assert_eq!(port("selected").type_id, None);
     assert_eq!(port("selected").descriptor.port_kind, EntryPortKind::Out);
     assert_eq!(
         port("selected").descriptor.type_layout_hash,

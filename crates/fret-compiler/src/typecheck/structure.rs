@@ -7,12 +7,12 @@ use fret_syntax::ast::{self, AstNode, Expr, ParamMode};
 use fret_syntax::{BuiltinDirective, SyntaxKind as K, SyntaxNode};
 
 use crate::linker::LinkedProgram;
-use crate::{CompilerDiagnostic, ComponentContracts, PackageRole};
+use crate::{CompilerDiagnostic, ComponentContracts, PackageRole, SlotContract, SlotField};
 
 mod channels;
 mod handles;
 mod host_slots;
-pub(crate) use host_slots::host_slot_contracts;
+pub(crate) use host_slots::entry_contracts;
 #[path = "lints/mod.rs"]
 pub(super) mod lints;
 use handles::{check_handles, lacks_portal_host};
@@ -42,15 +42,33 @@ const NATIVE_PART_CAPS: u8 = CAP_PAINT | CAP_TYPOGRAPHY | CAP_MOTION;
 #[derive(Debug, Default)]
 pub(crate) struct Structure {
     pub(crate) entries: BTreeMap<Site, Vec<String>>,
+    pub(crate) public_entries: BTreeSet<String>,
     pub(crate) row_template_entries: BTreeMap<Site, Vec<String>>,
     pub(crate) row_templates: Vec<(usize, String, String)>,
     pub(crate) internal_row_entries: BTreeSet<String>,
     pub(crate) export_parts: BTreeMap<(String, String), u8>,
     pub(crate) component_contracts: ComponentContracts,
+    slot_constraints: BTreeMap<Site, Slots>,
     pub(crate) overrides: Vec<Override>,
     pub(super) verified_roots: BTreeMap<Site, ast::Node>,
     pub(super) delegated_only: BTreeSet<Site>,
     pub(super) component_order: Vec<Site>,
+}
+
+impl Structure {
+    pub(super) fn slot_contract(
+        &self,
+        site: Site,
+        name: &str,
+        fields: Vec<SlotField>,
+    ) -> Option<SlotContract> {
+        Some(
+            self.slot_constraints
+                .get(&site)?
+                .get(name)?
+                .contract(name, fields),
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -1043,17 +1061,17 @@ impl ComponentCheck<'_, '_> {
         repeated_regions.extend(repeated);
         for declaration in body.syntax().descendants().filter_map(ast::Slot::cast) {
             let id = key(declaration.key()).unwrap_or_default();
-            let part = slots.get(&id).and_then(|slot| slot.config.part.as_deref());
-            if let Some(part) = part {
-                let caps = ancestor_part_caps(
-                    self.source,
-                    declaration.syntax(),
-                    part,
-                    self.skins,
-                    self.diagnostics,
-                );
-                if let Some(contract) = slots.get_mut(&id) {
-                    contract.part_caps |= caps;
+            if let Some(slot) = slots.get_mut(&id)
+                && let Some(parts) = slot.parts.get(&declaration.syntax().range().start)
+            {
+                for part in parts {
+                    slot.part_caps |= ancestor_part_caps(
+                        self.source,
+                        declaration.syntax(),
+                        part,
+                        self.skins,
+                        self.diagnostics,
+                    );
                 }
             }
         }
@@ -1354,6 +1372,7 @@ pub(crate) fn check_structure(
     }
     let mut export_parts = BTreeMap::new();
     let mut entries = BTreeMap::<_, Vec<_>>::new();
+    let mut public_entries = BTreeSet::new();
     let mut row_template_entries = BTreeMap::<Site, Vec<String>>::new();
     let mut row_templates = Vec::new();
     let mut internal_row_entries = BTreeSet::new();
@@ -1363,7 +1382,30 @@ pub(crate) fn check_structure(
         .get(program.root)
         .filter(|package| package.manifest.role == PackageRole::App)
     {
-        for (name, site) in public_components(program, package.entry, package.entry) {
+        let mut mount_names = public_components(program, package.entry, package.entry);
+        mount_names.retain(|_, site| {
+            definitions
+                .get(site)
+                .is_some_and(|component| component.type_params().is_none())
+        });
+        for module in package
+            .entry
+            .into_iter()
+            .chain(program.facade_modules(program.root))
+        {
+            for (name, symbol) in program.module_exports(module) {
+                if symbol.node.kind() != K::Component
+                    || ast::child::<ast::TypeParams>(&symbol.node).is_some()
+                {
+                    continue;
+                }
+                let site = (symbol.module, symbol.node.range().start);
+                if *mount_names.entry(name.to_owned()).or_insert(site) == site {
+                    public_entries.insert(name.to_owned());
+                }
+            }
+        }
+        for (name, site) in mount_names {
             entries.entry(site).or_default().push(name);
         }
         for (name, site) in public_components(
@@ -1522,8 +1564,12 @@ pub(crate) fn check_structure(
         }
     }
     let mut component_contracts = ComponentContracts::new();
+    let mut slot_constraints = BTreeMap::new();
     if collect_contracts {
         for ((module, start), component) in components {
+            if !component.slots.is_empty() {
+                slot_constraints.insert((module, start), component.slots);
+            }
             if !component.parts.is_empty()
                 && let Some(source) = program.modules.get(module)
             {
@@ -1538,11 +1584,13 @@ pub(crate) fn check_structure(
     }
     Structure {
         entries,
+        public_entries,
         row_template_entries,
         row_templates,
         internal_row_entries,
         export_parts,
         component_contracts,
+        slot_constraints,
         overrides,
         verified_roots,
         delegated_only: delegated.difference(&standalone).copied().collect(),

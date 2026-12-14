@@ -301,11 +301,17 @@ pub(crate) struct Types {
 impl Types {
     pub(super) fn type_label(&self, ty: Ty) -> String {
         let mut label = String::new();
-        self.write_type_label(ty, &mut label, 0);
+        self.write_type_label(ty, &mut label, 0, false);
         label
     }
 
-    fn write_type_label(&self, ty: Ty, label: &mut String, depth: usize) {
+    pub(super) fn wire_type_label(&self, ty: Ty) -> String {
+        let mut label = String::new();
+        self.write_type_label(ty, &mut label, 0, true);
+        label
+    }
+
+    fn write_type_label(&self, ty: Ty, label: &mut String, depth: usize, expand_layout: bool) {
         // Bound the display expansion of shared structural types.
         if depth >= 128 || label.len() >= 4096 {
             label.push_str("...");
@@ -331,14 +337,24 @@ impl Types {
             label.push_str(&nominal.name);
             if let Some(element) = self.list_elem(ty) {
                 label.push('<');
-                self.write_type_label(element, label, depth + 1);
+                self.write_type_label(element, label, depth + 1, expand_layout);
                 label.push('>');
             }
         } else if let Some(nominal) = self.get(ty) {
+            let enum_layout = expand_layout && nominal.kind == NominalTypeKind::Enum;
             let (prefix, suffix) = match nominal.kind {
                 NominalTypeKind::List => ("List<", ">"),
                 NominalTypeKind::SecretWrap => ("Secret<", ">"),
                 NominalTypeKind::Tuple => ("(", ")"),
+                NominalTypeKind::Enum if enum_layout => {
+                    label.push_str("enum ");
+                    label.push_str(&nominal.name);
+                    (" {", "}")
+                }
+                NominalTypeKind::Struct if expand_layout && !nominal.name.is_empty() => {
+                    label.push_str(&nominal.name);
+                    (" {", "}")
+                }
                 _ if nominal.name.is_empty() => ("{", "}"),
                 _ => {
                     label.push_str(&nominal.name);
@@ -352,13 +368,26 @@ impl Types {
                 }
             };
             label.push_str(prefix);
-            let fields = nominal.arguments.iter().map(|&ty| ("", ty)).chain(
-                nominal
-                    .members
-                    .iter()
-                    .filter(|_| nominal.name.is_empty())
-                    .map(|(name, ty)| (if prefix == "{" { name.as_str() } else { "" }, *ty)),
-            );
+            let fields = nominal
+                .arguments
+                .iter()
+                .filter(|_| prefix != " {")
+                .map(|&ty| ("", Some(ty)))
+                .chain(
+                    nominal
+                        .members
+                        .iter()
+                        .enumerate()
+                        .filter(|_| nominal.name.is_empty() || prefix == " {")
+                        .map(|(i, (name, ty))| {
+                            let unit = enum_layout
+                                && u16::try_from(i).is_ok_and(|i| nominal.units.contains(&i));
+                            (
+                                if suffix == "}" { name.as_str() } else { "" },
+                                (!unit).then_some(*ty),
+                            )
+                        }),
+                );
             for (i, (name, ty)) in fields.enumerate() {
                 if i > 0 {
                     label.push_str(", ");
@@ -367,11 +396,13 @@ impl Types {
                     label.push_str("...");
                     break;
                 }
-                if !name.is_empty() {
-                    label.push_str(name);
-                    label.push_str(": ");
+                label.push_str(name);
+                if let Some(ty) = ty {
+                    if !name.is_empty() {
+                        label.push_str(": ");
+                    }
+                    self.write_type_label(ty, label, depth + 1, expand_layout);
                 }
-                self.write_type_label(ty, label, depth + 1);
             }
             label.push_str(suffix);
         }

@@ -1,7 +1,7 @@
 //! Host attachment presence across compiled entry templates and their slot projections.
 
 use super::{branches, slots};
-use crate::{HostSlotPresence, linker::LinkedProgram, typecheck::Checked};
+use crate::{HostSlotPresence, typecheck::Checked};
 use fret_syntax::{
     SyntaxKind as K, SyntaxNode,
     ast::{self, AstNode},
@@ -11,44 +11,36 @@ use std::collections::{BTreeMap, BTreeSet};
 type Attachments = BTreeMap<String, HostSlotPresence>;
 type Fills = BTreeMap<String, Attachments>;
 
-pub(crate) fn host_slot_contracts(
-    program: &LinkedProgram,
-    checked: &Checked,
-) -> BTreeMap<(String, String), HostSlotPresence> {
-    let mut result = BTreeMap::new();
-    let Some(entry) = program
-        .packages
-        .get(program.root)
-        .and_then(|package| package.entry)
-        .filter(|_| !checked.host_slot_nodes.is_empty())
-    else {
-        return result;
-    };
-    let exported: BTreeSet<_> = program
-        .module_exports(entry)
-        .filter_map(|(name, symbol)| (symbol.node.kind() == K::Component).then_some(name))
-        .collect();
+#[derive(Default)]
+pub(crate) struct EntryContracts {
+    pub(crate) names: BTreeSet<String>,
+    pub(crate) host_slots: BTreeMap<(String, String), HostSlotPresence>,
+}
+
+pub(crate) fn entry_contracts(checked: &Checked) -> EntryContracts {
+    let mut result = EntryContracts::default();
     let mut collector = Collector {
         checked,
         templates: BTreeMap::new(),
     };
     for (id, owner) in checked.owners.iter().enumerate() {
-        let mut names = owner
+        let names = owner
             .entry_names
             .iter()
-            .filter(|name| exported.contains(name.as_str()))
-            .peekable();
-        if names.peek().is_none() {
-            continue;
-        }
-        let Ok(id) = u16::try_from(id) else { break };
-        let attachments = collector.template(id, Fills::new());
+            .filter(|name| checked.structure.public_entries.contains(*name));
+        let mut attachments = None;
         for entry in names {
-            result.extend(
-                attachments
-                    .iter()
-                    .map(|(key, &presence)| ((entry.clone(), key.clone()), presence)),
-            );
+            result.names.insert(entry.clone());
+            if !checked.host_slot_nodes.is_empty() {
+                let Ok(id) = u16::try_from(id) else { break };
+                let attachments =
+                    attachments.get_or_insert_with(|| collector.template(id, Fills::new()));
+                result.host_slots.extend(
+                    attachments
+                        .iter()
+                        .map(|(key, &presence)| ((entry.clone(), key.clone()), presence)),
+                );
+            }
         }
     }
     result

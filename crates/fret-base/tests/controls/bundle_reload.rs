@@ -6,7 +6,7 @@ use fret_core::{
 use fret_data::{
     DataStore, MountId, PathId, SandboxPolicy, UiValue,
     patch::{PatchImpactReport, ReloadDecision, ReloadResetReason, TagSpec},
-    runtime::{BundleError, BundleMountOptions, FretBundle, MountedBundle},
+    runtime::{BundleError, BundleMountOptions, EntryParameterError, FretBundle, MountedBundle},
 };
 
 pub(super) const ORIGINAL: &[u8] = include_bytes!("../fixtures/bundle_reload.fretb");
@@ -162,6 +162,50 @@ impl Scene {
             sample
         );
     }
+}
+
+#[test]
+fn rejected_entry_arguments_preserve_controls_focus_and_draft() {
+    let mut scene = Scene::new(2, None, None);
+    scene.activate();
+    scene
+        .base
+        .flush_bundle(&mut scene.tree, &mut scene.store, &mut scene.mount)
+        .unwrap();
+    scene.begin_draft();
+    let _ = scene.base.take_delta();
+    let occupant = scene.tree.occupant_id(scene.editor).unwrap();
+    let generation = scene.mount.structure_generation();
+    let revision = scene.store.value_revision();
+
+    let error = scene
+        .base
+        .reload_bundle(
+            &mut scene.tree,
+            &mut scene.store,
+            &mut scene.mount,
+            &load(PAINT),
+            "Main",
+            BundleMountOptions {
+                tags: CONTROL_TAGS,
+                extern_paths: &scene.paths,
+                capture_properties: true,
+                parameters: &[("titel", "Inspector".into())],
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(error, BundleError::EntryParameter {
+        entry, parameter, issue: EntryParameterError::Unknown,
+    } if entry == "Main" && parameter == "titel"));
+    scene.assert_state(ORIGINAL, "true");
+    assert!(occupant.is_live_in(&scene.tree));
+    assert_eq!(scene.mount.structure_generation(), generation);
+    assert_eq!(scene.store.value_revision(), revision);
+    let delta = scene.base.take_delta();
+    assert!(delta.ports.is_empty() && delta.parts.is_empty() && delta.cancelled.is_empty());
+    scene.reload(PAINT, None, CONTROL_TAGS).unwrap();
+    scene.assert_state(PAINT, "true");
 }
 
 #[test]

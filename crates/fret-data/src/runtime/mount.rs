@@ -90,6 +90,9 @@ pub struct BundleMountOptions<'a> {
     pub tags: &'a [crate::patch::TagSpec],
     /// Initial values for named component input parameters.
     pub parameters: &'a [(&'a str, UiValue)],
+    /// Permit omitted required entry arguments in a partial preview. Supplied arguments
+    /// still undergo name, duplicate, and type checks. Defaults to `false`.
+    pub allow_incomplete_parameters: bool,
     /// Host record field names in exact compiler-declared ordinal order, keyed by bundle type ID.
     /// The host may also supply record values as ordinal `UiValue::List` values.
     pub record_fields: &'a [(u16, &'a [&'a str])],
@@ -339,7 +342,6 @@ impl HostBus {
         let (bundle, rom) = image;
         let (opts, sandbox) = options;
         let bus = bundle.host_bus().ok_or(INVALID)?;
-        let entry_hash = blake3_64(entry.as_bytes());
         let mut bound = Self::default();
         let mut externs = extern_declarations(bundle, rom)?;
         for index in 0..bus.header.extern_count as usize {
@@ -444,28 +446,25 @@ impl HostBus {
                 return Err(mount_error("E410", "duplicate host material binding"));
             }
         }
-        for i in 0..bus.header.entry_port_count as usize {
-            let port = bus.entry_port(i).ok_or(INVALID)?;
-            if port.comp_name_hash == entry_hash {
-                if port.port_kind == EntryPortKind::Out {
-                    let output = owner
-                        .children(0)
-                        .filter(|(_, body)| body.tag == rom::COMPONENT_BODY)
-                        .flat_map(|(body, _)| owner.children(body))
-                        .filter(|(_, record)| record.tag == rom::OUT)
-                        .flat_map(|(_, record)| owner.refs(record))
-                        .find(|binding| {
-                            bundle.string(binding.name).is_some_and(|name| {
-                                blake3_64(name.as_bytes()) == port.port_name_hash
-                            })
-                        })
-                        .filter(|binding| binding.taint == fret_loader::TAINT_PUBLIC)
-                        .and_then(|binding| binding.slot)
-                        .ok_or(INVALID)?;
-                    bound.outputs.insert(port.port_id, output);
-                }
-                bound.ports.push(port);
+        for port in bundle.entry_descriptors(owner, entry)? {
+            if port.port_kind == EntryPortKind::Out {
+                let output = owner
+                    .children(0)
+                    .filter(|(_, body)| body.tag == rom::COMPONENT_BODY)
+                    .flat_map(|(body, _)| owner.children(body))
+                    .filter(|(_, record)| record.tag == rom::OUT)
+                    .flat_map(|(_, record)| owner.refs(record))
+                    .find(|binding| {
+                        bundle
+                            .string(binding.name)
+                            .is_some_and(|name| blake3_64(name.as_bytes()) == port.port_name_hash)
+                    })
+                    .filter(|binding| binding.taint == fret_loader::TAINT_PUBLIC)
+                    .and_then(|binding| binding.slot)
+                    .ok_or(INVALID)?;
+                bound.outputs.insert(port.port_id, output);
             }
+            bound.ports.push(port);
         }
         Ok(bound)
     }
@@ -894,6 +893,7 @@ struct ModLayer {
 struct EntryInputs {
     name: SmolStr,
     parameters: Vec<(SmolStr, UiValue)>,
+    allow_incomplete_parameters: bool,
     schema_names: Vec<SmolStr>,
     package_name: Option<SmolStr>,
 }
@@ -1211,6 +1211,16 @@ impl FretBundle {
         if let Some(sandbox) = &sandbox {
             verify_sandbox_image(self, &rom, options, sandbox)?;
         }
+        let record_fields = Arc::new(
+            options
+                .record_fields
+                .iter()
+                .map(|&(ty, names)| (ty, names.iter().map(|name| SmolStr::new(*name)).collect()))
+                .collect(),
+        );
+        if initial.is_some() || prior.is_some_and(|(_, reconcile)| reconcile.replacement) {
+            self.check_entry_parameters(&rom, owner, entry, options, &record_fields)?;
+        }
         let base = PoolRelocationBase::default();
         let pools = if let Some(prior) = same_image.filter(|prior| {
             prior
@@ -1238,13 +1248,6 @@ impl FretBundle {
             Arc::new(build::virtual_sources(self, &rom)?)
         };
         let checkpoint = store.action_interner().checkpoint();
-        let record_fields = Arc::new(
-            options
-                .record_fields
-                .iter()
-                .map(|&(ty, names)| (ty, names.iter().map(|name| SmolStr::new(*name)).collect()))
-                .collect(),
-        );
         let bus = match HostBus::bind(
             (self, &rom),
             entry,
@@ -1358,6 +1361,7 @@ impl FretBundle {
             structure_generation: 0,
             entry: EntryInputs {
                 name: SmolStr::new(entry),
+                allow_incomplete_parameters: options.allow_incomplete_parameters,
                 parameters: options
                     .parameters
                     .iter()

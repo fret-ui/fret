@@ -606,6 +606,11 @@ impl Checker<'_> {
             root_native_inputs: native_inputs,
             ..Env::default()
         };
+        let first_dag = self.checked.dags.len();
+        let reflect_parameters = self.role == PackageRole::App
+            && base_instance
+            && self.checked.structure.entries.contains_key(&declaration);
+        let mut parameter_types = Vec::new();
         let root_names = self
             .program
             .packages
@@ -650,10 +655,16 @@ impl Checker<'_> {
                     self.emit_value(site, p.syntax(), &pname, default, Some(id));
                 }
                 let inout = p.mode() != ast::ParamMode::Input;
+                let value = load(ty, OP_LOAD_PARAM, id, 0);
+                if reflect_parameters
+                    && (base(ty) >= FIRST_NOMINAL_TYPE_ID || root_names.is_empty())
+                {
+                    parameter_types.push((id, p.syntax().clone(), pname.clone(), value.clone()));
+                }
                 env.locals.insert(
                     pname.clone(),
                     Local {
-                        value: load(ty, OP_LOAD_PARAM, id, 0),
+                        value,
                         channel: inout.then_some(id),
                         unbacked: p.mode() == ast::ParamMode::Inout && p.default_value().is_none(),
                         writable: inout,
@@ -771,6 +782,26 @@ impl Checker<'_> {
                 }
             }
             self.body(site, &mut env, body.syntax());
+        }
+        if !parameter_types.is_empty() {
+            let referenced: BTreeSet<_> = self.checked.dags[first_dag..]
+                .iter()
+                .filter(|dag| dag.owner_id == site.owner)
+                .flat_map(|dag| dag.root.preorder())
+                .filter_map(|expr| match expr.kind {
+                    ExprKind::Load {
+                        opcode: OP_LOAD_PARAM,
+                        a,
+                        ..
+                    } => Some(a),
+                    _ => None,
+                })
+                .collect();
+            for (slot, param, name, value) in parameter_types {
+                if !referenced.contains(&slot) {
+                    self.emit_value(site, &param, &name, value, None);
+                }
+            }
         }
     }
 

@@ -3,7 +3,7 @@
 These standards cover official `@fret(1)` App, Studio, Game, and HUD components
 and their headless controllers in `fret-base` and `fret-core`. Use the benchmarks
 below to choose evidence for interaction, semantics, visuals, and runtime
-behavior. [Language specification](fret-language-spec.md) | [Design system](design-system.md)
+behavior. [Language specification](fret-language-spec.md) | [Design system](design-system.md) | [Team contracts](team-contracts.md)
 
 ## 1. Four-Tier Industry Reference Benchmark Stack
 

@@ -1333,6 +1333,129 @@ export component Bounded() {
     }
 
     #[test]
+    fn selection_switch_retires_uncommitted_text_even_for_equal_values() -> Result<()> {
+        super::super::with_workbench_stack(|| {
+            for (other_name, other_note) in [("Pine", "Other"), ("Oak", "Shared")] {
+                let mut text = super::super::editor_fonts(false);
+                let (editor, mut ui, _, _) = super::super::Editor::new(&mut text)?;
+                let mut inspector = editor.workspace.inspector;
+                let mut document = editor.workspace.document;
+                for (object, (name, note)) in document
+                    .targets
+                    .objects
+                    .iter_mut()
+                    .zip([("Oak", "Shared"), (other_name, other_note)])
+                {
+                    object.name = name.into();
+                    assert!(object.set_field(NOTE, note.into()));
+                }
+                let note_input = |inspector: &WorkbenchInspector, ui: &HostedSurface| {
+                    inspector.mount.live_nodes().find(|&node| {
+                        ui.tree
+                            .semantic_node(node)
+                            .is_some_and(|semantic| semantic.label.as_deref() == Some("Note"))
+                            && inspector.mount.write_binding(node, "value").is_some()
+                    })
+                };
+                let enter = InputEvent::KeyDown {
+                    stroke: KeyStroke::logical(KeyCode::Enter, Modifiers::default()),
+                    repeat: false,
+                };
+                inspector.set_selection(&mut ui, &document, &[TargetId(0)])?;
+                for (from, to, before, after) in
+                    [(0, 1, "Shared", other_note), (1, 0, other_note, "Shared")]
+                {
+                    ui.layout(super::super::screen(super::super::SIZE), &mut text)?;
+                    let input = note_input(&inspector, &ui).ok_or("Missing Note editor")?;
+                    let occupant = ui.tree.occupant_id(input).ok_or("Missing Note occupant")?;
+                    assert!(ui.tree.set_focus_in(ui.root, input));
+                    ui.tree.set_text_editing(input, true);
+                    assert!(ui.tree.set_text_selection_utf16(input, [0, before.len()]));
+                    assert!(
+                        pointer(
+                            &mut ui,
+                            &mut inspector,
+                            InputEvent::TextCommit("Stale".into())
+                        )
+                        .consumed
+                    );
+                    assert_eq!(ui.tree.text_edit(input).unwrap().draft(), "Stale");
+                    assert!(!inspector.drain_actions(&mut ui, &mut document, [])?.0);
+
+                    inspector.set_selection(&mut ui, &document, &[TargetId(from)])?;
+                    assert!(occupant.is_live_in(&ui.tree));
+                    assert_eq!(ui.tree.focused(), Some(input));
+                    assert_eq!(ui.tree.text_edit(input).unwrap().draft(), "Stale");
+
+                    inspector.set_selection(&mut ui, &document, &[TargetId(to)])?;
+                    assert!(!occupant.is_live_in(&ui.tree));
+                    let input = note_input(&inspector, &ui).ok_or("Missing replacement editor")?;
+                    assert_eq!(ui.tree.text_content(input).unwrap().as_str(), after);
+                    ui.layout(super::super::screen(super::super::SIZE), &mut text)?;
+                    assert!(ui.tree.set_focus_in(ui.root, input));
+                    ui.tree.set_text_editing(input, true);
+                    assert_eq!(ui.tree.text_edit(input).unwrap().draft(), after);
+                    let _ = pointer(&mut ui, &mut inspector, enter.clone());
+                    assert!(!inspector.drain_actions(&mut ui, &mut document, [])?.0);
+                    assert_eq!(
+                        document.targets.objects[from as usize].get_field(NOTE),
+                        Some(before.into())
+                    );
+                    assert_eq!(
+                        document.targets.objects[to as usize].get_field(NOTE),
+                        Some(after.into())
+                    );
+                    assert_eq!(document.history.undo_len(), 0);
+                }
+
+                let input = note_input(&inspector, &ui).ok_or("Missing Note editor on A")?;
+                let occupant = ui
+                    .tree
+                    .occupant_id(input)
+                    .ok_or("Missing Note occupant on A")?;
+                assert_eq!(ui.tree.focused(), Some(input));
+                assert!(ui.tree.set_text_selection_utf16(input, [0, "Shared".len()]));
+                for event in [InputEvent::TextCommit("Delayed".into()), enter.clone()] {
+                    assert!(pointer(&mut ui, &mut inspector, event).consumed);
+                }
+                let published = ui.publish_with_mount_deltas(
+                    &mut text,
+                    [&mut inspector.mount],
+                    |_, _, _, _| {},
+                )?;
+                let delayed = published.actions.into_iter().find(|item| {
+                    matches!(&item.action, UiAction::SetPath { source, mode: EditMode::Absolute(value), phase: EditPhase::Commit, .. }
+                        if *source == input && value == &"Delayed".into())
+                }).ok_or("Missing delayed Commit from A")?;
+                assert_eq!(delayed.occupant, Some(occupant));
+                assert!(delayed.is_deliverable_in(&ui.tree));
+
+                inspector.set_selection(&mut ui, &document, &[TargetId(1)])?;
+                let replacement = note_input(&inspector, &ui).ok_or("Missing Note editor on B")?;
+                assert!(!occupant.is_live_in(&ui.tree));
+                assert!(!delayed.is_deliverable_in(&ui.tree));
+                let (changed, forwarded) =
+                    inspector.apply_actions(&mut ui, &mut document, vec![delayed])?;
+                assert!(!changed && forwarded.is_empty());
+                assert_eq!(
+                    ui.tree.text_content(replacement).unwrap().as_str(),
+                    other_note
+                );
+                assert_eq!(
+                    document.targets.objects[0].get_field(NOTE),
+                    Some("Shared".into())
+                );
+                assert_eq!(
+                    document.targets.objects[1].get_field(NOTE),
+                    Some(other_note.into())
+                );
+                assert_eq!(document.history.undo_len(), 0);
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
     fn eyedropper_commits_only_the_stamped_device_that_pressed() -> Result<()> {
         super::super::with_workbench_stack(|| {
             let (mut ui, mut inspector, mut document) = opened();

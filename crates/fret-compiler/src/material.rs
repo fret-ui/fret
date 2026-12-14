@@ -2,7 +2,25 @@
 
 use std::collections::BTreeSet;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+/// Wire signature of a material in `HostBusBindings`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct MaterialAbi {
+    /// Canonical parameter type graph hash, or zero for a parameterless material.
+    pub param_schema_hash: u64,
+    /// Size of the canonical host ABI parameter struct, including alignment padding.
+    pub byte_size: u32,
+}
+
+impl From<fret_loader::MaterialParamLayout> for MaterialAbi {
+    fn from(layout: fret_loader::MaterialParamLayout) -> Self {
+        Self {
+            param_schema_hash: layout.param_schema_hash,
+            byte_size: layout.byte_size,
+        }
+    }
+}
 
 /// One host material name and its resolved parameter signature in a linked package.
 /// Libraries reflect generic declaration sites with concrete signatures. Sites
@@ -11,6 +29,10 @@ use serde::Serialize;
 pub struct MaterialShaderRef {
     /// Exact, case-sensitive key used to look up the host registration.
     pub name: String,
+    /// Canonical parameter type graph hash, or zero for a parameterless material.
+    pub param_schema_hash: u64,
+    /// Size of the canonical host ABI parameter struct, including alignment padding.
+    pub byte_size: u32,
     /// Fields in lexical name order, empty for a parameterless material.
     pub params: Vec<MaterialShaderParam>,
     /// Unique directive sites, in compiler input path and byte offset order.
@@ -25,10 +47,22 @@ pub struct MaterialShaderParam {
     /// Resolved Fret value shape.
     #[serde(rename = "type")]
     pub ty: MaterialShaderParamType,
+    /// Resolved wire type, including tuple lanes, record fields, and enum variants in wire order.
+    pub wire_type: String,
     /// Whether the resolved field type admits `null`.
     pub nullable: bool,
     /// Whether the field's struct declaration supplies a default.
     pub has_default: bool,
+}
+
+impl MaterialShaderRef {
+    /// Returns the wire signature used to match this shader to its host layout.
+    pub fn abi(&self) -> MaterialAbi {
+        MaterialAbi {
+            param_schema_hash: self.param_schema_hash,
+            byte_size: self.byte_size,
+        }
+    }
 }
 
 /// Source type of a material parameter. Hosts match these types to their shader reflection.

@@ -30,7 +30,8 @@ pub use manifest::{
     parse_semver, parse_target_version_range,
 };
 pub use material::{
-    MaterialShaderParam, MaterialShaderParamType, MaterialShaderRef, MaterialShaderSite,
+    MaterialAbi, MaterialShaderParam, MaterialShaderParamType, MaterialShaderRef,
+    MaterialShaderSite,
 };
 
 /// Parses a `.fret` source module via `fret-syntax` and converts syntax diagnostics into
@@ -214,7 +215,9 @@ mod linker;
 pub mod semver_check;
 mod typecheck;
 
-pub use component_contracts::{ComponentContract, ComponentContracts, SlotContract, SlotField};
+pub use component_contracts::{
+    ComponentContract, ComponentContracts, SlotCardinality, SlotContract, SlotField,
+};
 pub use semver_check::{AbiSnapshot, ExportedTokenAbi, HostSlotPresence, diff_app_abi};
 pub use typecheck::Taint;
 

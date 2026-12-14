@@ -4,6 +4,7 @@ use smol_str::SmolStr;
 pub(super) const TRACK_CHANGES: MountOptions = MountOptions {
     namespace: None,
     track_changes: true,
+    allow_incomplete_parameters: false,
     environment: fret_data::patch::EnvironmentScope::Surface,
     presentation_seat: fret_core::SeatId::PRIMARY,
     input_roles: Vec::new(),

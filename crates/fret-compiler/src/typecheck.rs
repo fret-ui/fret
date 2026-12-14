@@ -28,7 +28,7 @@ use crate::emit::{
 };
 use crate::{
     CompilerDiagnostic, ComponentContracts, ManifestUsageReport, PackageFs, PackageRole, Severity,
-    SlotContract, SlotField, blake3_64,
+    SlotField, blake3_64,
     catalog::{ControlId, PackageCatalogs},
     linker::LinkedProgram,
 };
@@ -476,16 +476,20 @@ impl<'a> Checker<'a> {
                     })
                 })
                 .collect();
-            contracts
-                .entry(self.path(owner.module).to_owned())
-                .or_default()
-                .entry(owner.node.range().start)
-                .or_default()
-                .slots
-                .insert(SlotContract {
-                    name: name.clone(),
-                    fields,
-                });
+            let start = owner.node.range().start;
+            if let Some(slot) =
+                self.checked
+                    .structure
+                    .slot_contract((owner.module, start), name, fields)
+            {
+                contracts
+                    .entry(self.path(owner.module).to_owned())
+                    .or_default()
+                    .entry(start)
+                    .or_default()
+                    .slots
+                    .insert(slot);
+            }
         }
     }
 

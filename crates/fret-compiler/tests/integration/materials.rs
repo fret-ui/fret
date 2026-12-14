@@ -1,7 +1,9 @@
 use fret_compiler::{
-    CompileOptions, CompileOutput, MaterialShaderParamType as ParamType, MemoryPackageFs, Severity,
-    compile_package, compile_package_with_contracts,
+    AbiSnapshot, CompileOptions, CompileOutput, MaterialShaderParamType as ParamType,
+    MemoryPackageFs, Severity, blake3_64, compile_package, compile_package_with_contracts,
+    diff_app_abi,
 };
+use fret_loader::BundleRole;
 
 const APP: &str = "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n";
 
@@ -98,6 +100,115 @@ export component Main() {
         assert!(shader.params.iter().all(|p| !p.nullable && !p.has_default));
     }
     assert!(output.asset_paths["app"].contains("grain.png"));
+}
+
+#[test]
+fn material_wire_identity_matches_the_binary_and_semver_reports_the_shader() {
+    let compile = |params: &str| {
+        let output = compile_package(
+            &app(&format!(
+                r#"@fret(1)
+export component Main() {{
+    frame @material("glow", params: {{ {params} }})
+    frame @material("unrelated")
+}}
+"#
+            )),
+            "app",
+            None,
+            &Default::default(),
+        );
+        clean(&output);
+        let snapshot = output.abi_snapshot.as_ref().unwrap();
+        let verified = crate::support::Bundle::verify(
+            output.fretb.as_deref().unwrap(),
+            BundleRole::App,
+            Some(snapshot.host_schema_hash),
+        );
+        let bus = verified.host_bus();
+        for shader in &output.material_shaders {
+            let layout = (0..bus.header.material_count as usize)
+                .find_map(|index| {
+                    bus.material(index).filter(|layout| {
+                        layout.material_name_hash == blake3_64(shader.name.as_bytes())
+                    })
+                })
+                .unwrap();
+            assert_eq!(shader.param_schema_hash, layout.param_schema_hash);
+            assert_eq!(shader.byte_size, layout.byte_size);
+            assert_eq!(
+                snapshot.materials.as_ref().unwrap()[&shader.name],
+                shader.abi()
+            );
+        }
+        assert_eq!(output.material_shaders[1].param_schema_hash, 0);
+        assert_eq!(output.material_shaders[1].byte_size, 0);
+        output
+    };
+    let old = compile("axis: (1.0, 2.0), gain: 0.9");
+    let old_snapshot = old.abi_snapshot.as_ref().unwrap();
+    assert_eq!(
+        old.material_shaders[0].params[0].wire_type,
+        "(Number, Number)"
+    );
+    assert_eq!(old.material_shaders[0].byte_size, 32);
+    let diff =
+        |new: &AbiSnapshot| diff_app_abi(old_snapshot, new, &Default::default(), "app/fret.toml");
+    let mut hashes = std::collections::BTreeSet::from([old.material_shaders[0].param_schema_hash]);
+    for (axis, wire_type) in [
+        ("(1, 2)", "(Int, Int)"),
+        ("{ x: 1.0, y: 2.0 }", "{x: Number, y: Number}"),
+    ] {
+        let new = compile(&format!("axis: {axis}, gain: 0.9"));
+        let shader = &new.material_shaders[0];
+        assert_eq!(shader.params[0].ty, ParamType::Vec2);
+        assert_eq!(shader.params[0].wire_type, wire_type);
+        assert_eq!(shader.byte_size, 32);
+        assert!(hashes.insert(shader.param_schema_hash));
+        let diagnostics = diff(new.abi_snapshot.as_ref().unwrap());
+        assert_eq!(diagnostics.len(), 2);
+        assert_eq!(diagnostics[0].code, "app_material_abi_changed");
+        assert!(diagnostics[0].message.contains("`glow`"));
+        assert_eq!(diagnostics[1].code, "host_schema_hash_changed");
+    }
+    for params in ["gain: 0.9, axis: (1.0, 2.0)", "axis: (3.0, 4.0), gain: 0.5"] {
+        let new = compile(params);
+        assert_eq!(new.material_shaders[0].abi(), old.material_shaders[0].abi());
+        assert_eq!(
+            new.material_shaders[0].params,
+            old.material_shaders[0].params
+        );
+        assert!(diff(new.abi_snapshot.as_ref().unwrap()).is_empty());
+    }
+}
+
+#[test]
+fn material_wire_types_show_enum_discriminant_order_and_payload_layout() {
+    let mut hashes = std::collections::BTreeSet::new();
+    for (variants, wire_type) in [
+        ("Off, Level(Int)", "enum app::Mode {Off, Level: Int}?"),
+        ("Level(Int), Off", "enum app::Mode {Level: Int, Off}?"),
+        ("Off, Level(Number)", "enum app::Mode {Off, Level: Number}?"),
+    ] {
+        let files = app(&format!(
+            r#"@fret(1)
+enum Mode {{ {variants} }}
+struct Settings {{ mode: Mode? }}
+const settings: Settings = {{ mode: .Off }}
+export component Main() {{ frame @material("glow", params: {{ settings: settings }}) }}
+"#
+        ));
+        let output = compile_package(&files, "app", None, &Default::default());
+        clean(&output);
+        let [shader] = output.material_shaders.as_slice() else {
+            panic!("{:?}", output.material_shaders);
+        };
+        assert!(hashes.insert(shader.param_schema_hash));
+        assert_eq!(
+            shader.params[0].wire_type,
+            format!("app::Settings {{mode: {wire_type}}}")
+        );
+    }
 }
 
 #[test]

@@ -391,6 +391,8 @@ data_records! {
         /// Records deltas for controllers that regularly call [`MountedBlueprint::take_delta`].
         /// Defaults to `false`. Effective properties and tree updates are available with either setting.
         pub track_changes: bool,
+        /// Allows a partial preview to mount an entry without its required arguments.
+        pub allow_incomplete_parameters: bool,
         /// Environment scope used to resolve responsive and preference values.
         pub environment: EnvironmentScope,
         /// Seat used by unqualified input reads during presentation.

@@ -1,0 +1,3 @@
+@fret(1)
+
+export { Panel as Main, Panel as Sidebar } from "./panel.fret"

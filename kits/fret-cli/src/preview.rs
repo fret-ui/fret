@@ -1191,6 +1191,7 @@ fn render_entry(
     let viewport = environment.viewport;
     let mut mount = MountOptions {
         track_changes: true,
+        allow_incomplete_parameters: true,
         environment: EnvironmentScope::Initial(environment),
         ..MountOptions::default()
     };

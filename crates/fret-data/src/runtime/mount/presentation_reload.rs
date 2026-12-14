@@ -554,6 +554,7 @@ impl MountedBundle {
             actions,
             tags,
             parameters,
+            allow_incomplete_parameters,
             record_fields,
             package,
             schema_names,
@@ -610,6 +611,7 @@ impl MountedBundle {
             && self.presentation_seat == presentation_seat
             && self.capture_properties == capture_properties
             && self.entry.package_name.as_deref() == package
+            && self.entry.allow_incomplete_parameters == allow_incomplete_parameters
             && self.inherited_row_themes.as_slice() == inherited_row_themes
             && self
                 .entry
