@@ -14,8 +14,8 @@ export tokens GameTokens as hud {
     damage_ghost: Color = #F9846B
     halo: Color = #02050DEC
     outline_width: Length = 1px
-    radius: Length = 8px
-    halo_blur: Length = 8px
+    radius: Length = 8dp
+    halo_blur: Length = 8dp
     focus_width: Length = 2px
     disabled_opacity: Ratio = 0.65
     font: String = "Inter, Noto Sans, system-ui, sans-serif"
@@ -23,18 +23,18 @@ export tokens GameTokens as hud {
     title_size: Length = 1.25rem
     fit_floor: Ratio = 0.8
     label_budget: Int = 26
-    space_xs: Length = 4px
-    space_sm: Length = 8px
-    space_md: Length = 12px
-    space_lg: Length = 20px
-    track_height: Length = 4px
-    scoreboard_width: Length = 504px
-    rank_width: Length = 52px
-    kda_width: Length = 88px
-    ping_width: Length = 66px
-    recap_width: Length = 416px
-    menu_width: Length = 360px
-    banner_width: Length = 560px
+    space_xs: Length = 4dp
+    space_sm: Length = 8dp
+    space_md: Length = 12dp
+    space_lg: Length = 20dp
+    track_height: Length = 4dp
+    scoreboard_width: Length = 504dp
+    rank_width: Length = 52dp
+    kda_width: Length = 88dp
+    ping_width: Length = 66dp
+    recap_width: Length = 416dp
+    menu_width: Length = 360dp
+    banner_width: Length = 560dp
     faction {
         // OKLab L, a, b swatches encoded as in-gamut sRGB literals for module tokens.
         // Pair each faction and rarity with a visible name or symbol.

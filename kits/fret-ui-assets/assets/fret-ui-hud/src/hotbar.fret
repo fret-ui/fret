@@ -9,7 +9,7 @@ import {
     slot_activation,
 } from "@fret_ui/game/components/slot_activation.fret"
 
-import { HudActionSkin, HudFill } from "@fret_ui/game/components/primitives.fret"
+import { HudActionSkin, HudFill, HudTypography } from "@fret_ui/game/components/primitives.fret"
 
 export import { HudCueProfile, HudCueTokens, HudFeedback, accessible } from "./cue_profiles.fret"
 
@@ -61,6 +61,7 @@ export component Hotbar(
         dir: .row,
         wrap: true,
         gap: $GameTokens.space_xs * $GameViewportTokens.scale,
+        skin: HudTypography,
         role: .group,
         a11y_label: label,
         ...root,
@@ -95,6 +96,7 @@ export component Hotbar(
                             item.label,
                             w: .fill,
                             truncate: true,
+                            color: activation.enabled ? $GameTokens.ink : $GameTokens.muted,
                             font_weight: 600,
                             selectable: false,
                         ) as export part label: Skin<Paint, Typography>
@@ -123,7 +125,12 @@ export component Hotbar(
                                     selectable: false,
                                 )
                             } else if let count = item.count {
-                                text(f"×{count}", font_numeric: .tabular, selectable: false)
+                                text(
+                                    f"×{count}",
+                                    color: $GameTokens.muted,
+                                    font_numeric: .tabular,
+                                    selectable: false,
+                                )
                             }
                         }
                     }

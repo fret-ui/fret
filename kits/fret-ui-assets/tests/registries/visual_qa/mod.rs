@@ -279,7 +279,7 @@ fn text_glyphs_with_clip(
             let (start, count, color) = match cmd {
                 DrawCmd::PushClip(shape) => {
                     let bounds = list
-                        .resolve_clip(*shape, PixelSnap::new(SCALE, world))
+                        .resolve_clip(*shape, PixelSnap::new(ui.scale_factor(), world))
                         .unwrap()
                         .coarse_bounds(world);
                     clips.push(clips.last().map_or(bounds, |parent| {
@@ -406,11 +406,12 @@ fn glyph_outline(ui: &FretTester, context: &mut ScaleContext, glyph: PositionedG
         bounds.max.x += pad;
         bounds.max.y += pad;
     }
+    let scale = ui.scale_factor();
     Rect::new(
-        glyph.x + bounds.min.x / SCALE,
-        glyph.y - bounds.max.y / SCALE,
-        bounds.width() / SCALE,
-        bounds.height() / SCALE,
+        glyph.x + bounds.min.x / scale,
+        glyph.y - bounds.max.y / scale,
+        bounds.width() / scale,
+        bounds.height() / scale,
     )
 }
 

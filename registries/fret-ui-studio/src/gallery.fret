@@ -172,36 +172,14 @@ export component Gallery(
                 density == .Comfortable ? studio_comfortable : density == .Touch ? touch : compact,
             ],
         ) {
-        MenuBar(menus: studio_menus) {
-            on select(key) => {
-                if key == 1u64 {
-                    set position = { x: 0.0, y: 0.0, z: 0.0 }
-                } else {
-                    set active_view = 2u64
-                }
-            }
-        }
-        flow(
-            w: 1fr,
-            wrap: true,
-            align_y: .center,
-            gap: $StudioTokens.space.md,
-            pad: $StudioTokens.space.sm,
-        ) {
-            for choice in palettes key choice.id {
-                StudioAction(
-                    label: choice.label,
-                    bg: palette == choice.id ? $StudioTokens.accent.subtle : $StudioTokens.surface.control,
-                ) {
-                    on activate => set palette = choice.id
-                }
-            }
-            for choice in densities key choice.id {
-                StudioAction(
-                    label: choice.label,
-                    bg: density == choice.id ? $StudioTokens.accent.subtle : $StudioTokens.surface.control,
-                ) {
-                    on activate => set density = choice.id
+        row(w: 1fr, align_y: .center, pad_end: $StudioTokens.space.sm) {
+            MenuBar(menus: studio_menus) {
+                on select(key) => {
+                    if key == 1u64 {
+                        set position = { x: 0.0, y: 0.0, z: 0.0 }
+                    } else {
+                        set active_view = 2u64
+                    }
                 }
             }
             CommandPalette(open <=> commands_open, commands: gallery_commands) {
@@ -210,6 +188,36 @@ export component Gallery(
                         set position = { x: 0.0, y: 0.0, z: 0.0 }
                     } else {
                         set active_view = 2u64
+                    }
+                }
+            }
+        }
+        flow(
+            w: 1fr,
+            wrap: true,
+            align_y: .center,
+            gap: $StudioTokens.space.xl,
+            pad: $StudioTokens.space.sm,
+        ) {
+            flow(wrap: true, gap: $StudioTokens.space.xs, role: .group, a11y_label: "Theme") {
+                for choice in palettes key choice.id {
+                    StudioAction(
+                        label: choice.label,
+                        bg: palette == choice.id ? $StudioTokens.accent.subtle : #0000,
+                        border_color: palette == choice.id ? $StudioTokens.border.control : #0000,
+                    ) {
+                        on activate => set palette = choice.id
+                    }
+                }
+            }
+            flow(wrap: true, gap: $StudioTokens.space.xs, role: .group, a11y_label: "Density") {
+                for choice in densities key choice.id {
+                    StudioAction(
+                        label: choice.label,
+                        bg: density == choice.id ? $StudioTokens.accent.subtle : #0000,
+                        border_color: density == choice.id ? $StudioTokens.border.control : #0000,
+                    ) {
+                        on activate => set density = choice.id
                     }
                 }
             }
@@ -224,7 +232,7 @@ export component Gallery(
             fill first {
                 SplitPanel(
                     value <=> outliner_split,
-                    min_first: 152.0,
+                    min_first: 164.0,
                     min_second: 240.0,
                     label: "Resize outliner",
                 ) {

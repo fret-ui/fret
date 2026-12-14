@@ -118,17 +118,17 @@ export tokens StudioTokens as studio {
     }
     space {
         xs: Length = 2px
-        sm: Length = 4px
-        md: Length = 6px
-        lg: Length = 8px
-        xl: Length = 12px
+        sm: Length = 4dp
+        md: Length = 6dp
+        lg: Length = 8dp
+        xl: Length = 12dp
     }
     radius {
         xs: Length = 2px
-        sm: Length = 3px
-        md: Length = 4px
-        lg: Length = 6px
-        pill: Length = 999px
+        sm: Length = 3dp
+        md: Length = 4dp
+        lg: Length = 6dp
+        pill: Length = 999dp
     }
     font {
         sans: String = "Inter Variable, Inter, Noto Sans, system-ui, sans-serif"

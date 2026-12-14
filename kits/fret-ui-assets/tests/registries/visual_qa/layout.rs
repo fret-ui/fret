@@ -4,13 +4,14 @@ use fret_core::{
     semantics::{SemanticsFlags, SemanticsRole},
 };
 use fret_data::DataStore;
-use fret_render::{BorderWidths, Rect};
+use fret_render::{BorderWidths, DrawCmd, GlyphRunSource, Rect};
 use fret_test::{Finder, FretTester, check_a11y_invariants};
 
 gpu_only! { use super::pixels; }
 use super::{
     SCALE, ScaleContext, assert_glyph_text, bounds, center, corners, glyph_outline, glyphs_in,
-    mount, mount_with_declarations, part_in, quad, settle, strictly_contains, visual,
+    mount, mount_with_declarations, paint_commands, part_in, quad, settle, strictly_contains,
+    visual,
 };
 use crate::{craft_harness::only, fixtures::keyed, palette::registry_palette};
 
@@ -232,7 +233,7 @@ frame(w: 220px) {
         &["tree_outliner", "breadcrumb"],
         r#"extern outliner_selection: List<RowKey> = "gallery.outliner_selection""#,
         r#"
-TreeOutliner(selection <=> outliner_selection, w: 240px)
+TreeOutliner(selection <=> outliner_selection, w: 240px, view_height: 124dp)
 Breadcrumb(key: "breadcrumb", items: [{ id: 1u64, label: "Assets" }, { id: 2u64, label: "Meshes" }])
 "#,
         crate::gallery::gallery_data(),
@@ -242,16 +243,22 @@ Breadcrumb(key: "breadcrumb", items: [{ id: 1u64, label: "Assets" }, { id: 2u64,
         .set_root_language(Direction::Rtl, Some("ar".into()));
     crate::outliner::attach_outliner(&mut studio);
     settle(&mut studio);
-    let row = crate::outliner::outliner(&studio)
-        .row_node_by_key(&crate::gallery::CAMERA_KEY.into())
-        .unwrap();
+    let outliner = crate::outliner::outliner(&studio);
+    let [scene, row] = [crate::gallery::SCENE_KEY, crate::gallery::CAMERA_KEY]
+        .map(|key| outliner.row_node_by_key(&key.into()).unwrap());
     assert!(
         studio
             .tree
             .semantic_flags(row)
             .contains(SemanticsFlags::SELECTED)
     );
+    let scene_bounds = visual(&studio, scene);
     let row_bounds = visual(&studio, row);
+    assert!(
+        (scene_bounds.height - 24.0 * SCALE).abs() <= 0.5
+            && (scene_bounds.y + scene_bounds.height - row_bounds.y).abs() <= 0.5,
+        "pooled rows must use the scaled extent: {scene_bounds:?}, {row_bounds:?}"
+    );
     let (_, border, paint) = quad(&studio, row_bounds);
     assert_eq!(border, BorderWidths([0.0, 2.0, 0.0, 0.0]));
     let palette = registry_palette("studio", "light");
@@ -264,8 +271,19 @@ Breadcrumb(key: "breadcrumb", items: [{ id: 1u64, label: "Assets" }, { id: 2u64,
     assert_eq!(paint.unwrap().border_color, accent);
     let breadcrumb_root = keyed(&studio, "breadcrumb");
     let separator = part_in(&studio, breadcrumb_root, "separator");
-    assert!(studio.tree.world_affine(separator).unwrap().to_cols_array()[0] < -0.99);
     let breadcrumb = visual(&studio, separator);
+    assert!(studio.tree.style(separator).unwrap().mirror_rtl);
+    assert!(paint_commands(&studio).any(|(command, world)| {
+        let DrawCmd::GlyphRun {
+            source: GlyphRunSource::Icon { bounds, .. },
+            ..
+        } = command
+        else {
+            return false;
+        };
+        let [x, y] = center(world.bounds(*bounds));
+        breadcrumb.contains(x, y) && world.to_cols_array()[0] < -0.99
+    }));
     let first = part_in(&studio, breadcrumb_root, "segment");
     let last = part_in(&studio, breadcrumb_root, "current");
     assert!(center(visual(&studio, last))[0] < center(breadcrumb)[0]);
@@ -293,17 +311,19 @@ Breadcrumb(key: "breadcrumb", items: [{ id: 1u64, label: "Assets" }, { id: 2u64,
         assert!((center(arrow_ink)[1] - center(label_ink)[1]).abs() < 3.0);
 
         let image = pixels::capture(&studio);
+        crate::craft_harness::save_fixture_capture(&image.image, "studio-breadcrumb-rtl-2x-density.png");
         let y = center(row_bounds)[1];
         let right = pixels::at(&image, [row_bounds.x + row_bounds.width - 1.5, y]);
         pixels::assert_color(right, pixels::srgb(accent));
         assert_ne!(pixels::at(&image, [row_bounds.x + 1.5, y]), right);
         let ground = pixels::at(&image, [breadcrumb.x, breadcrumb.y]);
         let ink = pixels::ink(&image, breadcrumb, ground).expect("mirrored Breadcrumb chevron ink");
+        assert!((center(ink)[1] - center(breadcrumb)[1]).abs() <= 0.5, "chevron ink {ink:?} must center in {breadcrumb:?}");
         let middle = Rect::new(ink.x, center(ink)[1] - 0.5, ink.width, 1.0);
         let tip = pixels::ink(&image, middle, ground).expect("chevron tip");
         assert!(
             center(tip)[0] < center(ink)[0],
-            "RTL chevron must point left"
+            "RTL chevron must point left: separator {breadcrumb:?}, ink {ink:?}, tip {tip:?}, background {ground:?}"
         );
     }
 }

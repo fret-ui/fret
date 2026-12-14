@@ -50,3 +50,6 @@ include!("app.rs");
 include!("studio.rs");
 include!("hud.rs");
 include!("galleries.rs");
+include!("studio_narrow_panes.rs");
+
+mod game_menu;

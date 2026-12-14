@@ -53,10 +53,9 @@ export component InspectorSection(
                 a11y_label: label,
             ) as export part trigger: Skin<Layout, Paint> {
                 stack(w: 14dp, h: 14dp, hit: .none, a11y: .decorative) {
-                    icon($Icons.chevron_right, size: 14dp, a11y: .decorative)
+                    icon($Icons.chevron_right, size: 14dp, mirror_rtl: true, a11y: .decorative)
                         @visual_from(&trigger, .open) {
                         when .open { opacity: 0.0 }
-                        when .rtl { scale_x: -1.0 }
                     }
                     icon($Icons.chevron_down, size: 14dp, opacity: 0.0, a11y: .decorative)
                         @visual_from(&trigger, .open) {

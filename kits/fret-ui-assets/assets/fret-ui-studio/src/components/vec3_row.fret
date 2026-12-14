@@ -53,6 +53,7 @@ export component Vec3Row(
     state coordinates: Vec3 = {}
     let settings: ScrubSettings = {
         label: label,
+        compact: true,
         disabled: disabled,
         read_only: read_only,
         reason: reason,
@@ -88,7 +89,7 @@ export component Vec3Row(
             text &vector_reason(reason, w: 1fr, overflow_wrap: .anywhere, selectable: true)
         }
         fill control {
-            frame(w: 1fr)
+            col(w: 1fr, gap: $StudioTokens.space.xs, direction: .ltr)
                 as export part axes: Skin<Paint>
                 @visual_from(&axis_fields, .focus_visible) {
                 when .focus_visible {
@@ -97,12 +98,11 @@ export component Vec3Row(
                 flow &axis_fields(
                     w: 1fr,
                     h: .fit,
-                    dir: .row,
-                    direction: .ltr,
-                    wrap: true,
+                    dir: .col,
                     gap: $StudioTokens.space.xs,
                     font_numeric: .tabular,
                 ) {
+                    when container.w >= 180dp && container.w >= 11.25rem { dir: .row }
                     VectorAxisField(
                         axis_label: "X",
                         axis: .X,
@@ -115,6 +115,7 @@ export component Vec3Row(
                                 label: f"{label} X",
                                 reason: reason,
                                 placeholder: settings.placeholder,
+                                compact: settings.compact,
                                 described_by: reason != "" ? &vector_reason : null,
                             )
                         }
@@ -131,6 +132,7 @@ export component Vec3Row(
                                 label: f"{label} Y",
                                 reason: reason,
                                 placeholder: settings.placeholder,
+                                compact: settings.compact,
                                 described_by: reason != "" ? &vector_reason : null,
                             )
                         }
@@ -147,23 +149,25 @@ export component Vec3Row(
                                 label: f"{label} Z",
                                 reason: reason,
                                 placeholder: settings.placeholder,
+                                compact: settings.compact,
                                 described_by: reason != "" ? &vector_reason : null,
                             )
                         }
                     }
-                    if show_link {
-                        ToggleButton(
-                            label: f"Link {label} axes",
-                            icon: $Icons.sliders,
-                            checked <=>? proportional,
-                            disabled: disabled || read_only,
-                            opacity: (disabled || read_only) && !$env.prefers_high_contrast ? $StudioTokens.control.disabled_opacity : ratio(
-                                1.0,
-                            ),
-                            border_style: disabled || read_only ? .dashed : .solid,
-                        ) {
-                            on activate => emit self::toggle_proportional()
-                        }
+                }
+                if show_link {
+                    ToggleButton(
+                        label: f"Link {label} axes",
+                        icon: $Icons.sliders,
+                        checked <=>? proportional,
+                        disabled: disabled || read_only,
+                        self_align_x: .end,
+                        opacity: (disabled || read_only) && !$env.prefers_high_contrast ? $StudioTokens.control.disabled_opacity : ratio(
+                            1.0,
+                        ),
+                        border_style: disabled || read_only ? .dashed : .solid,
+                    ) {
+                        on activate => emit self::toggle_proportional()
                     }
                 }
             }

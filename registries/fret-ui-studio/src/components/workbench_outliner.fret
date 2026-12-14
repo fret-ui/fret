@@ -1,15 +1,13 @@
 @fret(1)
 import { Icons } from "@fret_ui/icons"
 
-import { IconButton } from "./icon_button.fret"
+import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioInputSkin } from "./scrub_number.fret"
 
 import { OutlinerItem, OutlinerRow } from "./outliner_row.fret"
 
-import { OutlinerActions, TreeOutliner } from "./tree_outliner.fret"
-
-import { StudioTokens } from "../themes/dark.fret"
+import { OutlinerActionButton, OutlinerActions, TreeOutliner } from "./tree_outliner.fret"
 
 export struct WorkbenchOutlinerItem {
     item: OutlinerItem
@@ -49,32 +47,32 @@ export component WorkbenchOutlinerRow(
         on rename(key, label) => emit self::rename(key, label)
         on expand(key) => emit self::expand(key)
         fill accessories {
-            IconButton(
+            OutlinerActionButton(
                 key: "visibility",
                 label: visible ? f"Hide {item.label}" : f"Show {item.label}",
-                icon: visible ? $Icons.eye : $Icons.eye_off,
-                icon_color: visible ? $StudioTokens.text.secondary : $StudioTokens.text.muted,
-                display: actions.can_toggle_visibility ? .auto : .none,
+                glyph: visible ? $Icons.eye : $Icons.eye_off,
+                available: actions.can_toggle_visibility,
                 disabled: item.disabled,
+                ink: visible ? $StudioTokens.text.secondary : $StudioTokens.text.muted,
             ) {
                 on activate => emit self::visibility(item.id)
             }
-            IconButton(
+            OutlinerActionButton(
                 key: "lock",
                 label: locked ? f"Unlock {item.label}" : f"Lock {item.label}",
-                icon: locked ? $Icons.lock : $Icons.unlock,
-                display: actions.can_toggle_lock ? .auto : .none,
+                glyph: locked ? $Icons.lock : $Icons.unlock,
+                available: actions.can_toggle_lock,
                 disabled: item.disabled,
             ) {
                 on activate => emit self::lock(item.id)
             }
-            IconButton(
+            OutlinerActionButton(
                 key: "layer",
                 label: f"Change layer for {item.label}",
-                icon: $Icons.layers,
-                display: actions.can_change_layer ? .auto : .none,
+                glyph: $Icons.layers,
+                available: actions.can_change_layer,
                 disabled: item.disabled,
-            ) as export part layer = trigger: Skin<Paint> {
+            ) as export part layer = accessory: Skin<Paint> {
                 on activate => emit self::layer(item.id)
             }
         }

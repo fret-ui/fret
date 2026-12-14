@@ -86,7 +86,7 @@ component PickerFocusStroke(radius: Length, ...root: Props<Paint>) {
         h: 100%,
         radius: radius,
         border: { width: 2px, color: $StudioTokens.picker.marker_dark },
-        outline: { width: 2px, offset: -4px, color: $StudioTokens.picker.marker_light },
+        outline: { width: 2px, offset: -4dp, color: $StudioTokens.picker.marker_light },
         opacity: 0.0,
         ...root,
         hit: .none,
@@ -221,7 +221,7 @@ component ColorChannelField(
             disabled: disabled,
             read_only: read_only,
         },
-        w: clamp(82px, 1fr, .unbounded),
+        w: clamp(82dp, 1fr, .unbounded),
     ) {
         on change(value) => {
             if let number = value {
@@ -258,15 +258,15 @@ component PickerHueSlider(hue: Number, disabled: Bool) wraps headless::Slider {
 
     stack(
         w: 1fr,
-        h: 12px,
+        h: 12dp,
         direction: .ltr,
         // The native Slider's default domain is 0–100.
         value: hue / 3.6,
         step: 1.0 / 3.6,
         disabled: disabled,
     ) {
-        frame(w: 1fr, h: 12px, bg: hue_ramp(), radius: $StudioTokens.radius.pill) as part track {}
-        frame(w: 12px, h: 12px, anchor: .top_start, skin: ColorMarkerSkin, a11y_label: "Hue")
+        frame(w: 1fr, h: 12dp, bg: hue_ramp(), radius: $StudioTokens.radius.pill) as part track {}
+        frame(w: 12dp, h: 12dp, anchor: .top_start, skin: ColorMarkerSkin, a11y_label: "Hue")
             as part thumb {
             when .focus_visible { outline: { width: 2px, color: $StudioTokens.border.focus } }
         }
@@ -346,8 +346,8 @@ export component ColorPickerPopover(
             }
         }
         scroll_view(
-            w: clamp(184px, 94%, 288px),
-            h: clamp(0px, .fit, 432px),
+            w: clamp(184dp, 94%, 288dp),
+            h: clamp(0px, .fit, 432dp),
             axis: .y,
             skin: StudioPopupSkin,
             key: "color-picker-panel",
@@ -375,7 +375,7 @@ export component ColorPickerPopover(
                     slot tools(view: view)
                     stack &plane(
                         w: 1fr,
-                        h: 138px,
+                        h: clamp(0dp, 138dp, 36vh),
                         direction: .ltr,
                         radius: $StudioTokens.radius.sm,
                         focusable: !locked,
@@ -408,11 +408,11 @@ export component ColorPickerPopover(
                         ) {}
                         slot plane
                         frame(
-                            w: 12px,
-                            h: 12px,
+                            w: 12dp,
+                            h: 12dp,
                             anchor: .top_start,
-                            offset_x: view.plane_x - 6px,
-                            offset_y: view.plane_y - 6px,
+                            offset_x: view.plane_x - 6dp,
+                            offset_y: view.plane_y - 6dp,
                             skin: ColorMarkerSkin,
                             hit: .none,
                             a11y: .decorative,
@@ -424,10 +424,10 @@ export component ColorPickerPopover(
                         PickerFocusStroke(radius: $StudioTokens.radius.sm)
                             @visual_from(&plane, .focus_visible)
                     }
-                    stack(w: 1fr, h: 12px) {
+                    stack(w: 1fr, h: 12dp) {
                         stack(
                             w: 1fr,
-                            h: 12px,
+                            h: 12dp,
                             display: has_projection ? .auto : .none,
                             direction: .ltr,
                             bg: hue_ramp(),
@@ -444,9 +444,9 @@ export component ColorPickerPopover(
                                 }
                             }
                             frame(
-                                w: 12px,
-                                h: 12px,
-                                offset_x: view.hue_x - 6px,
+                                w: 12dp,
+                                h: 12dp,
+                                offset_x: view.hue_x - 6dp,
                                 anchor: .top_start,
                                 skin: ColorMarkerSkin,
                                 hit: .none,
@@ -462,7 +462,7 @@ export component ColorPickerPopover(
                     }
                     stack(
                         w: 1fr,
-                        h: 12px,
+                        h: 12dp,
                         display: has_projection && has_alpha ? .auto : .none,
                         direction: .ltr,
                         radius: $StudioTokens.radius.pill,
@@ -482,9 +482,9 @@ export component ColorPickerPopover(
                         }
                         slot alpha_track
                         frame(
-                            w: 12px,
-                            h: 12px,
-                            offset_x: view.alpha_x - 6px,
+                            w: 12dp,
+                            h: 12dp,
+                            offset_x: view.alpha_x - 6dp,
                             anchor: .top_start,
                             skin: ColorMarkerSkin,
                             hit: .none,
@@ -494,7 +494,7 @@ export component ColorPickerPopover(
                     if hdr {
                         stack(
                             w: 1fr,
-                            h: 12px,
+                            h: 12dp,
                             direction: .ltr,
                             radius: $StudioTokens.radius.pill,
                             bg: linear_gradient(
@@ -517,9 +517,9 @@ export component ColorPickerPopover(
                             }
                             slot exposure_track
                             frame(
-                                w: 12px,
-                                h: 12px,
-                                offset_x: view.ev_x - 6px,
+                                w: 12dp,
+                                h: 12dp,
+                                offset_x: view.ev_x - 6dp,
                                 anchor: .top_start,
                                 skin: ColorMarkerSkin,
                                 hit: .none,
@@ -562,7 +562,7 @@ export component ColorPickerPopover(
                             }
                             Icon(
                                 glyph: $Icons.close,
-                                size: 16px,
+                                size: 16dp,
                                 color: $StudioTokens.text.secondary,
                                 a11y: .decorative,
                             ) @visual_from(&close_picker, .disabled) {

@@ -46,13 +46,12 @@ export component Breadcrumb(
                 slot separator {
                     icon(
                         $Icons.chevron_right,
-                        size: 12px,
+                        size: 12dp,
                         color: $StudioTokens.text.muted,
-                        stroke_width: 3px,
+                        stroke_width: 3dp,
+                        mirror_rtl: true,
                         a11y: .decorative,
-                    ) as part separator {
-                        when .rtl { scale_x: -1.0 }
-                    }
+                    ) as part separator
                 }
             }
             if index + 1 == len(items) {

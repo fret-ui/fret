@@ -1,0 +1,25 @@
+@fret(1)
+import { HudButton, PauseMenuShell } from "@fret_ui/game"
+
+struct MenuItem {
+    id: RowKey
+    caption: String
+}
+
+extern readonly items: List<MenuItem> = "menu.items"
+
+extern readonly selected: RowKey? = "menu.selected"
+
+action pick(RowKey) = "menu.pick"
+
+export component Scene() {
+    PauseMenuShell(reduced_transparency: true, host_width: 100vw, host_height: 100vh) {
+        fill actions {
+            for item in items key item.id {
+                HudButton(label: item.caption, selected: selected == item.id) {
+                    on press => emit pick(item.id)
+                }
+            }
+        }
+    }
+}

@@ -14,13 +14,95 @@ use fret_test::{Finder, FretTester};
 
 gpu_only! { use super::pixels; }
 use super::{
-    ScaleContext, changed_points, configure, contains_ink, content, glyph_outline, logical_size,
-    mount_fixture, set_text_ink, settle, text_glyphs_with_clip, visual,
+    SCALE, ScaleContext, changed_points, configure, contains_ink, content, glyph_outline,
+    logical_size, set_text_ink, settle, text_glyphs_with_clip, visual,
 };
 use crate::{
-    craft_harness::{only, record},
-    fixtures::{RegistryFixture, keyed, set_list, tags, text},
+    craft_harness::{SceneBuilder, capture_fixture, only, record},
+    fixtures::{RegistryFixture, keyed, mount_registry_fixture, set_list, tags, text},
 };
+
+#[test]
+fn asset_captions_keep_complete_glyphs_in_narrow_tiles_at_double_text_scale() {
+    use fret_core::layout::Direction;
+
+    const SOURCE: &str = r#"@fret(1)
+import { AssetGrid, AssetTile, StudioTokens, studio_light } from "@fret_ui/studio"
+
+export component Scene() {
+    col(w: 100vw, h: 100vh, pad: 8dp, gap: 8dp, bg: $StudioTokens.surface.panel,
+        color: $StudioTokens.text.primary, text_style: $StudioTokens.font.body)
+        @theme(apply: studio_light) {
+        AssetTile(label: "Ảngström Geometry")
+        AssetGrid(label: "Assets", view_height: 184dp,
+            assets: [{ id: 1u64, label: "ObservatoryTexture" }])
+    }
+}
+"#;
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let size = [124, 440];
+        let mut ui = SceneBuilder::new(SOURCE, size)
+            .font_scale(2.0)
+            .direction(direction)
+            .mount();
+        let viewport = fret_render::Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32);
+        let preview = match direction {
+            Direction::Ltr => "studio-asset-captions-2x.png",
+            Direction::Rtl => "studio-asset-captions-2x-rtl.png",
+        };
+        capture_fixture(&mut ui, preview);
+        let standalone = only(
+            &ui,
+            Finder::Label("Ảngström Geometry").and(Finder::Role(SemanticsRole::Button)),
+        );
+        assert!(visual(&ui, standalone).height > 74.0);
+        let mut outlines = ScaleContext::new();
+        for (label, red) in [("Ảngström Geometry", 77), ("ObservatoryTexture", 78)] {
+            let caption = crate::craft_harness::required_text(&ui, label);
+            let row = ui.tree.parent(caption).unwrap();
+            let tile = ui.tree.parent(row).unwrap();
+            let caption_area = content(&ui, row);
+            let marker = Color::from_srgb8(red, 57, 145, 255);
+            set_text_ink(&mut ui, caption, marker);
+            settle(&mut ui);
+            let glyphs: Vec<_> = text_glyphs_with_clip(&ui)
+                .filter_map(|(ink, glyph, clip)| (ink == marker).then_some((glyph, clip)))
+                .collect();
+            assert!(
+                !glyphs.is_empty(),
+                "{direction:?} {label} at {:?} inside {:?}",
+                visual(&ui, caption),
+                visual(&ui, tile)
+            );
+            super::assert_glyph_text(
+                &ui,
+                &glyphs.iter().map(|(glyph, _)| *glyph).collect::<Vec<_>>(),
+                label,
+            );
+            assert!(
+                glyphs.windows(2).any(|pair| pair[0].0.y != pair[1].0.y),
+                "{label} must wrap"
+            );
+            for ((glyph, clip), ch) in glyphs.into_iter().zip(label.chars()) {
+                if ch.is_whitespace() {
+                    continue;
+                }
+                let ink = glyph_outline(&ui, &mut outlines, glyph);
+                for area in [
+                    viewport,
+                    caption_area,
+                    visual(&ui, tile),
+                    clip.expect("tile clip"),
+                ] {
+                    assert!(
+                        contains_ink(area, ink),
+                        "{direction:?} {label}/{ch}: {ink:?} outside {area:?}"
+                    );
+                }
+            }
+        }
+    }
+}
 
 struct InspectorScene;
 
@@ -67,6 +149,10 @@ impl InspectorTargets for InspectorScene {
 fn visual_qa_studio_inspector_zero_overflow_and_visible_controls() {
     const MODEL_TYPES: &str =
         include_str!("../../../../../crates/fret-inspector/tests/fixtures/inspector_model.fret");
+    // Keep the same inspector width in dp when mounting at 2× density.
+    let (width, height) = logical_size();
+    let size = (width * SCALE, height * SCALE);
+    gpu_only! { let raster_size = [(size.0 * SCALE) as u32, (size.1 * SCALE) as u32]; }
     let mut cpu = fret_test::golden::CpuGoldenRenderer::default();
     for theme in ["dark", "light"] {
         let mut store = DataStore::new();
@@ -86,8 +172,9 @@ fn visual_qa_studio_inspector_zero_overflow_and_visible_controls() {
             ]),
         ));
         set_list(&mut store, "rows", []);
-        let mut ui = mount_fixture(
+        let mut ui = configure(mount_registry_fixture(
             "studio",
+            "Fixture",
             format!(
                 r#"@fret(1)
 
@@ -101,18 +188,19 @@ extern readonly rows: List<InspectorRow>
 extern readonly projection: StudioModel
 
 export component Fixture() {{
-    frame(w: 100%, h: 100%, pad: 20px, align_y: .start, bg: $StudioTokens.surface.base)
+    frame(w: 100%, h: 100%, pad: 20dp, align_y: .start, bg: $StudioTokens.surface.base)
         @theme(apply: studio_{theme}) {{
         reflection_inspector &inspector_host(model: selection, rows: rows, studio_model: projection) {{
-            PropertyInspector(model: projection, w: 368px, h: 344px, key: "property-inspector")
+            PropertyInspector(model: projection, w: 368dp, h: 344dp, key: "property-inspector")
         }}
     }}
 }}
 "#,
                 model_types = MODEL_TYPES.strip_prefix("@fret(1)").unwrap(),
             ),
+            size,
             store,
-        );
+        ));
         let inspector = keyed(&ui, "property-inspector");
         let host = ui.mounted().unwrap().named_node("inspector_host").unwrap();
         let mut controller = InspectorController::default();
@@ -125,9 +213,9 @@ export component Fixture() {{
         .unwrap();
         settle(&mut ui);
         let panel = visual(&ui, inspector);
-        assert_eq!(panel.width, 368.0, "{theme}");
+        assert_eq!(panel.width, 368.0 * SCALE, "{theme}");
 
-        gpu_only! { let painted = pixels::capture(&ui); }
+        gpu_only! { let painted = crate::capture_gpu(&ui, raster_size).unwrap(); }
         let cpu_painted = cpu.capture(&ui).unwrap();
         let mut cells = Vec::new();
         let mut pending = vec![inspector];
@@ -252,7 +340,7 @@ export component Fixture() {{
         };
         check_pixels("CPU", &cpu_painted.image, &cpu_blank.image);
         gpu_only! {
-            let blank = pixels::capture(&ui);
+            let blank = crate::capture_gpu(&ui, raster_size).unwrap();
             check_pixels("GPU", &painted.image, &blank.image);
         }
     }

@@ -42,7 +42,7 @@ export component ToggleButton(
         slot {
             Icon(
                 glyph: icon,
-                size: 16px,
+                size: 16dp,
                 color: disabled ? $StudioTokens.text.disabled : checked ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
                 a11y: .decorative,
                 hit: .none,

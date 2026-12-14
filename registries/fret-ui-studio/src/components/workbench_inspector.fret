@@ -118,7 +118,7 @@ component InspectorCheckbox(label: String, value: Bool?, disabled: Bool, reason:
 skin InspectorOptionSkin(high_contrast: Bool) {
     ...StudioSelectionSkin
     border: { width: 0px, color: #0000 }
-    border_start_width: high_contrast ? 4px : $StudioTokens.border.choice_focus_width
+    border_start_width: high_contrast ? 4dp : $StudioTokens.border.choice_focus_width
     when .selected { box_shadow: { inset: true, spread: 2px, color: $StudioTokens.accent.primary } }
     when .active {
         bg: $StudioTokens.surface.hover
