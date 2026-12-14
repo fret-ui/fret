@@ -16,9 +16,9 @@ use fret_data::{
 };
 use fret_host::{
     browser::{
-        AriaId, BrowserCoordinates, BrowserInput, BrowserInputPhase, BrowserKeyDown,
-        BrowserTextEdit, ClipboardEventData, ImeProxySnapshot, dispatch_activated_clipboard,
-        native_clipboard,
+        AriaId, AriaProjection, BrowserCoordinates, BrowserInput, BrowserInputPhase,
+        BrowserKeyDown, BrowserTextEdit, ClipboardEventData, ImeProxySnapshot,
+        dispatch_activated_clipboard, native_clipboard,
     },
     driver_core::mobile_frame,
 };
@@ -36,6 +36,8 @@ pub fn verify_mobile_browser_contracts() {
     native_clipboard_and_activation_dispatch_preserve_editor_revision();
     password_editor_does_not_mirror_or_copy_its_draft();
     aria_is_lazy_merges_textfield_and_keys_recycled_rows_by_business_identity();
+    native_and_browser_share_live_layer_exposure_and_focus_actions();
+    native_and_browser_share_virtual_viewport_membership();
 }
 
 #[test]
@@ -471,7 +473,7 @@ fn aria_is_lazy_merges_textfield_and_keys_recycled_rows_by_business_identity() {
         BrowserKeyDown::Dispatch(_)
     ));
     let key = |name: &'static str| VirtualItemKey::Row(ValueKey::Str(name.into()));
-    let project = |tree: &UiTree, slot, item| {
+    let mut project = |tree: &UiTree, slot, item| {
         browser
             .aria
             .project(tree, root, coordinates, proxy, |candidate| {
@@ -493,13 +495,12 @@ fn aria_is_lazy_merges_textfield_and_keys_recycled_rows_by_business_identity() {
     assert!(!before.nodes.iter().any(|node| node.target.node == editor));
     assert_eq!(before.nodes[0].css_transform(), "translate3d(5px, 8px, 0)");
     let first_target = tree.occupant_id(first).unwrap();
-    let first_id = before
+    let first_node = before
         .nodes
         .iter()
         .find(|node| node.target == first_target)
-        .unwrap()
-        .id
-        .clone();
+        .unwrap();
+    let first_id = first_node.id.clone();
     tree.retire_occupant(first).unwrap();
     let moved = project(&tree, second, "alpha");
     assert_eq!(
@@ -521,7 +522,15 @@ fn aria_is_lazy_merges_textfield_and_keys_recycled_rows_by_business_identity() {
             .id,
         first_id
     );
-    assert!(!browser.aria.focus_from_dom(&mut tree, root, first_target));
+    let mut controls = BaseRuntime::default();
+    let mut store = DataStore::new();
+    assert!(!browser.aria.focus_from_dom(
+        &mut tree,
+        &mut store,
+        &mut controls,
+        root,
+        first_node.action_target
+    ));
     let focus_reconciliation = browser.aria.focus_reconciliation();
     assert!(!focus_reconciliation());
     assert_eq!(
@@ -533,11 +542,420 @@ fn aria_is_lazy_merges_textfield_and_keys_recycled_rows_by_business_identity() {
                     .reconcile_focus(|| panic!("re-entered focus reconciliation"))
                     .is_none()
             );
-            browser.aria.focus_from_dom(&mut tree, root, proxy.unwrap())
+            browser.aria.focus_from_dom(
+                &mut tree,
+                &mut store,
+                &mut controls,
+                root,
+                before.ime_proxy.as_ref().unwrap().action_target,
+            )
         }),
         Some(false)
     );
     assert!(!focus_reconciliation());
+}
+
+#[test]
+fn native_and_browser_share_live_layer_exposure_and_focus_actions() {
+    use fret_a11y::{Accessibility, ActionResult, GraftTarget, accesskit as native};
+    use fret_core::{
+        InputEvent, SeatId,
+        behaviors::{Layer, LayerKind, PortalClip, PortalModal},
+        semantics::SemanticsActions,
+    };
+
+    for automatic in [false, true] {
+        let activation = if automatic { "automatic" } else { "manual" };
+        let source = format!(
+            r#"@fret(1)
+export component Main() {{
+    tabs(default_value: "first", activation: "{activation}") {{
+        row as part strip {{
+            text &first("First", item_key: "first") as part tab
+            text &second("Second", item_key: "second") as part tab
+        }}
+        row(item_key: "first") as part panel
+        row(item_key: "second") as part panel
+    }}
+}}
+"#
+        );
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let mut controls = BaseRuntime::default();
+        let tabs = controls
+            .mount(
+                &mut tree,
+                &mut store,
+                parse_blueprint(&source).unwrap(),
+                "Main",
+                Default::default(),
+            )
+            .unwrap();
+        let first = tabs.named_node("first").unwrap();
+        let second = tabs.named_node("second").unwrap();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
+        tree.append_child(modal, tabs.root()).unwrap();
+        let semantic_child = |tree: &mut UiTree, parent, role, label: &str| {
+            let id = tree
+                .spawn_child(parent, NodeKind::Box, NodeStyle::default())
+                .unwrap();
+            tree.node_mut(id)
+                .unwrap()
+                .set_semantics(Some(SemanticsNode::new(role).with(|sem| {
+                    sem.label = Some(label.into());
+                })))
+                .unwrap();
+            id
+        };
+        let background = semantic_child(&mut tree, root, SemanticsRole::Button, "Background");
+        let anchor = semantic_child(&mut tree, modal, SemanticsRole::Button, "Options");
+        let menu = semantic_child(&mut tree, modal, SemanticsRole::Menu, "Options menu");
+        let item = semantic_child(&mut tree, menu, SemanticsRole::MenuItem, "Inspect");
+        let exiting = semantic_child(&mut tree, modal, SemanticsRole::Group, "Exiting");
+        let exiting_child =
+            semantic_child(&mut tree, exiting, SemanticsRole::Button, "Exiting child");
+        tree.node_mut(modal)
+            .unwrap()
+            .set_semantics(Some(SemanticsNode::new(SemanticsRole::Dialog)))
+            .unwrap();
+        let dialog =
+            Layer::new(modal, LayerKind::Modal).with(|layer| layer.dismiss_on_blur = false);
+        let popup = Layer::new(menu, LayerKind::Menu).with(|layer| {
+            layer.anchor = Some(anchor);
+            layer.dismiss_on_blur = false;
+        });
+        tree.open_layer(root, dialog).unwrap();
+        let host = tree
+            .capture_portal_host(root, modal, PortalClip::Surface, PortalModal::Local)
+            .unwrap();
+        tree.open_portal(host, popup, Some(anchor), None, SeatId::PRIMARY)
+            .unwrap();
+        tree.set_exit_transition(exiting, true);
+        assert!(tree.start_exit(exiting));
+        assert!(tree.is_exiting_snapshot(exiting_child));
+
+        let mut text = test_text();
+        SurfaceFrameInput::new(root, ViewportMetrics::new([480.0, 320.0]), 1.0, 0.0)
+            .layout(&mut tree, &mut text);
+        let coordinates = BrowserCoordinates::default();
+        let mut browser = BrowserInput::default();
+        browser.aria.activate();
+        let project = |browser: &mut BrowserInput, tree: &UiTree| {
+            browser
+                .aria
+                .project(tree, root, coordinates, None, |_| None)
+        };
+        let mut bridge = Accessibility::default();
+        bridge.set_active(true);
+        let mut update = |bridge: &mut Accessibility, tree: &UiTree| {
+            bridge.update(
+                tree,
+                root,
+                &mut text,
+                GraftTarget {
+                    tree_id: native::TreeId::ROOT,
+                    scale: 1.0,
+                },
+            )
+        };
+        let aria_node = |projection: &AriaProjection, node| {
+            projection
+                .nodes
+                .iter()
+                .position(|entry| entry.target.node == node)
+        };
+        let initial = project(&mut browser, &tree);
+        let updates = update(&mut bridge, &tree);
+        for (node, exposed) in [
+            (modal, true),
+            (anchor, true),
+            (menu, true),
+            (item, true),
+            (first, true),
+            (second, true),
+            (background, false),
+            (exiting, false),
+            (exiting_child, false),
+        ] {
+            assert_eq!(
+                aria_node(&initial, node).is_some(),
+                exposed,
+                "ARIA exposure for {node:?}"
+            );
+            assert_eq!(
+                bridge.published_id(node).is_some(),
+                exposed,
+                "AccessKit exposure for {node:?}"
+            );
+        }
+        let aria_modal = &initial.nodes[aria_node(&initial, modal).unwrap()];
+        assert!(aria_modal.semantics.flags.contains(SemanticsFlags::MODAL));
+        assert!(aria_modal.surface_modal);
+        let native_modal = bridge.published_id(modal).unwrap();
+        assert!(
+            updates
+                .iter()
+                .flat_map(|update| &update.nodes)
+                .any(|(id, node)| *id == native_modal && node.is_modal())
+        );
+        let aria_menu = &initial.nodes[aria_node(&initial, menu).unwrap()];
+        assert_eq!(aria_menu.action_target.opening(), tree.opening_id(menu));
+        assert_eq!(
+            initial.nodes[aria_node(&initial, item).unwrap()]
+                .parent
+                .as_ref(),
+            Some(&aria_menu.id)
+        );
+
+        assert!(tree.close_layer(menu));
+        assert!(tree.set_focus_in(root, first));
+        let published_second = &initial.nodes[aria_node(&initial, second).unwrap()];
+        let old_target = published_second.action_target;
+        let native_second = bridge.published_id(second).unwrap();
+        let focus_request = |id| native::ActionRequest {
+            action: native::Action::Focus,
+            target_node: id,
+            target_tree: native::TreeId::ROOT,
+            data: None,
+        };
+        let native_focus = |bridge: &Accessibility,
+                            tree: &mut UiTree,
+                            store: &mut DataStore,
+                            controls: &mut BaseRuntime,
+                            id| {
+            let ActionResult::Widget(request) = bridge.action(tree, focus_request(id)) else {
+                panic!("expected a Tabs focus continuation");
+            };
+            assert_eq!(request.action, SemanticsActions::FOCUS);
+            assert!(
+                controls
+                    .dispatch_semantic_detailed(tree, store, root, SeatId::PRIMARY, request)
+                    .handled
+            );
+        };
+        let selected =
+            |tree: &UiTree, node| tree.semantic_flags(node).contains(SemanticsFlags::SELECTED);
+        native_focus(&bridge, &mut tree, &mut store, &mut controls, native_second);
+        assert_eq!(tree.focused(), Some(second));
+        assert_eq!(selected(&tree, second), automatic);
+        native_focus(
+            &bridge,
+            &mut tree,
+            &mut store,
+            &mut controls,
+            bridge.published_id(first).unwrap(),
+        );
+        assert!(selected(&tree, first));
+
+        let _ = tree.dispatch(root, InputEvent::WindowFocus(false), Default::default());
+        assert_eq!(tree.focused(), Some(first));
+        assert_eq!(project(&mut browser, &tree).focus, None);
+        assert_eq!(
+            update(&mut bridge, &tree).last().unwrap().focus,
+            native::NodeId(0)
+        );
+        assert!(!browser.aria.focus_from_dom(
+            &mut tree,
+            &mut store,
+            &mut controls,
+            root,
+            old_target
+        ));
+        assert_eq!(
+            bridge.action(&mut tree, focus_request(native_second)),
+            ActionResult::Ignored
+        );
+        assert_eq!(tree.focused(), Some(first));
+
+        let _ = tree.dispatch(root, InputEvent::WindowFocus(true), Default::default());
+        assert!(tree.close_layer(modal));
+        tree.open_layer(root, dialog).unwrap();
+        assert!(tree.set_focus_in(root, first));
+        let reopened = project(&mut browser, &tree);
+        let current = &reopened.nodes[aria_node(&reopened, second).unwrap()];
+        assert_eq!(old_target.occupant(), current.target);
+        assert_ne!(old_target.opening(), current.action_target.opening());
+        assert!(!browser.aria.focus_from_dom(
+            &mut tree,
+            &mut store,
+            &mut controls,
+            root,
+            old_target
+        ));
+        assert_eq!(
+            bridge.action(&mut tree, focus_request(native_second)),
+            ActionResult::Ignored
+        );
+        assert_eq!(tree.focused(), Some(first));
+
+        assert!(browser.aria.focus_from_dom(
+            &mut tree,
+            &mut store,
+            &mut controls,
+            root,
+            current.action_target
+        ));
+        assert_eq!(tree.focused(), Some(second));
+        assert_eq!(selected(&tree, second), automatic);
+        assert_eq!(project(&mut browser, &tree).focus, Some(current.id.clone()));
+        let latest = update(&mut bridge, &tree);
+        let id = bridge.published_id(second).unwrap();
+        assert_ne!(id, native_second);
+        assert_eq!(latest.last().unwrap().focus, id);
+    }
+}
+
+#[test]
+fn native_and_browser_share_virtual_viewport_membership() {
+    use fret_a11y::{
+        Accessibility, ActionResult, GraftTarget, VirtualItem, VirtualViewport, accesskit as native,
+    };
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let spawn = |tree: &mut UiTree, parent, role, label: &str| {
+        let id = tree
+            .spawn_child(
+                parent,
+                NodeKind::Box,
+                NodeStyle::default().with(|style| {
+                    style.focus_mode = FocusMode::All;
+                }),
+            )
+            .unwrap();
+        tree.node_mut(id)
+            .unwrap()
+            .set_semantics(Some(SemanticsNode::new(role).with(|sem| {
+                sem.label = Some(label.into());
+            })))
+            .unwrap();
+        id
+    };
+    let viewport = spawn(&mut tree, root, SemanticsRole::ListBox, "Collection");
+    let fixed = spawn(&mut tree, viewport, SemanticsRole::Button, "Fixed control");
+    let first = spawn(&mut tree, viewport, SemanticsRole::Option, "First row");
+    let last_branch = spawn(&mut tree, viewport, SemanticsRole::Group, "Last group");
+    let last = spawn(&mut tree, last_branch, SemanticsRole::Option, "Last row");
+    let mut text = test_text();
+    SurfaceFrameInput::new(root, ViewportMetrics::new([480.0, 320.0]), 1.0, 0.0)
+        .layout(&mut tree, &mut text);
+    let mut browser = BrowserInput::default();
+    browser.aria.activate();
+    let mut bridge = Accessibility::default();
+    bridge.set_active(true);
+    let mut controls = BaseRuntime::default();
+    let mut store = DataStore::new();
+    let fixed_nodes = [fixed];
+    let window = |index| VirtualViewport {
+        container: viewport,
+        total_count: 60,
+        visible: index..index + 1,
+        fixed_nodes: &fixed_nodes,
+        a11y_focused_item: None,
+    };
+    let item = |index: usize| {
+        let node = match index {
+            0 => first,
+            59 => last,
+            _ => return None,
+        };
+        Some(VirtualItem {
+            key: index.to_string().into(),
+            node: Some(node),
+        })
+    };
+    let mut previous = None;
+    for index in [0, 59] {
+        browser
+            .aria
+            .set_virtual_viewport(&tree, window(index), item);
+        bridge.set_virtual_viewport(&tree, window(index), item);
+        if let Some((target, id)) = previous {
+            assert!(!browser.aria.focus_from_dom(
+                &mut tree,
+                &mut store,
+                &mut controls,
+                root,
+                target
+            ));
+            assert_eq!(
+                bridge.action(
+                    &mut tree,
+                    native::ActionRequest {
+                        action: native::Action::Focus,
+                        target_node: id,
+                        target_tree: native::TreeId::ROOT,
+                        data: None,
+                    }
+                ),
+                ActionResult::Ignored
+            );
+            assert_eq!(tree.focused(), None);
+        }
+        let projected =
+            browser
+                .aria
+                .project(&tree, root, BrowserCoordinates::default(), None, |node| {
+                    let index = if node == first {
+                        0
+                    } else if node == last {
+                        59
+                    } else {
+                        return None;
+                    };
+                    Some((viewport, VirtualItemKey::Row(ValueKey::I64(index))))
+                });
+        let _ = bridge.update(
+            &tree,
+            root,
+            &mut text,
+            GraftTarget {
+                tree_id: native::TreeId::ROOT,
+                scale: 1.0,
+            },
+        );
+        for (node, exposed) in [
+            (fixed, true),
+            (first, index == 0),
+            (last_branch, index == 59),
+            (last, index == 59),
+        ] {
+            assert_eq!(
+                projected
+                    .nodes
+                    .iter()
+                    .any(|entry| entry.target.node == node),
+                exposed,
+                "browser exposure for {node:?}"
+            );
+            assert_eq!(
+                bridge.published_id(node).is_some(),
+                exposed,
+                "native exposure for {node:?}"
+            );
+        }
+        let visible = if index == 0 { first } else { last };
+        let row = projected
+            .nodes
+            .iter()
+            .find(|row| row.target.node == visible)
+            .unwrap();
+        assert!(matches!(row.id, AriaId::VirtualItem { .. }));
+        previous = Some((row.action_target, bridge.published_id(visible).unwrap()));
+    }
+    browser.aria.clear_virtual_viewport(viewport);
+    let ordinary = browser
+        .aria
+        .project(&tree, root, BrowserCoordinates::default(), None, |_| None);
+    assert!(
+        ordinary
+            .nodes
+            .iter()
+            .any(|entry| entry.target.node == first)
+    );
+    assert!(ordinary.nodes.iter().any(|entry| entry.target.node == last));
 }
 
 fn mapping(size: [f32; 2], scale: f32) -> SurfaceMapping {

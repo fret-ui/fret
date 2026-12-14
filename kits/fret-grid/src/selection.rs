@@ -24,7 +24,7 @@ pub(super) struct GridSelection {
     pub(super) revision: u64,
     active: HashMap<SeatId, ActiveItem>,
     marquees: HashSet<SeatId>,
-    device_presses: HashMap<(InputDeviceId, PointerId), OccupantId>,
+    device_presses: HashMap<(InputDeviceId, PointerId), (OccupantId, Modifiers)>,
     intended: bool,
     bound: bool,
     mounted: bool,
@@ -664,15 +664,15 @@ impl Grid {
             let Some(node) = tree.input_activation() else {
                 return false;
             };
-            let Some(pressed) =
-                captured.filter(|pressed| pressed.node == node && pressed.is_live_in(tree))
+            let Some((pressed, modifiers)) =
+                captured.filter(|(pressed, _)| pressed.node == node && pressed.is_live_in(tree))
             else {
                 return false;
             };
             let Some(key) = self.resident_item(tree, pressed.node).cloned() else {
                 return false;
             };
-            let op = self.activation_op(tree.input_modifiers());
+            let op = self.activation_op(modifiers);
             if !self.select_for_seat(Some(tree), seat, &key, op, None) {
                 return false;
             }
@@ -694,12 +694,19 @@ impl Grid {
                     .target
                     .and_then(|node| self.item_at_node(tree, parent, node))
                 {
+                    let modifiers = tree
+                        .pointer_press_modifiers_for_device(device, *id)
+                        .unwrap_or_else(|| {
+                            tree.input_modifiers_for_seat(tree.interaction_root(parent), seat)
+                        });
                     if device == InputDeviceId::DEFAULT {
-                        self.slots.selection_presses.insert(*id, occupant);
+                        self.slots
+                            .selection_presses
+                            .insert(*id, (occupant, modifiers));
                     } else {
                         self.selection
                             .device_presses
-                            .insert((device, *id), occupant);
+                            .insert((device, *id), (occupant, modifiers));
                     }
                 }
                 return false;
@@ -867,7 +874,7 @@ impl Grid {
             } if tree.input_control_key() == Some(parent) => {
                 self.cancel_focus(seat);
                 let modifiers = if *device == ActiveInputDevice::Keyboard {
-                    tree.input_modifiers()
+                    tree.input_modifiers_for_seat(tree.interaction_root(parent), seat)
                 } else {
                     Modifiers::default()
                 };
@@ -1289,7 +1296,7 @@ impl Grid {
         &mut self,
         device: InputDeviceId,
         pointer: PointerId,
-    ) -> Option<OccupantId> {
+    ) -> Option<(OccupantId, Modifiers)> {
         if device == InputDeviceId::DEFAULT {
             self.slots.selection_presses.remove(&pointer)
         } else {

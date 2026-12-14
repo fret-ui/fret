@@ -258,9 +258,7 @@ impl UiTree {
         self.is_available(root)
             && self.window_has_focus(root)
             && !self
-                .input
-                .captures
-                .iter()
+                .captures()
                 .any(|capture| (capture.surface, capture.seat.seat) == (root, seat))
             && !self
                 .active_transfer_drags()
@@ -326,9 +324,11 @@ impl UiTree {
         event: InputEvent,
         path: &mut InputPath,
         hit_filter: Option<&HitFilter<'_>>,
+        device: super::InputDeviceId,
     ) -> InputResponse {
         self.register_surface_scope(root);
-        let (verdict, response) = self.route_keyboard::<TRACE>(root, event, path, hit_filter);
+        let (verdict, response) =
+            self.route_keyboard::<TRACE>(root, event, path, hit_filter, device);
         if TRACE && let Some(control) = self.input.control_key {
             self.trace_handler(control);
         }
@@ -359,6 +359,7 @@ impl UiTree {
         event: InputEvent,
         path: &mut InputPath,
         hit_filter: Option<&HitFilter<'_>>,
+        keyboard: super::InputDeviceId,
     ) -> (RoutingVerdict, InputResponse) {
         use InputEvent::*;
         use KeyCode::{Arrow, Enter, Escape, Modifier, Space, Tab};
@@ -460,9 +461,8 @@ impl UiTree {
         }
         if let KeyDown { stroke, .. } | KeyUp { stroke } = &event
             && !stroke.key.is_gamepad()
-            && seat == SeatId::PRIMARY
         {
-            self.set_input_modifiers(stroke.modifiers);
+            self.record_input_modifiers(Some(root), seat, keyboard, stroke.modifiers);
         }
         let released_space = match &event {
             KeyUp { stroke } => self.release_control_space(root, seat, stroke),

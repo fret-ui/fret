@@ -63,33 +63,22 @@ impl Collection {
 }
 
 impl BaseRuntime {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Matches the runtime activation call"
-    )]
     pub(in crate::runtime) fn activate_collection(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        surface: NodeId,
         id: ControlId,
-        target: NodeId,
-        seat: SeatId,
-        source: ChangeSource,
+        origin: EditOrigin,
         semantic: bool,
+        modifiers: Modifiers,
     ) -> crate::SemanticDispatch {
         let mut consumed_activate = false;
         let edit_key = self.activate_collection_inner(
             tree,
             store,
             id,
-            EditOrigin {
-                target,
-                surface,
-                seat,
-                source,
-            },
-            semantic,
+            origin,
+            (semantic, modifiers),
             &mut consumed_activate,
         );
         crate::SemanticDispatch {
@@ -105,7 +94,7 @@ impl BaseRuntime {
         store: &mut DataStore,
         id: ControlId,
         origin: EditOrigin,
-        semantic: bool,
+        (semantic, modifiers): (bool, Modifiers),
         consumed_activate: &mut bool,
     ) -> Option<EditKey> {
         let EditOrigin {
@@ -187,7 +176,7 @@ impl BaseRuntime {
             _ => return None,
         };
         let choice = if (!semantic || source != ChangeSource::Programmatic)
-            && tree.input_modifiers().shift
+            && modifiers.shift
             && collection.range_selection()
         {
             OptionChoice::Extend {
@@ -273,15 +262,19 @@ impl BaseRuntime {
             return false;
         }
         self.resume_collection_hover(id);
+        let modifiers = input.modifiers();
         let result = self.activate_collection(
             input.tree,
             input.store,
-            input.surface,
             id,
-            trigger,
-            seat,
-            source,
+            EditOrigin {
+                target: trigger,
+                surface: input.surface,
+                seat,
+                source,
+            },
             false,
+            modifiers,
         );
         if result.handled && lease.transfer_popup_press(input.tree, content, false) {
             let collection = self.collection_mut(id).expect("select exists");
@@ -384,18 +377,22 @@ impl BaseRuntime {
         };
         if release {
             let source = input.source();
+            let modifiers = input.modifiers();
             let _ = input
                 .tree
                 .emit_cue(option, CueTrigger::Click, source, seat, point);
             self.activate_collection(
                 input.tree,
                 input.store,
-                input.surface,
                 id,
-                option,
-                seat,
-                source,
+                EditOrigin {
+                    target: option,
+                    surface: input.surface,
+                    seat,
+                    source,
+                },
                 true,
+                modifiers,
             );
         } else {
             self.highlight(input.tree, input.surface, id, index, seat, false);
@@ -409,9 +406,7 @@ impl BaseRuntime {
         id: ControlId,
         point: [f32; 2],
     ) -> Option<(NodeId, usize)> {
-        let hit = input
-            .tree
-            .hit_test_with(input.surface, point, input.hit_filter)?;
+        let hit = input.hit_at(point)?;
         let (owner, option) = self.target(input.tree, hit)?;
         let collection = self.collection(id)?;
         let index = *collection.row_nodes.get(&option)?;
@@ -600,8 +595,7 @@ impl BaseRuntime {
                 .pointer_hovers_for_device(input.pointer_device, pointer, target)
                 || resumed_hover
                     && input
-                        .tree
-                        .hit_test_with(input.surface, point, input.hit_filter)
+                        .hit_at(point)
                         .and_then(|hit| self.target(input.tree, hit))
                         == Some((id, target)))
                 && (!collection.popup() || collection.open.presented)

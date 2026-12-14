@@ -19,6 +19,7 @@ mod focus_scroll;
 mod gesture_arena;
 mod glyph_rasterization;
 mod input;
+mod interaction_lifecycle;
 mod keymap;
 mod layer_ancestry;
 mod layout;

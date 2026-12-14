@@ -15,24 +15,33 @@ impl BaseRuntime {
     pub(in crate::runtime) fn route_menu_entry_key(
         &mut self,
         tree: &mut UiTree,
-        surface: NodeId,
-        seat: SeatId,
+        context: fret_core::input::InputContext<'_>,
         event: &InputEvent,
     ) -> Option<fret_core::input::InputResponse> {
+        let fret_core::input::InputContext {
+            surface,
+            seat,
+            device,
+            ..
+        } = context;
         let key = (surface, seat);
+        let alt_key = (surface, seat, device);
         let focus = tree.focused_for_seat(seat);
         if matches!(event, InputEvent::WindowFocus(false)) {
             self.menu_alt_presses
-                .retain(|(root, _), _| *root != surface);
+                .retain(|(root, _, _), _| *root != surface);
             self.menu_key_entries
                 .retain(|(root, _), _| *root != surface);
+        }
+        if !tree.window_has_focus(surface) {
+            return None;
         }
         let enter = match event {
             InputEvent::KeyDown {
                 stroke,
                 repeat: false,
             } => {
-                self.menu_alt_presses.remove(&key);
+                self.menu_alt_presses.remove(&alt_key);
                 let modifiers = stroke.modifiers;
                 if stroke.key == KeyCode::Escape && !modifiers.shortcut() && !modifiers.shift {
                     let entry = self.menu_key_entries.get(&key)?;
@@ -55,7 +64,7 @@ impl BaseRuntime {
                     } else {
                         tree.clear_focus_for_seat(seat);
                     }
-                    return Some(menu_key_response(tree, seat));
+                    return Some(menu_key_response(tree, context, modifiers));
                 }
                 if stroke.key == KeyCode::Modifier
                     && modifiers.alt
@@ -63,23 +72,31 @@ impl BaseRuntime {
                     && !modifiers.shift
                     && !modifiers.meta
                 {
-                    self.menu_alt_presses.insert(key, tree.seat_stamp(seat));
+                    self.menu_alt_presses.insert(alt_key, tree.seat_stamp(seat));
                 }
-                stroke.key == KeyCode::Function(10) && !modifiers.shortcut() && !modifiers.shift
+                stroke.key == KeyCode::Function(10)
+                    && !modifiers.shortcut()
+                    && !modifiers.shift
+                    && !tree.keymap_precedes_default(context, stroke)
             }
-            InputEvent::KeyUp { stroke } if stroke.key == KeyCode::Modifier => self
-                .menu_alt_presses
-                .remove(&key)
-                .is_some_and(|stamp| tree.is_seat_stamp_live(stamp)),
+            InputEvent::KeyUp { stroke }
+                if stroke.key == KeyCode::Modifier && !stroke.modifiers.alt =>
+            {
+                self.menu_alt_presses
+                    .remove(&alt_key)
+                    .is_some_and(|stamp| tree.is_seat_stamp_live(stamp))
+            }
             _ => false,
         };
         if !enter
-            || !tree.window_has_focus(surface)
             || tree.input_route_policy_for_seat(surface, seat, focus.unwrap_or(surface))
                 == fret_core::InputRoutePolicy::EngineOnly
         {
             return None;
         }
+        let (InputEvent::KeyDown { stroke, .. } | InputEvent::KeyUp { stroke }) = event else {
+            return None;
+        };
         let current_bar = focus
             .and_then(|node| self.target(tree, node))
             .and_then(|(id, _)| self.menu_bar_for(tree, id));
@@ -96,7 +113,7 @@ impl BaseRuntime {
         candidates.sort_unstable_by_key(|&id| (current_bar != Some(id), id));
         for bar in candidates {
             if current_bar == Some(bar) {
-                return Some(menu_key_response(tree, seat));
+                return Some(menu_key_response(tree, context, stroke.modifiers));
             }
             if let Some(target) = self.menu_items(bar).into_iter().find(|&node| {
                 self.menu_trigger_owner(tree, node)
@@ -112,7 +129,7 @@ impl BaseRuntime {
                         opener: focus.and_then(|node| tree.occupant_id(node)),
                     },
                 );
-                return Some(menu_key_response(tree, seat));
+                return Some(menu_key_response(tree, context, stroke.modifiers));
             }
         }
         None
@@ -305,10 +322,7 @@ impl BaseRuntime {
                     && armed
                     && let Some((opened, generation)) = press.panel
                     && self.floating.opening(input.tree, generation.root().node) == Some(generation)
-                    && let Some(hit) =
-                        input
-                            .tree
-                            .hit_test_with(input.surface, point, input.hit_filter)
+                    && let Some(hit) = input.hit_at(point)
                     && let Some((panel, item)) = self.current_menu_item(input.tree, hit)
                     && release_allows_target(input.tree, point, item, input.hit_filter)
                     && self.top_menu(input.tree, panel) == Some(opened)
@@ -523,11 +537,17 @@ pub(super) struct MenuTarget {
     pub(super) point: Option<[f32; 2]>,
 }
 
-fn menu_key_response(tree: &UiTree, seat: SeatId) -> fret_core::input::InputResponse {
+fn menu_key_response(
+    tree: &mut UiTree,
+    context: fret_core::input::InputContext<'_>,
+    modifiers: fret_core::Modifiers,
+) -> fret_core::input::InputResponse {
+    tree.accept_keyboard_input(context, modifiers);
     fret_core::input::InputResponse {
         consumed: true,
-        target: tree.focused_for_seat(seat),
-        seat,
+        target: tree.focused_for_seat(context.seat),
+        seat: context.seat,
+        pointer_device: context.device,
         verdict: fret_core::input::InputRoutingVerdict::ControlDefault,
         ..Default::default()
     }

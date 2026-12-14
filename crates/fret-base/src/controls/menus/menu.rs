@@ -510,7 +510,7 @@ impl BaseRuntime {
             menu.hover_leave = None;
             menu.branch_hovers.clear();
             if let Some(hold) = menu.context_hold.take() {
-                hold.consume_capture(tree);
+                hold.cancel(tree);
             }
             self.timed.remove(&id);
         }
@@ -535,7 +535,7 @@ impl BaseRuntime {
                 menu.branch_hovers.clear();
                 if menu.context_hold.is_none() || was_open {
                     if let Some(hold) = menu.context_hold.take() {
-                        hold.consume_capture(tree);
+                        hold.cancel(tree);
                     }
                     self.timed.remove(&id);
                 }
@@ -898,7 +898,7 @@ impl BaseRuntime {
             session.release(tree, root);
         }
         if let Some(hold) = menu.context_hold.take() {
-            hold.consume_capture(tree);
+            hold.cancel(tree);
         }
         self.menu_bar_presses.retain(|_, press| {
             if press.bar != Some(id)

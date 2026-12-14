@@ -1191,7 +1191,7 @@ impl UiTree {
                     seat,
                     address,
                     address.node,
-                    |tree, node| !allowed(tree, node),
+                    |tree, node| tree.is_within(node, address.node) || !allowed(tree, node),
                 );
             } else if let Some((surface, scope)) = active {
                 self.focus_layer(surface, scope, seat, &allowed);
@@ -1238,7 +1238,9 @@ impl UiTree {
                     !tree.is_within(node, root)
                 });
             } else {
-                self.restore_focus(surface, seat, node, root, |_, _| false);
+                self.restore_focus(surface, seat, node, root, |tree, id| {
+                    tree.is_within(id, root)
+                });
             }
         }
     }
@@ -2456,7 +2458,9 @@ impl UiTree {
                 .take_while(|id| reset.contains(id))
                 .last()
                 .unwrap_or(id);
-            self.restore_focus(surface, seat, id, unavailable, |_, id| reset.contains(&id));
+            self.restore_focus(surface, seat, id, unavailable, |tree, node| {
+                reset.contains(&node) || tree.is_within(node, unavailable)
+            });
         }
     }
 }

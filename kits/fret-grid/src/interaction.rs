@@ -11,9 +11,10 @@ use std::{
 
 use fret_base::{NodePool, NodeSlotToken, VirtualFocus, VirtualFocusRequest};
 use fret_core::{
-    DragEffect, DragPreview, DragPreviewContent, FocusMode, ItemEligibility, NavDirection,
-    NodeEligibility, NodeId, NodeKind, NodeStyle, OccupantId, PointerFilter, PointerId,
-    PseudoState, SeatId, SpringLoad, SpringLoadEvent, TreeError, TreeId, UiAction, UiTree,
+    DragEffect, DragPreview, DragPreviewContent, FocusMode, ItemEligibility, Modifiers,
+    NavDirection, NodeEligibility, NodeId, NodeKind, NodeStyle, OccupantId, PointerFilter,
+    PointerId, PseudoState, SeatId, SpringLoad, SpringLoadEvent, TreeError, TreeId, UiAction,
+    UiTree,
     behaviors::{Interaction, SelectionMode},
     input::{ControlKeys, DragKindId, DragPayload, DragSession, DropTarget, DropZone, DropZones},
     layout::{EdgeInsets, Length, Position},
@@ -40,7 +41,7 @@ pub(crate) struct Slots {
     rows: HashMap<usize, NodeId>,
     targets: HashMap<NodeId, ResidentSlot>,
     pub(super) cached_eligibility: HashMap<RowKey, (u64, ItemEligibility, bool)>,
-    pub(super) selection_presses: HashMap<PointerId, OccupantId>,
+    pub(super) selection_presses: HashMap<PointerId, (OccupantId, Modifiers)>,
     drag_mapper: Option<DragPayloadMapper>,
     group_payload: Option<CachedGroupPayload>,
     payloads: HashMap<NodeId, Option<DragPayload>>,

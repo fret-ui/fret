@@ -45,6 +45,21 @@ pub(crate) struct PointerLease {
 }
 
 impl PointerLease {
+    /// Observes the initiating press of an arena candidate without acquiring a capture token.
+    pub(crate) fn observe_press(tree: &UiTree, gesture: GestureId, target: NodeId) -> Option<Self> {
+        let sequence = tree.gesture_arena().sequence(gesture)?;
+        let lease = Self {
+            surface: sequence.surface,
+            seat_stamp: tree.seat_stamp(sequence.seat),
+            contact: (sequence.key.device, sequence.key.pointer),
+            button: sequence.key.button,
+            owner: tree.occupant_id(target)?,
+            capture_token: None,
+            gesture: Some(gesture),
+        };
+        (lease.is_pointer_live(tree) && lease.has_capture(tree)).then_some(lease)
+    }
+
     pub(crate) fn new(tree: &UiTree, input: PointerRoute<'_>, owner: NodeId) -> Option<Self> {
         Self::new_with_button(tree, input, owner, PointerButton::Primary)
     }
@@ -318,8 +333,12 @@ impl PointerLease {
         else {
             return false;
         };
-        self.capture_token = tree.lease_pointer_press(self.device(), capture);
-        self.capture_token.is_some()
+        if let Some(token) = tree.lease_pointer_press(self.device(), capture) {
+            self.capture_token = Some(token);
+            true
+        } else {
+            false
+        }
     }
 
     /// A pending gesture borrows the press capture. Only a capture claimed by this lease can release it.

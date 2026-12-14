@@ -1040,10 +1040,22 @@ impl UiTree {
         }
     }
 
-    pub(super) fn refresh_drag_effect(&mut self) {
-        let modifiers = self.input_modifiers();
+    pub(super) fn refresh_drag_effect(&mut self, surface: Option<NodeId>, seat: SeatId) {
         let ids = self.transfer_ids();
         for id in ids {
+            let Some(root) = self
+                .input
+                .arena
+                .transfer(id)
+                .filter(|transfer| {
+                    transfer.session.seat == seat
+                        && surface.is_none_or(|root| root == transfer.session.origin.root)
+                })
+                .map(|transfer| transfer.session.origin.root)
+            else {
+                continue;
+            };
+            let modifiers = self.input_modifiers_for_seat(root, seat);
             if let Some(transfer) = self.input.arena.transfer_mut(id) {
                 transfer.session.set_modifiers(modifiers);
             }
@@ -1949,7 +1961,7 @@ impl UiTree {
             default_effect: config.payload.effect,
             payload: config.payload.clone(),
             effect_override: None,
-            modifiers: self.input_modifiers(),
+            modifiers: self.input_modifiers_for_seat(root, sequence.seat),
             preview,
             subtree,
             origin: self.surface_origin(root),

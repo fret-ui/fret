@@ -1102,6 +1102,70 @@ fn modifiers_and_host_override_keep_ordered_handles_on_drop_and_end() {
 }
 
 #[test]
+fn moving_a_keyboard_to_another_seat_refreshes_a_mouse_drag_before_drop() {
+    use fret_core::{DragEffect, Modifiers};
+
+    let (mut tree, root, source, target) = fixture();
+    let mouse = InputDeviceId(41);
+    let keyboard = InputDeviceId(42);
+    let seat = SeatId(2);
+    let button = PointerButton::Primary;
+    let send = |tree: &mut UiTree, device, event| {
+        tree.dispatch_with_pointer_options(
+            root,
+            event,
+            Default::default(),
+            PointerDispatchOptions {
+                device: Some(device),
+                ..Default::default()
+            },
+        )
+    };
+    send(
+        &mut tree,
+        mouse,
+        PointerPhase::Down(button).at(PointerId::Mouse, [5.0; 2]),
+    );
+    let point = [75.0, 35.0];
+    send(
+        &mut tree,
+        mouse,
+        PointerPhase::Move([70.0, 30.0]).at(PointerId::Mouse, point),
+    );
+    let effect = |tree: &UiTree| tree.drag_session().unwrap().payload().effect;
+    assert_eq!(effect(&tree), DragEffect::Move);
+    send(
+        &mut tree,
+        keyboard,
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(
+                KeyCode::Modifier,
+                Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            ),
+            repeat: false,
+        },
+    );
+    assert_eq!(effect(&tree), DragEffect::Copy);
+    tree.set_pointer_device_seat(keyboard, seat);
+    assert_eq!(effect(&tree), DragEffect::Move);
+    assert!(
+        send(
+            &mut tree,
+            mouse,
+            PointerPhase::Up(button).at(PointerId::Mouse, point)
+        )
+        .consumed
+    );
+    assert!(matches!(tree.pending_actions(), [
+        UiAction::DragDrop { target: hit, payload: dropped, .. },
+        UiAction::DragEnd { source: from, payload: ended, .. },
+    ] if *hit == target && *from == source && dropped == ended && dropped.effect == DragEffect::Move));
+}
+
+#[test]
 fn cross_surface_transfer_keeps_modifiers_until_explicitly_updated() {
     use fret_core::{DragEffect, Modifiers};
 

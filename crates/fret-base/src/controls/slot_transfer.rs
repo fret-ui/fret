@@ -650,8 +650,7 @@ impl SlotTransfer {
                     return false;
                 }
                 let hovered = input
-                    .tree
-                    .hit_test_with(surface, *point, input.hit_filter)
+                    .hit_at(*point)
                     .and_then(|node| {
                         Self::find_slot_ancestor(input.tree, &runtime.controls[id], node)
                     })
@@ -675,8 +674,7 @@ impl SlotTransfer {
                     return false;
                 };
                 let dest = input
-                    .tree
-                    .hit_test_with(surface, *point, input.hit_filter)
+                    .hit_at(*point)
                     .or(input.target)
                     .and_then(|node| {
                         Self::find_slot_ancestor(input.tree, &runtime.controls[id], node)

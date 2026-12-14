@@ -72,9 +72,7 @@ impl TreeView {
                 .visual_bounds(parts.item)
                 .and_then(|bounds| bounds.intersection(viewport))
                 && let Some((entry, sample)) = pointer_segment_crossing(bounds, from, point)
-                && let Some(hit) = input
-                    .tree
-                    .hit_test_with(input.surface, sample, input.hit_filter)
+                && let Some(hit) = input.hit_at(sample)
                 && within(input.tree, hit, parts.item)
                 && let Some(target) =
                     self.toggle_target(input.tree, input.surface, swipe.lease.seat(), key)

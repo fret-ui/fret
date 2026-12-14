@@ -9,8 +9,8 @@ use fret_core::{
     SeatStamp, UiTree,
     behaviors::Interaction,
     input::{
-        ControlKeys, GamepadAxis, KeyCode, NavDirection, PhysicalKey, PhysicalSequenceId,
-        PointerButton, PointerSequenceKey,
+        ControlKeys, GamepadAxis, InputContext, KeyCode, NavDirection, PhysicalKey,
+        PhysicalSequenceId, PointerButton, PointerSequenceKey,
     },
     semantics::SemanticsRole as R,
 };
@@ -279,10 +279,16 @@ impl InputCapture {
         runtime: &mut BaseRuntime,
         tree: &mut UiTree,
         store: &mut DataStore,
-        surface: NodeId,
+        context: InputContext<'_>,
         event: &InputEvent,
-        (pointer_device, sequence): (InputDeviceId, Option<PointerSequenceKey>),
+        sequence: Option<PointerSequenceKey>,
     ) -> Option<InputResponse> {
+        let InputContext {
+            surface,
+            seat,
+            device: pointer_device,
+            ..
+        } = context;
         if runtime.armed_captures.is_empty() && runtime.captured_presses.is_empty() {
             return None;
         }
@@ -306,7 +312,6 @@ impl InputCapture {
             return None;
         }
 
-        let seat = tree.seat_for_input(event, pointer_device);
         let seat_stamp = tree.seat_stamp(seat);
         if let InputEvent::PointerCancel { id } = event {
             runtime.captured_presses.retain(|press| {
@@ -370,7 +375,7 @@ impl InputCapture {
         }
 
         if let InputEvent::PointerDown { point, .. } = event {
-            let hit = tree.hit_test(surface, *point).unwrap_or(surface);
+            let hit = context.hit_at(tree, *point).unwrap_or(surface);
             if tree.input_route_policy_for_seat(surface, seat, hit) == InputRoutePolicy::EngineOnly
             {
                 return None;

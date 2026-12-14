@@ -1337,7 +1337,8 @@ impl UiTree {
         (scope.active && !self.layers().is_placement_hidden(root)).then_some(scope.policy)
     }
 
-    pub(crate) fn active_modal(&self, surface: NodeId) -> Option<Layer> {
+    /// Returns the active surface-wide modal, independent of mount-local modals.
+    pub fn active_modal(&self, surface: NodeId) -> Option<Layer> {
         self.blocking_layer(surface, None, &[], |layer, _| {
             layer.kind == LayerKind::Modal
         })

@@ -565,7 +565,7 @@ pub struct BaseRuntime {
     radial_triggers: FxHashMap<(SeatId, fret_core::input::GamepadAxis), menus::RadialTriggerPress>,
     picked_transfers: FxHashSet<ControlId>,
     menu_key_entries: FxHashMap<(NodeId, SeatId), menus::MenuKeyEntry>,
-    menu_alt_presses: FxHashMap<(NodeId, SeatId), fret_core::SeatStamp>,
+    menu_alt_presses: FxHashMap<(NodeId, SeatId, InputDeviceId), fret_core::SeatStamp>,
     armed_captures: FxHashMap<(NodeId, SeatId), ControlId>,
     captured_presses: SmallVec<[input_capture::CapturedPress; 4]>,
     menu_bar_presses: FxHashMap<(NodeId, PointerContact), menus::MenuBarPress>,

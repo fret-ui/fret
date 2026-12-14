@@ -60,7 +60,11 @@ pub fn dispatch_input(
         InputEvent::WindowFocus(false) => active_touches.clear(),
         _ => {}
     }
-    let before = controls.capture_input_with_sequence(tree, event, origin, pointer);
+    let before = if let Some(scroll) = scroll {
+        controls.capture_input_for_device(tree, event, origin, scroll.sample.source.device)
+    } else {
+        controls.capture_input_with_sequence(tree, event, origin, pointer)
+    };
     let mut response = if let Some(scroll) = scroll {
         let mut handled = false;
         let handle = |tree: &mut fret_core::UiTree, event: &InputEvent| {
@@ -100,13 +104,13 @@ pub fn dispatch_input(
         {
             return response;
         }
-        controls.dispatch_core_input_for_pointer(
+        controls.dispatch_captured_input(
             tree,
             store,
             root,
             event.clone().with_origin(origin),
             Default::default(),
-            pointer,
+            before,
         )
     };
     if let Some(request) = response.clipboard.take() {

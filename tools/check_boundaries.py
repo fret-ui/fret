@@ -807,14 +807,16 @@ def self_test() -> int:
         {
             ROOT / "crates" / "fret-base" / "src" / "sample.rs": (
                 "fn prod(tree: &UiTree) { let _ = tree.can_interact_in(s, n, i); "
-                "let _ = tree.input_seat_generation(seat); }\n"
+                "let _ = tree.input_seat_generation(seat); let _ = tree.hit_test(root, point); "
+                "let _ = tree.hit_test_with(root, point, filter); let _ = tree.tab_focus_from(root, n, false); "
+                "let _ = tree.input_modifiers(); let _ = context.hit_at(tree, point); }\n"
                 "#[cfg(test)] mod tests { fn ok(tree: &UiTree) { let _ = tree.can_interact_in(s, n, i); } }\n"
             ),
         },
         hygiene_errors,
     )
-    if len(hygiene_errors) != 2:
-        print(f"base seat hygiene self-test expected 2 findings, got {hygiene_errors}", file=sys.stderr)
+    if len(hygiene_errors) != 6:
+        print(f"base seat hygiene self-test expected 6 findings, got {hygiene_errors}", file=sys.stderr)
         failed = True
     taffy_errors: list[str] = []
     check_taffy_encapsulation(
@@ -841,29 +843,32 @@ def self_test() -> int:
     return 0
 
 
+_HIT_CONTEXT = "Use the event's InputContext for secondary hit tests so the seat and hit filter stay intact"
+_TAB_CONTEXT = "Use tab_focus_for_seat or tab_focus_from_for_seat for controller navigation"
+BASE_SEAT_APIS = {
+    "can_interact_in": "Use can_interact_for_seat(surface, seat, ...) for controller eligibility",
+    "input_seat_generation": "Use SeatStamp via tree.seat_stamp(seat) and tree.is_seat_stamp_live(stamp)",
+    "hit_test": _HIT_CONTEXT,
+    "hit_test_with": _HIT_CONTEXT,
+    "inspect_hit_test": _HIT_CONTEXT,
+    "tab_focus": _TAB_CONTEXT,
+    "tab_focus_from": _TAB_CONTEXT,
+    "input_modifiers": "Use the event, press snapshot, or input_modifiers_for_seat for controller modifiers",
+}
+
+
+def base_seat_api(tokens: list[str], index: int) -> str | None:
+    if index > 0 and tokens[index - 1] in {".", "::"} and tokens[index] in BASE_SEAT_APIS:
+        return tokens[index]
+    return None
+
+
 def check_base_seat_hygiene(sources: dict[Path, str], errors: list[str]) -> None:
-    """Ratchet: fret-base production code must use explicit SeatId/SeatStamp APIs."""
-    forbidden = (
-        (
-            re.compile(r"\bcan_interact_in\s*\("),
-            "can_interact_in(...) defaults to SeatId::PRIMARY; use can_interact_for_seat(surface, seat, ...)",
-        ),
-        (
-            re.compile(r"\binput_seat_generation\s*\("),
-            "input_seat_generation(...) stores bare u64 generations; use SeatStamp via tree.seat_stamp(seat) / tree.is_seat_stamp_live(stamp)",
-        ),
-    )
-    for path in sorted(sources):
-        if path.name.endswith("_tests.rs"):
-            continue
-        source = sources[path]
-        # Strip inline #[cfg(test)] mod tests { ... } tails so unit tests can probe primary helpers if needed.
-        prod = source.split("#[cfg(test)]", 1)[0]
-        report_path = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else str(path)
-        for pattern, message in forbidden:
-            for match in pattern.finditer(prod):
-                line = prod.count("\n", 0, match.start()) + 1
-                errors.append(f"{report_path}:{line}: {message}")
+    """Ratchet: fret-base production code must use explicit seat and input context APIs."""
+    for path, line, api in production_runtime_violations(sources, base_seat_api):
+        if api in BASE_SEAT_APIS:
+            report_path = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else str(path)
+            errors.append(f"{report_path}:{line}: {BASE_SEAT_APIS[api]}")
 
 
 def _taffy_version_has_exact_pin(version: str) -> bool:

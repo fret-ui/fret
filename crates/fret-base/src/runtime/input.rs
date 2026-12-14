@@ -6,9 +6,9 @@ use fret_core::{
     behaviors::{DismissReason, Interaction},
     input::{
         ArenaCandidateId, CandidateState, DispatchOptions, DragAxis, EventKind,
-        GestureAdmissionError, GestureEvents, GestureId, GestureSpec, HitFilter, InputDeviceId,
-        InputOrigin, InputResponse, InputRoutingVerdict, InputSample, KeyCode, Modifiers,
-        OwnerStamp, PointerButton, PointerCapture, PointerDispatchOptions, PointerLockCursor,
+        GestureAdmissionError, GestureEvents, GestureId, GestureSpec, HitFilter, InputContext,
+        InputDeviceId, InputOrigin, InputResponse, InputRoutingVerdict, InputSample, KeyCode,
+        Modifiers, OwnerStamp, PointerButton, PointerCapture, PointerLockCursor,
         PointerSequenceKey, arena::PointerSequence,
     },
     semantics::{SemanticActionRequest, SemanticsActions, SemanticsFlags},
@@ -125,12 +125,29 @@ pub struct ControlInputSnapshot {
     composing: bool,
     ime_commit: bool,
     capture: Option<PointerCapture>,
+    press_modifiers: Option<Modifiers>,
     capture_token: Option<TransactionId>,
     gesture: Option<GestureId>,
     action_start: usize,
     physical_pointer: bool,
     pointer_device: InputDeviceId,
     pointer_sequence: Option<PointerSequenceKey>,
+}
+
+impl ControlInputSnapshot {
+    /// Reuses the captured seat and device with the surface and filter used during dispatch.
+    pub fn context<'a>(
+        self,
+        surface: NodeId,
+        hit_filter: Option<&'a HitFilter<'a>>,
+    ) -> InputContext<'a> {
+        InputContext {
+            surface,
+            seat: self.seat,
+            device: self.pointer_device,
+            hit_filter,
+        }
+    }
 }
 
 pub(super) struct RoutedInput<'a> {
@@ -145,6 +162,7 @@ pub(super) struct RoutedInput<'a> {
     pub ime_commit: bool,
     pub confirmed_field_edit: bool,
     pub capture_before: Option<PointerCapture>,
+    press_modifiers: Option<Modifiers>,
     pub capture_token_before: Option<TransactionId>,
     pub gesture_before: Option<GestureId>,
     pub hit_filter: Option<&'a HitFilter<'a>>,
@@ -154,7 +172,25 @@ pub(super) struct RoutedInput<'a> {
     pub cleanup_only: bool,
 }
 
-impl RoutedInput<'_> {
+impl<'a> RoutedInput<'a> {
+    pub fn context(&self) -> InputContext<'a> {
+        InputContext {
+            surface: self.surface,
+            seat: self.seat,
+            device: self.pointer_device,
+            hit_filter: self.hit_filter,
+        }
+    }
+
+    pub fn hit_at(&self, point: [f32; 2]) -> Option<NodeId> {
+        self.context().hit_at(self.tree, point)
+    }
+
+    pub fn modifiers(&self) -> Modifiers {
+        self.press_modifiers
+            .unwrap_or_else(|| self.context().modifiers(self.tree, self.event))
+    }
+
     pub fn key(&self) -> Option<KeyCode> {
         match self.event {
             InputEvent::KeyDown { stroke, .. } => Some(stroke.key.clone()),
@@ -437,6 +473,9 @@ impl BaseRuntime {
             ime_commit: matches!(event, InputEvent::TextCommit(_))
                 && focus.is_some_and(|node| tree.text_commit_is_ime(node)),
             capture,
+            press_modifiers: capture
+                .filter(|_| matches!(event, InputEvent::PointerUp { .. }))
+                .and_then(|capture| tree.pointer_press_modifiers_for_device(device, capture.id)),
             capture_token: capture
                 .and_then(|capture| tree.controller_capture_token_for_device(device, capture.id)),
             gesture: capture.and_then(|capture| {
@@ -471,7 +510,8 @@ impl BaseRuntime {
         input: ControlInput,
         reason: ChangeReason,
     ) -> Option<EditKey> {
-        self.handle_with_activation(tree, store, surface, input, reason, false)
+        let modifiers = tree.input_modifiers_for_seat(surface, input.seat);
+        self.handle_with_activation(tree, store, surface, input, reason, (false, modifiers))
     }
 
     fn handle_with_activation(
@@ -481,7 +521,7 @@ impl BaseRuntime {
         surface: NodeId,
         input: ControlInput,
         reason: ChangeReason,
-        enter: bool,
+        (enter, modifiers): (bool, Modifiers),
     ) -> Option<EditKey> {
         if !self.owns(tree, store) {
             return None;
@@ -558,7 +598,19 @@ impl BaseRuntime {
                 }
                 Behavior::Collection(_) => {
                     return self
-                        .activate_collection(tree, store, surface, id, target, seat, source, false)
+                        .activate_collection(
+                            tree,
+                            store,
+                            id,
+                            EditOrigin {
+                                target,
+                                surface,
+                                seat,
+                                source,
+                            },
+                            false,
+                            modifiers,
+                        )
                         .edit_key;
                 }
                 Behavior::Disclosure(_) => {
@@ -600,7 +652,18 @@ impl BaseRuntime {
                     );
                 }
                 Behavior::TreeView(_) => {
-                    return self.activate_tree_view(tree, store, surface, id, target, seat, source);
+                    return self.activate_tree_view(
+                        tree,
+                        store,
+                        id,
+                        EditOrigin {
+                            target,
+                            surface,
+                            seat,
+                            source,
+                        },
+                        modifiers,
+                    );
                 }
                 _ => {}
             }
@@ -755,22 +818,15 @@ impl BaseRuntime {
         {
             return response;
         }
-        let mut response = self.dispatch_core_input_for_pointer(
+        let mut response =
+            self.dispatch_captured_input(tree, store, surface, sample.clone(), options, snapshot);
+        self.route_input_with_context(
             tree,
             store,
-            surface,
-            sample.clone(),
-            options,
-            pointer,
-        );
-        self.route_input_with_hit_filter(
-            tree,
-            store,
-            surface,
+            snapshot.context(surface, options.hit_filter),
             event,
             snapshot,
             &mut response,
-            options.hit_filter,
             false,
         );
         response
@@ -797,23 +853,37 @@ impl BaseRuntime {
         tree: &mut UiTree,
         store: &DataStore,
         surface: NodeId,
+        sample: InputSample,
+        options: DispatchOptions<'_>,
+        pointer: (Option<InputDeviceId>, Option<PointerSequenceKey>),
+    ) -> InputResponse {
+        let snapshot =
+            self.capture_input_with_sequence(tree, &sample.event, sample.origin, pointer);
+        self.dispatch_captured_input(tree, store, surface, sample, options, snapshot)
+    }
+
+    /// Dispatches a sample with the same routing identity used by Base's pre-dispatch phase.
+    pub fn dispatch_captured_input(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        surface: NodeId,
         mut sample: InputSample,
         options: DispatchOptions<'_>,
-        (device, press): (Option<InputDeviceId>, Option<PointerSequenceKey>),
+        snapshot: ControlInputSnapshot,
     ) -> InputResponse {
+        let context = snapshot.context(surface, options.hit_filter);
         if self.owns(tree, store) {
             self.sample_floating_hover_time(tree);
         }
         if matches!(sample.event, InputEvent::TextCommit(_))
             && self.owns(tree, store)
-            && let Some(response) = self.filter_pin_input_sample(tree, surface, &mut sample)
+            && let Some(response) = self.filter_pin_input_sample(tree, context, &mut sample)
         {
             return response;
         }
         if sample.origin != InputOrigin::TouchEmulated {
-            let pointer_device = input_device(device, press);
-            let seat = tree.seat_for_input(&sample.event, pointer_device);
-            self.offer_number_wheel(tree, store, surface, seat, &sample.event, options);
+            self.offer_number_wheel(tree, store, context, &sample.event);
         }
         let collect_primary = matches!(
             sample.event,
@@ -825,16 +895,17 @@ impl BaseRuntime {
         let mut collect = |collector: &mut fret_core::input::GestureCollector<'_>| {
             self.collect_choice_gesture(collector, store);
             self.collect_slider_gesture(collector, store);
+            if !snapshot.composing {
+                self.collect_context_hold(collector, store);
+            }
         };
-        let pointer = PointerDispatchOptions {
-            device,
-            collect_gestures: collect_primary.then_some(&mut collect),
-        };
-        if let Some(press) = press {
-            tree.dispatch_with_pointer_sequence(surface, sample, options, pointer, press)
-        } else {
-            tree.dispatch_with_pointer_options(surface, sample, options, pointer)
-        }
+        tree.dispatch_input_with_context(
+            context,
+            sample,
+            options.drop_allowed,
+            collect_primary.then_some(&mut collect),
+            snapshot.pointer_sequence,
+        )
     }
 
     /// Prepares Base controllers for split dispatch, including offering a wheel candidate.
@@ -850,7 +921,12 @@ impl BaseRuntime {
     ) -> Option<InputResponse> {
         let response = self.prepare_input(tree, store, surface, event, options, snapshot);
         if response.is_none() {
-            self.offer_number_wheel(tree, store, surface, snapshot.seat, event, options);
+            self.offer_number_wheel(
+                tree,
+                store,
+                snapshot.context(surface, options.hit_filter),
+                event,
+            );
         }
         response
     }
@@ -868,18 +944,19 @@ impl BaseRuntime {
             return None;
         }
         self.retire_stale_edits(tree);
+        let context = snapshot.context(surface, options.hit_filter);
         if let Some(response) = super::input_capture::InputCapture::intercept_pre_dispatch(
             self,
             tree,
             store,
-            surface,
+            context,
             event,
-            (snapshot.pointer_device, snapshot.pointer_sequence),
+            snapshot.pointer_sequence,
         ) {
             return Some(response);
         }
         if !snapshot.composing
-            && let Some(response) = self.route_menu_entry_key(tree, surface, snapshot.seat, event)
+            && let Some(response) = self.route_menu_entry_key(tree, context, event)
         {
             return Some(response);
         }
@@ -913,8 +990,8 @@ impl BaseRuntime {
         }
         if snapshot.composing
             && let InputEvent::PointerDown { point, .. } = *event
-            && let Some((id, _)) = tree
-                .hit_test_with(surface, point, options.hit_filter)
+            && let Some((id, _)) = context
+                .hit_at(tree, point)
                 .and_then(|target| self.target(tree, target))
             && snapshot
                 .focus
@@ -924,6 +1001,8 @@ impl BaseRuntime {
             return Some(InputResponse {
                 consumed: true,
                 target: snapshot.focus,
+                seat: context.seat,
+                pointer_device: context.device,
                 verdict: InputRoutingVerdict::Ime,
                 ..Default::default()
             });
@@ -943,12 +1022,19 @@ impl BaseRuntime {
         snapshot: ControlInputSnapshot,
         response: &mut InputResponse,
     ) {
-        self.route_input_with_hit_filter(
-            tree, store, surface, event, snapshot, response, None, false,
+        self.route_input_with_context(
+            tree,
+            store,
+            snapshot.context(surface, None),
+            event,
+            snapshot,
+            response,
+            false,
         );
     }
 
     /// Routes control input while leaving managed layer dismissal decisions to the host.
+    /// Use [`Self::route_host_input_with_context`] when dispatch supplied a hit filter.
     #[allow(clippy::too_many_arguments)]
     pub fn route_host_input(
         &mut self,
@@ -959,27 +1045,49 @@ impl BaseRuntime {
         snapshot: ControlInputSnapshot,
         response: &mut InputResponse,
     ) {
-        self.route_input_with_hit_filter(
-            tree, store, surface, event, snapshot, response, None, true,
+        self.route_host_input_with_context(
+            tree,
+            store,
+            snapshot.context(surface, None),
+            event,
+            snapshot,
+            response,
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn route_input_with_hit_filter(
+    /// Routes staged host input using the same surface and hit filter used for Core dispatch.
+    pub fn route_host_input_with_context(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        surface: NodeId,
+        context: InputContext<'_>,
         event: &InputEvent,
         snapshot: ControlInputSnapshot,
         response: &mut InputResponse,
-        filter: Option<&HitFilter<'_>>,
+    ) {
+        self.route_input_with_context(tree, store, context, event, snapshot, response, true);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn route_input_with_context(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        context: InputContext<'_>,
+        event: &InputEvent,
+        snapshot: ControlInputSnapshot,
+        response: &mut InputResponse,
         defer_dismissals: bool,
     ) {
         if response.suppressed || !self.owns(tree, store) {
             return;
         }
-        let seat = response.seat;
+        let InputContext {
+            surface,
+            seat,
+            device,
+            hit_filter,
+        } = context;
         self.route_radial_trigger_sample(tree, store, surface, event, response);
         if event.scroll_delta().is_some()
             && let Some(target) = tree.take_number_wheel_sample(surface)
@@ -1023,14 +1131,14 @@ impl BaseRuntime {
         };
         if !control_owned {
             let cleaned =
-                self.cleanup_routed_input(tree, store, surface, event, snapshot, defer_dismissals);
+                self.cleanup_routed_input(tree, store, context, event, snapshot, defer_dismissals);
             response.consumed |= cleaned && response.verdict == InputRoutingVerdict::CleanupOnly;
             if let Some(lock) = tree.take_pointer_lock_request() {
                 response.pointer_lock = Some(lock);
             }
             return;
         }
-        self.hover_switch_menu(tree, store, surface, event, snapshot.pointer_device, filter);
+        self.hover_switch_menu(tree, store, context, event);
         let ControlInputSnapshot {
             seat: _,
             focus: before,
@@ -1038,11 +1146,12 @@ impl BaseRuntime {
             composing,
             ime_commit,
             capture: capture_before,
+            press_modifiers,
             capture_token: capture_token_before,
             gesture: gesture_before,
             action_start,
             physical_pointer,
-            pointer_device,
+            pointer_device: _,
             pointer_sequence: _,
         } = snapshot;
         if matches!(event, InputEvent::PointerUp { .. }) {
@@ -1122,12 +1231,13 @@ impl BaseRuntime {
             ime_commit,
             confirmed_field_edit,
             capture_before,
+            press_modifiers,
             capture_token_before,
             gesture_before,
-            hit_filter: filter,
+            hit_filter,
             defer_dismissals,
             physical_pointer,
-            pointer_device,
+            pointer_device: device,
             cleanup_only: false,
         };
         response.consumed |= self.route_number_pointer(&mut input);
@@ -1154,6 +1264,7 @@ impl BaseRuntime {
             | self.route_tree_view(&mut input)
             | self.route_leaf(&mut input);
         let confirmed_field_edit = input.confirmed_field_edit;
+        let modifiers = input.modifiers();
         response.consumed |= routed || click_through_dismissed;
         if gamepad_axis_for_ui && routed && response.verdict == InputRoutingVerdict::PassToEngine {
             response.verdict = InputRoutingVerdict::ControlDefault;
@@ -1216,7 +1327,7 @@ impl BaseRuntime {
                         event: ControlEvent::Activate,
                     },
                     ChangeReason::Programmatic,
-                    confirm,
+                    (confirm, modifiers),
                 )
                 .is_some();
         }
@@ -1257,11 +1368,17 @@ impl BaseRuntime {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        surface: NodeId,
+        context: InputContext<'_>,
         event: &InputEvent,
         snapshot: ControlInputSnapshot,
         defer_dismissals: bool,
     ) -> bool {
+        let InputContext {
+            surface,
+            seat,
+            device,
+            hit_filter,
+        } = context;
         self.cancel_lost_scrubs(tree, store, event);
         self.retire_stale_edits(tree);
         let window_blurred =
@@ -1271,19 +1388,20 @@ impl BaseRuntime {
             store,
             surface,
             event,
-            seat: snapshot.seat,
+            seat,
             before: snapshot.focus,
             target: None,
             composing: snapshot.composing,
             ime_commit: snapshot.ime_commit,
             confirmed_field_edit: false,
             capture_before: snapshot.capture,
+            press_modifiers: snapshot.press_modifiers,
             capture_token_before: snapshot.capture_token,
             gesture_before: snapshot.gesture,
-            hit_filter: None,
+            hit_filter,
             defer_dismissals: defer_dismissals || !window_blurred,
             physical_pointer: snapshot.physical_pointer,
-            pointer_device: snapshot.pointer_device,
+            pointer_device: device,
             cleanup_only: true,
         };
         self.cleanup_range_drags(&mut input);
@@ -1306,14 +1424,7 @@ impl BaseRuntime {
                 | InputEvent::PointerCancel { .. }
                 | InputEvent::PointerLeave { .. }
         ) {
-            self.hover_switch_menu(
-                input.tree,
-                input.store,
-                surface,
-                event,
-                input.pointer_device,
-                None,
-            );
+            self.hover_switch_menu(input.tree, input.store, context, event);
             if window_blurred
                 && let Some(node) = input
                     .before
@@ -1588,12 +1699,15 @@ impl BaseRuntime {
                     return self.activate_collection(
                         tree,
                         store,
-                        surface,
                         id,
-                        owner,
-                        seat,
-                        ChangeSource::Programmatic,
+                        EditOrigin {
+                            target: owner,
+                            surface,
+                            seat,
+                            source: ChangeSource::Programmatic,
+                        },
                         true,
+                        Modifiers::default(),
                     );
                 }
                 (SemanticsActions::EDIT_TEXT, _) => {
@@ -1824,13 +1938,13 @@ impl BaseRuntime {
             );
         }
         let route = input.pointer_route();
+        let context = input.context();
         let RoutedInput {
             tree,
             store,
             surface,
             event,
             seat,
-            hit_filter: filter,
             ..
         } = input;
         let (surface, seat, device) = (*surface, *seat, route.device);
@@ -1873,7 +1987,7 @@ impl BaseRuntime {
                     return false;
                 }
                 if number.scrub_baseline(&control.accepted).is_none() {
-                    let mods = tree.input_modifiers();
+                    let mods = tree.input_modifiers_for_seat(surface, seat);
                     if seat == SeatId::PRIMARY
                         && mods.ctrl
                         && !mods.alt
@@ -2007,12 +2121,17 @@ impl BaseRuntime {
                             store,
                             active,
                             (sequence, delta),
-                            *filter,
+                            context,
                             press.is_some(),
                         );
                     }
                 }
-                self.move_number_scrub(tree, id, delta, tree.input_modifiers());
+                self.move_number_scrub(
+                    tree,
+                    id,
+                    delta,
+                    tree.input_modifiers_for_seat(surface, seat),
+                );
                 true
             }
             InputEvent::PointerCancel { id } => {
@@ -2039,12 +2158,9 @@ impl BaseRuntime {
                             InputEvent::PointerUp { button, .. } => button == lease.button,
                             InputEvent::PointerMove { point, .. } => {
                                 input.cleanup_only
-                                    || input
-                                        .tree
-                                        .hit_test_with(input.surface, point, input.hit_filter)
-                                        .is_none_or(|hit| {
-                                            !super::within(input.tree, hit, lease.owner.node)
-                                        })
+                                    || input.hit_at(point).is_none_or(|hit| {
+                                        !super::within(input.tree, hit, lease.owner.node)
+                                    })
                             }
                             _ => false,
                         };
@@ -2277,7 +2393,7 @@ impl BaseRuntime {
         store: &mut DataStore,
         press: drag_number::Pressed,
         (sequence, delta): (PointerSequence, f32),
-        filter: Option<&HitFilter<'_>>,
+        context: InputContext<'_>,
         starting: bool,
     ) -> bool {
         let surface = sequence.surface;
@@ -2295,7 +2411,7 @@ impl BaseRuntime {
         };
         let seat = draft.key.seat;
         let tx = TransactionId(draft.key.tx);
-        let modifiers = tree.input_modifiers();
+        let modifiers = tree.input_modifiers_for_seat(surface, seat);
         let linked = leader.scale_speed.is_some();
         let mut crossed = SmallVec::<[_; 4]>::new();
         if if linked {
@@ -2333,8 +2449,8 @@ impl BaseRuntime {
                 } else if let Some(bounds) = tree.visual_bounds(root)
                     && let Some((entry, inside)) =
                         pointer_segment_crossing(bounds, group.last, point)
-                    && tree
-                        .hit_test_with(surface, inside, filter)
+                    && context
+                        .hit_at(tree, inside)
                         .and_then(|hit| self.target(tree, hit))
                         .is_some_and(|(owner, _)| owner == id)
                 {
@@ -2511,7 +2627,10 @@ impl BaseRuntime {
             return false;
         }
         if let Some((_, leader)) = join {
-            scrub.inherit_travel(leader, tree.input_modifiers());
+            scrub.inherit_travel(
+                leader,
+                tree.input_modifiers_for_seat(press.lease.surface, seat),
+            );
         }
         self.preview_edit(tree, id, proposal);
         let control = &mut self.controls[id];
@@ -2657,11 +2776,10 @@ impl BaseRuntime {
         &self,
         tree: &mut UiTree,
         store: &DataStore,
-        surface: NodeId,
-        seat: SeatId,
+        context: InputContext<'_>,
         event: &InputEvent,
-        options: DispatchOptions<'_>,
     ) {
+        let InputContext { surface, seat, .. } = context;
         let point = match *event {
             InputEvent::Wheel { point, .. }
             | InputEvent::TrackpadScroll {
@@ -2672,7 +2790,8 @@ impl BaseRuntime {
             _ => return,
         };
         let candidate = if self.owns(tree, store) && event.scroll_delta().is_some() {
-            tree.hit_test_with(surface, point, options.hit_filter)
+            context
+                .hit_at(tree, point)
                 .and_then(|hit| self.target(tree, hit))
                 .map(|(_, target)| target)
                 .filter(|&target| {

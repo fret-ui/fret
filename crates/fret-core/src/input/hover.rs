@@ -425,7 +425,8 @@ impl UiTree {
         if pointer.filtered && filter.is_none() {
             return None;
         }
-        self.hit_test_with(root, pointer.point, filter)
+        self.layer_hit::<false>(root, seat, pointer.point, filter)
+            .0
             .filter(|&target| {
                 self.input_route_policy_for_seat(root, seat, target)
                     .allows_ui()

@@ -2252,7 +2252,8 @@ impl<A: HostApp> Driver<A> {
             Default::default()
         };
         if !dragging {
-            ui.tree.set_input_modifiers(modifiers);
+            ui.tree
+                .set_input_modifiers_for_device(ui.root, InputDeviceId::DEFAULT, modifiers);
         }
         if focused != ui.tree.window_has_focus(ui.root) {
             self.focus_changed(event_loop, id, focused);
@@ -2532,8 +2533,11 @@ impl<A: HostApp> Driver<A> {
         } else {
             let surface = window.active;
             if !dragging && let Some((_, ui)) = window.active_surface(&mut self.session.surfaces) {
-                ui.tree
-                    .set_input_modifiers(input_modifiers(window.modifiers));
+                ui.tree.set_input_modifiers_for_device(
+                    ui.root,
+                    InputDeviceId::DEFAULT,
+                    input_modifiers(window.modifiers),
+                );
             }
             if let Some(surface) = surface {
                 self.remember_document(id, surface);

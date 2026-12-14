@@ -1,5 +1,6 @@
 use fret_core::{
-    ChangeReason, CollectionTopology, EditPhase, NavDelegate, semantics::SemanticActionRequest,
+    ChangeReason, CollectionTopology, EditPhase, Modifiers, NavDelegate,
+    semantics::SemanticActionRequest,
 };
 
 use crate::{EditProposal, logical_axis::is_inline_forward, virtual_axis::VirtualRange};
@@ -134,23 +135,25 @@ impl BaseRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::runtime) fn activate_tree_view(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        surface: NodeId,
         id: ControlId,
-        target: NodeId,
-        seat: SeatId,
-        source: ChangeSource,
+        origin: EditOrigin,
+        modifiers: Modifiers,
     ) -> Option<EditKey> {
+        let EditOrigin {
+            surface,
+            target,
+            seat,
+            source,
+        } = origin;
         let control = self.state(id)?;
         let view = self.tree_view(id)?;
         if view.rename.is_some() {
             return None;
         }
-        let modifiers = tree.input_modifiers();
         let mut range_reveal_pending = false;
         let key = if target == control.root {
             if matches!(

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::{
@@ -12,7 +13,7 @@ use super::{
     take_by,
 };
 use crate::{
-    DirtyFlags, NodeId, SeatId, UiTree, WakeDemand, WakeReason,
+    ActiveInputDevice, DirtyFlags, NodeId, SeatId, SeatStamp, UiTree, WakeDemand, WakeReason,
     behaviors::{Interaction, wake::ScopedWakeLease},
 };
 
@@ -25,10 +26,17 @@ pub(super) struct GestureClock {
     frame_sample: f64,
     advanced_ns: u64,
     clicks: SmallVec<[Click; 4]>,
-    modifiers: Modifiers,
+    modifiers: FxHashMap<(Option<NodeId>, SeatId), ModifierSnapshot>,
     inactive_windows: SmallVec<[NodeId; 2]>,
     touch_highlights: SmallVec<[TouchHighlight; 2]>,
     touch_pan_axes: SmallVec<[(GestureId, [bool; 2]); 2]>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ModifierSnapshot {
+    seat: SeatStamp,
+    device: InputDeviceId,
+    modifiers: Modifiers,
 }
 
 #[derive(Debug)]
@@ -53,8 +61,21 @@ struct Click {
 impl GestureClock {
     pub(super) fn remove_node(&mut self, id: NodeId) {
         self.inactive_windows.retain(|window| *window != id);
+        self.modifiers
+            .retain(|(surface, _), _| *surface != Some(id));
         self.clicks
             .retain(|click| click.surface != id && click.press.owner != id);
+    }
+
+    pub(super) fn forget_seat_modifiers(&mut self, seat: SeatId) {
+        self.modifiers.retain(|(_, owner), _| *owner != seat);
+    }
+
+    pub(super) fn forget_device_modifiers(&mut self, device: InputDeviceId) -> bool {
+        let previous = self.modifiers.len();
+        self.modifiers
+            .retain(|_, snapshot| snapshot.device != device);
+        self.modifiers.len() != previous
     }
 }
 
@@ -120,6 +141,24 @@ impl GestureCollector<'_> {
             .input
             .arena
             .set_hold_slop(self.gesture, candidate, max_excursion.max(0.0));
+        Ok(candidate)
+    }
+
+    /// Registers a controller hold whose cancellation is delivered only to its arena candidate.
+    /// With `cancel_on_leave`, a move outside the owner withdraws the hold before arbitration.
+    pub fn register_controller_hold(
+        &mut self,
+        owner: OwnerStamp,
+        depth: usize,
+        min_duration_ms: u64,
+        max_excursion: f32,
+        cancel_on_leave: bool,
+    ) -> Result<ArenaCandidateId, GestureAdmissionError> {
+        let candidate = self.register_hold(owner, depth, min_duration_ms, max_excursion)?;
+        self.tree
+            .input
+            .arena
+            .configure_controller_hold(self.gesture, candidate, cancel_on_leave);
         Ok(candidate)
     }
 }
@@ -435,6 +474,29 @@ impl UiTree {
     /// Withdraws one registration while preserving any competing candidates on the press.
     pub fn cancel_gesture_candidate(&mut self, id: GestureId, candidate: ArenaCandidateId) {
         let _ = self.revoke_gesture_candidates(id, |_, _, index, _, _, _| index != candidate);
+    }
+
+    pub(super) fn withdraw_pointer_holds(&mut self, id: GestureId) {
+        let _ = self.revoke_gesture_candidates(id, |_, _, _, registration, _, _| {
+            !matches!(registration.spec, GestureSpec::Hold { .. })
+        });
+    }
+
+    pub(super) fn withdraw_holds_outside_hit(&mut self, id: GestureId, hit: Option<NodeId>) {
+        let departed: SmallVec<[_; 2]> = self
+            .input
+            .arena
+            .pending_hit_holds(id)
+            .filter_map(|(candidate, owner)| {
+                hit.is_none_or(|hit| !self.is_within(hit, owner))
+                    .then_some(candidate)
+            })
+            .collect();
+        if !departed.is_empty() {
+            let _ = self.revoke_gesture_candidates(id, |_, _, candidate, _, _, _| {
+                !departed.contains(&candidate)
+            });
+        }
     }
 
     fn revoke_gesture_candidates(
@@ -874,7 +936,11 @@ impl UiTree {
                     let touch_lease = matches!(pointer, PointerId::Touch(_))
                         && self.input.arena.is_legacy(event.gesture);
                     let owner = (event.gesture, event.owner.node);
-                    if (!touch_lease || !cancelled_touch_owners.contains(&owner))
+                    if self
+                        .input
+                        .arena
+                        .publishes_authored_cancel(event.gesture, event.candidate)
+                        && (!touch_lease || !cancelled_touch_owners.contains(&owner))
                         && self.occupant_epoch(event.owner.node) == Some(event.owner.occupant)
                         && self
                             .input
@@ -885,13 +951,19 @@ impl UiTree {
                         if touch_lease {
                             cancelled_touch_owners.push(owner);
                         }
-                        self.with_input_origin(sequence.surface, sequence.seat, |tree| {
-                            let _ = tree.trigger(
-                                event.owner.node,
-                                &EventKind::Cancel,
-                                pointer.source(),
-                            );
-                        });
+                        self.with_pointer_input_origin(
+                            sequence.surface,
+                            sequence.seat,
+                            sequence.key.device,
+                            pointer,
+                            |tree| {
+                                let _ = tree.trigger(
+                                    event.owner.node,
+                                    &EventKind::Cancel,
+                                    pointer.source(),
+                                );
+                            },
+                        );
                     }
                 }
                 SuppressClick => {
@@ -958,15 +1030,89 @@ impl UiTree {
         self.input.gestures.now
     }
 
-    /// Updates the modifiers that accompany the next pointer gesture.
+    /// Updates modifiers for the primary seat on its current surface (or before one is known).
     pub fn set_input_modifiers(&mut self, modifiers: Modifiers) {
-        self.input.gestures.modifiers = modifiers;
-        self.refresh_drag_effect();
+        let surface = self.focus_surface(SeatId::PRIMARY).or(self.input.root);
+        self.record_input_modifiers(surface, SeatId::PRIMARY, InputDeviceId::DEFAULT, modifiers);
     }
 
-    /// Modifiers used for the current pointer gesture.
+    /// Returns modifiers for the primary seat on its current surface.
     pub fn input_modifiers(&self) -> Modifiers {
-        self.input.gestures.modifiers
+        self.modifiers_on(
+            self.focus_surface(SeatId::PRIMARY).or(self.input.root),
+            SeatId::PRIMARY,
+        )
+    }
+
+    /// Updates a physical keyboard's modifiers on a presenting surface.
+    pub fn set_input_modifiers_for_device(
+        &mut self,
+        surface: NodeId,
+        device: InputDeviceId,
+        modifiers: Modifiers,
+    ) {
+        self.record_input_modifiers(
+            Some(surface),
+            self.pointer_device_seat(device),
+            device,
+            modifiers,
+        );
+    }
+
+    /// Returns current modifiers shared by a seat's devices on this surface.
+    pub fn input_modifiers_for_seat(&self, surface: NodeId, seat: SeatId) -> Modifiers {
+        self.modifiers_on(Some(surface), seat)
+    }
+
+    fn modifiers_on(&self, surface: Option<NodeId>, seat: SeatId) -> Modifiers {
+        let snapshots = &self.input.gestures.modifiers;
+        snapshots
+            .get(&(surface, seat))
+            .or_else(|| snapshots.get(&(None, seat)))
+            .filter(|snapshot| self.is_seat_stamp_live(snapshot.seat))
+            .map_or_else(Modifiers::default, |snapshot| snapshot.modifiers)
+    }
+
+    pub(super) fn record_input_modifiers(
+        &mut self,
+        surface: Option<NodeId>,
+        seat: SeatId,
+        device: InputDeviceId,
+        modifiers: Modifiers,
+    ) {
+        let snapshot = ModifierSnapshot {
+            seat: self.seat_stamp(seat),
+            device,
+            modifiers,
+        };
+        if surface.is_some() {
+            self.input.gestures.modifiers.remove(&(None, seat));
+        }
+        self.input
+            .gestures
+            .modifiers
+            .insert((surface, seat), snapshot);
+        self.refresh_drag_effect(surface, seat);
+    }
+
+    /// Commits keyboard intent when a controller consumes a key before normal Core dispatch.
+    pub fn accept_keyboard_input(
+        &mut self,
+        context: super::InputContext<'_>,
+        modifiers: Modifiers,
+    ) {
+        let super::InputContext {
+            surface,
+            seat,
+            device,
+            ..
+        } = context;
+        if self.is_available(surface) && self.window_has_focus(surface) {
+            self.record_input_modifiers(Some(surface), seat, device, modifiers);
+            self.with_input_origin(surface, seat, |tree| {
+                tree.switch_device(seat, ActiveInputDevice::Keyboard)
+            });
+        }
     }
 
     /// Reports whether the platform window for this surface is active. Headless surfaces start active.
@@ -989,7 +1135,10 @@ impl UiTree {
         };
         if changed {
             if !active {
-                self.input.gestures.modifiers = Modifiers::default();
+                self.input
+                    .gestures
+                    .modifiers
+                    .retain(|(surface, _), _| surface.is_some_and(|surface| surface != root));
                 self.break_click_sequence_in(root);
             }
             let mut after = None;
@@ -1014,14 +1163,14 @@ impl UiTree {
         point: [f32; 2],
     ) -> Press {
         let radius = self.tap_slop(pointer);
-        let shifted = self.input_modifiers().shift;
+        let modifiers = self.input_modifiers_for_seat(root, self.event_seat());
         let gestures = &mut self.input.gestures;
         let count = take_by(&mut gestures.clicks, |click| {
             (click.surface, click.device, click.pointer, click.button)
                 == (root, device, pointer, button)
         })
         .filter(|click| {
-            !shifted
+            !modifiers.shift
                 && click.press.owner == owner
                 && gestures.now - click.at <= CLICK_WINDOW
                 && distance(point, click.press.point) <= radius
@@ -1031,7 +1180,7 @@ impl UiTree {
             point,
             owner,
             count,
-            shifted,
+            modifiers,
         }
     }
 
@@ -1044,8 +1193,8 @@ impl UiTree {
         press: Press,
         point: [f32; 2],
     ) -> bool {
-        if press.shifted
-            || self.input_modifiers().shift
+        if press.modifiers.shift
+            || self.input_modifiers_for_seat(root, self.event_seat()).shift
             || distance(press.point, point) > self.tap_slop(pointer)
         {
             return false;

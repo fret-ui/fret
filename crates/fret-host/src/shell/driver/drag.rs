@@ -285,7 +285,11 @@ impl ActiveDrag {
         if let Some((surface, modifiers)) = window_input
             && let Some((ui, _)) = surfaces.get_mut(&surface)
         {
-            ui.tree.set_input_modifiers(input_modifiers(modifiers));
+            ui.tree.set_input_modifiers_for_device(
+                ui.root,
+                InputDeviceId::DEFAULT,
+                input_modifiers(modifiers),
+            );
         }
         response
     }
@@ -489,7 +493,11 @@ impl MouseDrag {
                 Drag::Transfer(session) => session.set_modifiers(modifiers),
                 _ => {
                     if let Some((ui, _)) = surfaces.get_mut(&active.surface) {
-                        ui.tree.set_input_modifiers(modifiers);
+                        ui.tree.set_input_modifiers_for_device(
+                            ui.root,
+                            InputDeviceId::DEFAULT,
+                            modifiers,
+                        );
                         redraw = Some(active.window);
                     }
                 }

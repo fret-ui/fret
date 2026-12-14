@@ -20,7 +20,7 @@ impl UiTree {
                     .iter()
                     .any(Option::is_some)
             })
-        }) || self.input.captures.iter().copied().any(|capture| {
+        }) || self.captures().any(|capture| {
             self.capture_edge_route(capture)
                 .is_some_and(|(target, point)| {
                     self.edge_scroll_steps(
@@ -66,7 +66,7 @@ impl UiTree {
             }
         }
         for index in 0..self.input.captures.len() {
-            let capture = self.input.captures[index];
+            let capture = self.input.captures[index].route;
             if let Some((target, point)) = self.capture_edge_route(capture)
                 && self.apply_edge_scroll(
                     self.capture_edge_owner(capture),
