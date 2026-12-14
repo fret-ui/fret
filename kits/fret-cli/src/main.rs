@@ -289,6 +289,9 @@ fn generate_project_bindings(
     catalog: &ProjectCatalog,
     options: &Options,
 ) -> CliResult<Generated> {
+    if project.package_role() == Some(fret_tooling::project::PackageRole::Library) {
+        return Err(fret_bindgen::Error::MissingAppBundle.into());
+    }
     let (blueprint, diagnostics) = preview::project_blueprint(provider, project, uri, catalog);
     let blueprint = blueprint.ok_or_else(|| {
         diagnostics

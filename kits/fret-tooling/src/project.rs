@@ -19,6 +19,8 @@ use fret_data::{
 
 use crate::{Diagnostic, Source};
 
+pub(crate) type ProjectedSourceSpan<'a> = (&'a Source, (u32, u32));
+
 mod embedded;
 
 pub use embedded::EmbeddedPackages;
@@ -275,7 +277,7 @@ pub struct ProjectCompilation {
     pub(crate) component_contracts: ComponentContracts,
     asset_paths: BTreeMap<String, BTreeSet<String>>,
     lints: ResolvedLintConfig,
-    manifest_uri: String,
+    pub(crate) manifest_uri: String,
     anchor: PathBuf,
     package: String,
     files: BTreeMap<String, Vec<u8>>,
@@ -349,6 +351,41 @@ impl ProjectCompilation {
     /// A checked library's public source API.
     pub fn library_api(&self) -> Option<&LibraryApiSnapshot> {
         self.compiler_output.library_api_snapshot.as_ref()
+    }
+
+    /// Resolves a public component name through the selected library's facades.
+    pub fn has_library_entry(&self, name: &str) -> Option<bool> {
+        use fret_compiler::LibrarySymbol;
+        let api = self.library_api()?;
+        Some(api.exports.values().any(|mut symbols| {
+            let mut segments = name.split("::").peekable();
+            while let Some(segment) = segments.next() {
+                match symbols.get(segment) {
+                    Some(LibrarySymbol::Component { .. }) => return segments.peek().is_none(),
+                    Some(LibrarySymbol::Namespace { module }) => {
+                        let Some(exports) = api.namespaces.get(module) else {
+                            return false;
+                        };
+                        symbols = exports;
+                    }
+                    _ => return false,
+                }
+            }
+            false
+        }))
+    }
+
+    pub(crate) fn projected_sources(&self) -> Result<Vec<ProjectedSourceSpan<'_>>, &str> {
+        self.compiler_output
+            .projected_sources
+            .iter()
+            .map(|site| {
+                self.sources
+                    .get(&self.anchor.join(&site.path))
+                    .map(|source| (source, site.span))
+                    .ok_or(site.path.as_str())
+            })
+            .collect()
     }
 
     /// Consumes the compilation and returns the library API snapshot.
@@ -663,6 +700,16 @@ pub fn compile_project(
     package_root: &Path,
     source_uri: impl Fn(&Path) -> String,
 ) -> Option<ProjectCompilation> {
+    compile_project_with_source_budget(fs, package_root, source_uri, None)
+}
+
+/// Compiles with cumulative raw-source admission before handing bytes to the compiler.
+pub fn compile_project_with_source_budget(
+    fs: &impl PackageFs,
+    package_root: &Path,
+    source_uri: impl Fn(&Path) -> String,
+    budget: Option<&std::cell::RefCell<crate::sandbox::SourceBudget>>,
+) -> Option<ProjectCompilation> {
     // The virtual filesystem uses slash-separated, drive-independent paths.
     let anchor = package_root.ancestors().last()?;
     let package = package_root
@@ -681,14 +728,20 @@ pub fn compile_project(
                 return Some(bytes.clone());
             }
             let physical = path(relative);
+            if budget.is_some_and(|budget| budget.borrow().error().is_some()) {
+                return None;
+            }
             let bytes = fs.read_bytes(physical.to_str()?)?;
-            if physical.extension().is_some_and(|ext| ext == "fret")
-                && let Ok(text) = std::str::from_utf8(&bytes)
-            {
-                sources
-                    .borrow_mut()
-                    .entry(physical.clone())
-                    .or_insert_with(|| Source::new(source_uri(&physical), text));
+            if physical.extension().is_some_and(|ext| ext == "fret") {
+                let uri = source_uri(&physical);
+                if budget.is_some_and(|budget| !budget.borrow_mut().admit(&uri, bytes.len())) {
+                    return None;
+                }
+                if let Ok(text) = std::str::from_utf8(&bytes) {
+                    sources
+                        .borrow_mut()
+                        .insert(physical, Source::new(uri, text));
+                }
             }
             files
                 .borrow_mut()
@@ -713,8 +766,12 @@ pub fn compile_project(
     let options = CompileOptions::default();
     #[cfg(test)]
     PROJECT_COMPILATIONS.set(PROJECT_COMPILATIONS.get() + 1);
-    let mut compiler_output =
-        fret_compiler::compile_package_with_contracts(&fs, &package, None, &options);
+    let tags =
+        fret_data::blueprint::host_tag_names(crate::catalog::ProjectCatalog::default().tags());
+    let tags: Vec<_> = tags.iter().map(String::as_str).collect();
+    let mut compiler_output = fret_compiler::compile_package_with_host_contracts(
+        &fs, &package, None, &options, None, &tags,
+    );
     compiler_output.fretpak = None;
     let manifest_uri = source_uri(&package_root.join(MANIFEST_FILENAME));
     let mut diagnostics = compiler_output
@@ -803,6 +860,32 @@ fn bundle_diagnostic(uri: &str, error: BundleError) -> Diagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manifest_app_accepts_registered_extension_tags() {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            "app/fret.toml",
+            "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
+        );
+        fs.insert_text(
+            "app/src/main.fret",
+            "@fret(1)\nexport component Main() { data_grid() }\n",
+        );
+        let project =
+            compile_project(&fs, Path::new("app"), |path| path.display().to_string()).unwrap();
+        assert!(project.bundle().is_some(), "{:?}", project.diagnostics);
+        let mut damaged = project;
+        damaged.sources.clear();
+        let diagnostics =
+            crate::sandbox::preflight_project(&damaged, &[], &fret_data::SandboxPolicy::default());
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("projection provenance")),
+            "{diagnostics:?}"
+        );
+    }
     use crate::catalog::ProjectCatalog;
 
     const PACKAGE: &str = "[package]\nname = 'widgets'\nversion = '1.0.0'\nrole = 'library'\n";

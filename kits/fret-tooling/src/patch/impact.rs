@@ -90,7 +90,7 @@ pub fn preview_patch_impact(
                 let edited = draft.and_then(|drafts| drafts.get(uri)).unwrap_or(source);
                 (uri.as_str(), edited.text())
             });
-            load_candidate(snapshot, sources, policy.as_ref())
+            load_candidate(snapshot, sources, policy.as_ref(), &[])
         },
         bindgen,
     )

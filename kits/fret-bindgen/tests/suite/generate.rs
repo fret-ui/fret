@@ -105,6 +105,74 @@ fn generated_handles_bind_the_compiled_runtime_paths_and_action_ids() {
 }
 
 #[test]
+fn top_level_length_checks_store_reads_and_host_writes() {
+    use fret_core::layout::{Length, SafeEdge};
+
+    let compiled = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
+    let bundle = support::bundle(&compiled);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let bindings = Bindings::bind(&bundle, &mut store).unwrap();
+    let width = bindings.paths.card_width;
+    for invalid in [
+        UiValue::Length(Length::Auto),
+        UiValue::Length(Length::MaxContent),
+        UiValue::from("24px"),
+        UiValue::I64(24),
+    ] {
+        assert!(store.set(width.id(), invalid));
+        assert_eq!(width.get(&store), None);
+        assert_eq!(bindings.paths.writer(&mut store).get_card_width(), None);
+    }
+    assert!(width.set(&mut store, Length::Px(24.0)));
+    let mut model = ViewModel::bind(&bundle, &mut store).unwrap();
+    let mut mount = None;
+    for (mounted, next) in [(false, Length::Rem(2.0)), (true, Length::Percent(50.0))] {
+        if mounted {
+            mount = Some(
+                bundle
+                    .mount(
+                        Entries::HUD,
+                        &mut tree,
+                        &mut store,
+                        BundleMountOptions {
+                            extern_paths: &bindings.paths.extern_paths(),
+                            actions: HOST_ACTION_NAMES,
+                            host_schema_hash: Some(HOST_SCHEMA_HASH),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap(),
+            );
+        }
+        let previous = width.get(&store).unwrap();
+        let revision = store.value_revision();
+        let mut writer = bindings.paths.writer(&mut store);
+        for invalid in [
+            Length::Auto,
+            Length::MaxContent,
+            Length::MinContent,
+            Length::SafeInset(SafeEdge::Top, 2.0),
+            Length::Px(f32::NAN),
+            Length::Rem(f32::INFINITY),
+        ] {
+            assert!(!writer.set_card_width(invalid), "{invalid:?}");
+        }
+        assert_eq!(writer.get_card_width(), Some(previous));
+        model.sync_from_store(&store).unwrap();
+        model.set_card_width(Length::Auto);
+        assert_eq!(
+            model.sync_to_store(&mut store),
+            Err(ViewModelSyncError::Rejected(width.id()))
+        );
+        assert_eq!(store.value_revision(), revision);
+        model.set_card_width(next);
+        assert_eq!(model.sync_to_store(&mut store), Ok(1));
+        assert_eq!(width.get(&store), Some(next));
+    }
+    mount.unwrap().unmount(&mut tree, &mut store).unwrap();
+}
+
+#[test]
 fn view_model_syncs_pending_values_and_resumes_after_a_rejected_write() {
     let bundle = support::bundle(&parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap());
     let mut store = DataStore::new();

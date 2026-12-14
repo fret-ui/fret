@@ -1,5 +1,5 @@
-//! Single source of truth for `@fret(1)` built-in property schemas, animatable channels,
-//! closed dot-enum keyword domains, style capability masks, and composite record field layouts.
+//! Single source of truth for `@fret(1)` authoring identities, built-in properties, animatable
+//! channels, keyword domains, style capability masks, and composite record field layouts.
 //!
 //! Both `fret-compiler` and `fret-data` derive their property/keyword/motion/mod tables from
 //! this module so compile-time admission and runtime projection can never drift silently.
@@ -2029,6 +2029,17 @@ impl AnchorSizeKeyword {
             Self::FitAvailable => 12,
         }
     }
+
+    /// Adds a distinct, compatible flag to an anchor sizing list.
+    pub const fn combine(self, flags: u64) -> Option<u64> {
+        let flag = self.flags();
+        let combined = flags | flag;
+        if flag == 0 || flags & flag != 0 || combined & 3 == 3 {
+            None
+        } else {
+            Some(combined)
+        }
+    }
 }
 
 define_keyword_enum! {
@@ -2124,6 +2135,20 @@ define_keyword_enum! {
 }
 
 define_keyword_enum! {
+    /// Closed keyword domain for `@animation(direction: ...)`.
+    pub enum AnimDirectionKeyword {
+        /// Play each iteration forwards.
+        Normal => "normal",
+        /// Play each iteration backwards.
+        Reverse => "reverse",
+        /// Alternate forwards and backwards, starting forwards.
+        Alternate => "alternate",
+        /// Alternate backwards and forwards, starting backwards.
+        AlternateReverse => "alternate_reverse",
+    }
+}
+
+define_keyword_enum! {
     /// Closed keyword domain for `@animation(reduced_motion: ...)` and choreography tracks.
     pub enum AnimReducedMotionKeyword {
         /// Fast-forward animation to final settled values under reduced motion.
@@ -2132,6 +2157,745 @@ define_keyword_enum! {
         Keep => "keep",
     }
 }
+
+/// Canonical source identities shared by the compiler and authoring tools.
+#[derive(Debug)]
+pub struct AuthoringSchema;
+
+macro_rules! props {
+    ($($prop:ident),* $(,)?) => { &[$(BuiltinProp::$prop.as_str()),*] };
+}
+
+const SPRITE_PROPERTIES: &[&str] = props![
+    Texture,
+    Uv,
+    Fit,
+    FallbackTexture,
+    FallbackColor,
+    NineSlice,
+    InsetScale,
+    NineSliceX,
+    NineSliceY,
+    OmitCenter,
+    RadialFill,
+    RadialStartAngle,
+    RadialClockwise,
+    Sampling,
+];
+
+impl AuthoringSchema {
+    /// Properties shared by native nodes.
+    pub const COMMON_PROPERTIES: &'static [&'static str] = BuiltinProp::COMMON_NAMES;
+
+    /// Element-local properties, indexed by canonical native element spelling.
+    pub const ELEMENT_PROPERTIES: &'static [(&'static str, &'static [&'static str])] = &[
+        ("box", &[]),
+        ("row", &[]),
+        ("col", &[]),
+        ("flow", props![Dir, Axis, Reverse]),
+        ("grid", props![Cols, Rows]),
+        ("stack", &[]),
+        ("frame", &[]),
+        ("divider", &[]),
+        ("hud_layer", props![SafeArea]),
+        ("scroll_view", props![Axis, EnsureVisibleKey, Cols, Rows]),
+        ("spacer", props![Len]),
+        ("text", props![Text, Value, Content, Selectable]),
+        (
+            "rich_text",
+            props![RichText, Rich, Text, Value, Content, Selectable],
+        ),
+        ("image", props![Src, Image, Fit, Sampling]),
+        (
+            "icon",
+            props![
+                Icon,
+                Path,
+                ViewBox,
+                Fill,
+                StrokeWidth,
+                FillRule,
+                StrokeLinecap,
+                StrokeLinejoin,
+                Fit,
+                Sampling
+            ],
+        ),
+        ("sprite", SPRITE_PROPERTIES),
+        ("nine_slice", SPRITE_PROPERTIES),
+        (
+            "viewport",
+            props![
+                Texture,
+                Uv,
+                Interactive,
+                StretchShrink,
+                Fit,
+                FallbackTexture,
+                FallbackColor,
+                Sampling
+            ],
+        ),
+        ("render_slot", props![Id]),
+        ("host_slot", props![Key]),
+    ];
+
+    /// Additional built-in property identities admitted in styles.
+    pub const STYLE_PROPERTIES: &'static [&'static str] = props![
+        Fit,
+        Sampling,
+        Fill,
+        FillRule,
+        StrokeWidth,
+        StrokeLinecap,
+        StrokeLinejoin,
+        CaretColor,
+        SelectionColor,
+        PlaceholderColor,
+        Cols,
+        Rows,
+    ];
+
+    /// Looks up an element by canonical spelling, including elements with no local properties.
+    pub fn element_properties(tag: &str) -> Option<&'static [&'static str]> {
+        Self::ELEMENT_PROPERTIES
+            .iter()
+            .find_map(|&(name, properties)| (name == tag).then_some(properties))
+    }
+
+    /// Whether a native element provides layout to children.
+    pub fn is_layout_container(tag: &str) -> bool {
+        matches!(
+            tag,
+            "box"
+                | "row"
+                | "col"
+                | "flow"
+                | "grid"
+                | "stack"
+                | "frame"
+                | "hud_layer"
+                | "scroll_view"
+        )
+    }
+
+    /// Built-in directive signatures and attachment sites.
+    pub const DIRECTIVE_SCHEMAS: &'static [DirectiveSchema] = DIRECTIVE_SCHEMAS;
+
+    /// Looks up a directive without its leading `@`.
+    pub fn directive(name: &str) -> Option<&'static DirectiveSchema> {
+        Self::DIRECTIVE_SCHEMAS
+            .iter()
+            .find(|directive| directive.name == name)
+    }
+
+    /// Built-in query fields in their ABI slot order within each namespace.
+    pub const QUERY_FIELDS: &'static [QueryField] = QUERY_FIELDS;
+
+    /// Looks up a field within a built-in query namespace.
+    pub fn query_field(root: QueryRoot, name: &str) -> Option<&'static QueryField> {
+        Self::QUERY_FIELDS
+            .iter()
+            .find(|field| field.root == root && field.name == name)
+    }
+
+    /// CSS spellings and their Fret migration guidance.
+    pub const CSS_MIGRATION_HINTS: &'static [(&'static str, &'static str)] = &[
+        ("width", "use `w` for the inline size"),
+        ("height", "use `h` for the block size"),
+        ("min_w", "use `w: clamp(min, preferred, max)` instead"),
+        ("max_w", "use `w: clamp(min, preferred, max)` instead"),
+        ("min_width", "use `w: clamp(min, preferred, max)` instead"),
+        ("max_width", "use `w: clamp(min, preferred, max)` instead"),
+        ("min_h", "use `h: clamp(min, preferred, max)` instead"),
+        ("max_h", "use `h: clamp(min, preferred, max)` instead"),
+        ("min_height", "use `h: clamp(min, preferred, max)` instead"),
+        ("max_height", "use `h: clamp(min, preferred, max)` instead"),
+        (
+            "background",
+            "use `bg` for a color or gradient, or `bg_image` for an image",
+        ),
+        ("background_color", "use `bg` for the surface color"),
+        (
+            "flex_direction",
+            "choose `row` or `col`, or set `dir` on `flow`",
+        ),
+        ("flex_wrap", "use `wrap: true` on `row`, `col`, or `flow`"),
+        (
+            "flex_grow",
+            "use a fractional size such as `w: 1fr` or `h: 1fr` on the main axis",
+        ),
+        (
+            "flex_shrink",
+            "use a bounded `Size` on the main axis, such as `clamp(0dp, .fit, 1fr)`",
+        ),
+        (
+            "flex_basis",
+            "use `w` or `h` to size the child along the main axis",
+        ),
+        ("grid_template_columns", "use `cols` on `grid`"),
+        ("grid_template_rows", "use `rows` on `grid`"),
+        (
+            "grid_column",
+            "use `grid_col` and `col_span` on a grid child",
+        ),
+        ("padding_left", "use `pad_start` for the logical start edge"),
+        ("padding_right", "use `pad_end` for the logical end edge"),
+        ("padding_top", "use `pad_top` for the top edge"),
+        ("padding_bottom", "use `pad_bottom` for the bottom edge"),
+        ("align_items", "use `align_x` or `align_y` on the container"),
+        (
+            "justify_content",
+            "use `align_x` or `align_y` along the main axis, or `distribute` on `flow`",
+        ),
+        (
+            "align_self",
+            "use `self_align_x`, `self_align_y`, or `self_cross_align` as appropriate for the parent",
+        ),
+        ("container.width", "replace with `container.w`"),
+        ("container.height", "replace with `container.h`"),
+    ];
+
+    /// Looks up guidance for a CSS property spelling with underscores or hyphens.
+    pub fn css_migration_hint(name: &str) -> Option<&'static str> {
+        Self::CSS_MIGRATION_HINTS.iter().find_map(|&(css, hint)| {
+            name.bytes()
+                .map(|byte| if byte == b'-' { b'_' } else { byte })
+                .eq(css.bytes())
+                .then_some(hint)
+        })
+    }
+}
+
+/// Legal source attachment described by a built-in directive signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectiveTarget {
+    /// Retained node.
+    Node,
+    /// Retained layout container.
+    Container,
+    /// Node on which `@portal` is also attached.
+    PortalNode,
+    /// Behavioral decorator.
+    Decorator,
+    /// Node, skin, node `when`, or Mod styling, subject to capability rules.
+    Style,
+    /// Source of a virtual `for`.
+    VirtualSource,
+    /// Eager inner `for`.
+    EagerFor,
+    /// Keymap body.
+    Keymap,
+    /// Contract declaration or exported part.
+    Declaration,
+    /// Catalog preview entry document.
+    Preview,
+}
+
+impl DirectiveTarget {
+    /// Human-readable attachment requirement.
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Node => "Retained node",
+            Self::Container => "Retained layout container",
+            Self::PortalNode => "Node carrying `@portal`",
+            Self::Decorator => "Behavioral decorator node",
+            Self::Style => "Node, skin, node `when`, or Mod styling",
+            Self::VirtualSource => "Virtual `for` source",
+            Self::EagerFor => "Eager inner `for`",
+            Self::Keymap => "Keymap body",
+            Self::Declaration => "Contract declaration or part",
+            Self::Preview => "Catalog preview entry document",
+        }
+    }
+}
+
+/// One argument in a built-in directive signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirectiveArgument {
+    /// Named argument key or the documentation name of a positional argument.
+    pub name: &'static str,
+    /// Authored type or expression category.
+    pub kind: &'static str,
+    /// Whether the argument is positional.
+    pub positional: bool,
+    /// Whether the argument is required.
+    pub required: bool,
+    /// Admitted dot-enum spellings without the leading dot.
+    pub keywords: &'static [&'static str],
+    /// Additional accepted spellings retained by the compiler.
+    pub aliases: &'static [&'static str],
+    /// Whether this keyword domain can also be used in a list.
+    pub keyword_list: bool,
+    /// Example for a domain whose values are not closed by the language.
+    pub example: Option<&'static str>,
+}
+
+impl DirectiveArgument {
+    const fn named(name: &'static str, kind: &'static str) -> Self {
+        Self {
+            name,
+            kind,
+            positional: false,
+            required: false,
+            keywords: &[],
+            aliases: &[],
+            keyword_list: false,
+            example: None,
+        }
+    }
+
+    const fn required(self) -> Self {
+        Self {
+            required: true,
+            ..self
+        }
+    }
+
+    const fn positional(name: &'static str, kind: &'static str) -> Self {
+        Self {
+            positional: true,
+            ..Self::named(name, kind).required()
+        }
+    }
+
+    const fn keywords(self, keywords: &'static [&'static str]) -> Self {
+        Self { keywords, ..self }
+    }
+
+    const fn aliases(self, aliases: &'static [&'static str]) -> Self {
+        Self { aliases, ..self }
+    }
+}
+
+/// A built-in directive and its language-defined attachment and argument contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirectiveSchema {
+    /// Directive name without `@`.
+    pub name: &'static str,
+    /// Legal attachment target.
+    pub target: DirectiveTarget,
+    /// Positional and named parameters in signature order.
+    pub arguments: &'static [DirectiveArgument],
+    /// Summary of the directive and any scope restrictions.
+    pub description: &'static str,
+}
+
+impl DirectiveSchema {
+    /// Looks up a named argument.
+    pub fn argument(&self, name: &str) -> Option<&DirectiveArgument> {
+        self.arguments
+            .iter()
+            .find(|argument| !argument.positional && argument.name == name)
+    }
+
+    /// Looks up a positional argument by its zero-based index.
+    pub fn positional(&self, index: usize) -> Option<&DirectiveArgument> {
+        self.arguments
+            .iter()
+            .filter(|argument| argument.positional)
+            .nth(index)
+    }
+}
+
+use DirectiveArgument as Arg;
+use DirectiveTarget as Target;
+
+const DIRECTIVE_SCHEMAS: &[DirectiveSchema] = &[
+    DirectiveSchema {
+        name: "virtual",
+        target: Target::VirtualSource,
+        arguments: &[
+            Arg::positional("adapter", "VirtualAdapter<T>"),
+            Arg::named("extent", "Length"),
+            Arg::named("row_extent", "Length"),
+            Arg::named("col_extent", "Length"),
+            Arg::named("capacity", "Int"),
+            Arg::named("overscan", "Int"),
+            Arg::named("rows", "Int"),
+            Arg::named("cols", "Int"),
+            Arg::named("frozen_rows", "Int"),
+            Arg::named("frozen_cols", "Int"),
+            Arg::named("when", "Bool"),
+        ],
+        description: "Pool visible items in a scrolling viewport. The extent options depend on the viewport axis.",
+    },
+    DirectiveSchema {
+        name: "container",
+        target: Target::Container,
+        arguments: &[Arg::named("axis", "ContainerAxis")
+            .required()
+            .keywords(ContainerAxisKeyword::NAMES)],
+        description: "Expose the container's border-box size to `when` conditions. Each queried axis must have a definite size. `@portal` stops query lookup.",
+    },
+    DirectiveSchema {
+        name: "portal_host",
+        target: Target::Container,
+        arguments: &[
+            Arg::named("space", "PortalSpace")
+                .required()
+                .keywords(PortalSpaceKeyword::NAMES),
+            Arg::named("clip", "PortalClip")
+                .required()
+                .keywords(PortalClipKeyword::NAMES)
+                .aliases(&["surface"]),
+            Arg::named("modal", "PortalModal")
+                .required()
+                .keywords(PortalModalKeyword::NAMES)
+                .aliases(&["surface", "none"]),
+        ],
+        description: "Provide an out-of-flow overlay plane for portal nodes.",
+    },
+    DirectiveSchema {
+        name: "portal",
+        target: Target::Node,
+        arguments: &[Arg::named("to", "Handle").required()],
+        description: "Attach to a visible `@portal_host` outside this node's subtree.",
+    },
+    DirectiveSchema {
+        name: "anchor_to",
+        target: Target::PortalNode,
+        arguments: &[
+            Arg::positional("target", "Handle"),
+            Arg::named("placement", "AnchorPlacement").keywords(AnchorPlacementKeyword::NAMES),
+            Arg::named("collision", "AnchorCollision").keywords(AnchorCollisionKeyword::NAMES),
+            Arg::named("behind", "AnchorBehind").keywords(AnchorBehindKeyword::NAMES),
+            Arg::named("offscreen", "AnchorOffscreen")
+                .keywords(AnchorOffscreenKeyword::NAMES)
+                .aliases(&["visible", "clamp_rect", "clamp_ellipse"]),
+            Arg::named("gap", "Length"),
+            Arg::named("cross_offset", "Length"),
+            Arg::named("margin", "Length"),
+            DirectiveArgument {
+                keyword_list: true,
+                ..Arg::named("size", "AnchorSize | List<AnchorSize>")
+                    .keywords(AnchorSizeKeyword::NAMES)
+            },
+            Arg::named("fallback", "AnchorFallback").keywords(AnchorFallbackKeyword::NAMES),
+            Arg::named("limit_shift", "Bool"),
+            Arg::named("hide_when_clipped", "AnchorVisibility")
+                .keywords(AnchorVisibilityKeyword::NAMES),
+        ],
+        description: "Position a portal relative to an anchor. Sizing accepts one keyword or compatible flags in a list.",
+    },
+    DirectiveSchema {
+        name: "attach_to",
+        target: Target::Decorator,
+        arguments: &[
+            Arg::positional("target", "Handle"),
+            Arg::named("route", "Route"),
+        ],
+        description: "Route a behavioral decorator to a lexical handle in the same iteration.",
+    },
+    DirectiveSchema {
+        name: "visual_from",
+        target: Target::Node,
+        arguments: &[
+            Arg::positional("target", "Handle"),
+            Arg::positional("channels", "PseudoState..."),
+        ],
+        description: "Read one or more visual pseudo-states from a node in the same component.",
+    },
+    DirectiveSchema {
+        name: "theme",
+        target: Target::Node,
+        arguments: &[Arg::named("apply", "ThemeExpr").required()],
+        description: "Apply a theme or ordered list of themes to the lexical subtree.",
+    },
+    DirectiveSchema {
+        name: "transition",
+        target: Target::Style,
+        arguments: &[
+            Arg::named("prop", "AnimatableProperty").required(),
+            Arg::named("duration", "Duration").required(),
+            Arg::named("curve", "Curve"),
+        ],
+        description: "Interpolate changes to an animatable property while honoring reduced motion.",
+    },
+    DirectiveSchema {
+        name: "animation",
+        target: Target::Style,
+        arguments: &[
+            Arg::named("frames", "KeyframesRef").required(),
+            Arg::named("duration", "Duration").required(),
+            Arg::named("track", "String").required(),
+            Arg::named("curve", "Curve"),
+            Arg::named("delay", "Duration"),
+            Arg::named("restart", "Discrete"),
+            Arg::named("iterations", "Number"),
+            Arg::named("direction", "AnimationDirection").keywords(AnimDirectionKeyword::NAMES),
+            Arg::named("fill", "AnimationFill").keywords(AnimFillKeyword::NAMES),
+            Arg::named("phase", "AnimationPhase").keywords(AnimPhaseKeyword::NAMES),
+            Arg::named("reduced_motion", "ReducedMotion").keywords(AnimReducedMotionKeyword::NAMES),
+        ],
+        description: "Run static keyframes on a named track. Exit tracks may not animate layout.",
+    },
+    DirectiveSchema {
+        name: "focus",
+        target: Target::Node,
+        arguments: &[
+            Arg::named("up", "Handle | .auto | .block"),
+            Arg::named("down", "Handle | .auto | .block"),
+            Arg::named("left", "Handle | .auto | .block"),
+            Arg::named("right", "Handle | .auto | .block"),
+            Arg::named("unavailable", "FocusUnavailable")
+                .keywords(FocusUnavailableKeyword::NAMES)
+                .aliases(&["auto", "block"]),
+            Arg::named("scope", "FocusScope")
+                .keywords(FocusScopeKeyword::NAMES)
+                .aliases(&["roving"]),
+            Arg::named("remember", "Bool"),
+            Arg::named("request", "Int"),
+        ],
+        description: "Configure focus navigation, scope, and optional restoration.",
+    },
+    DirectiveSchema {
+        name: "input_seat",
+        target: Target::Container,
+        arguments: &[DirectiveArgument {
+            example: Some(".hud"),
+            ..Arg::positional("seat", "SeatRole")
+        }],
+        description: "Route input for the subtree to a seat role registered by the host, for example `.hud`.",
+    },
+    DirectiveSchema {
+        name: "material",
+        target: Target::Style,
+        arguments: &[
+            Arg::positional("mat", "Material"),
+            Arg::named("params", "Record"),
+        ],
+        description: "Apply a material shader to a paint node. Styling requires `Composite` capability.",
+    },
+    DirectiveSchema {
+        name: "shortcut",
+        target: Target::Keymap,
+        arguments: &[
+            Arg::positional("chord", "String"),
+            Arg::positional("action", "ActionRef"),
+            Arg::named("route", "ShortcutRoute")
+                .keywords(ShortcutRouteKeyword::NAMES)
+                .aliases(&["focus", "hover_then_focus"]),
+            Arg::named("allow_in_text_input", "Bool"),
+        ],
+        description: "Bind a key chord to an action within a keymap.",
+    },
+    DirectiveSchema {
+        name: "bounded",
+        target: Target::EagerFor,
+        arguments: &[Arg::named("max", "Int").required()],
+        description: "Declare a positive, static upper bound for an eager inner loop.",
+    },
+    DirectiveSchema {
+        name: "deprecated",
+        target: Target::Declaration,
+        arguments: &[
+            Arg::named("note", "String").required(),
+            Arg::named("since", "String"),
+            Arg::named("replace_with", "String"),
+        ],
+        description: "Document deprecation of an authored contract.",
+    },
+    DirectiveSchema {
+        name: "story",
+        target: Target::Preview,
+        arguments: &[Arg::positional("id", "String")],
+        description: "Identify a catalog preview entry. This metadata is stripped from release builds.",
+    },
+];
+
+/// Namespace of a built-in query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryRoot {
+    /// `$view` reads viewport metrics.
+    View,
+    /// `$env` reads surface preferences and capabilities.
+    Env,
+    /// `container` reads a scoped layout container's dimensions.
+    Container,
+}
+
+impl QueryRoot {
+    /// Authored namespace prefix, including `$` for host queries.
+    pub const fn prefix(self) -> &'static str {
+        match self {
+            Self::View => "$view",
+            Self::Env => "$env",
+            Self::Container => "container",
+        }
+    }
+
+    /// Token table binding for host queries.
+    pub const fn token_binding(self) -> Option<u16> {
+        match self {
+            Self::View => Some(0),
+            Self::Env => Some(1),
+            Self::Container => None,
+        }
+    }
+}
+
+/// One read-only query field with its fixed ABI slot and type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueryField {
+    /// Query namespace.
+    pub root: QueryRoot,
+    /// Field name without the namespace.
+    pub name: &'static str,
+    /// Operand slot in the namespace's token table or container axes.
+    pub slot: u16,
+    /// Built-in type ID in the expression ABI.
+    pub type_id: u16,
+    /// Meaning of the field and any availability constraint.
+    pub description: &'static str,
+}
+
+impl QueryField {
+    /// Type name displayed in source documentation.
+    pub const fn type_name(self) -> &'static str {
+        match self.type_id {
+            crate::TY_BOOL_ID => "Bool",
+            crate::TY_NUMBER_ID => "Number",
+            crate::TY_LENGTH_ID => "Length",
+            _ => "Value",
+        }
+    }
+}
+
+impl ContainerAxisKeyword {
+    /// Whether this axis declaration exposes the given container query field.
+    pub const fn covers(self, field: QueryField) -> bool {
+        matches!(field.root, QueryRoot::Container)
+            && match self {
+                Self::Inline => field.slot == 0,
+                Self::Block => field.slot == 1,
+                Self::Size | Self::Both => true,
+            }
+    }
+}
+
+const fn query_field(
+    root: QueryRoot,
+    name: &'static str,
+    slot: u16,
+    type_id: u16,
+    description: &'static str,
+) -> QueryField {
+    QueryField {
+        root,
+        name,
+        slot,
+        type_id,
+        description,
+    }
+}
+
+use crate::{TY_BOOL_ID, TY_LENGTH_ID, TY_NUMBER_ID};
+use QueryRoot::{Container, Env, View};
+
+const QUERY_FIELDS: &[QueryField] = &[
+    query_field(View, "w", 0, TY_LENGTH_ID, "Viewport width."),
+    query_field(View, "h", 1, TY_LENGTH_ID, "Viewport height."),
+    query_field(View, "safe_top", 2, TY_LENGTH_ID, "Top safe-area inset."),
+    query_field(
+        View,
+        "safe_bottom",
+        3,
+        TY_LENGTH_ID,
+        "Bottom safe-area inset.",
+    ),
+    query_field(
+        View,
+        "safe_start",
+        4,
+        TY_LENGTH_ID,
+        "Logical start safe-area inset.",
+    ),
+    query_field(
+        View,
+        "safe_end",
+        5,
+        TY_LENGTH_ID,
+        "Logical end safe-area inset.",
+    ),
+    query_field(
+        View,
+        "hud_scale",
+        6,
+        TY_NUMBER_ID,
+        "UI density scale for `dp` lengths.",
+    ),
+    query_field(
+        View,
+        "text_a11y_scale",
+        7,
+        TY_NUMBER_ID,
+        "Independent text accessibility scale.",
+    ),
+    query_field(
+        View,
+        "is_rtl",
+        8,
+        TY_BOOL_ID,
+        "Root viewport direction. Use `.rtl` for local writing direction.",
+    ),
+    query_field(
+        Env,
+        "hdr_headroom",
+        0,
+        TY_NUMBER_ID,
+        "HDR luminance headroom.",
+    ),
+    query_field(
+        Env,
+        "sdr_white_scale",
+        1,
+        TY_NUMBER_ID,
+        "SDR reference white scale.",
+    ),
+    query_field(
+        Env,
+        "prefers_reduced_motion",
+        2,
+        TY_BOOL_ID,
+        "System preference for reduced motion.",
+    ),
+    query_field(
+        Env,
+        "prefers_high_contrast",
+        3,
+        TY_BOOL_ID,
+        "System preference for higher contrast.",
+    ),
+    query_field(
+        Env,
+        "pointer_coarse",
+        4,
+        TY_BOOL_ID,
+        "Whether the primary pointer has coarse precision.",
+    ),
+    query_field(
+        Env,
+        "keyboard_inset_bottom",
+        5,
+        TY_LENGTH_ID,
+        "Bottom inset of the on-screen keyboard.",
+    ),
+    query_field(
+        Container,
+        "w",
+        0,
+        TY_LENGTH_ID,
+        "Border-box width from the nearest `@container` that measures the inline axis.",
+    ),
+    query_field(
+        Container,
+        "h",
+        1,
+        TY_LENGTH_ID,
+        "Border-box height from the nearest `@container` that measures the block axis.",
+    ),
+];
 
 /// Canonical alphabetical field order for 4-field edge inset records (`{ bottom, end, start, top }`).
 pub mod insets_record {
@@ -2337,10 +3101,14 @@ mod tests {
         check_enum!(AnchorCollisionKeyword);
         check_enum!(AnchorBehindKeyword);
         check_enum!(AnchorOffscreenKeyword);
+        check_enum!(AnchorSizeKeyword);
+        check_enum!(AnchorFallbackKeyword);
+        check_enum!(AnchorVisibilityKeyword);
         check_enum!(FocusScopeKeyword);
         check_enum!(FocusUnavailableKeyword);
         check_enum!(AnimPhaseKeyword);
         check_enum!(AnimFillKeyword);
+        check_enum!(AnimDirectionKeyword);
         check_enum!(AnimReducedMotionKeyword);
     }
 

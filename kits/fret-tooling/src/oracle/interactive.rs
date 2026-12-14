@@ -5,8 +5,8 @@
 
 use fret_base::{BaseRuntime, ControlKind, PartId};
 use fret_core::{
-    EditMode, EditPhase, NodeId, OccupantId, PointerId, PseudoState, ScopeExtent, SeatId, UiAction,
-    UiTree,
+    EditMode, EditPhase, InputContext, InputDeviceId, NodeId, OccupantId, PointerId, PseudoState,
+    ScopeExtent, SeatId, UiAction, UiTree,
     behaviors::{Interaction, LayerKind},
     paint::PaintCache,
     semantics::{SemanticsFlags, SemanticsRole},
@@ -20,6 +20,34 @@ use super::{
 };
 
 const EPS: f32 = 1.0;
+
+/// A surface or node and the seat whose interaction the oracle inspects.
+#[derive(Debug, Clone, Copy)]
+pub struct SeatTarget {
+    pub(super) node: NodeId,
+    pub(super) seat: SeatId,
+}
+
+impl From<NodeId> for SeatTarget {
+    fn from(node: NodeId) -> Self {
+        (node, SeatId::PRIMARY).into()
+    }
+}
+
+impl From<(NodeId, SeatId)> for SeatTarget {
+    fn from((node, seat): (NodeId, SeatId)) -> Self {
+        Self { node, seat }
+    }
+}
+
+fn input_route(surface: NodeId, seat: SeatId) -> InputContext<'static> {
+    InputContext {
+        surface,
+        seat,
+        device: InputDeviceId::DEFAULT,
+        hit_filter: None,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 struct FocusPaintBand {
@@ -47,21 +75,23 @@ impl FocusPaintBand {
 ///
 /// Unlike heuristic style checks, an absence of attributable visible focus paint after
 /// clipping and compositing is always an `Enforced` failure.
+/// Pass `(root, seat)` to inspect a seat other than the primary seat.
 pub fn inspect_drawlist_focus(
     tree: &UiTree,
-    root: NodeId,
+    root: impl Into<SeatTarget>,
     surface: Rect,
     resting: &DrawList,
     focused: &DrawList,
     paint: &PaintCache,
     backdrop: Color,
 ) -> Option<OracleFinding> {
-    let target = tree.focused()?;
+    let route = root.into();
+    let target = tree.focused_for_seat(route.seat)?;
     let in_overlay = std::iter::successors(Some(target), |&node| tree.parent(node))
-        .any(|node| tree.layer_surface(node) == Some(root));
+        .any(|node| tree.layer_surface(node) == Some(route.node));
     inspect_focus_frame(
         tree,
-        root,
+        route,
         surface,
         (resting, focused),
         paint,
@@ -74,7 +104,7 @@ pub fn inspect_drawlist_focus(
 /// The resting frame should have the same scroll position and layout as the focused frame.
 pub fn inspect_text_scale_overlay_focus(
     tree: &UiTree,
-    root: NodeId,
+    root: impl Into<SeatTarget>,
     surface: Rect,
     resting: &DrawList,
     focused: &DrawList,
@@ -83,7 +113,7 @@ pub fn inspect_text_scale_overlay_focus(
 ) -> OracleFinding {
     let mut finding = inspect_focus_frame(
         tree,
-        root,
+        root.into(),
         surface,
         (resting, focused),
         paint,
@@ -109,16 +139,16 @@ pub fn inspect_text_scale_overlay_focus(
 
 fn inspect_focus_frame(
     tree: &UiTree,
-    root: NodeId,
+    SeatTarget { node: root, seat }: SeatTarget,
     surface: Rect,
     (resting, focused): (&DrawList, &DrawList),
     paint: &PaintCache,
     backdrop: Color,
     require_unclipped: bool,
 ) -> Option<OracleFinding> {
-    let target = tree.focused()?;
+    let target = tree.focused_for_seat(seat)?;
     if tree.interaction_root(target) != root
-        || !tree.focus_visible()
+        || !tree.focus_visible_for_seat(seat)
         || tree
             .semantic_flags(target)
             .intersects(SemanticsFlags::AGENT_HIDDEN | SemanticsFlags::DEBUG_OVERLAY)
@@ -683,12 +713,17 @@ pub fn inspect_long_overlay_scrollability(
 
 /// Companion check for `FRT-RT-011`: after replaying keyboard `End` or wheel scroll, verifies
 /// that `last_item` can receive a hit in its visible area or is the visible keyboard target.
+/// Pass `(last_item, seat)` to inspect a non-primary route.
 pub fn inspect_overlay_tail_reachability(
     tree: &UiTree,
     viewport: Rect,
     scroller: NodeId,
-    last_item: NodeId,
+    last_item: impl Into<SeatTarget>,
 ) -> OracleFinding {
+    let SeatTarget {
+        node: last_item,
+        seat,
+    } = last_item.into();
     let mut guards = Vec::new();
     let Some(item_bounds) = tree.visual_bounds(last_item) else {
         guards.push("missing_last_item_bounds".into());
@@ -717,13 +752,15 @@ pub fn inspect_overlay_tail_reachability(
         .and_then(|rect| rect.intersection(viewport));
     let root = tree.interaction_root(scroller);
     let within_item = |node| node == last_item || is_ancestor_of(tree, last_item, node);
-    let active_item = tree.focused().is_some_and(|focused| {
-        within_item(focused)
-            || tree
-                .semantic_node(focused)
-                .and_then(|node| node.active_descendant)
-                == Some(last_item)
-    });
+    let route = input_route(root, seat);
+    let active_item =
+        tree.focused_for_seat(seat).is_some_and(|focused| {
+            within_item(focused)
+                || tree
+                    .semantic_node(focused)
+                    .and_then(|node| node.active_descendant)
+                    == Some(last_item)
+        }) && tree.can_interact_for_seat(root, seat, last_item, Interaction::Activate);
     let reachable = visible.is_some_and(|visible| {
         visible.width > EPS
             && visible.height > EPS
@@ -734,9 +771,8 @@ pub fn inspect_overlay_tail_reachability(
                         visible.x + x * visible.width,
                         visible.y + y * visible.height,
                     ];
-                    tree.hit_test(root, point).is_some_and(within_item)
+                    route.hit_at(tree, point).is_some_and(within_item)
                         || active_item
-                            && tree.can_interact_in(root, last_item, Interaction::Activate)
                             && tree.inspect_hit_test(root, point).is_some_and(within_item)
                 })
             })
@@ -747,12 +783,12 @@ pub fn inspect_overlay_tail_reachability(
     let (verdict, message) = if guards.is_empty() {
         (
             OracleVerdict::Pass,
-            "Last enabled overlay item reached the visible hit area",
+            "Last enabled overlay item is visible and reachable",
         )
     } else {
         (
             OracleVerdict::Fail,
-            "Last enabled overlay item did not reach the visible hit area after tail navigation",
+            "Last enabled overlay item was not reachable in the viewport after tail navigation",
         )
     };
     OracleFinding::new(
@@ -806,8 +842,8 @@ pub fn inspect_stale_modal_backdrop(
     if tree
         .pointer_modal_shield_at(surface, probe.point)
         .is_some_and(|layer| layer.root == modal)
-        || !tree
-            .hit_test(surface, probe.point)
+        || !input_route(surface, probe.seat)
+            .hit_at(tree, probe.point)
             .is_some_and(|hit| within_node(tree, hit, probe.target))
     {
         guards.push("backdrop_intercepts_pointer".into());
@@ -901,12 +937,13 @@ pub struct OverlayOutsidePressReplay {
 }
 
 /// Checks a settled inside-down/outside-up followed by an outside-down/outside-up.
-/// Callers select the points and dispatch the primary mouse events on the same opening.
+/// Callers select the points and dispatch mouse events on the same opening and device.
 pub fn inspect_overlay_outside_press(
     tree: &UiTree,
     surface: NodeId,
     overlay: NodeId,
     replay: OverlayOutsidePressReplay,
+    device: InputDeviceId,
 ) -> OracleFinding {
     let mut guards = Vec::new();
     if replay.after_inside_release != Some(replay.opening) {
@@ -933,7 +970,7 @@ pub fn inspect_overlay_outside_press(
         guards.push("focus_remains_inside_closed_overlay".into());
     }
     if tree
-        .pointer_capture(PointerId::Mouse)
+        .pointer_capture_for_device(device, PointerId::Mouse)
         .is_some_and(|capture| within_node(tree, capture.target, overlay))
     {
         guards.push("closed_overlay_retains_mouse_capture".into());

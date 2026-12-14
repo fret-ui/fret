@@ -3,6 +3,9 @@
 use crate::typecheck::structure::lints::events::{edited_input, is_value_event};
 
 use super::*;
+use tags::TagResolution;
+
+pub(in crate::typecheck) mod tags;
 
 impl Checker<'_> {
     pub(super) fn node(&mut self, site: Site, env: &Env, node: &ast::Node) {
@@ -10,25 +13,32 @@ impl Checker<'_> {
             return;
         };
         let n = name(&path);
-        let callee = self.program.resolve(site.module, &n).and_then(|symbol| {
-            ast::Component::cast(symbol.node.clone()).map(|comp| (symbol.module, comp))
-        });
         let start = node.syntax().range().start;
         let delegated = env
             .wrapped_root
             .filter(|&(root, _)| root == start)
             .map(|(_, controller)| controller);
+        let (callee, catalog) = match self.resolve_node_tag(site.module, &n, delegated) {
+            TagResolution::Component(module, component) => (Some((module, component)), None),
+            TagResolution::Catalog(control) => (None, Some(control)),
+            TagResolution::Unresolved => {
+                self.unknown_node_tag(site, &path, &n);
+                return;
+            }
+            TagResolution::Builtin | TagResolution::Native | TagResolution::DeferredHost => {
+                (None, None)
+            }
+        };
         let node_properties = if let Some((module, callee)) = &callee {
             self.forwarded_properties(*module, callee, delegated)
         } else {
-            let host_part = env
-                .wrapped_root
-                .is_some_and(|(_, control)| control == RootController::Host)
+            let host_part = catalog.is_none()
+                && matches!(env.wrapped_root, Some((_, RootController::Host(_))))
                 && node.parts().next().is_some();
             NodeProperties::for_node(
                 &n,
-                delegated.or(host_part.then_some(RootController::Host)),
-                self.catalog_control(site.module, &n),
+                delegated.or(host_part.then_some(RootController::Host(None))),
+                catalog,
             )
         };
         let controller = node_properties.controller;
@@ -548,7 +558,16 @@ impl Checker<'_> {
         self.forwarded_root(module, component, controller).map_or(
             NodeProperties::STYLES,
             |(module, tag, controller)| {
-                NodeProperties::for_node(&tag, controller, self.catalog_control(module, &tag))
+                let catalog = match self.resolve_node_tag(module, &tag, controller) {
+                    TagResolution::Catalog(control) => Some(control),
+                    TagResolution::Builtin
+                    | TagResolution::Native
+                    | TagResolution::DeferredHost => None,
+                    TagResolution::Component(..) | TagResolution::Unresolved => {
+                        return NodeProperties::STYLES;
+                    }
+                };
+                NodeProperties::for_node(&tag, controller, catalog)
             },
         )
     }
@@ -596,15 +615,13 @@ impl Checker<'_> {
                     format!("unknown built-in property `{name}`")
                 },
             );
-            self.diagnostics.push(match name {
-                "min_w" | "max_w" => {
-                    diagnostic.with_suggestion("use `w: clamp(min, preferred, max)` instead")
-                }
-                "min_h" | "max_h" => {
-                    diagnostic.with_suggestion("use `h: clamp(min, preferred, max)` instead")
-                }
-                _ => diagnostic,
-            });
+            let mut diagnostic = diagnostic;
+            if properties.custom.is_none()
+                && let Some(hint) = fret_loader::schema::AuthoringSchema::css_migration_hint(name)
+            {
+                diagnostic = diagnostic.with_suggestion(hint);
+            }
+            self.diagnostics.push(diagnostic);
             return false;
         }
         true

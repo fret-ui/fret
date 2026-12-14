@@ -1,0 +1,300 @@
+use fret_compiler::{
+    CompileOptions, CompileOutput, CompilerDiagnostic, MemoryPackageFs, PackageFs, Severity,
+    catalog::ControlCatalog, compile_package, compile_package_with_catalog,
+    compile_package_with_host_tags,
+};
+
+const ENTRY: &str = "app/src/screens/main.fret";
+const WIDGET: &str = "export(package) component Widget() { row }";
+const KNOB: &str = r#"{
+    "schema": 1, "package": "studio", "key": "knob",
+    "properties": [{"key": "gain", "type": "Number", "required": true,
+                    "nullable": false, "modes": ["fixed"]}],
+    "parts": [], "events": [], "outputs": [], "variants": [], "types": []
+}"#;
+
+fn source(fs: &mut MemoryPackageFs, path: &str, content: &str) {
+    fs.insert_text(path, format!("@fret(1)\n{content}\n"));
+}
+
+fn app(content: &str, tables: &str) -> MemoryPackageFs {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "app/fret.toml",
+        format!("[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/screens/main.fret'\n{tables}"),
+    );
+    source(&mut fs, ENTRY, content);
+    fs
+}
+
+fn compile(fs: &dyn PackageFs) -> CompileOutput {
+    compile_package(fs, "app", None, &CompileOptions::default())
+}
+
+#[track_caller]
+fn emitted(output: &CompileOutput) {
+    assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .all(|d| d.severity != Severity::Error),
+        "{:#?}",
+        output.diagnostics,
+    );
+}
+
+#[track_caller]
+fn unknown<'a>(output: &'a CompileOutput, tag: &str) -> &'a CompilerDiagnostic {
+    assert!(output.fretb.is_none());
+    output
+        .diagnostics
+        .iter()
+        .find(|d| {
+            d.code == "E202"
+                && d.severity == Severity::Error
+                && d.message.starts_with(&format!("unknown node tag `{tag}`"))
+        })
+        .unwrap_or_else(|| panic!("missing `{tag}` diagnostic: {:#?}", output.diagnostics))
+}
+
+#[test]
+fn component_element_and_native_controller_resolve_in_one_tree() {
+    let fs = app(
+        "component Leaf() { text(\"leaf\") }\nexport component Main() { col { Leaf(); text_input } }",
+        "",
+    );
+    emitted(&compile(&fs));
+}
+
+#[test]
+fn protocol_names_and_uninstantiated_generics_require_resolved_node_tags() {
+    for (body, tag) in [
+        ("export component Main() { Button() }", "Button"),
+        ("export component Main() { MissingCard() }", "MissingCard"),
+        (
+            "component Generic<T>() { Widgte() }\nexport component Main() { row }",
+            "Widgte",
+        ),
+    ] {
+        unknown(&compile(&app(body, "")), tag);
+    }
+}
+
+#[test]
+fn catalog_tags_use_the_registered_spelling_and_validate_properties() {
+    let tables = "[controls]\ncatalog = 'controls.json'\n";
+    let mut fs = app(
+        "export component Main() { studio::knob(gain: 0.5) }",
+        tables,
+    );
+    fs.insert_text("app/controls.json", KNOB);
+    let manifest = compile(&fs);
+    emitted(&manifest);
+    let catalog = ControlCatalog::from_json(KNOB).unwrap();
+    let supplied =
+        compile_package_with_catalog(&fs, "app", None, &CompileOptions::default(), &catalog);
+    emitted(&supplied);
+    assert_eq!(manifest.fretb, supplied.fretb);
+
+    source(
+        &mut fs,
+        ENTRY,
+        "export component Main() { Knob(gain: 0.5) }",
+    );
+    unknown(&compile(&fs), "Knob");
+    source(&mut fs, ENTRY, "export component Main() { knob }");
+    let missing = compile(&fs);
+    assert!(missing.fretb.is_none());
+    assert!(missing.diagnostics.iter().any(|d| {
+        d.severity == Severity::Error && d.message == "`knob` requires property `gain`"
+    }));
+}
+
+#[test]
+fn explicit_wrappers_defer_their_own_host_root_through_component_calls() {
+    let fs = app(
+        r#"
+component Surface() { acme_scrubber { row as part track } }
+component Wrapped() wraps acme::Scrubber { Surface() }
+component Named() wraps headless::NamedInput { named_input }
+export component Main() { col { Wrapped(); Named() } }
+"#,
+        "",
+    );
+    emitted(&compile(&fs));
+
+    let foreign = app(
+        "export component Main() wraps acme::Scrubber { vendor_frame }",
+        "",
+    );
+    unknown(&compile(&foreign), "vendor_frame");
+    let descendant = app(
+        "export component Main() wraps acme::Scrubber { row { acme_scrubber as part track } }",
+        "",
+    );
+    unknown(&compile(&descendant), "acme_scrubber");
+}
+
+#[test]
+fn host_tag_requirements_are_exact_and_qualified() {
+    let mut fs = app(
+        "export component Main() { row { vendor_frame; timeline::Scrubber } }",
+        "",
+    );
+    unknown(&compile(&fs), "vendor_frame");
+    let compile_with = |fs: &MemoryPackageFs, tags: &[&str]| {
+        compile_package_with_host_tags(fs, "app", None, &CompileOptions::default(), tags)
+    };
+    emitted(&compile_with(&fs, &["vendor_frame", "timeline::Scrubber"]));
+    unknown(
+        &compile_with(&fs, &["vendor_frame", "Scrubber"]),
+        "timeline::Scrubber",
+    );
+
+    source(&mut fs, ENTRY, "export component Main() { vendor_fram }");
+    let output = compile_with(&fs, &["vendor_frame"]);
+    let error = unknown(&output, "vendor_fram");
+    assert!(error.suggestion.is_none());
+}
+
+#[test]
+fn unique_import_suggestion_identifies_the_tag_and_can_be_applied() {
+    let body = "export component Main() { Widget() }";
+    let mut fs = app(body, "");
+    source(&mut fs, "app/src/widgets.fret", WIDGET);
+    source(
+        &mut fs,
+        "app/src/private.fret",
+        "component Widget() { row }",
+    );
+    source(
+        &mut fs,
+        "app/outside.fret",
+        "export component Widget() { row }",
+    );
+    let output = compile(&fs);
+    let error = unknown(&output, "Widget");
+    assert_eq!(error.path, ENTRY);
+    let (start, end) = error.span.unwrap();
+    assert_eq!(
+        &format!("@fret(1)\n{body}")[start as usize..end as usize],
+        "Widget"
+    );
+    let import = error.suggestion.as_deref().unwrap();
+    assert_eq!(import, r#"import { Widget } from "../widgets.fret""#);
+    source(&mut fs, ENTRY, &format!("{import}\n{body}"));
+    emitted(&compile(&fs));
+}
+
+#[test]
+fn typo_diagnostics_distinguish_local_spellings_from_missing_imports() {
+    let mut fs = app("export component Main() { Widgte() }", "");
+    source(&mut fs, "app/src/widgets.fret", WIDGET);
+    let output = compile(&fs);
+    let error = unknown(&output, "Widgte");
+    assert!(error.message.ends_with("did you mean `Widget`?"));
+    assert_eq!(
+        error.suggestion.as_deref(),
+        Some(
+            r#"replace `Widgte` with `Widget` and add `import { Widget } from "../widgets.fret"`"#
+        )
+    );
+
+    source(
+        &mut fs,
+        ENTRY,
+        r#"import { Widget } from "../widgets.fret"
+export component Main() { Widgte() }"#,
+    );
+    let output = compile(&fs);
+    assert_eq!(
+        unknown(&output, "Widgte").suggestion.as_deref(),
+        Some("replace with `Widget`")
+    );
+
+    source(&mut fs, ENTRY, "export component Main() { Unexpected() }");
+    let output = compile(&fs);
+    assert_eq!(unknown(&output, "Unexpected").suggestion, None);
+}
+
+#[test]
+fn ambiguous_imports_have_stable_alternatives_without_an_edit() {
+    let mut fs = app("export component Main() { Widget() }", "");
+    source(&mut fs, "app/src/z.fret", WIDGET);
+    source(&mut fs, "app/src/a.fret", WIDGET);
+    let output = compile(&fs);
+    let error = unknown(&output, "Widget");
+    assert_eq!(error.suggestion, None);
+    assert!(error.message.ends_with(r#"matching imports: `import { Widget } from "../a.fret"`, `import { Widget } from "../z.fret"`"#));
+}
+
+#[test]
+fn import_suggestions_respect_dependency_facades_and_skip_cycles() {
+    let mut fs = app(
+        "export component Main() { Widget() }",
+        "[dependencies]\ncontrols = { path = '../controls' }\n",
+    );
+    fs.insert_text("controls/fret.toml", "[package]\nname = 'controls'\nversion = '1.0.0'\nrole = 'library'\n[exports]\n'./widgets' = 'src/widgets.fret'\n");
+    source(
+        &mut fs,
+        "controls/src/widgets.fret",
+        "export component Widget() { row }",
+    );
+    source(
+        &mut fs,
+        "controls/src/hidden.fret",
+        "export component Widget() { col }",
+    );
+    source(
+        &mut fs,
+        "app/src/cycle.fret",
+        "import \"./screens/main.fret\" as app\nexport component Widget() { row }",
+    );
+    let output = compile(&fs);
+    let import = unknown(&output, "Widget").suggestion.as_deref().unwrap();
+    assert_eq!(import, r#"import { Widget } from "controls/widgets""#);
+    source(
+        &mut fs,
+        ENTRY,
+        &format!("{import}\nexport component Main() {{ Widget() }}"),
+    );
+    emitted(&compile(&fs));
+}
+
+#[test]
+fn incomplete_discovery_suppresses_import_edits() {
+    struct BudgetedFs<'a> {
+        base: &'a MemoryPackageFs,
+        entries: Option<usize>,
+    }
+
+    impl PackageFs for BudgetedFs<'_> {
+        fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
+            assert_ne!(
+                path, "app/src/widgets.fret",
+                "speculative read after discovery was curtailed"
+            );
+            self.base.read_bytes(path)
+        }
+
+        fn list_dir(&self, dir: &str) -> Option<Vec<String>> {
+            self.base.list_dir(dir)
+        }
+
+        fn list_import_dir(&self, dir: &str) -> Option<Vec<String>> {
+            assert_eq!(dir, "app/src");
+            let mut entries = self.base.list_dir(dir)?;
+            entries.extend((0..self.entries?).map(|entry| format!("{entry}.bin")));
+            Some(entries)
+        }
+    }
+
+    let mut fs = app("export component Main() { Widget() }", "");
+    source(&mut fs, "app/src/widgets.fret", WIDGET);
+    for entries in [None, Some(4096)] {
+        let fs = BudgetedFs { base: &fs, entries };
+        let output = compile(&fs);
+        assert_eq!(unknown(&output, "Widget").suggestion, None);
+    }
+}

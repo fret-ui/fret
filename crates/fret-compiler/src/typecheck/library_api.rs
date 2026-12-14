@@ -161,6 +161,7 @@ impl Checker<'_> {
         let site = Site {
             module,
             owner: 0,
+            reach: None,
             scope: Scope::Component,
             pseudo: false,
         };

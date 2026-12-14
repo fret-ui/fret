@@ -8,8 +8,8 @@ use std::{
 };
 
 use fret_data::asset::{
-    AssetBytes, AssetProvider, AssetRef, AssetStatus, AssetUri, LoadOutcome, PackageRoots,
-    load_blueprint,
+    AssetBytes, AssetDirectory, AssetDiscovery, AssetProvider, AssetRef, AssetStatus, AssetUri,
+    LoadOutcome, PackageRoots,
 };
 use fret_tooling::{
     DocumentIndex, SourceOverlay,
@@ -101,7 +101,9 @@ pub(super) fn context(
     };
     let uri = files.project_uri(&path)?;
     let mut provider = files.provider()?;
-    let LoadOutcome::Ready(blueprint) = load_blueprint(&mut *provider, &uri)? else {
+    let LoadOutcome::Ready(blueprint) =
+        crate::files::load_blueprint(&mut *provider, &uri, files.catalog().tags())?
+    else {
         return Err("waiting for an imported asset".into());
     };
     Ok(context_pack(catalog, &targets, &[&blueprint]))
@@ -157,7 +159,7 @@ pub(super) fn fixes(input: &Path, sources: &Sources) -> CliResult<Value> {
             .map(|source| DocumentIndex::new(source.uri(), source.text()))
             .collect()
     } else {
-        let original = load_blueprint(&mut evidence, &uri);
+        let original = crate::files::load_blueprint(&mut evidence, &uri, files.catalog().tags());
         if let Some(status) = evidence.assets.get(uri.as_str())
             && !matches!(status, AssetStatus::Ready { .. })
             && let Err(error) = original
@@ -220,7 +222,9 @@ pub(super) fn fixes(input: &Path, sources: &Sources) -> CliResult<Value> {
                     provider: &mut evidence,
                     sources: &drafts,
                 };
-                let Ok(LoadOutcome::Ready(blueprint)) = load_blueprint(&mut overlay, &uri) else {
+                let Ok(LoadOutcome::Ready(blueprint)) =
+                    crate::files::load_blueprint(&mut overlay, &uri, files.catalog().tags())
+                else {
                     return false;
                 };
                 let (_, diagnostics) =
@@ -396,7 +400,7 @@ impl<'a> ReadSet<'a> {
                     AssetStatus::Ready { .. } => AssetUri::new(name)
                         .ok()
                         .and_then(|uri| files.disk_path(&uri))
-                        .and_then(|path| path.canonicalize().ok())
+                        .and_then(|path| dunce::canonicalize(path).ok())
                         .map(|path| fret_tooling::sha256(path.as_os_str().as_encoded_bytes())),
                     _ => None,
                 };
@@ -428,6 +432,10 @@ impl AssetProvider for ReadSet<'_> {
 
     fn supports_scheme(&self, scheme: &str) -> bool {
         self.provider.supports_scheme(scheme)
+    }
+
+    fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
+        self.provider.discover(directory)
     }
 
     fn companion_palette_candidates(&self, package: &str) -> Vec<AssetUri> {

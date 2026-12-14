@@ -192,6 +192,8 @@ impl Checker<'_> {
                 "E416",
                 "skin is outside the bundle's linked modules",
             );
+        } else {
+            self.reference_origin(site, module, declaration);
         }
         id
     }

@@ -11,6 +11,10 @@ pub struct SymbolAnchor {
     pub fret_uri: Option<AssetUri>,
     /// Zero-based UTF-8 byte offset of the declaration name in its original source.
     pub fret_offset: usize,
+    /// The authored Fret identifier at `fret_offset`.
+    pub fret_name: String,
+    /// The host key for an extern or action.
+    pub host_name: Option<String>,
     /// The emitted Rust identifier, including any alias or naming override.
     pub symbol: String,
     pub kind: &'static str,
@@ -44,6 +48,8 @@ pub fn write_symbol_index<'a>(
             Some((
                 uri.as_str(),
                 anchor.fret_offset,
+                &anchor.fret_name,
+                anchor.host_name.as_deref(),
                 &anchor.symbol,
                 anchor.kind,
                 rust_path,
@@ -54,7 +60,7 @@ pub fn write_symbol_index<'a>(
     entries.sort_unstable();
     entries.dedup();
     let mut json = String::from(r#"{"version":1,"entries":["#);
-    for (index, (uri, fret_offset, symbol, kind, rust_path, rust_line)) in
+    for (index, (uri, fret_offset, fret_name, host_name, symbol, kind, rust_path, rust_line)) in
         entries.into_iter().enumerate()
     {
         if index != 0 {
@@ -62,7 +68,13 @@ pub fn write_symbol_index<'a>(
         }
         json.push_str("{\"fret_uri\":");
         json_string(&mut json, uri);
-        let _ = write!(json, ",\"fret_offset\":{fret_offset},\"symbol\":");
+        let _ = write!(json, ",\"fret_offset\":{fret_offset},\"fret_name\":");
+        json_string(&mut json, fret_name);
+        if let Some(host_name) = host_name {
+            json.push_str(",\"host_name\":");
+            json_string(&mut json, host_name);
+        }
+        json.push_str(",\"symbol\":");
         json_string(&mut json, symbol);
         json.push_str(",\"kind\":");
         json_string(&mut json, kind);
@@ -96,6 +108,7 @@ fn json_string(out: &mut String, value: &str) {
 pub(super) struct Origin {
     span: SourceSpan,
     kind: &'static str,
+    host_name: Option<String>,
 }
 
 impl Origin {
@@ -106,9 +119,15 @@ impl Origin {
             "component" => "component",
             _ => return None,
         };
+        let name = node.arg(0)?;
+        let host_name = match kind {
+            "extern" | "action" => Some(name.as_str()?.to_owned()),
+            _ => None,
+        };
         Some(Self {
-            span: node.arg(0)?.span,
+            span: name.span,
             kind,
+            host_name,
         })
     }
 
@@ -119,9 +138,13 @@ impl Origin {
         rust_line: usize,
     ) -> Option<SymbolAnchor> {
         let snapshot = blueprint.source_snapshot(self.span.file_id)?;
+        let end = self.span.start.checked_add(self.span.len)?;
+        let name = snapshot.bytes().get(self.span.start..end)?;
         Some(SymbolAnchor {
             fret_uri: snapshot.uri().cloned(),
             fret_offset: self.span.start,
+            fret_name: std::str::from_utf8(name).ok()?.to_owned(),
+            host_name: self.host_name,
             symbol,
             kind: self.kind,
             rust_line,

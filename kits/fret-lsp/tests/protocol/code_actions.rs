@@ -80,31 +80,50 @@ async fn size_bound_code_action_applies_to_the_current_source_revision() {
     let mut lsp = Session::new(directory.path()).await;
     lsp.open(&file, 1, source).await;
     let issues = lsp.diagnostics(&file, Some(1)).await;
-    let [issue] = issues.as_slice() else { panic!("{issues:#?}"); };
+    let [issue] = issues.as_slice() else {
+        panic!("{issues:#?}");
+    };
     assert_eq!(issue["code"], "E205");
-    let actions = |issue: &Value| json!({
-        "textDocument": {"uri": file}, "range": issue["range"],
-        "context": {"diagnostics": [issue], "only": ["quickfix"]}
-    });
+    let actions = |issue: &Value| {
+        json!({
+            "textDocument": {"uri": file}, "range": issue["range"],
+            "context": {"diagnostics": [issue], "only": ["quickfix"]}
+        })
+    };
     let edits = lsp.request("textDocument/codeAction", actions(issue)).await;
     assert_eq!(edits.as_array().unwrap().len(), 1, "{edits}");
     let change = &edits[0]["edit"]["documentChanges"][0];
     let from = "min_w: 24dp";
     let start = source.find(from).unwrap();
     let replacement = "w: clamp(24dp, .fit, .unbounded)";
-    let range = json!({"start": position(source, start), "end": position(source, start + from.len())});
+    let range =
+        json!({"start": position(source, start), "end": position(source, start + from.len())});
     assert_eq!(change["textDocument"], json!({"uri": file, "version": 1}));
-    assert_eq!(change["edits"], json!([{"range": range, "newText": replacement}]));
-    lsp.change(&file, 2, json!([{"range": range, "text": replacement}])).await;
+    assert_eq!(
+        change["edits"],
+        json!([{"range": range, "newText": replacement}])
+    );
+    lsp.change(&file, 2, json!([{"range": range, "text": replacement}]))
+        .await;
     lsp.expect_clean_diagnostics(&file, 2).await;
 
     let conflicting = source.replace(from, "min_w: 24dp, size: 32dp");
     lsp.replace_text(&file, 3, &conflicting).await;
     let issues = lsp.diagnostics(&file, Some(3)).await;
-    let [issue] = issues.as_slice() else { panic!("{issues:#?}"); };
+    let [issue] = issues.as_slice() else {
+        panic!("{issues:#?}");
+    };
     assert_eq!(issue["code"], "E205");
-    assert!(issue["message"].as_str().unwrap().contains("use `w: clamp(min, preferred, max)` instead"));
-    assert_eq!(lsp.request("textDocument/codeAction", actions(issue)).await, json!([]));
+    assert!(
+        issue["message"]
+            .as_str()
+            .unwrap()
+            .contains("use `w: clamp(min, preferred, max)` instead")
+    );
+    assert_eq!(
+        lsp.request("textDocument/codeAction", actions(issue)).await,
+        json!([])
+    );
 }
 
 #[tokio::test]
@@ -278,38 +297,86 @@ async fn quick_fixes_use_current_diagnostics_when_clients_omit_data() {
 }
 
 #[tokio::test]
-async fn clients_without_document_edits_receive_no_document_changes() {
+async fn clients_without_document_changes_receive_single_file_quick_fixes() {
     let directory = tempfile::tempdir().unwrap();
     let uri = uri(&directory.path().join("main.fret"));
-    let mut lsp = Session::with_capabilities(
-        directory.path(),
-        json!({
+    let text = "@fret(1)\r\nexport component Main() { text(\"🦊é\", opacit: 0.8) }\r\n";
+    let start = text.find("opacit").unwrap();
+    let range =
+        json!({"start": position(text, start), "end": position(text, start + "opacit".len())});
+    for document_changes in [None, Some(false)] {
+        let mut capabilities = json!({
             "textDocument": {"publishDiagnostics": {"dataSupport": true}},
             "workspace": {"workspaceEdit": {"resourceOperations": ["rename"]}}
-        }),
-    )
-    .await;
-    let text = "@fret(1)\nexport component Main() { text(\"Hello\", opacit: 0.8) }\n";
-    lsp.open(&uri, 1, text).await;
-    let diagnostics = lsp.diagnostics(&uri, Some(1)).await;
-    assert_eq!(
-        lsp.request(
-            "textDocument/codeAction",
+        });
+        if let Some(supported) = document_changes {
+            capabilities["workspace"]["workspaceEdit"]["documentChanges"] = json!(supported);
+        }
+        let mut lsp = Session::with_capabilities(directory.path(), capabilities).await;
+        lsp.open(&uri, 1, text).await;
+        let diagnostics = lsp.diagnostics(&uri, Some(1)).await;
+        let params = json!({
+            "textDocument": {"uri": uri}, "range": range,
+            "context": {"diagnostics": diagnostics, "only": ["quickfix"]}
+        });
+        let actions = lsp.request("textDocument/codeAction", params.clone()).await;
+        assert_eq!(actions.as_array().unwrap().len(), 1, "{actions}");
+        assert_eq!(actions[0]["kind"], "quickfix");
+        assert_eq!(
+            actions[0]["edit"],
             json!({
-                "textDocument": {"uri": uri}, "range": diagnostics[0]["range"],
-                "context": {"diagnostics": diagnostics}
+                "changes": {(uri.as_str()): [{"range": range, "newText": "opacity"}]}
             })
-        )
-        .await,
-        json!([])
-    );
-    let clean = "@fret(1)\nexport component Main() { row() }\n";
-    lsp.replace_text(&uri, 2, clean).await;
-    let mut params = at(&uri, clean, clean.find("Main").unwrap());
-    params["newName"] = json!("Renamed");
-    let edit = lsp.request("textDocument/rename", params).await;
-    assert!(edit.get("documentChanges").is_none());
-    assert_eq!(edit["changes"][uri.as_str()][0]["newText"], "Renamed");
+        );
+
+        lsp.change(&uri, 2, json!([{"range": range, "text": "opacity"}]))
+            .await;
+        lsp.expect_clean_diagnostics(&uri, 2).await;
+        assert_eq!(
+            lsp.request("textDocument/codeAction", params).await,
+            json!([])
+        );
+
+        let clean = text.replace("opacit", "opacity");
+        let mut params = at(&uri, &clean, clean.find("Main").unwrap());
+        params["newName"] = json!("Renamed");
+        let edit = lsp.request("textDocument/rename", params).await;
+        assert!(edit.get("documentChanges").is_none());
+        assert_eq!(edit["changes"][uri.as_str()][0]["newText"], "Renamed");
+    }
+}
+
+#[tokio::test]
+async fn manifest_case_quick_fix_requires_versioned_resource_operations() {
+    let (_directory, root) = temp_workspace();
+    let main = "@fret(1)\nexport component Main() { row() }\n";
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/main.fret"), main).unwrap();
+    fs::write(root.join("Fret.toml"), APP_MANIFEST).unwrap();
+    let file = uri(&root.join("src/main.fret"));
+    for edits in [
+        json!({"documentChanges": false, "resourceOperations": ["rename"]}),
+        json!({"documentChanges": true}),
+    ] {
+        let mut lsp =
+            Session::with_capabilities(&root, json!({"workspace": {"workspaceEdit": edits}})).await;
+        lsp.open(&file, 1, main).await;
+        let diagnostics = lsp.diagnostics(&file, Some(1)).await;
+        let issue = diagnostics
+            .iter()
+            .find(|item| item["code"] == "E601")
+            .unwrap();
+        let actions = lsp
+            .request(
+                "textDocument/codeAction",
+                json!({
+                    "textDocument": {"uri": file}, "range": issue["range"],
+                    "context": {"diagnostics": [issue], "only": ["quickfix"]}
+                }),
+            )
+            .await;
+        assert_eq!(actions, json!([]));
+    }
 }
 
 #[tokio::test]

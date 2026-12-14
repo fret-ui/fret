@@ -3,12 +3,7 @@ use std::{fs, path::Path};
 use fret_bindgen::{Options, generate, write_symbol_index};
 use fret_data::{asset::AssetUri, parse_blueprint};
 
-const SOURCE: &str = r#"@fret(1)
-/// Host reading.
-extern readonly power: Number = "hud.energy"
-action confirm() = "hud.confirm"
-export component Main() { text(f"{power}") }
-"#;
+const SOURCE: &str = include_str!("../fixtures/symbol_index.fret");
 
 #[test]
 fn index_links_v1_authored_names_to_wrapped_output_and_overrides() {
@@ -23,10 +18,31 @@ fn index_links_v1_authored_names_to_wrapped_output_and_overrides() {
         .action_names
         .insert("hud.confirm".into(), "accept".into());
     let output = generate(&parse_blueprint(SOURCE).unwrap(), &options).unwrap();
-    for (kind, symbol, authored, declaration) in [
-        ("extern", "power_level", "power: Number", "pub power_level:"),
-        ("action", "Accept", "confirm()", "Accept,"),
-        ("component", "MAIN", "Main()", "pub const MAIN:"),
+    for (kind, symbol, authored, fret_name, host_name, declaration) in [
+        (
+            "extern",
+            "power_level",
+            "power: Number",
+            "power",
+            Some("hud.energy"),
+            "pub power_level:",
+        ),
+        (
+            "action",
+            "Accept",
+            "confirm()",
+            "confirm",
+            Some("hud.confirm"),
+            "Accept,",
+        ),
+        (
+            "component",
+            "MAIN",
+            "Main()",
+            "Main",
+            None,
+            "pub const MAIN:",
+        ),
     ] {
         let anchor = output
             .manifest
@@ -35,6 +51,8 @@ fn index_links_v1_authored_names_to_wrapped_output_and_overrides() {
             .find(|anchor| anchor.symbol == symbol && anchor.kind == kind)
             .unwrap();
         assert_eq!(anchor.fret_offset, SOURCE.find(authored).unwrap());
+        assert_eq!(anchor.fret_name, fret_name);
+        assert_eq!(anchor.host_name.as_deref(), host_name);
         assert!(
             output
                 .code
@@ -56,6 +74,7 @@ fn inline_index_uses_the_supplied_uri_and_escapes_json_strings() {
     assert!(!write_symbol_index(directory.path(), [(&output, rust, Some(&uri))]).unwrap());
     let index = fs::read_to_string(directory.path().join(".fret-index.json")).unwrap();
     assert!(index.contains(r#""fret_uri":"ui/hud.fret""#));
+    assert!(index.contains(r#""fret_name":"power","host_name":"hud.energy""#));
     assert!(index.contains(r#""rust_path":"generated/with\"quote.rs""#));
     assert!(index.contains(r#""kind":"component""#));
 }

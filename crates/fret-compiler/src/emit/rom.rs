@@ -34,6 +34,59 @@ use tags::{hash_token_tag, record_tag};
 
 const NO_DAG: u32 = u32::MAX;
 
+pub(super) fn global_sources(
+    program: &LinkedProgram,
+    checked: &Checked,
+) -> Result<BTreeMap<u16, String>, LoadError> {
+    checked
+        .owners
+        .iter()
+        .enumerate()
+        .filter(|(id, owner)| {
+            matches!(owner.node.kind(), K::State | K::Computed) && has_owner_bindings(checked, *id)
+        })
+        .map(|(id, owner)| {
+            Ok((
+                u16::try_from(id).map_err(|_| CAPACITY)?,
+                program
+                    .modules
+                    .get(owner.module)
+                    .ok_or(INVALID)?
+                    .path
+                    .clone(),
+            ))
+        })
+        .collect()
+}
+
+pub(super) fn projected_sources(
+    program: &LinkedProgram,
+    checked: &Checked,
+) -> Result<Vec<crate::ProjectedSource>, LoadError> {
+    checked
+        .owners
+        .iter()
+        .filter(|owner| {
+            matches!(
+                owner.node.kind(),
+                K::Component | K::Skin | K::Keyframes | K::ModOverride
+            )
+        })
+        .map(|owner| {
+            let range = owner.node.range();
+            Ok(crate::ProjectedSource {
+                path: program
+                    .modules
+                    .get(owner.module)
+                    .ok_or(INVALID)?
+                    .path
+                    .clone(),
+                span: (range.start, range.end),
+            })
+        })
+        .collect()
+}
+
 pub(super) fn node_sources(
     program: &LinkedProgram,
     checked: &Checked,
@@ -81,7 +134,7 @@ pub(super) fn templates(
     let owner_count = count(owners.len())?;
     for n in [
         owner_count,
-        count(checked.structure.export_parts.len())?,
+        count(checked.structure.rom_parts.len())?,
         count(checked.survivors.len())?,
         count(globals.len())?,
     ] {
@@ -90,7 +143,7 @@ pub(super) fn templates(
     for (id, owner) in owners {
         rom.write_owner(&mut bytes, strings, id, owner)?;
     }
-    for ((component, part), caps) in &checked.structure.export_parts {
+    for ((component, part), caps) in &checked.structure.rom_parts {
         bytes.extend_from_slice(&blake3_64(component.as_bytes()).to_le_bytes());
         bytes.extend_from_slice(&blake3_64(part.as_bytes()).to_le_bytes());
         bytes.push(*caps);
@@ -457,7 +510,16 @@ impl Rom<'_> {
         let bindings = bound_values(self.checked, id, &owner.node);
         bytes.extend_from_slice(&id.to_le_bytes());
         bytes.extend_from_slice(&[owner.kind as u8, 0]);
-        bytes.extend_from_slice(&strings.id(&owner.name)?.to_le_bytes());
+        let name = if owner.node.kind() == K::Component {
+            self.checked
+                .structure
+                .rom_names
+                .get(&owner.origin())
+                .unwrap_or(&owner.name)
+        } else {
+            &owner.name
+        };
+        bytes.extend_from_slice(&strings.id(name)?.to_le_bytes());
         bytes.extend_from_slice(&count(bindings.len())?.to_le_bytes());
         Tree::new(self.checked, self.types, id, &owner.node, &bindings)?.write(
             bytes,

@@ -1,6 +1,6 @@
 use fret_loader::{SectionKind, blake3_128, blake3_128_domain, verify_fretb_envelope};
 
-use crate::{CompileOptions, MemoryPackageFs, compile_package};
+use crate::{CompileOptions, MemoryPackageFs, compile_package_with_host_tags};
 
 use super::{INVALID, LoadError, hash_token_tag};
 
@@ -82,7 +82,7 @@ fn syntax_hash_tokens_preserve_v1_discriminants() {
     assert_eq!(hash_token_tag(Choreo), None);
 }
 
-fn template_hashes(source: &str) -> Result<([u8; 16], [u8; 16]), LoadError> {
+fn template_hashes(source: &str, host_tags: &[&str]) -> Result<([u8; 16], [u8; 16]), LoadError> {
     let mut fs = MemoryPackageFs::new();
     fs.insert_text(
         "fret.toml",
@@ -90,7 +90,7 @@ fn template_hashes(source: &str) -> Result<([u8; 16], [u8; 16]), LoadError> {
     );
     fs.insert_text("main.fret", source);
     let options = CompileOptions::default();
-    let output = compile_package(&fs, "", None, &options);
+    let output = compile_package_with_host_tags(&fs, "", None, &options, host_tags);
     assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
     let bytes = output.fretb.ok_or(INVALID)?;
     let (header, sections) = verify_fretb_envelope(
@@ -122,8 +122,9 @@ export component Screen(items: List<Item>) {
     }
 }
 "#,
+        &["column"],
     )?;
-    // Captured before freezing the v1 tags, including the loop source identity.
+    // The frozen fixture uses an explicitly supplied host tag and keeps its loop source identity.
     assert_eq!(
         rom,
         [
@@ -157,6 +158,7 @@ export component Screen() {
     frame &panel(w: 100px, h: 40px)
 }
 "#,
+        &[],
     )?;
     // Captured from the v1 compiler before tightening ROM verification.
     assert_eq!(

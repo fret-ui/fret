@@ -15,13 +15,13 @@ use super::{
 pub(crate) enum RootController {
     Native(Controller),
     Catalog(ControlId),
-    Host,
+    Host(Option<(usize, u32, u32)>),
 }
 
 impl RootController {
     pub(crate) fn declared(component: &ast::Component) -> Option<Self> {
         let controller = name(&component.wraps()?.controller()?);
-        Some(Controller::for_tag(&controller).map_or(Self::Host, Self::Native))
+        Some(Controller::for_tag(&controller).map_or(Self::Host(None), Self::Native))
     }
 }
 
@@ -47,7 +47,7 @@ impl NodeProperties {
         };
         let controller = match wrapped {
             Some(RootController::Native(controller)) => Some(controller),
-            Some(RootController::Host) | None => Controller::for_tag(tag),
+            Some(RootController::Host(_)) | None => Controller::for_tag(tag),
             Some(RootController::Catalog(_)) => None,
         };
         Self {
@@ -55,27 +55,14 @@ impl NodeProperties {
             controller,
             custom,
             closed: match wrapped {
-                Some(RootController::Host) => controller.is_some(),
+                Some(RootController::Host(_)) => controller.is_some(),
                 _ => element.is_some() || controller.is_some() || custom.is_some(),
             },
         }
     }
 
     pub(super) const STYLES: Self = Self {
-        element: &[
-            "fit",
-            "sampling",
-            "fill",
-            "fill_rule",
-            "stroke_width",
-            "stroke_linecap",
-            "stroke_linejoin",
-            "caret_color",
-            "selection_color",
-            "placeholder_color",
-            "cols",
-            "rows",
-        ],
+        element: AuthoringSchema::STYLE_PROPERTIES,
         controller: None,
         custom: None,
         closed: true,
@@ -116,100 +103,34 @@ impl NodeProperties {
     }
 }
 
-const TEXT: &[&str] = &["text", "value", "content", "selectable"];
-const RICH_TEXT: &[&str] = &[
-    "rich_text",
-    "rich",
-    "text",
-    "value",
-    "content",
-    "selectable",
-];
-const SCROLL_VIEW: &[&str] = &["axis", "ensure_visible_key", "cols", "rows"];
-const SPRITE: &[&str] = &[
-    "texture",
-    "uv",
-    "fit",
-    "fallback_texture",
-    "fallback_color",
-    "nine_slice",
-    "inset_scale",
-    "nine_slice_x",
-    "nine_slice_y",
-    "omit_center",
-    "radial_fill",
-    "radial_start_angle",
-    "radial_clockwise",
-    "sampling",
-];
-const ICON: &[&str] = &[
-    "icon",
-    "path",
-    "view_box",
-    "fill",
-    "stroke_width",
-    "fill_rule",
-    "stroke_linecap",
-    "stroke_linejoin",
-    "fit",
-    "sampling",
-];
-const VIEWPORT: &[&str] = &[
-    "texture",
-    "uv",
-    "interactive",
-    "stretch_shrink",
-    "fit",
-    "fallback_texture",
-    "fallback_color",
-    "sampling",
-];
-
 /// Closed built-in element-specific property sets accepted by `@fret(1)`.
-pub const ELEMENT_PROPERTIES: &[(&str, &[&str])] = &[
-    ("flow", &["dir", "axis", "reverse"]),
-    ("grid", &["cols", "rows"]),
-    ("hud_layer", &["safe_area"]),
-    ("scroll_view", SCROLL_VIEW),
-    ("spacer", &["len"]),
-    ("text", TEXT),
-    ("rich_text", RICH_TEXT),
-    ("image", &["src", "image", "fit", "sampling"]),
-    ("icon", ICON),
-    ("sprite", SPRITE),
-    ("nine_slice", SPRITE),
-    ("viewport", VIEWPORT),
-    ("render_slot", &["id"]),
-    ("host_slot", &["key"]),
-];
+pub const ELEMENT_PROPERTIES: &[(&str, &[&str])] = AuthoringSchema::ELEMENT_PROPERTIES;
 
 pub(super) fn element_properties(tag: &str) -> Option<&'static [&'static str]> {
-    Some(match tag {
-        "box" | "row" | "col" | "stack" | "frame" | "divider" => &[],
-        "flow" => &["dir", "axis", "reverse"],
-        "grid" => &["cols", "rows"],
-        "hud_layer" => &["safe_area"],
-        "scroll" | "scroll_view" | "scroll-view" => SCROLL_VIEW,
-        "spacer" => &["len"],
-        "text" => TEXT,
+    let canonical = match tag {
+        "scroll" | "scroll-view" => "scroll_view",
+        "rich" => "rich_text",
+        "canvas" | "render-slot" => "render_slot",
         "button" | "TextInput" | "text_input" | "text-input" | "TextArea" | "text_area"
-        | "text-area" => &[],
-        "rich" | "rich_text" => RICH_TEXT,
-        "image" => &["src", "image", "fit", "sampling"],
-        "icon" => ICON,
-        "sprite" | "nine_slice" => SPRITE,
-        "viewport" => VIEWPORT,
-        "canvas" | "render_slot" | "render-slot" => &["id"],
-        "host_slot" => &["key"],
-        _ => return None,
-    })
+        | "text-area" => return Some(&[]),
+        tag => tag,
+    };
+    AuthoringSchema::element_properties(canonical)
 }
 
 /// Closed built-in property set accepted on all native `@fret(1)` nodes.
-pub const COMMON_PROPERTIES: &[&str] = BuiltinProp::COMMON_NAMES;
+pub const COMMON_PROPERTIES: &[&str] = AuthoringSchema::COMMON_PROPERTIES;
 
 pub(crate) fn common_property(name: &str) -> bool {
     COMMON_PROPERTIES.contains(&name)
+}
+
+/// Reports whether a known native tag admits a property, or `None` for other tags.
+pub fn native_property_allowed(tag: &str, property: &str) -> Option<bool> {
+    let properties = NodeProperties::for_node(tag, None, None);
+    properties
+        .closed
+        .then(|| properties.accepts_with(property, || false))
 }
 
 const ROLE_CASES: &[&str] = &[
@@ -545,6 +466,13 @@ pub(crate) enum Controller {
 }
 
 impl Controller {
+    pub(crate) fn for_node_tag(tag: &str) -> Option<Self> {
+        if tag.contains("::") || tag.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            return None;
+        }
+        Self::for_tag(tag)
+    }
+
     pub(crate) fn for_tag(tag: &str) -> Option<Self> {
         use Controller::*;
         let explicit = tag.starts_with("headless::");

@@ -71,7 +71,7 @@ impl<'a> NativeUpgradeFs<'a> {
         workspace: impl AsRef<Path>,
         package: impl Into<String>,
     ) -> Result<Self, UpgradeError> {
-        let root = workspace.as_ref().canonicalize()?;
+        let root = dunce::canonicalize(workspace)?;
         directory(&root)?;
         let package = package.into();
         fret_data::asset::PackageRoots::new()
@@ -494,7 +494,7 @@ role = "library"
     #[test]
     fn native_transaction_switches_import_and_snapshot_then_restores_the_original() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
         let original = root.join("imports/vendor/ui");
         fs::create_dir_all(original.join("icons")).unwrap();
         fs::create_dir_all(original.join("src")).unwrap();

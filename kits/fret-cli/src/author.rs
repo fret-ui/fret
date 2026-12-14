@@ -2,14 +2,15 @@ use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     ffi::OsString,
     fmt::Write as _,
+    fs,
     path::{Path, PathBuf},
 };
 
-use fret_data::asset::{AssetUri, LoadOutcome, load_blueprint};
+use fret_data::asset::{AssetUri, LoadOutcome};
 use fret_tooling::{
     ProjectSchema,
     diagnostics::SourceDiagnosticCode,
-    docs::symbol_docs,
+    docs::{builtin_symbol_docs, symbol_docs},
     format::{FormatError, format_source},
     project::ProjectCompilation,
     project_symbol_docs,
@@ -19,7 +20,7 @@ use fret_ui_assets::BuiltinAssetProvider;
 
 use crate::{
     CliResult,
-    files::{Sources, asset_files, read_source},
+    files::{PinnedDirectory, Sources, load_blueprint, read_source},
     next, set_once, source_option,
     transaction::{Write, publish},
     utf8,
@@ -28,6 +29,30 @@ use crate::{
 pub(super) const DOCS_USAGE: &str = "Usage: fret docs <symbol> [--entry <file.fret>] [--component <name>] [--root <dir>] [--package @org/pkg=<dir>]... [--builtin] [--catalog <path>]";
 pub(super) const FMT_USAGE: &str =
     "Usage: fret fmt <file.fret|dir>... [--check | -o|--output|--out <file.fret>]";
+
+fn format_sources(root: &Path) -> CliResult<Vec<PathBuf>> {
+    let mut directories = vec![root.to_owned()];
+    let mut files = Vec::new();
+    while let Some(directory) = directories.pop() {
+        let fret_metadata = directory.file_name().is_some_and(|name| name == ".fret");
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let path = entry.path();
+            if kind.is_dir() {
+                if !fret_metadata || entry.file_name() != "packages" {
+                    directories.push(path);
+                }
+            } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "fret") {
+                files.push(path);
+            }
+        }
+    }
+    if files.is_empty() {
+        return Err(format!("{}: no .fret files found", root.display()).into());
+    }
+    Ok(files)
+}
 
 pub(super) fn docs_run(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
     let mut symbol = None;
@@ -97,7 +122,7 @@ fn docs_with_story_projects(
             package.blueprint()?
         } else {
             let mut provider = files.provider()?;
-            let LoadOutcome::Ready(blueprint) = load_blueprint(&mut *provider, &uri)? else {
+            let LoadOutcome::Ready(blueprint) = load_blueprint(&mut *provider, &uri, tags)? else {
                 return Err("entry imports are pending".into());
             };
             Some(blueprint)
@@ -123,6 +148,7 @@ fn docs_with_story_projects(
         .iter()
         .find(|tag| tag.key == symbol || format!("{}::{}", tag.package, tag.key) == symbol)
         .map(symbol_docs)
+        .or_else(|| builtin_symbol_docs(symbol))
         .or_else(|| project_symbol_docs(&schema, symbol, tags));
     let stories =
         StoryCatalog::discover_symbol(BuiltinAssetProvider::new().story_sources(), symbol)?;
@@ -193,9 +219,9 @@ pub(super) fn fmt_run(mut args: impl Iterator<Item = OsString>) -> CliResult<boo
     let mut files = BTreeSet::new();
     for path in paths {
         if path.is_dir() {
-            files.extend(asset_files(&path.canonicalize()?, "fret")?);
+            files.extend(format_sources(PinnedDirectory::new(&path)?.path())?);
         } else {
-            files.insert(path.canonicalize()?);
+            files.insert(dunce::canonicalize(path)?);
         }
     }
     if output.is_some() && files.len() != 1 {
@@ -206,9 +232,11 @@ pub(super) fn fmt_run(mut args: impl Iterator<Item = OsString>) -> CliResult<boo
     for path in files {
         let parent = path.parent().ok_or("expected a source path")?;
         if !check
-            && output
-                .as_ref()
-                .is_none_or(|out| out.canonicalize().as_ref().is_ok_and(|out| out == &path))
+            && output.as_ref().is_none_or(|out| {
+                dunce::canonicalize(out)
+                    .as_ref()
+                    .is_ok_and(|out| out == &path)
+            })
         {
             crate::transaction::recover(&crate::transaction::output_root(parent)?)?;
         }
@@ -225,7 +253,7 @@ pub(super) fn fmt_run(mut args: impl Iterator<Item = OsString>) -> CliResult<boo
             }
         })?;
         if let Some(output) = &output {
-            if output.canonicalize().ok().as_ref() == Some(&path) {
+            if dunce::canonicalize(output).ok().as_ref() == Some(&path) {
                 if original != formatted {
                     candidates.push(Write {
                         path,

@@ -12,10 +12,12 @@ use std::{
     sync::OnceLock,
 };
 
+use fret_compiler::contract::native_property_allowed;
+pub use fret_compiler::contract::{AuthoringSchema, QueryRoot};
 use fret_data::schema::{
-    BUILTIN_TAGS, DESCRIPTOR_SCHEMA, DescriptorCatalog, DescriptorError, GENERAL_PROPS, OutputUse,
-    Placement, PortDescriptor, PortPhase, PropSpec, PropType, PropertyDescriptor,
-    PublicCardinality, TagDescriptor, TagSpec, canonical_property,
+    BUILTIN_TAGS, BindingMode, DESCRIPTOR_SCHEMA, DescriptorCatalog, DescriptorError, OutputUse,
+    Placement, PortDescriptor, PortPhase, PropertyDescriptor, PropertyEffect, PublicCardinality,
+    TagDescriptor, TagSpec, canonical_property,
 };
 use serde::de::IgnoredAny;
 
@@ -52,10 +54,12 @@ fn build_standard_catalog(tags: &[TagSpec]) -> DescriptorCatalog {
             register_standard(&mut catalog, descriptor);
         }
     }
-    for key in ["flow", "stack", "frame"] {
-        let descriptor =
-            TagSpec::new(key, &[]).descriptor("fret-data", 1, &format!("fret-data.{key}"));
-        register_standard(&mut catalog, descriptor);
+    for &(key, _) in AuthoringSchema::ELEMENT_PROPERTIES {
+        if catalog.get("fret-data", key).is_none() {
+            let descriptor =
+                TagSpec::new(key, &[]).descriptor("fret-data", 1, &format!("fret-data.{key}"));
+            register_standard(&mut catalog, descriptor);
+        }
     }
     catalog
 }
@@ -601,32 +605,90 @@ fn resolve_tier<'a>(
     Ok(found.into_values().next())
 }
 
-/// Resolve an authored property or alias to the canonical descriptor, falling back
-/// to shared properties when the tag does not declare the spelling itself.
+/// Iterates the source properties a tag accepts, with descriptor metadata where available.
+pub fn descriptor_properties<'a>(
+    tag: &'a TagDescriptor,
+) -> impl Iterator<Item = &'a PropertyDescriptor> {
+    let native = native_tag(tag);
+    let admits = move |name: &str| admits_property(tag, native, name);
+    let declared = tag
+        .properties
+        .iter()
+        .filter(move |property| admits(&property.key));
+    let common: &'a [PropertyDescriptor] = general_descriptor_properties();
+    let element: &'a [PropertyDescriptor] = native.map_or(&[], element_descriptor_properties);
+    let inherited = common.iter().chain(element).filter(move |property| {
+        admits(&property.key)
+            && !tag
+                .properties
+                .iter()
+                .any(|declared| matches_source_key(&declared.key, &property.key))
+    });
+    declared.chain(inherited)
+}
+
+/// Resolves an authored property or alias to its descriptor.
 pub fn canonical_descriptor_property<'a>(
     tag: &'a TagDescriptor,
     name: &str,
 ) -> Option<&'a PropertyDescriptor> {
-    tag.properties
-        .iter()
-        .find(|property| {
-            matches_source_key(&property.key, name)
-                || property
-                    .aliases
-                    .iter()
-                    .any(|alias| matches_source_key(alias, name))
-        })
-        .or_else(|| {
-            let key = if STANDARD_PACKAGES.contains(&tag.package.as_str()) {
-                tag.key.as_str()
-            } else {
-                ""
-            };
-            let canonical = canonical_property(key, name);
-            general_descriptor_properties().iter().find(|property| {
-                property.key == name || matches_source_key(&property.key, canonical)
+    let native = native_tag(tag);
+    admits_property(tag, native, name).then_some(())?;
+    descriptor_properties(tag).find(|property| {
+        matches_source_key(&property.key, name)
+            || property
+                .aliases
+                .iter()
+                .any(|alias| matches_source_key(alias, name))
+    })
+}
+
+fn native_tag(tag: &TagDescriptor) -> Option<&str> {
+    (STANDARD_PACKAGES.contains(&tag.package.as_str())
+        && standard_catalog().get(&tag.package, &tag.key) == Some(tag))
+    .then_some(tag.key.as_str())
+}
+
+fn admits_property(tag: &TagDescriptor, native: Option<&str>, name: &str) -> bool {
+    let Some(native) = native else { return true };
+    let name = source_property_key(name);
+    if AuthoringSchema::css_migration_hint(&name).is_some()
+        || matches!(name.as_str(), "padding" | "container.width")
+    {
+        return false;
+    }
+    if native == "custom" {
+        return AuthoringSchema::COMMON_PROPERTIES.contains(&name.as_str());
+    }
+    native_property_allowed(native, &name).unwrap_or_else(|| {
+        AuthoringSchema::COMMON_PROPERTIES.contains(&name.as_str())
+            || standard_own_properties()
+                .get(&(tag.package.clone(), tag.key.clone()))
+                .is_some_and(|keys| keys.contains(&name))
+    })
+}
+
+fn standard_own_properties() -> &'static BTreeMap<(String, String), BTreeSet<String>> {
+    static PROPERTIES: OnceLock<BTreeMap<(String, String), BTreeSet<String>>> = OnceLock::new();
+    PROPERTIES.get_or_init(|| {
+        ProjectCatalog::standard()
+            .tags()
+            .iter()
+            .map(|spec| {
+                let descriptor = authoring_descriptor(spec);
+                let keys = spec
+                    .properties()
+                    .map(|property| source_property_key(property.name))
+                    .collect();
+                ((descriptor.package, descriptor.key), keys)
             })
-        })
+            .collect()
+    })
+}
+
+/// Converts a descriptor property key to its canonical source spelling.
+pub fn source_property_key(key: &str) -> String {
+    key.replace('-', "_")
 }
 
 pub(crate) fn matches_source_key(runtime: &str, source: &str) -> bool {
@@ -641,79 +703,77 @@ pub(crate) fn matches_source_key(runtime: &str, source: &str) -> bool {
 pub fn general_descriptor_properties() -> &'static [PropertyDescriptor] {
     static PROPERTIES: OnceLock<Vec<PropertyDescriptor>> = OnceLock::new();
     PROPERTIES.get_or_init(|| {
-        const V1_PROPERTIES: &[PropSpec] = &[
-            PropSpec::new("w", PropType::Any),
-            PropSpec::new("h", PropType::Any),
-            PropSpec::new("size", PropType::Any),
-            PropSpec::new("skin", PropType::Any),
-            PropSpec::new(
-                "overflow",
-                PropType::Enum(&["visible", "clip", "hidden", "scroll"]),
-            ),
-            PropSpec::new(
-                "align_x",
-                PropType::Enum(&["start", "center", "end", "stretch"]),
-            ),
-            PropSpec::new(
-                "align_y",
-                PropType::Enum(&["start", "center", "end", "stretch"]),
-            ),
-            PropSpec::new("a11y", PropType::Enum(&["decorative"])),
-            PropSpec::new("a11y_label", PropType::Text),
-            PropSpec::new(
-                "a11y_role",
-                PropType::Enum(fret_core::semantics::SemanticsRole::AUTHORED_NAMES),
-            ),
-        ];
-        let runtime = TagSpec::new("box", &[])
-            .with_properties(GENERAL_PROPS)
-            .descriptor("fret-data", 1, "fret-data.general");
-        let authored = TagSpec::new("box", &[])
-            .with_properties(V1_PROPERTIES)
-            .descriptor("fret-data", 1, "fret-data.general")
-            .properties;
-        let mut by_key = BTreeMap::new();
-        for mut property in runtime.properties {
-            let canonical = match property.key.as_str() {
-                "background" => "bg",
-                "text-color" => "color",
-                "width"
-                | "height"
-                | "min-width"
-                | "min-height"
-                | "max-width"
-                | "max-height"
-                | "class"
-                | "part"
-                | "theme"
-                | "when"
-                | "align-items"
-                | "align-self"
-                | "justify-content"
-                | "grid-template-columns"
-                | "grid-template-rows"
-                | "flex-direction"
-                | "flex-wrap"
-                | "flex-grow"
-                | "flex-shrink"
-                | "flex-basis" => continue,
-                key => key,
-            };
-            property.key = canonical.replace('-', "_");
-            if property.key == "line_height" {
-                property.kind = "RatioScale".into();
-            }
-            property.aliases.clear();
-            by_key.insert(property.key.clone(), property);
-        }
-        by_key.extend(
-            authored
-                .into_iter()
-                .filter(|property| V1_PROPERTIES.iter().any(|spec| spec.name == property.key))
-                .map(|property| (property.key.clone(), property)),
-        );
-        by_key.into_values().collect()
+        let runtime = TagSpec::new("box", &[]).descriptor("fret-data", 1, "fret-data.box");
+        AuthoringSchema::COMMON_PROPERTIES
+            .iter()
+            .map(|name| authoring_property(&runtime, name))
+            .collect()
     })
+}
+
+fn element_descriptor_properties(tag: &str) -> &'static [PropertyDescriptor] {
+    static PROPERTIES: OnceLock<BTreeMap<&str, Vec<PropertyDescriptor>>> = OnceLock::new();
+    PROPERTIES
+        .get_or_init(|| {
+            AuthoringSchema::ELEMENT_PROPERTIES
+                .iter()
+                .filter_map(|&(key, names)| {
+                    let runtime = standard_catalog().get("fret-data", key)?;
+                    Some((
+                        key,
+                        names
+                            .iter()
+                            .filter(|name| !AuthoringSchema::COMMON_PROPERTIES.contains(name))
+                            .map(|name| authoring_property(runtime, name))
+                            .collect(),
+                    ))
+                })
+                .collect()
+        })
+        .get(tag)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn authoring_property(tag: &TagDescriptor, name: &str) -> PropertyDescriptor {
+    let runtime = name.replace('_', "-");
+    let runtime = match name {
+        "pad" => "padding",
+        "cols" => "grid-template-columns",
+        "rows" => "grid-template-rows",
+        "icon" | "path" if tag.key == "icon" => "icon-path",
+        _ => canonical_property(&tag.key, &runtime),
+    };
+    let mut property = tag
+        .properties
+        .iter()
+        .find(|property| property.key == runtime)
+        .cloned()
+        .unwrap_or_else(|| PropertyDescriptor {
+            key: name.into(),
+            kind: "Value".into(),
+            nullable: false,
+            modes: [BindingMode::Fixed, BindingMode::Read].into(),
+            forward: false,
+            port: None,
+            aliases: BTreeSet::new(),
+            codec: None,
+            required: false,
+            default: None,
+            effects: [PropertyEffect::Control].into(),
+        });
+    property.key = name.into();
+    property.aliases.clear();
+    property.kind = match name {
+        "w" | "h" | "size" | "len" => "Size",
+        "line_height" => "RatioScale",
+        "a11y" | "a11y_label" | "a11y_role" => "String",
+        "cols" | "rows" => "List<TrackSize>",
+        "text" | "content" if tag.key == "text" => "String",
+        "rich" | "rich_text" | "text" | "content" if tag.key == "rich_text" => "RichText",
+        _ => return property,
+    }
+    .into();
+    property
 }
 
 /// Find the Presence port independently of the spelling of its property or ID.
@@ -721,4 +781,49 @@ pub fn presence_port(tag: &TagDescriptor) -> Option<&PortDescriptor> {
     tag.ports
         .iter()
         .find(|port| port.phase == PortPhase::Presence)
+}
+
+#[cfg(test)]
+mod authoring_properties_tests {
+    use super::*;
+
+    #[test]
+    fn all_standard_tags_exclude_legacy_css_from_source_and_docs() {
+        let illegal = [
+            "width",
+            "min_width",
+            "max_width",
+            "padding",
+            "padding-left",
+            "padding_left",
+            "flex_grow",
+            "container.width",
+        ];
+        for tag in standard_catalog().iter() {
+            let docs = crate::docs::symbol_docs(tag);
+            for property in illegal {
+                assert!(
+                    canonical_descriptor_property(tag, property).is_none(),
+                    "{}: {property}",
+                    tag.key
+                );
+                assert!(
+                    !descriptor_properties(tag)
+                        .any(|entry| source_property_key(&entry.key) == property),
+                    "{}: {property}",
+                    tag.key
+                );
+                assert!(
+                    !docs.contains(&format!("`{property}` -")),
+                    "{}: {property}",
+                    tag.key
+                );
+            }
+        }
+        let grid = standard_catalog().get("fret-grid", "data_grid").unwrap();
+        assert!(
+            descriptor_properties(grid)
+                .any(|property| source_property_key(&property.key) == "tile_width")
+        );
+    }
 }

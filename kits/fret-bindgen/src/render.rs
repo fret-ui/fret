@@ -41,7 +41,7 @@ pub(super) fn code(
         let _ = writeln!(body, "\n{DEAD_CODE}pub mod push_constants {{");
         for path in paths {
             if let Some(block) = &path.push_constants {
-                block.render(&mut body, &path.name, &mut offsets);
+                block.render(&mut body, &path.name);
             }
         }
         body.push_str("}\n");

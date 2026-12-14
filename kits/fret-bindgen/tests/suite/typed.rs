@@ -19,6 +19,7 @@ use generated::{
 };
 
 type NarrowRatio = f32;
+type LayoutSize = Length;
 
 const SOURCE: &str = include_str!("../fixtures/typed.fret");
 
@@ -60,6 +61,7 @@ fn generated_fixture_compiles_and_pins_the_descriptor_schema() {
             ("hud.scale".into(), "::core::primitive::f32".into()),
             ("hud.optional_alpha".into(), "super::NarrowRatio".into()),
             ("hud.optional_scale".into(), "::core::primitive::f32".into()),
+            ("hud.width".into(), "super::LayoutSize".into()),
         ]
         .into(),
         ..Options::default()
@@ -72,6 +74,87 @@ fn generated_fixture_compiles_and_pins_the_descriptor_schema() {
         generate(&blueprint, &options),
         Err(Error::EngineSchemaMismatch { .. })
     ));
+}
+
+#[test]
+fn overrides_report_incompatible_rust_and_fret_types() {
+    let blueprint = parse_blueprint(SOURCE).unwrap();
+    for (path, rust, abi) in [
+        ("report", "bool", "Report"),
+        ("report", "(::std::primitive::bool)", "Report"),
+        ("hud.width", "f32", "Size"),
+        ("hud.optional_alpha", "i64", "Ratio?"),
+    ] {
+        let error = generate(
+            &blueprint,
+            &Options {
+                path_types: [(path.to_owned(), rust.to_owned())].into(),
+                ..Options::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                Error::IncompatiblePathType { path: key, ty, abi: declared }
+                    if key == path && ty == rust && declared == abi
+            ),
+            "{error}"
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Rust type {rust:?} is incompatible with Fret ABI type {abi} for path {path:?}"
+            )
+        );
+    }
+}
+
+#[test]
+fn path_type_overrides_distinguish_known_codecs_from_user_aliases() {
+    let blueprint =
+        parse_blueprint("@fret(1)\nextern readonly count: Int?\nexport component Main() { row }\n")
+            .unwrap();
+    for ty in [
+        "Option<i64>",
+        "std::option::Option<i32>",
+        "[f32; 3]",
+        "[core::primitive::f32; 0x3]",
+    ] {
+        let result = generate(
+            &blueprint,
+            &Options {
+                path_types: [("count".into(), ty.into())].into(),
+                ..Options::default()
+            },
+        );
+        assert!(
+            matches!(result, Err(Error::IncompatiblePathType { .. })),
+            "{ty}: {result:?}"
+        );
+    }
+    let result = generate(
+        &blueprint,
+        &Options {
+            path_types: [("count".into(), "crate::model::Count".into())].into(),
+            ..Options::default()
+        },
+    );
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn known_ordinal_override_can_read_unit_enum_variants() {
+    let blueprint = parse_blueprint(SOURCE).unwrap();
+    let output = generate(
+        &blueprint,
+        &Options {
+            path_types: [("hud.pending".into(), "u64".into())].into(),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(output.code.contains("pub hud_pending: ReadKey<u64>,"));
 }
 
 #[test]
@@ -852,16 +935,26 @@ fn extern_size_accepts_max_content_through_accessors_and_the_view_model() {
     let bundle = support::bundle(&module);
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let bindings = Bindings::bind(&bundle, &mut store).unwrap();
+    let width = bindings.paths.hud_width;
     let mut model = ViewModel::bind(&bundle, &mut store).unwrap();
+    assert!(store.set(width.id(), UiValue::from("auto")));
+    assert_eq!(width.get(&store), None);
+    assert!(store.set(width.id(), UiValue::Length(Length::MinContent)));
+    assert_eq!(width.get(&store), None);
     let mut writer = bindings.paths.writer(&mut store);
+    assert!(writer.set_hud_width(Length::Auto));
+    assert_eq!(writer.get_hud_width(), Some(Length::Auto));
+    assert!(!writer.set_hud_width(Length::MinContent));
+    assert!(!writer.set_hud_width(Length::Px(f32::INFINITY)));
+    assert_eq!(writer.get_hud_width(), Some(Length::Auto));
     assert!(writer.set_hud_width(Length::MaxContent));
     assert_eq!(writer.get_hud_width(), Some(Length::MaxContent));
     assert!(writer.set_hud_width(Length::Px(12.0)));
     model.set_hud_width(Length::MaxContent);
     assert_eq!(model.sync_to_store(&mut store), Ok(1));
     assert_eq!(
-        store.get_typed(bindings.paths.hud_width),
-        Some(Length::MaxContent)
+        store.get(width.id()),
+        Some(&UiValue::Length(Length::MaxContent))
     );
     let mount = bundle
         .mount(
@@ -879,6 +972,18 @@ fn extern_size_accepts_max_content_through_accessors_and_the_view_model() {
     let sizing = |name| tree.style(mount.named_node(name).unwrap()).unwrap().w;
     assert_eq!(sizing("model_width"), sizing("fit_width"));
     assert!(sizing("model_width").is_some());
+    assert!(
+        !bindings
+            .paths
+            .writer(&mut store)
+            .set_hud_width(Length::MinContent)
+    );
+    model.set_hud_width(Length::Px(f32::NAN));
+    assert_eq!(
+        model.sync_to_store(&mut store),
+        Err(ViewModelSyncError::Rejected(width.id()))
+    );
+    assert_eq!(width.get(&store), Some(Length::MaxContent));
     assert!(Action::Resize(Length::MaxContent).into_envelope().is_err());
 }
 

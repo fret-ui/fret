@@ -8,7 +8,8 @@ use std::{
 
 use fret_data::{
     SandboxLimits, UiBlueprint,
-    asset::{AssetProvider, AssetStatus, AssetUri, LoadOutcome, load_blueprint},
+    asset::{AssetProvider, AssetStatus, AssetUri, LoadOutcome},
+    patch::CustomTagSpec,
 };
 use fret_tooling::{
     Source, SourceOverlay,
@@ -241,7 +242,7 @@ pub(super) fn execute(options: Options<'_>) -> CliResult<ResultReport> {
                 path.to_owned()
             };
             // Resolve aliases such as platform temporary-directory prefixes before scope checks.
-            workspace_path(root, &path.canonicalize()?)
+            workspace_path(root, &dunce::canonicalize(path)?)
         })
         .collect::<CliResult<_>>()?;
     let sources: BTreeMap<_, _> = backing
@@ -576,7 +577,7 @@ impl LoadedPatch {
                 project: Some(project),
             });
         }
-        let blueprint = load(provider, uri)?;
+        let blueprint = load(provider, uri, files.catalog().tags())?;
         let sources = blueprint
             .dependencies
             .iter()
@@ -641,7 +642,7 @@ fn compile_patch_project(
 }
 
 fn backing_path(files: &Files, uri: &AssetUri) -> Option<PathBuf> {
-    files.disk_path(uri)?.canonicalize().ok()
+    dunce::canonicalize(files.disk_path(uri)?).ok()
 }
 
 #[cfg(test)]
@@ -753,8 +754,12 @@ fn verify_read_only_sources(
     Ok(())
 }
 
-fn load(provider: &mut dyn AssetProvider, uri: &AssetUri) -> CliResult<UiBlueprint> {
-    match load_blueprint(provider, uri)? {
+fn load(
+    provider: &mut dyn AssetProvider,
+    uri: &AssetUri,
+    tags: &[CustomTagSpec],
+) -> CliResult<UiBlueprint> {
+    match crate::files::load_blueprint(provider, uri, tags)? {
         LoadOutcome::Ready(blueprint) => Ok(blueprint),
         LoadOutcome::Pending { .. } => Err("waiting for imported sources".into()),
     }
@@ -790,7 +795,7 @@ mod tests {
     #[test]
     fn post_publish_import_drift_restores_all_written_sources() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
         let entry = root.join("entry.fret");
         let editable = root.join("editable.fret");
         let label = root.join("label.fret");
@@ -805,7 +810,12 @@ mod tests {
         .unwrap();
         let (files, _) = Sources::default().resolve(&entry).unwrap();
         let uri = files.project_uri(&entry).unwrap();
-        let before = load(&mut *files.provider().unwrap(), &uri).unwrap();
+        let before = load(
+            &mut *files.provider().unwrap(),
+            &uri,
+            files.catalog().tags(),
+        )
+        .unwrap();
         let backing = backing_paths(&files, &before);
         let entry_after = b"@fret(1)\nexport component Main() { text(\"B\"); }\n";
         let editable_after = b"@fret(1)\nstate editable: Int = 2\n";

@@ -35,9 +35,8 @@ pub(super) fn relative_output(root: &Path, absolute_root: &Path, path: &Path) ->
                 // The OS may report a canonical working directory while the caller uses an
                 // absolute alias for it. Resolve the root prefix and preserve its suffix.
                 let alias = path.ancestors().find(|ancestor| {
-                    ancestor
-                        .canonicalize()
-                        .is_ok_and(|candidate| candidate == root)
+                    dunce::canonicalize(ancestor)
+                        .is_ok_and(|candidate| candidate == dunce::simplified(root))
                 })?;
                 path.strip_prefix(alias).ok()
             })
@@ -98,7 +97,10 @@ fn scoped_path(root: &Path, name: &str, directory: bool) -> CliResult<Option<Pat
             const REPARSE_POINT: u32 = 0x400;
             expected && metadata.file_attributes() & REPARSE_POINT == 0
         };
-        if !expected || metadata.file_type().is_symlink() || path.canonicalize()? != path {
+        if !expected
+            || metadata.file_type().is_symlink()
+            || dunce::canonicalize(&path)? != dunce::simplified(&path)
+        {
             return Err(format!("{} is not a regular, in-scope path", path.display()).into());
         }
         if parts.peek().is_none() {

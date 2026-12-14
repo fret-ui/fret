@@ -62,6 +62,7 @@ fn each_template_creates_a_standalone_project_with_checkable_fret_source() {
             source.starts_with("@fret(1)\n") && source.contains(control),
             "{source}"
         );
+        assert_success(&fret(&target, &["fmt", "--check", "."]));
         assert_success(&fret(
             &target,
             &[

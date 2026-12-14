@@ -346,6 +346,14 @@ mod tests {
     fn rejects_invalid_field_declarations() {
         let cases = [
             (
+                parse_quote! {
+                    struct Model {
+                        nested: Vec<Option<(::std::option::Option<i64>)>>,
+                    }
+                },
+                "nested Option<Option<T>> is unsupported: both absent states encode as UiValue::Null",
+            ),
+            (
                 parse_quote!(union Model { flag: bool }),
                 "UiReflect requires a struct or unit enum",
             ),

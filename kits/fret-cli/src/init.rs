@@ -101,7 +101,8 @@ fn scaffold(template: &Template, destination: &Path) -> CliResult<()> {
         .ancestors()
         .find(|path| path.is_dir())
         .ok_or_else(|| format!("{}: no existing parent directory", destination.display()))?;
-    let root = ancestor.canonicalize()?;
+    let directory = PinnedDirectory::new(ancestor)?;
+    let root = directory.path();
     let project = root.join(destination.strip_prefix(ancestor)?);
     let (name, source) = template.project();
     let mut writes = Vec::new();
@@ -123,7 +124,7 @@ fn scaffold(template: &Template, destination: &Path) -> CliResult<()> {
             after,
         });
     }
-    publish(&root, writes)
+    publish(root, writes)
 }
 
 fn cargo_manifest(name: &str) -> Result<String, std::fmt::Error> {

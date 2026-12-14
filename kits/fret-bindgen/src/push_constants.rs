@@ -6,7 +6,6 @@ use crate::{
     EntryPort, Error, HostSchemaHash, Name, RustEdition, TargetLanguage, default_identifier,
     host_bus::ExternLayout,
     paths::PathHandle,
-    symbol_index::{Offsets, record},
     type_identifier,
     types::{Codecs, scalar_rust},
     unique,
@@ -92,7 +91,7 @@ impl Block {
         format!("push_constants::{module}::Block {self:?}")
     }
 
-    pub fn render(&self, out: &mut String, name: &Name, offsets: &mut Offsets) {
+    pub fn render(&self, out: &mut String, name: &Name) {
         let module = &name.ident;
         let alignment = self.alignment;
         let _ = writeln!(
@@ -100,10 +99,9 @@ impl Block {
             r#"    pub mod {module} {{
         /// Host values in authored field order. Setters update the caller's dirty mask.
         #[repr(C, align({alignment}))]
-        #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::default::Default)]"#,
+        #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::default::Default)]
+        pub struct Block {{"#,
         );
-        record(out, offsets, &name.origins, "Block");
-        out.push_str("        pub struct Block {\n");
         // Give alignment gaps and tail padding initialized byte storage.
         let mut end = 0;
         for field in &self.fields {

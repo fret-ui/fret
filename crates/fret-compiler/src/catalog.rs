@@ -98,12 +98,25 @@ pub fn controller_key(name: &str) -> String {
         .collect()
 }
 
+pub(crate) fn wrapper_declares_tag(wrapper: &str, tag: &str) -> bool {
+    let Some((namespace, controller)) = wrapper.rsplit_once("::") else {
+        return false;
+    };
+    if let Some((package, key)) = tag.rsplit_once("::") {
+        return namespace == package && controller_key(controller) == controller_key(key);
+    }
+    let key = controller_key(tag);
+    key == controller_key(controller)
+        || namespace != "headless" && key == controller_key(&wrapper.replace("::", "_"))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ControlId(usize, usize);
 
 pub(crate) struct PackageCatalogs {
     catalogs: Vec<ControlCatalog>,
     root: usize,
+    host_tags: BTreeSet<String>,
 }
 
 impl PackageCatalogs {
@@ -111,6 +124,7 @@ impl PackageCatalogs {
         fs: &dyn PackageFs,
         program: &LinkedProgram,
         supplied: Option<&ControlCatalog>,
+        host_tags: &[&str],
     ) -> (Self, Vec<CompilerDiagnostic>) {
         let mut diagnostics = Vec::new();
         let catalogs = program
@@ -154,14 +168,32 @@ impl PackageCatalogs {
             Self {
                 catalogs,
                 root: program.root,
+                host_tags: host_tags.iter().copied().map(str::to_owned).collect(),
             },
             diagnostics,
         )
     }
 
     pub(crate) fn resolve(&self, package: usize, name: &str) -> Option<ControlId> {
-        let wrapped = name.strip_prefix("headless::").map(controller_key);
+        if let Some(controller) = name.strip_prefix("headless::") {
+            let key = controller_key(controller);
+            return self.find(package, |control| controller_key(&control.key) == key);
+        }
+        self.resolve_tag(package, name)
+    }
+
+    pub(crate) fn resolve_tag(&self, package: usize, name: &str) -> Option<ControlId> {
         let qualified = name.split_once("::");
+        self.find(package, |control| {
+            if let Some((package, key)) = qualified {
+                control.package == package && control.key == key
+            } else {
+                control.key == name
+            }
+        })
+    }
+
+    fn find(&self, package: usize, matches: impl Fn(&Control) -> bool) -> Option<ControlId> {
         let [local, root] = [package, self.root];
         std::iter::once(local)
             .chain((root != local).then_some(root))
@@ -170,21 +202,17 @@ impl PackageCatalogs {
                     .get(index)?
                     .0
                     .iter()
-                    .position(|control| {
-                        if let Some(key) = &wrapped {
-                            controller_key(&control.key) == *key
-                        } else if let Some((package, key)) = qualified {
-                            control.package == package && control.key == key
-                        } else {
-                            control.key == name
-                        }
-                    })
+                    .position(&matches)
                     .map(|control| ControlId(index, control))
             })
     }
 
     pub(crate) fn get(&self, id: ControlId) -> Option<&Control> {
         self.catalogs.get(id.0)?.0.get(id.1)
+    }
+
+    pub(crate) fn has_host_tag(&self, name: &str) -> bool {
+        self.host_tags.contains(name)
     }
 }
 

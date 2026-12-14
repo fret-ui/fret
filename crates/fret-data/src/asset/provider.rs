@@ -2,7 +2,10 @@ use std::cell::Cell;
 
 use rustc_hash::FxHashMap;
 
-use super::{AssetBytes, AssetProvider, AssetStatus, AssetUri, InvalidAssetUri};
+use super::{
+    AssetBytes, AssetDirectory, AssetDiscovery, AssetProvider, AssetStatus, AssetUri,
+    InvalidAssetUri,
+};
 use super::{PackageRootError, PackageRoots};
 
 /// An in-memory asset catalog. Releasing a consumer leaves the catalog entry available.
@@ -65,6 +68,18 @@ impl AssetProvider for MemoryAssetProvider {
 
     fn supports_scheme(&self, _scheme: &str) -> bool {
         true
+    }
+
+    fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
+        if AssetDirectory::new(&self.roots, directory.as_str()).as_ref() != Ok(directory) {
+            return AssetDiscovery::Denied("unmapped asset directory".into());
+        }
+        AssetDiscovery::Absent.with_entries(
+            self.assets
+                .keys()
+                .filter_map(|uri| directory.child_containing(uri))
+                .map(str::to_owned),
+        )
     }
 
     fn companion_palette_candidates(&self, package: &str) -> Vec<AssetUri> {
@@ -172,6 +187,11 @@ impl<A: AssetProvider, B: AssetProvider> CompositeAssetProvider<A, B> {
             } else {
                 roots.insert(package)?;
             }
+            if roots.package_directory(package).is_none()
+                && let Some(directory) = fallback_roots.package_directory(package)
+            {
+                roots.set_package_directory(package, directory)?;
+            }
         }
         Ok(Self {
             primary,
@@ -263,6 +283,20 @@ impl<A: AssetProvider, B: AssetProvider> AssetProvider for CompositeAssetProvide
 
     fn supports_scheme(&self, scheme: &str) -> bool {
         self.primary.supports_scheme(scheme) || self.fallback.supports_scheme(scheme)
+    }
+
+    fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
+        let Ok(probe) = directory.file(&self.roots, "fret.toml") else {
+            return AssetDiscovery::Denied("unmapped asset directory".into());
+        };
+        let discover = |provider: &mut dyn AssetProvider| {
+            if compatible(provider, &self.roots, &probe) {
+                provider.discover(directory)
+            } else {
+                AssetDiscovery::Absent
+            }
+        };
+        discover(&mut self.primary).or_layer(|| discover(&mut self.fallback))
     }
 
     fn companion_palette_candidates(&self, package: &str) -> Vec<AssetUri> {

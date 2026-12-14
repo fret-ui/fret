@@ -6,9 +6,10 @@ use std::{
 };
 
 use fret_data::{
-    SourceSpan,
+    SourceSpan, SourceStore,
     asset::{
-        AssetBytes, AssetProvider, AssetStatus, AssetUri, LoadOutcome, PackageRoots, load_blueprint,
+        AssetBytes, AssetDirectory, AssetDiscovery, AssetLoader, AssetProvider, AssetStatus,
+        AssetUri, AssetWatches, LoadOutcome, PackageRoots,
     },
     patch::CompiledModule,
     schema::{DescriptorCatalog, EngineRegistryPins, EngineSchemaManifest, TypeId},
@@ -263,7 +264,14 @@ impl Project {
             dependencies: BTreeSet::new(),
         };
         let tags = self.catalog.tags();
-        let compiled = match load_blueprint(&mut provider, entry) {
+        let mut watches = AssetWatches::default();
+        let outcome = AssetLoader::new(&mut provider, &mut SourceStore::default())
+            .with_custom_tags(tags)
+            .load_with_watches(entry, &mut watches);
+        provider
+            .dependencies
+            .extend(watches.files().iter().cloned());
+        let compiled = match outcome {
             Ok(LoadOutcome::Ready(blueprint)) => {
                 let (module, mut diagnostics) = check_blueprint(&blueprint, &mut provider, tags);
                 let module = module.filter(|module| {
@@ -670,6 +678,18 @@ struct Tracking<'a, 'open> {
 impl AssetProvider for Tracking<'_, '_> {
     fn package_roots(&self) -> &PackageRoots {
         self.files.package_roots()
+    }
+
+    fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
+        self.files.discover(directory).with_entries(
+            std::iter::once(self.entry.0.clone())
+                .chain(
+                    self.overlays
+                        .keys()
+                        .filter_map(|path| self.files.logical(path)),
+                )
+                .filter_map(|uri| directory.child_containing(&uri).map(str::to_owned)),
+        )
     }
 
     fn companion_palette_candidates(&self, package: &str) -> Vec<AssetUri> {

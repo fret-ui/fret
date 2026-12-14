@@ -25,6 +25,80 @@ fn phase<'a>(report: &'a Value, name: &str) -> &'a str {
 }
 
 #[test]
+fn builtin_hud_mounts_with_explicit_roles_and_points_at_unmapped_directive() {
+    let story = "@fret_ui/stories/src/game/hud_kit_suite.fret";
+    // Use the story's authored viewport so its fixed-position nameplates fit.
+    let size = "--size=1024x816";
+    let admitted = preview(
+        &[
+            story,
+            "--builtin",
+            size,
+            "--input-role",
+            "player_two=1",
+            "--input-role",
+            "hud=0",
+            "--check",
+        ],
+        true,
+    );
+    assert_eq!(phase(&admitted, "mount"), "passed", "{admitted}");
+    let rejected = preview(&[story, "--builtin", size, "--check"], false);
+    assert_eq!(phase(&rejected, "mount"), "failed", "{rejected}");
+    let issue = rejected["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| {
+            item["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("unknown input seat role `player_two`"))
+        })
+        .unwrap_or_else(|| panic!("{rejected}"));
+    let source = include_str!("../../../registries/stories/src/game/hud_kit_suite.fret");
+    let start = issue["span"]["start"].as_u64().unwrap() as usize;
+    let end = issue["span"]["end"].as_u64().unwrap() as usize;
+    assert_eq!(&source[start..end], "@input_seat(.player_two)");
+}
+
+#[test]
+fn preview_reports_a_limited_entry_and_requested_png_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("entry.fret");
+    let output = directory.path().join("preview.png");
+    fs::write(
+        &file,
+        "@fret(1)\nexport component Main(label: String) { text(label) }\n",
+    )
+    .unwrap();
+    let entry = file.to_str().unwrap();
+    let report = preview(&[entry, "--entry", "Main"], false);
+    assert_eq!(phase(&report, "mount"), "limited", "{report}");
+    let report = preview(
+        &[
+            entry,
+            "--entry",
+            "Main",
+            "--output",
+            output.to_str().unwrap(),
+        ],
+        false,
+    );
+    assert!(!output.exists());
+    let issues = report["issues"].as_array().unwrap();
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue["kind"] == "entry_needs_arguments")
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue["kind"] == "png_unavailable")
+    );
+}
+
+#[test]
 fn standalone_catalog_admits_a_control_without_claiming_to_run_it() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("knob.fret");
@@ -1152,10 +1226,18 @@ export component Main() wraps headless::Select {
             @anchor_to(&trigger, placement: .bottom_start, collision: .flip_shift) {
             scroll_view(w: 140px, h: 100%, axis: .y, a11y_label: "Choices") {
                 col(w: 140px) {
-                    text("One", item_key: "1", w: 140px, h: 28px) as part option
-                    text("Two", item_key: "2", w: 140px, h: 28px) as part option
-                    text("Three", item_key: "3", w: 140px, h: 28px) as part option
-                    text("Four", item_key: "4", w: 140px, h: 28px) as part option
+                    row(item_key: "1", w: 140px, h: 28px) as part option {
+                        text("One", selectable: false)
+                    }
+                    row(item_key: "2", w: 140px, h: 28px) as part option {
+                        text("Two", selectable: false)
+                    }
+                    row(item_key: "3", w: 140px, h: 28px) as part option {
+                        text("Three", selectable: false)
+                    }
+                    row(item_key: "4", w: 140px, h: 28px) as part option {
+                        text("Four", selectable: false)
+                    }
                     text("Five", item_key: "5", w: 140px, h: 28px) as part option
                 }
             }
@@ -1169,16 +1251,24 @@ export component Main() wraps headless::Select {
         true,
     );
     let findings = overlay_pass["oracle"]["findings"].as_array().unwrap();
-    assert!(
+    assert_eq!(
         findings
             .iter()
-            .any(|f| f["rule_id"] == "long-overlay-scrollability" && f["verdict"] == "pass"),
+            .filter(|f| f["rule_id"] == "long-overlay-scrollability" && f["verdict"] == "pass")
+            .count(),
+        2,
         "{overlay_pass}"
     );
     assert!(
         findings
             .iter()
             .any(|f| f["rule_id"] == "interactive-preference-replay" && f["verdict"] == "pass"),
+        "{overlay_pass}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["rule_id"] == "overlay-outside-press" && f["verdict"] == "pass"),
         "{overlay_pass}"
     );
 

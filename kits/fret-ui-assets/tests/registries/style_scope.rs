@@ -425,23 +425,6 @@ import {{ light }} from "@fret_ui/app/themes"
             .all(|name| !bindings.code.contains(&format!("\"{name}\"")))
     );
 
-    // Exercise sandbox admission with the source closure of the two controls.
-    let mut pack = RegistryFixture::read("app");
-    pack.replace(
-        "index.fret",
-        format!(
-            r#"@fret(1)
-
-import {{ light }} from "./themes/light.fret"
-
-import {{ Slider }} from "./components/slider.fret"
-
-import {{ Select }} from "./components/select.fret"
-
-{controls}"#,
-        ),
-    );
-    let source = pack.load("@fret_ui/app/src/index.fret");
     let id = MountId("mod.controls".into());
     let mut policy = SandboxPolicy::for_mount(id.clone());
     for path in expected {

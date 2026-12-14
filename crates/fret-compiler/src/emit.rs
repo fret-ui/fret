@@ -22,7 +22,11 @@ use crate::{
     AbiSnapshot, CompileOptions, DOMAIN_PKGID, HostTypes, PackageManifest, blake3_64,
     blake3_128_domain,
     linker::LinkedProgram,
-    typecheck::{Checked, resources::AssetData, types::EncodedTypes},
+    typecheck::{
+        Checked,
+        resources::{AssetData, mod_composite_property, mod_property_cost},
+        types::EncodedTypes,
+    },
 };
 use container::Section;
 use dag::{Constant, EncodedDags};
@@ -49,6 +53,8 @@ pub(crate) struct Artifacts {
     pub(crate) mod_near_quota: Vec<&'static str>,
     pub(crate) host_types: HostTypes,
     pub(crate) node_sources: Vec<crate::NodeSource>,
+    pub(crate) global_sources: BTreeMap<u16, String>,
+    pub(crate) projected_sources: Vec<crate::ProjectedSource>,
     pub(crate) emit_sources: Vec<crate::EmitSource>,
     pub(crate) row_templates: Vec<crate::RowTemplateEntry>,
     pub(crate) internal_row_entries: Vec<String>,
@@ -93,11 +99,32 @@ pub(crate) fn encode(
         mount_profile: profile,
         pack_mod,
     } = opts;
-    let types = checked.types.encode(role)?;
+    let types = match role {
+        BundleRole::App => checked.types.encode(role)?,
+        BundleRole::Mod => checked
+            .types
+            .encode_mod(crate::typecheck::projection::mod_type_roots(&checked))?,
+    };
     let dags = dag::encode(&checked.dags, &types, role, profile.allow_mod_hdr_headroom)?;
     let mut strings = Strings::default();
     let mut admission = checked.admission;
     admission.pkg_semver = manifest.version;
+    if role == BundleRole::Mod {
+        for binding in &checked.bindings {
+            if !mod_composite_property(&binding.name) {
+                continue;
+            }
+            let value = &checked.dags.get(binding.dag as usize).ok_or(INVALID)?.root;
+            let (offscreen, radius) =
+                mod_property_cost(&checked.types, profile, &binding.name, value)
+                    .ok_or(LoadError::ModPolicyOrBoundsViolation)?;
+            admission.offscreen_layers = admission
+                .offscreen_layers
+                .checked_add(offscreen)
+                .ok_or(CAPACITY)?;
+            admission.max_blur_radius_dp = admission.max_blur_radius_dp.max(radius);
+        }
+    }
     let mut pools = pools::Pools::default();
     let mut sections = Vec::new();
     sections.push(encode_types(program, &types, &checked, &mut strings)?);
@@ -195,6 +222,12 @@ pub(crate) fn encode(
     } else {
         Vec::new()
     };
+    let global_sources = if role == BundleRole::App {
+        rom::global_sources(program, &checked)?
+    } else {
+        BTreeMap::new()
+    };
+    let projected_sources = rom::projected_sources(program, &checked)?;
     let emit_sources = checked
         .emit_sources
         .iter()
@@ -288,6 +321,8 @@ pub(crate) fn encode(
         mod_near_quota,
         host_types,
         node_sources,
+        global_sources,
+        projected_sources,
         emit_sources,
         row_templates,
         internal_row_entries,

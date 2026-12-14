@@ -371,6 +371,7 @@ pub fn validate_patch_compile(
             .iter()
             .map(|(uri, text)| (uri.as_str(), text.as_str())),
         None,
+        custom_tags,
     )?;
     let compiled = blueprint
         .compile(custom_tags)
@@ -396,10 +397,11 @@ fn load_candidate<'a>(
     snapshot: &PatchSnapshot,
     sources: impl IntoIterator<Item = (&'a str, &'a str)>,
     policy: Option<&fret_data::SandboxPolicy>,
+    custom_tags: &[fret_data::patch::CustomTagSpec],
 ) -> Result<fret_data::UiBlueprint, String> {
     use fret_data::asset::{
-        AssetBytes, LoadOutcome, MemoryAssetProvider, PackageRoots, load_blueprint,
-        load_blueprint_with_policy,
+        AssetBytes, AssetLoadMode, AssetLoader, AssetLoaderConfig, LoadOutcome,
+        MemoryAssetProvider, PackageRoots,
     };
 
     let sources: Vec<_> = sources.into_iter().collect();
@@ -442,10 +444,14 @@ fn load_candidate<'a>(
             )
             .map_err(|error| error.to_string())?;
     }
-    let loaded = match policy {
-        Some(policy) => load_blueprint_with_policy(&mut provider, &entry, policy),
-        None => load_blueprint(&mut provider, &entry),
-    };
+    let mut store = fret_data::SourceStore::default();
+    let mut loader = AssetLoader::new(&mut provider, &mut store)
+        .with_config(AssetLoaderConfig::default().with_load_mode(AssetLoadMode::Document))
+        .with_custom_tags(custom_tags);
+    if let Some(policy) = policy {
+        loader = loader.with_policy(policy);
+    }
+    let loaded = loader.load(&entry);
     match loaded.map_err(|error| error.to_string())? {
         LoadOutcome::Ready(blueprint) => Ok(blueprint),
         LoadOutcome::Pending { uris, .. } => {

@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ops::Bound::{Included, Unbounded},
 };
 
@@ -7,7 +7,8 @@ use smol_str::{SmolStr, format_smolstr};
 use thiserror::Error;
 
 use super::{
-    AssetRef, AssetUri, InvalidAssetUri, forbidden_path_char, normalize_uri, portable_segment,
+    AssetRef, AssetUri, InvalidAssetUri, forbidden_path_char, normalize_path, normalize_uri,
+    portable_segment,
 };
 
 /// Logical package roots shared by all asset consumers of a provider.
@@ -18,6 +19,7 @@ use super::{
 pub struct PackageRoots {
     roots: BTreeSet<SmolStr>,
     libraries: BTreeSet<SmolStr>,
+    paths: BTreeMap<SmolStr, SmolStr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -27,6 +29,9 @@ pub enum PackageRootError {
     #[error("invalid package root `{0}`: expected `@org/pkg`")]
     /// Invalid package root spelling.
     Invalid(SmolStr),
+    #[error("invalid relative directory `{0}` for a registered package")]
+    /// Invalid package directory mapping.
+    InvalidDirectory(SmolStr),
 }
 
 impl PackageRoots {
@@ -35,6 +40,7 @@ impl PackageRoots {
         Self {
             roots: BTreeSet::new(),
             libraries: BTreeSet::new(),
+            paths: BTreeMap::new(),
         }
     }
 
@@ -55,6 +61,32 @@ impl PackageRoots {
     /// Whether this registered root has the library role.
     pub fn is_library(&self, package: &str) -> bool {
         self.libraries.contains(package)
+    }
+
+    /// Maps a registered package to a portable directory in the compiler's sibling-package
+    /// namespace. Provider reads and watches continue to use the package-qualified asset URI.
+    pub fn set_package_directory(
+        &mut self,
+        package: &str,
+        relative: &str,
+    ) -> Result<(), PackageRootError> {
+        if !self.contains(package)
+            || relative.starts_with('@')
+            || normalize_path(relative, false).as_deref() != Ok(relative)
+            || self
+                .paths
+                .iter()
+                .any(|(id, path)| id != package && path == relative)
+        {
+            return Err(PackageRootError::InvalidDirectory(relative.into()));
+        }
+        self.paths.insert(package.into(), relative.into());
+        Ok(())
+    }
+
+    /// Returns the optional compiler directory mapped to a package's logical root.
+    pub fn package_directory(&self, package: &str) -> Option<&str> {
+        self.paths.get(package).map(SmolStr::as_str)
     }
 
     pub(super) fn contains(&self, package: &str) -> bool {

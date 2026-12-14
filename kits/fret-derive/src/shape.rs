@@ -188,6 +188,12 @@ impl<'a> Shape<'a> {
             let [inner] = args.as_slice() else {
                 return Err(Error::new_spanned(ty, "expected Option<T>"));
             };
+            if arguments(inner, "Option", &["core", "option"], &["std", "option"]).is_some() {
+                return Err(Error::new_spanned(
+                    inner,
+                    "nested Option<Option<T>> is unsupported: both absent states encode as UiValue::Null",
+                ));
+            }
             return Ok(Self::Optional {
                 ty: inner,
                 inner: Box::new(Self::infer_inner(inner, opts)?),

@@ -49,6 +49,68 @@ pub(crate) struct Resources {
 }
 
 impl Resources {
+    pub(super) fn project(
+        &mut self,
+        program: &LinkedProgram,
+        dags: &mut [Dag],
+        tokens: &mut TokenTables,
+    ) {
+        // Exact manifest entries publish assets independently of source references.
+        // Font families and named cursors also have runtime selection APIs.
+        let mut retained: BTreeSet<_> = self
+            .asset_ids
+            .iter()
+            .filter_map(|((package, path, kind), &id)| {
+                let manifest = &program.packages.get(*package)?.manifest;
+                (*package == program.root
+                    || matches!(kind, 4 | 5)
+                    || manifest.asset_includes.contains(path))
+                .then_some(id)
+            })
+            .collect();
+        retained.extend(
+            self.fonts
+                .iter()
+                .flat_map(|font| font.assets.iter().copied()),
+        );
+        for value in asset_expressions(dags, tokens) {
+            retained.extend(value.preorder().filter_map(asset_constant));
+        }
+        if retained.len() == self.assets.len() {
+            return;
+        }
+        let relocated: BTreeMap<_, _> = retained.into_iter().zip(0u32..).collect();
+        let mut ids = 0u32..;
+        self.assets
+            .retain(|_| ids.next().is_some_and(|id| relocated.contains_key(&id)));
+        self.asset_ids
+            .retain(|_, id| relocate_asset(id, &relocated));
+        for font in &mut self.fonts {
+            font.assets.retain_mut(|id| relocate_asset(id, &relocated));
+        }
+        for value in asset_expressions_mut(dags, tokens) {
+            value.visit_mut(&mut |expr| {
+                if let Some(id) = asset_constant(expr)
+                    && let Some(&new) = relocated.get(&id)
+                {
+                    *expr = constant(expr.ty, u64::from(new));
+                }
+            });
+        }
+    }
+
+    pub(crate) fn atlas_bytes(&self) -> Option<(u32, u32)> {
+        self.assets
+            .iter()
+            .try_fold((0u32, 0u32), |(font, texture), asset| {
+                if asset.kind == 4 {
+                    Some((font.checked_add(asset.decoded_bytes)?, texture))
+                } else {
+                    Some((font, texture.checked_add(asset.decoded_bytes)?))
+                }
+            })
+    }
+
     pub(crate) fn asset_paths(
         &self,
         program: &LinkedProgram,
@@ -67,6 +129,76 @@ impl Resources {
 
     pub(crate) fn font_id(&self, package: usize, family: &str) -> Option<u32> {
         self.font_ids.get(&(package, family.to_owned())).copied()
+    }
+}
+
+pub(super) fn asset_expressions<'a>(
+    dags: &'a [Dag],
+    tokens: &'a TokenTables,
+) -> impl Iterator<Item = &'a Expr> {
+    dags.iter()
+        .map(|dag| &dag.root)
+        .chain(
+            tokens
+                .definitions
+                .values()
+                .filter(|schema| schema.id.is_some())
+                .flat_map(|schema| {
+                    schema
+                        .fields
+                        .values()
+                        .filter_map(|slot| slot.value.as_ref())
+                }),
+        )
+        .chain(tokens.themes.iter().flat_map(|theme| theme.values.values()))
+}
+
+pub(super) fn asset_expressions_mut<'a>(
+    dags: &'a mut [Dag],
+    tokens: &'a mut TokenTables,
+) -> impl Iterator<Item = &'a mut Expr> {
+    dags.iter_mut()
+        .map(|dag| &mut dag.root)
+        .chain(
+            tokens
+                .definitions
+                .values_mut()
+                .filter(|schema| schema.id.is_some())
+                .flat_map(|schema| {
+                    schema
+                        .fields
+                        .values_mut()
+                        .filter_map(|slot| slot.value.as_mut())
+                }),
+        )
+        .chain(
+            tokens
+                .themes
+                .iter_mut()
+                .flat_map(|theme| theme.values.values_mut()),
+        )
+}
+
+fn asset_constant(expr: &Expr) -> Option<u32> {
+    if !matches!(
+        types::base(expr.ty),
+        TY_ASSET_ICON_ID
+            | TY_ASSET_IMAGE_ID
+            | TY_ASSET_CUE_ID
+            | TY_ASSET_FONT_ID
+            | TY_ASSET_CURSOR_ID
+    ) {
+        return None;
+    }
+    u32::try_from(scalar(expr)?).ok()
+}
+
+fn relocate_asset(id: &mut u32, relocated: &BTreeMap<u32, u32>) -> bool {
+    if let Some(&new) = relocated.get(id) {
+        *id = new;
+        true
+    } else {
+        false
     }
 }
 
@@ -89,6 +221,7 @@ impl Checker<'_> {
             let site = Site {
                 module,
                 owner: 0,
+                reach: None,
                 scope: Scope::Const,
                 pseudo: false,
             };
@@ -270,31 +403,6 @@ impl Checker<'_> {
         parse_catalog(&path, &content)
             .map_err(|errors| self.diagnostics.extend(errors))
             .ok()
-    }
-
-    pub(super) fn finish_resources(&mut self) {
-        for asset in &self.checked.resources.assets {
-            let count = if asset.kind == 4 {
-                &mut self.checked.admission.font_atlas_bytes
-            } else {
-                &mut self.checked.admission.texture_atlas_bytes
-            };
-            let Some(bytes) = count.checked_add(asset.decoded_bytes) else {
-                let path = self
-                    .program
-                    .packages
-                    .get(self.program.root)
-                    .map_or("", |package| package.root.as_str());
-                self.diagnostics.push(CompilerDiagnostic::error(
-                    "W603",
-                    crate::manifest_path(path),
-                    None,
-                    "decoded assets exceed the ABI atlas byte limit",
-                ));
-                return;
-            };
-            *count = bytes;
-        }
     }
 
     pub(super) fn locale(&mut self, site: Site, node: &SyntaxNode, locale: &str) -> Option<()> {
@@ -659,105 +767,102 @@ impl Checker<'_> {
             },
         })
     }
+}
 
-    pub(super) fn check_mod_property(
-        &mut self,
-        site: Site,
-        node: &SyntaxNode,
-        name: &str,
-        value: &Expr,
-    ) {
-        let numeric = scalar(value);
-        let length = literal_length(value);
-        let number = numeric
-            .filter(|_| matches!(value.ty, TY_NUMBER_ID | TY_RATIO_SCALE_ID | TY_ANGLE_ID))
-            .map(f64::from_bits);
-        let bound = |value: &Expr, min: f32, max: f32| {
-            literal_length(value).is_some_and(|(tag, val)| {
-                !matches!(tag, LEN_TAG_DP | LEN_TAG_PX) || !(min..=max).contains(&val)
-            })
+pub(crate) fn mod_composite_property(name: &str) -> bool {
+    matches!(
+        name,
+        "backdrop_blur" | "box_shadow" | "isolation" | "blend_mode"
+    )
+}
+
+pub(crate) fn mod_property_cost(
+    types: &Types,
+    profile: &MountProfile,
+    name: &str,
+    value: &Expr,
+) -> Option<(u16, f32)> {
+    let numeric = scalar(value);
+    let length = literal_length(value);
+    let number = numeric
+        .filter(|_| matches!(value.ty, TY_NUMBER_ID | TY_RATIO_SCALE_ID | TY_ANGLE_ID))
+        .map(f64::from_bits);
+    let bound = |value: &Expr, min: f32, max: f32| {
+        literal_length(value).is_some_and(|(tag, val)| {
+            !matches!(tag, LEN_TAG_DP | LEN_TAG_PX) || !(min..=max).contains(&val)
+        })
+    };
+    let member = |name: &str| {
+        let ExprKind::Composite { slots } = &value.kind else {
+            return None;
         };
-        let member = |name: &str| {
-            let ExprKind::Composite { slots } = &value.kind else {
-                return None;
-            };
-            let (id, _) = self.checked.types.field(value.ty, name)?;
-            slots
-                .iter()
-                .find(|(slot, _)| *slot == id)
-                .map(|(_, expr)| expr)
-        };
-        let field_bound = |name, min, max| member(name).is_some_and(|v| bound(v, min, max));
-        let invalid = match name {
-            "font_size" => length.is_some_and(|(tag, v)| match tag {
-                LEN_TAG_DP | LEN_TAG_PX => !(8.0..=64.0).contains(&v),
-                LEN_TAG_REM => !(0.5..=4.0).contains(&v),
-                _ => true,
-            }),
-            "line_height" => number.is_some_and(|n| !(0.8..=3.0).contains(&n)),
-            "letter_spacing" => length.is_some_and(|(tag, v)| match tag {
-                LEN_TAG_DP | LEN_TAG_PX => v.abs() > 8.0,
-                LEN_TAG_REM => !(-0.1..=0.5).contains(&v),
-                _ => true,
-            }),
-            "scale" | "scale_x" | "scale_y" => number.is_some_and(|n| !(0.5..=1.5).contains(&n)),
-            "rotate" => number.is_some_and(|r| r.to_degrees().abs() > 15.0),
-            "backdrop_blur" => bound(value, 0.0, self.profile.max_mod_blur_radius_dp.min(64.0)),
-            "cursor" => numeric == Some(crate::blake3_64(b"none")),
-            "outline" => field_bound("width", 0.0, 8.0) || field_bound("offset", -8.0, 8.0),
-            "box_shadow" => {
-                value.ty != TY_NULL_LITERAL && member("blur").is_none()
-                    || field_bound("blur", 0.0, 64.0)
-                    || ["offset_x", "offset_y", "spread"]
-                        .into_iter()
-                        .any(|key| field_bound(key, -32.0, 32.0))
-            }
-            "text_outline" => field_bound("width", 0.0, 4.0),
-            "text_shadow" => {
-                field_bound("blur", 0.0, 4.0)
-                    || ["x", "y", "offset_x", "offset_y"]
-                        .into_iter()
-                        .any(|key| field_bound(key, -8.0, 8.0))
-            }
-            "transform" => ["x", "y"]
-                .into_iter()
-                .any(|key| field_bound(key, -16.0, 16.0)),
-            _ => false,
-        };
-        if invalid {
-            self.error(
-                site,
-                node,
-                "E613",
-                format!("`{name}` exceeds the Mod property bounds"),
-            );
-            return;
+        let (id, _) = types.field(value.ty, name)?;
+        slots
+            .iter()
+            .find(|(slot, _)| *slot == id)
+            .map(|(_, expr)| expr)
+    };
+    let field_bound = |name, min, max| member(name).is_some_and(|v| bound(v, min, max));
+    let invalid = match name {
+        "font_size" => length.is_some_and(|(tag, v)| match tag {
+            LEN_TAG_DP | LEN_TAG_PX => !(8.0..=64.0).contains(&v),
+            LEN_TAG_REM => !(0.5..=4.0).contains(&v),
+            _ => true,
+        }),
+        "line_height" => number.is_some_and(|n| !(0.8..=3.0).contains(&n)),
+        "letter_spacing" => length.is_some_and(|(tag, v)| match tag {
+            LEN_TAG_DP | LEN_TAG_PX => v.abs() > 8.0,
+            LEN_TAG_REM => !(-0.1..=0.5).contains(&v),
+            _ => true,
+        }),
+        "scale" | "scale_x" | "scale_y" => number.is_some_and(|n| !(0.5..=1.5).contains(&n)),
+        "rotate" => number.is_some_and(|r| r.to_degrees().abs() > 15.0),
+        "backdrop_blur" => bound(value, 0.0, profile.max_mod_blur_radius_dp.min(64.0)),
+        "cursor" => numeric == Some(crate::blake3_64(b"none")),
+        "outline" => field_bound("width", 0.0, 8.0) || field_bound("offset", -8.0, 8.0),
+        "box_shadow" => {
+            value.ty != TY_NULL_LITERAL && member("blur").is_none()
+                || field_bound("blur", 0.0, 64.0)
+                || ["offset_x", "offset_y", "spread"]
+                    .into_iter()
+                    .any(|key| field_bound(key, -32.0, 32.0))
         }
-        let max_blur = |field: Option<&Expr>, limit: f32| {
-            field
-                .and_then(literal_length)
-                .map_or(limit, |(_, radius)| radius)
-        };
-        let (mut offscreen, mut radius) = (false, 0.0);
-        match name {
-            "backdrop_blur" => {
-                radius = max_blur(Some(value), self.profile.max_mod_blur_radius_dp.min(64.0));
-                offscreen = radius > 0.0;
-            }
-            "box_shadow" if value.ty != TY_NULL_LITERAL => {
-                radius = member("blur").map_or(0.0, |v| max_blur(Some(v), 64.0));
-                offscreen = radius > 0.0;
-            }
-            "isolation" => offscreen = numeric.is_none_or(|tag| tag != blake3_64(b"auto")),
-            "blend_mode" => offscreen = numeric.is_none_or(|tag| tag != blake3_64(b"normal")),
-            _ => {}
+        "text_outline" => field_bound("width", 0.0, 4.0),
+        "text_shadow" => {
+            field_bound("blur", 0.0, 4.0)
+                || ["x", "y", "offset_x", "offset_y"]
+                    .into_iter()
+                    .any(|key| field_bound(key, -8.0, 8.0))
         }
-        let admission = &mut self.checked.admission;
-        admission.offscreen_layers = admission
-            .offscreen_layers
-            .saturating_add(u16::from(offscreen));
-        admission.max_blur_radius_dp = admission.max_blur_radius_dp.max(radius);
+        "transform" => ["x", "y"]
+            .into_iter()
+            .any(|key| field_bound(key, -16.0, 16.0)),
+        "x" | "y" => bound(value, -16.0, 16.0),
+        _ => false,
+    };
+    if invalid {
+        return None;
     }
+    let max_blur = |field: Option<&Expr>, limit: f32| {
+        field
+            .and_then(literal_length)
+            .map_or(limit, |(_, radius)| radius)
+    };
+    let (mut offscreen, mut radius) = (false, 0.0);
+    match name {
+        "backdrop_blur" => {
+            radius = max_blur(Some(value), profile.max_mod_blur_radius_dp.min(64.0));
+            offscreen = radius > 0.0;
+        }
+        "box_shadow" if value.ty != TY_NULL_LITERAL => {
+            radius = member("blur").map_or(0.0, |v| max_blur(Some(v), 64.0));
+            offscreen = radius > 0.0;
+        }
+        "isolation" => offscreen = numeric.is_none_or(|tag| tag != blake3_64(b"auto")),
+        "blend_mode" => offscreen = numeric.is_none_or(|tag| tag != blake3_64(b"normal")),
+        _ => {}
+    }
+    Some((u16::from(offscreen), radius))
 }
 
 fn literal_length(value: &Expr) -> Option<(u32, f32)> {

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fret_syntax::ast::{self, AstNode, Expr, ParamMode};
 use fret_syntax::{BuiltinDirective, SyntaxKind as K, SyntaxNode};
 
-use crate::linker::LinkedProgram;
+use crate::linker::{BindingValue, LinkedProgram};
 use crate::{CompilerDiagnostic, ComponentContracts, PackageRole, SlotContract, SlotField};
 
 mod channels;
@@ -47,6 +47,8 @@ pub(crate) struct Structure {
     pub(crate) row_templates: Vec<(usize, String, String)>,
     pub(crate) internal_row_entries: BTreeSet<String>,
     pub(crate) export_parts: BTreeMap<(String, String), u8>,
+    pub(crate) rom_names: BTreeMap<Site, String>,
+    pub(crate) rom_parts: BTreeMap<(String, String), u8>,
     pub(crate) component_contracts: ComponentContracts,
     slot_constraints: BTreeMap<Site, Slots>,
     pub(crate) overrides: Vec<Override>,
@@ -514,11 +516,6 @@ fn collect_skins(
         .packages
         .get(program.root)
         .is_some_and(|pkg| pkg.manifest.role == PackageRole::Mod);
-    let mod_modules = program
-        .emission_modules()
-        .iter()
-        .copied()
-        .collect::<BTreeSet<_>>();
     for (module, linked) in program.modules.iter().enumerate() {
         let source = Source { program, module };
         for skin in linked.ast.skins() {
@@ -535,7 +532,7 @@ fn collect_skins(
                 .collect();
             graph.insert(site, deps);
             definitions.insert(site, skin);
-            if compiling_mod && mod_modules.contains(&module) {
+            if compiling_mod && linked.package == program.root {
                 mod_closure.insert(site);
             }
         }
@@ -609,6 +606,57 @@ fn collect_skins(
         summaries.insert(site, summary);
     }
     summaries
+}
+
+pub(super) fn check_projected_mod_skins(
+    program: &LinkedProgram,
+    declarations: &BTreeSet<Site>,
+    diagnostics: &mut Vec<CompilerDiagnostic>,
+) {
+    let frames = collect_frames(program, &mut Vec::new());
+    for &module in program.emission_modules() {
+        let linked = &program.modules[module];
+        let source = Source { program, module };
+        if linked.package == program.root {
+            continue;
+        }
+        for skin in linked
+            .ast
+            .skins()
+            .filter(|skin| declarations.contains(&source.at(skin.syntax())))
+        {
+            let Some(body) = skin.body() else { continue };
+            style_caps(
+                source,
+                body.syntax().children(),
+                &frames,
+                StyleScope::Mod,
+                diagnostics,
+            );
+            validate_root_tracks(source, body.syntax(), diagnostics);
+            for part in body
+                .items()
+                .filter_map(|item| ast::PartSkin::cast(item.syntax().clone()))
+            {
+                if let Some(body) = part.body() {
+                    let body = body.syntax();
+                    style_caps(
+                        source,
+                        body.children(),
+                        &frames,
+                        StyleScope::Mod,
+                        diagnostics,
+                    );
+                    check_track_limit(
+                        source,
+                        body,
+                        mod_track_peak(program, module, body),
+                        diagnostics,
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn validate_root_tracks(
@@ -1194,6 +1242,7 @@ fn public_components(
 fn check_overrides(
     program: &LinkedProgram,
     components: &Components,
+    rom_names: &BTreeMap<Site, String>,
     frames: &Frames,
     diagnostics: &mut Vec<CompilerDiagnostic>,
 ) -> Vec<Override> {
@@ -1205,17 +1254,6 @@ fn check_overrides(
     if root.manifest.role != PackageRole::Mod {
         return overrides;
     }
-    let host = root.target.map(|host| {
-        public_components(
-            program,
-            program
-                .modules
-                .iter()
-                .enumerate()
-                .filter_map(|(index, module)| (module.package == host).then_some(index)),
-            None,
-        )
-    });
     for (module, linked) in program
         .modules
         .iter()
@@ -1228,19 +1266,12 @@ fn check_overrides(
                 continue;
             };
             let mut resolved = None;
-            if let Some(host) = &host {
+            if root.target.is_some() {
                 resolved = program
                     .resolve_mod_component(module, &target)
                     .and_then(|symbol| {
                         let site = (symbol.module, symbol.node.range().start);
-                        let canonical = ast::Component::cast(symbol.node.clone())?
-                            .name()
-                            .map(name)?;
-                        let public_name = host
-                            .get(&target)
-                            .filter(|&&listed| listed == site)
-                            .map_or(canonical, |_| target.clone());
-                        Some((public_name, site))
+                        Some((rom_names.get(&site)?, site))
                     });
                 if resolved.is_none() {
                     source.error(
@@ -1275,7 +1306,7 @@ fn check_overrides(
                         "Mod overrides cannot query a container across the host boundary",
                     );
                 }
-                let component = if let Some((public_name, site)) = &resolved {
+                let component = if let Some((canonical, site)) = &resolved {
                     let Some(&granted) = components
                         .get(site)
                         .and_then(|component| component.parts.get(&part_name))
@@ -1284,15 +1315,13 @@ fn check_overrides(
                             diagnostics,
                             "E412",
                             part.syntax(),
-                            format!(
-                                "host component `{public_name}` has no export part `{part_name}`"
-                            ),
+                            format!("host component `{target}` has no export part `{part_name}`"),
                         );
                         continue;
                     };
                     subset(source, diagnostics, body.syntax(), caps, granted);
-                    public_name.clone()
-                } else if host.is_none() {
+                    (*canonical).clone()
+                } else if root.target.is_none() {
                     target.clone()
                 } else {
                     continue;
@@ -1317,6 +1346,86 @@ fn check_overrides(
         }
     }
     overrides
+}
+
+fn part_endpoints(
+    program: &LinkedProgram,
+    package: usize,
+    definitions: &BTreeMap<Site, ast::Component>,
+    components: &Components,
+    diagnostics: &mut Vec<CompilerDiagnostic>,
+) -> BTreeMap<Site, String> {
+    let modules = program.package_modules(package);
+    let mut exposed = BTreeSet::new();
+    let mut facades = BTreeSet::new();
+    let mut pending: Vec<_> = program.packages[package]
+        .entry
+        .into_iter()
+        .chain(program.facade_modules(package))
+        .collect();
+    while let Some(module) = pending.pop() {
+        if facades.insert(module) {
+            for (_, binding) in program.public_bindings(module) {
+                match binding {
+                    BindingValue::Symbol(symbol) if symbol.node.kind() == K::Component => {
+                        exposed.insert((symbol.module, symbol.node.range().start));
+                    }
+                    BindingValue::Namespace(module) => pending.push(*module),
+                    BindingValue::Symbol(_) => {}
+                }
+            }
+        }
+    }
+    let mut names = BTreeMap::new();
+    let mut sites_by_name = BTreeMap::<String, Vec<Site>>::new();
+    for (&site, component) in definitions {
+        if modules.contains(&site.0)
+            && let Some(name) = component.name().map(name)
+        {
+            sites_by_name.entry(name).or_default().push(site);
+        }
+    }
+    let mut endpoints = BTreeMap::new();
+    for (name, sites) in sites_by_name {
+        for &site in &sites {
+            let mut endpoint = name.clone();
+            if exposed.contains(&site)
+                && components.get(&site).is_some_and(|component| {
+                    sites.iter().filter(|&&other| other != site).any(|other| {
+                        components.get(other).is_some_and(|other| {
+                            component
+                                .parts
+                                .keys()
+                                .any(|part| other.parts.contains_key(part))
+                        })
+                    })
+                })
+                && let Some((package, path)) = program.module_identity(site.0)
+            {
+                endpoint = format!("{package}/{path}::{name}");
+            }
+            if let Some(component) = components.get(&site) {
+                for part in component.parts.keys() {
+                    let key = (
+                        crate::blake3_64(endpoint.as_bytes()),
+                        crate::blake3_64(part.as_bytes()),
+                    );
+                    if let Some(other) = endpoints.insert(key, site)
+                        && (exposed.contains(&site) || exposed.contains(&other))
+                    {
+                        source_at(program, site).error(
+                            diagnostics,
+                            "E412",
+                            definitions[&site].syntax(),
+                            format!("Mod ABI name collision for `{endpoint}.{part}`"),
+                        );
+                    }
+                }
+            }
+            names.insert(site, endpoint);
+        }
+    }
+    names
 }
 
 pub(crate) fn check_structure(
@@ -1372,6 +1481,18 @@ pub(crate) fn check_structure(
         }
     }
     let mut export_parts = BTreeMap::new();
+    let mut rom_parts = BTreeMap::new();
+    let rom_names = program
+        .packages
+        .get(program.root)
+        .and_then(|package| match package.manifest.role {
+            PackageRole::App => Some(program.root),
+            PackageRole::Mod => package.target,
+            PackageRole::Library => None,
+        })
+        .map_or_else(BTreeMap::new, |package| {
+            part_endpoints(program, package, &definitions, &components, diagnostics)
+        });
     let mut entries = BTreeMap::<_, Vec<_>>::new();
     let mut public_entries = BTreeSet::new();
     let mut row_template_entries = BTreeMap::<Site, Vec<String>>::new();
@@ -1417,6 +1538,9 @@ pub(crate) fn check_structure(
             if let Some(component) = components.get(&site) {
                 for (part, &caps) in &component.parts {
                     export_parts.insert((name.clone(), part.clone()), caps);
+                    if let Some(endpoint) = rom_names.get(&site) {
+                        rom_parts.insert((endpoint.clone(), part.clone()), caps);
+                    }
                 }
             }
         }
@@ -1522,7 +1646,7 @@ pub(crate) fn check_structure(
         &lint_row_templates,
         diagnostics,
     );
-    let overrides = check_overrides(program, &components, &frames, diagnostics);
+    let overrides = check_overrides(program, &components, &rom_names, &frames, diagnostics);
     let mut verified_roots = BTreeMap::new();
     let mut delegated = BTreeSet::new();
     let mut standalone = row_template_targets;
@@ -1595,6 +1719,8 @@ pub(crate) fn check_structure(
         row_templates,
         internal_row_entries,
         export_parts,
+        rom_names,
+        rom_parts,
         component_contracts,
         slot_constraints,
         overrides,

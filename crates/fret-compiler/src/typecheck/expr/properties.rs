@@ -218,13 +218,18 @@ impl Checker<'_> {
         if n == "letter_spacing" {
             self.non_percent_length(site, &node, &value)?;
         }
-        if self.role == PackageRole::Mod {
+        if self.mod_site(site) {
             let folded = tokens::fold(value.clone());
-            self.check_mod_property(site, &node, n, &folded);
-            if matches!(
-                n,
-                "backdrop_blur" | "box_shadow" | "isolation" | "blend_mode"
-            ) {
+            if resources::mod_property_cost(&self.checked.types, self.profile, n, &folded).is_none()
+            {
+                self.error(
+                    site,
+                    &node,
+                    "E613",
+                    format!("`{n}` exceeds the Mod property bounds"),
+                );
+            }
+            if resources::mod_composite_property(n) {
                 return Some(folded);
             }
         }

@@ -85,6 +85,46 @@ impl Expr {
             Some(expr)
         })
     }
+
+    pub(crate) fn visit_mut(&mut self, visit: &mut impl FnMut(&mut Self)) {
+        use ExprKind::*;
+        visit(self);
+        match &mut self.kind {
+            Unary { value, .. }
+            | Field {
+                receiver: value, ..
+            }
+            | VariantPayload { value, .. }
+            | Wrap(value)
+            | RichList(value) => value.visit_mut(visit),
+            Binary { left, right, .. }
+            | Coalesce { left, right }
+            | Index {
+                receiver: left,
+                index: right,
+                ..
+            } => {
+                left.visit_mut(visit);
+                right.visit_mut(visit);
+            }
+            Branch { condition, yes, no } => {
+                for value in [condition, yes, no] {
+                    value.visit_mut(visit);
+                }
+            }
+            Composite { slots } => slots
+                .iter_mut()
+                .for_each(|(_, value)| value.visit_mut(visit)),
+            Enum { payload, .. } => payload.iter_mut().for_each(|value| value.visit_mut(visit)),
+            Format(parts) => parts
+                .iter_mut()
+                .for_each(|(value, _)| value.visit_mut(visit)),
+            Apply { args, .. } | Rich(args) => {
+                args.iter_mut().for_each(|value| value.visit_mut(visit))
+            }
+            Constant(_) | Load { .. } => {}
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -2,13 +2,11 @@
 
 mod banner;
 
-use std::collections::BTreeSet;
-
 use crate::{
     BlueprintError, DataStore, Diagnostic, SourceStore, UiBlueprint,
     asset::{
-        AssetLoaderConfig, AssetProvider, AssetStatus, AssetUri, LoadOutcome, LoadProvenance,
-        PackageRoots,
+        AssetDirectory, AssetLoaderConfig, AssetProvider, AssetUri, AssetWatches, LoadOutcome,
+        LoadProvenance,
     },
     patch::{MountedBlueprint, patch_blueprint},
 };
@@ -19,14 +17,14 @@ use banner::ErrorBanner;
 
 /// Reload state for an existing mounted blueprint.
 ///
-/// When a provider reports a changed URI, check [`Self::watches`] and call [`Self::reload`]
-/// before the surface's next layout and paint. The banner is drawn through the surface's regular
-/// layer stack, including when the application uses its own window or frame loop.
+/// Check [`Self::watches`] for changed files and [`Self::watches_directory`] for membership
+/// changes, then call [`Self::reload`] before layout and paint. Providers report these events
+/// using the same logical identities used for their reads and listings.
 #[derive(Debug)]
 pub struct LiveBlueprint {
     root: AssetUri,
-    mounted: BTreeSet<AssetUri>,
-    candidate: BTreeSet<AssetUri>,
+    mounted: AssetWatches,
+    candidate: AssetWatches,
     load_config: LoadProvenance,
     sources: SourceStore,
     banner: ErrorBanner,
@@ -55,14 +53,14 @@ pub enum ReloadError {
 impl LiveBlueprint {
     /// Watches a loaded blueprint using its original source options and policy.
     pub fn new(root: AssetUri, blueprint: &UiBlueprint) -> Self {
+        let mut mounted = blueprint.asset_watches().clone();
+        mounted
+            .files
+            .extend(blueprint.dependencies.iter().map(|dep| dep.uri.clone()));
         Self {
             root,
-            mounted: blueprint
-                .dependencies
-                .iter()
-                .map(|dep| dep.uri.clone())
-                .collect(),
-            candidate: BTreeSet::new(),
+            mounted,
+            candidate: AssetWatches::default(),
             load_config: blueprint.load_config.as_ref().clone(),
             sources: SourceStore::default(),
             banner: ErrorBanner::default(),
@@ -70,7 +68,8 @@ impl LiveBlueprint {
     }
 
     /// Supplies source options for future reloads. The initial and current mount policies
-    /// both continue to constrain source reads and parsing.
+    /// both continue to constrain source reads and parsing. Selecting document mode permits an
+    /// explicit transition from a package to its standalone source.
     pub fn with_load_config(mut self, config: AssetLoaderConfig) -> Self {
         self.load_config.config = config;
         self
@@ -78,17 +77,33 @@ impl LiveBlueprint {
 
     /// Reports whether a revision change at this URI can affect the live blueprint.
     pub fn watches(&self, uri: &AssetUri) -> bool {
-        &self.root == uri || self.mounted.contains(uri) || self.candidate.contains(uri)
+        &self.root == uri
+            || self.mounted.files().contains(uri)
+            || self.candidate.files().contains(uri)
     }
 
-    /// Includes attempted imports from failed or pending loads so a save there can trigger a retry.
+    /// Includes attempted imports and metadata from failed or pending loads for recovery.
     /// With a shared provider, retain the union of all consumers' watched URIs.
     pub fn watched_uris(&self) -> impl Iterator<Item = &AssetUri> {
         std::iter::once(&self.root).chain(
             self.mounted
-                .union(&self.candidate)
+                .files()
+                .union(self.candidate.files())
                 .filter(|uri| *uri != &self.root),
         )
+    }
+
+    /// Reports whether a change to a directory's direct child names can affect this blueprint.
+    pub fn watches_directory(&self, directory: &AssetDirectory) -> bool {
+        self.mounted.directories().contains(directory)
+            || self.candidate.directories().contains(directory)
+    }
+
+    /// Includes membership queries from the mounted revision and the latest attempted load.
+    pub fn watched_directories(&self) -> impl Iterator<Item = &AssetDirectory> {
+        self.mounted
+            .directories()
+            .union(self.candidate.directories())
     }
 
     /// The first source diagnostic currently presented by the banner.
@@ -131,20 +146,18 @@ impl LiveBlueprint {
         if mounted.tree_id() != tree.id() || tree.kind(surface).is_none() {
             return Err(TreeError::MissingNode.into());
         }
-        self.candidate.clear();
-        let mut attempt = WatchAttempt {
-            provider,
-            uris: &mut self.candidate,
-        };
         let loaded = self.load_config.load(
-            &mut attempt,
+            provider,
             &self.root,
             &mut self.sources,
             mounted.sandbox_policy(),
+            &mut self.candidate,
         );
         let result = loaded.and_then(|outcome| match outcome {
             LoadOutcome::Ready(blueprint) => {
+                let load_config = blueprint.load_config.as_ref().clone();
                 publish(tree, store, mounted, blueprint)?;
+                self.load_config = load_config;
                 Ok(ReloadOutcome::Applied)
             }
             LoadOutcome::Pending { .. } => Ok(ReloadOutcome::Pending),
@@ -166,31 +179,5 @@ impl LiveBlueprint {
     /// Removes the banner when the caller stops live reloading or retires the mount.
     pub fn clear_banner(&mut self, tree: &mut UiTree) {
         self.banner.clear(tree);
-    }
-}
-
-struct WatchAttempt<'a> {
-    provider: &'a mut dyn AssetProvider,
-    uris: &'a mut BTreeSet<AssetUri>,
-}
-
-impl AssetProvider for WatchAttempt<'_> {
-    fn package_roots(&self) -> &PackageRoots {
-        self.provider.package_roots()
-    }
-
-    fn supports_scheme(&self, scheme: &str) -> bool {
-        self.provider.supports_scheme(scheme)
-    }
-
-    fn fetch(&mut self, uri: &str) -> AssetStatus {
-        if let Ok(uri) = self.package_roots().resolve(uri) {
-            self.uris.insert(uri);
-        }
-        self.provider.fetch(uri)
-    }
-
-    fn revision(&self, uri: &str) -> Option<u64> {
-        self.provider.revision(uri)
     }
 }

@@ -2,6 +2,34 @@
 
 pub mod bindings {
     #[allow(dead_code)]
+    fn fret_encode_0<const WIRE: ::core::primitive::bool>(value: ::fret_core::layout::Length) -> ::core::option::Option<::fret_data::UiValue> {
+        let stored = ::fret_data::UiValue::Length(value);
+        let value = &stored;
+        ::fret_data::ActionWireEnvelope::decode_length_payload(value, false)?;
+        if WIRE { ::fret_data::ActionWireEnvelope::encode_payload_with_codec("length-text", stored) } else { ::core::option::Option::Some(stored) }
+    }
+
+    #[allow(dead_code)]
+    fn fret_decode_0<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::fret_core::layout::Length> {
+        ::fret_data::ActionWireEnvelope::decode_length_payload(value, false)
+    }
+
+    #[allow(dead_code)]
+    fn fret_encode_1(value: ::fret_core::layout::Length) -> ::core::option::Option<::fret_data::UiValue> {
+        let value = <::fret_core::layout::Length as ::fret_data::UiValueCodec>::encode(value)?;
+        let ::fret_data::UiValue::Length(_) = value else { return ::core::option::Option::None };
+        fret_decode_0::<false>(&value)?;
+        ::core::option::Option::Some(value)
+    }
+
+    #[allow(dead_code)]
+    fn fret_decode_1(value: &::fret_data::UiValue) -> ::core::option::Option<::fret_core::layout::Length> {
+        let ::fret_data::UiValue::Length(_) = value else { return ::core::option::Option::None };
+        fret_decode_0::<false>(value)?;
+        <::fret_core::layout::Length as ::fret_data::UiValueCodec>::decode(value)
+    }
+
+    #[allow(dead_code)]
     pub const HOST_SCHEMA_HASH: HostSchemaHash = [106, 229, 46, 217, 233, 49, 134, 121, 129, 0, 100, 129, 164, 85, 2, 180];
 
     /// Fingerprint of all five verified ABI v1 host bus tables.
@@ -56,6 +84,33 @@ pub mod bindings {
 
     #[allow(dead_code)]
     #[derive(::core::fmt::Debug)]
+    pub struct SchemaPath<T> {
+        id: ::fret_data::PathId,
+        decode: fn(&::fret_data::UiValue) -> ::core::option::Option<T>,
+        encode: fn(T) -> ::core::option::Option<::fret_data::UiValue>,
+    }
+
+    impl<T> ::core::marker::Copy for SchemaPath<T> {}
+    impl<T> ::core::clone::Clone for SchemaPath<T> {
+        fn clone(&self) -> Self { *self }
+    }
+
+    #[allow(dead_code)]
+    impl<T> SchemaPath<T> {
+        pub fn id(self) -> ::fret_data::PathId { self.id }
+
+        pub fn get(self, store: &::fret_data::DataStore) -> ::core::option::Option<T> {
+            (self.decode)(store.get(self.id)?)
+        }
+
+        #[must_use]
+        pub fn set(self, store: &mut ::fret_data::DataStore, value: T) -> ::core::primitive::bool {
+            (self.encode)(value).is_some_and(|value| store.set(self.id, value))
+        }
+    }
+
+    #[allow(dead_code)]
+    #[derive(::core::fmt::Debug)]
     pub struct ReadKey<T>(::fret_data::PathKey<T>);
 
     impl<T> ::core::marker::Copy for ReadKey<T> {}
@@ -76,7 +131,7 @@ pub mod bindings {
     #[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy)]
     pub struct Paths {
         pub card_tint: ::fret_data::PathKey<::fret_render::Color>,
-        pub card_width: ::fret_data::PathKey<::fret_core::layout::Length>,
+        pub card_width: SchemaPath<::fret_core::layout::Length>,
         pub hud_zoom: ::fret_data::PathKey<:: core :: primitive :: f32>,
         /// Current hit points supplied by the host.
         pub player_health: ReadKey<::core::primitive::f64>,
@@ -101,7 +156,7 @@ pub mod bindings {
         pub fn intern(store: &mut ::fret_data::DataStore) -> Self {
             Self {
                 card_tint: store.key(Self::CARD_TINT),
-                card_width: store.key(Self::CARD_WIDTH),
+                card_width: SchemaPath { id: store.path(Self::CARD_WIDTH), decode: fret_decode_1, encode: fret_encode_1 },
                 hud_zoom: store.key(Self::HUD_ZOOM),
                 player_health: ReadKey(store.key(Self::PLAYER_HEALTH)),
                 player_level: store.key(Self::PLAYER_LEVEL),
@@ -138,13 +193,13 @@ pub mod bindings {
             self.store.set_typed(self.paths.card_tint, value)
         }
 
-        pub fn get_card_width(&self) -> ::core::option::Option<<::fret_core::layout::Length as ::fret_data::UiValueCodec>::Borrowed<'_>> {
-            self.store.get_typed_ref(self.paths.card_width)
+        pub fn get_card_width(&self) -> ::core::option::Option<::fret_core::layout::Length> {
+            self.paths.card_width.get(self.store)
         }
 
         #[must_use]
         pub fn set_card_width(&mut self, value: ::fret_core::layout::Length) -> ::core::primitive::bool {
-            self.store.set_typed(self.paths.card_width, value)
+            self.paths.card_width.set(self.store, value)
         }
 
         pub fn get_hud_zoom(&self) -> ::core::option::Option<<:: core :: primitive :: f32 as ::fret_data::UiValueCodec>::Borrowed<'_>> {
@@ -214,7 +269,7 @@ pub mod bindings {
         pending: ViewModelState,
         dirty_words: [::core::primitive::u64; 1],
         key_0: ::fret_data::PathKey<::fret_render::Color>,
-        key_1: ::fret_data::PathKey<::fret_core::layout::Length>,
+        key_1: ::fret_data::PathId,
         key_2: ::fret_data::PathKey<:: core :: primitive :: f32>,
         key_3: ::fret_data::PathKey<::core::primitive::f64>,
         key_4: ::fret_data::PathKey<crate :: Level>,
@@ -251,7 +306,7 @@ pub mod bindings {
                 pending: ::core::default::Default::default(),
                 dirty_words: [0; 1],
                 key_0: store.key("card.tint"),
-                key_1: store.key("card.width"),
+                key_1: store.path("card.width"),
                 key_2: store.key("hud.zoom"),
                 key_3: store.key("player.health"),
                 key_4: store.key("player.level"),
@@ -268,7 +323,7 @@ pub mod bindings {
                 return ::core::result::Result::Err(ViewModelSyncError::WrongStore);
             }
             self.state.card_tint = store.public_value(self.key_0.id()).and_then(<::fret_render::Color as ::fret_data::UiValueCodec>::decode);
-            self.state.card_width = store.public_value(self.key_1.id()).and_then(<::fret_core::layout::Length as ::fret_data::UiValueCodec>::decode);
+            self.state.card_width = store.public_value(self.key_1).and_then(fret_decode_1);
             self.state.hud_zoom = store.public_value(self.key_2.id()).and_then(<:: core :: primitive :: f32 as ::fret_data::UiValueCodec>::decode);
             self.state.player_health = store.public_value(self.key_3.id()).and_then(<::core::primitive::f64 as ::fret_data::UiValueCodec>::decode);
             self.state.player_level = store.public_value(self.key_4.id()).and_then(<crate :: Level as ::fret_data::UiValueCodec>::decode);
@@ -390,9 +445,9 @@ pub mod bindings {
                             changed
                         }
                         1 => {
-                            let key = self.key_1.id();
+                            let key = self.key_1;
                             let value = self.pending.card_width.as_ref().expect("dirty view model field");
-                            let changed = Self::publish(store, key, "card.width", value, <::fret_core::layout::Length as ::fret_data::UiValueCodec>::encode)?;
+                            let changed = Self::publish(store, key, "card.width", value, fret_encode_1)?;
                             self.state.card_width = self.pending.card_width.take();
                             changed
                         }

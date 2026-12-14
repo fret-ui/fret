@@ -10,7 +10,7 @@ use fret_syntax::{BuiltinDirective, ParseLimits, TextRange, decode_string_litera
 
 use super::{BlueprintEntry, BlueprintManifest, BlueprintNode, Diagnostic, Parsed, PropExpr};
 use super::{SourceSnapshot, SourceSpan, UiBlueprint, invalid, source_span};
-use crate::{UiValue, wire::write_json_string};
+use crate::{UiValue, patch::CustomTagSpec, schema::registered_tag, wire::write_json_string};
 
 pub(crate) mod globals;
 mod package;
@@ -26,6 +26,7 @@ pub(crate) struct SourceCompilation {
     pub(crate) node_sources: NodeSources,
     pub(crate) emit_spans: Arc<[(u32, SourceSpan)]>,
     pub(crate) global_sources: BTreeMap<u16, SmolStr>,
+    pub(crate) projected_sources: Arc<[(u32, (u32, u32))]>,
     pub(crate) row_templates: BTreeMap<(u32, SmolStr), SmolStr>,
     pub(crate) internal_row_entries: BTreeSet<SmolStr>,
     pub(crate) icons: Arc<[([u8; 16], fret_render::Icon)]>,
@@ -167,14 +168,24 @@ pub fn parse_blueprint_with_file_id(source: &str, file_id: u32) -> Parsed<UiBlue
 
 /// Compiles an `@fret(1)` document and retains the authored component names and byte spans.
 pub fn parse_blueprint_document(source: &str, file_id: u32) -> Parsed<UiBlueprint> {
+    parse_document(source, file_id, &[])
+}
+
+/// Compiles an `@fret(1)` document with the custom tags supplied by its host.
+pub fn parse_blueprint_with_tags(source: &str, tags: &[CustomTagSpec]) -> Parsed<UiBlueprint> {
+    parse_document(source, 0, tags)
+}
+
+fn parse_document(source: &str, file_id: u32, tags: &[CustomTagSpec]) -> Parsed<UiBlueprint> {
     const ENTRY: &str = "src/blueprint.fret";
     let snapshot = Arc::new(SourceSnapshot::anonymous(source));
     let declarations = source_metadata(&snapshot, file_id, ParseLimits::default())?;
     let mut fs = MemoryPackageFs::new();
     fs.insert_text(fret_compiler::MANIFEST_FILENAME, document_manifest(ENTRY));
     fs.insert_text(ENTRY, source);
-    let mut compilation =
-        compile_document(&fs, |path| (path == ENTRY).then_some((file_id, &snapshot)))?;
+    let mut compilation = compile_document(&fs, tags, |path| {
+        (path == ENTRY).then_some((file_id, &snapshot))
+    })?;
     compilation.standalone_file = Some(file_id);
     compilation.declarations = declarations.as_slice().into();
     Ok(UiBlueprint {
@@ -196,10 +207,36 @@ pub(crate) fn document_manifest(entry: &str) -> String {
 
 pub(crate) fn compile_document<'a>(
     fs: &dyn PackageFs,
+    tags: &[CustomTagSpec],
     snapshot: impl Fn(&str) -> Option<(u32, &'a Arc<SourceSnapshot>)>,
 ) -> Parsed<SourceCompilation> {
-    let output = fret_compiler::compile_package(fs, "", None, &CompileOptions::default());
+    let names = host_tag_names(tags);
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let output = fret_compiler::compile_package_with_host_tags(
+        fs,
+        "",
+        None,
+        &CompileOptions::default(),
+        &names,
+    );
     finish_compilation(&output, output.fretb.as_deref(), snapshot)
+}
+
+/// Returns the exact authored tag names recognized by the source loader.
+pub fn host_tag_names(tags: &[CustomTagSpec]) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    for tag in tags {
+        if registered_tag(tags, tag.tag).is_some() {
+            names.insert(tag.tag.to_owned());
+        }
+        if let Some(descriptor) = tag.authoring_descriptor() {
+            let qualified = format!("{}::{}", descriptor.package, tag.tag);
+            if tag.matches_name(&qualified) {
+                names.insert(qualified);
+            }
+        }
+    }
+    names.into_iter().collect()
 }
 
 pub(crate) fn finish_compilation<'a>(
@@ -295,6 +332,20 @@ pub(crate) fn finish_compilation<'a>(
             shader
         })
         .collect();
+    let projected_sources = output
+        .projected_sources
+        .iter()
+        .map(|source| {
+            snapshot(&source.path)
+                .map(|(id, _)| (id, source.span))
+                .ok_or_else(|| {
+                    invalid(
+                        SourceSpan::default(),
+                        format!("missing projection source snapshot for `{}`", source.path),
+                    )
+                })
+        })
+        .collect::<Result<_, _>>()?;
     Ok(SourceCompilation {
         bytes: bytes.into(),
         warnings: warnings.into(),
@@ -312,7 +363,8 @@ pub(crate) fn finish_compilation<'a>(
                 Some((source.dag, span(file_id, TextRange::new(start, end))))
             })
             .collect(),
-        global_sources: BTreeMap::new(),
+        global_sources: globals::from_compiler(&output.global_sources),
+        projected_sources,
         row_templates,
         internal_row_entries,
         icons,
@@ -563,6 +615,36 @@ export component Main() { text &label(title) }
         assert_eq!(
             diagnostic.suggestion.as_deref(),
             Some("wrap the children in `row` or `col`, or position them explicitly")
+        );
+    }
+
+    #[test]
+    fn compiler_host_tag_names_include_only_unique_and_qualified_identities() {
+        let tags = [
+            CustomTagSpec::new("acme_scrubber", &[]).with_projected_contract("acme", 1),
+            CustomTagSpec::new("vendor_frame", &[]),
+        ];
+
+        assert_eq!(
+            host_tag_names(&tags),
+            [
+                "acme::acme_scrubber".to_owned(),
+                "acme_scrubber".to_owned(),
+                "vendor_frame".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn compiler_host_tag_names_drop_ambiguous_bare_names() {
+        let tags = [
+            CustomTagSpec::new("knob", &[]).with_projected_contract("studio", 1),
+            CustomTagSpec::new("knob", &[]).with_projected_contract("vendor", 1),
+        ];
+
+        assert_eq!(
+            host_tag_names(&tags),
+            ["studio::knob".to_owned(), "vendor::knob".to_owned()]
         );
     }
 

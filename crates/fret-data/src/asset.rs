@@ -1,5 +1,6 @@
 //! Logical asset names and synchronous provider polling for `.fret` imports.
 
+mod discovery;
 #[cfg(feature = "source")]
 mod loader;
 pub mod material;
@@ -8,10 +9,11 @@ mod provider;
 mod resource;
 mod visibility;
 
+pub use discovery::{AssetDirectory, AssetDiscovery, AssetWatches};
 #[cfg(feature = "source")]
 pub(crate) use loader::LoadProvenance;
 #[cfg(feature = "source")]
-pub use loader::{AssetLoader, AssetLoaderConfig};
+pub use loader::{AssetLoadMode, AssetLoader, AssetLoaderConfig};
 pub use package::{PackageRootError, PackageRoots};
 pub use provider::{CompositeAssetProvider, MemoryAssetProvider};
 pub use resource::{ResourceStatus, TextureResolution};
@@ -385,6 +387,13 @@ pub trait AssetProvider {
     /// Local and package-qualified assets do not require scheme support.
     fn supports_scheme(&self, _scheme: &str) -> bool {
         false
+    }
+
+    /// Queries exact directory membership within the same authority as [`Self::fetch`].
+    /// Providers opt in by returning a supported result. The default retains single-document
+    /// loading with relative imports. A partial listing must return `Pending` or `Unsupported`.
+    fn discover(&mut self, _directory: &AssetDirectory) -> AssetDiscovery {
+        AssetDiscovery::Unsupported
     }
 
     /// Lists canonical candidate palettes for a package's standalone static checks.

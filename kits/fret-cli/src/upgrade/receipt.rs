@@ -120,7 +120,7 @@ impl<'a> Location<'a> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error.into()),
         };
-        if !metadata.is_file() || path.canonicalize()? != path {
+        if !metadata.is_file() || dunce::canonicalize(path)? != path {
             return Err("the upgrade receipt must be a regular, in-scope file".into());
         }
         Ok(true)

@@ -1053,12 +1053,52 @@ impl Types {
     }
 
     pub(crate) fn encode(&self, role: BundleRole) -> Result<EncodedTypes, LoadError> {
+        self.encode_selected(role, &vec![true; self.entries.len()])
+    }
+
+    pub(crate) fn encode_mod(
+        &self,
+        roots: impl IntoIterator<Item = Ty>,
+    ) -> Result<EncodedTypes, LoadError> {
+        let mut selected = vec![false; self.entries.len()];
+        let mut pending: Vec<_> = roots.into_iter().collect();
+        while let Some(ty) = pending.pop() {
+            let Some(index) = nominal_index(ty) else {
+                continue;
+            };
+            let slot = selected
+                .get_mut(index)
+                .ok_or(LoadError::InvalidHeaderOrDigest)?;
+            if !std::mem::replace(slot, true) {
+                pending.extend(
+                    self.entries
+                        .get(index)
+                        .ok_or(LoadError::InvalidHeaderOrDigest)?
+                        .members
+                        .iter()
+                        .map(|(_, ty)| *ty),
+                );
+            }
+        }
+        self.encode_selected(BundleRole::Mod, &selected)
+    }
+
+    fn encode_selected(
+        &self,
+        role: BundleRole,
+        selected: &[bool],
+    ) -> Result<EncodedTypes, LoadError> {
         let mut parents = vec![Vec::new(); self.entries.len()];
         let mut unboxed_parents = vec![Vec::new(); self.entries.len()];
         let mut pending = vec![0usize; self.entries.len()];
         let mut inherent = vec![TAINT_PUBLIC; self.entries.len()];
         let mut tainted = VecDeque::new();
-        for (i, entry) in self.entries.iter().enumerate() {
+        for (i, entry) in self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| selected.get(*i) == Some(&true))
+        {
             if entry.kind == NominalTypeKind::SecretWrap {
                 *inherent
                     .get_mut(i)
@@ -1098,7 +1138,7 @@ impl Types {
         let mut ready: VecDeque<_> = pending
             .iter()
             .enumerate()
-            .filter_map(|(i, count)| (*count == 0).then_some(i))
+            .filter_map(|(i, count)| (*count == 0 && selected.get(i) == Some(&true)).then_some(i))
             .collect();
         let mut order = Vec::new();
         let mut ids = vec![0; self.entries.len()];
@@ -1120,7 +1160,7 @@ impl Types {
                 }
             }
         }
-        if order.len() != self.entries.len() {
+        if order.len() != selected.iter().filter(|&&selected| selected).count() {
             return Err(LoadError::InvalidHeaderOrDigest);
         }
         let mut encoded = EncodedTypes {
@@ -1161,6 +1201,10 @@ impl Types {
     }
 }
 
+fn nominal_index(ty: Ty) -> Option<usize> {
+    base(ty).checked_sub(FIRST_NOMINAL_TYPE_ID).map(usize::from)
+}
+
 fn hash_string(hasher: &mut Blake3Hasher, text: &str) {
     hasher.update(&(text.len() as u32).to_le_bytes());
     hasher.update(text.as_bytes());
@@ -1180,12 +1224,8 @@ impl EncodedTypes {
         if ty == TY_NULL_LITERAL || is_valid_builtin_base(base(ty)) {
             return Some(ty);
         }
-        Some(
-            *self
-                .ids
-                .get(usize::from(base(ty).checked_sub(FIRST_NOMINAL_TYPE_ID)?))?
-                | (ty & NULLABLE_TYPE_BIT),
-        )
+        let id = *self.ids.get(nominal_index(ty)?)?;
+        (id != 0).then_some(id | (ty & NULLABLE_TYPE_BIT))
     }
 
     fn header(&self, id: Ty) -> Option<&NominalTypeHeader> {

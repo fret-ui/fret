@@ -1,3 +1,5 @@
+use fret_data::ValueKind;
+
 use crate::RustEdition;
 
 pub(super) fn is_keyword(name: &str, edition: RustEdition) -> bool {
@@ -62,6 +64,84 @@ pub(super) fn normalize(source: &str, edition: RustEdition) -> Option<String> {
     };
     let ty = input.ty(0)?;
     input.rest.trim().is_empty().then_some(ty)
+}
+
+/// Identifies the storage kind of a known Rust codec, leaving type aliases to rustc.
+pub(super) fn known_codec(ty: &str) -> Option<Result<(ValueKind, bool), ()>> {
+    let compact = ty.replace(' ', "");
+    let ty = ungroup(&compact).trim_start_matches("::");
+    let optional = ["Option<", "core::option::Option<", "std::option::Option<"]
+        .into_iter()
+        .find_map(|prefix| ty.strip_prefix(prefix)?.strip_suffix('>'));
+    let ty = ungroup(optional.unwrap_or(ty)).trim_start_matches("::");
+    let ty = ty
+        .strip_prefix("core::primitive::")
+        .or_else(|| ty.strip_prefix("std::primitive::"))
+        .unwrap_or(ty);
+    let mut nullable_codec = false;
+    let kind = match ty {
+        "bool" => ValueKind::Bool,
+        "i32" | "i64" | "u32" => ValueKind::I64,
+        "u64" | "usize" => ValueKind::U64,
+        "f32" | "f64" => ValueKind::F64,
+        "String" | "alloc::string::String" | "std::string::String" | "smol_str::SmolStr" => {
+            ValueKind::Str
+        }
+        "fret_core::layout::Length" => ValueKind::Length,
+        "fret_render::Color" => ValueKind::Color,
+        "fret_render::TextureId" => ValueKind::Texture,
+        "()" => ValueKind::Null,
+        "i8" | "i16" | "i128" | "isize" | "u8" | "u16" | "u128" | "char" | "str" => {
+            return Some(Err(()));
+        }
+        array if array.starts_with('[') => {
+            let (element, length) = array
+                .strip_prefix('[')?
+                .strip_suffix(']')?
+                .split_once(';')?;
+            let length = length.replace('_', "");
+            let (radix, digits) = [("0x", 16), ("0o", 8), ("0b", 2)]
+                .into_iter()
+                .find_map(|(prefix, radix)| Some((radix, length.strip_prefix(prefix)?)))
+                .unwrap_or((10, &length));
+            let length = usize::from_str_radix(digits, radix).ok()?;
+            match (ungroup(element).trim_start_matches("::"), length) {
+                ("f32" | "core::primitive::f32" | "std::primitive::f32", 2) => ValueKind::Vec2,
+                ("f32" | "core::primitive::f32" | "std::primitive::f32", 3) => ValueKind::Vec3,
+                ("f32" | "core::primitive::f32" | "std::primitive::f32", 4) => ValueKind::Vec4,
+                (element, _) if known_codec(element).is_some() => return Some(Err(())),
+                _ => return None,
+            }
+        }
+        _ => {
+            let inner = ["Arc<", "alloc::sync::Arc<", "std::sync::Arc<"]
+                .into_iter()
+                .find_map(|prefix| ty.strip_prefix(prefix)?.strip_suffix('>'))?;
+            match ungroup(inner).trim_start_matches("::") {
+                "str" | "core::primitive::str" | "std::primitive::str" => {
+                    nullable_codec = true;
+                    ValueKind::Str
+                }
+                "[fret_data::UiValue]" | "[fret_data::value::UiValue]" => ValueKind::List,
+                "fret_data::UiObject" | "fret_data::value::UiObject" => ValueKind::Object,
+                _ => return None,
+            }
+        }
+    };
+    Some(if optional.is_some() && !nullable_codec {
+        Err(())
+    } else {
+        Ok((kind, optional.is_some()))
+    })
+}
+
+fn ungroup(mut ty: &str) -> &str {
+    while let Some(inner) = ty.strip_prefix('(').and_then(|ty| ty.strip_suffix(')'))
+        && !inner.is_empty()
+    {
+        ty = inner;
+    }
+    ty
 }
 
 struct TypeText<'a> {

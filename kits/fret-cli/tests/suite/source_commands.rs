@@ -45,6 +45,102 @@ fn builtin_docs_show_the_canonical_story_source() {
 }
 
 #[test]
+fn docs_describe_the_compiler_directive_and_query_spellings() {
+    for (symbol, part) in [
+        ("@container", ".inline"),
+        ("@anchor_to", ".flip_shift"),
+        ("@input_seat", "registered by the host"),
+        ("container.w", "Length"),
+        ("$env.pointer_coarse", "Bool"),
+    ] {
+        let docs = fret(&["docs", symbol]);
+        assert!(docs.contains(part), "{symbol}: {docs}");
+    }
+}
+
+#[test]
+fn docs_data_grid_exposes_its_own_properties_without_runtime_css() {
+    let docs = fret(&["docs", "data_grid"]);
+    assert!(docs.contains("`tile_width` -"), "{docs}");
+    for illegal in [
+        "width",
+        "min_width",
+        "max_width",
+        "padding",
+        "padding-left",
+        "padding_left",
+        "flex_grow",
+        "container.width",
+    ] {
+        assert!(!docs.contains(&format!("`{illegal}`")), "{docs}");
+    }
+}
+
+#[test]
+fn fmt_prunes_untracked_installs_without_a_lockfile() {
+    let root = tempfile::tempdir().unwrap();
+    let install = ".fret/packages/untracked";
+    let installed = root.path().join(install);
+    fs::create_dir_all(&installed).unwrap();
+    let unformatted = "@fret(1)\nexport component Widget(){row()}\n";
+    let widget = installed.join("widget.fret");
+    fs::write(root.path().join("main.fret"), unformatted).unwrap();
+    fs::write(&widget, unformatted).unwrap();
+    let fmt = |path| {
+        Command::new(env!("CARGO_BIN_EXE_fret"))
+            .current_dir(root.path())
+            .args(["fmt", path])
+            .output()
+            .unwrap()
+    };
+    let output = fmt(".");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fs::read_to_string(&widget).unwrap(), unformatted);
+    let output = fmt(install);
+    assert!(output.status.success(), "{output:?}");
+    assert_ne!(fs::read_to_string(&widget).unwrap(), unformatted);
+}
+
+#[test]
+fn fmt_walk_skips_locked_imports_but_formats_an_explicit_install_path() {
+    let root = tempfile::tempdir().unwrap();
+    let managed = ".fret/packages/demo/widgets";
+    let installed = root.path().join(managed);
+    fs::create_dir_all(&installed).unwrap();
+    fs::write(
+        root.path().join("fret-lock.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1, "packages": {"@demo/widgets": managed}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let unformatted = "@fret(1)\nexport component Widget(){row()}\n";
+    fs::write(root.path().join("main.fret"), unformatted).unwrap();
+    let widget = installed.join("index.fret");
+    fs::write(&widget, unformatted).unwrap();
+    let fmt = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_fret"))
+            .current_dir(root.path())
+            .arg("fmt")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let output = fmt(&["."]);
+    assert!(output.status.success(), "{output:?}");
+    assert_ne!(
+        fs::read_to_string(root.path().join("main.fret")).unwrap(),
+        unformatted
+    );
+    assert_eq!(fs::read_to_string(&widget).unwrap(), unformatted);
+    assert!(fmt(&["--check", "."]).status.success());
+    assert!(fmt(&[managed]).status.success());
+    assert_ne!(fs::read_to_string(&widget).unwrap(), unformatted);
+    assert!(fmt(&["--check", managed]).status.success());
+}
+
+#[test]
 fn fmt_output_replaces_a_file_without_truncating_its_other_links() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("main.fret");
@@ -119,9 +215,7 @@ fn disk_and_package_entries_have_the_same_identity() {
 
 #[test]
 fn checks_official_registry_directories_with_their_palette_contract() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../registries")
-        .canonicalize()
+    let root = dunce::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registries"))
         .unwrap();
     for registry in [
         "fret-ui-app",

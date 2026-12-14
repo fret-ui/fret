@@ -6,7 +6,9 @@ use std::{
 
 use fret_data::asset::{AssetBytes, AssetProvider, AssetStatus, AssetUri};
 
-use super::{MANIFEST_FILENAME, ProjectCompilation, ProjectFiles, compile_project};
+use super::{
+    MANIFEST_FILENAME, ProjectCompilation, ProjectFiles, compile_project_with_source_budget,
+};
 
 /// The compiler filesystem projection of host-provided embedded packages.
 #[derive(Debug)]
@@ -126,6 +128,16 @@ impl EmbeddedPackages {
         uri: &AssetUri,
         overlay: impl Fn(&AssetUri) -> Option<Vec<u8>>,
     ) -> Result<Option<ProjectCompilation>, String> {
+        self.compile_entry_with_source_budget(uri, overlay, None)
+    }
+
+    /// Compiles an embedded entry with the same raw source budget as other package inputs.
+    pub fn compile_entry_with_source_budget(
+        &self,
+        uri: &AssetUri,
+        overlay: impl Fn(&AssetUri) -> Option<Vec<u8>>,
+        budget: Option<&std::cell::RefCell<crate::sandbox::SourceBudget>>,
+    ) -> Result<Option<ProjectCompilation>, String> {
         let Some(id) = uri.package_id() else {
             return Ok(None);
         };
@@ -162,9 +174,20 @@ impl EmbeddedPackages {
         else {
             return Err(format!("{uri}: missing [package] in the embedded manifest"));
         };
+        let projects_library = package.get("role").and_then(toml::Value::as_str) == Some("library");
         package.insert("role".into(), "app".into());
         package.insert("entry".into(), entry.clone().into());
         manifest.remove("exports");
+        if projects_library {
+            // The projected entry sees only part of the library's source closure.
+            let lints = manifest
+                .entry("lints")
+                .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+                .as_table_mut()
+                .ok_or_else(|| format!("{uri}: expected a [lints] table"))?;
+            lints.insert("unused_dependency".into(), "allow".into());
+            lints.insert("unused_asset_glob".into(), "allow".into());
+        }
 
         let replacement = toml::to_string(&manifest)
             .map_err(|error| format!("{uri}: {error}"))?
@@ -183,13 +206,18 @@ impl EmbeddedPackages {
             |directory: &Path| Some(self.list(directory).cloned().collect()),
             |_| false,
         );
-        let mut project = compile_project(&fs, &root, |source| {
-            if source == entry {
-                return uri.to_string();
-            }
-            self.uri(source)
-                .map_or_else(|| source.display().to_string(), ToString::to_string)
-        });
+        let mut project = compile_project_with_source_budget(
+            &fs,
+            &root,
+            |source| {
+                if source == entry {
+                    return uri.to_string();
+                }
+                self.uri(source)
+                    .map_or_else(|| source.display().to_string(), ToString::to_string)
+            },
+            budget,
+        );
         if let Some(project) = &mut project {
             let origins = project
                 .input_files()

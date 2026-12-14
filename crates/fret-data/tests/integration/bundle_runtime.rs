@@ -1150,6 +1150,7 @@ component Items() {
             row(key: name) as export part item: Skin<Paint>
         }
     }
+
 }
 export component ModHost() { Items() { export part card = item } }
 "#;
@@ -1166,6 +1167,153 @@ export component ModHost() { Items() { export part card = item } }
             assert_eq!(tree.style(node).ok_or(BAD_FIXTURE)?.opacity, 0.75);
         }
         Ok(())
+    }
+
+    #[test]
+    fn mod_reexports_keep_same_named_dependency_parts_distinct() {
+        let mut fs = mod_host_fs(
+            "@fret(1)\nexport { Card as InventoryCard } from \"inventory\"\nexport { Card as ShopCard } from \"shop\"\nexport component Main() { col { InventoryCard(); ShopCard() } }\n",
+        );
+        fs.insert_text("fret.toml", "[workspace]\nmembers = ['host', 'patch']\n");
+        fs.insert_text("host/fret.toml", "[package]\nname = 'mod_host'\nversion = '1.4.2'\nrole = 'app'\nentry = 'src/main.fret'\n[exports]\n'.' = 'src/main.fret'\n[dependencies]\ninventory = { path = '../inventory' }\nshop = { path = '../shop' }\n");
+        fs.insert_text("patch/fret.toml", "[package]\nname = 'mod_patch'\nversion = '1.0.0'\nrole = 'mod'\nentry = 'src/main.fret'\n[mod]\ntarget = 'mod_host'\ntarget_version = '>=1.0, <2.0'\n");
+        for (package, caps) in [("inventory", "Paint"), ("shop", "Paint, Transform")] {
+            fs.insert_text(&format!("{package}/fret.toml"), format!("[package]\nname = '{package}'\nversion = '1.0.0'\nrole = 'library'\n[exports]\n'.' = 'src/card.fret'\n"));
+            fs.insert_text(&format!("{package}/src/card.fret"), format!("@fret(1)\nexport component Card() {{ row(key: \"{package}\", opacity: 0.875) as export part surface: Skin<{caps}> }}\n"));
+        }
+        let options = CompileOptions::default();
+        let host = FretBundle::compile_package(&fs, "host", None, &options).unwrap();
+        for (shop_override, shop_opacity) in [
+            ("", 0.875),
+            (
+                "@mod override ShopCard { part surface { opacity: 0.5; scale: 1.25 } }",
+                0.5,
+            ),
+        ] {
+            fs.insert_text("patch/src/main.fret", format!("@fret(1)\nimport {{ InventoryCard as Local }} from \"mod_host\"\n@mod override Local {{ part surface {{ opacity: 0.25 }} }}\n{shop_override}\n"));
+            let output = fret_compiler::compile_package(&fs, "patch", None, &options);
+            let bytes = output
+                .fretpak
+                .unwrap_or_else(|| panic!("{:?}", output.diagnostics));
+            let archive = ModArchive::from_fretpak(&bytes, &options.mount_profile).unwrap();
+            let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+            let mut mount = host
+                .mount(
+                    "Main",
+                    &mut tree,
+                    &mut store,
+                    BundleMountOptions {
+                        package: Some("mod_host"),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let admitted = mount.mount_mod(&archive, &mut tree, &mut store).unwrap();
+            assert_eq!(admitted.stale_parts, 0);
+            mount.flush(&mut tree, &mut store).unwrap();
+            for (key, opacity) in [("inventory", 0.25), ("shop", shop_opacity)] {
+                let node = tree.find_by_key(mount.root(), key).unwrap();
+                assert_eq!(tree.style(node).unwrap().opacity, opacity, "{key}");
+            }
+        }
+        fs.insert_text(
+            "patch/src/main.fret",
+            "@fret(1)\n@mod override InventoryCard { part surface { scale: 1.25 } }\n",
+        );
+        let rejected = fret_compiler::compile_package(&fs, "patch", None, &options);
+        assert!(rejected.fretpak.is_none());
+        assert!(
+            rejected
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "E412"),
+            "{:?}",
+            rejected.diagnostics
+        );
+    }
+
+    #[test]
+    fn mod_applies_to_renamed_app_reexport_and_mod_local_alias() {
+        let mut fs = mod_host_fs(
+            "@fret(1)\nexport { Card as Panel } from \"widgets\"\n\
+             export component Main() { Panel() }\n",
+        );
+        fs.insert_text("fret.toml", "[workspace]\nmembers = ['host', 'patch']\n");
+        fs.insert_text(
+            "host/fret.toml",
+            "[package]\nname = 'mod_host'\nversion = '1.4.2'\nrole = 'app'\nentry = 'src/main.fret'\n\
+             [exports]\n'.' = 'src/main.fret'\n[dependencies]\nwidgets = { path = '../widgets' }\n",
+        );
+        fs.insert_text(
+            "widgets/fret.toml",
+            "[package]\nname = 'widgets'\nversion = '1.0.0'\nrole = 'library'\n\
+             [exports]\n'.' = 'src/card.fret'\n",
+        );
+        fs.insert_text(
+            "widgets/src/card.fret",
+            "@fret(1)\nexport component Card() { row(key: \"card\", opacity: 0.875) as export part surface: Skin<Paint> }\n",
+        );
+        fs.insert_text(
+            "patch/fret.toml",
+            "[package]\nname = 'mod_patch'\nversion = '1.0.0'\nrole = 'mod'\nentry = 'src/main.fret'\n\
+             [mod]\ntarget = 'mod_host'\ntarget_version = '>=1.0, <2.0'\n",
+        );
+        let options = CompileOptions::default();
+        let host = FretBundle::compile_package(&fs, "host", None, &options).unwrap();
+        assert_eq!(host.entry_names().unwrap(), ["Main", "Panel"]);
+        for (declaration, target) in [
+            ("", "Panel"),
+            ("import { Panel as Local } from \"mod_host\"", "Local"),
+        ] {
+            fs.insert_text(
+                "patch/src/main.fret",
+                format!(
+                    "@fret(1)\n{declaration}\n@mod override {target} {{ part surface {{ opacity: 0.25 }} }}\n"
+                ),
+            );
+            let output = fret_compiler::compile_package(&fs, "patch", None, &options);
+            let bytes = output
+                .fretb
+                .as_ref()
+                .unwrap_or_else(|| panic!("{:?}", output.diagnostics));
+            assert_eq!(
+                &bytes[16..32],
+                &fret_compiler::blake3_128_domain(fret_loader::DOMAIN_PKGID, b"mod_host", &[]),
+            );
+            let packed = output
+                .fretpak
+                .unwrap_or_else(|| panic!("{:?}", output.diagnostics));
+            let archive = ModArchive::from_fretpak(&packed, &options.mount_profile).unwrap();
+            for entry in ["Main", "Panel", "Card"] {
+                let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+                let mut mounted = host
+                    .mount(
+                        entry,
+                        &mut tree,
+                        &mut store,
+                        BundleMountOptions {
+                            package: Some("mod_host"),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                let card = tree.find_by_key(mounted.root(), "card").unwrap();
+                assert_eq!(tree.style(card).unwrap().opacity, 0.875);
+                assert_eq!(
+                    mounted
+                        .mount_mod(&archive, &mut tree, &mut store)
+                        .unwrap()
+                        .stale_parts,
+                    0
+                );
+                mounted.flush(&mut tree, &mut store).unwrap();
+                assert_eq!(
+                    tree.style(card).unwrap().opacity,
+                    0.25,
+                    "{target} / {entry}"
+                );
+            }
+        }
     }
 
     fn mod_mount_host(
