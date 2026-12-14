@@ -94,9 +94,18 @@ body copy, and code. Let diagnostic text wrap when users need to read or copy it
 ### Visual Geometry, Concentric Radii, Rendering Parity & Focus-Ring Integrity
 
 - **Corners and clipping.** An inset rounded child uses
-  `inner_radius <= max(0, outer_radius - inset_padding)`. Check flush children
-  at rounded corners. A popup search header flush with the outer contour uses
-  a bottom divider and shares the panel's exposed corners.
+  `inner_radius <= max(0, outer_radius - inset_padding)`. When a theme sets
+  base corner radius to `0` (sharp Studio or sci-fi HUD profiles), pill and
+  full-round tokens must degrade cleanly to `0` (`radius_full = 0` when base
+  `radius == 0`) instead of surviving as hardcoded `999dp`/`9999dp` literals.
+  Check flush children at rounded corners. A popup search header flush with the
+  outer contour uses a bottom divider and shares the panel's exposed corners.
+- **Desktop-first conventions.** Buttons, tabs, checkboxes, and dense workbench
+  controls use the `default` arrow cursor; reserve the `pointer` hand cursor
+  for navigation links. Never hide critical actions behind hover-only
+  affordances, avoid nested card-inside-card chrome, and reserve semantic
+  status hues (success, warning, destructive) strictly for status meaning rather
+  than decorative fills.
 - **App focus.** Give `.focus_visible` a crisp edge and outward halo. Clear the
   resting shadow when it obscures the focus stroke. On solid and destructive
   fills, check a 2-physical-pixel outline with a 2-pixel offset against both the

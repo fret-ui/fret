@@ -472,3 +472,10 @@ routing preserves keyboard focus. [Scoped commands ADR](adr/0019-scoped-commands
 - Advance motion once per tree per frame. `SurfaceFrame::finish` takes a tree-level
   tick on each call. For multiple presenting roots in one tree, tick once and
   lay out and extract additional roots directly. [Hostless runtime ADR](adr/0001-hostless-runtime.md)
+- Cross-crate public structs that can gain fields over time (seam options,
+  snapshots, capability sets, and render/theme descriptors) either keep private
+  fields with builder/accessor methods or carry `#[non_exhaustive]` with
+  `Default`, so downstream engine hosts construct them without brittle
+  exhaustive struct literals while defining crates retain internal exhaustive
+  destructuring on reload/rebuild paths. Fixed-definition value types (`Rect`,
+  `Color`, `BorderWidths`) are exempt.
