@@ -8,8 +8,8 @@ use super::{
     OutsidePressPolicy, PortalHost, ReturnFocus, authored_within, portal,
 };
 use crate::behaviors::{
-    FocusCause, Interaction, Placement, PlacementPipeline, PlacementSize, PlacementStatus,
-    PlacementTarget,
+    FocusCause, Interaction, MeasurementPolicy, Placement, PlacementPipeline, PlacementPolicy,
+    PlacementSize, PlacementStatus, PlacementTarget, ReferenceVisibilityPolicy,
 };
 use crate::layout::{AnchorPlacement, AnchorPlacementSpec, PlacementDependencies};
 use crate::{
@@ -101,12 +101,12 @@ pub enum PresentationSource<'a> {
 pub struct FloatingSpec {
     /// Retained node or virtual reference in the destination's placement coordinates.
     pub target: PlacementTarget,
-    /// Preferred logical attachment.
-    pub placement: AnchorPlacement,
-    /// Collision, margin, reference offset, sizing, arrow, and visibility stages.
-    pub pipeline: PlacementPipeline,
-    /// Allow one constrained solve after natural measurement selects the attachment.
-    pub allow_fit_remeasure: bool,
+    /// Logical attachment and placement overrides.
+    pub policy: PlacementPolicy,
+    /// Bounds layout work when fitting the popup to the resolved reference.
+    pub measurement: MeasurementPolicy,
+    /// Overrides the layer's reference visibility behavior.
+    pub reference_visibility: Option<ReferenceVisibilityPolicy>,
 }
 
 impl FloatingSpec {
@@ -114,15 +114,21 @@ impl FloatingSpec {
     pub fn new(target: PlacementTarget, placement: AnchorPlacement) -> Self {
         Self {
             target,
-            placement,
-            pipeline: PlacementPipeline::default(),
-            allow_fit_remeasure: false,
+            policy: PlacementPolicy {
+                placement: Some(placement),
+                ..PlacementPolicy::default()
+            },
+            measurement: MeasurementPolicy::SinglePass,
+            reference_visibility: None,
         }
     }
 
     fn from_anchor(spec: AnchorPlacementSpec) -> Self {
         Self {
-            pipeline: PlacementPipeline::from_anchor_spec(spec),
+            policy: PlacementPolicy {
+                placement: Some(spec.placement),
+                pipeline: PlacementPipeline::from_anchor_spec(spec),
+            },
             ..Self::new(PlacementTarget::Anchor(spec.target), spec.placement)
         }
     }
@@ -520,13 +526,9 @@ impl UiTree {
         if !self.layers.portals.contains_key(&root) {
             return Err(TreeError::InvalidLayer);
         }
-        let layer = entry.layer.with(|layer| {
-            layer.placement = None;
-            layer.placement_target = None;
-        });
         self.apply_presentation_update(
             root,
-            layer,
+            entry.layer,
             anchor.map(FloatingSpec::from_anchor),
             true,
             false,
@@ -1382,6 +1384,7 @@ impl UiTree {
         let previous = self.layers.is_positioned(root);
         let geometry_changed = old.placement_target != layer.placement_target
             || old.position() != layer.position()
+            || old.placement != layer.placement
             || old.placement_size != layer.placement_size
             || entry.floating != floating
             || portal.as_ref() != previous_portal;
@@ -1518,8 +1521,8 @@ impl LayerStack {
             _ => None,
         };
         let positioned = portal.is_some() || reference.is_some();
-        let detach_anchor = (layer.hide_when_detached
-            && (portal.is_none() || layer.kind != LayerKind::Modal))
+        let detach_anchor = (layer.reference_visibility(floating, portal.is_some())
+            == ReferenceVisibilityPolicy::Retire)
             .then(|| anchor.or_else(|| layer.placement_anchor()))
             .flatten();
         PlacementDependencies {

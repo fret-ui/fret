@@ -116,7 +116,8 @@ impl BaseRuntime {
                 (self.controls[menu].writable()
                     && !self.controls[menu].port.is_secret(input.store)
                     && self.menu_trigger_enabled(tree, menu, target)
-                    && visible_menu_bounds(tree, surface, target)
+                    && tree
+                        .overlay_anchor_bounds(surface, target)
                         .is_some_and(|bounds| bounds.contains(point[0], point[1])))
                 .then_some((menu, target))
             })
@@ -221,17 +222,7 @@ impl BaseRuntime {
         }
         let Some(placement_point) = point
             .filter(|point| point.iter().all(|value| value.is_finite()))
-            .or_else(|| {
-                let bounds = visible_menu_bounds(tree, surface, target)?;
-                Some([
-                    if is_rtl(tree, target) {
-                        bounds.x + bounds.width
-                    } else {
-                        bounds.x
-                    },
-                    bounds.y + bounds.height,
-                ])
-            })
+            .or_else(|| tree.resolve_context_anchor(surface, target))
         else {
             return false;
         };
@@ -527,44 +518,11 @@ impl ContextInvocation {
         self.target.is_live_in(tree)
             && tree.is_seat_stamp_live(self.seat)
             && tree.focus_intent_revision_for_seat(self.origin.seat) == self.focus_intent_revision
-            && self.point.is_none_or(|point| {
-                visible_menu_bounds(tree, self.origin.surface, self.origin.target)
-                    .is_some_and(|bounds| bounds.contains(point[0], point[1]))
-            })
+            && tree
+                .overlay_anchor_bounds(self.origin.surface, self.origin.target)
+                .is_some_and(|bounds| {
+                    self.point
+                        .is_none_or(|point| bounds.contains(point[0], point[1]))
+                })
     }
-}
-
-pub(super) fn visible_menu_bounds(
-    tree: &UiTree,
-    surface: NodeId,
-    target: NodeId,
-) -> Option<fret_render::Rect> {
-    let mut bounds = tree.visual_bounds(target)?;
-    for ancestor in
-        std::iter::successors(tree.parent(target), |&node| tree.parent(node)).chain([surface])
-    {
-        let axes = if ancestor == surface {
-            [true, true]
-        } else {
-            tree.clip_axes(ancestor)
-        };
-        if !axes[0] && !axes[1] {
-            continue;
-        }
-        let clip = tree.visual_bounds(ancestor)?;
-        if axes[0] {
-            let right = (bounds.x + bounds.width).min(clip.x + clip.width);
-            bounds.x = bounds.x.max(clip.x);
-            bounds.width = right - bounds.x;
-        }
-        if axes[1] {
-            let bottom = (bounds.y + bounds.height).min(clip.y + clip.height);
-            bounds.y = bounds.y.max(clip.y);
-            bounds.height = bottom - bounds.y;
-        }
-        if bounds.width <= 0.0 || bounds.height <= 0.0 {
-            return None;
-        }
-    }
-    Some(bounds)
 }

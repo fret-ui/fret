@@ -1,24 +1,30 @@
 use super::{
-    HostEnvironment, HostedSurface, InTreePopups, NativePopup, NativePopupPolicy, Target,
-    anchor_bounds, popup_dismissals, present_popup,
+    HostEnvironment, HostedSurface, InTreePopups, NativePopup, NativePopupHop, NativePopupPolicy,
+    OutsidePressRoute, PopupBacking, PopupBackingStep, PopupContentRevision, PopupCreationError,
+    PopupGeometryCommit, PopupOutsidePresses, Target, anchor_bounds, popup_dismissals,
+    popup_opener, popup_release_hit, present_popup,
 };
 use crate::session::{
     HostApp, HostError, SurfaceCoordinates, UiSurfaceRuntime, driver::suspend_surface, frame_input,
 };
 use crate::{HostWindowId, SurfaceId};
-use fret_core::behaviors::{KeepLifecycle, Layer, LayerKind, Placement, PlacementSide};
+use fret_core::behaviors::{
+    KeepLifecycle, Layer, LayerKind, Placement, PlacementAlign, PlacementSide,
+};
 use fret_core::input::PointerPhase;
-use fret_core::layout::{AvailableSpace, Display, Length, Size};
+use fret_core::layout::{
+    AvailableSpace, AxisSizing, ContainerTopology, Display, LayoutDirection, Length, Overflow, Size,
+};
 use fret_core::semantics::{SemanticsFlags, SemanticsNode};
 use fret_core::text::{ResolvedTextStyle, TextLayoutCache};
 use fret_core::{
-    FocusMode, InputEvent, KeyCode, KeyStroke, NodeId, NodeKind, NodeStyle, PointerButton,
-    PointerId, UiTree,
+    ActionId, EventKind, FocusMode, InputDeviceId, InputEvent, KeyCode, KeyStroke, NodeId,
+    NodeKind, NodeStyle, PointerButton, PointerId, UiTree,
 };
 use fret_data::patch::{MountedBlueprint, mount_blueprint};
-use fret_data::{BlueprintError, DataStore, parse_blueprint};
+use fret_data::{BlueprintError, DataStore, UiValue, parse_blueprint};
 use fret_render::{Color, Rect, UiSurface};
-use winit::dpi::PhysicalSize;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 
 fn physical_target(anchor: Rect, area: Rect, scale: f32) -> Target {
     Target {
@@ -26,6 +32,8 @@ fn physical_target(anchor: Rect, area: Rect, scale: f32) -> Target {
         area,
         scale,
         backing: 1.0,
+        dpi: f64::from(scale),
+        rtl: false,
     }
 }
 
@@ -34,6 +42,486 @@ fn frame_position(frame: super::Frame) -> [i32; 2] {
         frame.bounds.x().round() as i32,
         frame.bounds.y().round() as i32,
     ]
+}
+
+const POPUP_SCREEN: UiSurface = UiSurface::ScreenOverlay {
+    width: 320.0,
+    height: 240.0,
+    scale_factor: 1.0,
+};
+const POPUP_AREA: Rect = Rect::new(0.0, 0.0, 320.0, 240.0);
+
+fn popup_box([x, y, width, height]: [f32; 4]) -> NodeStyle {
+    NodeStyle::default().with(|style| {
+        style.topology = Some(ContainerTopology::Stack);
+        style.w = Some(AxisSizing::Fixed(Length::Px(width)));
+        style.h = Some(AxisSizing::Fixed(Length::Px(height)));
+        style.offset_x = Some(Length::Px(x));
+        style.offset_y = Some(Length::Px(y));
+        style.focus_mode = FocusMode::All;
+    })
+}
+
+fn popup_request(anchor: NodeId, fallback_root: NodeId) -> NativePopup {
+    NativePopup {
+        owner: HostWindowId::PRIMARY,
+        surface: SurfaceId(4),
+        anchor,
+        fallback_root,
+        placement: Placement {
+            gap: 6.0,
+            ..Placement::default()
+        },
+        working_area: None,
+    }
+}
+
+fn scroll_popup_fixture() -> (HostedSurface, NodeId, NativePopup) {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, popup_box([0.0, 0.0, 320.0, 240.0]));
+    let scroller = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            popup_box([40.0, 50.0, 150.0, 65.0]).with(|style| style.overflow_y = Overflow::Scroll),
+        )
+        .unwrap();
+    let content = tree
+        .spawn_child(scroller, NodeKind::Box, popup_box([0.0, 0.0, 140.0, 220.0]))
+        .unwrap();
+    let anchor = tree
+        .spawn_child(
+            content,
+            NodeKind::Box,
+            popup_box([10.0, 40.0, 80.0, 40.0])
+                .with(|style| style.direction = LayoutDirection::Rtl),
+        )
+        .unwrap();
+    let popup = tree.spawn(NodeKind::Box, popup_box([0.0, 0.0, 56.0, 24.0]));
+    let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+    ui.step(
+        frame_input(root, POPUP_SCREEN, 0.0),
+        &mut TextLayoutCache::new(),
+        None,
+    )
+    .unwrap();
+    (ui, scroller, popup_request(anchor, popup))
+}
+
+#[test]
+fn native_popup_bottom_start_matches_in_tree_rtl_placement() {
+    for (align, x) in [(PlacementAlign::Start, 74), (PlacementAlign::End, 50)] {
+        let (mut ui, scroller, mut request) = scroll_popup_fixture();
+        request.placement.align = align;
+        assert!(ui.tree.set_scroll_offset(scroller, [0.0, 24.0]));
+        let mut popups = InTreePopups::default();
+        popups
+            .open(&mut ui, request, NativePopupPolicy::Menu)
+            .unwrap();
+        ui.step(
+            frame_input(ui.root, POPUP_SCREEN, 0.0),
+            &mut TextLayoutCache::new(),
+            None,
+        )
+        .unwrap();
+        let reference = anchor_bounds(&ui, request.anchor).unwrap();
+        let mut target = physical_target(reference, POPUP_AREA, 1.0);
+        target.rtl = ui.tree.resolved_layout_direction(request.anchor).is_rtl();
+        let native = target.frame([56.0, 24.0], request.placement).unwrap();
+        let fallback = ui
+            .tree
+            .layer_placement(request.fallback_root)
+            .unwrap()
+            .bounds;
+        assert_eq!(frame_position(native), [x, 112]);
+        assert_eq!(super::desktop_rect(native.bounds), fallback);
+    }
+}
+
+#[test]
+fn native_popup_retires_when_its_anchor_leaves_a_scrollport() {
+    let (mut ui, scroller, request) = scroll_popup_fixture();
+    let child = HostedSurface::new(
+        UiTree::new(),
+        Default::default(),
+        Default::default(),
+        NodeId::default(),
+    );
+    let opener = popup_opener(&ui, request.anchor).unwrap();
+    let hop = NativePopupHop::new(HostWindowId(2), &child, opener);
+    assert!(hop.opener_is_current(&ui));
+    assert!(ui.tree.set_scroll_offset(scroller, [0.0, 88.0]));
+    assert_eq!(ui.tree.occupant_id(request.anchor), Some(opener.0));
+    assert!(
+        POPUP_AREA
+            .intersection(ui.tree.visual_bounds(request.anchor).unwrap())
+            .is_some()
+    );
+    assert_eq!(anchor_bounds(&ui, request.anchor), None);
+    assert!(!hop.opener_is_current(&ui));
+}
+
+#[test]
+fn native_popup_uses_the_visible_fragment_of_a_partially_clipped_anchor() {
+    let (ui, _, request) = scroll_popup_fixture();
+    assert_eq!(
+        ui.tree.visual_bounds(request.anchor),
+        Some(Rect::new(50.0, 90.0, 80.0, 40.0))
+    );
+    let visible = anchor_bounds(&ui, request.anchor).unwrap();
+    assert_eq!(visible, Rect::new(50.0, 90.0, 80.0, 25.0));
+    let target = physical_target(visible, POPUP_AREA, 1.0);
+    let frame = target.frame([56.0, 24.0], request.placement).unwrap();
+    assert_eq!(frame_position(frame), [50, 121]);
+}
+
+#[test]
+fn native_popup_remeasures_before_reposition_when_content_and_anchor_change() {
+    let (mut ui, _, request) = scroll_popup_fixture();
+    let root = ui.root;
+    let target = physical_target(Rect::new(120.0, 80.0, 40.0, 20.0), POPUP_AREA, 1.0);
+    let committed = PopupGeometryCommit {
+        target,
+        content: PopupContentRevision::read(&ui),
+        frame: target.frame([56.0, 24.0], request.placement).unwrap(),
+    };
+    let moved = Target {
+        anchor: target.anchor.translated([20.0, 10.0]),
+        ..target
+    };
+    let reused = committed
+        .update(moved, committed.content, false, request.placement, || {
+            Err(HostError::PopupUnavailable)
+        })
+        .unwrap();
+    assert_eq!(reused.frame.size, committed.frame.size);
+    assert_eq!(frame_position(reused.frame), [140, 116]);
+
+    ui.tree
+        .node_mut(root)
+        .unwrap()
+        .edit_style(|style| style.w = Some(AxisSizing::Fixed(Length::Px(88.0))))
+        .unwrap();
+    assert!(!ui.tree.has_settled_surface_layout(root));
+    let measure = |ui: &mut HostedSurface, target: Target| {
+        Ok((
+            target.frame([88.0, 38.0], request.placement).unwrap(),
+            PopupContentRevision::read(ui),
+        ))
+    };
+    for (target, invalidated, size) in [
+        (moved, true, PhysicalSize::new(88, 38)),
+        (
+            Target {
+                scale: 1.5,
+                dpi: 1.5,
+                area: Rect::new(20.0, 10.0, 280.0, 180.0),
+                ..moved
+            },
+            false,
+            PhysicalSize::new(132, 57),
+        ),
+        (
+            Target {
+                area: Rect::new(20.0, 10.0, 280.0, 180.0),
+                ..moved
+            },
+            false,
+            PhysicalSize::new(88, 38),
+        ),
+    ] {
+        let mut calls = 0;
+        let prepared = committed
+            .update(
+                target,
+                committed.content,
+                invalidated,
+                request.placement,
+                || {
+                    calls += 1;
+                    measure(&mut ui, target)
+                },
+            )
+            .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(prepared.frame.size, size);
+        assert_eq!(
+            prepared.frame,
+            target.frame([88.0, 38.0], request.placement).unwrap()
+        );
+        assert_eq!(frame_position(committed.frame), [120, 106]);
+    }
+}
+
+#[test]
+fn native_popup_geometry_survives_unrelated_before_frame_store_writes() {
+    let (mut ui, _, request) = scroll_popup_fixture();
+    let target = physical_target(anchor_bounds(&ui, request.anchor).unwrap(), POPUP_AREA, 1.0);
+    let geometry = PopupGeometryCommit {
+        target,
+        content: PopupContentRevision::read(&ui),
+        frame: target.frame([56.0, 24.0], request.placement).unwrap(),
+    };
+    let path = ui.store.path("telemetry.frames");
+    for frame in 1..=4 {
+        let previous = ui.store.value_revision();
+        assert!(ui.store.set(path, UiValue::I64(frame)));
+        ui.request_publication_after(previous);
+        assert!(ui.store.value_revision() > previous);
+        assert!(geometry.matches_content(&ui), "frame {frame}");
+    }
+    ui.tree
+        .node_mut(ui.root)
+        .unwrap()
+        .edit_style(|style| {
+            style.h = Some(AxisSizing::Fixed(Length::Px(160.0)));
+        })
+        .unwrap();
+    assert!(!geometry.matches_content(&ui));
+}
+
+#[test]
+fn native_popup_moves_to_150_percent_dpi_before_confirming_its_backing() {
+    use PopupBackingStep::{Move, Ready, Resize, Wait};
+
+    let (ui, _, request) = scroll_popup_fixture();
+    let from = physical_target(Rect::new(80.0, 80.0, 30.0, 20.0), POPUP_AREA, 1.0);
+    let to = physical_target(
+        Rect::new(460.0, 80.0, 45.0, 30.0),
+        Rect::new(320.0, 0.0, 480.0, 360.0),
+        1.5,
+    );
+    let original = PopupGeometryCommit {
+        target: from,
+        frame: from.frame([56.0, 24.0], request.placement).unwrap(),
+        content: PopupContentRevision::read(&ui),
+    };
+    let prepared = original
+        .update(to, original.content, false, request.placement, || {
+            Ok((
+                to.frame([56.0, 24.0], request.placement).unwrap(),
+                original.content,
+            ))
+        })
+        .unwrap();
+    assert_eq!(original.frame.size, PhysicalSize::new(56, 24));
+    assert_eq!(prepared.frame.size, PhysicalSize::new(84, 36));
+    assert_eq!(frame_position(prepared.frame), [460, 119]);
+
+    let mut backing = PopupBacking::default();
+    let desired = prepared.frame.size;
+    // Even an already matching physical extent at 100% cannot confirm the commit.
+    assert_eq!(backing.prepare(prepared, 1.0, desired, false), Move);
+    assert_eq!(backing.prepare(prepared, 1.0, desired, true), Wait);
+    assert_eq!(backing.on_scale_changed(prepared, 1.5), Some(desired));
+    let suggested = PhysicalSize::new(126, 54);
+    assert_eq!(backing.prepare(prepared, 1.5, suggested, false), Resize);
+    assert_eq!(backing.prepare(prepared, 1.5, suggested, false), Wait);
+    assert_eq!(backing.prepare(prepared, 1.5, desired, false), Move);
+    assert_eq!(backing.prepare(prepared, 1.5, desired, false), Wait);
+    assert_eq!(backing.prepare(prepared, 1.5, desired, true), Ready);
+}
+
+#[test]
+fn native_popup_uses_the_release_point_when_the_owner_holds_mouse_capture() {
+    use dockspace::PhysicalRect;
+
+    let owner = HostWindowId::PRIMARY;
+    let popup = HostWindowId(2);
+    let client = PhysicalRect::new(-480.0, 40.0, 470.0, 300.0).unwrap();
+    let bounds = PhysicalRect::new(-50.0, 100.0, 90.0, 40.0).unwrap();
+    let contact = (InputDeviceId::DEFAULT, PointerId::Mouse);
+    let outside = Some((popup, NativePopupPolicy::Menu.outside_press().unwrap()));
+    let down = PointerPhase::Down(PointerButton::Primary);
+    let up = PointerPhase::Up(PointerButton::Primary);
+    let mut presses = PopupOutsidePresses::default();
+    assert_eq!(
+        presses.route(owner, contact, down, outside),
+        OutsidePressRoute::Consume
+    );
+    let release = |x, y| {
+        popup_release_hit(
+            owner,
+            PhysicalPosition::new(x, y),
+            client,
+            1.5,
+            [(popup, bounds)].into_iter(),
+        )
+    };
+    // The owner receives both events. The release lies past the owner's right edge in desktop space.
+    let over_popup = release(750.0, 105.0);
+    assert_eq!(over_popup, popup);
+    assert_eq!(
+        presses.route(over_popup, contact, up, None),
+        OutsidePressRoute::Consume
+    );
+    assert_eq!(
+        presses.route(owner, contact, down, outside),
+        OutsidePressRoute::Consume
+    );
+    let over_owner = release(30.0, 105.0);
+    assert_eq!(over_owner, owner);
+    assert_eq!(
+        presses.route(over_owner, contact, up, outside),
+        OutsidePressRoute::Dismiss(popup)
+    );
+}
+
+#[test]
+fn native_and_fallback_menu_handle_the_same_outside_pointer_sequence() {
+    for native in [false, true] {
+        let (mut ui, _, request) = scroll_popup_fixture();
+        let root = ui.root;
+        let button = ui
+            .tree
+            .spawn_child(root, NodeKind::Box, popup_box([220.0, 40.0, 60.0, 32.0]))
+            .unwrap();
+        let action = ActionId(13);
+        ui.tree
+            .set_event_actions(button, &[(EventKind::Click, action)]);
+        let owner = request.owner;
+        let window = HostWindowId(2);
+        let policy = NativePopupPolicy::Menu;
+        let mut popups = InTreePopups::default();
+        let mut shown = native;
+        if !native {
+            popups.open(&mut ui, request, policy).unwrap();
+        }
+        ui.step(
+            frame_input(root, POPUP_SCREEN, 0.0),
+            &mut TextLayoutCache::new(),
+            None,
+        )
+        .unwrap();
+        let outside_point = [235.0, 55.0];
+        let inside_point =
+            ui.tree
+                .layer_placement(request.fallback_root)
+                .map_or([100.0, 128.0], |placed| {
+                    let bounds = placed.bounds;
+                    [
+                        bounds.x + bounds.width / 2.0,
+                        bounds.y + bounds.height / 2.0,
+                    ]
+                });
+        if !native {
+            assert_eq!(
+                ui.tree.hit_test(root, inside_point),
+                Some(request.fallback_root)
+            );
+        }
+        let mut presses = PopupOutsidePresses::default();
+        let contact = (InputDeviceId::DEFAULT, PointerId::Mouse);
+        let down = PointerPhase::Down(PointerButton::Primary);
+        let up = PointerPhase::Up(PointerButton::Primary);
+        let mut route = |phase, inside, expected_open| {
+            let point = if inside { inside_point } else { outside_point };
+            let mut forward = true;
+            if native {
+                let hit = if inside { window } else { owner };
+                let outside = (shown && !inside).then(|| (window, policy.outside_press().unwrap()));
+                match presses.route(hit, contact, phase, outside) {
+                    OutsidePressRoute::Pass => forward = !inside,
+                    OutsidePressRoute::Consume => forward = false,
+                    OutsidePressRoute::Dismiss(id) => {
+                        assert_eq!(id, window);
+                        shown = false;
+                        forward = false;
+                    }
+                }
+            }
+            if forward {
+                let _ = ui
+                    .tree
+                    .dispatch(root, phase.at(contact.1, point), Default::default());
+            }
+            assert_eq!(
+                if native {
+                    shown
+                } else {
+                    popups.contains(&ui, request.surface)
+                },
+                expected_open,
+                "native={native}, phase={phase:?}, inside={inside}"
+            );
+            ui.tree.pending_actions().iter().filter(|action| matches!(action, fret_core::UiAction::Trigger { source, .. } if *source == button)).count()
+        };
+        assert_eq!(route(down, false, true), 0);
+        assert_eq!(route(up, true, true), 0);
+        assert_eq!(route(down, false, true), 0);
+        assert_eq!(route(PointerPhase::Move([1.0, 1.0]), false, true), 0);
+        assert_eq!(route(up, false, false), 0);
+        assert_eq!(route(down, false, false), 0);
+        assert_eq!(route(up, false, false), 1);
+    }
+}
+
+#[test]
+fn native_popup_creation_failure_falls_back_only_for_recoverable_errors() {
+    use winit::error::CreateWindowError;
+
+    let mut fallbacks = 0;
+    let fallback = |fallbacks: &mut usize| {
+        *fallbacks += 1;
+        Ok(())
+    };
+    for error in [
+        HostError::Window(CreateWindowError::PopupNotSupported),
+        HostError::Gpu("surface rejected".into()),
+    ] {
+        present_popup(
+            &mut fallbacks,
+            Some(()),
+            |_, ()| Err(PopupCreationError::from_window(error)),
+            fallback,
+        )
+        .unwrap();
+    }
+    let error = HostError::Blueprint(BlueprintError::new(
+        Default::default(),
+        "invalid popup mount",
+    ));
+    assert!(
+        matches!(present_popup(&mut fallbacks, Some(()), |_, ()| Err(PopupCreationError::from_window(error)), fallback), Err(HostError::Blueprint(error)) if error.message == "invalid popup mount")
+    );
+    assert!(matches!(
+        present_popup(
+            &mut fallbacks,
+            Some(()),
+            |_, ()| Err(PopupCreationError::from_window(HostError::MissingSurface(
+                SurfaceId(4)
+            ))),
+            fallback
+        ),
+        Err(HostError::MissingSurface(SurfaceId(4)))
+    ));
+    assert_eq!(fallbacks, 2);
+}
+
+#[test]
+fn unavailable_native_geometry_does_not_mask_a_missing_popup_surface() {
+    use crate::session::{HostConfig, HostSession, driver::native_shutdown::NoWindows};
+
+    let (ui, _, request) = scroll_popup_fixture();
+    let mut host =
+        HostSession::new_with_fonts(HostConfig::default(), ui, crate::FontPolicy::BundledOnly);
+    let (available, _, _) = scroll_popup_fixture();
+    let registered = SurfaceId(5);
+    assert!(host.add_tab(registered, available, KeepLifecycle::Keep));
+    let mut driver = super::Driver::new(host, ());
+    assert!(matches!(
+        driver.open_unpresented_popup(&NoWindows, request, NativePopupPolicy::Menu),
+        Err(HostError::MissingSurface(surface)) if surface == request.surface
+    ));
+    let valid = NativePopup {
+        surface: registered,
+        ..request
+    };
+    assert!(matches!(
+        driver.open_unpresented_popup(&NoWindows, valid, NativePopupPolicy::Menu),
+        Err(HostError::PopupUnavailable)
+    ));
+    assert!(driver.session.surfaces.contains_key(&registered));
 }
 
 #[test]
@@ -390,6 +878,10 @@ fn popup_measurement_flushes_conditional_content_before_sizing() {
 fn anchor_must_stay_visible_on_the_original_surface() {
     let mut tree = UiTree::new();
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    tree.node_mut(root)
+        .unwrap()
+        .set_bounds(Rect::new(0.0, 0.0, 200.0, 120.0))
+        .unwrap();
     let other = tree.spawn(NodeKind::Box, NodeStyle::default());
     let anchor = tree.spawn(NodeKind::Box, NodeStyle::default());
     tree.append_child(root, anchor).unwrap();
@@ -761,11 +1253,16 @@ impl super::Driver<()> {
         events: &dyn winit::event_loop::ActiveEventLoop,
         proxy: &crate::session::HostEventProxy,
     ) {
-        use crate::session::{ActiveDocumentPane, HostCommand, driver::Driver};
-        use winit::event::WindowEvent;
+        use crate::session::{
+            ActiveDocumentPane, FrameRequests, HostCommand, SharedCpuContext, driver::Driver,
+        };
+        use winit::event::{ButtonSource, ElementState, MouseButton, WindowEvent};
+
+        use super::{PlatformWindowSeam, client_bounds};
 
         const PRIMARY: HostWindowId = HostWindowId::PRIMARY;
         const POPUP: SurfaceId = SurfaceId(4);
+        const CLICK: ActionId = ActionId(79);
         const ABORT: &str = "injected first popup frame failure";
 
         #[derive(Default)]
@@ -774,6 +1271,9 @@ impl super::Driver<()> {
             errors: Vec<(HostWindowId, String)>,
             presentations: Vec<(HostWindowId, SurfaceId)>,
             documents: Vec<Option<ActiveDocumentPane>>,
+            before_popup_frames: i64,
+            owner_clicks: usize,
+            restorable: Option<(SurfaceId, HostedSurface)>,
         }
         impl HostApp for App {
             fn flush_surface_mounts(
@@ -795,6 +1295,46 @@ impl super::Driver<()> {
             ) -> Vec<HostCommand> {
                 self.presentations.push((window, surface));
                 Vec::new()
+            }
+
+            fn before_cpu_frame(
+                &mut self,
+                surface: SurfaceId,
+                ui: &mut HostedSurface,
+                _: &mut SharedCpuContext,
+                _: fret_data::frame::SurfaceFrameInput,
+                _: &mut TextLayoutCache,
+            ) -> FrameRequests {
+                if surface == POPUP {
+                    self.before_popup_frames += 1;
+                    let path = ui.store.path("telemetry.frames");
+                    assert!(ui.store.set(path, UiValue::I64(self.before_popup_frames)));
+                    let blue = if self.before_popup_frames % 2 == 0 {
+                        88
+                    } else {
+                        94
+                    };
+                    ui.tree
+                        .node_mut(ui.root)
+                        .unwrap()
+                        .set_background(Color::from_srgb8(247, 186, blue, 255))
+                        .unwrap();
+                }
+                FrameRequests::default()
+            }
+
+            fn unhandled_action(&mut self, surface: SurfaceId, action: fret_core::UiAction) {
+                if surface == SurfaceId::ROOT
+                    && matches!(action, fret_core::UiAction::Trigger { action: CLICK, .. })
+                {
+                    self.owner_clicks += 1;
+                }
+            }
+
+            fn restore_tab(&mut self, id: SurfaceId) -> Option<HostedSurface> {
+                self.restorable
+                    .take_if(|(surface, _)| *surface == id)
+                    .map(|(_, ui)| ui)
             }
 
             fn active_document_context(&mut self, document: Option<ActiveDocumentPane>) {
@@ -829,6 +1369,9 @@ impl super::Driver<()> {
             }),
         );
         owner.tree.append_child(owner.root, anchor).unwrap();
+        owner
+            .tree
+            .set_event_actions(anchor, &[(EventKind::Click, CLICK)]);
         let fallback = owner.tree.spawn(NodeKind::Box, NodeStyle::default());
         let mut session = Driver::<App>::native_test_session(owner);
         let popup_content = box_surface(90.0, 32.0, Color::from_srgb8(247, 186, 94, 255));
@@ -843,17 +1386,15 @@ impl super::Driver<()> {
         assert_eq!(driver.app.documents, [document]);
         assert_eq!(driver.session.active_document_context(), document);
 
-        driver.native_test_command(
-            events,
-            HostCommand::OpenPopup(NativePopup {
-                owner: PRIMARY,
-                surface: POPUP,
-                anchor,
-                placement: Placement::default(),
-                working_area: None,
-                fallback_root: fallback,
-            }),
-        );
+        let request = NativePopup {
+            owner: PRIMARY,
+            surface: POPUP,
+            anchor,
+            placement: Placement::default(),
+            working_area: None,
+            fallback_root: fallback,
+        };
+        driver.native_test_command(events, HostCommand::OpenPopup(request));
         assert!(driver.app.errors.is_empty(), "{:?}", driver.app.errors);
         let popup = driver
             .session
@@ -895,6 +1436,43 @@ impl super::Driver<()> {
                 std::path::Path::new(&directory),
             );
         }
+        for count in 2..=4 {
+            driver.native_test_event(events, popup, WindowEvent::RedrawRequested);
+            assert_eq!(driver.app.before_popup_frames, count);
+            assert_eq!(driver.app.presentations.len(), count as usize + 1);
+            assert_eq!(driver.app.presentations.last(), Some(&(popup, POPUP)));
+        }
+
+        let owner = &driver.session.windows[&PRIMARY];
+        let at_anchor = {
+            let ui = &driver.session.surfaces[&SurfaceId::ROOT].0;
+            let anchor = anchor_bounds(ui, anchor).unwrap();
+            let [x, y] = owner.input_mapping().physical_point([
+                anchor.x + anchor.width / 2.0,
+                anchor.y + anchor.height / 2.0,
+            ]);
+            PhysicalPosition::new(f64::from(x), f64::from(y))
+        };
+        let owner_client = client_bounds(owner.window.as_ref()).unwrap();
+        let popup_client = client_bounds(driver.session.windows[&popup].window.as_ref()).unwrap();
+        let scale = owner.window.desktop_scale();
+        let over_popup = PhysicalPosition::new(
+            (popup_client.x() + popup_client.width() / 2.0 - owner_client.x()) * scale,
+            (popup_client.y() + popup_client.height() / 2.0 - owner_client.y()) * scale,
+        );
+        let button = |state, position| WindowEvent::PointerButton {
+            device_id: None,
+            state,
+            position,
+            primary: true,
+            button: ButtonSource::Mouse(MouseButton::Left),
+            is_macos_activation_click: false,
+        };
+        driver.native_test_event(events, PRIMARY, button(ElementState::Pressed, at_anchor));
+        driver.native_test_event(events, PRIMARY, button(ElementState::Released, over_popup));
+        assert_eq!(driver.session.window_for_surface(POPUP), Some(popup));
+        assert_eq!(driver.app.owner_clicks, 0);
+
         driver.native_test_event(events, PRIMARY, WindowEvent::Focused(false));
         driver.native_test_event(events, popup, WindowEvent::Focused(true));
         assert_eq!(driver.session.active_document_context(), document);
@@ -902,6 +1480,42 @@ impl super::Driver<()> {
         assert!(driver.session.window_for_surface(POPUP).is_none());
         assert_eq!(driver.session.active_document_context(), document);
         assert_eq!(driver.app.documents, [document]);
+
+        let unavailable_geometry = NativePopup {
+            surface: SurfaceId(5),
+            working_area: Some(Rect::new(-1_000_000.0, -1_000_000.0, 100.0, 100.0)),
+            ..request
+        };
+        assert!(matches!(
+            driver.open_popup(
+                events,
+                unavailable_geometry,
+                NativePopupPolicy::NonActivating
+            ),
+            Err(HostError::MissingSurface(SurfaceId(5)))
+        ));
+        let ui = &driver.session.surfaces[&SurfaceId::ROOT].0;
+        assert_eq!(ui.tree.layer_surface(fallback), None);
+
+        driver.app.restorable = Some((
+            unavailable_geometry.surface,
+            box_surface(90.0, 32.0, Color::BLACK),
+        ));
+        driver
+            .open_popup(
+                events,
+                unavailable_geometry,
+                NativePopupPolicy::NonActivating,
+            )
+            .unwrap();
+        assert!(
+            !driver
+                .session
+                .surfaces
+                .contains_key(&unavailable_geometry.surface)
+        );
+        let ui = &driver.session.surfaces[&SurfaceId::ROOT].0;
+        assert_eq!(ui.tree.layer_surface(fallback), Some(ui.root));
     }
 }
 

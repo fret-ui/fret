@@ -238,6 +238,61 @@ pub(super) fn focus_on_window_thread(window: &dyn Window) {
     }
 }
 
+/// Keep redraw delivery and focus while preparing a new backing for a popup.
+#[cfg(target_os = "windows")]
+pub(in crate::session) fn set_popup_transition_visibility(window: &dyn Window, visible: bool) {
+    use winsafe::{
+        COLORREF,
+        co::{LWA, WS_EX},
+    };
+
+    let Some(window) = win32_window(window) else {
+        return;
+    };
+    let style = window.style_ex();
+    if visible {
+        let _ = window.SetLayeredWindowAttributes(COLORREF::default(), 255, LWA::ALPHA);
+        window.set_style_ex(style & !WS_EX::LAYERED);
+    } else {
+        window.set_style_ex(style | WS_EX::LAYERED);
+        if window
+            .SetLayeredWindowAttributes(COLORREF::default(), 0, LWA::ALPHA)
+            .is_err()
+        {
+            window.set_style_ex(style);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(in crate::session) fn set_popup_transition_visibility(window: &dyn Window, visible: bool) {
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::MainThreadMarker;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let (Some(main), Ok(handle)) = (MainThreadMarker::new(), window.window_handle()) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    if let Some(window) = NSApplication::sharedApplication(main)
+        .windows()
+        .iter()
+        .find(|window| {
+            window.contentView().is_some_and(|view| {
+                std::ptr::from_ref(&*view).cast::<std::ffi::c_void>()
+                    == handle.ns_view.as_ptr().cast_const()
+            })
+        })
+    {
+        window.setAlphaValue(if visible { 1.0 } else { 0.0 });
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub(in crate::session) fn set_popup_transition_visibility(_: &dyn Window, _: bool) {}
+
 #[cfg(target_os = "windows")]
 fn win32_handle(window: &dyn Window) -> Option<isize> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};

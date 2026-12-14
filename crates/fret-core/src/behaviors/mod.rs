@@ -24,8 +24,8 @@ pub use focus::{LogicalFocusRestore, LogicalFocusRow};
 pub use layers::{
     ChildExitPolicy, DismissAttempt, DismissReason, DomainHit, DomainHitRegistration, FloatingSpec,
     Layer, LayerKind, LayerStack, MountTimer, OpenPresentation, OpeningId, OutsidePressPolicy,
-    PortalClip, PortalHost, PortalModal, PortalSpec, PresentationDestination, PresentationSeat,
-    PresentationSource, PresentationUpdate,
+    PortalClip, PortalHost, PortalModal, PortalSpec, PresentationClip, PresentationDestination,
+    PresentationSeat, PresentationSource, PresentationUpdate,
 };
 pub use motion::{
     Animation, AnimationDirection, AnimationFill, AnimationIterations, AnimationMarker, Curve,
@@ -33,11 +33,12 @@ pub use motion::{
     SpringState, TransitionSpec,
 };
 pub use placement::{
-    BehindPolicy, FallbackStrategy, FitPlan, FitStatus, FloatingEngine, GeometryInput,
-    OffscreenPolicy, PlacedLayer, Placement, PlacementAdjustments, PlacementAlign,
-    PlacementConfigError, PlacementConstraints, PlacementOutcome, PlacementPipeline, PlacementSide,
-    PlacementSize, PlacementStatus, PlacementStep, PlacementTarget, PlacementVisibility,
-    compute_placement,
+    BehindPolicy, CollisionPolicy, FallbackStrategy, FitPlan, FitStatus, FloatingEngine,
+    GeometryInput, MeasurementPolicy, OffscreenPolicy, PlacedLayer, Placement,
+    PlacementAdjustments, PlacementAlign, PlacementConfigError, PlacementConstraints,
+    PlacementOutcome, PlacementPipeline, PlacementPolicy, PlacementSide, PlacementSize,
+    PlacementStatus, PlacementStep, PlacementTarget, PlacementVisibility,
+    ReferenceVisibilityPolicy, compute_placement,
 };
 pub(crate) use placement::{LayerGeometry, PlacementMeasure, PlacementMeasurement};
 pub use scope::{

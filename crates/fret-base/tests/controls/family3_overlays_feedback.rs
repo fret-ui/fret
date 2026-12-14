@@ -856,6 +856,48 @@ export component Main() {
 "#;
 
 #[test]
+fn controlled_portal_keeps_popover_margin_after_reconfiguration() {
+    let source = r#"@fret(1)
+export component Main() {
+    stack(w: 480px, h: 360px) {
+        frame &plane(w: 480px, h: 360px)
+            @portal_host(space: .local, clip: .surface, modal: .surface)
+        popover(open: true, placement_gap: 11, placement_margin: 18) {
+            button &trigger(key: "trigger", w: 60px, h: 26px) as export part trigger
+            row(key: "panel", w: 104px, h: 36px) as export part content
+                @portal(to: &plane) @anchor_to(&trigger, placement: .bottom_start, collision: .shift)
+        }
+    }
+}
+"#;
+    let mut scene = Scene::new(source);
+    let panel = scene.node("panel");
+    let opening = scene.tree.opening_id(panel).unwrap();
+    let trigger = scene.tree.visual_bounds(scene.node("trigger")).unwrap();
+    let top = trigger.y + trigger.height + 11.0;
+    assert_eq!(
+        scene.tree.layer_placement(panel).unwrap().bounds,
+        Rect::new(18.0, top, 104.0, 36.0)
+    );
+    let edited = source.replace("placement_margin: 18", "placement_margin: 28");
+    scene
+        .base
+        .reload(
+            &mut scene.tree,
+            &mut scene.store,
+            &mut scene.mount,
+            fret_data::parse_blueprint(&edited).unwrap(),
+        )
+        .unwrap();
+    scene.pump(0);
+    assert_eq!(scene.tree.opening_id(panel), Some(opening));
+    assert_eq!(
+        scene.tree.layer_placement(panel).unwrap().bounds,
+        Rect::new(28.0, top, 104.0, 36.0)
+    );
+}
+
+#[test]
 fn a_live_popover_keeps_its_rectangle_reference_when_its_policy_changes() {
     let source = DELEGATED_POPOVER.replace("open: shown", "open: shown, dismiss_on_backdrop: true");
     let mut scene = Scene::new(&source);

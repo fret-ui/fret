@@ -359,6 +359,9 @@ impl BaseRuntime {
             };
             if self.open_menu_content(input.tree, id).is_some() {
                 focus.apply(input.tree, input.surface, seat, &self.menu_items(id));
+                if let Some(item) = input.tree.focused_for_seat(seat) {
+                    self.promote_hovered_menu_to_keyboard(input.tree, id, item);
+                }
             } else {
                 self.open_menu(
                     input.tree,
@@ -463,7 +466,49 @@ impl BaseRuntime {
             &key,
             Orientation::Vertical,
         );
-        next.is_some_and(|next| input.tree.set_focus_for_seat(input.surface, seat, next))
+        if let Some(next) = next
+            && input.tree.set_focus_for_seat(input.surface, seat, next)
+        {
+            self.promote_hovered_menu_to_keyboard(input.tree, popup, next);
+            return true;
+        }
+        false
+    }
+
+    fn promote_hovered_menu_to_keyboard(
+        &mut self,
+        tree: &mut UiTree,
+        mut id: ControlId,
+        focused: NodeId,
+    ) {
+        let opening = |this: &Self, tree: &UiTree, id| {
+            this.open_menu_content(tree, id)
+                .and_then(|panel| tree.opening_id(panel))
+        };
+        let Some(mut current) =
+            opening(self, tree, id).filter(|&opening| tree.opening_contains(opening, focused))
+        else {
+            return;
+        };
+        loop {
+            if let Behavior::Menus(menu) = &mut self.controls[id].behavior
+                && let Some(state) = menu.opening.as_mut().filter(|state| state.hovered)
+            {
+                state.hovered = false;
+                menu.hover_leave = None;
+                menu.branch_hovers.clear();
+                tree.clear_floating_hover(current);
+                self.sync_menu_deadline(tree, id);
+            }
+            let Some((parent, parent_opening)) = self
+                .enclosing_menu(tree, self.controls[id].root)
+                .and_then(|parent| Some((parent, opening(self, tree, parent)?)))
+            else {
+                break;
+            };
+            id = parent;
+            current = parent_opening;
+        }
     }
 
     fn route_menu_typeahead(
@@ -520,10 +565,11 @@ impl BaseRuntime {
                     return None;
                 }
                 menu_item_label(input.tree, node)
-            }) {
-                let _ = input
-                    .tree
-                    .set_focus_for_seat(input.surface, seat, items[index]);
+            }) && input
+                .tree
+                .set_focus_for_seat(input.surface, seat, items[index])
+            {
+                self.promote_hovered_menu_to_keyboard(input.tree, popup, items[index]);
             }
             return true;
         }

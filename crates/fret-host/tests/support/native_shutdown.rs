@@ -174,59 +174,59 @@ fn dock_close_plan_settles_all_panes_in_its_scope() {
     assert_eq!(dock.open_surfaces(), [FLOATING]);
 }
 
+#[derive(Debug)]
+pub(in crate::session) struct NoWindows;
+
+impl ActiveEventLoop for NoWindows {
+    fn create_proxy(&self) -> winit::event_loop::EventLoopProxy {
+        unreachable!()
+    }
+    fn create_window(
+        &self,
+        _: WindowAttributes,
+    ) -> Result<Box<dyn winit::window::Window>, winit::error::CreateWindowError> {
+        unreachable!()
+    }
+    fn create_custom_cursor(
+        &self,
+        _: winit::cursor::CustomCursorSource,
+    ) -> Result<winit::cursor::CustomCursor, winit::error::CustomCursorError> {
+        unreachable!()
+    }
+    fn available_monitors(&self) -> Box<dyn Iterator<Item = winit::monitor::MonitorHandle>> {
+        unreachable!()
+    }
+    fn primary_monitor(&self) -> Option<winit::monitor::MonitorHandle> {
+        unreachable!()
+    }
+    fn listen_device_events(&self, _: winit::event_loop::DeviceEvents) {
+        unreachable!()
+    }
+    fn system_theme(&self) -> Option<winit::window::Theme> {
+        unreachable!()
+    }
+    fn set_control_flow(&self, _: ControlFlow) {
+        unreachable!()
+    }
+    fn control_flow(&self) -> ControlFlow {
+        unreachable!()
+    }
+    fn exit(&self) {
+        unreachable!()
+    }
+    fn exiting(&self) -> bool {
+        unreachable!()
+    }
+    fn owned_display_handle(&self) -> winit::event_loop::OwnedDisplayHandle {
+        unreachable!()
+    }
+    fn rwh_06_handle(&self) -> &dyn raw_window_handle::HasDisplayHandle {
+        unreachable!()
+    }
+}
+
 #[test]
 fn floating_a_pane_releases_an_invalidated_deferred_group_close() {
-    #[derive(Debug)]
-    struct NoWindows;
-
-    impl ActiveEventLoop for NoWindows {
-        fn create_proxy(&self) -> winit::event_loop::EventLoopProxy {
-            unreachable!()
-        }
-        fn create_window(
-            &self,
-            _: WindowAttributes,
-        ) -> Result<Box<dyn winit::window::Window>, winit::error::CreateWindowError> {
-            unreachable!()
-        }
-        fn create_custom_cursor(
-            &self,
-            _: winit::cursor::CustomCursorSource,
-        ) -> Result<winit::cursor::CustomCursor, winit::error::CustomCursorError> {
-            unreachable!()
-        }
-        fn available_monitors(&self) -> Box<dyn Iterator<Item = winit::monitor::MonitorHandle>> {
-            unreachable!()
-        }
-        fn primary_monitor(&self) -> Option<winit::monitor::MonitorHandle> {
-            unreachable!()
-        }
-        fn listen_device_events(&self, _: winit::event_loop::DeviceEvents) {
-            unreachable!()
-        }
-        fn system_theme(&self) -> Option<winit::window::Theme> {
-            unreachable!()
-        }
-        fn set_control_flow(&self, _: ControlFlow) {
-            unreachable!()
-        }
-        fn control_flow(&self) -> ControlFlow {
-            unreachable!()
-        }
-        fn exit(&self) {
-            unreachable!()
-        }
-        fn exiting(&self) -> bool {
-            unreachable!()
-        }
-        fn owned_display_handle(&self) -> winit::event_loop::OwnedDisplayHandle {
-            unreachable!()
-        }
-        fn rwh_06_handle(&self) -> &dyn raw_window_handle::HasDisplayHandle {
-            unreachable!()
-        }
-    }
-
     #[derive(Default)]
     struct App(Vec<ClosePlan>);
     impl HostApp for App {

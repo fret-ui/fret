@@ -54,6 +54,7 @@ pub(super) use window_seam::PlatformWindowSeam;
 pub(super) use window_seam::PointerCaptureFallback;
 pub use window_seam::SurfaceCoordinates;
 pub(super) use window_seam::apply_cursor_lock;
+pub(super) use window_seam::set_popup_transition_visibility;
 pub(super) use window_seam::surface_origin;
 pub(super) use window_seam::wait_until;
 
@@ -265,7 +266,9 @@ impl NativeWindow {
         if let Some(pane) = self.pane_placement {
             return self.pane_input(pane, ui, dt, self.input_mapping());
         }
-        let mapping = self.coordinates.mapping_with_safe_area(self.safe_area);
+        let mapping = self
+            .popup_coordinates(true)
+            .mapping_with_safe_area(self.safe_area);
         let mut input = frame_input(ui.root, mapping.render_surface(), dt).with_mapping(mapping);
         input.viewport.root_font_size = self.root_font_size;
         if self.popup.is_some() {
@@ -312,9 +315,9 @@ impl NativeWindow {
         app: &mut impl super::HostApp,
         input: &mut SurfaceFrameInput,
     ) {
-        self.safe_area = self
-            .environment
-            .sync(surface, ui, app, input, self.coordinates);
+        self.safe_area =
+            self.environment
+                .sync(surface, ui, app, input, self.popup_coordinates(true));
         self.root_font_size = input.viewport.root_font_size;
     }
 
@@ -325,7 +328,13 @@ impl NativeWindow {
 
     pub(super) fn input_mapping(&self) -> SurfaceMapping {
         self.dock_mapping
-            .unwrap_or_else(|| self.coordinates.mapping())
+            .unwrap_or_else(|| self.popup_coordinates(false).mapping())
+    }
+
+    fn popup_coordinates(&self, preparing_frame: bool) -> SurfaceCoordinates {
+        self.popup.as_ref().map_or(self.coordinates, |popup| {
+            popup.coordinates(self.coordinates, preparing_frame)
+        })
     }
 
     pub(super) fn request_redraw(&self) {

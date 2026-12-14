@@ -217,6 +217,16 @@ impl SurfaceSchedule {
 }
 
 impl NativeWindow {
+    pub(in crate::session) fn confirm_popup_size(
+        &mut self,
+        size: PhysicalSize<u32>,
+        limit: Option<u32>,
+    ) {
+        if self.inner_size != size {
+            self.resize(size, limit);
+        }
+    }
+
     pub(in crate::session) fn resize(&mut self, size: PhysicalSize<u32>, limit: Option<u32>) {
         self.inner_size = size;
         let pixels = clamped_pixels(size, limit.unwrap_or(u32::MAX));
@@ -311,23 +321,24 @@ impl NativeWindow {
         limit: Option<u32>,
     ) {
         self.invalidate_display_refresh();
-        let limit = if let Some(popup) = &mut self.popup {
-            popup.dpi_resize_pending = true;
-            None
+        let size = if let Some(popup) = &mut self.popup {
+            self.coordinates
+                .change_dpi(scale_factor, self.inner_size, None);
+            popup.size_after_scale_change(scale_factor)
         } else {
-            limit.filter(|_| {
+            let limit = limit.filter(|_| {
                 !self.window.is_maximized()
                     && self.window.fullscreen().is_none()
                     && self.window.is_minimized() != Some(true)
-            })
-        };
-        let size = if let Ok(proposed) = surface_size_writer.surface_size() {
-            self.coordinates
-                .change_dpi(scale_factor, self.inner_size, None);
-            limit.and_then(|limit| super::window_seam::oversized_proposal(proposed, limit))
-        } else {
-            self.coordinates
-                .change_dpi(scale_factor, self.inner_size, limit)
+            });
+            if let Ok(proposed) = surface_size_writer.surface_size() {
+                self.coordinates
+                    .change_dpi(scale_factor, self.inner_size, None);
+                limit.and_then(|limit| super::window_seam::oversized_proposal(proposed, limit))
+            } else {
+                self.coordinates
+                    .change_dpi(scale_factor, self.inner_size, limit)
+            }
         };
         if let Some(size) = size {
             // Winit applies the request after the callback. Configure on SurfaceResized.

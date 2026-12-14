@@ -2891,9 +2891,8 @@ impl UiTree {
                     return false;
                 }
                 // A dependent can only confirm reuse after its upstream projections settle.
-                self.layers
-                    .layer(root)
-                    .is_some_and(|layer| layer.hide_when_detached)
+                self.layer_reference_visibility(root)
+                    == crate::behaviors::ReferenceVisibilityPolicy::Retire
                     || !self.retain_detached_placement(root)
                         && (dependencies
                             .nodes()
@@ -4069,8 +4068,8 @@ mod tests {
     fn wrapping_overlay_publishes_only_its_final_layout() -> Result<(), Box<dyn std::error::Error>>
     {
         use crate::behaviors::{
-            Curve, FloatingSpec, OpenPresentation, PlacementPipeline, PlacementStep,
-            PlacementTarget, TransitionSpec,
+            Curve, FloatingSpec, MeasurementPolicy, OpenPresentation, PlacementPipeline,
+            PlacementStep, PlacementTarget, TransitionSpec,
         };
 
         let mut tree = UiTree::new();
@@ -4100,10 +4099,10 @@ mod tests {
             PlacementTarget::Point([0.0; 2]),
             AnchorPlacement::BottomStart,
         );
-        floating.pipeline = PlacementPipeline::try_from_steps(&[PlacementStep::Size(
+        floating.policy.pipeline = PlacementPipeline::try_from_steps(&[PlacementStep::Size(
             PlacementSize::FIT_AVAILABLE_CROSS,
         )])?;
-        floating.allow_fit_remeasure = true;
+        floating.measurement = MeasurementPolicy::FitAvailable;
         request.floating = Some(floating);
         tree.open_presentation(request)?;
         let overlay_nodes = [popup, first, second];

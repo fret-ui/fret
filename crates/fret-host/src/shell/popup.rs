@@ -2,23 +2,27 @@ use std::iter::successors;
 use std::time::Instant;
 
 use dockspace::{MonitorWorkArea, PhysicalPoint, PhysicalRect};
-use fret_core::behaviors::{Layer, LayerKind, Placement, PopupHopCredential, compute_placement};
+use fret_core::behaviors::{
+    FloatingEngine, GeometryInput, Layer, LayerKind, OutsidePressPolicy, Placement,
+    PlacementPipeline, PlacementSize, PlacementTarget, PopupHopCredential,
+};
+use fret_core::input::PointerPhase;
 use fret_core::layout::RootSizing;
 use fret_core::semantics::SemanticsFlags;
-use fret_core::{NodeId, OccupantId, PseudoState, TreeId};
+use fret_core::{InputDeviceId, NodeId, OccupantId, PointerButton, PointerId, PseudoState, TreeId};
 use fret_data::frame::SurfaceFrameInput;
 use fret_render::{Rect, SurfaceMapping, UiSurface};
-use winit::dpi::PhysicalSize;
-use winit::event_loop::ActiveEventLoop;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 #[cfg(target_os = "windows")]
 use winit::window::Window;
 use winit::window::{WindowAttributes, WindowLevel};
+use winit::{error::CreateWindowError, event_loop::ActiveEventLoop};
 
 use super::docking::native_dock::{
     WORK_AREA_REFRESH, client_bounds, desktop_position, desktop_size, monitors,
 };
 use super::driver::{Driver, remove_surface};
-use super::window::{NativeWindow, PlatformWindowSeam};
+use super::window::{NativeWindow, PlatformWindowSeam, set_popup_transition_visibility};
 use super::{HostApp, HostEnvironment, HostError, HostedSurface, SurfaceCoordinates};
 use crate::{HostWindowId, SurfaceId};
 
@@ -47,6 +51,94 @@ pub enum NativePopupPolicy {
     /// Opens without requesting focus and stays open while its owner is eligible.
     /// A presented modal layer can still take native focus.
     NonActivating,
+}
+
+impl NativePopupPolicy {
+    fn outside_press(self) -> Option<OutsidePressPolicy> {
+        (self == Self::Menu).then_some(OutsidePressPolicy::Intentional)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PopupOutsidePress {
+    device: InputDeviceId,
+    button: PointerButton,
+    pressed_in: HostWindowId,
+    popup: Option<HostWindowId>,
+}
+
+#[derive(Default)]
+pub(super) struct PopupOutsidePresses(Vec<PopupOutsidePress>);
+
+#[derive(Debug, PartialEq, Eq)]
+enum OutsidePressRoute {
+    Pass,
+    Consume,
+    Dismiss(HostWindowId),
+}
+
+impl PopupOutsidePresses {
+    pub(super) fn cancel_window(&mut self, window: HostWindowId) {
+        for press in &mut self.0 {
+            if press.pressed_in == window || press.popup == Some(window) {
+                // Keep ownership of the release after losing dismissal authority.
+                press.popup = None;
+            }
+        }
+    }
+
+    fn tracks_release(&self, device: InputDeviceId, button: PointerButton) -> bool {
+        self.0
+            .iter()
+            .any(|press| press.device == device && press.button == button && press.popup.is_some())
+    }
+
+    fn route(
+        &mut self,
+        hit: HostWindowId,
+        (device, pointer): (InputDeviceId, PointerId),
+        phase: PointerPhase,
+        outside: Option<(HostWindowId, OutsidePressPolicy)>,
+    ) -> OutsidePressRoute {
+        let button = match phase {
+            PointerPhase::Down(button) | PointerPhase::Up(button) => button,
+            _ => return OutsidePressRoute::Pass,
+        };
+        let previous = (!matches!(pointer, PointerId::Touch(_)))
+            .then(|| {
+                self.0
+                    .iter()
+                    .position(|press| press.device == device && press.button == button)
+            })
+            .flatten()
+            .map(|index| self.0.swap_remove(index));
+        match phase {
+            PointerPhase::Down(_) => {
+                let Some((popup, policy)) = outside else {
+                    return OutsidePressRoute::Pass;
+                };
+                if policy.dismisses_on_down(pointer) {
+                    return OutsidePressRoute::Dismiss(popup);
+                }
+                self.0.push(PopupOutsidePress {
+                    device,
+                    button,
+                    pressed_in: hit,
+                    popup: Some(popup),
+                });
+                OutsidePressRoute::Consume
+            }
+            _ => match previous {
+                Some(press) => match outside {
+                    Some((popup, _)) if hit == press.pressed_in && press.popup == Some(popup) => {
+                        OutsidePressRoute::Dismiss(popup)
+                    }
+                    _ => OutsidePressRoute::Consume,
+                },
+                None => OutsidePressRoute::Pass,
+            },
+        }
+    }
 }
 
 impl NativePopup {
@@ -107,6 +199,7 @@ impl NativePopup {
 struct Frame {
     bounds: PhysicalRect,
     size: PhysicalSize<u32>,
+    measured: [f32; 2],
 }
 
 impl Frame {
@@ -117,13 +210,15 @@ impl Frame {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Target {
     anchor: Rect,
     area: Rect,
     // Desktop units per Fret logical unit and backing pixels per desktop unit.
     scale: f32,
     backing: f32,
+    dpi: f64,
+    rtl: bool,
 }
 
 impl Target {
@@ -135,34 +230,184 @@ impl Target {
         self.area == previous.area
             && self.scale == previous.scale
             && self.backing == previous.backing
+            && self.dpi == previous.dpi
     }
 
-    fn frame(self, size: [f32; 2], mut placement: Placement) -> Option<Frame> {
+    fn frame(self, size: [f32; 2], placement: Placement) -> Option<Frame> {
         if size.into_iter().any(|v| !v.is_finite() || v <= 0.0) {
             return None;
         }
-        placement.gap *= self.scale;
-        placement.margin *= self.scale;
-        let (rect, _) = compute_placement(
-            self.anchor,
-            size.map(|v| v * self.scale),
-            self.area,
-            placement,
+        let [width, height] = self.logical_extent();
+        let anchor = Rect::new(
+            (self.anchor.x - self.area.x) / self.scale,
+            (self.anchor.y - self.area.y) / self.scale,
+            self.anchor.width / self.scale,
+            self.anchor.height / self.scale,
         );
-        let [width, height] = [rect.width, rect.height].map(|v| (v * self.backing).floor() as u32);
+        let mut input = GeometryInput::new(
+            NodeId::default(),
+            PlacementTarget::Rect(anchor),
+            Rect::new(0.0, 0.0, width, height),
+            size,
+        );
+        input.rtl = self.rtl;
+        let pipeline =
+            PlacementPipeline::from_legacy_placement(placement, PlacementSize::empty(), true);
+        let plan = FloatingEngine::resolve(input, &pipeline);
+        let caps = plan.constraints().max;
+        let fitted = std::array::from_fn(|axis| size[axis].min(caps[axis].unwrap_or(f32::MAX)));
+        let rect = FloatingEngine::finish(&plan, fitted).placed()?.bounds;
+        let [width, height] =
+            [rect.width, rect.height].map(|v| (v * self.scale * self.backing).floor() as u32);
         if width == 0 || height == 0 {
             return None;
         }
         Some(Frame {
             bounds: PhysicalRect::new(
-                f64::from(rect.x),
-                f64::from(rect.y),
+                f64::from(self.area.x) + f64::from(rect.x * self.scale),
+                f64::from(self.area.y) + f64::from(rect.y * self.scale),
                 f64::from(width) / f64::from(self.backing),
                 f64::from(height) / f64::from(self.backing),
             )
             .ok()?,
             size: PhysicalSize::new(width, height),
+            measured: size,
         })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PopupContentRevision {
+    tree: TreeId,
+    root: NodeId,
+    layout: u64,
+    geometry: u64,
+}
+
+impl PopupContentRevision {
+    fn read(ui: &HostedSurface) -> Self {
+        Self {
+            tree: ui.tree.id(),
+            root: ui.root,
+            layout: ui.tree.settled_layout_revision(),
+            geometry: ui.tree.surface_geometry_revision(ui.root),
+        }
+    }
+
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    fn matches_root(self, ui: &HostedSurface) -> bool {
+        self.tree == ui.tree.id() && self.root == ui.root
+    }
+}
+
+/// Geometry resolved from one destination and one measured content revision.
+#[derive(Debug, Clone, Copy)]
+struct PopupGeometryCommit {
+    target: Target,
+    content: PopupContentRevision,
+    frame: Frame,
+}
+
+impl PopupGeometryCommit {
+    fn matches_content(self, ui: &HostedSurface) -> bool {
+        self.content == PopupContentRevision::read(ui)
+            && ui.tree.has_settled_surface_layout(ui.root)
+    }
+
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    fn matches_backing(self, scale: f64, size: PhysicalSize<u32>) -> bool {
+        scale == self.target.dpi && size == self.frame.size
+    }
+
+    fn update(
+        self,
+        target: Target,
+        content: PopupContentRevision,
+        invalidated: bool,
+        placement: Placement,
+        measure: impl FnOnce() -> Result<(Frame, PopupContentRevision), HostError>,
+    ) -> Result<Self, HostError> {
+        let (frame, content) =
+            if invalidated || content != self.content || !target.same_constraints(self.target) {
+                measure()?
+            } else if target != self.target {
+                (
+                    target
+                        .frame(self.frame.measured, placement)
+                        .ok_or(HostError::PopupUnavailable)?,
+                    content,
+                )
+            } else {
+                return Ok(self);
+            };
+        Ok(Self {
+            target,
+            content,
+            frame,
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+struct PopupBacking {
+    requested_move: Option<(f64, PhysicalPoint)>,
+    requested_size: Option<PhysicalSize<u32>>,
+    dpi_changed: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PopupBackingStep {
+    Move,
+    Resize,
+    Wait,
+    Ready,
+}
+
+impl PopupBacking {
+    fn is_transitioning(&self) -> bool {
+        self.requested_move.is_some()
+    }
+
+    fn prepare(
+        &mut self,
+        geometry: PopupGeometryCommit,
+        scale: f64,
+        size: PhysicalSize<u32>,
+        at_destination: bool,
+    ) -> PopupBackingStep {
+        let frame = geometry.frame;
+        // Win11 can apply a suggested rectangle after ScaleFactorChanged. Check the
+        // destination position again once the DPI and backing extent have settled.
+        if scale != geometry.target.dpi
+            || self.is_transitioning() && size == frame.size && !at_destination
+        {
+            self.requested_size = None;
+            let requested = (scale, frame.bounds.min());
+            if self.requested_move == Some(requested) {
+                return PopupBackingStep::Wait;
+            }
+            self.requested_move = Some(requested);
+            return PopupBackingStep::Move;
+        }
+        if size == frame.size {
+            self.requested_size = None;
+            PopupBackingStep::Ready
+        } else if self.requested_size == Some(frame.size) {
+            PopupBackingStep::Wait
+        } else {
+            self.requested_size = Some(frame.size);
+            PopupBackingStep::Resize
+        }
+    }
+
+    fn on_scale_changed(
+        &mut self,
+        geometry: PopupGeometryCommit,
+        scale: f64,
+    ) -> Option<PhysicalSize<u32>> {
+        self.dpi_changed = true;
+        self.requested_size = None;
+        (scale == geometry.target.dpi).then_some(geometry.frame.size)
     }
 }
 
@@ -172,10 +417,35 @@ pub(super) struct PopupWindow {
     policy: NativePopupPolicy,
     owner_surface: SurfaceId,
     hop: NativePopupHop,
-    target: Target,
-    frame: Frame,
+    geometry: PopupGeometryCommit,
+    pending_geometry: Option<PopupGeometryCommit>,
+    backing: PopupBacking,
+    content_invalidated: bool,
     focus_when_visible: bool,
-    pub(super) dpi_resize_pending: bool,
+}
+
+impl PopupWindow {
+    pub(super) fn coordinates(
+        &self,
+        native: SurfaceCoordinates,
+        preparing_frame: bool,
+    ) -> SurfaceCoordinates {
+        let geometry = if preparing_frame {
+            self.pending_geometry.unwrap_or(self.geometry)
+        } else {
+            self.geometry
+        };
+        SurfaceCoordinates::new(native.pixels, geometry.target.dpi, native.zoom())
+    }
+
+    pub(super) fn size_after_scale_change(&mut self, scale: f64) -> Option<PhysicalSize<u32>> {
+        self.backing
+            .on_scale_changed(self.pending_geometry.unwrap_or(self.geometry), scale)
+    }
+
+    pub(super) fn is_transitioning(&self) -> bool {
+        self.backing.is_transitioning()
+    }
 }
 
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
@@ -186,6 +456,62 @@ impl PopupWindow {
 }
 
 impl NativeWindow {
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub(super) fn publish_popup_geometry(&mut self, ui: &HostedSurface) {
+        let Some(popup) = &mut self.popup else { return };
+        let Some(mut geometry) = popup.pending_geometry.take() else {
+            return;
+        };
+        let transitioning = popup.backing.requested_move.take().is_some();
+        if !transitioning && geometry.frame.bounds.min() != popup.geometry.frame.bounds.min() {
+            self.window
+                .set_outer_position(desktop_position(geometry.frame.bounds));
+        }
+        geometry.content = PopupContentRevision::read(ui);
+        popup.geometry = geometry;
+        if transitioning {
+            set_popup_transition_visibility(self.window.as_ref(), true);
+        }
+    }
+
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub(super) fn popup_frame_is_current(&mut self, ui: &HostedSurface) -> bool {
+        let Some(popup) = &mut self.popup else {
+            return true;
+        };
+        let Some(geometry) = popup.pending_geometry else {
+            return false;
+        };
+        // Store writes from before-frame hooks enter the next mount publication. The
+        // current frame may still present while this surface's published layout is live.
+        popup.content_invalidated = !geometry.matches_content(ui);
+        let current = !popup.content_invalidated
+            && geometry.matches_backing(self.window.scale_factor(), self.window.surface_size());
+        if !current {
+            self.request_redraw();
+        }
+        current
+    }
+
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub(super) fn popup_layout_is_current(&mut self, ui: &HostedSurface) -> bool {
+        let Some(popup) = &mut self.popup else {
+            return true;
+        };
+        let Some(geometry) = popup.pending_geometry else {
+            return false;
+        };
+        // The pane solve can advance the layout revision while installing the prepared extent.
+        popup.content_invalidated =
+            !geometry.content.matches_root(ui) || !ui.tree.has_settled_surface_layout(ui.root);
+        let current = !popup.content_invalidated
+            && geometry.matches_backing(self.window.scale_factor(), self.window.surface_size());
+        if !current {
+            self.request_redraw();
+        }
+        current
+    }
+
     pub(super) fn activate_popup_owner(&mut self) {
         if let Some(popup) = &mut self.popup {
             // X11 acknowledges mapping after the first frame reveals the window.
@@ -235,11 +561,6 @@ fn matches_popup_surface(edge: PopupHopCredential, id: HostWindowId, ui: &Hosted
         && ui.tree.is_available(ui.root)
 }
 
-fn live_opener_bounds(ui: &HostedSurface, opener: OccupantId) -> Option<Rect> {
-    opener.is_live_in(&ui.tree).then_some(())?;
-    anchor_bounds(ui, opener.node)
-}
-
 pub(super) fn authorizes_popup_hop(
     hop: NativePopupHop,
     id: HostWindowId,
@@ -260,13 +581,37 @@ pub(super) fn popup_opener(
     tree.popup_opener_is_authorized(parent.root, occupant)
         .then_some(())?;
     anchor_bounds(parent, opener)?;
-    let opening = successors(Some(opener), |&node| tree.parent(node))
-        .find(|&node| node == parent.root || tree.layers().is_layer_root(node))
-        .and_then(|layer| tree.layer_open_generation(layer));
+    let opening = tree
+        .containing_opening(parent.root, opener)
+        .map(|opening| opening.generation());
     Some((occupant, opening))
 }
 
 impl super::HostSession {
+    fn popup_release_target(&self, source: HostWindowId, device: InputDeviceId) -> HostWindowId {
+        let Some((window, point)) = self
+            .windows
+            .get(&source)
+            .zip(self.drag.native.cursor(source, device).position)
+        else {
+            return source;
+        };
+        let Some(client) = client_bounds(window.window.as_ref()) else {
+            return source;
+        };
+        popup_release_hit(
+            source,
+            point,
+            client,
+            window.window.desktop_scale(),
+            self.windows.iter().filter_map(|(&id, window)| {
+                let popup = window.popup.as_ref()?;
+                (!popup.is_transitioning() && self.popup_route_is_live(id))
+                    .then(|| Some((id, client_bounds(window.window.as_ref())?)))?
+            }),
+        )
+    }
+
     fn popup_ancestors(&self, window: HostWindowId) -> impl Iterator<Item = HostWindowId> + '_ {
         successors(Some(window), |&window| {
             self.authorized_popup_owner(window)
@@ -389,7 +734,8 @@ impl InTreePopups {
             layer.hide_when_detached = true;
             layer.auto_focus = menu;
             layer.dismiss_on_escape = menu;
-            layer.dismiss_on_backdrop = menu;
+            layer.dismiss_on_backdrop = policy.outside_press().is_some();
+            layer.outside_press = policy.outside_press().unwrap_or_default();
             layer.dismiss_on_blur = menu;
             layer.prefer_anchor_focus_on_close = menu;
         });
@@ -510,6 +856,32 @@ impl<A: HostApp> Driver<A> {
         {
             return Err(HostError::PopupAlreadyOpen(request.surface));
         }
+        self.open_unpresented_popup(event_loop, request, policy)
+    }
+
+    fn open_unpresented_popup(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        request: NativePopup,
+        policy: NativePopupPolicy,
+    ) -> Result<(), HostError> {
+        let registered = self.session.surfaces.contains_key(&request.surface);
+        self.session
+            .restore_surface(&mut self.app, request.surface)?;
+        let result = self.present_admitted_popup(event_loop, request, policy);
+        if !registered && self.session.window_for_surface(request.surface).is_none() {
+            remove_surface(&mut self.app, &mut self.session.surfaces, request.surface);
+        }
+        result
+    }
+
+    fn present_admitted_popup(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        request: NativePopup,
+        policy: NativePopupPolicy,
+    ) -> Result<(), HostError> {
+        let host = &self.session;
         let owner = host
             .windows
             .get(&request.owner)
@@ -524,11 +896,7 @@ impl<A: HostApp> Driver<A> {
         if popup_opener(owner_ui, request.anchor).is_none() {
             return Err(HostError::PopupUnavailable);
         }
-        if host
-            .surfaces
-            .get(&owner_surface)
-            .is_some_and(|(ui, _)| owner.in_tree_popups.can_reopen(ui, request))
-        {
+        if owner.in_tree_popups.can_reopen(owner_ui, request) {
             return self.open_in_tree_popup(request, policy);
         }
         // Wayland reports an unavailable client origin for top-level windows.
@@ -558,6 +926,48 @@ impl<A: HostApp> Driver<A> {
         Ok(())
     }
 
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub(super) fn recover_popup_presentation(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        error: HostError,
+    ) -> Result<(), HostError> {
+        let Some(popup) = self
+            .session
+            .windows
+            .get(&id)
+            .and_then(|window| window.popup.as_ref())
+            .filter(|popup| !popup.hop.presentation.presented)
+        else {
+            return Err(error);
+        };
+        match PopupCreationError::from_window(error) {
+            PopupCreationError::Fatal(error) => Err(error),
+            PopupCreationError::Recoverable => {
+                let PopupWindow {
+                    request,
+                    policy,
+                    owner_surface,
+                    hop,
+                    ..
+                } = *popup;
+                let current = self
+                    .session
+                    .popup_parent(popup)
+                    .is_some_and(|owner| hop.opener_is_current(owner))
+                    && !self
+                        .session
+                        .modal_blocks_target(request.owner, Some(owner_surface));
+                self.retire_popup(event_loop, id, false);
+                if current {
+                    self.open_in_tree_popup(request, policy)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
     fn open_positioned_popup(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
@@ -565,7 +975,7 @@ impl<A: HostApp> Driver<A> {
         policy: NativePopupPolicy,
         owner_surface: SurfaceId,
         client: PhysicalRect,
-    ) -> Result<(), HostError> {
+    ) -> Result<(), PopupCreationError> {
         let host = &mut self.session;
         let owner = &host.windows[&request.owner];
         let owner_ui = &host
@@ -574,14 +984,8 @@ impl<A: HostApp> Driver<A> {
             .ok_or(HostError::PopupUnavailable)?
             .0;
         let opener = popup_opener(owner_ui, request.anchor).ok_or(HostError::PopupUnavailable)?;
-        let target = popup_target(
-            host,
-            owner,
-            client,
-            request,
-            live_opener_bounds(owner_ui, opener.0),
-        )
-        .ok_or(HostError::PopupUnavailable)?;
+        let target = popup_target(host, owner, client, request, owner_ui)
+            .ok_or(PopupCreationError::Recoverable)?;
         let zoom = owner.coordinates.zoom();
         let environment = owner.environment.clone();
         let mut options = owner.options;
@@ -593,44 +997,41 @@ impl<A: HostApp> Driver<A> {
         options.scale_snap = fret_core::UiScaleSnap::Continuous;
         #[cfg(target_os = "windows")]
         let owner_window = owner.window.clone();
-        let registered = host.surfaces.contains_key(&request.surface);
-        host.restore_surface(&mut self.app, request.surface)?;
         let (ui, _) = host
             .surfaces
             .get_mut(&request.surface)
-            .ok_or(HostError::PopupUnavailable)?;
-        let frame = request.measure(
-            ui,
-            &mut self.app,
-            target,
-            (&environment, zoom),
-            &mut host.text,
-        );
+            .ok_or(HostError::MissingSurface(request.surface))?;
+        let geometry = request
+            .measure(
+                ui,
+                &mut self.app,
+                target,
+                (&environment, zoom),
+                &mut host.text,
+            )
+            .map(|frame| PopupGeometryCommit {
+                target,
+                content: PopupContentRevision::read(ui),
+                frame,
+            })
+            .map_err(|error| match error {
+                HostError::PopupUnavailable => PopupCreationError::Recoverable,
+                error => PopupCreationError::Fatal(error),
+            })?;
         let id = HostWindowId(host.next_window);
         host.next_window += 1;
-        let result = frame.and_then(|frame| {
-            self.open_independent(
-                event_loop,
-                request.surface,
-                id,
-                popup_attributes(
-                    frame,
-                    #[cfg(target_os = "windows")]
-                    owner_window.as_ref(),
-                ),
-                options,
-            )?;
-            Ok(frame)
-        });
-        let frame = match result {
-            Ok(frame) => frame,
-            Err(error) => {
-                if !registered {
-                    remove_surface(&mut self.app, &mut self.session.surfaces, request.surface);
-                }
-                return Err(error);
-            }
-        };
+        self.open_independent(
+            event_loop,
+            request.surface,
+            id,
+            popup_attributes(
+                geometry.frame,
+                #[cfg(target_os = "windows")]
+                owner_window.as_ref(),
+            ),
+            options,
+        )
+        .map_err(PopupCreationError::from_window)?;
         let window = self
             .session
             .windows
@@ -647,10 +1048,11 @@ impl<A: HostApp> Driver<A> {
             policy,
             owner_surface,
             hop: NativePopupHop::new(id, ui, opener),
-            target,
-            frame,
+            geometry,
+            pending_geometry: None,
+            backing: PopupBacking::default(),
+            content_invalidated: false,
             focus_when_visible: false,
-            dpi_resize_pending: false,
         });
         self.popup_work_area_check
             .get_or_insert_with(|| Instant::now() + WORK_AREA_REFRESH);
@@ -710,6 +1112,7 @@ impl<A: HostApp> Driver<A> {
         else {
             return false;
         };
+        self.popup_outside_presses.cancel_window(id);
         self.drop_frame(event_loop, id);
         self.session.retire(event_loop, id);
         self.suspend(event_loop, popup.request.surface);
@@ -805,30 +1208,53 @@ impl<A: HostApp> Driver<A> {
         }) && self.close_popup_at(event_loop, id)
     }
 
-    pub(super) fn dismiss_popups_outside_press(
+    pub(super) fn route_popup_outside_press(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         hit: HostWindowId,
-    ) {
-        let mut dismiss: Vec<_> = self
+        contact: (InputDeviceId, PointerId),
+        phase: PointerPhase,
+    ) -> bool {
+        // A captured mouse release is delivered to the press window even after the
+        // cursor crosses a native popup. Use the position from the release event.
+        let hit = if let PointerPhase::Up(button) = phase
+            && contact.1 == PointerId::Mouse
+            && self.popup_outside_presses.tracks_release(contact.0, button)
+        {
+            self.session.popup_release_target(hit, contact.0)
+        } else {
+            hit
+        };
+        let outside = self
             .session
             .windows
             .iter()
             .filter_map(|(&id, window)| {
                 let popup = window.popup.as_ref()?;
-                (popup.policy == NativePopupPolicy::Menu
-                    && !window.retiring
+                let policy = popup.policy.outside_press()?;
+                (!window.retiring
+                    && self.session.popup_route_is_live(id)
+                    && self
+                        .session
+                        .popup_ancestors(hit)
+                        .any(|owner| owner == popup.request.owner)
                     && !self
                         .session
                         .popup_ancestors(hit)
                         .any(|ancestor| ancestor == id))
-                .then_some((id, popup.request.owner == hit))
+                .then_some((id, policy))
             })
-            .collect();
-        // Children have greater ids than their parents and retire first.
-        dismiss.sort_unstable_by_key(|&(id, _)| std::cmp::Reverse(id));
-        for (id, restore_focus) in dismiss {
-            self.retire_popup(event_loop, id, restore_focus);
+            .max_by_key(|&(id, _)| id);
+        match self
+            .popup_outside_presses
+            .route(hit, contact, phase, outside)
+        {
+            OutsidePressRoute::Pass => false,
+            OutsidePressRoute::Consume => true,
+            OutsidePressRoute::Dismiss(popup) => {
+                self.retire_popup(event_loop, popup, true);
+                true
+            }
         }
     }
 
@@ -940,7 +1366,7 @@ impl<A: HostApp> Driver<A> {
         placement_only: bool,
     ) -> bool {
         match self.position_popup(id, placement_only) {
-            Ok(()) => true,
+            Ok(ready) => ready,
             Err(HostError::PopupUnavailable) => {
                 self.close_popup_at(event_loop, id);
                 false
@@ -979,12 +1405,16 @@ impl<A: HostApp> Driver<A> {
         }
     }
 
-    fn position_popup(&mut self, id: HostWindowId, placement_only: bool) -> Result<(), HostError> {
+    fn position_popup(
+        &mut self,
+        id: HostWindowId,
+        placement_only: bool,
+    ) -> Result<bool, HostError> {
         let host = &mut self.session;
         let limit = host.max_surface_extent();
         let window = host.windows.get(&id).ok_or(HostError::PopupUnavailable)?;
         let Some(popup) = window.popup.as_ref() else {
-            return Ok(());
+            return Ok(true);
         };
         let owner_ui = host
             .popup_parent(popup)
@@ -1002,15 +1432,30 @@ impl<A: HostApp> Driver<A> {
         {
             return Err(HostError::PopupUnavailable);
         }
+        if owner
+            .popup
+            .as_ref()
+            .is_some_and(PopupWindow::is_transitioning)
+        {
+            return Ok(placement_only);
+        }
         let client = client_bounds(owner.window.as_ref()).ok_or(HostError::PopupUnavailable)?;
-        let target = popup_target(
-            host,
-            owner,
-            client,
-            popup.request,
-            live_opener_bounds(owner_ui, popup.hop.presentation.logical_opener),
-        )
-        .ok_or(HostError::PopupUnavailable)?;
+        let target = popup_target(host, owner, client, popup.request, owner_ui)
+            .ok_or(HostError::PopupUnavailable)?;
+        if placement_only {
+            // Only a redraw has published content and can prepare the new backing frame.
+            if target != popup.geometry.target
+                || popup.backing.dpi_changed
+                || popup.pending_geometry.is_some()
+                || popup.content_invalidated
+                || !popup.geometry.matches_content(ui)
+                || ui.store.has_pending_publication(&ui.tree)
+                || ui.tree.has_dirty_visuals()
+            {
+                window.request_redraw();
+            }
+            return Ok(true);
+        }
         let zoom = owner.coordinates.zoom();
         let window = host
             .windows
@@ -1022,67 +1467,140 @@ impl<A: HostApp> Driver<A> {
             .get_mut(&popup.request.surface)
             .ok_or(HostError::PopupUnavailable)?
             .0;
-        let target_unchanged = target.same_constraints(popup.target);
-        let frame = if target_unchanged && (placement_only || !ui.tree.has_dirty_visuals()) {
-            if target.anchor == popup.target.anchor {
-                popup.frame
-            } else {
-                let bounds = ui.tree.bounds(ui.root).ok_or(HostError::PopupUnavailable)?;
-                target
-                    .frame([bounds.width, bounds.height], popup.request.placement)
-                    .ok_or(HostError::PopupUnavailable)?
-            }
-        } else if placement_only {
-            window.extracted = None;
-            window.request_redraw();
-            return Ok(());
-        } else {
-            let mut input = popup.request.frame_input(ui.root, target, 0.0);
-            input.viewport.root_font_size = window.frame_input(ui, 0.0).viewport.root_font_size;
-            popup
-                .request
-                .measure_published(ui, &mut self.app, target, input, &mut host.text)?
-        };
+        let previous = popup.pending_geometry.unwrap_or(popup.geometry);
+        let invalidated = popup.backing.dpi_changed
+            || popup.content_invalidated
+            || !ui.tree.has_settled_surface_layout(ui.root)
+            || popup.pending_geometry.is_none() && ui.tree.has_dirty_visuals();
+        let geometry = previous.update(
+            target,
+            PopupContentRevision::read(ui),
+            invalidated,
+            popup.request.placement,
+            || {
+                let mut input = popup.request.frame_input(ui.root, target, 0.0);
+                input.viewport.root_font_size = window.frame_input(ui, 0.0).viewport.root_font_size;
+                let frame = popup.request.measure_published(
+                    ui,
+                    &mut self.app,
+                    target,
+                    input,
+                    &mut host.text,
+                )?;
+                Ok((frame, PopupContentRevision::read(ui)))
+            },
+        )?;
         if window.coordinates.zoom() != zoom {
             window.coordinates.set_zoom(zoom);
             window.extracted = None;
         }
-        if !target_unchanged {
+        let frame = geometry.frame;
+        let size = window.window.surface_size();
+        if !target.same_constraints(popup.geometry.target)
+            || frame.needs_resize(
+                popup.geometry.frame,
+                popup.backing.dpi_changed.then_some(size),
+            )
+            || popup.is_transitioning()
+        {
             window.extracted = None;
         }
-        if frame.bounds.min() != popup.frame.bounds.min() {
-            window
-                .window
-                .set_outer_position(desktop_position(frame.bounds));
-        }
-        let size_after_dpi = popup
-            .dpi_resize_pending
-            .then(|| window.window.surface_size());
-        if frame.needs_resize(popup.frame, size_after_dpi)
-            && let Some(size) = window
-                .window
-                .request_surface_size(desktop_size(frame.bounds))
-        {
-            window.resize(size, limit);
-        }
         let popup = window.popup.as_mut().ok_or(HostError::PopupUnavailable)?;
-        popup.target = target;
-        popup.frame = frame;
-        popup.dpi_resize_pending = false;
-        Ok(())
+        popup.pending_geometry = Some(geometry);
+        popup.content_invalidated = false;
+        popup.backing.dpi_changed = false;
+        let scale = window.window.scale_factor();
+        let position = desktop_position(frame.bounds);
+        let transitioning = popup.is_transitioning();
+        let at_destination = transitioning
+            && scale == target.dpi
+            && size == frame.size
+            && window
+                .window
+                .outer_position()
+                .is_ok_and(|actual| actual == position.to_physical::<i32>(scale));
+        match popup.backing.prepare(geometry, scale, size, at_destination) {
+            PopupBackingStep::Move => {
+                if !transitioning {
+                    set_popup_transition_visibility(window.window.as_ref(), false);
+                }
+                window.window.set_outer_position(position);
+                window.request_redraw();
+            }
+            PopupBackingStep::Resize => {
+                if window
+                    .window
+                    .request_surface_size(frame.size.into())
+                    .is_some_and(|size| size != frame.size)
+                {
+                    return Err(HostError::PopupUnavailable);
+                }
+                window.request_redraw();
+            }
+            PopupBackingStep::Wait => {}
+            PopupBackingStep::Ready => {
+                window.confirm_popup_size(size, limit);
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+enum PopupCreationError {
+    Recoverable,
+    Fatal(HostError),
+}
+
+impl From<HostError> for PopupCreationError {
+    fn from(error: HostError) -> Self {
+        Self::Fatal(error)
+    }
+}
+
+impl PopupCreationError {
+    fn from_window(error: HostError) -> Self {
+        match error {
+            HostError::Window(CreateWindowError::PopupNotSupported | CreateWindowError::Os(_))
+            | HostError::WindowHandle(_)
+            | HostError::Gpu(_) => Self::Recoverable,
+            #[cfg(feature = "backend-cpu")]
+            HostError::Cpu(crate::CpuPresentError::Platform(_)) => Self::Recoverable,
+            error => Self::Fatal(error),
+        }
     }
 }
 
 fn present_popup<T, C>(
     owner: &mut T,
     origin: Option<C>,
-    native: impl FnOnce(&mut T, C) -> Result<(), HostError>,
+    native: impl FnOnce(&mut T, C) -> Result<(), PopupCreationError>,
     in_tree: impl FnOnce(&mut T) -> Result<(), HostError>,
 ) -> Result<(), HostError> {
-    match origin {
-        Some(origin) => native(owner, origin),
-        None => in_tree(owner),
+    match origin.map(|origin| native(owner, origin)) {
+        Some(Ok(())) => Ok(()),
+        Some(Err(PopupCreationError::Fatal(error))) => Err(error),
+        None | Some(Err(PopupCreationError::Recoverable)) => in_tree(owner),
     }
+}
+
+fn popup_release_hit(
+    source: HostWindowId,
+    position: PhysicalPosition<f64>,
+    client: PhysicalRect,
+    backing: f64,
+    popups: impl Iterator<Item = (HostWindowId, PhysicalRect)>,
+) -> HostWindowId {
+    let Ok(point) = PhysicalPoint::new(
+        client.x() + position.x / backing,
+        client.y() + position.y / backing,
+    ) else {
+        return source;
+    };
+    popups
+        .filter_map(|(id, bounds)| bounds.contains(point).then_some(id))
+        .max()
+        .unwrap_or(source)
 }
 
 fn sync_in_tree_popups(
@@ -1134,9 +1652,9 @@ fn popup_target(
     owner: &NativeWindow,
     client: PhysicalRect,
     request: NativePopup,
-    anchor: Option<Rect>,
+    ui: &HostedSurface,
 ) -> Option<Target> {
-    let mut anchor = anchor?;
+    let mut anchor = anchor_bounds(ui, request.anchor)?;
     if let Some(pane) = owner.pane_placement {
         anchor = anchor.translated([pane.layout_bounds.x, pane.layout_bounds.y]);
         anchor = anchor.intersection(pane.clip)?;
@@ -1148,7 +1666,7 @@ fn popup_target(
         owner.window.desktop_scale(),
     );
     let monitors = monitors(host, owner.window.as_ref());
-    select_target(
+    let mut target = select_target(
         anchor,
         client,
         &monitors,
@@ -1164,7 +1682,9 @@ fn popup_target(
             #[cfg(not(target_os = "linux"))]
             None
         },
-    )
+    )?;
+    target.rtl = ui.tree.resolved_layout_direction(request.anchor).is_rtl();
+    Some(target)
 }
 
 fn desktop_anchor(
@@ -1231,6 +1751,8 @@ fn select_target(
         area,
         scale: (unit_scale * zoom) as f32,
         backing,
+        dpi: monitor.scale_factor.get(),
+        rtl: false,
     })
 }
 
@@ -1246,19 +1768,12 @@ fn desktop_rect(bounds: PhysicalRect) -> Rect {
 fn anchor_bounds(ui: &HostedSurface, anchor: NodeId) -> Option<Rect> {
     let flags = SemanticsFlags::HIDDEN | SemanticsFlags::DISABLED;
     let tree = &ui.tree;
-    let routed_root = successors(Some(anchor), |&node| tree.parent(node))
-        .find(|&node| node == ui.root || tree.layers().is_layer_root(node))?;
-    (routed_root == ui.root
-        || tree.layer_surface(routed_root) == Some(ui.root)
-            && tree.layer_open_generation(routed_root).is_some())
-    .then_some(())?;
-    if !tree.is_available(anchor)
-        || tree.semantic_flags(ui.root).intersects(flags)
+    if tree.semantic_flags(ui.root).intersects(flags)
         || tree.semantic_flags(anchor).intersects(flags)
     {
         return None;
     }
-    tree.visual_bounds(anchor)
+    tree.overlay_anchor_bounds(ui.root, anchor)
 }
 
 fn popup_attributes(

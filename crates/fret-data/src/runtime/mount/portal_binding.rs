@@ -5,14 +5,14 @@ use std::{collections::BTreeSet, sync::Arc};
 use fret_core::{
     NodeId, PseudoState, SeatStamp, UiTree,
     behaviors::{
-        BehindPolicy, FallbackStrategy, FloatingSpec, Layer, LayerKind, OffscreenPolicy,
-        OpenPresentation, OpeningId, PlacementPipeline, PlacementStep, PlacementTarget, PortalClip,
-        PortalModal, PortalSpec, PresentationSource, PresentationUpdate,
+        BehindPolicy, CollisionPolicy, FloatingSpec, Layer, LayerKind, MeasurementPolicy,
+        OffscreenPolicy, OpenPresentation, OpeningId, PlacementPipeline, PlacementPolicy,
+        PlacementTarget, PortalClip, PortalModal, PortalSpec, PresentationSource,
+        PresentationUpdate, ReferenceVisibilityPolicy,
     },
     layout::AnchorPlacement,
 };
 use fret_loader::blake3_64;
-use smallvec::SmallVec;
 
 use super::{
     BundleError, DataStore, MountedBundle, mount_error, overlay, rom, sandbox_interaction_error,
@@ -164,7 +164,14 @@ impl MountedBundle {
             let stamp = self.live_portal_seat_stamp(tree, index);
             let targets = self.portal_targets(index, tree, store)?;
             let policy = match stamp {
-                Some(stamp) => self.resolve_portal_spec(index, targets, stamp, tree, store)?,
+                Some(stamp) => self.resolve_portal_spec(
+                    index,
+                    targets,
+                    stamp,
+                    controller.is_some(),
+                    tree,
+                    store,
+                )?,
                 None => None,
             };
             tree.publish_declarative_portal(self.root, id, controller.is_some(), policy.clone());
@@ -459,6 +466,7 @@ impl MountedBundle {
         index: usize,
         targets: PortalTargets,
         stamp: SeatStamp,
+        controlled: bool,
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Result<Option<PortalSpec>, BundleError> {
@@ -504,15 +512,25 @@ impl MountedBundle {
                 self.directive(node, index, key, tree, store)
                     .map(|(_, hash)| hash)
             };
-            let placement = anchor_placement(option("@anchor_to:placement"));
-            let pipeline = collision_pipeline(option("@anchor_to:collision"))?
-                .with_anchor_projection(
+            let mut policy = PlacementPolicy {
+                placement: option("@anchor_to:placement").and_then(anchor_placement),
+                pipeline: PlacementPipeline::default().with_anchor_projection(
                     behind_policy(option("@anchor_to:behind")),
                     offscreen_policy(option("@anchor_to:offscreen")),
-                );
+                ),
+            };
+            if let Some(collision) = option("@anchor_to:collision") {
+                policy = policy.with_collision(collision_policy(collision));
+            }
             Some(FloatingSpec {
-                pipeline,
-                ..FloatingSpec::new(PlacementTarget::Anchor(anchor.node), placement)
+                target: PlacementTarget::Anchor(anchor.node),
+                policy,
+                measurement: if controlled {
+                    MeasurementPolicy::FitAvailable
+                } else {
+                    MeasurementPolicy::SinglePass
+                },
+                reference_visibility: (!controlled).then_some(ReferenceVisibilityPolicy::Suspend),
             })
         } else {
             None
@@ -649,7 +667,7 @@ fn layer_kind(hash: u64) -> LayerKind {
     }
 }
 
-fn anchor_placement(hash: Option<u64>) -> AnchorPlacement {
+fn anchor_placement(hash: u64) -> Option<AnchorPlacement> {
     const PLACEMENTS: [(&[u8], AnchorPlacement); 16] = [
         (b"top_start", AnchorPlacement::TopStart),
         (b"top", AnchorPlacement::Top),
@@ -670,28 +688,16 @@ fn anchor_placement(hash: Option<u64>) -> AnchorPlacement {
     ];
     PLACEMENTS
         .into_iter()
-        .find_map(|(name, placement)| (hash == Some(blake3_64(name))).then_some(placement))
-        .unwrap_or(AnchorPlacement::BottomStart)
+        .find_map(|(name, placement)| (hash == blake3_64(name)).then_some(placement))
 }
 
-fn collision_pipeline(collision: Option<u64>) -> Result<PlacementPipeline, BundleError> {
-    let mut steps = SmallVec::<[PlacementStep; 2]>::new();
-    let both = collision == Some(blake3_64(b"flip_shift"));
-    if both || collision == Some(blake3_64(b"flip")) {
-        steps.push(PlacementStep::Flip {
-            cross_axis: false,
-            fallback: FallbackStrategy::OppositeOnly,
-        });
+fn collision_policy(collision: u64) -> CollisionPolicy {
+    match collision {
+        hash if hash == blake3_64(b"flip_shift") => CollisionPolicy::FlipShift,
+        hash if hash == blake3_64(b"flip") => CollisionPolicy::Flip,
+        hash if hash == blake3_64(b"shift") => CollisionPolicy::Shift,
+        _ => CollisionPolicy::None,
     }
-    if both || collision == Some(blake3_64(b"shift")) {
-        steps.push(PlacementStep::Shift {
-            padding: 0.0,
-            along_edge: true,
-            normal_to_edge: true,
-            limit_to_anchor: false,
-        });
-    }
-    PlacementPipeline::try_from_steps(&steps).map_err(|_| rom::INVALID.into())
 }
 
 fn behind_policy(behind: Option<u64>) -> BehindPolicy {

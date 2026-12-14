@@ -8,6 +8,7 @@ pub use opening::{
 };
 pub use portal::{
     DomainHit, DomainHitRegistration, PortalClip, PortalHost, PortalModal, PortalSpec,
+    PresentationClip,
 };
 
 use crate::EventKind;
@@ -20,7 +21,10 @@ use smallvec::SmallVec;
 use super::focus::FocusAddress;
 use super::placement::PlacementMeasurement;
 use super::scope::{ScopeExtent, ScopeKind};
-use super::{FocusCause, Placement, PlacementSize, PlacementStatus, PlacementTarget};
+use super::{
+    FocusCause, Placement, PlacementSize, PlacementStatus, PlacementTarget,
+    ReferenceVisibilityPolicy,
+};
 use crate::{
     AttrChannel, ChangeSource, CommandContext, CommitPolicy, CueTrigger, DirtyFlags, EditMode,
     EditPhase, NodeId, OccupantId, OverlayHostScope, PseudoState, SeatId, SeatStamp, TreeError,
@@ -281,6 +285,20 @@ enum ExitPresentation {
 }
 
 impl Layer {
+    fn reference_visibility(
+        self,
+        floating: Option<FloatingSpec>,
+        portal: bool,
+    ) -> ReferenceVisibilityPolicy {
+        if let Some(policy) = floating.and_then(|spec| spec.reference_visibility) {
+            policy
+        } else if self.hide_when_detached && (!portal || self.kind != LayerKind::Modal) {
+            ReferenceVisibilityPolicy::Retire
+        } else {
+            ReferenceVisibilityPolicy::Keep
+        }
+    }
+
     /// Creates a layer with kind-specific input occlusion and opt-in dismissal and placement.
     pub fn new(root: NodeId, kind: LayerKind) -> Self {
         Self {
@@ -387,6 +405,13 @@ impl Layer {
             Some(PlacementTarget::Anchor(anchor)) => Some(anchor),
             _ => self.anchor,
         }
+    }
+}
+
+impl OutsidePressPolicy {
+    /// Returns whether this pointer dismisses on down or waits for an outside release.
+    pub fn dismisses_on_down(self, pointer: crate::PointerId) -> bool {
+        self == Self::Sloppy || matches!(pointer, crate::PointerId::Touch(_))
     }
 }
 
@@ -1737,6 +1762,16 @@ impl UiTree {
         self.visible_anchor_bounds(surface, anchor)
     }
 
+    pub(crate) fn layer_reference_visibility(&self, root: NodeId) -> ReferenceVisibilityPolicy {
+        self.layers
+            .open_layer(root)
+            .map_or(ReferenceVisibilityPolicy::Keep, |entry| {
+                entry
+                    .layer
+                    .reference_visibility(entry.floating, self.layers.portals.contains_key(&root))
+            })
+    }
+
     /// Resolves a pending request. Rejection leaves edits, focus, and open state untouched.
     #[must_use]
     pub fn resolve_dismiss_attempt(&mut self, attempt: DismissAttempt, accept: bool) -> bool {
@@ -2027,7 +2062,9 @@ impl UiTree {
             .iter()
             .filter(|entry| {
                 check_world_host
-                    || changed_subtree.is_some() && entry.layer.hide_when_detached
+                    || changed_subtree.is_some()
+                        && self.layer_reference_visibility(entry.layer.root)
+                            == ReferenceVisibilityPolicy::Retire
                     || self.layers.portals.contains_key(&entry.layer.root)
             })
             .filter(|entry| includes(self, entry.surface))
@@ -2052,9 +2089,7 @@ impl UiTree {
     fn layer_anchor_detached(&self, entry: &OpenLayer, check_visibility: bool) -> bool {
         let layer = entry.layer;
         let surface = entry.surface;
-        if !layer.hide_when_detached
-            || layer.kind == LayerKind::Modal && self.portal_parent(layer.root).is_some()
-        {
+        if self.layer_reference_visibility(layer.root) != ReferenceVisibilityPolicy::Retire {
             return false;
         }
         let dependencies = self.layers.entry_dependencies(entry, None);
@@ -2094,7 +2129,9 @@ impl UiTree {
         let Some(entry) = self.layers.open_layer(root) else {
             return false;
         };
-        if !entry.layer.hide_when_detached || self.layer_is_retiring(root) {
+        if self.layer_reference_visibility(root) != ReferenceVisibilityPolicy::Retire
+            || self.layer_is_retiring(root)
+        {
             return false;
         }
         // Before the first layout, hover has no new anchor geometry to test.

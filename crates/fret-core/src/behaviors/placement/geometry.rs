@@ -121,14 +121,33 @@ pub struct FitPlan {
     available_size: [f32; 2],
     constraints: PlacementConstraints,
     fit_status: FitStatus,
-    clipping: ReferenceClipping,
+    clipping: ReferenceClip,
     computed_viewport: bool,
 }
 
-#[derive(Debug, Default, Clone, Copy)]
-pub(super) struct ReferenceClipping {
-    pub(super) empty: bool,
-    pub(super) hidden: bool,
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReferenceClip {
+    #[default]
+    Inferred,
+    Visible,
+    Hidden,
+    Empty,
+}
+
+impl ReferenceClip {
+    pub(super) fn resolved(input: &GeometryInput) -> Self {
+        if input.reference_clip.is_none() {
+            Self::Empty
+        } else if input.visible_reference.is_none() {
+            Self::Hidden
+        } else {
+            Self::Visible
+        }
+    }
+
+    pub(super) fn hides_reference(self) -> bool {
+        matches!(self, Self::Hidden | Self::Empty)
+    }
 }
 
 impl FitPlan {
@@ -205,13 +224,13 @@ impl FloatingEngine {
 
     /// Selects an attachment with the natural size and returns local measurement constraints.
     pub fn resolve(input: GeometryInput, pipeline: &PlacementPipeline) -> FitPlan {
-        Self::resolve_with_clipping(input, pipeline, ReferenceClipping::default())
+        Self::resolve_with_clipping(input, pipeline, ReferenceClip::Inferred)
     }
 
     pub(super) fn resolve_with_clipping(
         mut input: GeometryInput,
         pipeline: &PlacementPipeline,
-        clipping: ReferenceClipping,
+        clipping: ReferenceClip,
     ) -> FitPlan {
         input.viewport = clean_rect(input.viewport);
         input.target = clean_target(input.target);
@@ -238,18 +257,14 @@ impl FloatingEngine {
         let [inline, block] = pipeline.reference_offset;
         let offset = [if input.rtl { -inline } else { inline }, block];
         let visible = raw.and_then(|raw| {
-            if clipping.empty || clipping.hidden {
+            if clipping.hides_reference() {
                 return None;
             }
             input.visible_reference.map(clean_rect).or_else(|| {
                 if legacy {
                     None
                 } else {
-                    let visible = overlap(raw, input.viewport)?;
-                    match input.reference_clip {
-                        Some(clip) => overlap(visible, clean_rect(clip)),
-                        None => Some(visible),
-                    }
+                    overlap(raw, reference_clip(&input))
                 }
             })
         });
@@ -469,12 +484,11 @@ impl FitPlan {
         let visibility = if pipeline.stages.contains(Stage::HIDE) {
             let clip = reference_clip(input);
             PlacementVisibility {
-                reference_hidden: self.clipping.empty
-                    || self.clipping.hidden
+                reference_hidden: self.clipping.hides_reference()
                     || input
                         .reference
                         .is_none_or(|reference| overlap(reference, clip).is_none()),
-                escaped: self.clipping.empty
+                escaped: self.clipping == ReferenceClip::Empty
                     || quad.map_or_else(
                         || overlap(bounds, clip).is_none(),
                         |quad| !quad.intersects(clip, local),
@@ -790,7 +804,7 @@ fn flip(
         let wanted = position(candidate, rtl, reference, sample.size, pipeline);
         sample.overflow(wanted, view, axes)
     };
-    if pipeline.stages.contains(Stage::LEGACY) {
+    if !pipeline.stages.contains(Stage::FLIP) {
         let axes = std::array::from_fn(|axis| axis == main);
         return if pipeline
             .legacy
@@ -801,9 +815,6 @@ fn flip(
         } else {
             preferred
         };
-    }
-    if !pipeline.stages.contains(Stage::FLIP) {
-        return preferred;
     }
     let candidate_score = |candidate: AnchorPlacement| {
         let main = candidate.resolve_side_align(rtl).0.axis();
@@ -865,8 +876,15 @@ fn legacy_cross_flip(
     }
 }
 
+fn legacy_shift(pipeline: &PlacementPipeline) -> bool {
+    pipeline.stages.contains(Stage::LEGACY)
+        && !pipeline
+            .stages
+            .intersects(Stage::SHIFT | Stage::COLLISION_OVERRIDE)
+}
+
 fn shifts(pipeline: &PlacementPipeline, side: PlacementSide, target: PlacementTarget) -> [bool; 2] {
-    if pipeline.stages.contains(Stage::LEGACY) {
+    if legacy_shift(pipeline) {
         if is_viewport_target(target) {
             [true; 2]
         } else {
@@ -933,7 +951,7 @@ fn available_space(
     let cross = 1 - main;
     let axes = rect_axes(reference);
     let shift = shifts(pipeline, side, input.target);
-    let boundary = if pipeline.stages.contains(Stage::LEGACY) {
+    let boundary = if legacy_shift(pipeline) {
         view
     } else {
         rect_axes(shift_view(view, pipeline))
@@ -976,38 +994,36 @@ fn available_space(
     };
     let mut available = view.map(|axis| axis[1]);
     available[main] = saturated(main_extent).clamp(0.0, span);
-    if !pipeline.stages.contains(Stage::LEGACY) {
-        let [start, span] = if shift[cross] {
-            boundary[cross]
+    let [start, span] = if shift[cross] {
+        boundary[cross]
+    } else {
+        view[cross]
+    };
+    let [anchor_start, anchor_span] = axes[cross];
+    let fraction = align.fraction();
+    let attachment =
+        anchor_start + anchor_span * fraction + cross_offset(side, input.rtl, pipeline);
+    let tether_reaches_boundary =
+        anchor_start <= start + span && anchor_start + anchor_span >= start;
+    available[cross] = if shift[cross]
+        && (!pipeline.stages.contains(Stage::LIMIT_TO_ANCHOR) || tether_reaches_boundary)
+    {
+        span
+    } else if attachment < start || attachment > start + span {
+        0.0
+    } else {
+        let before = if fraction > 0.0 {
+            (attachment - start) / fraction
         } else {
-            view[cross]
-        };
-        let [anchor_start, anchor_span] = axes[cross];
-        let fraction = align.fraction();
-        let attachment =
-            anchor_start + anchor_span * fraction + cross_offset(side, input.rtl, pipeline);
-        let tether_reaches_boundary =
-            anchor_start <= start + span && anchor_start + anchor_span >= start;
-        available[cross] = if shift[cross]
-            && (!pipeline.stages.contains(Stage::LIMIT_TO_ANCHOR) || tether_reaches_boundary)
-        {
             span
-        } else if attachment < start || attachment > start + span {
-            0.0
-        } else {
-            let before = if fraction > 0.0 {
-                (attachment - start) / fraction
-            } else {
-                span
-            };
-            let after = if fraction < 1.0 {
-                (start + span - attachment) / (1.0 - fraction)
-            } else {
-                span
-            };
-            saturated(before.min(after)).clamp(0.0, span)
         };
-    }
+        let after = if fraction < 1.0 {
+            (start + span - attachment) / (1.0 - fraction)
+        } else {
+            span
+        };
+        saturated(before.min(after)).clamp(0.0, span)
+    };
     available
 }
 
