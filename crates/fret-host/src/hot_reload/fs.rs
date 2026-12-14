@@ -966,5 +966,5 @@ impl AssetProvider for FsAssetProvider {
 }
 
 #[cfg(test)]
-#[path = "../../tests/support/reload_fs.rs"]
+#[path = "test_support/reload_fs.rs"]
 mod tests;

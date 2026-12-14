@@ -202,9 +202,8 @@ mod system {
         #[test]
         fn admitted_faces_shape_primary_and_han_from_supplied_bytes() {
             let latin = ttf_noto_sans::REGULAR;
-            let existing =
-                include_bytes!("../../../../registries/fret-ui-app/fonts/InterVariable.ttf");
-            let han = include_bytes!("../../../fret-wgpu/tests/fixtures/atlas_cjk.otf");
+            let existing = font_test_data::TINOS_SUBSET;
+            let han = font_test_data::AHEM;
             let catalog = Catalog::builder()
                 .with_source(latin.to_vec())
                 .with_source(han.to_vec())
@@ -328,7 +327,7 @@ mod system {
                 fonts.family(family)
             });
             // A font registered by the application can also cover Han in the shared stack.
-            let han = include_bytes!("../../../fret-wgpu/tests/fixtures/atlas_cjk.otf");
+            let han = font_test_data::AHEM;
             assert_eq!(cache.register_font_bytes(han), 1);
 
             let rich = Arc::new(RichText {

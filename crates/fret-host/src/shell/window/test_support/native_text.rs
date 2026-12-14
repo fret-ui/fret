@@ -590,6 +590,110 @@ fn native_ime_restores_the_same_candidate_area_after_refocus() {
 
 #[cfg(feature = "backend-cpu")]
 impl crate::session::driver::Driver<()> {
+    pub(in crate::session) fn native_delete_surrounding_publishes_pending_changes(
+        events: &dyn winit::event_loop::ActiveEventLoop,
+        proxy: &crate::session::HostEventProxy,
+    ) {
+        use super::{ImeEventState, ImePlatformState, SurroundingSnapshot};
+        use crate::HostWindowId;
+        use crate::session::{HostApp, UiSurfaceRuntime, driver::Driver};
+        use fret_core::{ChangeSource, EditMode, EditPhase};
+        use winit::event::WindowEvent;
+
+        #[derive(Default)]
+        struct App {
+            replacement: Option<fret_core::NodeId>,
+            previous: Option<String>,
+        }
+
+        impl HostApp for App {
+            fn flush_surface_mounts(
+                &mut self,
+                _: SurfaceId,
+                runtime: &mut UiSurfaceRuntime<'_>,
+            ) -> Result<(), fret_data::BlueprintError> {
+                if let Some(node) = self.replacement.take() {
+                    let frame = &mut runtime.frame;
+                    self.previous = Some(frame.tree.text_edit(node).unwrap().draft().into());
+                    frame
+                        .tree
+                        .set_text_authoritative(node, "gamma delta")
+                        .unwrap();
+                }
+                Ok(())
+            }
+        }
+
+        let id = HostWindowId::PRIMARY;
+        let surface = SurfaceId::ROOT;
+        let (mut ui, _) = editor();
+        let node = ui.root;
+        let path = ui.store.path("document.revision");
+        assert!(ui.store.set(path, 0.into()));
+        let mut session = Driver::<App>::native_test_session(ui);
+        assert!(
+            session
+                .text_cache_mut()
+                .register_font_bytes(ttf_noto_sans::REGULAR)
+                > 0
+        );
+        let mut driver = Driver::open_native_test_window(session, App::default(), events, proxy);
+        driver.native_test_event(events, id, WindowEvent::RedrawRequested);
+        driver.native_test_event(events, id, WindowEvent::Focused(true));
+
+        let advertise = |driver: &mut Driver<App>| {
+            let ui = &mut driver.session.surfaces.get_mut(&surface).unwrap().0;
+            assert!(ui.tree.set_text_selection_utf16(node, [5; 2]));
+            let cache = &mut driver.session.windows.get_mut(&id).unwrap().ime;
+            // Model a compositor that accepted the surrounding text update.
+            cache.target = Some(ImeTarget::current(surface, ui).unwrap());
+            cache.platform = ImePlatformState::Enabled;
+            cache.events = ImeEventState::Active;
+            let stamp = cache.stamp(surface, ui).unwrap();
+            cache.surrounding = Some(SurroundingSnapshot::new(stamp, ui).unwrap());
+        };
+        advertise(&mut driver);
+        let ui = &mut driver.session.surfaces.get_mut(&surface).unwrap().0;
+        ui.tree.emit_path_edit(
+            node,
+            path,
+            EditMode::Absolute(1.into()),
+            EditPhase::Commit,
+            ChangeSource::Programmatic,
+        );
+        assert!(ui.store.has_pending_publication(&ui.tree));
+        driver.app.replacement = Some(node);
+        let delete = || {
+            WindowEvent::Ime(Ime::DeleteSurrounding {
+                before_bytes: 1,
+                after_bytes: 0,
+            })
+        };
+        driver.native_test_event(events, id, delete());
+        assert_eq!(driver.app.previous.as_deref(), Some("alpha beta"));
+        assert_eq!(
+            driver.session.surfaces[&surface]
+                .0
+                .tree
+                .text_edit(node)
+                .unwrap()
+                .draft(),
+            "gamma delta"
+        );
+
+        advertise(&mut driver);
+        driver.native_test_event(events, id, delete());
+        assert_eq!(
+            driver.session.surfaces[&surface]
+                .0
+                .tree
+                .text_edit(node)
+                .unwrap()
+                .draft(),
+            "gamm delta"
+        );
+    }
+
     pub(in crate::session) fn native_dock_ime(
         events: &dyn winit::event_loop::ActiveEventLoop,
         proxy: &crate::session::HostEventProxy,
@@ -664,11 +768,7 @@ impl crate::session::driver::Driver<()> {
         };
         let text = session.text_cache_mut();
         assert!(text.register_font_bytes(ttf_noto_sans::REGULAR) > 0);
-        assert!(
-            text.register_font_bytes(include_bytes!(
-                "../../../fret-wgpu/tests/fixtures/atlas_cjk.otf"
-            )) > 0
-        );
+        assert!(text.register_font_bytes(font_test_data::AHEM) > 0);
         assert!(session.add_tab(OTHER, editor().0, KeepLifecycle::Keep));
         session
             .set_dockspace(DockLayout::single(DockNode::tabs([

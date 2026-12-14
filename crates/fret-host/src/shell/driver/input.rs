@@ -11,7 +11,7 @@ use fret_core::input::{
 use fret_core::text::TextLayoutCache;
 use fret_core::{
     CursorIcon, DropDestination, FrameStage, InputEvent, InputOrigin, InputResponse, InputSample,
-    Modifiers, NodeId, OccupantId, PointerButton, PointerId, UiTree,
+    Modifiers, NodeId, OccupantId, PointerButton, PointerId, SeatStamp, UiTree,
 };
 use fret_dockspace::{
     DockInputOutcome, DockPointerButton, PaneCapture, PanePlacement, PointerClearance,
@@ -29,8 +29,9 @@ use winit::window::WindowId;
 use super::super::docking::{DOCK_SURFACE, DockContact, DockContainer, dock_metrics};
 use super::super::input::{
     MOMENTUM_HANDOFF_WINDOW, NativeScroll, PhysicalPress, ScrollMotion,
-    cancel_intercepted_key_chord, dispatch_surface_input, intercept_skips_input,
-    native_ime_consumes_terminating_key, native_ime_process_key, prepare_native_input,
+    cancel_intercepted_key_chord, cancel_intercepted_key_release, dispatch_surface_input,
+    intercept_skips_input, native_ime_consumes_terminating_key, native_ime_process_key,
+    prepare_native_input,
 };
 use super::super::key::input_modifiers;
 use super::super::window::{
@@ -38,7 +39,6 @@ use super::super::window::{
     PointerCaptureFallback, TouchSample, live_window, platform_device,
 };
 use super::super::{HostApp, HostEnvironment, HostError, HostedSurface, LockOwner, NativeKey};
-use super::drag::MOUSE_CANCEL;
 use super::{Driver, drain_actions};
 use crate::driver_core::MouseMotion;
 #[cfg(test)]
@@ -48,7 +48,7 @@ use crate::session::SurfaceCoordinates;
 use crate::{HostWindowId, SurfaceId};
 
 #[cfg(test)]
-#[path = "../../../tests/support/native_dock_input.rs"]
+#[path = "test_support/native_dock_input.rs"]
 mod dock_input_tests;
 
 fn modal_cleanup(event: &mut InputEvent) -> bool {
@@ -56,7 +56,8 @@ fn modal_cleanup(event: &mut InputEvent) -> bool {
         InputEvent::WindowFocus(_)
         | InputEvent::PointerCancel { .. }
         | InputEvent::PointerLeave { .. }
-        | InputEvent::ExternalFileLeave => true,
+        | InputEvent::ExternalFileLeave
+        | InputEvent::KeyUp { .. } => true,
         InputEvent::ImePreedit { text, .. } if text.is_empty() => true,
         InputEvent::TrackpadScroll { phase, delta, .. }
             if matches!(phase, ScrollPhase::Ended | ScrollPhase::Cancelled) =>
@@ -401,7 +402,11 @@ impl FileDropTarget {
         })
     }
 
-    fn is_current_in(&self, ui: &mut HostedSurface) -> bool {
+    pub(in crate::session) fn surface(&self) -> SurfaceId {
+        self.hit.surface
+    }
+
+    pub(in crate::session) fn is_live_in(&self, ui: &HostedSurface) -> bool {
         let node = self.occupant.node;
         ui.root == self.root.node
             && self.root.is_live_in(&ui.tree)
@@ -409,7 +414,10 @@ impl FileDropTarget {
             && self.destination.is_valid_in(&ui.tree)
             && self.opening == Self::opening(ui, node)
             && self.bounds == ui.tree.visual_bounds(node)
-            && Self::receiver(ui, self.hit.point) == Some(node)
+    }
+
+    fn is_current_in(&self, ui: &mut HostedSurface) -> bool {
+        self.is_live_in(ui) && Self::receiver(ui, self.hit.point) == Some(self.occupant.node)
     }
 }
 
@@ -471,6 +479,71 @@ impl InputStamp<'_> {
     fn modal_cleanup(self, event: &mut InputEvent) -> bool {
         self.cancel_release(event) || modal_cleanup(event)
     }
+}
+
+struct InputFence {
+    root: OccupantId,
+    seat: SeatStamp,
+    preedit: Option<(OccupantId, u64, u64)>,
+}
+
+impl InputFence {
+    fn capture(ui: &HostedSurface, event: &InputEvent, stamp: InputStamp) -> Option<Self> {
+        let seat = ui
+            .tree
+            .seat_for_input(event, stamp.device().unwrap_or_default());
+        let preedit = if matches!(event, InputEvent::ImePreedit { text, .. } if text.is_empty())
+            && !matches!(stamp, InputStamp::Ime(_))
+        {
+            let editor = ui.tree.focused_for_seat(seat)?;
+            Some((
+                ui.tree.occupant_id(editor)?,
+                ui.tree.text_ime_epoch(editor)?,
+                ui.tree.focus_revision_for_seat(seat),
+            ))
+        } else {
+            None
+        };
+        Some(Self {
+            root: ui.tree.occupant_id(ui.root)?,
+            seat: ui.tree.seat_stamp(seat),
+            preedit,
+        })
+    }
+
+    fn matches(
+        &self,
+        window: &super::super::window::NativeWindow,
+        ui: &HostedSurface,
+        event: &InputEvent,
+        stamp: InputStamp,
+    ) -> bool {
+        self.matches_tree(ui, event, stamp)
+            && match stamp {
+                InputStamp::Ime(ime) => window.matches_ime_session(ime, ui),
+                _ => true,
+            }
+    }
+
+    fn matches_tree(&self, ui: &HostedSurface, event: &InputEvent, stamp: InputStamp) -> bool {
+        ui.root == self.root.node
+            && self.root.is_live_in(&ui.tree)
+            && ui.tree.is_seat_stamp_live(self.seat)
+            && ui
+                .tree
+                .seat_for_input(event, stamp.device().unwrap_or_default())
+                == self.seat.seat
+            && self.preedit.is_none_or(|(editor, epoch, focus)| {
+                editor.is_live_in(&ui.tree)
+                    && ui.tree.focused_for_seat(self.seat.seat) == Some(editor.node)
+                    && ui.tree.text_ime_epoch(editor.node) == Some(epoch)
+                    && ui.tree.focus_revision_for_seat(self.seat.seat) == focus
+            })
+    }
+}
+
+fn degrade_for_cleanup(event: &mut InputEvent, stamp: InputStamp) -> bool {
+    !matches!(event, InputEvent::WindowFocus(true)) && stamp.modal_cleanup(event)
 }
 
 pub(super) fn dispatch_stamped_input(
@@ -671,7 +744,9 @@ pub(super) fn apply_input_lock(
     })
 }
 
-pub(super) use crate::driver_core::redraw_after_input;
+pub(super) fn failed_lock_acquisition(request: Option<bool>, applied: bool) -> bool {
+    request == Some(true) && !applied
+}
 
 fn dock_pointer_position(
     phase: Mouse,
@@ -1473,6 +1548,7 @@ impl<A: HostApp> Driver<A> {
             window: id,
             device,
             owner,
+            lock_generation,
             delta,
             samples,
         }) = self.session.driver.mouse_motion.take()
@@ -1486,7 +1562,8 @@ impl<A: HostApp> Driver<A> {
         let Some(window) = live_window(&mut self.session.windows, id) else {
             return;
         };
-        if window.lock != owner {
+        let lock = &self.session.pointer_lock;
+        if lock.motion_key(id, window) != (owner, lock_generation) {
             return;
         }
         let press = self
@@ -1496,14 +1573,10 @@ impl<A: HostApp> Driver<A> {
             .primary_press(device)
             .filter(|press| press.window == id)
             .map(|press| press.id);
-        if owner == LockOwner::FretWidget
-            && window.scrub_press.is_some_and(|held| Some(held) != press)
-        {
+        if lock.scrub_press(id).is_some_and(|held| Some(held) != press) {
             return;
         }
-        let scrub_mapping = window
-            .scrub_mapping
-            .filter(|_| window.scrub_press.is_none_or(|held| Some(held) == press));
+        let scrub_mapping = lock.scrub_mapping(id);
         if owner == LockOwner::None {
             let scale = scrub_mapping
                 .unwrap_or_else(|| window.input_mapping())
@@ -1534,12 +1607,6 @@ impl<A: HostApp> Driver<A> {
                 self.actions(event_loop, id, Some(&movement), InputResponse::default());
             }
         }
-    }
-
-    fn locked_window(&self) -> Option<(HostWindowId, LockOwner)> {
-        self.session.windows.iter().find_map(|(&id, window)| {
-            (!window.retiring && window.lock != LockOwner::None).then_some((id, window.lock))
-        })
     }
 
     pub(super) fn advance_window_shortcut_clock(
@@ -1598,27 +1665,31 @@ impl<A: HostApp> Driver<A> {
             &mut response,
             &mut host.text,
         );
-        let press = press.filter(|press| press.pointer == PointerId::Mouse);
-        let owns_lock = press
-            .zip(window.scrub_press)
-            .is_none_or(|(input, held)| input == held);
+        let scrub_press = host.pointer_lock.scrub_press(id);
+        let mouse_press = press.filter(|press| press.pointer == PointerId::Mouse);
         let lock = response
             .pointer_lock
-            .filter(|&lock| owns_lock && (!lock || !response.suppressed));
-        let lock_press = press.or(window.scrub_press);
+            .filter(|&lock| !lock || !response.suppressed);
+        // Core emits unlock when its final lock capture ends. Use the native
+        // owner's receipt to settle that request even if another device ended it.
+        let lock_press = if lock == Some(false) {
+            scrub_press.or(mouse_press)
+        } else {
+            let conflict = press.filter(|press| scrub_press.is_some_and(|held| *press != held));
+            conflict.or(mouse_press).or(scrub_press)
+        };
         let applied =
             apply_input_lock(&ui.tree, lock, lock_press, |lock, hide_cursor, fallback| {
-                window.pointer_lock(lock, hide_cursor, fallback)
+                host.pointer_lock
+                    .widget(id, window, lock_press, lock, hide_cursor, fallback)
             });
-        if applied && lock == Some(true) {
-            window.scrub_press = lock_press;
-        }
-        if !applied && !response.suppressed {
+        if failed_lock_acquisition(lock, applied) {
             let stamp = InputStamp::for_press(lock_press);
+            let cancel = InputEvent::PointerCancel {
+                id: lock_press.map_or(PointerId::Mouse, |press| press.pointer),
+            };
             response =
-                dispatch_stamped_input(ui, &MOUSE_CANCEL, InputOrigin::Programmatic, stamp, |_| {
-                    None
-                });
+                dispatch_stamped_input(ui, &cancel, InputOrigin::Programmatic, stamp, |_| None);
             commands.extend(drain_actions(
                 &mut self.app,
                 (
@@ -1628,7 +1699,7 @@ impl<A: HostApp> Driver<A> {
                 ),
                 (id, surface),
                 ui,
-                Some(&MOUSE_CANCEL),
+                Some(&cancel),
                 &mut response,
                 &mut host.text,
             ));
@@ -1636,7 +1707,10 @@ impl<A: HostApp> Driver<A> {
                 &ui.tree,
                 response.pointer_lock.filter(|&lock| !lock),
                 lock_press,
-                |lock, hide, fallback| window.pointer_lock(lock, hide, fallback),
+                |lock, hide, fallback| {
+                    host.pointer_lock
+                        .widget(id, window, lock_press, lock, hide, fallback)
+                },
             );
         }
         window.validate_ime_session(Some(ui));
@@ -1656,11 +1730,9 @@ impl<A: HostApp> Driver<A> {
         let press = match sample.event {
             InputEvent::PointerCancel {
                 id: PointerId::Mouse,
-            } if sample.origin == InputOrigin::Programmatic => self
-                .session
-                .windows
-                .get(&id)
-                .and_then(|window| window.scrub_press),
+            } if sample.origin == InputOrigin::Programmatic => {
+                self.session.pointer_lock.scrub_press(id)
+            }
             _ => None,
         };
         self.dispatch_native_sample(event_loop, id, sample, InputStamp::for_press(press))
@@ -1771,7 +1843,7 @@ impl<A: HostApp> Driver<A> {
         point: [f32; 2],
     ) {
         let Some(window) = self.session.windows.get(&id).filter(|window| {
-            !window.retiring && !window.occluded && window.lock == LockOwner::None
+            !window.retiring && !window.occluded && !self.session.pointer_lock.held_in(id)
         }) else {
             return;
         };
@@ -1910,7 +1982,14 @@ impl<A: HostApp> Driver<A> {
         );
         if let Some(window) = live_window(&mut host.windows, id) {
             if response.pointer_lock == Some(false) {
-                window.pointer_lock(false, true, PointerCaptureFallback::Cancel);
+                host.pointer_lock.widget(
+                    id,
+                    window,
+                    None,
+                    false,
+                    true,
+                    PointerCaptureFallback::Cancel,
+                );
             }
             window.validate_ime_session(Some(ui));
             window.request_redraw();
@@ -1927,14 +2006,14 @@ impl<A: HostApp> Driver<A> {
         InputSample { mut event, origin }: InputSample,
         stamp: InputStamp,
     ) -> InputResponse {
-        if self.session.modal_blocks_target(id, target) && !stamp.modal_cleanup(&mut event) {
+        let blocked = self.session.modal_blocks_target(id, target);
+        if blocked && !stamp.modal_cleanup(&mut event) {
             return InputResponse {
                 consumed: true,
                 ..Default::default()
             };
         }
         let now = Instant::now();
-        self.advance_window_shortcut_clock(event_loop, id, now);
         let Some(surface) = self
             .session
             .windows
@@ -1943,6 +2022,21 @@ impl<A: HostApp> Driver<A> {
         else {
             return InputResponse::default();
         };
+        let fence = self
+            .session
+            .surfaces
+            .get(&surface)
+            .and_then(|(ui, _)| InputFence::capture(ui, &event, stamp));
+        if blocked && matches!(event, InputEvent::KeyUp { .. }) {
+            return self.cleanup_input(
+                id,
+                (target, surface),
+                InputSample { event, origin },
+                stamp,
+                fence.as_ref(),
+            );
+        }
+        self.advance_window_shortcut_clock(event_loop, id, now);
         if !matches!(
             event,
             InputEvent::PointerLeave { .. } | InputEvent::ExternalFileLeave
@@ -1955,14 +2049,31 @@ impl<A: HostApp> Driver<A> {
             let prior =
                 self.actions_for_surface(event_loop, id, surface, None, InputResponse::default());
             if prior.suppressed {
-                return prior;
+                return self.cleanup_input(
+                    id,
+                    (target, surface),
+                    InputSample { event, origin },
+                    stamp,
+                    fence.as_ref(),
+                );
             }
         }
-        if self.session.modal_blocks_target(id, Some(surface)) && !stamp.modal_cleanup(&mut event) {
-            return InputResponse {
-                consumed: true,
-                ..Default::default()
-            };
+        if self.session.modal_blocks_target(id, Some(surface)) {
+            if matches!(event, InputEvent::KeyUp { .. }) {
+                return self.cleanup_input(
+                    id,
+                    (target, surface),
+                    InputSample { event, origin },
+                    stamp,
+                    fence.as_ref(),
+                );
+            }
+            if !stamp.modal_cleanup(&mut event) {
+                return InputResponse {
+                    consumed: true,
+                    ..Default::default()
+                };
+            }
         }
         if let Some(interrupt) = crate::driver_core::EditInterrupt::from_event(&event)
             && self.session.surfaces.get(&surface).is_some_and(|(ui, _)| {
@@ -1970,7 +2081,16 @@ impl<A: HostApp> Driver<A> {
             })
         {
             let response = self.preempt_live_edits(event_loop, id, surface);
-            if interrupt == crate::driver_core::EditInterrupt::Escape || response.suppressed {
+            if response.suppressed {
+                return self.cleanup_input(
+                    id,
+                    (target, surface),
+                    InputSample { event, origin },
+                    stamp,
+                    fence.as_ref(),
+                );
+            }
+            if interrupt == crate::driver_core::EditInterrupt::Escape {
                 return InputResponse {
                     consumed: true,
                     ..response
@@ -2023,11 +2143,10 @@ impl<A: HostApp> Driver<A> {
                 if window.active == Some(surface) {
                     window.validate_ime_session(Some(ui));
                 }
-                match stamp {
-                    InputStamp::Ime(ime) => window.matches_ime_session(ime, ui),
-                    InputStamp::FileDrop(target) => target.is_current_in(ui),
-                    _ => true,
-                }
+                fence
+                    .as_ref()
+                    .is_some_and(|fence| fence.matches(window, ui, &sample.event, stamp))
+                    && !matches!(stamp, InputStamp::FileDrop(target) if !target.is_current_in(ui))
             },
             |app, ui| {
                 let intercepted =
@@ -2045,17 +2164,10 @@ impl<A: HostApp> Driver<A> {
         );
         let intercepted = match intercepted {
             Ok(Some(intercepted)) => intercepted,
-            failed => {
-                if let Err(error) = failed {
-                    self.app.on_error(id, &error.to_string());
-                    if ui.tree.take_pointer_lock_request() == Some(false) {
-                        window.pointer_lock(false, true, PointerCaptureFallback::Cancel);
-                    }
-                    if window.active == Some(surface) {
-                        window.validate_ime_session(Some(ui));
-                    }
+            Ok(None) => {
+                if ui.tree.has_dirty_visuals() {
+                    window.request_redraw();
                 }
-                window.request_redraw();
                 ui.tree
                     .flush_diagnostics(ui.next_native_frame_epoch(), FrameStage::InputArbitration);
                 return InputResponse {
@@ -2063,21 +2175,23 @@ impl<A: HostApp> Driver<A> {
                     ..Default::default()
                 };
             }
+            Err(error) => {
+                self.app.on_error(id, &error.to_string());
+                return self.cleanup_input(id, (target, surface), sample, stamp, fence.as_ref());
+            }
         };
         let InputSample { mut event, origin } = sample;
-        if intercepted
-            && !stamp.cancel_release(&mut event)
-            && let Some(scroll) = stamp.scroll(&event)
-            && scroll.state.is_some()
-            && scroll.sample.phase == ScrollPhase::Ended
-        {
-            event = NativeScroll::cancel(scroll.sample.source, scroll.sample.time_ns).event();
+        if intercepted {
+            degrade_for_cleanup(&mut event, stamp);
         }
         if !matches!(
             event,
             InputEvent::PointerLeave { .. } | InputEvent::ExternalFileLeave
-        ) && intercept_skips_input(ui, &event, intercepted)
+        ) && intercept_skips_input(&event, intercepted)
         {
+            if let Some(fence) = &fence {
+                cancel_intercepted_key_release(ui, &event, fence.seat.seat);
+            }
             cancel_intercepted_key_chord(ui, &event);
             if let Some(lock) = ui.tree.take_pointer_lock_request() {
                 return self.actions_for_surface(
@@ -2182,6 +2296,90 @@ impl<A: HostApp> Driver<A> {
             response,
             stamp.press(),
         )
+    }
+
+    fn cleanup_input(
+        &mut self,
+        id: HostWindowId,
+        (target, surface): (Option<SurfaceId>, SurfaceId),
+        mut sample: InputSample,
+        stamp: InputStamp,
+        fence: Option<&InputFence>,
+    ) -> InputResponse {
+        let mut response = InputResponse::default();
+        let host = &mut self.session;
+        if let Some(window) = live_window(&mut host.windows, id)
+            && (target.or(window.active) == Some(surface)
+                || matches!(sample.event, InputEvent::KeyUp { .. }))
+            && (window.active == Some(surface)
+                || id == HostWindowId::PRIMARY
+                    && host
+                        .dock
+                        .as_ref()
+                        .is_some_and(|dock| dock.placement(surface).is_some()))
+            && let Some((ui, _)) = host.surfaces.get_mut(&surface)
+        {
+            let valid = if let Some(fence) = fence
+                && degrade_for_cleanup(&mut sample.event, stamp)
+                && fence.matches(window, ui, &sample.event, stamp)
+            {
+                response = if let InputStamp::Transfer(press) = stamp {
+                    super::drag::dispatch_transfer(ui, press, &sample.event)
+                } else {
+                    crate::driver_core::dispatch_cleanup(
+                        crate::driver_core::InputTarget {
+                            tree: &mut ui.tree,
+                            store: &mut ui.store,
+                            controls: &mut ui.controls,
+                            root: ui.root,
+                            active_touches: &mut ui.active_touches,
+                        },
+                        crate::driver_core::DriverInput {
+                            event: &sample.event,
+                            origin: sample.origin,
+                            scroll: stamp.scroll(&sample.event),
+                            pointer: (stamp.device(), stamp.press()),
+                        },
+                        fence.seat,
+                    )
+                };
+                if !response.suppressed
+                    && let Some(scroll) = stamp.scroll(&sample.event)
+                {
+                    ui.accessibility_scroll.observe(scroll, Instant::now());
+                }
+                !response.suppressed
+            } else {
+                false
+            };
+            if window.active == Some(surface) {
+                let unlock = ui
+                    .tree
+                    .take_pointer_lock_request()
+                    .or(response.pointer_lock)
+                    == Some(false);
+                if valid && matches!(sample.event, InputEvent::WindowFocus(false)) {
+                    host.pointer_lock.release(id, window);
+                    response.pointer_lock = Some(false);
+                } else if unlock {
+                    host.pointer_lock.widget(
+                        id,
+                        window,
+                        host.pointer_lock.scrub_press(id).or(stamp.press()),
+                        false,
+                        true,
+                        PointerCaptureFallback::Cancel,
+                    );
+                    response.pointer_lock = Some(false);
+                }
+                window.validate_ime_session(Some(ui));
+            }
+            window.request_redraw();
+            ui.tree
+                .flush_diagnostics(ui.next_native_frame_epoch(), FrameStage::InputArbitration);
+        }
+        response.suppressed = true;
+        response
     }
 
     pub(super) fn actions_for_surface(
@@ -2489,6 +2687,7 @@ impl<A: HostApp> Driver<A> {
         focused: bool,
     ) {
         self.check_popup_lifetimes = true;
+        self.capture_popup_blurs(id, focused);
         if !focused {
             self.popup_outside_presses.cancel_window(id);
             self.cancel_dock_pointer(event_loop, id);
@@ -2530,6 +2729,7 @@ impl<A: HostApp> Driver<A> {
             window.dock_escape = false;
             window.set_dock_cursor(None);
             window.set_modifiers(NativeModifiers::default(), &mut self.session.surfaces);
+            self.session.pointer_lock.release(id, window);
             window.release_on_blur(Instant::now());
         } else {
             let surface = window.active;
@@ -2565,6 +2765,27 @@ impl<A: HostApp> Driver<A> {
         {
             window.request_redraw();
         }
+    }
+
+    pub(super) fn prune_file_drops(&mut self, now: Instant) -> Option<Instant> {
+        let host = &mut self.session;
+        let dock = host.dock.as_ref();
+        host.windows
+            .iter_mut()
+            .filter_map(|(&id, window)| {
+                window.files.prune_submitted(now, |target| {
+                    let surface = target.surface();
+                    !window.retiring
+                        && (window.active == Some(surface)
+                            || id == HostWindowId::PRIMARY
+                                && dock.is_some_and(|dock| dock.placement(surface).is_some()))
+                        && host
+                            .surfaces
+                            .get(&surface)
+                            .is_some_and(|(ui, _)| target.is_live_in(ui))
+                })
+            })
+            .min()
     }
 
     pub(super) fn dispatch_file_batch(&mut self, event_loop: &dyn ActiveEventLoop) -> bool {
@@ -2686,7 +2907,7 @@ impl<A: HostApp> Driver<A> {
                 FileDropTarget::capture(ui, hit, cursor)
             });
         if let Some(window) = live_window(&mut self.session.windows, window) {
-            window.files.drop_offer(offer, target);
+            window.files.drop_offer(offer, target, Instant::now());
         }
     }
 
@@ -2838,6 +3059,9 @@ impl<A: HostApp> Driver<A> {
             }
         }
         self.flush_mouse_motion(event_loop);
+        if matches!(event, WindowEvent::DataTransferReceived { .. }) {
+            self.prune_file_drops(Instant::now());
+        }
         let modal_blocked = self.session.modal_blocks_window(id);
         if matches!(event, WindowEvent::CloseRequested)
             && self.session.modal_blocks_target(id, None)
@@ -3047,35 +3271,7 @@ impl<A: HostApp> Driver<A> {
                 before_bytes,
                 after_bytes,
             }) => {
-                if let Some(surface) = window.active
-                    && let Some((ui, _)) = self.session.surfaces.get_mut(&surface)
-                {
-                    match ui.flush_mounts_with_app(
-                        surface,
-                        None,
-                        &mut self.session.text,
-                        &mut self.app,
-                    ) {
-                        Ok(())
-                            if window.delete_ime_surrounding(
-                                surface,
-                                ui,
-                                before_bytes,
-                                after_bytes,
-                            ) =>
-                        {
-                            self.actions_for_surface(
-                                event_loop,
-                                id,
-                                surface,
-                                None,
-                                InputResponse::default(),
-                            );
-                        }
-                        Ok(()) => {}
-                        Err(error) => self.app.on_error(id, &error.to_string()),
-                    }
-                }
+                self.delete_ime_surrounding(event_loop, id, before_bytes, after_bytes);
             }
             WindowEvent::Ime(ime) => {
                 let consumes_key = native_ime_consumes_terminating_key(std::env::consts::OS, &ime);
@@ -3101,6 +3297,34 @@ impl<A: HostApp> Driver<A> {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn delete_ime_surrounding(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        before_bytes: usize,
+        after_bytes: usize,
+    ) {
+        let Some(surface) = self
+            .session
+            .windows
+            .get(&id)
+            .and_then(|window| window.active)
+        else {
+            return;
+        };
+        let response =
+            self.actions_for_surface(event_loop, id, surface, None, InputResponse::default());
+        if response.suppressed || self.session.modal_blocks_target(id, Some(surface)) {
+            return;
+        }
+        if let Some((window, active, ui, _)) = self.session.active_mut(id)
+            && active == surface
+            && window.delete_ime_surrounding(surface, ui, before_bytes, after_bytes)
+        {
+            self.actions_for_surface(event_loop, id, surface, None, InputResponse::default());
         }
     }
 
@@ -3197,9 +3421,14 @@ impl<A: HostApp> Driver<A> {
         let Some(window) = live_window(&mut self.session.windows, id) else {
             return;
         };
+        let lock = &self.session.pointer_lock;
+        let motion_key = lock.motion_key(id, window);
         match sample {
             MouseSample::Moved { position } => {
-                if window.lock == LockOwner::FretWidget
+                if lock.held_in(id) && lock.owner(id) == LockOwner::None {
+                    return;
+                }
+                if motion_key.0 == LockOwner::FretWidget
                     && window.continuous_grab.uses_cursor_motion()
                 {
                     let press = self
@@ -3209,7 +3438,7 @@ impl<A: HostApp> Driver<A> {
                         .primary_press(device)
                         .filter(|press| press.window == id)
                         .map(|press| press.id);
-                    if window.scrub_press.is_some_and(|held| Some(held) != press) {
+                    if lock.scrub_press(id).is_some_and(|held| Some(held) != press) {
                         return;
                     }
                     let bounds = window.coordinates.pixels.map(f64::from);
@@ -3229,7 +3458,7 @@ impl<A: HostApp> Driver<A> {
                             LockOwner::FretWidget,
                             origin,
                             window.input_mapping(),
-                            window.scrub_mapping,
+                            lock.scrub_mapping(id),
                             delta,
                         )
                     {
@@ -3243,18 +3472,21 @@ impl<A: HostApp> Driver<A> {
                 self.session.drag.native.note_cursor(id, device);
                 let cursor = self.session.drag.native.cursor_mut(id, device);
                 cursor.outside = false;
-                self.session.driver.mouse_motion.cursor_moved(
-                    id,
-                    device,
-                    window.lock,
-                    &mut cursor.position,
-                    position,
-                );
+                self.session
+                    .driver
+                    .mouse_motion
+                    .cursor_moved_with_generation(
+                        id,
+                        device,
+                        motion_key,
+                        &mut cursor.position,
+                        position,
+                    );
                 window.cursor = Some(position);
             }
             MouseSample::Left => {
                 self.session.drag.native.cursor_mut(id, device).outside = true;
-                if window.lock != LockOwner::None {
+                if motion_key.0 != LockOwner::None {
                     return;
                 }
                 window.cursor_outside = true;
@@ -3309,7 +3541,7 @@ impl<A: HostApp> Driver<A> {
                 button,
                 pressed,
             } => {
-                if window.lock == LockOwner::None {
+                if motion_key.0 == LockOwner::None {
                     window.cursor = Some(position);
                     self.session.drag.native.note_cursor(id, device);
                     let cursor = self.session.drag.native.cursor_mut(id, device);
@@ -3335,7 +3567,19 @@ impl<A: HostApp> Driver<A> {
         source: HostWindowId,
         key: NativeKey<'_>,
     ) {
-        if native_ime_process_key(key.key) || self.session.modal_blocks_target(source, None) {
+        if native_ime_process_key(key.key) {
+            return;
+        }
+        if self.session.modal_blocks_target(source, None) {
+            key.dispatch(|event| {
+                if matches!(event, InputEvent::KeyUp { .. }) {
+                    return self.dispatch(event_loop, source, event);
+                }
+                InputResponse {
+                    consumed: true,
+                    ..Default::default()
+                }
+            });
             return;
         }
         let id = self.session.popup_keyboard_target(source);
@@ -3671,7 +3915,7 @@ impl<A: HostApp> Driver<A> {
         let DeviceEvent::PointerMotion { delta: (x, y) } = event else {
             return;
         };
-        let Some((mut id, mut owner)) = self.locked_window() else {
+        let Some((mut id, mut owner)) = self.session.pointer_lock.locked_window() else {
             if let Some(dock) = &mut self.session.dock
                 && dock.dock_presses.contains(&(device, PointerId::Mouse))
                 && self
@@ -3692,7 +3936,7 @@ impl<A: HostApp> Driver<A> {
             .precedes_window_event(id, Some(device))
         {
             self.flush_mouse_motion(event_loop);
-            let Some(target) = self.locked_window() else {
+            let Some(target) = self.session.pointer_lock.locked_window() else {
                 return;
             };
             (id, owner) = target;
@@ -3708,10 +3952,14 @@ impl<A: HostApp> Driver<A> {
         } else {
             [x, y]
         };
+        let motion_key = self
+            .session
+            .pointer_lock
+            .motion_key(id, &self.session.windows[&id]);
         self.session
             .driver
             .mouse_motion
-            .push(id, device, owner, delta);
+            .push_with_generation(id, device, motion_key, delta);
     }
 
     fn route_scroll(

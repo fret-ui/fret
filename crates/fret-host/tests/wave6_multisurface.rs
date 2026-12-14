@@ -1,6 +1,6 @@
 #![cfg(all(feature = "backend-wgpu", not(target_arch = "wasm32")))]
 
-#[path = "support/gpu_pool.rs"]
+#[path = "../src/shell/test_support/gpu_pool.rs"]
 mod gpu_pool;
 
 use std::{

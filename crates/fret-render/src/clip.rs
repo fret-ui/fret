@@ -280,6 +280,15 @@ impl ClipShape {
         Self::Box(ClipBox::rect(bounds))
     }
 
+    /// Creates a host composition boundary, including for focus rings.
+    #[must_use]
+    pub const fn host_rect(bounds: Rect) -> Self {
+        Self::Box(ClipBox {
+            host_boundary: true,
+            ..ClipBox::rect(bounds)
+        })
+    }
+
     /// Inset the snapped outer box by its painted borders. An open axis forms a strip.
     #[must_use]
     pub const fn padding_box(
@@ -301,6 +310,7 @@ pub struct ClipBox {
     pub corners: Corners,
     border: BorderWidths,
     axes: [bool; 2],
+    host_boundary: bool,
 }
 
 impl ClipBox {
@@ -330,6 +340,7 @@ impl ClipBox {
             corners,
             border,
             axes,
+            host_boundary: false,
         }
     }
 
@@ -352,6 +363,7 @@ impl ClipBox {
             corners,
             mut border,
             axes,
+            host_boundary,
         } = self;
         if let Some(snap) = snap {
             bounds = snap.rect(bounds);
@@ -414,6 +426,7 @@ impl ClipBox {
             radii,
             insets,
             axes,
+            hard: host_boundary,
             outer_bounds,
             elliptical,
             polygon: None,
@@ -425,6 +438,7 @@ impl ClipBox {
         hash.write(bytemuck::bytes_of(&self.corners));
         hash.write(bytemuck::bytes_of(&self.border));
         self.axes.hash(hash);
+        self.host_boundary.hash(hash);
     }
 }
 
@@ -517,6 +531,7 @@ impl ClipPolygon {
             radii: [0.0; 4],
             insets: [0; 2],
             axes: [true; 2],
+            hard: false,
             outer_bounds: None,
             elliptical: false,
             polygon: Some(self),
@@ -540,6 +555,8 @@ pub struct ClipContour<'a> {
     pub insets: [u32; 2],
     /// Whether clipping is enabled along the X and Y axes, respectively.
     pub axes: [bool; 2],
+    /// Clips at the sample center, including along transformed edges.
+    pub hard: bool,
     outer_bounds: Option<Rect>,
     elliptical: bool,
     polygon: Option<&'a ClipPolygon>,

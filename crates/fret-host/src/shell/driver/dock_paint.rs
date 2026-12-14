@@ -634,7 +634,7 @@ pub(super) fn compose_surface(
         [0.0, 0.0, 1.0, 0.0],
         [origin.x / scale, origin.y / scale, 0.0, 1.0],
     ]);
-    list.push(DrawCmd::PushClip(ClipShape::rect(clip)));
+    list.push(DrawCmd::PushClip(ClipShape::host_rect(clip)));
     let result = paint(list);
     list.push(DrawCmd::PopClip);
     list.push(DrawCmd::PopTransform);
@@ -647,12 +647,191 @@ pub(super) fn compose_pane(
     pane: PanePlacement,
     place_slot: impl FnMut(u32) -> u32,
 ) -> Result<(), HostError> {
-    destination.push(DrawCmd::PushClip(ClipShape::rect(pane.clip)));
+    destination.push(DrawCmd::PushClip(ClipShape::host_rect(pane.clip)));
     let transform = Affine2d::translation([pane.layout_bounds.x, pane.layout_bounds.y]).matrix();
     let result =
         destination.append_remapped(source, Some((transform, SnapMode::Pixel)), place_slot);
     destination.push(DrawCmd::PopClip);
     result.map_err(|_| HostError::InvalidDockDrawList)
+}
+
+#[cfg(test)]
+#[test]
+fn dock_focus_rings_stay_out_of_the_neighbor_and_tab_header() {
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+    use fret_render::{DamageRegion, font_resolver};
+
+    const SIZE: [u32; 2] = [64, 64];
+    let pane_bounds = Rect::new(8.0, 12.0, 24.0, 24.0);
+    let pane = PanePlacement {
+        surface: SurfaceId::const_new::<1>(),
+        item: dockspace::ItemId::const_new::<1>(),
+        layout_bounds: pane_bounds,
+        clip: pane_bounds,
+    };
+    let mut list = DrawList::new();
+    let header = Color::from_srgb8(36, 54, 95, 255);
+    let neighbor = Color::from_srgb8(48, 85, 61, 255);
+    for (bounds, fill) in [
+        (Rect::new(8.0, 6.0, 24.0, 6.0), header),
+        (Rect::new(32.0, 12.0, 24.0, 24.0), neighbor),
+    ] {
+        list.push_quad(bounds, fill, Default::default(), 1.0, Default::default());
+    }
+    let mut focus = DrawList::new();
+    let control = Rect::new(4.0, 1.0, 19.0, 16.0);
+    focus.push(DrawCmd::PushClip(ClipShape::rect(control)));
+    let decoration = focus.push_decoration(&QuadDecoration {
+        ring_color: Color::WHITE,
+        ring_width: 3.0,
+        ring_offset: 1.0,
+        ..Default::default()
+    });
+    focus.push_quad(
+        control,
+        Color::BLACK,
+        Default::default(),
+        1.0,
+        QuadPaint {
+            decoration: Some(decoration),
+            ..Default::default()
+        },
+    );
+    focus.push(DrawCmd::PopClip);
+    compose_pane(&mut list, &focus, pane, |id| id).unwrap();
+
+    let ordinary = pane_bounds.translated([0.0, 29.0]);
+    list.push(DrawCmd::PushClip(ClipShape::rect(ordinary)));
+    list.append_remapped(
+        &focus,
+        Some((
+            Affine2d::translation([ordinary.x, ordinary.y]).matrix(),
+            SnapMode::Pixel,
+        )),
+        |id| id,
+    )
+    .unwrap();
+    list.push(DrawCmd::PopClip);
+
+    let check = |pixels: &[u8]| {
+        let at = |x: usize, y: usize| -> &[u8] { &pixels[(y * 64 + x) * 4..][..4] };
+        for y in 6..12 {
+            for x in 8..32 {
+                assert_eq!(at(x, y), [36, 54, 95, 255], "header at {x},{y}");
+            }
+        }
+        for y in 12..36 {
+            for x in 32..56 {
+                assert_eq!(at(x, y), [48, 85, 61, 255], "neighbor at {x},{y}");
+            }
+        }
+        assert_eq!(
+            at(9, 20),
+            [255; 4],
+            "ring extends beyond the inner clip inside the pane"
+        );
+        assert_eq!(
+            at(33, 49),
+            [255; 4],
+            "ordinary clips allow the ring to extend"
+        );
+    };
+    let mut cpu = vec![0; 64 * 64 * 4];
+    CpuUiRenderer::new()
+        .render(
+            &list,
+            CpuTarget {
+                pixels: &mut cpu,
+                width: SIZE[0],
+                height: SIZE[1],
+                stride: SIZE[0] as usize * 4,
+                format: CpuPixelFormat::Rgba8Srgb,
+                scale_factor: 1.0,
+            },
+            DamageRegion::FULL,
+            &font_resolver(|_| None),
+        )
+        .unwrap();
+    check(&cpu);
+
+    #[cfg(feature = "backend-wgpu")]
+    {
+        use crate::session::native_backend_tests::{GPU, gpu_pool::GpuContext};
+        use fret_wgpu::{PassTargetKey, Rgba8Readback, UiRenderPass, WgpuUiRenderer};
+
+        let GpuContext {
+            adapter,
+            device,
+            queue,
+            ..
+        } = match GPU.shared_gpu() {
+            Ok(gpu) => gpu,
+            Err(error) => {
+                eprintln!("Dock focus-ring GPU readback requires an adapter: {error}");
+                return;
+            }
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let readback = Rgba8Readback::new(SIZE, &device.limits()).unwrap();
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Dock focus-ring readback"),
+            size: readback.extent(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut state = renderer.create_pass_state();
+        renderer
+            .prepare(
+                &mut state,
+                &queue,
+                &list,
+                PassTargetKey::new(format),
+                fret_render::UiSurface::Offscreen {
+                    width: SIZE[0] as f32,
+                    height: SIZE[1] as f32,
+                    scale_factor: 1.0,
+                },
+            )
+            .unwrap();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let view = target.create_view(&Default::default());
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        renderer
+            .render_screen(&state, &mut UiRenderPass::new(&mut pass, SIZE))
+            .unwrap();
+        drop(pass);
+        let gpu = readback.read(&device, &queue, encoder, &target).unwrap();
+        check(&gpu);
+        if let Some(directory) = std::env::var_os("FRET_GOLDEN_ARTIFACT_DIR") {
+            let directory = std::path::PathBuf::from(directory);
+            std::fs::create_dir_all(&directory).unwrap();
+            let diff: Vec<_> = cpu.iter().zip(&gpu).map(|(&a, &b)| a.abs_diff(b)).collect();
+            for (label, bytes) in [("cpu", &cpu), ("gpu", &gpu), ("diff", &diff)] {
+                let file =
+                    std::fs::File::create(directory.join(format!("dock-focus-ring-{label}.png")))
+                        .unwrap();
+                let mut png = png::Encoder::new(file, SIZE[0], SIZE[1]);
+                png.set_color(png::ColorType::Rgba);
+                png.write_header().unwrap().write_image_data(bytes).unwrap();
+            }
+        }
+    }
 }
 
 #[cfg(test)]

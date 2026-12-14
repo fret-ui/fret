@@ -13,7 +13,7 @@ pub(super) fn confined_scrub_delivers_only_the_captured_mouse_motion(
     events: &dyn ActiveEventLoop,
     proxy: &HostEventProxy,
 ) {
-    use crate::session::{ContinuousGrabMode, CursorGrab, LockOwner};
+    use crate::session::{ContinuousGrabMode, CursorGrab};
     use winit::event::{DeviceEvent, DeviceId};
 
     let session = Driver::<App>::native_test_session(button());
@@ -38,9 +38,10 @@ pub(super) fn confined_scrub_delivers_only_the_captured_mouse_motion(
         ),
         ContinuousGrabMode::Confined
     );
-    window.lock = LockOwner::FretWidget;
-    window.scrub_press = Some(press.id);
-    window.scrub_mapping = Some(window.input_mapping());
+    driver
+        .session
+        .pointer_lock
+        .adopt_scrub(PRIMARY, press.id, window.input_mapping());
     driver.app.input.clear();
 
     driver.native_test_move(events, [28.0, 20.0]);
@@ -74,7 +75,10 @@ pub(super) fn confined_scrub_delivers_only_the_captured_mouse_motion(
         })
         .collect();
     assert_eq!(deltas, [[8.0, 0.0], [-4.0, 0.0]]);
-    assert_eq!(driver.session.windows[&PRIMARY].scrub_press, Some(press.id));
+    assert_eq!(
+        driver.session.pointer_lock.scrub_press(PRIMARY),
+        Some(press.id)
+    );
     driver.native_test_button(events, ElementState::Released);
 }
 

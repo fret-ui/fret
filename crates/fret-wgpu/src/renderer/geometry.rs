@@ -26,7 +26,7 @@ pub(super) type GlyphCollection<'a> = (
     &'a mut GlyphInkCache,
 );
 use crate::TextureSamplerDesc;
-use crate::atlas::{GlyphAtlas, GlyphAtlasBudget, GlyphInkCache, GlyphPagePin, IconRasterSource};
+use crate::atlas::{AtlasRasterSource, GlyphAtlas, GlyphAtlasBudget, GlyphInkCache, GlyphPagePin};
 
 pub(super) fn quad_pipeline(effects: [f32; 4], gradient: Option<GradientPayloadIndex>) -> Pipeline {
     if gradient.is_some() {
@@ -127,7 +127,7 @@ impl WgpuUiRenderer {
             atlas.begin_icon_frame(
                 &self.device,
                 &mut ink.icons,
-                Some(IconRasterSource {
+                Some(AtlasRasterSource {
                     draw_list: pass.signature.draw_list,
                     logical_size: (width, height),
                     scale,
@@ -160,6 +160,7 @@ impl WgpuUiRenderer {
         let surface_clip = ClipState::new(surface_bounds);
         let mut clip = surface_clip;
         let world_space = pass.signature.world_space;
+        let mut host_clip = surface_clip;
         let depthless = pass.signature.target.depth_format().is_none();
         let screen_scale = (!world_space).then_some(scale);
         let scope_raster = |matrix| {
@@ -177,6 +178,7 @@ impl WgpuUiRenderer {
                 .and_then(|scale| screen_snap(scale, matrix, list.pixel_origin()))
         };
         let mut snap = scope_snap(IDENTITY, snap_mode);
+        let mut glyph_position = 0;
         for cmd in list.commands() {
             geometry.check_sandbox_flux(pass)?;
             let hidden = geometry.layers.is_hidden();
@@ -261,7 +263,7 @@ impl WgpuUiRenderer {
                     let mut key = BatchKey::quad(quad_pipeline(style.effects, gradient), transform);
                     key.opaque_cover =
                         opaque_quad_cover(key, fill, style.effects[2], clip, depthless);
-                    let cull_clip = if style.has_ring() { surface_clip } else { clip };
+                    let cull_clip = if style.has_ring() { host_clip } else { clip };
                     let matrix = geometry.transforms[transform];
                     let projective_pad = if affine_xy(matrix) { 0.0 } else { 1.5 / scale };
                     if let Some(visible) =
@@ -293,6 +295,11 @@ impl WgpuUiRenderer {
                                 .unwrap_or(cull_clip.rect)
                         });
                         geometry.push_visible(key, clip, visible, ordering, |geometry, clip| {
+                            let ring_clip = if style.has_ring() {
+                                geometry.materialize_clip(host_clip.chain)
+                            } else {
+                                0
+                            };
                             let contour = style
                                 .contour
                                 .as_ref()
@@ -304,7 +311,7 @@ impl WgpuUiRenderer {
                                 bounds,
                                 fill: QuadInstance::fill_word(fill, gradient),
                                 effects: style.effects,
-                                meta: [clip, contour, decoration, 0],
+                                meta: [clip, contour, decoration, ring_clip],
                             }
                         });
                         stats.quad_instances += 1;
@@ -418,9 +425,13 @@ impl WgpuUiRenderer {
                     } else {
                         Pipeline::External(texture.0)
                     };
-                    let pushed = geometry.push(
+                    let pad = geometry.texture_aa_padding(paint.corners, transform, screen_scale);
+                    if pad != 0.0 {
+                        flags |= ImageInstance::EXPAND_AFFINE_EDGE;
+                    }
+                    let pushed = geometry.push_with_pad(
                         BatchKey::quad(pipeline, transform),
-                        bounds,
+                        (bounds, pad),
                         clip,
                         |geometry, clip| {
                             let image = ImageInstance::new(bounds, tint, uv, clip, flags);
@@ -448,6 +459,10 @@ impl WgpuUiRenderer {
                 } => {
                     let raw_source = source;
                     let source = resolve_glyph_run(list, source)?;
+                    let run_start = glyph_position;
+                    if let GlyphSource::Text(glyphs, _) = source {
+                        glyph_position += glyphs.len();
+                    }
                     if hidden
                         || clip.rect.is_empty()
                         || unit_opacity(color.a) == 0.0
@@ -573,6 +588,7 @@ impl WgpuUiRenderer {
                                     ..glyph
                                 };
                                 let mut clipped = None;
+                                ink.position = Some(run_start + index);
                                 let tile = atlas.tile(
                                     &self.device,
                                     (font_scope, glyph, stroke_width),
@@ -689,7 +705,7 @@ impl WgpuUiRenderer {
                         );
                 }
                 DrawCmd::PushClip(shape) => {
-                    geometry.clips.push(clip);
+                    geometry.clips.push((clip, host_clip));
                     if !hidden {
                         let contour = list
                             .resolve_clip(shape, snap)
@@ -701,6 +717,15 @@ impl WgpuUiRenderer {
                             screen_scale,
                             limits.max_clip_paths,
                         )?;
+                        if contour.hard {
+                            host_clip = geometry.clip_shape(
+                                host_clip,
+                                contour,
+                                transform,
+                                screen_scale,
+                                limits.max_clip_paths,
+                            )?;
+                        }
                     }
                     stats.clip_changes += 1;
                 }
@@ -712,7 +737,7 @@ impl WgpuUiRenderer {
                     {
                         return Err(RenderError::UnbalancedDrawList);
                     }
-                    clip = geometry
+                    (clip, host_clip) = geometry
                         .clips
                         .pop()
                         .ok_or(RenderError::UnbalancedDrawList)?;
@@ -936,6 +961,17 @@ impl Geometry {
         clip: ClipState,
         make: impl FnOnce(&mut Self, u32) -> T,
     ) -> bool {
+        self.push_with_pad(key, (bounds, 0.0), clip, make)
+    }
+
+    #[inline]
+    fn push_with_pad<T: bytemuck::Pod>(
+        &mut self,
+        key: BatchKey,
+        (bounds, pad): (Rect, f32),
+        clip: ClipState,
+        make: impl FnOnce(&mut Self, u32) -> T,
+    ) -> bool {
         if bounds.width <= 0.0
             || bounds.height <= 0.0
             || ![bounds.x, bounds.y, bounds.width, bounds.height]
@@ -945,7 +981,7 @@ impl Geometry {
             return false;
         }
         let local = Bounds::from_rect(bounds);
-        let Some(visible) = self.clipped_bounds(local, clip, key.transform) else {
+        let Some(visible) = self.clipped_bounds_with_pad(local, clip, key.transform, pad) else {
             return false;
         };
         let ordering = key.scissor.map(|_| {

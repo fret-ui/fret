@@ -3,8 +3,9 @@ use std::time::Instant;
 
 use dockspace::{MonitorWorkArea, PhysicalPoint, PhysicalRect};
 use fret_core::behaviors::{
-    FloatingEngine, GeometryInput, Layer, LayerKind, OutsidePressPolicy, Placement,
-    PlacementPipeline, PlacementSize, PlacementTarget, PopupHopCredential,
+    FloatingEngine, GeometryInput, Layer, LayerKind, OpenPresentation, OpeningId,
+    OutsidePressPolicy, Placement, PlacementPipeline, PlacementSize, PlacementTarget,
+    PopupHopCredential,
 };
 use fret_core::input::PointerPhase;
 use fret_core::layout::RootSizing;
@@ -40,6 +41,25 @@ pub struct NativePopup {
     /// Detached or parked popup content in the owner's active `UiTree`.
     /// Its actions and layout use the owner surface. The app retains the subtree for reuse.
     pub fallback_root: NodeId,
+}
+
+/// Identifies one presentation of a popup, including an in-tree fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PopupOpening {
+    surface: SurfaceId,
+    kind: PopupOpeningKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PopupOpeningKind {
+    Native {
+        window: HostWindowId,
+        tree: fret_core::TreeId,
+    },
+    InTree {
+        owner: HostWindowId,
+        opening: OpeningId,
+    },
 }
 
 /// Activation and dismissal behavior of native popups and their in-tree fallbacks.
@@ -425,6 +445,16 @@ pub(super) struct PopupWindow {
 }
 
 impl PopupWindow {
+    fn opening(&self, window: HostWindowId) -> PopupOpening {
+        PopupOpening {
+            surface: self.request.surface,
+            kind: PopupOpeningKind::Native {
+                window,
+                tree: self.hop.presentation.tree,
+            },
+        }
+    }
+
     pub(super) fn coordinates(
         &self,
         native: SurfaceCoordinates,
@@ -682,24 +712,28 @@ impl super::HostSession {
 #[derive(Debug)]
 struct InTreePopup {
     surface: SurfaceId,
-    tree: TreeId,
-    root: NodeId,
+    opening: OpeningId,
     policy: NativePopupPolicy,
 }
 
 impl InTreePopup {
+    fn root(&self) -> NodeId {
+        self.opening.root().node
+    }
+
     fn is_presented(&self, ui: &HostedSurface) -> bool {
-        self.tree == ui.tree.id() && ui.tree.layer_surface(self.root) == Some(ui.root)
+        ui.tree.retained_opening_id(self.root()) == Some(self.opening)
+            && ui.tree.layer_surface(self.root()) == Some(ui.root)
     }
 
     fn is_exiting(&self, ui: &HostedSurface) -> bool {
         ui.tree
-            .pseudo_state(self.root)
+            .pseudo_state(self.root())
             .contains(PseudoState::EXITING)
     }
 
     fn retire(&self, ui: &mut HostedSurface) -> bool {
-        !self.is_exiting(ui) && ui.tree.retire_layer(self.root)
+        self.is_presented(ui) && ui.tree.retire_presentation(self.opening)
     }
 }
 
@@ -736,23 +770,24 @@ impl InTreePopups {
             layer.dismiss_on_escape = menu;
             layer.dismiss_on_backdrop = policy.outside_press().is_some();
             layer.outside_press = policy.outside_press().unwrap_or_default();
-            layer.dismiss_on_blur = menu;
+            // The window host dismisses the opening captured at the focus event.
             layer.prefer_anchor_focus_on_close = menu;
         });
-        ui.tree
-            .open_layer(ui.root, layer)
+        let opening = ui
+            .tree
+            .open_presentation(OpenPresentation::surface(ui.root, layer))
             .map_err(|_| HostError::PopupUnavailable)?;
         if let Some(popup) = self
             .0
             .iter_mut()
             .find(|popup| popup.surface == request.surface)
         {
+            popup.opening = opening;
             popup.policy = policy;
         } else {
             self.0.push(InTreePopup {
                 surface: request.surface,
-                tree: ui.tree.id(),
-                root,
+                opening,
                 policy,
             });
         }
@@ -768,21 +803,46 @@ impl InTreePopups {
     fn can_reopen(&self, ui: &HostedSurface, request: NativePopup) -> bool {
         self.0.iter().any(|popup| {
             popup.surface == request.surface
-                && popup.root == request.fallback_root
+                && popup.root() == request.fallback_root
                 && popup.is_presented(ui)
                 && popup.is_exiting(ui)
         })
     }
 
     fn close(&mut self, ui: &mut HostedSurface, surface: SurfaceId) -> bool {
+        self.close_matching(ui, surface, None)
+    }
+
+    fn close_matching(
+        &mut self,
+        ui: &mut HostedSurface,
+        surface: SurfaceId,
+        opening: Option<OpeningId>,
+    ) -> bool {
         self.prune(ui);
         let closed = self
             .0
             .iter()
-            .find(|popup| popup.surface == surface)
+            .find(|popup| popup.surface == surface && opening.is_none_or(|id| id == popup.opening))
             .is_some_and(|popup| popup.retire(ui));
         self.prune(ui);
         closed
+    }
+
+    fn dismiss_blur(
+        &mut self,
+        ui: &mut HostedSurface,
+        surface: SurfaceId,
+        opening: OpeningId,
+        focused: bool,
+    ) -> bool {
+        !focused
+            && self.0.iter().any(|popup| {
+                popup.surface == surface
+                    && popup.opening == opening
+                    && popup.policy == NativePopupPolicy::Menu
+            })
+            && self.close_matching(ui, surface, Some(opening))
     }
 
     pub(super) fn close_all(&mut self, ui: Option<&mut HostedSurface>) -> bool {
@@ -792,7 +852,12 @@ impl InTreePopups {
         };
         let mut closed = false;
         for popup in self.0.drain(..).rev() {
-            closed |= popup.is_presented(ui) && ui.tree.close_layer(popup.root);
+            if popup.is_presented(ui) {
+                // Core's typed close accepts live openings. Finish a retained exit
+                // using the root only after validating its retained credential.
+                closed |=
+                    ui.tree.close_presentation(popup.opening) || ui.tree.close_layer(popup.root());
+            }
         }
         closed
     }
@@ -801,28 +866,45 @@ impl InTreePopups {
         self.0.retain(|popup| popup.is_presented(ui));
     }
 
-    fn sync_owner(
-        &mut self,
-        ui: Option<&mut HostedSurface>,
-        available: bool,
-        native_focus: Option<bool>,
-    ) -> bool {
+    fn sync_owner(&mut self, ui: Option<&mut HostedSurface>, available: bool) -> bool {
         match ui {
             Some(ui) if available => {
                 self.prune(ui);
-                let mut closed = false;
-                if native_focus == Some(false) {
-                    for popup in self.0.iter().rev() {
-                        closed |= popup.policy == NativePopupPolicy::Menu
-                            && popup.is_presented(ui)
-                            && popup.retire(ui);
-                    }
-                    self.prune(ui);
-                }
-                closed
+                false
             }
             ui => self.close_all(ui),
         }
+    }
+}
+
+impl super::HostSession {
+    /// Captures the popup to use with `HostCommand::ClosePopupOpening` in deferred work.
+    pub fn popup_opening(&self, surface: SurfaceId) -> Option<PopupOpening> {
+        self.windows
+            .iter()
+            .filter(|(_, window)| !window.retiring)
+            .find_map(|(&id, window)| {
+                if let Some(popup) = window
+                    .popup
+                    .as_ref()
+                    .filter(|popup| popup.request.surface == surface)
+                {
+                    return Some(popup.opening(id));
+                }
+                let (ui, _) = self.surfaces.get(&window.active?)?;
+                let popup = window
+                    .in_tree_popups
+                    .0
+                    .iter()
+                    .find(|popup| popup.surface == surface && popup.is_presented(ui))?;
+                Some(PopupOpening {
+                    surface,
+                    kind: PopupOpeningKind::InTree {
+                        owner: id,
+                        opening: popup.opening,
+                    },
+                })
+            })
     }
 }
 
@@ -923,6 +1005,7 @@ impl<A: HostApp> Driver<A> {
         window.in_tree_popups.open(ui, request, policy)?;
         window.request_redraw();
         self.check_popup_lifetimes = true;
+        self.deliver_popup_opening(request.surface);
         Ok(())
     }
 
@@ -1057,7 +1140,14 @@ impl<A: HostApp> Driver<A> {
         self.popup_work_area_check
             .get_or_insert_with(|| Instant::now() + WORK_AREA_REFRESH);
         self.check_popup_lifetimes = true;
+        self.deliver_popup_opening(request.surface);
         Ok(())
+    }
+
+    fn deliver_popup_opening(&mut self, surface: SurfaceId) {
+        if let Some(opening) = self.session.popup_opening(surface) {
+            self.app.on_popup_opened(surface, opening);
+        }
     }
 
     pub(super) fn close_popup(&mut self, event_loop: &dyn ActiveEventLoop, surface: SurfaceId) {
@@ -1080,6 +1170,85 @@ impl<A: HostApp> Driver<A> {
             {
                 window.request_redraw();
                 break;
+            }
+        }
+    }
+
+    pub(super) fn close_popup_opening(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        popup: PopupOpening,
+    ) {
+        match popup.kind {
+            PopupOpeningKind::Native { window, .. } => {
+                if self
+                    .session
+                    .windows
+                    .get(&window)
+                    .and_then(|window| window.popup.as_ref())
+                    .is_some_and(|current| current.opening(window) == popup)
+                {
+                    self.close_popup_at(event_loop, window);
+                }
+            }
+            PopupOpeningKind::InTree { .. } => self.close_in_tree_opening(popup, false),
+        }
+    }
+
+    fn close_in_tree_opening(&mut self, popup: PopupOpening, blurred: bool) {
+        let PopupOpeningKind::InTree { owner, opening } = popup.kind else {
+            return;
+        };
+        let host = &mut self.session;
+        if let Some(window) = super::window::live_window(&mut host.windows, owner)
+            && let Some((_, ui)) = window.active_surface(&mut host.surfaces)
+        {
+            let focused = window.has_focus();
+            let closed = if blurred {
+                window
+                    .in_tree_popups
+                    .dismiss_blur(ui, popup.surface, opening, focused)
+            } else {
+                window
+                    .in_tree_popups
+                    .close_matching(ui, popup.surface, Some(opening))
+            };
+            if closed {
+                window.request_redraw();
+            }
+        }
+    }
+
+    pub(super) fn capture_popup_blurs(&mut self, id: HostWindowId, focused: bool) {
+        if !focused && let Some(window) = self.session.windows.get(&id) {
+            for popup in window
+                .in_tree_popups
+                .0
+                .iter()
+                .rev()
+                .filter(|popup| popup.policy == NativePopupPolicy::Menu)
+            {
+                let opening = PopupOpening {
+                    surface: popup.surface,
+                    kind: PopupOpeningKind::InTree {
+                        owner: id,
+                        opening: popup.opening,
+                    },
+                };
+                if !self.popup_blurs.contains(&opening) {
+                    self.popup_blurs.push(opening);
+                }
+            }
+        }
+        // Native windows have a dedicated identity for each opening.
+        for (&id, window) in &self.session.windows {
+            if let Some(popup) = window.popup.as_ref().filter(|_| !window.retiring)
+                && popup.policy == NativePopupPolicy::Menu
+            {
+                let opening = popup.opening(id);
+                if !self.popup_blurs.contains(&opening) {
+                    self.popup_blurs.push(opening);
+                }
             }
         }
     }
@@ -1261,9 +1430,13 @@ impl<A: HostApp> Driver<A> {
     pub(super) fn dismiss_inactive_popups(&mut self, event_loop: &dyn ActiveEventLoop) {
         #[cfg(target_os = "windows")]
         self.sync_native_popup_focus(event_loop);
+        let mut blurs = std::mem::take(&mut self.popup_blurs);
+        for &popup in &blurs {
+            self.close_in_tree_opening(popup, true);
+        }
         let modal_owner = self.session.modal_input_lock().map(|lock| lock.window);
         for window in self.session.windows.values_mut() {
-            sync_in_tree_popups(window, &mut self.session.surfaces, true);
+            sync_in_tree_popups(window, &mut self.session.surfaces);
         }
         let windows = &self.session.windows;
         let popups: Vec<_> = windows
@@ -1273,9 +1446,6 @@ impl<A: HostApp> Driver<A> {
                 Some((id, popup.request.owner))
             })
             .collect();
-        if popups.is_empty() {
-            return;
-        }
         let focused = windows
             .iter()
             .find_map(|(&id, window)| (!window.retiring && window.window.focused()).then_some(id));
@@ -1292,13 +1462,15 @@ impl<A: HostApp> Driver<A> {
                     .get(&id)
                     .and_then(|window| window.popup.as_ref())
                     .is_some_and(|popup| {
-                        popup.policy == NativePopupPolicy::Menu
+                        blurs.contains(&popup.opening(id))
                             && !modal_owner.is_some_and(|modal| {
                                 self.session.popup_ancestors(modal).any(|owner| owner == id)
                             })
                     })
             },
         );
+        blurs.clear();
+        self.popup_blurs = blurs;
         for id in dismiss {
             self.retire_popup(event_loop, id, false);
         }
@@ -1326,7 +1498,7 @@ impl<A: HostApp> Driver<A> {
 
     pub(super) fn sync_popups(&mut self, event_loop: &dyn ActiveEventLoop, owner: HostWindowId) {
         if let Some(window) = self.session.windows.get_mut(&owner) {
-            sync_in_tree_popups(window, &mut self.session.surfaces, false);
+            sync_in_tree_popups(window, &mut self.session.surfaces);
         }
         let mut popups = std::mem::take(&mut self.window_ids);
         popups.extend(self.session.windows.iter().filter_map(|(&id, window)| {
@@ -1603,21 +1775,13 @@ fn popup_release_hit(
         .unwrap_or(source)
 }
 
-fn sync_in_tree_popups(
-    window: &mut NativeWindow,
-    surfaces: &mut super::Surfaces,
-    dismiss_on_blur: bool,
-) {
+fn sync_in_tree_popups(window: &mut NativeWindow, surfaces: &mut super::Surfaces) {
     if window.in_tree_popups.0.is_empty() {
         return;
     }
     let owner_available = !window.retiring && window.window.is_minimized() != Some(true);
-    let native_focus = dismiss_on_blur.then(|| window.has_focus());
     let ui = window.active_surface(surfaces).map(|(_, ui)| ui);
-    if window
-        .in_tree_popups
-        .sync_owner(ui, owner_available, native_focus)
-    {
+    if window.in_tree_popups.sync_owner(ui, owner_available) {
         window.request_redraw();
     }
 }
@@ -1812,7 +1976,7 @@ fn popup_attributes(
 }
 
 #[cfg(test)]
-#[path = "../../tests/support/native_popup.rs"]
+#[path = "test_support/native_popup.rs"]
 mod tests;
 
 #[cfg(test)]
@@ -1920,6 +2084,7 @@ mod presence_tests {
         popups
             .open(&mut ui, request, NativePopupPolicy::Menu)
             .unwrap();
+        let first = popups.0[0].opening;
         ui.tree.set_exit_transition(fallback_root, true);
         assert!(popups.close(&mut ui, request.surface));
         assert!(popups.can_reopen(&ui, request));
@@ -1928,16 +2093,32 @@ mod presence_tests {
         assert!(!popups.close(&mut ui, request.surface));
         assert_eq!(ui.tree.transition_epoch(fallback_root), Some(exit_epoch));
 
-        ui.tree.finish_exit_transition(fallback_root);
         popups
-            .open(&mut ui, request, NativePopupPolicy::NonActivating)
+            .open(&mut ui, request, NativePopupPolicy::Menu)
             .unwrap();
         let _ = ui.tree.tick_animations(0.0);
         assert_eq!(ui.tree.layer_surface(fallback_root), Some(root));
         assert!(!popups.can_reopen(&ui, request));
         assert_ne!(ui.tree.transition_epoch(fallback_root), Some(exit_epoch));
         assert_eq!(popups.0.len(), 1);
-        assert!(!popups.sync_owner(Some(&mut ui), true, Some(false)));
+        let second = popups.0[0].opening;
+        assert_ne!(first, second);
+        assert!(!popups.close_matching(&mut ui, request.surface, Some(first)));
+        assert!(!popups.dismiss_blur(&mut ui, request.surface, first, false));
+        let _ = ui.tree.dispatch(
+            root,
+            fret_core::InputEvent::WindowFocus(false),
+            Default::default(),
+        );
+        assert_eq!(ui.tree.opening_id(fallback_root), Some(second));
+
+        assert!(popups.close(&mut ui, request.surface));
+        popups
+            .open(&mut ui, request, NativePopupPolicy::NonActivating)
+            .unwrap();
+        let utility = popups.0[0].opening;
+        assert!(!popups.dismiss_blur(&mut ui, request.surface, utility, false));
+        assert_eq!(ui.tree.opening_id(fallback_root), Some(utility));
 
         assert!(popups.close(&mut ui, request.surface));
         ui.tree.finish_exit_transition(fallback_root);
@@ -1947,7 +2128,7 @@ mod presence_tests {
             .open(&mut ui, request, NativePopupPolicy::Menu)
             .unwrap();
         assert!(popups.close(&mut ui, request.surface));
-        assert!(popups.sync_owner(Some(&mut ui), false, None));
+        assert!(popups.sync_owner(Some(&mut ui), false));
         assert_eq!(ui.tree.layer_surface(fallback_root), None);
         assert!(popups.0.is_empty());
     }

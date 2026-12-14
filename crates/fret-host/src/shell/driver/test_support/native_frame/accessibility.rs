@@ -798,9 +798,11 @@ fn idle_semantic_flush_keeps_pending_work_and_withholds_partial_updates() {
     };
     let mut publish =
         |ui: &mut HostedSurface, pending: &mut bool, app: &mut App, consumer: &mut Consumer| {
-            let (ui, _) =
-                super::super::flush_active_semantics(Some((SURFACE, ui)), pending, app, &mut text)?;
-            consumer.publish(&mut bridge, ui.map(|(_, ui)| ui), coordinates, &mut text);
+            if *pending {
+                super::super::flush_surface_semantics(SURFACE, ui, app, &mut text)?;
+                *pending = false;
+            }
+            consumer.publish(&mut bridge, Some(ui), coordinates, &mut text);
             Ok::<(), HostError>(())
         };
     let mut pending = true;
@@ -826,7 +828,7 @@ fn idle_semantic_flush_keeps_pending_work_and_withholds_partial_updates() {
 #[cfg(feature = "backend-wgpu")]
 fn idle_status_is_coalesced_per_window_without_a_gpu_submission() {
     use crate::a11y::Accessibility;
-    use crate::session::driver::input::redraw_after_input;
+    use crate::driver_core::redraw_after_input;
     use crate::session::{
         HostConfig, HostSession, SharedGpuConfig, SurfaceCoordinates,
         native_backend_tests::{
@@ -917,4 +919,119 @@ fn idle_status_is_coalesced_per_window_without_a_gpu_submission() {
     assert_eq!(status.label().as_deref(), Some("Saved"));
     assert_eq!(status.live(), Live::Polite);
     assert_eq!(gpu.window_submissions(), 1);
+}
+
+#[cfg(all(feature = "backend-wgpu", feature = "backend-cpu"))]
+pub(super) fn idle_flush_semantics_command_never_acquires_or_submits(
+    events: &dyn winit::event_loop::ActiveEventLoop,
+    proxy: &crate::session::HostEventProxy,
+) {
+    use crate::session::{HostCommand, HostConfig, HostSession, UiSurfaceRuntime, driver::Driver};
+    use fret_core::semantics::{SemanticsNode, SemanticsRole};
+    use winit::event::WindowEvent;
+
+    struct App {
+        status: NodeId,
+        flushes: usize,
+        publish_status: bool,
+    }
+    impl HostApp for App {
+        fn flush_surface_mounts(
+            &mut self,
+            _: SurfaceId,
+            runtime: &mut UiSurfaceRuntime<'_>,
+        ) -> Result<(), fret_data::BlueprintError> {
+            self.flushes += 1;
+            if std::mem::take(&mut self.publish_status) {
+                runtime
+                    .frame
+                    .tree
+                    .node_mut(self.status)
+                    .unwrap()
+                    .set_semantics(Some(SemanticsNode::default().with(|node| {
+                        node.role = SemanticsRole::Status;
+                        node.label = Some("Saved".into());
+                    })))
+                    .unwrap();
+            }
+            Ok(())
+        }
+
+        fn on_error(&mut self, _: crate::HostWindowId, error: &str) {
+            panic!("{error}");
+        }
+    }
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let status = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+    let config = HostConfig {
+        backend: crate::HostBackend::Wgpu,
+        ..HostConfig::new("Semantic flush regression", 240, 96)
+    };
+    let session = HostSession::new(config, ui);
+    let window_id = crate::HostWindowId::PRIMARY;
+    let mut driver = Driver::open_native_test_window(
+        session,
+        App {
+            status,
+            flushes: 0,
+            publish_status: false,
+        },
+        events,
+        proxy,
+    );
+    driver.native_test_event(events, window_id, WindowEvent::RedrawRequested);
+    let gpu_counts = |driver: &Driver<App>| {
+        (
+            driver.session.windows[&window_id].gpu_acquires,
+            driver
+                .session
+                .rendering
+                .gpu
+                .as_ref()
+                .unwrap()
+                .window_submissions(),
+        )
+    };
+    let before = gpu_counts(&driver);
+    assert!(
+        before.0 > 0 && before.1 > 0,
+        "the window must have rendered its initial frame"
+    );
+    let window = driver.session.windows.get_mut(&window_id).unwrap();
+    window.set_accessibility_active(true);
+    window.pacing.reset();
+    let flushes = driver.app.flushes;
+    driver.app.publish_status = true;
+    for _ in 0..2 {
+        driver.native_test_command(events, HostCommand::FlushSemantics(SURFACE));
+    }
+    assert_eq!(driver.app.flushes, flushes);
+    driver.wait(events);
+    assert_eq!(driver.app.flushes, flushes + 1);
+    assert!(!driver.app.publish_status);
+    assert!(
+        driver.session.windows[&window_id]
+            .a11y
+            .published_id(status)
+            .is_some()
+    );
+    assert_eq!(
+        driver
+            .session
+            .windows
+            .get_mut(&window_id)
+            .unwrap()
+            .redraw_deadline(std::time::Instant::now()),
+        None
+    );
+    assert_eq!(
+        gpu_counts(&driver),
+        before,
+        "idle semantics changed GPU acquire or submit counts"
+    );
 }

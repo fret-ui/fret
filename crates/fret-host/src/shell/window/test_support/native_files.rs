@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Instant;
 
 use fret_base::BaseRuntime;
 use fret_core::input::{DragKindId, DropTarget};
@@ -10,7 +11,7 @@ use fret_core::{
 use fret_data::DataStore;
 use winit::{data_transfer::DataTransferId, dpi::PhysicalPosition, event_loop::AsyncRequestSerial};
 
-use super::{FileDrag, FileHover};
+use super::{DROP_TIMEOUT, FileDrag, FileHover, MAX_SUBMITTED_DROPS};
 use crate::SurfaceId;
 use crate::session::driver::FileDropTarget;
 use crate::session::input::surface_input;
@@ -97,6 +98,7 @@ fn native_file_batch_drops_every_path_at_the_release_point_in_logical_pixels() {
     files.drop_offer(
         id,
         FileDropTarget::capture_test_window(&mut ui, metrics.mapping(), cursor),
+        Instant::now(),
     );
     let (target, paths_from_offer) = files.take_drop().unwrap();
     let point = target.point();
@@ -154,7 +156,7 @@ fn native_file_leave_clears_the_hover_without_dropping() {
     let _ = dispatch(&mut ui, &mut text, metrics, leave);
     assert!(!ui.tree.pseudo_state(zone).contains(PseudoState::DRAG_OVER));
 
-    files.drop_offer(id, None);
+    files.drop_offer(id, None, Instant::now());
     files.received(id, request, || {
         panic!("a retired transfer must not read its payload")
     });
@@ -181,6 +183,7 @@ fn native_file_drop_waits_for_its_matching_async_result() {
     files.drop_offer(
         current,
         FileDropTarget::capture_test_window(&mut ui, metrics.mapping(), position),
+        Instant::now(),
     );
     files.position(current, PhysicalPosition::new(65.0, 45.0));
     files.leave_offer(current);
@@ -217,6 +220,7 @@ fn overlapping_native_file_drops_settle_independently() {
             files.drop_offer(
                 id,
                 FileDropTarget::capture_test_window(&mut ui, metrics.mapping(), position),
+                Instant::now(),
             );
         };
         submit(&mut files, first, 16.0);
@@ -246,6 +250,59 @@ fn overlapping_native_file_drops_settle_independently() {
         });
         assert!(files.take_drop().is_none());
     }
+}
+
+#[test]
+fn submitted_file_drops_evict_oldest_and_retire_on_deadline_or_platform_failure() {
+    let mut files = FileDrag::default();
+    let (mut ui, zone) = file_drop_surface();
+    let metrics = SurfaceCoordinates::new([90, 60], 1.0, 1.0);
+    layout_file_drop_surface(&mut ui, metrics);
+    let now = Instant::now();
+    let cursor = PhysicalPosition::new(20.0, 30.0);
+    let id = DataTransferId::from_raw(1);
+    let mut submit = |files: &mut FileDrag, at| {
+        let serial = AsyncRequestSerial::get();
+        files.begin(id, serial, Some(cursor));
+        files.drop_offer(
+            id,
+            FileDropTarget::capture_test_window(&mut ui, metrics.mapping(), cursor),
+            at,
+        );
+        serial
+    };
+    let oldest = submit(&mut files, now);
+    let later = now + std::time::Duration::from_millis(1);
+    let retained: Vec<_> = (0..MAX_SUBMITTED_DROPS)
+        .map(|_| submit(&mut files, later))
+        .collect();
+    assert_eq!(files.submitted.len(), MAX_SUBMITTED_DROPS);
+    files.received(id, oldest, || panic!("evicted result was decoded"));
+    let deadline = later + DROP_TIMEOUT;
+    assert_eq!(
+        files.prune_submitted(now + DROP_TIMEOUT, |_| true),
+        Some(deadline)
+    );
+
+    files.received(id, retained[0], || {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    });
+    files.received(id, retained[0], || panic!("failed result was decoded"));
+    assert_eq!(files.submitted.len(), MAX_SUBMITTED_DROPS - 1);
+    assert_eq!(
+        files.prune_submitted(deadline, |_| panic!("expired target was checked")),
+        None
+    );
+    files.received(id, retained[1], || panic!("expired result was decoded"));
+
+    let serial = submit(&mut files, deadline);
+    assert!(ui.tree.remove_subtree(zone));
+    assert_eq!(
+        files.prune_submitted(deadline, |target| target.is_live_in(&ui)),
+        None
+    );
+    files.received(id, serial, || panic!("retired target read its result"));
+    assert!(files.take_drop().is_none());
 }
 
 fn layout_file_drop_surface(ui: &mut HostedSurface, metrics: SurfaceCoordinates) {

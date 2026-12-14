@@ -39,6 +39,30 @@ fn filled_icon(side: f32, color: Color) -> DrawList {
 }
 
 #[test]
+fn two_icons_fit_separate_pages_when_growth_exceeds_the_byte_budget() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
+        max_pages: 2,
+        max_bytes: 1352,
+    });
+    let mut list = DrawList::new();
+    for (x, path) in [(4.0, "M0 0H24V24H0Z"), (36.0, "M0 0H24L0 24Z")] {
+        let icon = Icon::new([IconPath::new(path, IconStyle::Fill)]);
+        list.push_icon(&icon, Rect::new(x, 4.0, 24.0, 24.0), Color::WHITE);
+    }
+    let mut state = renderer.create_pass_state();
+    let stats = renderer
+        .prepare(&mut state, &queue, &list, TARGET, super::SURFACE)
+        .unwrap();
+    assert_eq!(stats.glyph_instances, 2);
+    assert_eq!(stats.deferred_glyph_rasters, 0);
+    assert_eq!(stats.glyph_evictions, 0);
+    assert_eq!(renderer.glyph_atlas_page_count(), 2);
+    assert_eq!(stats.atlas_upload_bytes, 1352);
+}
+
+#[test]
 fn one_page_cannot_fit_coverage_and_color_in_the_same_frame() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();

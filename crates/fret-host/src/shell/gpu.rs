@@ -236,5 +236,5 @@ pub(super) fn gpu_error(error: impl std::fmt::Display) -> HostError {
 }
 
 #[cfg(test)]
-#[path = "../../tests/support/gpu_recovery.rs"]
+#[path = "test_support/gpu_recovery.rs"]
 mod tests;

@@ -30,6 +30,7 @@ mod ime;
 mod lifecycle;
 mod native_drop;
 mod pointer;
+mod pointer_lock;
 mod presenter;
 mod window_seam;
 
@@ -45,6 +46,7 @@ pub(super) use pointer::mouse_button;
 pub(super) use pointer::{
     ContactPhase, MouseSample, PlatformDevice, PlatformPointer, TouchSample, platform_device,
 };
+pub(super) use pointer_lock::PointerLock;
 pub(super) use presenter::WindowOptions;
 #[cfg(feature = "backend-wgpu")]
 pub(super) use presenter::{SurfaceSchedule, WindowGpu, configuration_error_was_reported};
@@ -53,6 +55,7 @@ pub use window_seam::CursorGrab;
 pub(super) use window_seam::PlatformWindowSeam;
 pub(super) use window_seam::PointerCaptureFallback;
 pub use window_seam::SurfaceCoordinates;
+#[cfg(test)]
 pub(super) use window_seam::apply_cursor_lock;
 pub(super) use window_seam::set_popup_transition_visibility;
 pub(super) use window_seam::surface_origin;
@@ -76,6 +79,8 @@ records! {
         pub(super) surface_schedule: presenter::SurfaceSchedule,
         #[cfg(feature = "backend-wgpu")]
         pub(super) pacing: WindowPacing,
+        #[cfg(all(test, feature = "backend-wgpu"))]
+        pub(super) gpu_acquires: u64,
         #[cfg(any(feature = "backend-wgpu", all(feature = "backend-cpu", feature = "devtools")))]
         display_refresh: DisplayRefresh,
         #[cfg(feature = "backend-wgpu")]
@@ -88,11 +93,10 @@ records! {
         focused: bool,
         pub(super) a11y: Accessibility, pub(super) modifiers: NativeModifiers,
         a11y_sampled_at: Option<Instant>,
-        pub(super) semantic_flush: bool,
         pub(super) texture_revision: u64,
         #[cfg(feature = "backend-cpu")]
         pub(super) sim_frame_at: Option<Instant>,
-        pub(super) cursor: Option<PhysicalPosition<f64>>, pub(super) lock: LockOwner,
+        pub(super) cursor: Option<PhysicalPosition<f64>>,
         #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
         pub(super) frame: Option<Instant>,
         pub(super) cursor_outside: bool,
@@ -107,8 +111,6 @@ records! {
         ui_cursor: CursorIcon,
         pub(super) dock_cursor: Option<CursorIcon>,
         lock_cursor_visible: bool,
-        pub(super) scrub_mapping: Option<SurfaceMapping>,
-        pub(super) scrub_press: Option<super::input::PhysicalPress>,
         pub(super) continuous_grab: ContinuousGrab,
         pub(super) touches: TouchPositions,
         pub(super) files: FileDrag,
@@ -147,6 +149,8 @@ impl NativeWindow {
                 surface_schedule: Default::default(),
                 #[cfg(feature = "backend-wgpu")]
                 pacing,
+                #[cfg(all(test, feature = "backend-wgpu"))]
+                gpu_acquires: 0,
                 #[cfg(any(feature = "backend-wgpu", all(feature = "backend-cpu", feature = "devtools")))]
                 display_refresh: DisplayRefresh::default(),
                 #[cfg(feature = "backend-wgpu")]
@@ -155,10 +159,10 @@ impl NativeWindow {
                 cpu: None,
                 a11y: Accessibility::default(),
                 a11y_sampled_at: None,
-                semantic_flush: false, texture_revision: 0,
+                texture_revision: 0,
                 #[cfg(feature = "backend-cpu")]
                 sim_frame_at: None,
-                modifiers: NativeModifiers::default(), cursor: None, lock: LockOwner::None,
+                modifiers: NativeModifiers::default(), cursor: None,
                 cursor_outside: false, trackpad: TrackpadHandoff::default(),
                 #[cfg(target_os = "windows")]
                 fractional_wheel: super::input::FractionalWheelTail::default(),
@@ -167,8 +171,6 @@ impl NativeWindow {
                 ui_cursor: CursorIcon::Default,
                 dock_cursor: None,
                 lock_cursor_visible: true,
-                scrub_mapping: None,
-                scrub_press: None,
                 continuous_grab: ContinuousGrab::new(),
                 touches: TouchPositions::default(),
                 files: FileDrag::default(),
@@ -185,6 +187,7 @@ impl NativeWindow {
         &mut self,
         surface: Option<SurfaceId>,
         surfaces: &mut Surfaces,
+        (lock, id): (&mut PointerLock, HostWindowId),
         now: Instant,
     ) -> Option<SurfaceId> {
         if self.active == surface {
@@ -210,9 +213,8 @@ impl NativeWindow {
             let _ = self.trackpad.retire(now);
         }
         self.pane_placement = None;
-        self.set_lock(LockOwner::None);
+        lock.release(id, self);
         let previous = std::mem::replace(&mut self.active, surface);
-        self.semantic_flush = false;
         if surface.is_none() {
             self.clear_accessibility();
         }
@@ -460,9 +462,6 @@ impl NativeWindow {
             PlatformEffect::SetImeCursorArea(area) => {
                 self.window.ime_update(ime::ImeUpdate::CursorArea(area));
             }
-            PlatformEffect::ReleasePointerCapture => {
-                self.set_lock(LockOwner::None);
-            }
             PlatformEffect::RequestRedraw => self.request_redraw(),
             _ => {}
         }
@@ -518,117 +517,51 @@ impl NativeWindow {
         self.publish_compositor_layers(id, app);
     }
 
-    pub(super) fn pointer_lock(
-        &mut self,
-        request: bool,
-        hide_cursor: bool,
-        fallback: PointerCaptureFallback,
-    ) -> bool {
-        if !matches!(self.lock, LockOwner::None | LockOwner::FretWidget) {
-            return !request;
-        }
-        if !request {
-            return self.set_lock(LockOwner::None);
-        }
-        if self.continuous_grab.release_pending() {
-            return false;
-        }
-        if self.scrub_mapping.is_some() && self.lock == LockOwner::None {
-            return true;
-        }
-        if self.set_lock_with_cursor(LockOwner::FretWidget, hide_cursor) {
-            return true;
-        }
-        if fallback == PointerCaptureFallback::Retain {
-            self.scrub_mapping = Some(self.input_mapping());
-            return true;
-        }
-        false
-    }
-
-    pub(super) fn set_lock(&mut self, owner: LockOwner) -> bool {
-        self.set_lock_with_cursor(owner, true)
-    }
-
     pub(super) fn release_on_blur(&mut self, now: Instant) {
         self.touches.clear();
         let _ = self.trackpad.retire(now);
         self.files.leave();
-        for effect in HostSessionDriver::platform_effects(None, None, false, true) {
-            self.apply_platform_effect(effect);
-        }
         self.invalidate_ime_session();
     }
 
-    pub(super) fn retry_capture_release(&mut self) -> bool {
-        if !self.continuous_grab.release_pending() {
-            return false;
-        }
-        if !self
-            .continuous_grab
-            .end_in_window(self.window.as_ref(), &mut self.cursor)
-        {
-            return true;
-        }
+    fn set_capture_cursor(&mut self, visible: bool) {
+        self.lock_cursor_visible = visible;
         self.window
-            .cursor_visible(self.effective_cursor() != CursorIcon::None);
-        false
+            .cursor_visible(visible && self.effective_cursor() != CursorIcon::None);
     }
 
-    fn set_lock_with_cursor(&mut self, owner: LockOwner, hide_widget_cursor: bool) -> bool {
-        let cursor = self.effective_cursor();
-        if owner == LockOwner::None {
-            self.scrub_mapping = None;
-            self.scrub_press = None;
-            self.lock_cursor_visible = true;
-            return self.continuous_grab.release_pointer_capture(
-                self.window.as_ref(),
-                &mut self.lock,
-                &mut self.cursor,
-                cursor != CursorIcon::None,
-            );
-        }
-        if self.continuous_grab.release_pending() {
-            return false;
-        }
-        if owner == LockOwner::FretWidget && self.lock == LockOwner::None {
-            let mode = self.continuous_grab.begin(
-                self.cursor.map(|pos| [pos.x, pos.y]),
-                self.coordinates.pixels.map(f64::from),
-                |mode| self.window.grab(mode),
-                |pos| {
-                    self.window
-                        .warp_cursor(PhysicalPosition::new(pos[0], pos[1]))
-                },
-            );
-            if mode != ContinuousGrabMode::Inactive {
-                let visible = !hide_widget_cursor;
-                self.lock = LockOwner::FretWidget;
-                self.lock_cursor_visible = visible;
-                self.window
-                    .cursor_visible(visible && cursor != CursorIcon::None);
-                if self.scrub_mapping.is_none() {
-                    self.scrub_mapping = Some(self.input_mapping());
-                }
-                return true;
+    fn begin_pointer_capture(&mut self, owner: LockOwner) -> bool {
+        match owner {
+            LockOwner::None => false,
+            LockOwner::FretWidget => {
+                self.continuous_grab.begin(
+                    self.cursor.map(|pos| [pos.x, pos.y]),
+                    self.coordinates.pixels.map(f64::from),
+                    |mode| self.window.grab(mode),
+                    |pos| {
+                        self.window
+                            .warp_cursor(PhysicalPosition::new(pos[0], pos[1]))
+                    },
+                ) != ContinuousGrabMode::Inactive
             }
-            return false;
+            LockOwner::EngineFpsLook | LockOwner::EngineCameraOrbit => {
+                self.window.grab(CursorGrab::Lock) || self.window.grab(CursorGrab::Confine)
+            }
         }
-        let applied = apply_cursor_lock(
-            &mut self.lock,
-            owner,
-            hide_widget_cursor,
-            |mode| self.window.grab(mode),
-            |visible| {
-                self.lock_cursor_visible = visible;
-                self.window
-                    .cursor_visible(visible && cursor != CursorIcon::None);
-            },
-        );
-        if owner == LockOwner::FretWidget && applied && self.scrub_mapping.is_none() {
-            self.scrub_mapping = Some(self.input_mapping());
+    }
+
+    fn end_pointer_capture(&mut self, owner: LockOwner) -> bool {
+        let released = if owner == LockOwner::FretWidget {
+            self.continuous_grab
+                .end_in_window(self.window.as_ref(), &mut self.cursor)
+        } else {
+            self.window.grab(CursorGrab::Release)
+        };
+        self.set_capture_cursor(true);
+        if !released {
+            self.window.cursor_visible(true);
         }
-        applied
+        released
     }
 }
 

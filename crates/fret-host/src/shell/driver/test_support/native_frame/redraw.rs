@@ -12,9 +12,9 @@ use super::super::{RedrawActions, redraw_after_frame};
 use super::helpers::{
     CONTENT, ExternalWidget, MountedApp, OVERLAY, SURFACE, external_widget, mount_controls,
 };
+use crate::driver_core::redraw_after_input;
 #[cfg(feature = "backend-cpu")]
 use crate::session::HostApp;
-use crate::session::driver::input::redraw_after_input;
 use crate::session::{ClipboardService, HostedSurface, RedrawPolicy, driver::drain_actions};
 
 #[cfg(feature = "backend-wgpu")]

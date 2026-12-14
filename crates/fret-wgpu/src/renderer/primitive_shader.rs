@@ -20,6 +20,23 @@ fn fret_primitive_vertex(vertex: u32, first_word: u32) -> FretVertex {
     return fret_vertex_from_bounds(vertex, first_word, fret_float_word(first_word), vec2<f32>(0.0));
 }
 
+const FRET_EXPAND_AFFINE_IMAGE_EDGE: u32 = 1u << 12u;
+
+fn fret_image_vertex(vertex: u32, word: u32) -> FretVertex {
+    let bounds = fret_float_word(word);
+    if (fret_instances[word + 3u].y & FRET_EXPAND_AFFINE_IMAGE_EDGE) == 0u {
+        return fret_vertex_from_bounds(vertex, word, bounds, vec2<f32>(0.0));
+    }
+    let x = fret_globals.local_transform[0].xy;
+    let y = fret_globals.local_transform[1].xy;
+    let det = abs(x.x * y.y - x.y * y.x);
+    // Give the analytic clip the full fringe on both sides of each edge.
+    let pad = vec2<f32>(length(y), length(x)) / (det * fret_globals.scale_factor);
+    var out = fret_vertex_from_bounds(vertex, word, bounds, pad);
+    out.unit = (out.point - bounds.xy) / bounds.zw;
+    return out;
+}
+
 fn fret_aux_record(handle: u32) -> u32 {
     return fret_globals.primitive_aux_start + handle - 1u;
 }

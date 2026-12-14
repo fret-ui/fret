@@ -360,7 +360,7 @@ impl NativeWindow {
 }
 
 #[cfg(all(test, feature = "backend-wgpu"))]
-#[path = "../../../tests/support/native_gpu_window.rs"]
+#[path = "test_support/native_gpu_window.rs"]
 mod native_gpu_window;
 
 #[cfg(all(test, feature = "backend-wgpu"))]

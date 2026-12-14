@@ -1,5 +1,7 @@
 #[cfg(target_os = "linux")]
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+#[cfg(target_os = "linux")]
+use std::thread::{self, JoinHandle};
 
 #[cfg(target_os = "linux")]
 pub(super) type X11Connection = (x11rb::rust_connection::RustConnection, usize);
@@ -7,23 +9,60 @@ pub(super) type X11Connection = (x11rb::rust_connection::RustConnection, usize);
 #[cfg(target_os = "linux")]
 type X11Slot = Mutex<Option<Arc<X11Connection>>>;
 
+// Share one handshake across sessions. Only the setup worker and the sessions
+// using the connection keep its result alive.
+#[cfg(target_os = "linux")]
+static X11_CONNECTOR: Mutex<Option<Connector>> = Mutex::new(None);
+
+#[cfg(target_os = "linux")]
+struct Connector {
+    worker: JoinHandle<()>,
+    slot: Weak<X11Slot>,
+}
+
 #[cfg(target_os = "linux")]
 #[derive(Default)]
 pub(super) struct X11(Arc<X11Slot>);
 
 #[cfg(target_os = "linux")]
 impl X11 {
-    pub(super) fn connect(&self) {
-        if std::env::var_os("DISPLAY").is_some() {
-            let shared = self.0.clone();
-            std::thread::spawn(move || {
+    pub(super) fn connect(&mut self) {
+        if std::env::var_os("DISPLAY").is_none() || self.get().is_some() {
+            return;
+        }
+        let Ok(mut connector) = X11_CONNECTOR.lock() else {
+            return;
+        };
+        if let Some(active) = &*connector
+            && let Some(slot) = active.slot.upgrade()
+            && (!active.worker.is_finished() || slot.lock().is_ok_and(|slot| slot.is_some()))
+        {
+            self.0 = slot;
+            return;
+        }
+        if let Some(active) = &*connector
+            && !active.worker.is_finished()
+        {
+            return;
+        }
+        if let Some(previous) = connector.take() {
+            let _ = previous.worker.join();
+        }
+        let destination = self.0.clone();
+        *connector = thread::Builder::new()
+            .name("fret-files-x11".into())
+            .spawn(move || {
                 if let Ok(connection) = x11rb::connect(None)
-                    && let Ok(mut slot) = shared.lock()
+                    && let Ok(mut slot) = destination.lock()
                 {
                     *slot = Some(Arc::new(connection));
                 }
+            })
+            .ok()
+            .map(|worker| Connector {
+                worker,
+                slot: Arc::downgrade(&self.0),
             });
-        }
     }
 
     pub(super) fn get(&self) -> Option<Arc<X11Connection>> {

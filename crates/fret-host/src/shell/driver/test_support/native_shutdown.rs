@@ -842,6 +842,47 @@ impl Driver<()> {
         }
     }
 
+    pub(in crate::session) fn destroyed_secondary_window_cleans_up_hidden_tabs(
+        events: &dyn ActiveEventLoop,
+        proxy: &crate::session::HostEventProxy,
+    ) {
+        let mut session = Driver::<CloseApp>::native_test_session(surface());
+        for tab in [INACTIVE, FLOATING] {
+            assert!(session.add_tab(tab, surface(), KeepLifecycle::Keep));
+        }
+        let config = session.config.clone();
+        let mut driver =
+            Driver::open_native_test_window(session, CloseApp::default(), events, proxy);
+        driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+        driver.native_test_command(
+            events,
+            HostCommand::OpenWindow {
+                surface: INACTIVE,
+                config,
+            },
+        );
+        let secondary = driver.session.window_for_surface(INACTIVE).unwrap();
+        driver.native_test_event(events, secondary, WindowEvent::RedrawRequested);
+        driver.session.windows.get_mut(&secondary).unwrap().pending = Some(FLOATING);
+        driver.native_test_event(events, secondary, WindowEvent::RedrawRequested);
+        assert_eq!(driver.session.windows[&secondary].active, Some(FLOATING));
+        assert_eq!(driver.session.window_for_surface(INACTIVE), None);
+        let tabs = driver.session.window_surfaces(secondary);
+        assert_eq!(tabs, [INACTIVE, FLOATING]);
+
+        driver.native_test_event(events, secondary, WindowEvent::Destroyed);
+        assert!(!driver.session.exiting);
+        assert!(driver.app.plans.is_empty());
+        assert_eq!(driver.app.destroyed, tabs);
+        assert!(driver.session.closing_surfaces.is_empty());
+        assert_eq!(driver.session.surfaces.len(), 1);
+        assert_eq!(driver.session.tab_owners.len(), 1);
+        assert_eq!(driver.session.tab_owners[&DOCUMENT], PRIMARY);
+        assert_eq!(driver.session.windows[&PRIMARY].active, Some(DOCUMENT));
+        driver.finish_retirement(secondary);
+        assert_eq!(driver.session.windows.len(), 1);
+    }
+
     pub(in crate::session) fn native_undocked_close_ownership(
         events: &dyn ActiveEventLoop,
         proxy: &crate::session::HostEventProxy,

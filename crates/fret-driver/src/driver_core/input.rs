@@ -1,7 +1,8 @@
 use fret_base::BaseRuntime;
 use fret_core::input::InputDeviceId;
 use fret_core::{
-    ClipboardIntent, InputEvent, InputOrigin, InputResponse, NodeId, PointerId, UiTree,
+    ClipboardIntent, InputEvent, InputOrigin, InputResponse, InputSample, NodeId, PointerId,
+    SeatStamp, UiTree,
 };
 use fret_data::DataStore;
 
@@ -25,6 +26,98 @@ pub struct DriverInput<'a> {
     pub pointer: (Option<InputDeviceId>, Option<PhysicalPress>),
 }
 
+/// Ends retained input after publication failed, using the original routing identity.
+pub fn dispatch_cleanup(
+    target: InputTarget<'_>,
+    input: DriverInput<'_>,
+    seat: SeatStamp,
+) -> InputResponse {
+    let InputTarget {
+        tree,
+        store,
+        controls,
+        root,
+        active_touches,
+    } = target;
+    let DriverInput {
+        event,
+        origin,
+        scroll,
+        pointer: (device, press),
+    } = input;
+    let device = device.unwrap_or_default();
+    let context = tree.input_context(root, event, device, None);
+    if seat.seat != context.seat || !tree.is_seat_stamp_live(seat) {
+        return InputResponse {
+            suppressed: true,
+            ..Default::default()
+        };
+    }
+    if let InputEvent::KeyUp { stroke } = event {
+        controls.cancel_intercepted_key_release_for_seat(tree, root, seat.seat, stroke);
+        return InputResponse {
+            consumed: true,
+            ..Default::default()
+        };
+    }
+    // Native touch IDs belong to one contact. The stamped release can end a
+    // contact that a controller consumed before Core saw its PointerDown.
+    let ends_native_touch = event.pointer_id().is_some_and(|id| {
+        matches!(id, PointerId::Touch(_))
+            && press.is_some_and(|press| press.device == device && press.pointer == id)
+    }) && matches!(
+        event,
+        InputEvent::PointerUp { .. } | InputEvent::PointerCancel { .. }
+    );
+    let before = controls.capture_input_with_sequence(tree, event, origin, (Some(device), press));
+    let mut response = if let Some(scroll) = scroll {
+        tree.dispatch_scroll_sample_with_options(
+            root,
+            scroll.sample,
+            scroll.modifiers,
+            Default::default(),
+        )
+    } else {
+        tree.dispatch_input_with_context(
+            context,
+            InputSample {
+                event: event.clone(),
+                origin,
+            },
+            None,
+            None,
+            press,
+        )
+    };
+    if ends_native_touch || !response.suppressed {
+        note_touch(active_touches, event, origin);
+    }
+    if !response.suppressed {
+        controls.route_host_input(tree, store, root, event, before, &mut response);
+    }
+    response
+}
+
+fn note_touch(touches: &mut Vec<PointerId>, event: &InputEvent, origin: InputOrigin) {
+    match *event {
+        InputEvent::PointerDown {
+            id: id @ PointerId::Touch(_),
+            ..
+        } if origin == InputOrigin::Real && !touches.contains(&id) => touches.push(id),
+        InputEvent::PointerUp {
+            id: id @ PointerId::Touch(_),
+            ..
+        }
+        | InputEvent::PointerCancel {
+            id: id @ PointerId::Touch(_),
+        } => {
+            touches.retain(|&touch| touch != id);
+        }
+        InputEvent::WindowFocus(false) => touches.clear(),
+        _ => {}
+    }
+}
+
 pub fn dispatch_input(
     InputTarget {
         tree,
@@ -41,25 +134,7 @@ pub fn dispatch_input(
     }: DriverInput<'_>,
     clipboard: impl FnOnce(Option<&str>) -> Option<String>,
 ) -> InputResponse {
-    match *event {
-        InputEvent::PointerDown {
-            id: id @ PointerId::Touch(_),
-            ..
-        } if origin == InputOrigin::Real && !active_touches.contains(&id) => {
-            active_touches.push(id)
-        }
-        InputEvent::PointerUp {
-            id: id @ PointerId::Touch(_),
-            ..
-        }
-        | InputEvent::PointerCancel {
-            id: id @ PointerId::Touch(_),
-        } => {
-            active_touches.retain(|&touch| touch != id);
-        }
-        InputEvent::WindowFocus(false) => active_touches.clear(),
-        _ => {}
-    }
+    note_touch(active_touches, event, origin);
     let before = if let Some(scroll) = scroll {
         controls.capture_input_for_device(tree, event, origin, scroll.sample.source.device)
     } else {
@@ -149,7 +224,7 @@ mod tests {
         runtime::{BundleMountOptions, FretBundle},
     };
 
-    use super::{DriverInput, InputTarget, dispatch_input};
+    use super::{DriverInput, InputTarget, dispatch_cleanup, dispatch_input};
 
     #[test]
     fn dispatch_input_forwards_pointer_sequence_credentials_to_staged_capture() {
@@ -303,5 +378,59 @@ export component Main() {
                 assert_eq!(response.verdict, InputRoutingVerdict::CleanupOnly);
             }
         }
+
+        // An input_capture can consume the press before Core creates a held sequence.
+        assert!(tree.set_focus_for_seat(mount.root(), PLAYER, trigger));
+        assert!(
+            send(
+                &mut tree,
+                &mut store,
+                &mut controls,
+                &mut active_touches,
+                &confirm,
+                (None, None)
+            )
+            .consumed
+        );
+        let id = PointerId::Touch(5);
+        let press = PointerSequenceKey {
+            device: FIRST_MOUSE,
+            pointer: id,
+            button,
+            sequence: PhysicalSequenceId(11),
+        };
+        let pointer = (Some(FIRST_MOUSE), Some(press));
+        assert!(
+            send(
+                &mut tree,
+                &mut store,
+                &mut controls,
+                &mut active_touches,
+                &InputEvent::PointerDown { id, button, point },
+                pointer
+            )
+            .consumed
+        );
+        assert_eq!(active_touches, [id]);
+        assert!(tree.pointer_capture_for_device(FIRST_MOUSE, id).is_none());
+        let seat = tree.seat_stamp(PLAYER);
+        let response = dispatch_cleanup(
+            InputTarget {
+                tree: &mut tree,
+                store: &mut store,
+                controls: &mut controls,
+                root: mount.root(),
+                active_touches: &mut active_touches,
+            },
+            DriverInput {
+                event: &InputEvent::PointerCancel { id },
+                origin: InputOrigin::Real,
+                scroll: None,
+                pointer,
+            },
+            seat,
+        );
+        assert!(response.suppressed, "Core must not own the consumed press");
+        assert!(active_touches.is_empty());
     }
 }

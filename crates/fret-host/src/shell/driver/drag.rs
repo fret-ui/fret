@@ -604,7 +604,7 @@ pub(super) const MOUSE_CANCEL: InputEvent = InputEvent::PointerCancel {
 };
 
 #[cfg(test)]
-#[path = "../../../tests/support/native_drag.rs"]
+#[path = "test_support/native_drag.rs"]
 mod native_drag;
 
 #[cfg(test)]
