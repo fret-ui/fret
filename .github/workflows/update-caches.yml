@@ -42,44 +42,17 @@ concurrency:
 
 jobs:
   warm-caches:
-    name: Warm Cache (${{ matrix.label }})
+    name: Warm Cache (${{ matrix.os }}, ${{ matrix.target_bucket }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        target_bucket: [native, native-ecosystem]
         include:
-          - label: ubuntu-stable
-            os: ubuntu-latest
-            toolchain: stable
-            target_bucket: native
-            rust_target: ""
-            components: clippy
-            mode: ubuntu-native
-
-          - label: macos-stable
-            os: macos-latest
-            toolchain: stable
-            target_bucket: native
-            rust_target: ""
-            components: ""
-            mode: macos-native
-
-          - label: windows-stable
-            os: windows-latest
-            toolchain: stable
-            target_bucket: native
-            rust_target: ""
-            components: ""
-            mode: windows-native
-
-          - label: ubuntu-wasm32
-            os: ubuntu-latest
-            toolchain: stable
+          - os: ubuntu-latest
             target_bucket: wasm32-unknown-unknown
-            rust_target: wasm32-unknown-unknown
-            components: ""
-            mode: wasm32
 
     steps:
       - uses: actions/checkout@v7
@@ -90,7 +63,6 @@ jobs:
         id: exact
         uses: ./.github/actions/restore-cargo-cache
         with:
-          toolchain: ${{ matrix.toolchain }}
           target: ${{ matrix.target_bucket }}
           lookup-only: 'true'
 
@@ -99,34 +71,36 @@ jobs:
         if: steps.exact.outputs.cache-hit != 'true'
         uses: ./.github/actions/restore-cargo-cache
         with:
-          toolchain: ${{ matrix.toolchain }}
           target: ${{ matrix.target_bucket }}
 
       - name: Install Rust toolchain
         if: steps.exact.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-rust
         with:
-          channel: ${{ matrix.toolchain }}
-          components: ${{ matrix.components }}
-          target: ${{ matrix.rust_target }}
+          components: ${{ runner.os == 'Linux' && matrix.target_bucket == 'native' && 'clippy' || '' }}
+          target: ${{ matrix.target_bucket == 'wasm32-unknown-unknown' && matrix.target_bucket || '' }}
 
       - name: Install Linux system dependencies
-        if: steps.exact.outputs.cache-hit != 'true' && matrix.mode != 'wasm32'
+        if: steps.exact.outputs.cache-hit != 'true' && matrix.target_bucket != 'wasm32-unknown-unknown'
         uses: ./.github/actions/install-linux-deps
 
-      - name: Warm native workspace test dependencies
+      - name: Warm core workspace test dependencies
         if: steps.exact.outputs.cache-hit != 'true' && matrix.target_bucket == 'native'
         shell: bash
         run: |
           cargo test --no-run --locked -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-a11y -p fret-driver -p fret-host
           cargo test --no-run --locked -p fret-core --features complex-scripts
+          cargo test --no-run --locked -p fret-data --no-default-features --lib --test binary
           cargo test --no-run --locked -p fret-wgpu --lib
           cargo test --no-run --locked -p fret-wgpu --features vello
+
+      - name: Warm kits workspace test dependencies
+        if: steps.exact.outputs.cache-hit != 'true' && matrix.target_bucket == 'native'
+        shell: bash
+        run: |
           cargo test --no-run --locked --manifest-path kits/Cargo.toml --workspace
           cargo test --no-run --locked --manifest-path kits/Cargo.toml -p fret-game -p fret-ui-assets --features fret-game/graph,fret-ui-assets/app-core
-          cargo test --no-run --locked --manifest-path fuzz/Cargo.toml --test corpus
-          cargo test --no-run --locked --manifest-path bridges/fret-bevy/Cargo.toml
-          cargo build --locked --manifest-path ffi/fret-ffi/Cargo.toml --lib
+          cargo test --no-run --locked --manifest-path kits/Cargo.toml -p fret-test --features stateful --test stateful_t1
 
       - uses: ./.github/actions/prepare-timeline-offscreen
         if: steps.exact.outputs.cache-hit != 'true' && matrix.target_bucket == 'native'
@@ -136,17 +110,32 @@ jobs:
         shell: bash
         run: cargo test --no-run --manifest-path kits/fret-timeline/tests/offscreen/Cargo.toml --test pixels
 
+      - name: Warm ecosystem test and consumer dependencies
+        if: steps.exact.outputs.cache-hit != 'true' && matrix.target_bucket == 'native-ecosystem'
+        shell: bash
+        run: |
+          cargo test --no-run --locked --manifest-path fuzz/Cargo.toml --test corpus
+          cargo check --locked --manifest-path bridges/fret-bevy/Cargo.toml --all-targets
+          cargo test --no-run --locked --manifest-path bridges/fret-bevy/Cargo.toml
+          cargo test --no-run --locked --manifest-path examples/settings-starter/Cargo.toml --no-default-features --features backend-cpu
+          cargo check --locked --manifest-path examples/egui-coexistence/Cargo.toml
+          cargo test --no-run --locked --manifest-path ffi/fret-ffi/Cargo.toml
+          cargo build --locked --manifest-path ffi/fret-ffi/Cargo.toml --lib
+
       - name: Warm Ubuntu lint dependencies
-        if: steps.exact.outputs.cache-hit != 'true' && matrix.mode == 'ubuntu-native'
+        if: steps.exact.outputs.cache-hit != 'true' && runner.os == 'Linux' && matrix.target_bucket == 'native'
         shell: bash
         run: |
           cargo check --locked -p fret-wgpu --features vello
           cargo check --locked --manifest-path kits/Cargo.toml -p fret-cli --features gpu
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo clippy --locked --manifest-path kits/Cargo.toml --workspace --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path ffi/fret-ffi/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path bridges/fret-bevy/Cargo.toml --all-targets -- -D warnings
 
       - name: Warm macOS GPU golden dependencies
-        if: steps.exact.outputs.cache-hit != 'true' && matrix.mode == 'macos-native'
+        if: steps.exact.outputs.cache-hit != 'true' && runner.os == 'macOS' && matrix.target_bucket == 'native'
         shell: bash
         run: |
           cargo test --no-run --locked --manifest-path kits/Cargo.toml -p fret-ui-assets --features registry-goldens
@@ -155,7 +144,7 @@ jobs:
           cargo test --no-run --locked --manifest-path kits/Cargo.toml -p fret-graph --features gpu-tests --test shader_graph
 
       - name: Warm WASM checks, browser tests, and release builds for CI and Pages
-        if: steps.exact.outputs.cache-hit != 'true' && matrix.mode == 'wasm32'
+        if: steps.exact.outputs.cache-hit != 'true' && matrix.target_bucket == 'wasm32-unknown-unknown'
         shell: bash
         run: |
           cargo check --locked --target wasm32-unknown-unknown -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-wgpu -p fret-a11y -p fret-driver

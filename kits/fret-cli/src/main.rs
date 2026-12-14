@@ -30,8 +30,10 @@ use std::{
     process::ExitCode,
 };
 
-use fret_bindgen::{Options, RustEdition, generate, generate_with_provider};
+use fret_bindgen::{Generated, Options, RustEdition, generate, generate_with_provider};
 use fret_cli::dtcg;
+use fret_data::asset::{AssetProvider, AssetUri};
+use fret_tooling::{catalog::ProjectCatalog, project::ProjectCompilation};
 
 use files::Sources;
 
@@ -262,16 +264,7 @@ fn source_command(args: impl Iterator<Item = OsString>, check: bool) -> CliResul
         options.custom_tags = files.catalog().tags().to_vec();
         let generated = if let Some(project) = files.compile_entry(&uri)? {
             let provider = files.provider()?;
-            let (blueprint, diagnostics) =
-                preview::project_blueprint(&*provider, &project, &uri, files.catalog());
-            let blueprint = blueprint.ok_or_else(|| {
-                diagnostics
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })?;
-            generate(&blueprint, &options)?
+            generate_project_bindings(&*provider, &project, &uri, files.catalog(), &options)?
         } else {
             let mut provider = files.into_provider()?;
             generate_with_provider(&mut *provider, &uri, &options)?
@@ -284,6 +277,24 @@ fn source_command(args: impl Iterator<Item = OsString>, check: bool) -> CliResul
         }
         Ok(true)
     }
+}
+
+fn generate_project_bindings(
+    provider: &dyn AssetProvider,
+    project: &ProjectCompilation,
+    uri: &AssetUri,
+    catalog: &ProjectCatalog,
+    options: &Options,
+) -> CliResult<Generated> {
+    let (blueprint, diagnostics) = preview::project_blueprint(provider, project, uri, catalog);
+    let blueprint = blueprint.ok_or_else(|| {
+        diagnostics
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    Ok(generate(&blueprint, options)?)
 }
 
 fn tokens_command(mut args: impl Iterator<Item = OsString>) -> CliResult<bool> {
@@ -408,3 +419,7 @@ fn utf8(value: OsString) -> CliResult<String> {
         .into_string()
         .map_err(|_| "expected a UTF-8 argument".into())
 }
+
+#[cfg(test)]
+#[path = "gallery_tests.rs"]
+mod gallery_tests;

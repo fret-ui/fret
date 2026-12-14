@@ -17,7 +17,8 @@ use fret_tooling::{
     check_blueprint, check_error, check_error_with_file_uris,
     diagnostics::{
         SourceDiagnostic, SourceDiagnosticCode, deprecation_diagnostics,
-        distinct_compiler_diagnostics, projection_diagnostics, source_diagnostics,
+        distinct_compiler_diagnostics, projection_diagnostics, projection_errors,
+        source_diagnostics,
     },
     project::ProjectCompilation,
     semantic::{DocumentIndex, Projection},
@@ -191,9 +192,12 @@ pub(super) fn inspect(
     schema: bool,
     policy: Option<&SandboxPolicy>,
 ) -> CliResult<Report> {
-    inspect_target(
-        files,
-        provider,
+    let package = files.compile_target(uris, &BTreeMap::new())?;
+    let mut assets = crate::ai::ReadSet::new(provider);
+    inspect_compilation(
+        package.as_ref(),
+        files.catalog(),
+        &mut assets,
         uris,
         Inspection {
             project,
@@ -201,9 +205,7 @@ pub(super) fn inspect(
             schema,
             policy,
         },
-        &BTreeMap::new(),
     )
-    .map(|(report, _)| report)
 }
 
 #[derive(Clone, Copy)]
@@ -214,43 +216,57 @@ struct Inspection<'a> {
     policy: Option<&'a SandboxPolicy>,
 }
 
-fn inspect_target(
+fn inspect_for_fix(
     files: &Files,
     provider: &mut dyn AssetProvider,
     uris: &[AssetUri],
     inspection: Inspection<'_>,
     overlay: &BTreeMap<String, Source>,
 ) -> CliResult<(Report, String)> {
-    let Inspection {
-        project,
-        entry,
-        schema,
-        policy,
-    } = inspection;
     let mut provider = SourceOverlay {
         provider,
         sources: overlay,
     };
     let mut evidence = crate::ai::ReadSet::new(&mut provider);
     let package = files.compile_target(uris, overlay)?;
-    let inputs = package.as_ref().map(ProjectCompilation::input_digest);
-    let catalog = files.catalog();
-    let report = if let Some(package) = package {
-        inspect_package(package, catalog, &mut evidence, uris, entry, schema, policy)?
-    } else {
-        inspect_sources_with_policy(&mut evidence, uris, project, catalog, entry, schema, policy)?
-    };
+    let report = inspect_compilation(
+        package.as_ref(),
+        files.catalog(),
+        &mut evidence,
+        uris,
+        inspection,
+    )?;
     let digest = fret_tooling::sha256(&serde_json::to_vec(&(
         uris.iter().map(AssetUri::as_str).collect::<Vec<_>>(),
         files.resolution_digest(),
-        inputs,
+        package.as_ref().map(ProjectCompilation::input_digest),
         evidence.digest(files),
     ))?);
     Ok((report, digest))
 }
 
-fn inspect_package(
-    package: ProjectCompilation,
+fn inspect_compilation(
+    package: Option<&ProjectCompilation>,
+    catalog: &ProjectCatalog,
+    provider: &mut dyn AssetProvider,
+    uris: &[AssetUri],
+    inspection: Inspection<'_>,
+) -> CliResult<Report> {
+    let Inspection {
+        project,
+        entry,
+        schema,
+        policy,
+    } = inspection;
+    if let Some(package) = package {
+        inspect_package(package, catalog, provider, uris, entry, schema, policy)
+    } else {
+        inspect_sources_with_policy(provider, uris, project, catalog, entry, schema, policy)
+    }
+}
+
+pub(super) fn inspect_package(
+    package: &ProjectCompilation,
     catalog: &ProjectCatalog,
     provider: &mut dyn AssetProvider,
     uris: &[AssetUri],
@@ -258,7 +274,7 @@ fn inspect_package(
     schema: bool,
     policy: Option<&SandboxPolicy>,
 ) -> CliResult<Report> {
-    let mut diagnostics = project_diagnostics(&package, provider.package_roots(), catalog);
+    let mut diagnostics = project_diagnostics(package, provider.package_roots(), catalog);
     let read: BTreeSet<_> = package.sources.values().map(Source::uri).collect();
     for uri in uris.iter().filter(|uri| {
         uri.rel_path().ends_with(".fret")
@@ -307,7 +323,7 @@ fn inspect_package(
         match result {
             Ok(manifest) => {
                 if let Some(schema) = &mut schema {
-                    schema.add_project(&package, manifest.as_ref())?;
+                    schema.add_project(package, manifest.as_ref())?;
                 }
             }
             Err(error) => diagnostics.extend(check_error_with_file_uris(
@@ -329,6 +345,23 @@ pub(super) fn project_diagnostics(
     roots: &PackageRoots,
     catalog: &ProjectCatalog,
 ) -> Vec<Diagnostic> {
+    project_source_checks(package, roots, catalog, true)
+}
+
+pub(super) fn project_errors(
+    package: &ProjectCompilation,
+    roots: &PackageRoots,
+    catalog: &ProjectCatalog,
+) -> Vec<Diagnostic> {
+    project_source_checks(package, roots, catalog, false)
+}
+
+fn project_source_checks(
+    package: &ProjectCompilation,
+    roots: &PackageRoots,
+    catalog: &ProjectCatalog,
+    include_warnings: bool,
+) -> Vec<Diagnostic> {
     let paths: BTreeMap<_, _> = package
         .sources
         .iter()
@@ -341,12 +374,21 @@ pub(super) fn project_diagnostics(
             .map(|source| (source.uri(), source.text().as_bytes())),
         roots,
         catalog.descriptors(),
+        include_warnings,
         |uri, authored| {
             let target = package.import_target(paths.get(uri)?, authored)?;
             Some(target.uri().to_owned())
         },
     );
-    let compiler = distinct_compiler_diagnostics(&diagnostics, package.diagnostics.clone());
+    let compiler = distinct_compiler_diagnostics(
+        &diagnostics,
+        package
+            .diagnostics
+            .iter()
+            .filter(|item| include_warnings || item.severity == Severity::Error)
+            .cloned()
+            .collect(),
+    );
     diagnostics.extend(compiler);
     sort_diagnostics(&mut diagnostics);
     diagnostics
@@ -569,6 +611,7 @@ impl CheckAssets<'_> {
             sources,
             self.package_roots(),
             self.catalog.descriptors(),
+            true,
             |_, _| None,
         )
     }
@@ -676,7 +719,7 @@ fn merge_source_diagnostics(
             snapshot.bytes(),
         )
     });
-    let mut diagnostics = inspect_sources(sources, roots, catalog, |_, _| None);
+    let mut diagnostics = inspect_sources(sources, roots, catalog, true, |_, _| None);
     let compiler = distinct_compiler_diagnostics(&diagnostics, compiler);
     diagnostics.extend(compiler);
     diagnostics
@@ -686,6 +729,7 @@ fn inspect_sources<'a>(
     sources: impl Iterator<Item = (&'a str, &'a [u8])>,
     roots: &PackageRoots,
     catalog: &DescriptorCatalog,
+    include_warnings: bool,
     resolve: impl Fn(&str, &str) -> Option<String>,
 ) -> Vec<Diagnostic> {
     let mut documents = BTreeMap::new();
@@ -722,9 +766,15 @@ fn inspect_sources<'a>(
         let scope = TagScope::for_document(projection.index, catalog, |path| {
             AssetUri::new(projection.imports.get(path)?).ok()
         });
-        let items = projection_diagnostics(projection, &projections, catalog, &scope);
+        let items = if include_warnings {
+            projection_diagnostics(projection, &projections, catalog, &scope)
+        } else {
+            projection_errors(projection, &projections, catalog, &scope)
+        };
         diagnostics.extend(convert_source_diagnostics(projection.index, bytes, items));
-        diagnostics.extend(deprecation_diagnostics(projection, &projections));
+        if include_warnings {
+            diagnostics.extend(deprecation_diagnostics(projection, &projections));
+        }
     }
     diagnostics
 }
@@ -752,7 +802,7 @@ fn fix(
         policy: policy.as_ref(),
     };
     let (report, digest) = loop {
-        let (report, digest) = inspect_target(files, provider, uris, inspection, &overlay)?;
+        let (report, digest) = inspect_for_fix(files, provider, uris, inspection, &overlay)?;
         let mut edits = BTreeMap::<_, Vec<_>>::new();
         for item in report.diagnostics.iter().filter(|item| {
             !item.edits.is_empty()
@@ -817,7 +867,7 @@ fn fix(
         let verify = |overlay: &BTreeMap<String, Source>| -> CliResult<()> {
             let (fresh, uris, project) = resolve()?;
             let mut provider = fresh.provider()?;
-            let (_, actual) = inspect_target(
+            let (_, actual) = inspect_for_fix(
                 &fresh,
                 &mut *provider,
                 &uris,

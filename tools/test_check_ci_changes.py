@@ -29,6 +29,17 @@ class ChangeDetectionTests(unittest.TestCase):
                 self.assertTrue(code_changed(["docs/intro.md", path]))
         self.assertFalse(code_changed(["site/demos/preview.png"]))
 
+    def test_native_matrix_inputs_trigger_checks(self):
+        for path in (
+            ".github/workflows/ci.yml", ".github/workflows/update-caches.yml",
+            ".github/actions/restore-cargo-cache/action.yml", ".config/nextest-standalone.toml",
+            "kits/.config/nextest.toml", "kits/fret-timeline/tests/offscreen/Cargo.toml",
+            "fuzz/tests/corpus.rs", "bridges/fret-bevy/Cargo.toml", "ffi/fret-ffi/include/fret.h",
+            "examples/settings-starter/Cargo.toml", "examples/egui-coexistence/Cargo.toml",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(code_changed(["docs/intro.md", path]))
+
     def test_cross_directory_rename_keeps_both_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

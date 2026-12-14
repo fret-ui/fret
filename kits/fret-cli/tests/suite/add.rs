@@ -285,48 +285,50 @@ fn official_recipes_resolve_embedded_assets_in_both_modes() {
 }
 
 #[test]
-fn stories_recipe_installs_with_its_component_dependencies() {
-    for mode in ["copy", "import"] {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let added = report(&command(
-            root,
-            &["add", "@fret_ui/stories", "--mode", mode],
-            &[],
-        ));
-        let dependency = if mode == "copy" {
-            "ui"
-        } else {
-            ".fret/packages"
-        };
-        assert!(
-            added["entry"]
-                .as_str()
-                .unwrap()
-                .ends_with("stories/src/index.fret")
-        );
-        fs::create_dir_all(root.join("src")).unwrap();
-        fs::write(
-            root.join("fret.toml"),
-            format!(
-                r#"[package]
+fn stories_copy_installs_with_its_component_dependencies() {
+    stories_install_with_dependencies("copy", "ui");
+}
+
+#[test]
+fn stories_import_installs_with_its_component_dependencies() {
+    stories_install_with_dependencies("import", ".fret/packages");
+}
+
+fn stories_install_with_dependencies(mode: &str, destination: &str) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let added = report(&command(
+        root,
+        &["add", "@fret_ui/stories", "--mode", mode],
+        &[],
+    ));
+    assert!(
+        added["entry"]
+            .as_str()
+            .unwrap()
+            .ends_with("stories/src/index.fret")
+    );
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("fret.toml"),
+        format!(
+            r#"[package]
 name = "consumer"
 version = "1.0.0"
 role = "app"
 entry = "src/preview.fret"
 [dependencies]
-"@fret_ui/stories" = {{ path = "{dependency}/fret_ui/stories" }}
+"@fret_ui/stories" = {{ path = "{destination}/fret_ui/stories" }}
 "#
-            ),
-        )
-        .unwrap();
-        fs::write(root.join("src/preview.fret"), "@fret(1)\nimport { Story } from \"@fret_ui/stories/app/workspace.fret\"\nexport component Preview() { Story() }\n").unwrap();
-        success(&command(
-            root,
-            &["check", "src/preview.fret", "--entry", "Preview"],
-            &[],
-        ));
-    }
+        ),
+    )
+    .unwrap();
+    fs::write(root.join("src/preview.fret"), "@fret(1)\nimport { Story } from \"@fret_ui/stories/app/workspace.fret\"\nexport component Preview() { Story() }\n").unwrap();
+    success(&command(
+        root,
+        &["check", "src/preview.fret", "--entry", "Preview"],
+        &[],
+    ));
 }
 
 #[test]
@@ -602,56 +604,60 @@ fn legacy_lock_name_can_be_an_install_directory() {
 }
 
 #[test]
-fn stories_install_rejects_incompatible_gallery_ownership() {
-    for (package, mode, dest) in [
-        ("app", "import", ".fret/packages"),
-        ("studio", "copy", "ui"),
-    ] {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let id = format!("@fret_ui/{package}");
-        report(&command(root, &["add", &id, "--mode", mode], &[]));
-        let lock_path = root.join(LOCK);
-        let mut lock: Value = serde_json::from_slice(&fs::read(&lock_path).unwrap()).unwrap();
-        let legacy = &mut lock["installs"][0];
-        let recipe = legacy["recipes"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|recipe| recipe["id"] == id)
-            .unwrap();
-        let gallery = format!("{dest}/fret_ui/{package}/src/gallery.fret");
-        let original = "@fret(1)\n\nexport component Gallery() {\n    row()\n}\n";
-        let sha256 = fret_tooling::sha256(original.as_bytes());
-        let files = recipe["files"].as_array_mut().unwrap();
-        files
-            .iter_mut()
-            .find(|file| file["path"] == "src/gallery.fret")
-            .unwrap()["sha256"] = json!(sha256);
-        legacy["files"][&gallery] = json!(sha256);
-        let expected_record = legacy.clone();
-        fs::write(&lock_path, lock.to_string()).unwrap();
-        let edited_gallery = format!("// local edit\n{original}");
-        fs::write(root.join(&gallery), &edited_gallery).unwrap();
-        let index = root.join(format!("{dest}/fret_ui/{package}/src/index.fret"));
-        let edited_index = format!("// local edit\n{}", fs::read_to_string(&index).unwrap());
-        fs::write(&index, &edited_index).unwrap();
+fn stories_import_rejects_incompatible_app_gallery_ownership() {
+    stories_reject_gallery_ownership("app", "import", ".fret/packages");
+}
 
-        let added = command(root, &["add", "@fret_ui/stories", "--mode", mode], &[]);
-        failure(&added, "incompatible registry recipes");
-        assert_eq!(fs::read_to_string(&index).unwrap(), edited_index);
-        assert_eq!(
-            fs::read_to_string(root.join(gallery)).unwrap(),
-            edited_gallery
-        );
-        let updated: Value = serde_json::from_slice(&fs::read(&lock_path).unwrap()).unwrap();
-        assert!(
-            updated["installs"]
-                .as_array()
-                .unwrap()
-                .contains(&expected_record)
-        );
-    }
+#[test]
+fn stories_copy_rejects_incompatible_studio_gallery_ownership() {
+    stories_reject_gallery_ownership("studio", "copy", "ui");
+}
+
+fn stories_reject_gallery_ownership(package: &str, mode: &str, dest: &str) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let id = format!("@fret_ui/{package}");
+    report(&command(root, &["add", &id, "--mode", mode], &[]));
+    let lock_path = root.join(LOCK);
+    let mut lock: Value = serde_json::from_slice(&fs::read(&lock_path).unwrap()).unwrap();
+    let legacy = &mut lock["installs"][0];
+    let recipe = legacy["recipes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|recipe| recipe["id"] == id)
+        .unwrap();
+    let gallery = format!("{dest}/fret_ui/{package}/src/gallery.fret");
+    let original = "@fret(1)\n\nexport component Gallery() {\n    row()\n}\n";
+    let sha256 = fret_tooling::sha256(original.as_bytes());
+    let files = recipe["files"].as_array_mut().unwrap();
+    files
+        .iter_mut()
+        .find(|file| file["path"] == "src/gallery.fret")
+        .unwrap()["sha256"] = json!(sha256);
+    legacy["files"][&gallery] = json!(sha256);
+    let expected_record = legacy.clone();
+    fs::write(&lock_path, lock.to_string()).unwrap();
+    let edited_gallery = format!("// local edit\n{original}");
+    fs::write(root.join(&gallery), &edited_gallery).unwrap();
+    let index = root.join(format!("{dest}/fret_ui/{package}/src/index.fret"));
+    let edited_index = format!("// local edit\n{}", fs::read_to_string(&index).unwrap());
+    fs::write(&index, &edited_index).unwrap();
+
+    let added = command(root, &["add", "@fret_ui/stories", "--mode", mode], &[]);
+    failure(&added, "incompatible registry recipes");
+    assert_eq!(fs::read_to_string(&index).unwrap(), edited_index);
+    assert_eq!(
+        fs::read_to_string(root.join(gallery)).unwrap(),
+        edited_gallery
+    );
+    let updated: Value = serde_json::from_slice(&fs::read(&lock_path).unwrap()).unwrap();
+    assert!(
+        updated["installs"]
+            .as_array()
+            .unwrap()
+            .contains(&expected_record)
+    );
 }
 
 #[test]

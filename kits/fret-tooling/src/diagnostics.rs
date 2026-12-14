@@ -252,6 +252,15 @@ pub fn deprecation_diagnostics(
     documents: &[Projection<'_>],
 ) -> Vec<Diagnostic> {
     let index = projection.index;
+    // Resolving each reference can traverse imports and re-exports. Every possible
+    // declaration is already indexed in this document or the supplied projection.
+    if !std::iter::once(index)
+        .chain(documents.iter().map(|document| document.index))
+        .flat_map(DocumentIndex::symbols)
+        .any(|symbol| symbol.deprecation.is_some())
+    {
+        return Vec::new();
+    }
     index
         .references()
         .iter()
@@ -295,8 +304,31 @@ pub fn projection_diagnostics(
     catalog: &DescriptorCatalog,
     scope: &TagScope,
 ) -> Vec<SourceDiagnostic> {
+    inspect_projection(projection, documents, catalog, scope, true)
+}
+
+/// Checks a publication candidate without generating advisory diagnostics.
+pub fn projection_errors(
+    projection: &Projection<'_>,
+    documents: &[Projection<'_>],
+    catalog: &DescriptorCatalog,
+    scope: &TagScope,
+) -> Vec<SourceDiagnostic> {
+    inspect_projection(projection, documents, catalog, scope, false)
+}
+
+fn inspect_projection(
+    projection: &Projection<'_>,
+    documents: &[Projection<'_>],
+    catalog: &DescriptorCatalog,
+    scope: &TagScope,
+    include_warnings: bool,
+) -> Vec<SourceDiagnostic> {
     let index = projection.index;
-    let mut diagnostics: Vec<_> = crate::lint::filename_warning(index).into_iter().collect();
+    let mut diagnostics = Vec::new();
+    if include_warnings {
+        diagnostics.extend(crate::lint::filename_warning(index));
+    }
     let syntax = module_syntax_diagnostics(index.parse());
     let invalid = !syntax.is_empty();
     diagnostics.extend(syntax.into_iter().filter_map(|diagnostic| {
@@ -333,7 +365,9 @@ pub fn projection_diagnostics(
     if invalid {
         return diagnostics;
     }
-    diagnostics.extend(crate::lint::naming_lints(projection, documents));
+    if include_warnings {
+        diagnostics.extend(crate::lint::naming_lints(projection, documents));
+    }
     use fret_syntax::ast::{AstNode, PartSpec, WrapsClause};
     diagnostics.extend(index.parse().root().descendants().filter_map(|node| {
         let controller = WrapsClause::cast(node)?.controller()?;
@@ -456,6 +490,9 @@ pub fn projection_diagnostics(
         }
     }
     authoring::check(projection, documents, catalog, scope, &mut diagnostics);
+    if !include_warnings {
+        diagnostics.retain(|item| item.severity == Severity::Error);
+    }
     diagnostics.sort_by_key(|diagnostic| diagnostic.primary.bytes);
     diagnostics
 }

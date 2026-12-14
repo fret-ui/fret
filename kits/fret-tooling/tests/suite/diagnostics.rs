@@ -218,6 +218,43 @@ fn diagnostic_spans_are_versioned_and_slice_the_authored_controller_name() {
 }
 
 #[test]
+fn publication_keeps_source_errors_with_their_full_diagnostics() {
+    use fret_tooling::{diagnostics::projection_errors, semantic::Projection};
+
+    let index = DocumentIndex::new(
+        "panel.fret",
+        concat!(
+            "@fret(1)\n",
+            "component Child(inout checked: Bool = false) { box }\n",
+            "export component Panel(inout enabled: Bool = false) wraps headless::MissingControl {\n",
+            "    Child(checked: enabled)\n",
+            "}\n",
+        ),
+    );
+    let catalog = ProjectCatalog::default();
+    let scope = TagScope::default();
+    let diagnostics = source_diagnostics(&index, catalog.descriptors(), &scope);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|item| item.severity == Severity::Warning)
+    );
+    let expected: Vec<_> = diagnostics
+        .into_iter()
+        .filter(|item| item.severity == Severity::Error)
+        .collect();
+    assert_eq!(expected.len(), 1);
+    let projection = Projection {
+        index: &index,
+        imports: Default::default(),
+    };
+    assert_eq!(
+        projection_errors(&projection, &[], catalog.descriptors(), &scope),
+        expected
+    );
+}
+
+#[test]
 fn editor_diagnostics_classify_fill_syntax_at_the_conflicting_token() {
     let catalog = ProjectCatalog::default();
     for (fill, expected) in [

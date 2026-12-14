@@ -254,7 +254,7 @@ fn install_in(
         AddMode::Copy => join(&join(&dest, package_path(&selected.id)?), &selected.entry),
         AddMode::Import => format!("{}/{}", selected.id, selected.entry),
     };
-    let mut project = blueprints::project(&mut resolution, &dest, catalog)?;
+    let mut project = blueprints::project(&mut resolution, &dest)?;
     let mut active_files = BTreeMap::new();
     let mut captures = Vec::new();
     if options.mode == AddMode::Import {
@@ -305,6 +305,7 @@ fn install_in(
         }
     }
     let capturing = !captures.is_empty();
+    let files = project.file_checksums(&resolution.recipes);
     let record = LockedInstall {
         recipe: resolution.selected,
         mode: options.mode,
@@ -312,11 +313,7 @@ fn install_in(
         entry: entry_uri,
         source: resolution.origin,
         recipes: resolution.recipes,
-        files: project
-            .files
-            .iter()
-            .map(|(path, bytes)| (path.clone(), sha256(bytes)))
-            .collect(),
+        files,
     };
     let mut report = AddReport {
         recipe: record.recipe.clone(),
@@ -360,6 +357,8 @@ fn install_in(
     }
     lock.validated_index()?;
     report.packages.clone_from(&lock.packages);
+    // Only compile a candidate whose registry recipes can share the install directories.
+    project.validate(catalog)?;
 
     let output_path = |path: &str| {
         active_files
