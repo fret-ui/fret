@@ -63,6 +63,9 @@ struct ReloadPlan {
     entering_exits: SmallVec<[NodeId; 4]>,
     closing_layers: SmallVec<[NodeId; 4]>,
     immediate_layer_closes: SmallVec<[NodeId; 4]>,
+    unregistering_layers: BTreeSet<NodeId>,
+    removed_openings: SmallVec<[NodeId; 4]>,
+    released_openings: SmallVec<[NodeId; 4]>,
     exit_removals: Vec<NodeId>,
     closing: Vec<RowExit>,
     reopening: BTreeMap<usize, ExitingNode>,
@@ -73,6 +76,8 @@ struct ReloadPlan {
     reset_sessions: BTreeSet<NodeId>,
     rebind_parts: BTreeSet<NodeId>,
     window_nodes: Option<Vec<usize>>,
+    shortcuts: Vec<fret_core::input::KeyBinding>,
+    choreography: super::choreography::PreparedChoreography,
 }
 
 pub(crate) type RetainedOutput<'a> = dyn Fn(NodeId, &str) -> Option<UiValue> + 'a;
@@ -275,21 +280,34 @@ impl PreparedReload {
         store: &mut DataStore,
     ) -> Result<(), BundleError> {
         use crate::store::OverlayRelease;
-        let openings = self.new_overlays(current, tree, false);
         self.plan_portal_closes(current, tree, store);
-        let closing = &self.plan.immediate_layer_closes;
-        if openings == 0 && closing.is_empty() && self.plan.retiring_nodes.is_empty() {
-            return Ok(());
+        self.plan.released_openings = self
+            .plan
+            .immediate_layer_closes
+            .iter()
+            .flat_map(|&root| tree.layers_released_on_retire(root))
+            .collect();
+        let openings = self.new_overlays(current, tree, false);
+        if openings != 0
+            || !self.plan.removed_openings.is_empty()
+            || !self.plan.released_openings.is_empty()
+        {
+            // Reserve only the roots that drive the closure. A descendant can be
+            // released by that operation without initiating a second retirement.
+            store
+                .admit_overlay_changes(tree, current.root, openings, |node| {
+                    if self.plan.removed_openings.contains(&node) {
+                        Some(OverlayRelease::Remove)
+                    } else {
+                        self.plan
+                            .immediate_layer_closes
+                            .contains(&node)
+                            .then_some(OverlayRelease::Close)
+                    }
+                })
+                .map_err(super::sandbox_interaction_error)?;
         }
-        store
-            .admit_overlay_changes(tree, current.root, openings, |node| {
-                if self.plan.retiring_nodes.contains(&node) {
-                    Some(OverlayRelease::Remove)
-                } else {
-                    closing.contains(&node).then_some(OverlayRelease::Close)
-                }
-            })
-            .map_err(super::sandbox_interaction_error)
+        Ok(())
     }
 
     fn plan_portal_closes(&mut self, current: &MountedBundle, tree: &UiTree, store: &DataStore) {
@@ -330,10 +348,124 @@ impl PreparedReload {
                         let prior = self.plan.previous[index]
                             .map(|prior| current.nodes[prior].node)
                             .or_else(|| self.plan.reopening.get(&index).map(|exit| exit.node));
-                        prior.is_none_or(|node| tree.layer_surface(node).is_none())
+                        prior.is_none_or(|node| {
+                            tree.layer_surface(node).is_none()
+                                || self.plan.removed_openings.contains(&node)
+                                || self.plan.released_openings.contains(&node)
+                        })
                     })
             })
             .count()
+    }
+
+    fn admit_retained_boundaries(
+        &mut self,
+        current: &MountedBundle,
+        tree: &UiTree,
+        store: &DataStore,
+    ) -> Result<(), BundleError> {
+        let candidate = &self.candidate;
+        let plan = &self.plan;
+        let staging = self.staging.tree_mut()?;
+        let retained = |index: usize| {
+            plan.previous[index]
+                .map(|prior| current.nodes[prior].node)
+                .or_else(|| plan.reopening.get(&index).map(|exit| exit.node))
+        };
+        if candidate.queries.has_subscribers() {
+            let mut routes = Vec::with_capacity(candidate.nodes.len());
+            for (index, node) in candidate.nodes.iter().enumerate() {
+                let retains_boundary = retained(index).is_some_and(|live| {
+                    tree.layers().is_layer_root(live) && !plan.unregistering_layers.contains(&live)
+                });
+                let route = if retains_boundary || staging.layers().is_layer_root(node.node) {
+                    Some(node.node)
+                } else {
+                    node.parent.and_then(|parent| routes[parent])
+                };
+                routes.push(route);
+            }
+            let frozen_contents = |staged| {
+                candidate
+                    .node_index(staged)
+                    .and_then(retained)
+                    .is_some_and(|live| {
+                        (tree.is_exiting_snapshot(live)
+                            || crate::store::in_closing_layer(tree, live, &plan.closing_layers))
+                            && tree.style(live).is_some_and(|style| {
+                                style.display == fret_core::layout::Display::Contents
+                            })
+                    })
+            };
+            candidate.queries.admit_rebind(
+                |index| candidate.nodes[index].node,
+                |node| candidate.node_index(node).and_then(|index| routes[index]),
+                frozen_contents,
+            )?;
+        }
+        if !candidate.portal_sites.is_empty() {
+            use super::portal_binding::PortalScope;
+
+            let releases = |node| {
+                plan.removed_openings.contains(&node) || plan.released_openings.contains(&node)
+            };
+            let keeps_host_opening = |node| current.foreign_portal_opening(node, tree);
+            let root = PortalScope {
+                mount: if candidate.sandbox.is_some() {
+                    Some(current.root)
+                } else {
+                    tree.interaction_mount_owner(current.root)
+                },
+                command: tree.command_scope_owner(current.root),
+                surface: tree.interaction_root(current.root),
+            };
+            let mut scopes = Vec::with_capacity(candidate.nodes.len());
+            for (index, node) in candidate.nodes.iter().enumerate() {
+                let mut scope = node.parent.map_or(root, |parent| scopes[parent]);
+                if let Some(live) = retained(index) {
+                    if tree
+                        .scope_tree()
+                        .scope_for(live, fret_core::ScopeKind::Mount)
+                        .is_some()
+                    {
+                        scope.mount = Some(live);
+                    }
+                    if tree.command_scope_owner(live) == Some(live) {
+                        scope.command = Some(live);
+                    }
+                    if !releases(live)
+                        && keeps_host_opening(live)
+                        && let Some(surface) = tree.layer_surface(live)
+                    {
+                        scope.surface = surface;
+                    }
+                }
+                scopes.push(scope);
+            }
+            candidate.admit_portal_rebind(
+                staging,
+                store,
+                |index| scopes[index],
+                |index| {
+                    retained(index).is_some_and(|live| !releases(live) && keeps_host_opening(live))
+                },
+            )?;
+            tree.check_rebound_layer_placements(
+                staging,
+                std::iter::once((candidate.root, current.root)).chain(
+                    candidate
+                        .nodes
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, node)| Some((node.node, retained(index)?))),
+                ),
+                releases,
+                |node| plan.unregistering_layers.contains(&node),
+                keeps_host_opening,
+            )
+            .map_err(tree_error)?;
+        }
+        Ok(())
     }
 }
 
@@ -507,6 +639,7 @@ impl<'a> BundleCandidate<'a> {
 pub(crate) struct ReloadImpact {
     report: crate::patch::PatchImpactReport,
     route_generations: Vec<SmallVec<[u64; 2]>>,
+    focused: SmallVec<[(fret_core::SeatId, NodeId); 1]>,
 }
 
 impl ReloadImpact {
@@ -637,12 +770,14 @@ impl ReloadImpact {
                 entering: Vec::new(),
             },
             route_generations,
+            focused: tree.focused_seats().collect(),
         }
     }
 
     pub(crate) fn finish(
         mut self,
         mount: &MountedBundle,
+        tree: &UiTree,
         store: &DataStore,
     ) -> crate::patch::PatchImpactReport {
         use crate::patch::{ReloadDecision, ReloadResetReason};
@@ -656,6 +791,19 @@ impl ReloadImpact {
                 {
                     entry.resources.event_route =
                         ReloadDecision::Reset(ReloadResetReason::RouteChanged);
+                }
+            }
+        }
+        for (seat, node) in self.focused {
+            if tree.focused_for_seat(seat) != Some(node)
+                && let Ok(index) = self
+                    .report
+                    .survivors
+                    .binary_search_by_key(&node, |entry| entry.previous)
+            {
+                let focus = &mut self.report.survivors[index].resources.focus;
+                if *focus == ReloadDecision::Preserve {
+                    *focus = ReloadDecision::Reset(ReloadResetReason::RouteChanged);
                 }
             }
         }
@@ -1957,23 +2105,34 @@ impl MountedBundle {
         let impact = capture_impact.then(|| {
             ReloadImpact::prepare(self, Some(&prepared), tree, store, None, |_| None, |_| None)
         });
+        let result = tree.defer_observer_invalidations(|tree| {
+            self.publish_replacement(prepared, tree, store, host_environment)
+        });
+        tree.flush_observer_invalidations();
+        result?;
+        Ok(impact.map_or_else(Default::default, |impact| impact.finish(self, tree, store)))
+    }
+
+    pub(crate) fn publish_replacement(
+        &mut self,
+        prepared: PreparedBundleUpdate,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        host_environment: Option<crate::SurfaceEnvironment>,
+    ) -> Result<(), BundleError> {
         match prepared {
             PreparedBundleUpdate::Structure(prepared) => {
                 self.publish_reconciliation(*prepared, tree, store)
             }
             PreparedBundleUpdate::Presentation(prepared) => {
-                let result = tree.defer_observer_invalidations(|tree| {
-                    self.publish_presentation_reload(prepared, tree, store)
-                });
-                tree.flush_observer_invalidations();
-                result
+                self.publish_presentation_reload(prepared, tree, store)
             }
             PreparedBundleUpdate::Window(_) | PreparedBundleUpdate::Themes(_) => {
                 Err(rom::INVALID.into())
             }
         }?;
         self.host_environment = host_environment;
-        Ok(impact.map_or_else(Default::default, |impact| impact.finish(self, store)))
+        Ok(())
     }
 
     pub(crate) fn prepare_replacement(
@@ -1988,6 +2147,10 @@ impl MountedBundle {
         self.check_owner(tree, store)?;
         self.check_reload_header(bundle, options)?;
         if !reconcile.force
+            && !store
+                .staged_paths_since(0)
+                .any(|path| self.reads_path(path))
+            && !self.needs_portal_admission(tree, store, options.environment, reconcile)
             && let Some(prepared) =
                 self.prepare_presentation_reload(bundle, entry, tree, store, options)
         {
@@ -2178,6 +2341,7 @@ impl MountedBundle {
         if admission == ReconcileAdmission::Standalone {
             prepared.admit_overlays(self, tree, store)?;
         }
+        self.admit_reconciliation(tree, store, prepared)?;
         let additions = prepared.theme_scope_additions();
         if additions != 0 {
             let mut topology = ThemeTopology::default();
@@ -2190,7 +2354,7 @@ impl MountedBundle {
                 return Err(super::theme_scope_quota());
             }
         }
-        self.admit_reconciliation(tree, store, prepared)
+        Ok(())
     }
 
     pub(crate) fn admit_reconciliation(
@@ -2199,6 +2363,10 @@ impl MountedBundle {
         store: &mut DataStore,
         prepared: &mut PreparedReload,
     ) -> Result<(), BundleError> {
+        let openings = prepared.new_overlays(self, tree, false);
+        if prepared.plan.scoped.is_none() {
+            prepared.admit_retained_boundaries(self, tree, store)?;
+        }
         let PreparedReload {
             candidate,
             staging,
@@ -2210,27 +2378,42 @@ impl MountedBundle {
             *events = scoped.prepare_events(self, candidate, tree, store)?;
             return Ok(());
         }
+        let retained = |index: usize| {
+            plan.previous[index]
+                .map(|prior| self.nodes[prior].node)
+                .or_else(|| plan.reopening.get(&index).map(|exit| exit.node))
+        };
+        let parents: Vec<_> = candidate
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (retained(index), node.parent))
+            .collect();
+        tree.check_mount_reparenting(self.root, &parents, |node| {
+            plan.unregistering_layers.contains(&node)
+        })
+        .map_err(tree_error)?;
         candidate.check_sandbox_expansion()?;
         candidate.sandbox_gpu = candidate.preflight_sandbox_gpu()?;
-        candidate.check_sandbox_scope(tree, self.root)?;
-        candidate.admit_choreography(
+        candidate.check_sandbox_scope_replacement(tree, self.root, openings, |node| {
+            plan.removed_openings.contains(&node) || plan.released_openings.contains(&node)
+        })?;
+        let staging = staging.tree_mut()?;
+        if plan.replacement {
+            candidate.prepare_virtual_reload(staging, tree, store, retained)?;
+        }
+        plan.shortcuts = candidate.prepare_shortcuts(staging, store)?;
+        plan.choreography = candidate.admit_choreography(
             self,
-            (tree, staging.tree_mut()?),
+            (tree, staging),
             store,
             plan.replacement,
-            (
-                |index| {
-                    plan.previous[index]
-                        .map(|prior| self.nodes[prior].node)
-                        .or_else(|| plan.reopening.get(&index).map(|exit| exit.node))
-                },
-                |node| {
-                    plan.closing
-                        .iter()
-                        .any(|exit| exit.nodes.iter().any(|exiting| exiting.node == node))
-                        || plan.exit_removals.contains(&node)
-                },
-            ),
+            (retained, |node| {
+                plan.closing
+                    .iter()
+                    .any(|exit| exit.nodes.iter().any(|exiting| exiting.node == node))
+                    || plan.exit_removals.contains(&node)
+            }),
         )?;
         *events = candidate.prepare_events(tree, store)?;
         candidate.sandbox_surface = self.sandbox_surface;
@@ -2412,6 +2595,7 @@ impl MountedBundle {
             }
         }
         candidate.refresh(&mut staging, store)?;
+        candidate.install_layout_scopes(&mut staging, store, Some(self))?;
         // The staged topology must admit every query scope before the live tree is edited.
         candidate.install_queries(&mut staging, store)?;
         candidate.link_choreography(&mut staging, store)?;
@@ -2456,6 +2640,7 @@ impl MountedBundle {
         }: BundleReconcile<'_>,
     ) -> Result<ReloadPlan, BundleError> {
         let mut reset_sessions = BTreeSet::new();
+        let mut unregistering_layers = BTreeSet::new();
         let mut rebind_parts = BTreeSet::new();
         let affected = || {
             selected_scopes
@@ -2579,6 +2764,11 @@ impl MountedBundle {
                     });
                 if writebacks_changed || editor_config_changed {
                     reset_sessions.insert(old.node);
+                }
+                if resets_portal(old, node, reset || reset_sessions.contains(&old.node))
+                    && !self.foreign_portal_opening(old.node, tree)
+                {
+                    unregistering_layers.insert(old.node);
                 }
                 if retained_scope.is_some() && !keep_scope {
                     retiring_scopes.insert(self.nodes[index].node);
@@ -2774,6 +2964,13 @@ impl MountedBundle {
                 }
             }
         }
+        let removed_openings = if retiring.is_empty() && unregistering_layers.is_empty() {
+            SmallVec::new()
+        } else {
+            tree.layers_removed_with(|node| {
+                retiring.contains(&node) || unregistering_layers.contains(&node)
+            })
+        };
         Ok(ReloadPlan {
             scoped: None,
             scope_parents: selected_scopes
@@ -2795,6 +2992,9 @@ impl MountedBundle {
             entering_exits,
             closing_layers,
             immediate_layer_closes: SmallVec::new(),
+            unregistering_layers,
+            removed_openings,
+            released_openings: SmallVec::new(),
             exit_removals,
             closing,
             reopening,
@@ -2804,6 +3004,8 @@ impl MountedBundle {
             reset,
             reset_sessions,
             rebind_parts,
+            shortcuts: Vec::new(),
+            choreography: Default::default(),
         })
     }
 
@@ -2870,6 +3072,15 @@ impl MountedBundle {
             candidate.binding_mount = self.binding_mount;
         }
         candidate.lifetime = self.lifetime.clone();
+        for &node in &plan.unregistering_layers {
+            tree.unregister_layer(node);
+        }
+        for node in plan.immediate_layer_closes.drain(..) {
+            let _ = tree.retire_layer(node);
+        }
+        if candidate.sandbox.is_some() {
+            tree.close_layers_for_mount_replacement(&plan.removed_openings);
+        }
         candidate.install_sandbox_scope(tree)?;
         for &parent in self.virtual_scrolls.keys() {
             if tree.kind(parent).is_none() {
@@ -2882,9 +3093,6 @@ impl MountedBundle {
         }
         self.release_preview_paint(tree);
         candidate.scroll_reveals = std::mem::take(&mut self.scroll_reveals);
-        for node in plan.immediate_layer_closes.drain(..) {
-            let _ = tree.retire_layer(node);
-        }
         plan.reverse_exits(self, tree);
         // Reversals thaw existing snapshots here. This plan's pending removals
         // stay attached until its newly closing layers establish their snapshots.
@@ -2939,21 +3147,22 @@ impl MountedBundle {
                     candidate.focus_observations.insert(node.node, observation);
                 }
                 if plan.rebind_parts.contains(&node.node)
+                    || plan.replacement
+                        && match (
+                            crate::schema::registered_tag(&self.tags, &old.tag),
+                            crate::schema::registered_tag(&candidate.tags, &node.tag),
+                        ) {
+                            (Some(old), Some(next)) => !old.is_compatible_with(next),
+                            (None, None) => false,
+                            _ => true,
+                        }
                     || old.part_name != node.part_name
                     || old.self_part != node.self_part
                     || old.parts != node.parts
                 {
                     candidate.changed_parts.insert(node.node);
                 }
-                let portal = super::dirty::Features::PORTAL;
-                if old.features.has(portal)
-                    && (plan.reset
-                        || !node.features.has(portal)
-                        || reset_sessions.contains(&old.node))
-                {
-                    if !self.foreign_portal_opening(old.node, tree) {
-                        tree.unregister_layer(old.node);
-                    }
+                if resets_portal(old, node, plan.reset || reset_sessions.contains(&old.node)) {
                     self.portal_bindings.remove(&old.node);
                 }
             } else if let Some(exit) = plan.reopening.get(&index) {
@@ -2978,6 +3187,9 @@ impl MountedBundle {
                     .map_err(tree_error)?;
             }
             ids.insert(staged_node, node.node);
+        }
+        if plan.replacement {
+            candidate.rebind_virtual_geometry(|node| ids[&node]);
         }
         for (staged, anchor) in anchors
             .into_inner()
@@ -3132,6 +3344,10 @@ impl MountedBundle {
                 }
             });
         }
+        for attachment in &mut candidate.decorators {
+            attachment.decorator = ids[&attachment.decorator];
+            attachment.primary = ids[&attachment.primary];
+        }
         for layer in &self.mods {
             if !candidate.mods.iter().any(|next| next.id == layer.id) {
                 tree.rollback_mod_runtime(layer.id);
@@ -3264,7 +3480,12 @@ impl MountedBundle {
             let old_parent_role = old
                 .parent
                 .and_then(|parent| self.nodes[parent].input_role.as_deref());
-            if next.input_role != old.input_role || next_parent_role != old_parent_role {
+            // A replacement can change subscriptions or action routes while its
+            // evaluated properties stay equal.
+            if plan.replacement && next.host_container && next.host_slot.is_none()
+                || next.input_role != old.input_role
+                || next_parent_role != old_parent_role
+            {
                 candidate.changed_properties.insert(next.node);
             }
         }
@@ -3298,7 +3519,12 @@ impl MountedBundle {
             });
         }
         self.refresh_values(tree, store)?;
-        self.update_choreography(tree, store, Some((&previous, plan.replacement)))?;
+        self.update_choreography_with(
+            tree,
+            store,
+            Some((&previous, plan.replacement)),
+            plan.replacement.then_some(plan.choreography),
+        )?;
         let mut closing = plan.closing;
         let closing_nodes: BTreeMap<_, _> = closing
             .iter()
@@ -3363,9 +3589,14 @@ impl MountedBundle {
                 preserved_routes.as_ref(),
             );
         }
-        self.refresh_virtual_geometry(tree, store)?;
-        self.install_shortcuts(tree, store)?;
-        self.install_layout_scopes(tree, store, Some(&previous))?;
+        if plan.replacement {
+            self.publish_virtual_extents(tree)?;
+        } else {
+            self.refresh_virtual_geometry(tree, store)?;
+        }
+        self.publish_shortcuts(tree, plan.shortcuts);
+        self.install_focus_scopes(tree, store);
+        self.refresh_portals(tree, store)?;
         // The staged definitions use the candidate's base style and portal layout roots.
         self.queries.publish_rebound(tree, query_hosts)?;
         previous.retire_events(tree, store);
@@ -3491,6 +3722,11 @@ impl MountedBundle {
             WriteTarget::Extern(_) => false,
         }
     }
+}
+
+fn resets_portal(old: &super::Retained, next: &super::Retained, resets_session: bool) -> bool {
+    let portal = super::dirty::Features::PORTAL;
+    old.features.has(portal) && (resets_session || !next.features.has(portal))
 }
 
 fn retire_subtree(tree: &mut UiTree, store: &mut DataStore, root: NodeId) {

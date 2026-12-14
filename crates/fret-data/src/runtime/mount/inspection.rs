@@ -1099,7 +1099,7 @@ export component App() {
     ) -> BundleMaterialBinding {
         let path = store.path(name);
         assert!(store.set(path, 0.into()));
-        let fields = [("right", 0), ("left", 4)].map(|(name, offset)| UniformDescriptor {
+        let fields = [("z", 0), ("a", 4)].map(|(name, offset)| UniformDescriptor {
             name: name.into(),
             kind: UniformType::Float,
             offset,
@@ -1151,13 +1151,17 @@ export component App() {
     fn mod_material_uses_composite_capability_and_keeps_the_app_fallback() {
         let (app, patch, types) = app_and_mod(
             r#"@fret(1)
+struct Params { z: Number, a: Number }
 export component App() {
+    let params: Params = {a: 1.0, z: 2.0}
     frame &sample(w: 100dp, h: 40dp) as export part sample: Skin<Composite>
-        @material("base", params: {left: 1.0, right: 2.0}) {}
+        @material("base", params: params) {}
 }"#,
             r#"@fret(1)
+struct Params { z: Number, a: Number }
+const params: Params = {a: 3.0, z: 4.0}
 @mod override App {
-    part sample { @material("override", params: {right: 4.0, left: 3.0}) }
+    part sample { @material("override", params: params) }
 }"#,
         );
         let (mut tree, mut store) = (UiTree::new(), DataStore::new());
@@ -1175,7 +1179,7 @@ export component App() {
                         .members
                         .iter()
                         .map(|(name, _)| name.as_str())
-                        .eq(["left", "right"])
+                        .eq(["z", "a"])
             })
             .unwrap();
         let fields: Vec<_> = record
@@ -1213,7 +1217,7 @@ export component App() {
             "override",
             path,
             &[UniformDescriptor {
-                name: "left".into(),
+                name: "a".into(),
                 kind: UniformType::Float,
                 offset: 0,
                 required: true,
@@ -1250,7 +1254,7 @@ export component App() {
     col &list {
         for item in rows key item {
             frame(w: 100dp, h: 24dp, bg: #fff)
-                @material("ink", params: {left: 1.0, right: 2.0})
+                @material("ink", params: {a: 1.0, z: 2.0})
                 @animation(frames: leave, track: "leave", duration: 1s, phase: .exit) {}
         }
     }

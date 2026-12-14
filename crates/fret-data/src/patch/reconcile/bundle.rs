@@ -518,6 +518,9 @@ impl MountedBlueprint {
             let presence =
                 self.publish_bundle_update(tree, &mut publication, replacement, prepared)?;
             publication.commit_publication_inputs();
+            if let Some(bundle) = &self.mounted_bundle {
+                bundle.clear_consumed_bundle_changes();
+            }
             let stats = publication
                 .flush_bindings(tree, derived, Some(self.token))
                 .0;
@@ -960,7 +963,7 @@ impl MountedBlueprint {
             store.watch(self.token, mount.structural_paths().collect());
         }
         if let Some(impact) = impact {
-            self.reload_impact = Some(impact.finish(mount, store));
+            self.reload_impact = Some(impact.finish(mount, tree, store));
         }
         if changed {
             self.prune_bundle_nodes(store);

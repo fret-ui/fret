@@ -243,6 +243,7 @@ pub(crate) struct Survivor {
 pub(crate) struct Checked {
     pub(crate) types: Types,
     pub(crate) resources: Resources,
+    pub(crate) material_shaders: BTreeMap<String, crate::MaterialShaderRef>,
     pub(crate) tokens: TokenTables,
     pub(crate) owners: Vec<Owner>,
     pub(crate) bindings: Vec<ValueBinding>,
@@ -294,6 +295,7 @@ struct Checker<'a> {
     checked: Checked,
     usage: Vec<ManifestUsageReport>,
     diagnostics: Vec<CompilerDiagnostic>,
+    material_conflicts: Vec<CompilerDiagnostic>,
     globals: BTreeMap<(usize, u32), Expr>,
     immutable_values: BTreeMap<u16, u32>,
     active_values: BTreeSet<(usize, u32)>,
@@ -361,6 +363,7 @@ pub(crate) fn check(
     checker.check_output_cycles();
     checker.finish_resources();
     let component_contracts = checker.collect_component_contracts(collect_contracts);
+    checker.diagnostics.append(&mut checker.material_conflicts);
     CheckOutput {
         checked: checker.checked,
         diagnostics: checker.diagnostics,
@@ -408,6 +411,7 @@ impl<'a> Checker<'a> {
                 .map(|package| package.usage.clone())
                 .collect(),
             diagnostics: Vec::new(),
+            material_conflicts: Vec::new(),
             globals: BTreeMap::new(),
             immutable_values: BTreeMap::new(),
             active_values: BTreeSet::new(),
@@ -428,18 +432,20 @@ impl<'a> Checker<'a> {
 
     fn collect_component_contracts(&mut self, collect: bool) -> ComponentContracts {
         let mut contracts = std::mem::take(&mut self.checked.structure.component_contracts);
-        if !collect
-            || self
-                .diagnostics
-                .iter()
-                .any(|d| d.severity == Severity::Error)
+        if self
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error)
+            || !self.material_conflicts.is_empty()
         {
             return contracts;
         }
-        self.record_slot_contracts(&mut contracts, |_, owner| {
-            ast::child::<ast::TypeParams>(&owner.node).is_none()
-        });
-        self.collect_generic_slot_contracts(&mut contracts);
+        if collect {
+            self.record_slot_contracts(&mut contracts, |_, owner| {
+                ast::child::<ast::TypeParams>(&owner.node).is_none()
+            });
+        }
+        self.reflect_generic_declarations(collect.then_some(&mut contracts));
         contracts
     }
 
@@ -483,7 +489,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn collect_generic_slot_contracts(&mut self, contracts: &mut ComponentContracts) {
+    fn reflect_generic_declarations(&mut self, contracts: Option<&mut ComponentContracts>) {
+        let materials = self.role == PackageRole::Library;
         let declarations = self
             .active_modules
             .iter()
@@ -496,10 +503,17 @@ impl<'a> Checker<'a> {
                     .flat_map(|source| source.ast.components())
                     .filter(|component| {
                         component.type_params().is_some()
-                            && component
-                                .syntax()
-                                .descendants()
-                                .any(|node| node.kind() == K::Slot)
+                            && component.syntax().descendants().any(|node| {
+                                ((materials || contracts.is_some()) && node.kind() == K::Slot)
+                                    || (materials
+                                        && ast::DirectiveAttachment::cast(node).is_some_and(
+                                            |directive| {
+                                                directive
+                                                    .key()
+                                                    .is_some_and(|name| key(&name) == "material")
+                                            },
+                                        ))
+                            })
                     })
                     .map(move |component| (module, component))
             })
@@ -519,11 +533,22 @@ impl<'a> Checker<'a> {
         schema.load_resources();
         schema.collect_tokens();
         schema.collect_externs();
+        if materials {
+            schema.checked.bus.materials = std::mem::take(&mut self.checked.bus.materials);
+            schema.checked.material_shaders = std::mem::take(&mut self.checked.material_shaders);
+        }
         let owners: BTreeSet<_> = declarations
             .into_iter()
             .filter_map(|(module, component)| schema.check_generic_declaration(module, &component))
             .collect();
-        schema.record_slot_contracts(contracts, |id, _| owners.contains(&id));
+        if let Some(contracts) = contracts {
+            schema.record_slot_contracts(contracts, |id, _| owners.contains(&id));
+        }
+        if materials {
+            self.checked.bus.materials = schema.checked.bus.materials;
+            self.checked.material_shaders = schema.checked.material_shaders;
+            self.material_conflicts = schema.material_conflicts;
+        }
         self.checked.structure = schema.checked.structure;
     }
 

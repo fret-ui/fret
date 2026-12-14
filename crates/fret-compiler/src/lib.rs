@@ -8,6 +8,7 @@ pub mod diagnostics;
 pub mod fmt;
 mod json;
 pub mod manifest;
+mod material;
 
 pub use diagnostics::{
     BUILTIN_LINT_RULES, CompilerDiagnostic, LintGroup, LintLevel, LintRuleSpec, LintSetting,
@@ -27,6 +28,9 @@ pub use manifest::{
     PackageManifest, PackageRole, SemVer, SemVerRange, WorkspaceManifest, discover_package_root,
     lint_manifest, lint_workspace_unused_dependencies, normalize_contained_path, parse_manifest,
     parse_semver, parse_target_version_range,
+};
+pub use material::{
+    MaterialShaderParam, MaterialShaderParamType, MaterialShaderRef, MaterialShaderSite,
 };
 
 /// Parses a `.fret` source module via `fret-syntax` and converts syntax diagnostics into
@@ -259,6 +263,9 @@ pub struct CompileOutput {
     /// Populated for every successful compilation, including library checks and calls
     /// that omit source contracts. Atlas sprites retain their sub-URI.
     pub asset_paths: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// Checked custom shader references, ordered by exact host material name.
+    /// Includes linked imports, skins, conditional directives and Mod overrides.
+    pub material_shaders: Vec<MaterialShaderRef>,
     /// Lint levels for the selected package after resolving workspace inheritance.
     pub lints: ResolvedLintConfig,
     /// Linked names and payload types for host adapters using the compiled App.
@@ -422,7 +429,7 @@ fn compile_package_inner(
     }
     let (catalogs, diagnostics) = catalog::PackageCatalogs::load(fs, &program, catalog);
     output.diagnostics.extend(diagnostics);
-    let checked = typecheck::check(
+    let mut checked = typecheck::check(
         fs,
         &program,
         program.emission_modules().to_vec(),
@@ -468,6 +475,9 @@ fn compile_package_inner(
     }
     output.component_contracts = checked.component_contracts;
     output.asset_paths = checked.checked.resources.asset_paths(&program);
+    output.material_shaders = std::mem::take(&mut checked.checked.material_shaders)
+        .into_values()
+        .collect();
     if root.manifest.role == PackageRole::Library {
         return output;
     }

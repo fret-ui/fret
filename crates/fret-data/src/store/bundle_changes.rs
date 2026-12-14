@@ -127,7 +127,11 @@ impl Subscription {
     }
 
     pub(crate) fn reads(&self, path: PathId) -> bool {
-        self.paths.binary_search(&path).is_ok()
+        self.index(path).is_some()
+    }
+
+    pub(crate) fn index(&self, path: PathId) -> Option<usize> {
+        self.paths.binary_search(&path).ok()
     }
 
     pub(crate) fn inherit_pending(&self, previous: &Self) {

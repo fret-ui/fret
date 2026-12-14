@@ -169,6 +169,7 @@ pub struct DataStore {
     attributions: Option<Attributions>,
     journal: Option<Journal>,
     touched_path_buffers: Vec<TouchedPaths>,
+    bundle_change_buffers: Vec<FxHashSet<PathId>>,
     batch: Option<PublicationBatch>,
     batch_buffer: PublicationBatch,
     pub(crate) mount_workspaces: Vec<crate::patch::MountWorkspace>,
@@ -188,7 +189,7 @@ impl Default for DataStore {
             journal: None, batch: None, retired_deltas: FxHashMap::default(), mounts: FxHashMap::default(), mount_roots: FxHashMap::default(), watches: FxHashMap::default(),
             row_watches: FxHashMap::default(), dropped_mounts: Arc::default(), local_edits: FxHashMap::default(), value_lenses: FxHashMap::default(), nested_vector_readers: FxHashMap::default(),
             retiring_projections: FxHashMap::default(), events: FxHashMap::default(),
-            touched_path_buffers: Vec::new(), batch_buffer: PublicationBatch::default(), mount_workspaces: Vec::new(),
+            touched_path_buffers: Vec::new(), bundle_change_buffers: Vec::new(), batch_buffer: PublicationBatch::default(), mount_workspaces: Vec::new(),
             published_begins: FxHashMap::default(), confirmation_decisions: Vec::new(),
             deferred_frame_actions: FxHashMap::default(),
             local_receipts: FxHashMap::default(),
@@ -392,7 +393,7 @@ impl DataStore {
             .collect();
         affected.extend(channel_paths);
         for affected_path in affected {
-            self.bundle_changes.changed(affected_path);
+            self.mark_bundle_change(affected_path);
             for tree in self.trees.values_mut() {
                 let ids: SmallVec<[BindingId; 4]> = tree
                     .subs
@@ -651,7 +652,7 @@ impl DataStore {
         } else {
             self.state.values.replace(index, value);
             self.state.paths[index] = slot;
-            self.bundle_changes.changed(path);
+            self.mark_bundle_change(path);
         }
         if let Some(journal) = &mut self.journal {
             journal.added.push(path);
@@ -769,7 +770,7 @@ impl DataStore {
         if let Some(secret) = &mut slot.secret {
             *secret = value;
             self.value_revision = self.value_revision.wrapping_add(1);
-            self.bundle_changes.changed(path);
+            self.mark_bundle_change(path);
             return Some(None);
         }
         Some(Some(self.state.values.replace(idx, value)))

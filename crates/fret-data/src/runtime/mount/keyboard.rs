@@ -12,6 +12,16 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Result<(), BundleError> {
+        let shortcuts = self.prepare_shortcuts(tree, store)?;
+        self.publish_shortcuts(tree, shortcuts);
+        Ok(())
+    }
+
+    pub(super) fn prepare_shortcuts(
+        &self,
+        tree: &mut UiTree,
+        store: &DataStore,
+    ) -> Result<Vec<KeyBinding>, BundleError> {
         let mut shortcuts = Vec::new();
         for owner in self.rom.globals.iter().map(|id| &self.rom.owners[id]) {
             if owner.records[0].tag != rom::KEYMAP {
@@ -97,8 +107,11 @@ impl MountedBundle {
                 shortcuts.push(binding);
             }
         }
+        Ok(shortcuts)
+    }
+
+    pub(super) fn publish_shortcuts(&self, tree: &mut UiTree, shortcuts: Vec<KeyBinding>) {
         tree.install_owned_keymap(self.root, shortcuts, Arc::downgrade(&self.lifetime));
-        Ok(())
     }
 
     pub(super) fn refresh_command_context(

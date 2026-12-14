@@ -21,6 +21,7 @@ pub(crate) struct SourceCompilation {
     pub(crate) standalone_file: Option<u32>,
     pub(crate) declarations: Arc<[BlueprintNode]>,
     pub(crate) host_types: fret_compiler::HostTypes,
+    pub(crate) material_shaders: Arc<[fret_compiler::MaterialShaderRef]>,
     pub(crate) node_sources: NodeSources,
     pub(crate) emit_spans: Arc<[(u32, SourceSpan)]>,
     pub(crate) global_sources: BTreeMap<u16, SmolStr>,
@@ -273,12 +274,33 @@ pub(crate) fn finish_compilation<'a>(
         .iter()
         .filter_map(|(digest, bytes)| Some((*digest, fret_render::Icon::from_svg_bytes(bytes)?)))
         .collect();
+    let material_shaders = output
+        .material_shaders
+        .iter()
+        .cloned()
+        .map(|mut shader| {
+            shader.sites = shader
+                .sites
+                .into_iter()
+                .map(|mut site| {
+                    if let Some((_, source)) = snapshot(&site.path)
+                        && let Some(uri) = source.uri()
+                    {
+                        site.path = uri.as_str().to_owned();
+                    }
+                    site
+                })
+                .collect();
+            shader
+        })
+        .collect();
     Ok(SourceCompilation {
         bytes: bytes.into(),
         warnings: warnings.into(),
         standalone_file: None,
         declarations: Arc::default(),
         host_types: output.host_types.clone(),
+        material_shaders,
         node_sources: NodeSources::new(&output.node_sources, &snapshot),
         emit_spans: output
             .emit_sources

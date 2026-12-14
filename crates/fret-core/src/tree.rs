@@ -1225,6 +1225,74 @@ impl UiTree {
         self.reparent(child, old, Some(parent));
         Ok(())
     }
+
+    /// Checks the parent-before-child edits of a mount reconciliation. A missing
+    /// live node denotes a fresh candidate node. Parent ordinals refer to earlier
+    /// candidate nodes, or to `root` when absent.
+    #[doc(hidden)]
+    pub fn check_mount_reparenting(
+        &self,
+        root: NodeId,
+        replacements: &[(Option<NodeId>, Option<usize>)],
+        unregisters_layer: impl Fn(NodeId) -> bool,
+    ) -> Result<(), TreeError> {
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+        enum Node {
+            Live(NodeId),
+            New(usize),
+        }
+
+        self.kind(root).ok_or(TreeError::MissingNode)?;
+        let mut edited = rustc_hash::FxHashMap::default();
+        let mut seen = FxHashSet::default();
+        for (index, &(live, parent)) in replacements.iter().enumerate() {
+            let child = live.map_or(Node::New(index), Node::Live);
+            if let Some(live) = live {
+                self.kind(live).ok_or(TreeError::MissingNode)?;
+                if live == root || !seen.insert(live) {
+                    return Err(TreeError::CycleDetected);
+                }
+            }
+            let parent = if let Some(parent) = parent {
+                if parent >= index {
+                    return Err(TreeError::CycleDetected);
+                }
+                replacements[parent].0.map_or(Node::New(parent), Node::Live)
+            } else {
+                Node::Live(root)
+            };
+            let lexical = |node| {
+                edited.get(&node).copied().or_else(|| match node {
+                    Node::Live(id) => self.parent(id).map(Node::Live),
+                    Node::New(_) => None,
+                })
+            };
+            if lexical(child) == Some(parent) {
+                continue;
+            }
+            let within =
+                |node, root| successors(Some(node), |&id| lexical(id)).any(|id| id == root);
+            let state_parent = |node| match node {
+                Node::Live(id) if self.layers.is_layer_root(id) && !unregisters_layer(id) => {
+                    self.state_parent(id).map(Node::Live)
+                }
+                _ => lexical(node),
+            };
+            if within(parent, child)
+                || successors(Some(parent), |&id| state_parent(id)).any(|id| id == child)
+            {
+                return Err(TreeError::CycleDetected);
+            }
+            mod_runtime::check_mod_reparent(
+                self.mod_roots().map(Node::Live),
+                child,
+                parent,
+                within,
+            )?;
+            edited.insert(child, parent);
+        }
+        Ok(())
+    }
     accessors! {
         /// Makes the subtree a layout root and preserves its node IDs and content.
         pub fn detach_subtree(&mut self, id: NodeId) -> Result<(), TreeError> = {

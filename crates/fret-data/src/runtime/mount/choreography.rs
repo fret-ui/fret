@@ -40,6 +40,7 @@ use super::{
 };
 
 type Site = (u64, SmolStr);
+pub(super) type PreparedChoreography = BTreeMap<Site, Prepared>;
 
 pub(super) struct Declaration {
     site: Site,
@@ -139,7 +140,7 @@ impl MountedBundle {
                     let Some(observed) = declaration.observe(self, tree, store, view) else {
                         return Ok(());
                     };
-                    let mut targets = Targets::new(tree, false);
+                    let mut targets = Targets::new(tree);
                     targets.include_live(declaration, self, store, view);
                     targets.prepare(&player.runtime, &declaration.program, &observed)?;
                     Ok(())
@@ -156,35 +157,37 @@ impl MountedBundle {
         store: &DataStore,
         replacement: bool,
         (retained, exits): (impl Fn(usize) -> Option<NodeId>, impl Fn(NodeId) -> bool),
-    ) -> Result<(), BundleError> {
-        let Some(playback) = store
+    ) -> Result<PreparedChoreography, BundleError> {
+        let playback = store
             .bundle_choreography
             .0
-            .get(&(previous.tree, previous.root))
-        else {
-            return Ok(());
-        };
+            .get(&(previous.tree, previous.root));
+        let mut prepared = BTreeMap::new();
+        let initial = Runtime::default();
         for declaration in &self.choreography {
-            let Some(player) = playback.players.get(&declaration.site) else {
-                continue;
-            };
-            if replacement
-                && !player.survives_reload(declaration, |target| {
-                    playback.exits.contains(&target)
-                        || self.choreography.iter().any(|declaration| {
-                            declaration.targets.values().any(|&index| {
-                                retained(index).is_some_and(|node| generation(node) == target)
-                            })
-                        })
-                })
-            {
+            let prior = playback.and_then(|playback| playback.players.get(&declaration.site));
+            if !replacement && prior.is_none() {
                 continue;
             }
+            let runtime = prior
+                .filter(|player| {
+                    !replacement
+                        || player.survives_reload(declaration, |target| {
+                            playback.is_some_and(|playback| playback.exits.contains(&target))
+                                || self.choreography.iter().any(|declaration| {
+                                    declaration.targets.values().any(|&index| {
+                                        retained(index)
+                                            .is_some_and(|node| generation(node) == target)
+                                    })
+                                })
+                        })
+                })
+                .map_or(&initial, |player| &player.runtime);
             let view = (self.environment, None);
             let Some(observed) = declaration.observe(self, staging, store, view) else {
                 continue;
             };
-            let mut targets = Targets::new(tree, true);
+            let mut targets = Targets::new(tree);
             if !replacement
                 && let Some(prior) = previous
                     .choreography
@@ -194,7 +197,7 @@ impl MountedBundle {
                 for (name, &index) in &prior.targets {
                     let node = &previous.nodes[index];
                     if !declaration.targets.contains_key(name) && exits(node.node) {
-                        targets.insert(name, Some(node.node), false, node.visible);
+                        targets.insert(name, Some(node.node), None, false, node.visible);
                     }
                 }
             }
@@ -208,13 +211,17 @@ impl MountedBundle {
                 targets.insert(
                     name,
                     node,
+                    Some(index),
                     target_visible(self, staging, store, index, view),
                     was_visible,
                 );
             }
-            targets.prepare(&player.runtime, &declaration.program, &observed)?;
+            let next = targets.prepare(runtime, &declaration.program, &observed)?;
+            if replacement {
+                prepared.insert(declaration.site.clone(), next);
+            }
         }
-        Ok(())
+        Ok(prepared)
     }
 
     pub(crate) fn set_choreography_clock_domain(
@@ -572,13 +579,23 @@ impl MountedBundle {
         store: &mut DataStore,
         previous: Option<(&MountedBundle, bool)>,
     ) -> Result<(), BundleError> {
+        self.update_choreography_with(tree, store, previous, None)
+    }
+
+    pub(super) fn update_choreography_with(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        previous: Option<(&MountedBundle, bool)>,
+        prepared: Option<PreparedChoreography>,
+    ) -> Result<(), BundleError> {
         let key = (tree.id(), self.root);
         if self.choreography.is_empty() && !store.bundle_choreography.0.contains_key(&key) {
             return Ok(());
         }
         let mut playback = std::mem::take(store.bundle_choreography.0.entry(key).or_default());
         playback.lifetime = Arc::downgrade(&self.lifetime);
-        let result = playback.update(self, tree, store, previous);
+        let result = playback.update(self, tree, store, previous, prepared);
         if playback.players.is_empty() {
             store.bundle_choreography.0.remove(&key);
         } else if let Some(slot) = store.bundle_choreography.0.get_mut(&key) {
@@ -616,7 +633,7 @@ impl Store {
 }
 
 fn generation(node: NodeId) -> Generation {
-    Generation(node.data().as_ffi())
+    Generation::Live(node.data().as_ffi())
 }
 
 impl Declaration {
@@ -681,6 +698,7 @@ impl Playback {
         tree: &mut UiTree,
         store: &DataStore,
         previous: Option<(&MountedBundle, bool)>,
+        mut prepared: Option<PreparedChoreography>,
     ) -> Result<(), BundleError> {
         let reduced = tree.reduced_motion();
         let privacy = store.privacy_generation();
@@ -732,9 +750,40 @@ impl Playback {
             });
         }
         for declaration in &mount.choreography {
-            let view = (mount.environment, None);
-            let Some(observed) = declaration.observe(mount, tree, store, view) else {
-                continue;
+            let next = if let Some(prepared) = &mut prepared {
+                let Some(mut next) = prepared.remove(&declaration.site) else {
+                    continue;
+                };
+                next.rebind(|index| generation(mount.nodes[index].node));
+                next
+            } else {
+                let view = (mount.environment, None);
+                let Some(observed) = declaration.observe(mount, tree, store, view) else {
+                    continue;
+                };
+                let mut candidates = Targets::new(tree);
+                if let Some((previous, false)) = previous
+                    && let Some(prior) = previous
+                        .choreography
+                        .iter()
+                        .find(|prior| prior.site == declaration.site)
+                {
+                    for (name, &index) in &prior.targets {
+                        let node = &previous.nodes[index];
+                        if !declaration.targets.contains_key(name)
+                            && candidates.tree.kind(node.node).is_some()
+                        {
+                            candidates.insert(name, Some(node.node), None, false, node.visible);
+                        }
+                    }
+                }
+                candidates.include_live(declaration, mount, store, view);
+                let initial = Runtime::default();
+                let runtime = self
+                    .players
+                    .get(&declaration.site)
+                    .map_or(&initial, |player| &player.runtime);
+                candidates.prepare(runtime, &declaration.program, &observed)?
             };
             let player = self
                 .players
@@ -746,25 +795,6 @@ impl Playback {
                     clock: ClockDomain::Real,
                     playback_clock: ClockDomain::Real,
                 });
-            let mut candidates = Targets::new(tree, false);
-            if let Some((previous, false)) = previous
-                && let Some(prior) = previous
-                    .choreography
-                    .iter()
-                    .find(|prior| prior.site == declaration.site)
-            {
-                for (name, &index) in &prior.targets {
-                    let node = &previous.nodes[index];
-                    if !declaration.targets.contains_key(name)
-                        && candidates.tree.kind(node.node).is_some()
-                    {
-                        candidates.insert(name, Some(node.node), false, node.visible);
-                    }
-                }
-            }
-            candidates.include_live(declaration, mount, store, view);
-            let next = candidates.prepare(&player.runtime, &declaration.program, &observed)?;
-            drop(candidates);
             let changes_state = next.changes_state();
             if changes_state {
                 for (generation, phase, _) in next.writers() {
@@ -852,28 +882,28 @@ struct TargetSite<'a> {
 struct Targets<'a> {
     tree: &'a mut UiTree,
     sites: SmallVec<[TargetSite<'a>; 8]>,
-    staging: bool,
 }
 
 impl<'a> Targets<'a> {
-    fn new(tree: &'a mut UiTree, staging: bool) -> Self {
+    fn new(tree: &'a mut UiTree) -> Self {
         Self {
             tree,
             sites: SmallVec::new(),
-            staging,
         }
     }
 
-    fn insert(&mut self, name: &'a str, node: Option<NodeId>, visible: bool, was_visible: bool) {
-        let generation = if self.staging {
-            // Staged nodes do not have live generations. Keep aliases of a
-            // retained node together so the schedule detects shared writers.
-            self.sites
-                .iter()
-                .find(|site| node.is_some() && site.node == node)
-                .map_or(Generation(self.sites.len() as u64), |site| site.generation)
-        } else if let Some(node) = node {
+    fn insert(
+        &mut self,
+        name: &'a str,
+        node: Option<NodeId>,
+        staged: Option<usize>,
+        visible: bool,
+        was_visible: bool,
+    ) {
+        let generation = if let Some(node) = node {
             generation(node)
+        } else if let Some(index) = staged {
+            Generation::Staged(index)
         } else {
             return;
         };
@@ -897,7 +927,7 @@ impl<'a> Targets<'a> {
             let retained = &mount.nodes[index];
             if self.tree.kind(retained.node).is_some() {
                 let visible = target_visible(mount, self.tree, store, index, view);
-                self.insert(name, Some(retained.node), visible, retained.visible);
+                self.insert(name, Some(retained.node), None, visible, retained.visible);
             }
         }
     }

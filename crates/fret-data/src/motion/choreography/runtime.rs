@@ -39,7 +39,10 @@ pub(crate) struct Channel {
 /// The mount assigns a never-reused occupant ID before a candidate's node allocation.
 /// At publication the mount binds this ID to its live node or frozen paint sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct Generation(pub u64);
+pub(crate) enum Generation {
+    Live(u64),
+    Staged(usize),
+}
 
 /// Resolves only preflighted generations and paint values in the enclosing instance.
 pub(crate) trait Candidate {
@@ -118,6 +121,29 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
+    pub(crate) fn rebind(&mut self, live: impl Fn(usize) -> Generation) {
+        let Some(schedule) = &mut self.transition else {
+            return;
+        };
+        let bind = |generation| match generation {
+            Generation::Live(_) => generation,
+            Generation::Staged(index) => live(index),
+        };
+        for track in &mut schedule.tracks {
+            track.generation = bind(track.generation);
+            track.interrupted = track.interrupted.map(bind);
+        }
+        for marker in &mut schedule.markers {
+            marker.target = marker.target.map(bind);
+        }
+        for (generation, _) in &mut schedule.exits {
+            *generation = bind(*generation);
+        }
+        for generation in &mut schedule.enters {
+            *generation = bind(*generation);
+        }
+    }
+
     pub(crate) fn changes_state(&self) -> bool {
         self.transition.is_some()
     }

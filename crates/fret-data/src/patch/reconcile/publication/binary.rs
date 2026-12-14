@@ -1,7 +1,9 @@
 use super::*;
 use crate::runtime::{
-    BundleError,
-    mount::{BundleReconcile, PreparedReload, ReconcileAdmission},
+    BundleError, BundleMountOptions, FretBundle,
+    mount::{
+        BundleReconcile, PreparedBundleUpdate, PreparedReload, ReconcileAdmission, ReloadImpact,
+    },
 };
 
 pub(super) struct BundlePlan {
@@ -11,6 +13,110 @@ pub(super) struct BundlePlan {
 }
 
 impl DataStore {
+    /// Admits and publishes a replacement binary image within a controller transaction.
+    #[doc(hidden)]
+    pub fn reload_bundle_with(
+        &mut self,
+        tree: &mut UiTree,
+        mount: &mut MountedBundle,
+        bundle: &FretBundle,
+        entry: &str,
+        options: BundleMountOptions<'_>,
+        controllers: &mut impl MountPublication,
+    ) -> std::result::Result<crate::patch::PatchImpactReport, BundleError> {
+        if self.publication_stage().is_some() {
+            return Err(BundleError::Runtime {
+                code: "E205",
+                message: "cannot reload a bundle during a mount publication",
+            });
+        }
+        mount.check_control_owner(tree, self)?;
+        let mut store = self.begin_publication();
+        let result = tree.defer_observer_invalidations(|tree| {
+            store
+                .prepare_mount(MountToken::default(), |store| {
+                    store.sync_localizer();
+                    store.settle_on(None, Some(tree))
+                })
+                .map_err(BundleError::Sandbox)?;
+            let surface = mount.sandbox_presentation_surface(tree);
+            let host_environment = options.environment;
+            let options = BundleMountOptions {
+                environment: store
+                    .surface_environment(tree.id(), surface)
+                    .or(host_environment),
+                ..options
+            };
+            let owner = mount.publication_owner().unwrap_or_default();
+            let mut prepared = prepare_bundle_candidate(
+                tree,
+                &mut store,
+                mount,
+                &[],
+                controllers,
+                |tree, store, reconcile| {
+                    mount
+                        .prepare_replacement(bundle, entry, tree, store, options, reconcile)
+                        .map(Some)
+                },
+            )?
+            .ok_or(BundleError::Runtime {
+                code: "E205",
+                message: "missing binary replacement plan",
+            })?;
+            if let PreparedBundleUpdate::Structure(plan) = &mut prepared {
+                store.prepare_mount_result(owner, |store| {
+                    mount.admit_mount_reconciliation(
+                        tree,
+                        store,
+                        plan,
+                        ReconcileAdmission::Standalone,
+                    )
+                })?;
+            }
+            store
+                .validate_gpu_reservations()
+                .map_err(BundleError::Sandbox)?;
+            store
+                .check_affected_mounts(
+                    |id| (tree.id() == id).then_some(&*tree),
+                    |token| token == owner,
+                )
+                .map_err(BundleError::Sandbox)?;
+            let impact = ReloadImpact::prepare(
+                mount,
+                Some(&prepared),
+                tree,
+                &store,
+                Some(mount.root_instance()),
+                |_| None,
+                |_| None,
+            );
+            store.start_projection(
+                prepared
+                    .structure()
+                    .into_iter()
+                    .flat_map(PreparedReload::closing_layers)
+                    .copied(),
+            );
+            mount.publish_replacement(prepared, tree, &mut store, host_environment)?;
+            store.commit_publication_inputs();
+            mount.clear_consumed_bundle_changes();
+            let presence = mount.take_presence_changes();
+            controllers.commit_bundle(tree, &mut store, mount, &presence, &[]);
+            store.flush(tree);
+            store.settle_focus_requests(tree, None);
+            store.finish_publication(tree);
+            Ok(impact.finish(mount, tree, &store))
+        });
+        if result.is_err() {
+            store.reject_publication(tree);
+        } else {
+            tree.flush_observer_invalidations();
+        }
+        result
+    }
+
     /// Publishes source and direct binary mounts on the same tree as one batch.
     /// Pending ingress and input are retained for retry if any mount rejects the candidate.
     pub fn publish_frame_with_bundles<'mount>(
@@ -123,66 +229,46 @@ impl BundlePlan {
         controllers: &mut impl MountPublication,
     ) -> Checked<Self> {
         let owner = mount.publication_owner().unwrap_or_default();
-        store.prepare_mount(owner, |store| {
-            controllers.stage_bundle(tree, store, mount, settlements);
-            Ok(())
-        })?;
         let surface = mount.sandbox_presentation_surface(tree);
         let environment = mount.presentation_environment(tree, store, surface);
-        let (mut dormant, mut outputs) =
-            (None, crate::runtime::mount::ControllerOutputs::default());
-        for _ in 0..96 {
-            let reconcile = BundleReconcile {
-                force: dormant.is_some()
-                    || !outputs.is_empty()
-                    || controllers.pending_bundle(tree, store, mount),
-                dormant_children: dormant.as_ref(),
-                retained_output: Some(&|node, name| {
-                    controllers.retained_bundle_output(mount, node, name)
-                }),
-                controller_outputs: Some(&outputs),
-                admission: ReconcileAdmission::Deferred,
-                ..Default::default()
-            };
-            let (mut structure, _) = store.prepare_mount(owner, |store| {
+        let prepared = prepare_bundle_candidate(
+            tree,
+            store,
+            mount,
+            settlements,
+            controllers,
+            |tree, store, reconcile| {
                 mount
                     .prepare_structure(tree, store, None, environment, reconcile)
+                    .map(|plan| plan.map(PreparedBundleUpdate::Structure))
+            },
+        )
+        .map_err(bundle_issue)?;
+        let mut closing_layers = SmallVec::new();
+        let structure = if let Some(PreparedBundleUpdate::Structure(mut plan)) = prepared {
+            store.prepare_mount(owner, |store| {
+                plan.admit_overlays(mount, tree, store)
+                    .map_err(bundle_issue)?;
+                mount
+                    .admit_reconciliation(tree, store, &mut plan)
                     .map_err(bundle_issue)
             })?;
-            let mut closing_layers = SmallVec::new();
-            if let Some(plan) = &mut structure {
-                let (next, samples) =
-                    plan.prepare_controllers(mount, None, store, |store, candidate, edits| {
-                        controllers.prepare_bundle_controller(store, mount, candidate, edits);
-                    });
-                if next.is_some() || samples != outputs {
-                    dormant = next.or(dormant);
-                    outputs = samples;
-                    continue;
-                }
-                store.prepare_mount(owner, |store| {
-                    plan.admit_overlays(mount, tree, store)
-                        .map_err(bundle_issue)?;
-                    mount
-                        .admit_reconciliation(tree, store, plan)
-                        .map_err(bundle_issue)
-                })?;
-                closing_layers.extend_from_slice(plan.closing_layers());
-            } else {
-                store.prepare_mount(owner, |store| {
-                    mount
-                        .admit_sandbox_surface(tree, store, surface, environment)
-                        .map_err(bundle_issue)
-                })?;
-                mount.collect_closing_layers(tree, store, &mut closing_layers);
-            }
-            return Ok(Self {
-                structure,
-                surface,
-                closing_layers,
-            });
-        }
-        Err(invalid(Span::default(), "controller panel mounts do not settle").into())
+            closing_layers.extend_from_slice(plan.closing_layers());
+            Some(plan)
+        } else {
+            store.prepare_mount(owner, |store| {
+                mount
+                    .admit_sandbox_surface(tree, store, surface, environment)
+                    .map_err(bundle_issue)
+            })?;
+            mount.collect_closing_layers(tree, store, &mut closing_layers);
+            None
+        };
+        Ok(Self {
+            structure,
+            surface,
+            closing_layers,
+        })
     }
 
     pub(super) fn publish(
@@ -198,6 +284,74 @@ impl BundlePlan {
         mount.publish_sandbox_surface(store, tree, self.surface);
         Ok(mount.take_presence_changes())
     }
+}
+
+fn prepare_bundle_candidate(
+    tree: &mut UiTree,
+    store: &mut DataStore,
+    mount: &MountedBundle,
+    settlements: &[EditSettlement],
+    controllers: &mut impl MountPublication,
+    mut prepare: impl FnMut(
+        &mut UiTree,
+        &mut DataStore,
+        BundleReconcile<'_>,
+    ) -> std::result::Result<Option<PreparedBundleUpdate>, BundleError>,
+) -> std::result::Result<Option<PreparedBundleUpdate>, BundleError> {
+    let owner = mount.publication_owner().unwrap_or_default();
+    store.prepare_mount_result(owner, |store| {
+        controllers.stage_bundle(tree, store, mount, settlements);
+        store
+            .settle_on(None, Some(tree))
+            .map_err(BundleError::Sandbox)
+    })?;
+    let mut dormant = None;
+    let mut outputs = crate::runtime::mount::ControllerOutputs::default();
+    for _ in 0..96 {
+        let (prepared, _) = store.prepare_mount_result(owner, |store| {
+            prepare(
+                tree,
+                store,
+                BundleReconcile {
+                    force: dormant.is_some()
+                        || !outputs.is_empty()
+                        || controllers.pending_bundle(tree, store, mount),
+                    dormant_children: dormant.as_ref(),
+                    retained_output: Some(&|node, name| {
+                        controllers.retained_bundle_output(mount, node, name)
+                    }),
+                    controller_outputs: Some(&outputs),
+                    admission: ReconcileAdmission::Deferred,
+                    ..Default::default()
+                },
+            )
+        })?;
+        if let Some(PreparedBundleUpdate::Structure(plan)) = &prepared {
+            let revision = store.value_revision();
+            let ((next, samples), _) = store.prepare_mount_result(owner, |store| {
+                let candidate =
+                    plan.prepare_controllers(mount, None, store, |store, candidate, edits| {
+                        controllers.prepare_bundle_controller(tree, store, mount, candidate, edits);
+                    });
+                if store.value_revision() != revision {
+                    store
+                        .settle_on(None, Some(tree))
+                        .map_err(BundleError::Sandbox)?;
+                }
+                Ok::<_, BundleError>(candidate)
+            })?;
+            if next.is_some() || samples != outputs || store.value_revision() != revision {
+                dormant = next.or(dormant);
+                outputs = samples;
+                continue;
+            }
+        }
+        return Ok(prepared);
+    }
+    Err(BundleError::Mount {
+        code: "E205",
+        message: "controller outputs or panel mounts do not settle",
+    })
 }
 
 pub(super) fn bundle_issue(error: BundleError) -> ValidationIssue {

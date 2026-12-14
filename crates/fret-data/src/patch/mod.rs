@@ -248,7 +248,7 @@ data_records! {
         ContainerShift,
         /// The owning component boundary changed.
         OwnerBoundaryReset,
-        /// The event or write route changed.
+        /// An event, write, or focus route changed.
         RouteChanged,
         /// A recycled row now serves a different item.
         OccupantChanged,

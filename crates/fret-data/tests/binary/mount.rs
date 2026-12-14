@@ -46,6 +46,7 @@ fn bundle_frame_settles_dormant_children_before_publication() {
 
         fn prepare_bundle_controller(
             &mut self,
+            _: &UiTree,
             _: &mut DataStore,
             _: &MountedBundle,
             candidate: ControllerCandidate<'_>,
@@ -86,6 +87,196 @@ fn bundle_frame_settles_dormant_children_before_publication() {
     assert_eq!(mount.named_node("gate"), Some(gate));
     assert_eq!(tree.children(gate), [detail]);
     assert_eq!(tree.text_content(detail).unwrap().as_str(), "Ready");
+}
+
+#[test]
+fn bundle_reload_rejects_an_unsettled_controller_candidate_before_publication() {
+    struct Controller {
+        gate: NodeId,
+        staged: fret_data::PathId,
+        update: fret_data::PathId,
+        settle: bool,
+        mount_children: bool,
+        commits: usize,
+    }
+
+    impl MountPublication for Controller {
+        fn stage_bundle(
+            &mut self,
+            _: &UiTree,
+            store: &mut DataStore,
+            _: &MountedBundle,
+            _: &[EditSettlement],
+        ) {
+            assert!(store.set(self.staged, "Updated".into()));
+        }
+
+        fn pending_bundle(&self, _: &UiTree, _: &DataStore, _: &MountedBundle) -> bool {
+            true
+        }
+
+        fn prepare_bundle_controller(
+            &mut self,
+            _: &UiTree,
+            store: &mut DataStore,
+            _: &MountedBundle,
+            candidate: ControllerCandidate<'_>,
+            edits: &mut ControllerProjections<'_>,
+        ) {
+            if candidate.previous() == Some(self.gate) {
+                let _ = store.set(self.update, "Prepared".into());
+                edits.children_mounted(!self.settle && self.mount_children);
+                self.mount_children = !self.mount_children;
+            }
+        }
+
+        fn commit_bundle(
+            &mut self,
+            _: &mut UiTree,
+            _: &mut DataStore,
+            _: &mut MountedBundle,
+            _: &[NodeId],
+            _: &[EditSettlement],
+        ) {
+            self.commits += 1;
+        }
+    }
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let image = bundle();
+    let options = BundleMountOptions::default();
+    let mut mount = image.mount("Main", &mut tree, &mut store, options).unwrap();
+    let gate = mount.named_node("gate").unwrap();
+    let detail = mount.named_node("detail").unwrap();
+    let occupant = tree.occupant_id(detail).unwrap();
+    let staged = store.path("staged");
+    let update = store.path("update");
+    assert!(store.set(staged, "Original".into()));
+    assert!(store.set(update, "Original".into()));
+    let revision = store.value_revision();
+    let generation = mount.structure_generation();
+    let mut controller = Controller {
+        gate,
+        staged,
+        update,
+        settle: false,
+        mount_children: false,
+        commits: 0,
+    };
+
+    let error = store
+        .reload_bundle_with(
+            &mut tree,
+            &mut mount,
+            &image,
+            "Main",
+            options,
+            &mut controller,
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("do not settle"));
+    assert_eq!(controller.commits, 0);
+    assert_eq!(store.value_revision(), revision);
+    assert_eq!(store.get(staged), Some(&"Original".into()));
+    assert_eq!(store.get(update), Some(&"Original".into()));
+    assert_eq!(mount.structure_generation(), generation);
+    assert_eq!(mount.named_node("detail"), Some(detail));
+    assert!(occupant.is_live_in(&tree));
+
+    controller.settle = true;
+    let impact = store
+        .reload_bundle_with(
+            &mut tree,
+            &mut mount,
+            &image,
+            "Main",
+            options,
+            &mut controller,
+        )
+        .unwrap();
+    assert_eq!(controller.commits, 1);
+    assert_eq!(store.get(staged), Some(&"Updated".into()));
+    assert_eq!(store.get(update), Some(&"Prepared".into()));
+    assert_eq!(mount.named_node("gate"), Some(gate));
+    assert!(tree.children(gate).is_empty());
+    assert!(impact.survivors.iter().any(|entry| entry.previous == detail
+        && entry.decision == fret_data::patch::ReloadDecision::Remove));
+}
+
+#[test]
+fn bundle_reload_rejects_reentry_from_controller_commit() {
+    struct Controller<'a> {
+        other: &'a mut MountedBundle,
+        image: &'a FretBundle,
+        attempted: bool,
+    }
+
+    impl MountPublication for Controller<'_> {
+        fn commit_bundle(
+            &mut self,
+            tree: &mut UiTree,
+            store: &mut DataStore,
+            _: &mut MountedBundle,
+            _: &[NodeId],
+            _: &[EditSettlement],
+        ) {
+            let active = store.publication_stage().unwrap();
+            let error = store
+                .reload_bundle_with(
+                    tree,
+                    self.other,
+                    self.image,
+                    "Main",
+                    Default::default(),
+                    &mut (),
+                )
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                fret_data::runtime::BundleError::Runtime { .. }
+            ));
+            assert_eq!(store.publication_stage(), Some(active));
+            self.attempted = true;
+        }
+    }
+
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let image = bundle();
+    let mut mount = image
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let mut other = image
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let generation = other.structure_generation();
+    let mut controller = Controller {
+        other: &mut other,
+        image: &image,
+        attempted: false,
+    };
+    store
+        .reload_bundle_with(
+            &mut tree,
+            &mut mount,
+            &image,
+            "Main",
+            Default::default(),
+            &mut controller,
+        )
+        .unwrap();
+    assert!(controller.attempted);
+    assert_eq!(other.structure_generation(), generation);
+    assert_eq!(store.publication_stage(), None);
+    store
+        .reload_bundle_with(
+            &mut tree,
+            &mut other,
+            &image,
+            "Main",
+            Default::default(),
+            &mut (),
+        )
+        .unwrap();
 }
 
 pub(super) const DIALOG: CustomTagSpec = CustomTagSpec::new("dialog", &[])

@@ -183,6 +183,14 @@ impl BlueprintNode {
     }
 }
 impl UiBlueprint {
+    /// Returns the checked custom shader references from this document's source compilation.
+    #[cfg(feature = "source")]
+    pub fn material_shaders(&self) -> &[fret_compiler::MaterialShaderRef] {
+        self.compilation
+            .as_ref()
+            .map_or(&[], |source| &source.material_shaders)
+    }
+
     pub(crate) fn compiled_node_span(&self, key: (u16, u32)) -> Option<SourceSpan> {
         #[cfg(feature = "source")]
         return self.compilation.as_ref()?.node_sources.get(key);

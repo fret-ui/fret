@@ -89,7 +89,8 @@ impl Checker<'_> {
         if d == "shortcut" {
             return self.shortcut(site, env, directive, payload.arguments());
         }
-        let mut layout = Vec::new();
+        let mut shader = None;
+        let mut params = None;
         for (ordinal, a) in payload.arguments().enumerate() {
             let k = a.key().map(|k| key(&k)).unwrap_or_default();
             let ast = a.value()?;
@@ -115,6 +116,26 @@ impl Checker<'_> {
                 continue;
             }
             let value = match (d.as_str(), k.as_str()) {
+                ("material", "") => {
+                    let value = self.expr(site, env, ast, Some(TY_STRING_ID))?;
+                    if !self.public(site, a.syntax(), &value, "material name", true) {
+                        return None;
+                    }
+                    shader = Some(self.material_names(site, a.syntax(), &value)?);
+                    Some(value)
+                }
+                ("material", "params") => {
+                    let value = self.expr(site, env, ast, None)?;
+                    if !self.public(site, a.syntax(), &value, "material params", true) {
+                        return None;
+                    }
+                    params = Some(value.ty);
+                    if self.role == PackageRole::Mod {
+                        self.mod_material_params(site, a.syntax(), value)
+                    } else {
+                        Some(value)
+                    }
+                }
                 ("input_seat", "" | "seat") => match ast {
                     ast::Expr::DotEnum(role) if role.arguments().next().is_none() => {
                         Some(string_expr(role.member()?.text().to_owned()))
@@ -175,49 +196,11 @@ impl Checker<'_> {
                 _ => self.property(site, env, &k, ast, None, true),
             };
             if let Some(v) = value {
-                if d == "material" {
-                    if k == "params" {
-                        layout.push(("params".to_owned(), v.ty));
-                    } else if k.is_empty()
-                        && let Some(name) = expr::text(&v)
-                    {
-                        layout.push((name.to_owned(), TY_STRING_ID));
-                    }
-                }
                 self.emit_value(site, a.syntax(), &format!("@{d}:{k}"), v, None);
             }
         }
-        if d == "material"
-            && let Some((name, _)) = layout.iter().find(|(n, _)| n != "params")
-        {
-            let params = layout
-                .iter()
-                .find_map(|(n, ty)| (n == "params").then_some(*ty));
-            let size = if let Some(ty) = params {
-                wire_layout(&self.checked.types, ty, 0)
-                    .and_then(|(n, _)| n.checked_next_multiple_of(16))
-                    .unwrap_or(u32::MAX)
-            } else {
-                0
-            };
-            if size > MAX_MATERIAL_PARAM_BYTES {
-                self.error(
-                    site,
-                    directive.syntax(),
-                    "E613",
-                    "material reflection exceeds 64 bytes",
-                );
-            } else {
-                self.checked.bus.materials.insert(
-                    name.clone(),
-                    MaterialParamLayout {
-                        material_name_hash: 0,
-                        param_schema_hash: params.map_or(0, |t| self.checked.types.abi_hash(t)),
-                        byte_size: size,
-                        flags: 0,
-                    },
-                );
-            }
+        if let Some(names) = shader {
+            self.record_material_shaders(site, directive.syntax(), names, params);
         }
         for option in payload.virtual_options() {
             let k = option.key().map(|k| key(&k)).unwrap_or_default();

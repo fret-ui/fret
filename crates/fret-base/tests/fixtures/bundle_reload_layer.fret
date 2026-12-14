@@ -1,0 +1,13 @@
+@fret(1)
+extern readonly open: Bool
+export component Main() {
+    col {
+        popover &popover(key: "popover", open: open) {
+            button &trigger(key: "trigger", w: 60px, h: 30px) as export part trigger
+            row &panel(key: "panel", w: 120px, h: 40px) as export part content {
+                text &caption("Open", key: "caption")
+                button &inside(key: "inside")
+            }
+        }
+    }
+}

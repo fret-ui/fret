@@ -55,6 +55,50 @@ fn ready(outcome: LoadOutcome) -> UiBlueprint {
 }
 
 #[test]
+fn source_blueprint_preserves_reflected_materials_with_canonical_asset_uris() {
+    let mut provider = Provider::default();
+    provider.insert(
+        "root.fret",
+        r#"@fret(1)
+import { Card } from "./card.fret"
+export component Main() { Card(); Card() }
+"#,
+    );
+    provider.insert(
+        "card.fret",
+        r#"@fret(1)
+export component Card() {
+    frame @material("card-light", params: {tint: #102030, direction: (1.0, 0.0, 0.0)})
+}
+"#,
+    );
+    let uri = AssetUri::new("root.fret").unwrap();
+    let blueprint = ready(load_blueprint(&mut provider, &uri).unwrap());
+    let [shader] = blueprint.material_shaders() else {
+        panic!("{:?}", blueprint.material_shaders())
+    };
+    assert_eq!(shader.name, "card-light");
+    assert_eq!(shader.sites.len(), 1);
+    assert_eq!(shader.sites.first().unwrap().path, "card.fret");
+    let shape = |index: usize| (&*shader.params[index].name, &shader.params[index].ty);
+    assert_eq!(
+        shape(0),
+        ("direction", &fret_compiler::MaterialShaderParamType::Vec3)
+    );
+    assert_eq!(
+        shape(1),
+        ("tint", &fret_compiler::MaterialShaderParamType::Color)
+    );
+    let compiled = blueprint.clone().compile(&[]).unwrap();
+    let bundle = fret_data::runtime::FretBundle::from_fretb(
+        compiled.fretb_bytes().unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(bundle.host_bus().unwrap().header.material_count, 1);
+}
+
+#[test]
 fn exported_imports_preserve_both_alias_forms() {
     let mut provider = Provider::default();
     provider.insert(

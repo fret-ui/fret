@@ -52,7 +52,7 @@ use fret_data::{
         CompiledModule, DecoratorAttachment, EventRoute, InstanceId, MountDelta, MountOptions,
         MountedBlueprint, SubtreeBindings, TagSpec,
     },
-    runtime::{BundleError, MountedBundle},
+    runtime::{BundleError, BundleMountOptions, FretBundle, MountedBundle},
     store::StoreId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -695,6 +695,30 @@ impl BaseRuntime {
         mount.observe_pending_spawns();
         self.sync_tabs_mount(ControlMount::Bundle(mount), store, false);
         Ok(())
+    }
+
+    /// Reloads a verified App and settles its controllers in the same publication.
+    /// Pass the host bindings and control tags for the replacement image, as at mount time.
+    /// Compatible nodes, controller state, and edit sessions survive. A rejected candidate
+    /// leaves the current mount and its controllers live, with pending input available for retry.
+    pub fn reload_bundle(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBundle,
+        bundle: &FretBundle,
+        entry: &str,
+        options: BundleMountOptions<'_>,
+    ) -> Result<fret_data::patch::PatchImpactReport, BundleError> {
+        self.check_bundle_owner(tree, store, mount)?;
+        if conflicting_control_tag(options.tags).is_some() {
+            return Err(BundleError::Mount {
+                code: "E205",
+                message: "conflicting built-in control descriptor",
+            });
+        }
+        let mut publication = value_outputs::BasePublication::for_bundle_reload(self, mount);
+        store.reload_bundle_with(tree, mount, bundle, entry, options, &mut publication)
     }
 
     fn attach_controls(

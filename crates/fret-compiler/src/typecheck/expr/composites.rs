@@ -285,7 +285,11 @@ impl Checker<'_> {
         self.slotted(site, node, ty, fields.into_values().collect())
     }
 
-    fn struct_field(&self, ty: Ty, field: &str) -> Option<(usize, ast::Field)> {
+    pub(in crate::typecheck) fn struct_field(
+        &self,
+        ty: Ty,
+        field: &str,
+    ) -> Option<(usize, ast::Field)> {
         let nominal = self.checked.types.get(ty)?;
         let (module, _) = nominal.origin?;
         let n = nominal.name.rsplit("::").next()?;

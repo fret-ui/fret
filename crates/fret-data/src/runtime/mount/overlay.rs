@@ -346,7 +346,7 @@ impl MountedBundle {
         Ok(())
     }
 
-    fn install_focus_scopes(&self, tree: &mut UiTree, store: &DataStore) {
+    pub(super) fn install_focus_scopes(&self, tree: &mut UiTree, store: &DataStore) {
         self.refresh_focus_policies(tree, store, |_| true, &Default::default());
     }
 

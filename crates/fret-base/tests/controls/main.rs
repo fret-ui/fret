@@ -4,6 +4,7 @@
 mod common;
 
 mod bundle_parity_and_coercions;
+mod bundle_reload;
 mod choices_form;
 mod combobox_multi;
 mod controller_mount_matrix;
@@ -42,3 +43,33 @@ mod value_tabs_input;
 mod vector_channel_edit;
 mod virtual_axis_editing;
 mod virtual_list;
+
+#[test]
+fn binary_reload_fixtures_match_their_sources() {
+    use fret_data::{patch::CompiledModule, runtime::FretBundle};
+
+    let original = include_str!("../fixtures/bundle_reload.fret").replace("\r\n", "\n");
+    let structure = include_str!("../fixtures/bundle_reload_structure.fret").replace("\r\n", "\n");
+    let reparent = include_str!("../fixtures/bundle_reload_reparent.fret").replace("\r\n", "\n");
+    let layer = include_str!("../fixtures/bundle_reload_layer.fret").replace("\r\n", "\n");
+    for (source, bytes) in [
+        (original.clone(), bundle_reload::ORIGINAL),
+        (
+            original.replace("opacity: 0.5", "opacity: 0.75"),
+            bundle_reload::PAINT,
+        ),
+        (structure, bundle_reload::STRUCTURE),
+        (reparent, bundle_reload::REPARENT),
+        (layer.clone(), bundle_reload::LAYER),
+        (
+            layer
+                .replace("open: open", "open: false")
+                .replace("\"Open\"", "\"Updated\""),
+            bundle_reload::CLOSED,
+        ),
+    ] {
+        let image = FretBundle::compile_single_module(&source).unwrap();
+        let module = CompiledModule::from_verified_bundle(image, fret_base::CONTROL_TAGS).unwrap();
+        assert!(module.fretb_bytes() == Some(bytes));
+    }
+}

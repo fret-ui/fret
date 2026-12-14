@@ -576,7 +576,9 @@ impl CommandRegistry {
 }
 
 impl UiTree {
-    pub(crate) fn command_scope_owner(&self, node: NodeId) -> Option<NodeId> {
+    /// Returns the node owning the lexical command scope.
+    #[doc(hidden)]
+    pub fn command_scope_owner(&self, node: NodeId) -> Option<NodeId> {
         std::iter::successors(Some(node), |&node| self.parent(node)).find(|&node| {
             self.commands()
                 .scopes

@@ -1602,7 +1602,6 @@ impl MountedBundle {
         }
         let mut drag = false;
         let mut blur = 0.0_f32;
-        let mut overlays = 0;
         for (index, node) in self.nodes.iter().enumerate() {
             let mut effects = BundleEffects::default();
             for prop in &node.props {
@@ -1633,9 +1632,7 @@ impl MountedBundle {
                 u64::from(effects.blur > 0.0) * (1 + u64::from(effects.overlay));
             blur = blur.max(effects.blur);
             drag |= effects.drag;
-            overlays += usize::from(effects.overlay);
         }
-        self.check_sandbox_limit(SandboxLimit::Overlays, overlays)?;
         budget.nesting_depth = budget.isolated_layers;
         sandbox
             .bound_bundle_gpu(budget, blur, drag)
@@ -1752,15 +1749,23 @@ impl MountedBundle {
         })
     }
 
-    pub(super) fn check_sandbox_scope(
+    pub(super) fn check_sandbox_scope_replacement(
         &self,
         tree: &UiTree,
         root: NodeId,
+        openings: usize,
+        releasing: impl Fn(NodeId) -> bool,
     ) -> Result<(), BundleError> {
         if let Some(sandbox) = &self.sandbox {
             let limits = sandbox.policy.limits;
-            tree.check_mount_interaction_limits(root, limits.max_overlays, limits.max_timers)
-                .map_err(sandbox_interaction_error)?;
+            tree.check_mount_interaction_replacement(
+                root,
+                limits.max_overlays,
+                limits.max_timers,
+                openings,
+                releasing,
+            )
+            .map_err(sandbox_interaction_error)?;
         }
         Ok(())
     }
@@ -2315,6 +2320,12 @@ impl MountedBundle {
         self.last_flush_nodes
     }
 
+    pub(crate) fn clear_consumed_bundle_changes(&self) {
+        if let Some(dirty) = &self.invalidation {
+            dirty.clear_consumed_bundle_changes();
+        }
+    }
+
     pub(crate) fn publish_sandbox_surface(
         &mut self,
         store: &mut DataStore,
@@ -2789,6 +2800,11 @@ fn mount_error(code: &'static str, message: &'static str) -> BundleError {
 fn owner_error() -> BundleError {
     mount_error("E609", "mount belongs to a different tree or store")
 }
-fn tree_error(_: fret_core::TreeError) -> BundleError {
-    mount_error("E310", "retained tree rejected the operation")
+fn tree_error(error: fret_core::TreeError) -> BundleError {
+    let message = match error {
+        fret_core::TreeError::ModOwnershipConflict => "cannot reparent across Mod ownership",
+        fret_core::TreeError::InvalidContainerQuery => "invalid container query registration",
+        _ => "retained tree rejected the operation",
+    };
+    mount_error("E310", message)
 }

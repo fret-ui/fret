@@ -307,6 +307,11 @@ impl ProjectCompilation {
         self.compiler_output.fretb.as_deref()
     }
 
+    /// Checked custom shader references from the linked App, Library or Mod sources.
+    pub fn material_shaders(&self) -> &[fret_compiler::MaterialShaderRef] {
+        &self.compiler_output.material_shaders
+    }
+
     /// Consumes the compilation and returns the verified App bytes.
     pub fn into_fretb(self) -> Option<Vec<u8>> {
         self.image.bundle.and(self.compiler_output.fretb)
@@ -421,15 +426,18 @@ impl ProjectCompilation {
     }
 
     pub(crate) fn schema_source_uri(&self, path: &str, source: &Source) -> String {
-        let Some(module) = self.module_link(path) else {
-            return source.uri().to_owned();
-        };
+        self.schema_module_uri(path)
+            .unwrap_or_else(|| source.uri().to_owned())
+    }
+
+    pub(crate) fn schema_module_uri(&self, path: &str) -> Option<String> {
+        let module = self.module_link(path)?;
         let relative = Path::new(path)
             .strip_prefix(&module.package_root)
             .ok()
             .and_then(Path::to_str)
             .unwrap_or(path);
-        self.schema_uri(&module.package_root, &module.package, relative)
+        Some(self.schema_uri(&module.package_root, &module.package, relative))
     }
 
     pub(crate) fn schema_asset_uris(&self) -> impl Iterator<Item = String> + '_ {
