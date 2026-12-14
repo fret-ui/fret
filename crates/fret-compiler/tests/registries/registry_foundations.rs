@@ -423,9 +423,15 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
             let fields = header.u32_le(8).unwrap();
             assert_eq!(
                 fields == 0,
-                matches!(name, "app_compact" | "desktop" | "light" | "studio_dark"),
+                matches!(name, "desktop" | "light" | "studio_dark"),
                 "{name} overrides"
             );
+            if name == "app_compact" {
+                assert_eq!(
+                    fields, 1,
+                    "app_compact must explicitly override control.height"
+                );
+            }
             fields
         };
         for _ in 0..fields {
