@@ -153,6 +153,14 @@ fn nominal_nullable_arguments_use_the_compiled_parameter_type_without_externs() 
                 UiValue::from(BTreeMap::from([("count".into(), 17.into())])),
                 Some("17"),
             ),
+            (
+                UiValue::from(BTreeMap::from([("count".into(), "17".into())])),
+                None,
+            ),
+            (
+                UiValue::from(BTreeMap::from([("wrong".into(), 17.into())])),
+                None,
+            ),
             ("wrong".into(), None),
         ] {
             let (mut tree, mut store) = (UiTree::new(), DataStore::new());

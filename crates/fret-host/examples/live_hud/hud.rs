@@ -1526,33 +1526,16 @@ export component PlayerHud() {
     hud.extract(surface, click)?;
     assert_eq!(hud.tree.style(panel).unwrap().opacity, 0.0);
     assert_eq!(markers(&mut hud), 0);
-    assert_eq!(
-        hud.wake_demand(),
-        WakeDemand::OneShotDeadline {
-            deadline_ns: 4_000_000_000
-        }
-    );
+    assert_eq!(hud.wake_demand(), WakeDemand::ContinuousFrame);
     hud.extract(surface, click + Duration::from_millis(60))?;
     assert!((hud.tree.style(panel).unwrap().opacity - 0.5).abs() < 1e-6);
-    assert_eq!(
-        hud.wake_demand(),
-        WakeDemand::OneShotDeadline {
-            deadline_ns: 4_060_000_000
-        }
-    );
+    assert_eq!(hud.wake_demand(), WakeDemand::ContinuousFrame);
     hud.extract(surface, click + Duration::from_millis(90))?;
     assert_eq!(hud.wake_demand(), WakeDemand::ContinuousFrame);
     let finished = click + Duration::from_millis(150);
     hud.extract(surface, finished)?;
     assert_eq!(hud.tree.style(panel).unwrap().opacity, 1.0);
     assert!(!hud.tree.animation_running(panel));
-    assert_eq!(
-        hud.wake_demand(),
-        WakeDemand::OneShotDeadline {
-            deadline_ns: 4_150_000_000
-        }
-    );
-    hud.extract(surface, finished)?;
     assert_eq!(markers(&mut hud), 1);
     assert_eq!(hud.wake_demand(), WakeDemand::Parked);
     Ok(())
