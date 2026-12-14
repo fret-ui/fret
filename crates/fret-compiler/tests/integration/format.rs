@@ -297,7 +297,7 @@ version = "1.0.0"
 role = "library"
 
 [exports]
-"./tokens.fret" = "src/tokens.fret"
+"./tokens" = "src/tokens.fret"
 "./types.fret" = "src/types.fret"
 "./controls.fret" = "src/controls.fret"
 

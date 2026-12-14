@@ -705,7 +705,7 @@ export component StudioWorkbench(is_compact: Bool = false, is_light: Bool = fals
 
 ```fret
 @fret(1)
-import "@fret_ui/game/tokens.fret" as hud
+import "@fret_ui/game/tokens" as hud
 import { TransferSlotItem } from "@fret_ui/game/types.fret"
 
 export enum Rarity {
@@ -793,7 +793,7 @@ export component StreamerLobbyBadge(lobby_code: Secret<String>) {
 
 ```fret
 @fret(1)
-import "@fret_ui/game/tokens.fret" as hud
+import "@fret_ui/game/tokens" as hud
 import { ProgressBar } from "@fret_ui/game/controls.fret"
 
 export enum HudPhase { Hidden, Intro, CutIn }
