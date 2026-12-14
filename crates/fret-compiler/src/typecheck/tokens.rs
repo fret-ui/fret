@@ -12,6 +12,32 @@ type SchemaKey = (usize, u32);
 pub(crate) const TEXT_STYLE_TAG: u8 = 12;
 pub(crate) const IMPORTED_SCHEMA_ID: u16 = 2;
 
+const ENV_TOKENS: &[(&str, Ty)] = &[
+    (".hdr_headroom", TY_NUMBER_ID),
+    (".sdr_white_scale", TY_NUMBER_ID),
+    (".prefers_reduced_motion", TY_BOOL_ID),
+    (".prefers_high_contrast", TY_BOOL_ID),
+    (".pointer_coarse", TY_BOOL_ID),
+    (".keyboard_inset_bottom", TY_LENGTH_ID),
+];
+
+fn builtin_token(binding: u16, slots: &[(&str, Ty)], key: &str) -> Option<Expr> {
+    let (slot, (_, ty)) = slots
+        .iter()
+        .enumerate()
+        .find(|(_, (name, _))| *name == key)?;
+    Some(load(*ty, OP_LOAD_TOKEN, binding, u16::try_from(slot).ok()?))
+}
+
+pub(super) fn preference_predicate(name: &str) -> Option<Expr> {
+    let key = match name {
+        "high_contrast" => ".prefers_high_contrast",
+        "reduced_motion" => ".prefers_reduced_motion",
+        _ => return None,
+    };
+    builtin_token(1, ENV_TOKENS, key)
+}
+
 // RawTokenTables theme flags.
 const DIFF_PAINT: u8 = 1;
 const DIFF_METRICS: u8 = 2;
@@ -289,25 +315,13 @@ impl Checker<'_> {
                     ],
                 )
             } else {
-                (
-                    1,
-                    &[
-                        (".hdr_headroom", TY_NUMBER_ID),
-                        (".sdr_white_scale", TY_NUMBER_ID),
-                        (".prefers_reduced_motion", TY_BOOL_ID),
-                        (".prefers_high_contrast", TY_BOOL_ID),
-                        (".pointer_coarse", TY_BOOL_ID),
-                        (".keyboard_inset_bottom", TY_LENGTH_ID),
-                    ],
-                )
+                (1, ENV_TOKENS)
             };
-            let Some((slot, (_, ty))) =
-                slots.iter().enumerate().find(|(_, (name, _))| *name == key)
-            else {
+            let value = builtin_token(binding, slots, &key);
+            if value.is_none() {
                 self.error(site, ast.syntax(), "E413", "unknown built-in token slot");
-                return None;
-            };
-            return Some(load(*ty, OP_LOAD_TOKEN, binding, u16::try_from(slot).ok()?));
+            }
+            return value;
         }
         let schema = self.resolve_schema(site, &n, ast.syntax())?;
         if self.token_eval.is_some() {
@@ -345,7 +359,12 @@ impl Checker<'_> {
         Some(load(ty, OP_LOAD_TOKEN, schema_id, slot_id))
     }
 
-    fn resolve_schema(&mut self, site: Site, n: &str, node: &SyntaxNode) -> Option<SchemaKey> {
+    pub(super) fn resolve_schema(
+        &mut self,
+        site: Site,
+        n: &str,
+        node: &SyntaxNode,
+    ) -> Option<SchemaKey> {
         let Some((module, schema)) = self
             .program
             .resolve(site.module, n)

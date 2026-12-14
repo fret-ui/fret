@@ -10,6 +10,197 @@ use fret_data::{
 use fret_render::Color;
 
 #[test]
+fn a_static_skin_switches_theme_tokens_with_live_surface_preferences() {
+    let compiled = parse_blueprint(
+        r##"@fret(1)
+tokens Palette {
+    resting: Color = #222222
+    contrast: Color = #ffffff
+}
+theme light for Palette { contrast = #000000 }
+skin Preferences {
+    bg: $Palette.resting
+    opacity: 0.75
+    when .high_contrast { bg: $Palette.contrast }
+    when .high_contrast && .reduced_motion { opacity: 1.0 }
+}
+export component Main() {
+    col @theme(apply: light) { frame &sample(w: 24dp, h: 24dp, skin: Preferences) }
+}
+"##,
+    )
+    .unwrap()
+    .compile(&[])
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let [mut one, mut two] = [(); 2].map(|()| {
+        compiled
+            .mount(&mut tree, &mut store, "Main", Default::default())
+            .unwrap()
+    });
+    let [first, second] = [&one, &two].map(|mount| mount.named_node("sample").unwrap());
+    let base = Color::from_srgb8(34, 34, 34, 255);
+    let mut environment = SurfaceEnvironment::new(ViewportMetrics::new([200.0, 150.0]), 1.0, 1.0);
+    let paint = |tree: &UiTree, node| {
+        let style = tree.style(node).unwrap();
+        (style.background, style.opacity)
+    };
+    environment.reduced_motion = Some(true);
+    store.set_surface_environment(&tree, two.root(), environment);
+    two.flush(&mut tree, &mut store).unwrap();
+    for (contrast, motion, expected) in [
+        (false, false, (base, 0.75)),
+        (true, false, (Color::BLACK, 0.75)),
+        (true, true, (Color::BLACK, 1.0)),
+        (false, true, (base, 0.75)),
+    ] {
+        environment.high_contrast = contrast;
+        environment.reduced_motion = Some(motion);
+        store.set_surface_environment(&tree, one.root(), environment);
+        one.flush(&mut tree, &mut store).unwrap();
+        two.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(paint(&tree, first), expected);
+        assert_eq!(paint(&tree, second), (base, 0.75));
+        assert_eq!(one.named_node("sample"), Some(first));
+        assert_eq!(
+            one.flush(&mut tree, &mut store).unwrap().bindings_evaluated,
+            0
+        );
+    }
+}
+
+#[test]
+fn high_contrast_skin_responses_override_static_inline_paint() {
+    let source = r##"@fret(1)
+skin Contrast {
+    bg: #444444
+    when .high_contrast { bg: #ffffff }
+}
+export component Main() {
+    col {
+        frame &skinned(skin: Contrast, bg: #222222)
+        frame &inline(skin: Contrast, bg: #222222) {
+            when .high_contrast { bg: #000000 }
+        }
+    }
+}
+"##;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = FretBundle::compile_single_module(source)
+        .unwrap()
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let nodes = ["skinned", "inline"].map(|name| mount.named_node(name).unwrap());
+    let resting = Color::from_srgb8(34, 34, 34, 255);
+    let mut environment = SurfaceEnvironment::new(ViewportMetrics::new([200.0, 150.0]), 1.0, 1.0);
+    for (contrast, expected) in [
+        (false, [resting; 2]),
+        (true, [Color::WHITE, Color::BLACK]),
+        (false, [resting; 2]),
+    ] {
+        environment.high_contrast = contrast;
+        store.set_surface_environment(&tree, mount.root(), environment);
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(
+            nodes.map(|node| tree.style(node).unwrap().background),
+            expected
+        );
+    }
+}
+
+#[test]
+fn contrast_and_viewport_updates_invalidate_only_their_readers() {
+    let source = r#"@fret(1)
+skin Contrast { when .high_contrast { bg: #fff } }
+export component Main() {
+    col {
+        frame &contrast(skin: Contrast)
+        frame &viewport(w: $view.w)
+    }
+}
+"#;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut environment = SurfaceEnvironment::new(ViewportMetrics::new([200.0, 150.0]), 1.0, 1.0);
+    let mut mount = FretBundle::compile_single_module(source)
+        .unwrap()
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                environment: Some(environment),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let contrast = mount.named_node("contrast").unwrap();
+    let viewport = mount.named_node("viewport").unwrap();
+    let root = mount.root();
+    let width = |tree: &mut UiTree, environment: SurfaceEnvironment| {
+        tree.layout(LayoutPass::new(environment.viewport).for_root(root, RootSizing::Surface));
+        tree.bounds(viewport).unwrap().width
+    };
+    assert_eq!(width(&mut tree, environment), 200.0);
+    environment.high_contrast = true;
+    store.set_surface_environment(&tree, mount.root(), environment);
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(mount.last_flush_node_count(), 1);
+    assert_eq!(tree.style(contrast).unwrap().background, Color::WHITE);
+    assert_eq!(width(&mut tree, environment), 200.0);
+
+    environment.viewport.size[0] = 300.0;
+    store.set_surface_environment(&tree, mount.root(), environment);
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(mount.last_flush_node_count(), 1);
+    assert_eq!(width(&mut tree, environment), 300.0);
+    assert_eq!(tree.style(contrast).unwrap().background, Color::WHITE);
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(mount.last_flush_node_count(), 0);
+}
+
+#[test]
+fn anchor_offsets_follow_core_viewport_publications_without_an_environment() {
+    let source = r#"@fret(1)
+export component Main() {
+    stack &plane @portal_host(space: .surface, clip: .surface, modal: .none) {
+        frame &reference(w: 40dp, h: 20dp)
+        frame &panel(w: 20dp, h: 10dp) @portal(to: &plane)
+            @anchor_to(&reference, placement: .bottom_start, gap: 10vw, cross_offset: 10vh)
+    }
+}
+"#;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = FretBundle::compile_single_module(source)
+        .unwrap()
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let reference = mount.named_node("reference").unwrap();
+    let panel = mount.named_node("panel").unwrap();
+    let root = mount.root();
+    let opening = tree.opening_id(panel).unwrap();
+    for (size, [cross, gap]) in [
+        ([200.0, 150.0], [15.0, 20.0]),
+        ([300.0, 250.0], [25.0, 30.0]),
+    ] {
+        let layout = |tree: &mut UiTree| {
+            tree.layout(
+                LayoutPass::new(ViewportMetrics::new(size)).for_root(root, RootSizing::Surface),
+            )
+        };
+        layout(&mut tree);
+        mount.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        let anchor = tree.visual_bounds(reference).unwrap();
+        let bounds = tree.layer_placement(panel).unwrap().bounds;
+        assert_eq!(tree.opening_id(panel), Some(opening));
+        assert_eq!(
+            bounds,
+            fret_render::Rect::new(anchor.x + cross, anchor.y + anchor.height + gap, 20.0, 10.0)
+        );
+    }
+}
+
+#[test]
 fn reduced_motion_is_scoped_per_surface_and_uses_tree_fallback() {
     let program = parse_blueprint(
         r#"@fret(1)

@@ -8,8 +8,9 @@ use fret_core::{
     },
     input::InputDeviceId,
 };
+use fret_data::{patch::InstanceId, runtime::AnchorPlacementOverrides};
 use fret_render::Rect;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 pub use fret_core::behaviors::{DismissAttempt, DismissReason};
 
@@ -202,6 +203,7 @@ struct FloatingOpening {
     surface_parent: Option<NodeId>,
     parent: Option<OpeningId>,
     portal: Option<PortalSpec>,
+    placement: Option<AnchorPlacementOverrides>,
     retired: bool,
 }
 
@@ -210,9 +212,56 @@ struct FloatingOpening {
 pub(crate) struct FloatingTree {
     openings: FxHashMap<NodeId, FloatingOpening>,
     changed: Vec<FloatingRequest>,
+    authored_placement: FxHashMap<NodeId, (InstanceId, AnchorPlacementOverrides)>,
+    placement_roots: FxHashMap<InstanceId, FxHashSet<NodeId>>,
 }
 
 impl FloatingTree {
+    pub(crate) fn set_placement(
+        &mut self,
+        instance: InstanceId,
+        node: NodeId,
+        placement: Option<AnchorPlacementOverrides>,
+    ) {
+        if let Some(placement) = placement {
+            if let Some((owner, _)) = self.authored_placement.insert(node, (instance, placement))
+                && owner != instance
+            {
+                self.unlink_placement(owner, node);
+            }
+            self.placement_roots
+                .entry(instance)
+                .or_default()
+                .insert(node);
+        } else if self
+            .authored_placement
+            .get(&node)
+            .is_some_and(|(owner, _)| *owner == instance)
+        {
+            self.authored_placement.remove(&node);
+            self.unlink_placement(instance, node);
+        }
+    }
+
+    fn unlink_placement(&mut self, instance: InstanceId, node: NodeId) {
+        if let std::collections::hash_map::Entry::Occupied(mut roots) =
+            self.placement_roots.entry(instance)
+        {
+            roots.get_mut().remove(&node);
+            if roots.get().is_empty() {
+                roots.remove();
+            }
+        }
+    }
+
+    pub(crate) fn clear_placement(&mut self, instance: InstanceId) {
+        if let Some(roots) = self.placement_roots.remove(&instance) {
+            for root in roots {
+                self.authored_placement.remove(&root);
+            }
+        }
+    }
+
     pub(crate) fn opening(&self, tree: &UiTree, root: NodeId) -> Option<OpeningId> {
         self.tracked(root)
             .filter(|id| tree.opening_id(root) == Some(*id))
@@ -318,6 +367,10 @@ impl FloatingTree {
         let live = self.opening(tree, root);
         let mut layer = request.layer;
         let mut floating = None;
+        let placement = self
+            .authored_placement
+            .get(&root)
+            .map(|(_, placement)| *placement);
         let (destination, surface) = if let Some(spec) = &portal {
             if let Some(kind) = spec.kind {
                 layer.kind = kind;
@@ -330,6 +383,9 @@ impl FloatingTree {
             layer.dismiss_on_blur = spec.dismiss_on_blur.unwrap_or(layer.dismiss_on_blur);
             layer.dismiss_on_wheel = spec.dismiss_on_wheel.unwrap_or(layer.dismiss_on_wheel);
             floating = spec.floating;
+            if let (Some(placement), Some(floating)) = (placement, &mut floating) {
+                placement.apply(&mut layer, floating);
+            }
             (
                 PresentationDestination::PortalOverlayPlane {
                     host: spec.host,
@@ -443,6 +499,7 @@ impl FloatingTree {
                     .presentation_layer(opening)
                     .and_then(|layer| tree.opening_id(layer.parent_layer?)),
                 portal,
+                placement,
                 retired: false,
             },
         );
@@ -476,6 +533,7 @@ impl FloatingTree {
                 anchor_override,
                 parent,
                 portal: None,
+                placement: None,
                 retired: false,
             },
         );
@@ -490,8 +548,13 @@ impl FloatingTree {
                 entry.anchor_override.or(entry.request.anchor),
                 Some(AnchorSource::Pointer { .. })
             );
-            let declaration_changed =
-                entry.portal.as_ref() != portal || entry.id.is_none() && declared.is_none();
+            let declaration_changed = entry.portal.as_ref() != portal
+                || entry.placement
+                    != self
+                        .authored_placement
+                        .get(&root)
+                        .map(|(_, placement)| *placement)
+                || entry.id.is_none() && declared.is_none();
             (!entry.retired
                 && entry.root.is_live_in(tree)
                 && tree.is_presentation_seat_live(entry.request.seat)
@@ -597,6 +660,10 @@ impl crate::BaseRuntime {
         let update = match floating {
             Some(mut floating) => {
                 floating.target = target;
+                if let Some(placement) = entry.placement {
+                    let mut layer = entry.request.layer;
+                    placement.apply(&mut layer, &mut floating);
+                }
                 PresentationUpdate {
                     floating: Some(Some(floating)),
                     ..Default::default()

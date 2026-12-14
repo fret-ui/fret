@@ -436,7 +436,7 @@ col &root(... root,w:1fr,h:1fr,skin:[VeryLongGallerySkin(disabled:phase==.Cold),
         }
     }
     Panel &bound(value<=>value using .blur|.enter,next<=>?secondary??fallback) as export part badge:Skin<Paint> {}
-    icon &popup( #123456 , size:36dp ) @portal(to:&root) @anchor_to(&root,collision:.flip_shift,offscreen:.clamp_rect)
+    icon &popup( #123456 , size:36dp ) @portal(to:&root) @anchor_to(&root,collision:.flip_shift,offscreen:.clamp_rect,gap:4dp,cross_offset:-2dp,margin:3dp,size:[.match_anchor_width,.fit_main],fallback:.best_fit,limit_shift:true,hide_when_clipped:.report)
     frame @attach_to(&root,route:.hover) @visual_from(&root,.hover,.pressed)
 }
 }

@@ -273,6 +273,7 @@ impl Parser<'_> {
                     p.no_leading_underscore(binder.filter(|&tok| p.text(tok) != "_"));
                     p.expect_cont(K::Colon);
                     p.type_expr();
+                    p.default_value();
                 });
             });
         });

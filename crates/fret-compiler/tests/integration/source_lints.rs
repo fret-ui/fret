@@ -77,6 +77,252 @@ export component App() {
 "#;
 
 #[test]
+fn craft_lints_have_precise_triggers_and_respect_the_manifest() {
+    for (rule, bad, clean) in [
+        (
+            "large_px_layout_literal",
+            "export component App() { row(w: clamp(3px, .fit, 60dp), border: { width: 2px, color: #fff }) }",
+            "export component App() { row(w: clamp(3dp, .fit, 60dp), radius: 2px, border: { width: 1px, color: #fff }) }",
+        ),
+        (
+            "hover_overrides_selection_state",
+            "skin Paint { when .checked { border: { color: #fff } }; when .hover { border_color: #000 } }\nexport component App() { frame(skin: Paint) }",
+            "skin Paint { when .checked { border_color: #fff; when .hover { border_color: #aaa } }; when .hover && !.checked { border_color: #000 } }\nexport component App() { frame(skin: Paint) }",
+        ),
+        (
+            "non_hc_disabled_dashed_border",
+            "skin Disabled { when .disabled { border_style: .dashed } }\nexport component App() { frame(skin: Disabled) }",
+            "skin Disabled { border_style: .dashed; when .disabled { when .high_contrast { border_style: .dashed } } }\nexport component App() { frame(skin: Disabled) }",
+        ),
+        (
+            "string_semantic_prop",
+            "type Text = String\nexport component App(tone: Text = \"Normal\") { text(tone) }",
+            "export enum Tone { Normal, Muted }\nexport component App(tone: Tone = .Normal, title: String = \"Name\") { text(title) }",
+        ),
+        (
+            "manual_rtl_scale_flip_on_icon",
+            "export component App() { icon { when .rtl { transform: { scale_x: -1.0 } } } }",
+            "export component App() { row { icon(mirror_rtl: true); frame { when .rtl { transform: { scale_x: -1.0 } } } } }",
+        ),
+        (
+            "deprecated_aria_hidden_prop",
+            "export component App() { frame(aria_hidden: true) }",
+            "export component App(hidden: Bool) { row { frame(aria_hidden: hidden); frame(a11y: .decorative) } }",
+        ),
+        (
+            "stretched_text_leaf",
+            "export component App() { row { text(\"Label\", self_align_y: .stretch) } }",
+            "export component App() { row { text(\"Details\", self_align_y: .stretch, max_lines: 2) } }",
+        ),
+    ] {
+        for (level, expected) in [
+            ("allow", None),
+            ("warn", Some(Severity::Warning)),
+            ("deny", Some(Severity::Error)),
+        ] {
+            let output = check(bad, &format!("{rule} = '{level}'"));
+            assert_eq!(
+                lint(&output, rule),
+                expected,
+                "{rule}: {:?}",
+                output.diagnostics
+            );
+            assert_eq!(
+                output.fretb.is_some(),
+                level != "deny",
+                "{rule}: {:?}",
+                output.diagnostics
+            );
+        }
+        let output = check(clean, &format!("{rule} = 'deny'"));
+        assert_eq!(
+            lint(&output, rule),
+            None,
+            "{rule}: {:?}",
+            output.diagnostics
+        );
+        assert!(output.fretb.is_some(), "{rule}: {:?}", output.diagnostics);
+    }
+}
+
+#[test]
+fn layout_px_lint_follows_spacer_arguments_and_value_branches() {
+    let rule = "large_px_layout_literal";
+    let source = r#"
+export component App(width: Length) {
+    row {
+        spacer(12px)
+        frame(w: width == 10px ? 1px : 2px)
+        frame(h: width == 10px ? 3dp : 8px, border: { width: 2px })
+    }
+}
+"#;
+    let output = check(source, &format!("{rule} = 'warn'"));
+    assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+    let literals: Vec<_> = output
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == rule)
+        .map(|diagnostic| {
+            let (start, end) = diagnostic.span.unwrap();
+            &source[(start as usize - "@fret(1)\n".len())..(end as usize - "@fret(1)\n".len())]
+        })
+        .collect();
+    assert_eq!(literals, ["12px", "8px"]);
+}
+
+#[test]
+fn hover_lint_combines_skin_and_inline_rules_and_resolves_boolean_overlap() {
+    let rule = "hover_overrides_selection_state";
+    let source = r#"
+skin Selection { when .selected || .checked { border_color: #fff } }
+export component App(enabled: Bool) {
+    row {
+        frame(skin: Selection) {
+            when !(!.hover || .disabled) { border_top: { color: #000 } }
+        }
+        frame {
+            when .selected && enabled { bg: #fff }
+            when .hover && !enabled { bg: #000 }
+        }
+        frame(skin: Selection) {
+            when .hover && !(.selected || .checked) { border_top_color: #000 }
+        }
+        frame {
+            when .selected { border_start_color: #fff }
+            when .hover { border_end_color: #000 }
+        }
+    }
+}
+"#;
+    let output = check(source, &format!("{rule} = 'warn'"));
+    assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+    let diagnostics: Vec<_> = output
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == rule)
+        .collect();
+    assert_eq!(diagnostics.len(), 1, "{:?}", output.diagnostics);
+    assert!(diagnostics[0].message.contains("`border_top`"));
+}
+
+#[test]
+fn dashed_border_lint_recognizes_real_contrast_guards_and_border_records() {
+    let rule = "non_hc_disabled_dashed_border";
+    let source = r#"
+skin Contrast {
+    border_style: .dashed
+    when !(!.disabled || !.high_contrast) { border_start: { style: .dashed } }
+}
+export component App(contrast: Bool) {
+    row {
+        frame(skin: Contrast)
+        frame { when .disabled && $env.prefers_high_contrast { border: { style: .dashed } } }
+        frame { when .disabled && contrast { border_start: { style: .dashed } } }
+        frame { when .disabled && !.high_contrast { border: { style: .dashed } } }
+    }
+}
+"#;
+    let output = check(source, &format!("{rule} = 'warn'"));
+    assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+    assert_eq!(
+        output
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == rule)
+            .count(),
+        2,
+        "{:?}",
+        output.diagnostics
+    );
+}
+
+#[test]
+fn semantic_prop_lint_resolves_generic_alias_arguments() {
+    let rule = "string_semantic_prop";
+    let output = check(
+        r#"
+type Choice<T> = T
+export enum Mode { Normal }
+export component App(tone: Choice<String>, variant: Choice<Mode>) { text(tone) }
+"#,
+        &format!("{rule} = 'warn'"),
+    );
+    assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+    let diagnostics: Vec<_> = output
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == rule)
+        .collect();
+    assert_eq!(diagnostics.len(), 1, "{:?}", output.diagnostics);
+    assert!(diagnostics[0].message.contains("`tone`"));
+}
+
+#[test]
+fn rtl_flip_lint_resolves_a_reusable_skin_at_the_icon_host() {
+    let rule = "manual_rtl_scale_flip_on_icon";
+    let output = check(
+        r#"
+skin Glyph { when .rtl { scale_x: -1.0 } }
+skin Inherited { ...Glyph }
+export component App() {
+    row {
+        frame(skin: Glyph)
+        icon(skin: Inherited)
+        icon(mirror_rtl: true)
+    }
+}
+"#,
+        &format!("{rule} = 'warn'"),
+    );
+    assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+    assert_eq!(
+        output
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == rule)
+            .count(),
+        1,
+        "{:?}",
+        output.diagnostics
+    );
+}
+
+#[test]
+fn text_stretch_lint_distinguishes_conditional_vertical_stretch_from_column_cross_axis() {
+    let rule = "stretched_text_leaf";
+    let output = check(
+        r#"
+skin Stretch { when .hover { self_cross_align: .stretch } }
+export component App() {
+    col {
+        text("Horizontal", self_align: .stretch)
+        text("Conditional", skin: Stretch)
+        row {
+            text("Inline") { when .hover { self_align_y: .stretch } }
+            text("Skin", skin: Stretch)
+            text("Cross", self_cross_align: .stretch)
+            text("Multiline", max_lines: 2) { when .hover { self_cross_align: .stretch } }
+        }
+    }
+}
+"#,
+        &format!("{rule} = 'warn'"),
+    );
+    assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+    assert_eq!(
+        output
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == rule)
+            .count(),
+        3,
+        "{:?}",
+        output.diagnostics
+    );
+}
+
+#[test]
 fn every_layout_perf_and_a11y_lint_uses_manifest_levels() {
     for (group, code, source) in [
         (

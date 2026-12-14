@@ -2,6 +2,7 @@
 
 mod add;
 mod ai;
+mod api_check;
 mod author;
 mod build;
 mod check;
@@ -61,6 +62,7 @@ fn main() -> ExitCode {
         Some("check") => source_command(args, true),
         Some("build") => build::run(args),
         Some("semver-check") => semver_check::run(args),
+        Some("api-check") => api_check::run(args),
         Some("fmt") => author::fmt_run(args),
         Some("docs") => author::docs_run(args),
         Some("add") => add::run(args),
@@ -122,6 +124,7 @@ fn print_help() {
         CHECK_USAGE,
         build::USAGE,
         semver_check::USAGE,
+        api_check::USAGE,
         author::FMT_USAGE,
         author::DOCS_USAGE,
         preview::USAGE,

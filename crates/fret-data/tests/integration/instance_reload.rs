@@ -18,6 +18,151 @@ fn text(tree: &UiTree, node: NodeId) -> &str {
 }
 
 #[test]
+fn inserting_an_editor_before_a_named_editor_preserves_active_composition() {
+    const SOURCE: &str = r#"@fret(1)
+export component Main() {
+    state title: String = "Title"
+    state query: String = "Search"
+    col &form { text_input &name(value <=> title using .enter) }
+}
+"#;
+    for inserted in ["text_input", "text_input &search"] {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mounted = mount(SOURCE, &mut tree, &mut store);
+        let field = mounted.named_node("name").unwrap();
+        assert!(tree.set_focus_in(mounted.root(), field));
+        for event in [
+            InputEvent::TextCommit("Draft".into()),
+            InputEvent::ImePreedit {
+                text: "输入".into(),
+                selection_utf16: None,
+            },
+        ] {
+            assert!(
+                tree.dispatch(mounted.root(), event, Default::default())
+                    .consumed
+            );
+        }
+        let mark = tree.marked_range_utf16(field).unwrap();
+        let draft = tree.text_edit(field).unwrap().draft().to_owned();
+        assert!(draft.contains("Draft"));
+        let revised = SOURCE.replace(
+            "col &form {",
+            &format!("col &form {{ {inserted}(value <=> query using .enter);"),
+        );
+        reload(&revised, &mut tree, &mut store, &mut mounted);
+        let [query, title]: [NodeId; 2] = tree
+            .children(mounted.named_node("form").unwrap())
+            .try_into()
+            .unwrap();
+        assert_eq!(field, title);
+        assert_ne!(query, title);
+        assert_eq!(tree.focused(), Some(title));
+        assert_eq!(tree.text_edit(title).unwrap().draft(), draft);
+        assert_eq!(tree.marked_range_utf16(title), Some(mark));
+        assert!(tree.marked_range_utf16(query).is_none());
+        assert_eq!(tree.text_edit(query).unwrap().draft(), "Search");
+    }
+}
+
+#[test]
+fn removing_one_scoped_attachment_preserves_the_other_under_the_same_key() {
+    use fret_compiler::{MemoryPackageFs, Severity, compile_package, diff_app_abi};
+    use fret_data::runtime::FretBundle;
+
+    let source = r#"@fret(1)
+export component Main() {
+    col {
+        col &left { host_slot(key: "fields") }
+        col &right { host_slot(key: "fields") }
+    }
+}
+"#;
+    let revised = source.replace(
+        "col &right { host_slot(key: \"fields\") }",
+        "col &right { text(\"Empty\") }",
+    );
+    let compile = |source: &str| {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            "fret.toml",
+            "[package]\nname='panel'\nversion='1.0.0'\nrole='app'\nentry='main.fret'\n",
+        );
+        fs.insert_text("main.fret", source);
+        let output = compile_package(&fs, "", None, &Default::default());
+        assert!(
+            output
+                .diagnostics
+                .iter()
+                .all(|item| item.severity != Severity::Error),
+            "{:?}",
+            output.diagnostics
+        );
+        output
+    };
+    let [before, after] = [source, &revised].map(compile);
+    assert!(
+        diff_app_abi(
+            before.abi_snapshot.as_ref().unwrap(),
+            after.abi_snapshot.as_ref().unwrap(),
+            &after.lints,
+            "fret.toml"
+        )
+        .is_empty()
+    );
+    for (output, right_present) in [(before, true), (after, false)] {
+        let bundle = FretBundle::from_fretb(&output.fretb.unwrap(), &Default::default()).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mounted = bundle
+            .mount("Main", &mut tree, &mut store, Default::default())
+            .unwrap();
+        let left = mounted
+            .host_slot_in(mounted.named_node("left").unwrap(), "fields")
+            .unwrap();
+        let right = mounted.host_slot_in(mounted.named_node("right").unwrap(), "fields");
+        assert_eq!(right.is_some(), right_present);
+        assert_ne!(Some(left), right);
+        assert_eq!(
+            mounted.host_slots("fields").len(),
+            if right_present { 2 } else { 1 }
+        );
+    }
+}
+
+#[test]
+fn changing_an_attachment_key_revokes_the_old_attachment_even_with_a_stable_handle() {
+    use fret_core::{NodeKind, NodeStyle};
+    use fret_data::runtime::FretBundle;
+
+    for handle in ["", " &surface"] {
+        let source = format!(
+            "@fret(1)\nexport component Main() {{ col {{ host_slot{handle}(key: \"graph\") }} }}\n"
+        );
+        let before = FretBundle::compile_single_module(&source).unwrap();
+        let after =
+            FretBundle::compile_single_module(&source.replace("graph", "timeline")).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mounted = before
+            .mount("Main", &mut tree, &mut store, Default::default())
+            .unwrap();
+        let old = mounted.host_slot("graph").unwrap();
+        let child = tree.spawn(NodeKind::Box, NodeStyle::default());
+        tree.append_child(old, child).unwrap();
+        mounted
+            .reload(&after, "Main", &mut tree, &mut store, Default::default())
+            .unwrap();
+        let new = mounted.host_slot("timeline").unwrap();
+        assert_ne!(old, new);
+        assert!(mounted.host_slot("graph").is_none());
+        assert!(tree.kind(child).is_none());
+        assert!(tree.children(new).is_empty());
+        if !handle.is_empty() {
+            assert_eq!(mounted.named_node("surface"), Some(new));
+        }
+    }
+}
+
+#[test]
 fn self_backed_inout_drives_loop_structure_and_survives_reload() {
     let source = r#"@fret(1)
 component Collection(inout rows: List<Int> = [1]) {

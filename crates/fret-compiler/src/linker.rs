@@ -70,7 +70,7 @@ struct Binding {
 }
 
 #[derive(Clone, Debug)]
-enum BindingValue {
+pub(crate) enum BindingValue {
     Symbol(Symbol),
     Namespace(usize),
 }
@@ -134,16 +134,34 @@ impl LinkedProgram {
 
     /// Iterates public declaration bindings, including the visible names of re-exports.
     pub(crate) fn module_exports(&self, module: usize) -> impl Iterator<Item = (&str, &Symbol)> {
+        self.public_bindings(module)
+            .filter_map(|(name, binding)| match binding {
+                BindingValue::Symbol(symbol) => Some((name, symbol)),
+                BindingValue::Namespace(_) => None,
+            })
+    }
+
+    /// Iterates a module's visible facade, including namespace bindings.
+    pub(crate) fn public_bindings(
+        &self,
+        module: usize,
+    ) -> impl Iterator<Item = (&str, &BindingValue)> {
         self.scopes
             .get(module)
             .into_iter()
             .flatten()
-            .filter_map(|(name, binding)| match &binding.value {
-                BindingValue::Symbol(symbol) if binding.visibility == Visibility::Public => {
-                    Some((name.as_str(), symbol))
-                }
-                _ => None,
-            })
+            .filter(|(_, binding)| binding.visibility == Visibility::Public)
+            .map(|(name, binding)| (name.as_str(), &binding.value))
+    }
+
+    pub(crate) fn module_identity(&self, module: usize) -> Option<(&str, &str)> {
+        let origin = self.modules.get(module)?;
+        let package = self.packages.get(origin.package)?;
+        let path = origin
+            .path
+            .strip_prefix(&package.root)?
+            .trim_start_matches('/');
+        Some((&package.manifest.name, path))
     }
 
     /// Resolves a public symbol exposed through the package's `[exports]` modules.

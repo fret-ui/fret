@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Component contracts keyed by source file path and declaration start byte.
 pub type ComponentContracts = BTreeMap<String, BTreeMap<u32, ComponentContract>>;
@@ -14,10 +14,12 @@ pub struct ComponentContract {
     pub slots: BTreeSet<SlotContract>,
     /// Capability masks keyed by exported part name, including forwarded masks.
     pub parts: BTreeMap<String, u8>,
+    /// Granted `...root` capabilities, when the component accepts root props.
+    pub root_capability_mask: Option<u8>,
 }
 
 /// A slot's checked payload and call-site constraints.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SlotContract {
     /// Name targeted by a fill.
     pub name: String,
@@ -42,7 +44,7 @@ pub struct SlotContract {
 }
 
 /// Flow root cardinality accepted at a slot fill.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SlotCardinality {
     /// The fill can have zero, one, or multiple flow roots.
@@ -52,7 +54,7 @@ pub enum SlotCardinality {
 }
 
 /// A named field and its resolved type in a slot payload.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SlotField {
     /// Name used by a named fill binder.
     pub name: String,

@@ -360,7 +360,10 @@ export component Main() {
         ["active", "scoped", "overridden", "title"].map(|name| mount.named_node(name).unwrap());
     assert_eq!(tree.text_content(title).unwrap().as_str(), "Fallback");
     let scoped_color = Color::from_srgb8(0x00, 0x11, 0x22, 255);
+    let inline_color = Color::from_srgb8(0, 0, 255, 255);
+    let hover_color = Color::from_srgb8(0, 255, 0, 255);
     assert_eq!(tree.style(scoped).unwrap().background, scoped_color);
+    assert_eq!(tree.style(inline).unwrap().background, inline_color);
     tree.clear_dirty();
     assert!(store.set_typed(contrast, true));
     mount.flush(&mut tree, &mut store).unwrap();
@@ -373,15 +376,14 @@ export component Main() {
     }
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.style(active).unwrap().background, Color::WHITE);
+    assert_eq!(tree.style(inline).unwrap().background, inline_color);
     let _ = tree.tick_animations(0.181);
-    assert_eq!(
-        tree.style(active).unwrap().background,
-        Color::from_srgb8(0, 255, 0, 255)
-    );
-    assert_eq!(
-        tree.style(inline).unwrap().background,
-        Color::from_srgb8(0, 0, 255, 255)
-    );
+    assert_eq!(tree.style(active).unwrap().background, hover_color);
+    assert_eq!(tree.style(inline).unwrap().background, hover_color);
+    tree.set_pseudo_state(inline, PseudoState::HOVERED, false);
+    mount.flush(&mut tree, &mut store).unwrap();
+    let _ = tree.tick_animations(0.362);
+    assert_eq!(tree.style(inline).unwrap().background, inline_color);
     store.set_system_locale(Some("ar"), Direction::Rtl);
     store.flush(&mut tree);
     tree.clear_dirty();

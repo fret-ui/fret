@@ -130,6 +130,7 @@ struct TokenReader {
 struct Readers {
     paths: FxHashMap<PathId, Edges>,
     env: Edges,
+    contrast_preference: Edges,
     motion_preference: Edges,
     surface_motion: Edges,
     theme: FxHashMap<usize, Edges>,
@@ -147,13 +148,18 @@ struct Readers {
     parameters: FxHashMap<(usize, u16), Edges>,
 }
 
-fn environment_without_motion(
+fn environment_without_preferences(
     environment: Option<SurfaceEnvironment>,
 ) -> Option<SurfaceEnvironment> {
     environment.map(|mut environment| {
+        environment.high_contrast = false;
         environment.reduced_motion = None;
         environment
     })
+}
+
+fn high_contrast(environment: Option<SurfaceEnvironment>) -> bool {
+    environment.is_some_and(|environment| environment.high_contrast)
 }
 
 fn reduced_motion(environment: Option<SurfaceEnvironment>) -> Option<bool> {
@@ -347,7 +353,8 @@ impl Link<'_> {
 
     fn pooled_tokens(&mut self, binding: super::Binding, scope: Option<usize>, target: Target) {
         let bundle = &self.mount.bundle;
-        if binding.pool != 0 {
+        // Ink handles are independent of the presenting surface's layout units.
+        if matches!(binding.pool, 1 | 2 | 4 | 5) {
             push(&mut self.readers.env, target);
         }
         for address in typography::metric_tokens(bundle, binding) {
@@ -487,7 +494,7 @@ impl Link<'_> {
                     for &binding in &entry.owner.bindings {
                         dag(self, binding.dag);
                         self.property_effects(&layer.bundle, binding, index, target);
-                        if binding.pool != 0
+                        if matches!(binding.pool, 1 | 2 | 4 | 5)
                             || binding.key == PropKey::Builtin(BuiltinProp::BackdropBlur)
                         {
                             push(&mut self.readers.env, target);
@@ -635,6 +642,9 @@ impl Link<'_> {
                 }
                 OP_LOAD_TOKEN if (source.a, source.b) == (1, 2) => {
                     push(&mut self.readers.motion_preference, target);
+                }
+                OP_LOAD_TOKEN if (source.a, source.b) == (1, 3) => {
+                    push(&mut self.readers.contrast_preference, target);
                 }
                 OP_LOAD_TOKEN if source.a < 2 => push(&mut self.readers.env, target),
                 OP_LOAD_TOKEN => {
@@ -1087,8 +1097,11 @@ impl BranchInputs {
             }
         }
         self.layout = layout;
-        if environment_without_motion(self.view.0) != environment_without_motion(view.0) {
+        if environment_without_preferences(self.view.0) != environment_without_preferences(view.0) {
             mark(&self.readers.env);
+        }
+        if high_contrast(self.view.0) != high_contrast(view.0) {
+            mark(&self.readers.contrast_preference);
         }
         if self.view.2 != view.2 || reduced_motion(self.view.0) != reduced_motion(view.0) {
             mark(&self.readers.motion_preference);
@@ -1209,6 +1222,8 @@ impl Endpoint {
 #[derive(Default)]
 struct Effects {
     portal_inputs: FxHashMap<NodeId, (Endpoint, Edges)>,
+    placement_lengths: Edges,
+    placement_viewport: Option<fret_render::Rect>,
     attachment_handles: FxHashSet<(usize, u64)>,
     dynamic_attachment: bool,
     seat_inputs: FxHashMap<SeatId, (u64, Edges, Edges)>,
@@ -1233,6 +1248,12 @@ impl Effects {
         }
         for &index in &mount.portal_sites {
             let site = &mount.nodes[index];
+            if super::portal_binding::PLACEMENT_LENGTHS
+                .iter()
+                .any(|name| mount.directive_property(site, name).is_some())
+            {
+                push(&mut effects.placement_lengths, index as u32);
+            }
             let endpoints = effects.track_attachment_handles(
                 mount,
                 index,
@@ -1267,7 +1288,20 @@ impl Effects {
         }
         effects.removals = (!effects.portal_inputs.is_empty()).then(|| tree.removal_cursor());
         effects.command_revision = tree.context_menu_publication_revision();
+        effects.placement_viewport = effects.placement_viewport(mount, tree, mount.environment);
         effects
+    }
+
+    fn placement_viewport(
+        &self,
+        mount: &MountedBundle,
+        tree: &UiTree,
+        environment: Option<SurfaceEnvironment>,
+    ) -> Option<fret_render::Rect> {
+        if self.placement_lengths.is_empty() || environment.is_some() {
+            return None;
+        }
+        tree.placement_viewport(mount.sandbox_presentation_surface(tree))
     }
 
     fn track_attachment_handles(
@@ -1301,6 +1335,13 @@ impl Effects {
     }
 
     fn collect(&mut self, mount: &MountedBundle, tree: &UiTree) {
+        let viewport = self.placement_viewport(mount, tree, mount.environment);
+        if self.placement_viewport != viewport {
+            self.placement_viewport = viewport;
+            for &index in &self.placement_lengths {
+                self.portal_queue.insert(index as usize);
+            }
+        }
         for (&seat, (generation, portals, focus)) in &mut self.seat_inputs {
             let next = tree.input_seat_generation(seat);
             if *generation != next {
@@ -1438,6 +1479,7 @@ struct AdmissionInputs {
     environment: bool,
     locale: bool,
     layout: bool,
+    contrast_preference: bool,
     motion_preference: bool,
     surface_motion: bool,
 }
@@ -1550,6 +1592,7 @@ impl AdmissionInputs {
             environment: !link.readers.env.is_empty() || !link.readers.direction.is_empty(),
             locale: !link.readers.locale.is_empty(),
             layout: !link.readers.layout.is_empty(),
+            contrast_preference: !link.readers.contrast_preference.is_empty(),
             motion_preference: !link.readers.motion_preference.is_empty(),
             surface_motion: !link.readers.surface_motion.is_empty(),
         }
@@ -2129,6 +2172,12 @@ impl Invalidation {
         self.projection_changed(inputs, mount, tree, store, environment)
             || mount.has_resumed_exit_bindings(tree)
             || self.effects.portal_queue.first(0, 0).is_some()
+            || self.effects.placement_viewport
+                != self.effects.placement_viewport(
+                    mount,
+                    tree,
+                    environment.or(mount.host_environment),
+                )
             || self.effects.command_revision != tree.context_menu_publication_revision()
             || tree.dirty_nodes().iter().any(|&node| {
                 self.effects
@@ -2164,9 +2213,11 @@ impl Invalidation {
                     .as_ref()
                     .is_some_and(|sub| sub.any_pending(includes))))
             || inputs.environment
-                && (environment_without_motion(environment)
-                    != environment_without_motion(self.view.0)
+                && (environment_without_preferences(environment)
+                    != environment_without_preferences(self.view.0)
                     || self.view.1 != tree.root_direction())
+            || inputs.contrast_preference
+                && high_contrast(environment) != high_contrast(self.view.0)
             || inputs.motion_preference
                 && (self.view.2 != tree.motion_preference_revision()
                     || before_motion != next_motion)
@@ -2283,8 +2334,11 @@ impl Invalidation {
                     self.work.extend(readers);
                 }
             });
-        if environment_without_motion(self.view.0) != environment_without_motion(view.0) {
+        if environment_without_preferences(self.view.0) != environment_without_preferences(view.0) {
             self.work.extend(&self.readers.env);
+        }
+        if high_contrast(self.view.0) != high_contrast(view.0) {
+            self.work.extend(&self.readers.contrast_preference);
         }
         let (before_motion, next_motion) = (reduced_motion(self.view.0), reduced_motion(view.0));
         if self.view.2 != view.2 || before_motion != next_motion {

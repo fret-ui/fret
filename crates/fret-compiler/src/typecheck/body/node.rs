@@ -541,10 +541,24 @@ impl Checker<'_> {
 
     fn forwarded_properties(
         &self,
+        module: usize,
+        component: &ast::Component,
+        controller: Option<RootController>,
+    ) -> NodeProperties {
+        self.forwarded_root(module, component, controller).map_or(
+            NodeProperties::STYLES,
+            |(module, tag, controller)| {
+                NodeProperties::for_node(&tag, controller, self.catalog_control(module, &tag))
+            },
+        )
+    }
+
+    pub(in crate::typecheck) fn forwarded_root(
+        &self,
         mut module: usize,
         component: &ast::Component,
         mut controller: Option<RootController>,
-    ) -> NodeProperties {
+    ) -> Option<(usize, String, Option<RootController>)> {
         let mut component = component.clone();
         while let Some(root) = self
             .checked
@@ -553,21 +567,15 @@ impl Checker<'_> {
             .get(&(module, component.syntax().range().start))
         {
             controller = self.root_controller(module, &component).or(controller);
-            let Some(tag) = root.name().map(|n| name(&n)) else {
-                break;
-            };
+            let tag = root.name().map(|n| name(&n))?;
             let Some((origin, callee)) = self.program.resolve(module, &tag).and_then(|symbol| {
                 Some((symbol.module, ast::Component::cast(symbol.node.clone())?))
             }) else {
-                return NodeProperties::for_node(
-                    &tag,
-                    controller,
-                    self.catalog_control(module, &tag),
-                );
+                return Some((module, tag, controller));
             };
             (module, component) = (origin, callee);
         }
-        NodeProperties::STYLES
+        None
     }
 
     pub(super) fn validate_property(

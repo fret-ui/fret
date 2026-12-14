@@ -1,0 +1,508 @@
+//! Source checks for local component, layout, and paint conventions.
+
+pub(super) mod guards;
+
+use std::collections::BTreeSet;
+
+use fret_loader::{
+    TY_STRING_ID,
+    schema::{BuiltinProp, CAP_COMPOSITE, CAP_PAINT},
+};
+
+use crate::{
+    LintLevel,
+    typecheck::types::{Substitution, Types, base},
+};
+
+use super::{
+    AstNode, Expr, K, Lints, Source, SyntaxNode, ast, dot, is_true, key, literal, name, skins,
+    ungroup,
+};
+use guards::{CHECKED, CONTRAST, DISABLED, Guard, HOVER, RTL, SELECTED};
+
+fn logical_length(property: &str) -> bool {
+    use BuiltinProp::*;
+    matches!(
+        BuiltinProp::from_name(property),
+        Some(
+            W | H
+                | Size
+                | Len
+                | Min
+                | Max
+                | Pad
+                | Padding
+                | PadX
+                | PadY
+                | PadStart
+                | PadEnd
+                | PadTop
+                | PadBottom
+                | Gap
+                | GapX
+                | GapY
+                | RowGap
+                | ColumnGap
+                | Margin
+                | MarginX
+                | MarginY
+                | MarginStart
+                | MarginEnd
+                | MarginTop
+                | MarginBottom
+                | Inset
+                | InsetStart
+                | InsetEnd
+                | InsetTop
+                | InsetBottom
+                | Radius
+                | RadiusTopStart
+                | RadiusTopEnd
+                | RadiusBottomStart
+                | RadiusBottomEnd
+                | Cols
+                | Rows
+                | OffsetX
+                | OffsetY
+        )
+    ) || matches!(
+        property,
+        "min_w" | "min_h" | "max_w" | "max_h" | "row_extent" | "col_extent" | "extent"
+    )
+}
+
+fn negative_one(value: &Expr) -> bool {
+    let Some(Expr::Prefix(prefix)) = ungroup(value.clone()) else {
+        return false;
+    };
+    prefix.operator().is_some_and(|op| op.kind() == K::Minus)
+        && prefix
+            .operand()
+            .as_ref()
+            .and_then(literal)
+            .and_then(|token| token.text().parse::<f64>().ok())
+            == Some(1.0)
+}
+
+fn record_fields(value: &Expr) -> impl Iterator<Item = (String, Expr)> {
+    let record = match ungroup(value.clone()) {
+        Some(Expr::Record(record)) => Some(record),
+        _ => None,
+    };
+    record.into_iter().flat_map(|record| {
+        record
+            .items()
+            .filter_map(|item| {
+                let ast::RecordEntry::Field(field) = item else {
+                    return None;
+                };
+                Some((key(field.key())?, field.value()?))
+            })
+            .collect::<Vec<_>>()
+    })
+}
+
+fn border_shorthand(key: &str) -> bool {
+    matches!(
+        key,
+        "border" | "border_start" | "border_end" | "border_top" | "border_bottom"
+    )
+}
+
+#[derive(PartialEq, Eq)]
+enum Paint {
+    Property(String),
+    BorderColor(u8),
+}
+
+impl Paint {
+    fn property(key: &str) -> Self {
+        let color = match key {
+            "border_color" => Some(""),
+            _ => key
+                .strip_suffix("_color")
+                .and_then(|key| key.strip_prefix("border_")),
+        };
+        if let Some(edge) = color {
+            // One nibble per direction. A logical edge overlaps a physical edge
+            // only in the direction in which they address the same side.
+            const LEFT: u8 = 1;
+            const RIGHT: u8 = 2;
+            const TOP: u8 = 4;
+            const BOTTOM: u8 = 8;
+            let both = |edge| edge | (edge << 4);
+            let mask = match edge {
+                "start" => LEFT | (RIGHT << 4),
+                "end" => RIGHT | (LEFT << 4),
+                "left" => both(LEFT),
+                "right" => both(RIGHT),
+                "top" => both(TOP),
+                "bottom" => both(BOTTOM),
+                _ => u8::MAX,
+            };
+            return Self::BorderColor(mask);
+        }
+        Self::Property(key.to_owned())
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::BorderColor(left), Self::BorderColor(right)) => left & right != 0,
+            _ => self == other,
+        }
+    }
+}
+
+struct Rule {
+    site: SyntaxNode,
+    key: String,
+    value: Expr,
+    guard: Guard,
+}
+
+impl Rule {
+    fn paint(&self) -> Vec<(Paint, Expr)> {
+        let caps = super::property_caps(&self.key, Some(&self.value));
+        if caps & (CAP_PAINT | CAP_COMPOSITE) == 0 && self.key != "color" {
+            return Vec::new();
+        }
+        if border_shorthand(&self.key) {
+            return record_fields(&self.value)
+                .filter_map(|(field, value)| {
+                    let target = match field.as_str() {
+                        "color" => Paint::property(&format!("{}_color", self.key)),
+                        "style" => Paint::property("border_style"),
+                        _ => return None,
+                    };
+                    Some((target, value))
+                })
+                .collect();
+        }
+        vec![(Paint::property(&self.key), self.value.clone())]
+    }
+
+    fn disabled_dash(&self) -> bool {
+        self.guard.requires(DISABLED)
+            && !self.guard.requires(CONTRAST)
+            && (self.key == "border_style" && dot(&self.value).as_deref() == Some("dashed")
+                || border_shorthand(&self.key)
+                    && record_fields(&self.value).any(|(key, value)| {
+                        key == "style" && dot(&value).as_deref() == Some("dashed")
+                    }))
+    }
+
+    fn icon_flip(&self) -> bool {
+        self.guard.requires(RTL)
+            && (self.key == "scale_x" && negative_one(&self.value)
+                || self.key == "transform"
+                    && record_fields(&self.value)
+                        .any(|(key, value)| key == "scale_x" && negative_one(&value)))
+    }
+
+    fn selection(&self) -> bool {
+        self.guard.requires(SELECTED | CHECKED) && !self.guard.requires(HOVER)
+    }
+}
+
+fn rules(
+    entries: impl Iterator<Item = SyntaxNode>,
+    bindings: &skins::Bindings,
+    scope: usize,
+) -> Vec<Rule> {
+    let mut rules = Vec::new();
+    guards::properties(
+        entries,
+        &Guard::default(),
+        bindings,
+        scope,
+        &mut |property, guard| {
+            if let (Some(key), Some(value)) = (key(property.key()), property.value()) {
+                rules.push(Rule {
+                    site: property.syntax().clone(),
+                    key,
+                    value,
+                    guard: guard.clone(),
+                });
+            }
+        },
+    );
+    rules
+}
+
+fn layout_literals(node: &SyntaxNode, visit: &mut impl FnMut(ast::LiteralExpr)) {
+    if let Some(literal) = ast::LiteralExpr::cast(node.clone()) {
+        visit(literal);
+    } else if let Some(ternary) = ast::TernaryExpr::cast(node.clone()) {
+        for value in skins::Bindings::default().ternary_branches(&ternary) {
+            layout_literals(value.syntax(), visit);
+        }
+    } else if let Some(choice) = ast::MatchExpr::cast(node.clone()) {
+        for value in skins::Bindings::default().match_branches(&choice) {
+            layout_literals(value.syntax(), visit);
+        }
+    } else {
+        for child in node.children() {
+            layout_literals(&child, visit);
+        }
+    }
+}
+
+impl Lints<'_, '_> {
+    pub(super) fn semantic_props(&mut self, component: &ast::Component) {
+        const RULE: &str = "string_semantic_prop";
+        if self.manifest.lints.effective_level(RULE) == Some(LintLevel::Allow)
+            || component
+                .visibility()
+                .is_none_or(|visibility| visibility.is_package())
+        {
+            return;
+        }
+        let mut types = Types::default();
+        let mut subst = Substitution::new();
+        let Source { program, module } = self.source;
+        for (position, name) in component
+            .type_params()
+            .iter()
+            .flat_map(ast::TypeParams::names)
+            .enumerate()
+        {
+            if let Ok(ty) = types.schema_parameter(
+                module,
+                component.syntax().range().start,
+                name.text(),
+                position,
+            ) {
+                subst.insert(name.text().to_owned(), ty);
+            }
+        }
+        for parameter in component
+            .parameters()
+            .iter()
+            .flat_map(ast::CompParams::parameters)
+        {
+            let Some(prop) = parameter.name().map(name) else {
+                continue;
+            };
+            if matches!(
+                prop.as_str(),
+                "variant"
+                    | "tone"
+                    | "size"
+                    | "severity"
+                    | "intent"
+                    | "placement"
+                    | "orientation"
+                    | "activation"
+                    | "kind"
+            ) && let Some(ty) = parameter.type_expr()
+                && types
+                    .resolve(program, module, &ty, &subst)
+                    .is_ok_and(|ty| base(ty) == TY_STRING_ID)
+            {
+                self.emit(
+                    RULE,
+                    parameter.syntax(),
+                    format!("type the public `{prop}` choice with an `export enum`"),
+                );
+            }
+        }
+    }
+
+    pub(super) fn craft(&mut self, node: &SyntaxNode) {
+        if let Some(property) = ast::Property::cast(node.clone()) {
+            if let (Some(property), Some(value)) = (key(property.key()), property.value()) {
+                self.craft_property(&property, value);
+            }
+        } else if let Some(actual) = ast::Actual::cast(node.clone()) {
+            if let (Some(property), Some(value)) = (key(actual.key()), super::actual_value(&actual))
+            {
+                self.craft_property(&property, value);
+            }
+        } else if let Some(directive) = ast::DirectiveAttachment::cast(node.clone()) {
+            let lengths: &[&str] = match directive.builtin() {
+                Some(fret_syntax::BuiltinDirective::AnchorTo) => &["gap", "cross_offset", "margin"],
+                Some(fret_syntax::BuiltinDirective::Virtual) => {
+                    &["extent", "row_extent", "col_extent"]
+                }
+                _ => &[],
+            };
+            for property in lengths {
+                if let Some(value) = super::named_argument(&directive, property) {
+                    self.large_px(property, &value);
+                }
+                for option in directive
+                    .payload()
+                    .iter()
+                    .flat_map(ast::DirectivePayload::virtual_options)
+                {
+                    if key(option.key()).as_deref() == Some(*property)
+                        && let Some(value) = option.value()
+                    {
+                        self.large_px(property, &value);
+                    }
+                }
+            }
+        } else if let Some(node) = ast::Node::cast(node.clone()) {
+            self.craft_node(&node);
+        } else if matches!(node.kind(), K::SkinBody | K::SkinLeafBody | K::ModPartBody) {
+            let rules = rules(node.children(), &skins::Bindings::default(), 0);
+            self.dashed_borders(&rules);
+            self.hover_rules(&rules, &[], &mut BTreeSet::new());
+        }
+    }
+
+    fn large_px(&mut self, property: &str, value: &Expr) {
+        if self
+            .manifest
+            .lints
+            .effective_level("large_px_layout_literal")
+            == Some(LintLevel::Allow)
+        {
+            return;
+        }
+        layout_literals(value.syntax(), &mut |expr| {
+            if expr.value().is_some_and(|token| {
+                token.kind() == K::NumCandidate
+                    && token
+                        .text()
+                        .strip_suffix("px")
+                        .and_then(|value| value.replace('_', "").parse::<f64>().ok())
+                        .is_some_and(|value| value > 2.0)
+            }) {
+                self.emit(
+                    "large_px_layout_literal",
+                    expr.syntax(),
+                    format!("use dp, rem, or a layout token for `{property}`"),
+                );
+            }
+        });
+    }
+
+    fn craft_property(&mut self, property: &str, value: Expr) {
+        if logical_length(property) {
+            self.large_px(property, &value);
+        }
+        if property == "aria_hidden" && is_true(Some(value.clone())) {
+            self.emit(
+                "deprecated_aria_hidden_prop",
+                value.syntax(),
+                "use a11y: .decorative for a statically decorative node",
+            );
+        }
+    }
+
+    fn craft_node(&mut self, node: &ast::Node) {
+        let tag = node.name().map(name);
+        if tag.as_deref() == Some("spacer")
+            && let Some(first) = node.actuals().and_then(|args| args.arguments().next())
+            && first.key().is_none()
+            && let Some(value) = super::actual_value(&first)
+        {
+            self.large_px("len", &value);
+        }
+
+        let inline = rules(
+            node.items().map(|item| item.syntax().clone()),
+            &skins::Bindings::default(),
+            0,
+        );
+        self.dashed_borders(&inline);
+        let icon = tag
+            .as_deref()
+            .and_then(|tag| tag.rsplit("::").next())
+            .is_some_and(|tag| matches!(tag, "icon" | "Icon"));
+        let check_icon = icon
+            && self
+                .manifest
+                .lints
+                .effective_level("manual_rtl_scale_flip_on_icon")
+                != Some(LintLevel::Allow);
+        let check_hover = self
+            .manifest
+            .lints
+            .effective_level("hover_overrides_selection_state")
+            != Some(LintLevel::Allow);
+        let mut flips = false;
+        if check_icon {
+            for rule in inline.iter().filter(|rule| rule.icon_flip()) {
+                self.emit(
+                    "manual_rtl_scale_flip_on_icon",
+                    &rule.site,
+                    "use mirror_rtl: true on the icon",
+                );
+                flips = true;
+            }
+        }
+        if !check_icon && (!check_hover || !inline.iter().any(|rule| rule.guard.requires(HOVER))) {
+            return;
+        }
+        let variants = super::sizing::inline_property(node, &["skin"]).map_or_else(
+            || vec![Vec::new()],
+            |skin| skins::variants(self.source, skin),
+        );
+        let mut reported = BTreeSet::new();
+        for variant in variants {
+            let attached: Vec<_> = variant
+                .into_iter()
+                .enumerate()
+                .flat_map(|(index, item)| rules(item.syntax.into_iter(), &item.bindings, index + 1))
+                .collect();
+            if check_hover {
+                self.hover_rules(&inline, &attached, &mut reported);
+            }
+            if check_icon && !flips && attached.iter().any(Rule::icon_flip) {
+                self.emit(
+                    "manual_rtl_scale_flip_on_icon",
+                    node.syntax(),
+                    "the applied skin flips this icon in RTL; use mirror_rtl: true on the icon",
+                );
+                flips = true;
+            }
+        }
+    }
+
+    fn dashed_borders(&mut self, rules: &[Rule]) {
+        for rule in rules.iter().filter(|rule| rule.disabled_dash()) {
+            self.emit(
+                "non_hc_disabled_dashed_border",
+                &rule.site,
+                "guard the disabled dashed border with `when .high_contrast`",
+            );
+        }
+    }
+
+    fn hover_rules(&mut self, rules: &[Rule], skin: &[Rule], reported: &mut BTreeSet<u32>) {
+        let mut earlier: Vec<_> = skin
+            .iter()
+            .filter(|rule| rule.selection())
+            .flat_map(|rule| {
+                rule.paint()
+                    .into_iter()
+                    .map(|(target, value)| (&rule.guard, target, value))
+            })
+            .collect();
+        for rule in rules {
+            if rule.guard.requires(HOVER) {
+                let overridden = rule.paint().iter().find_map(|(target, value)| {
+                    earlier.iter().find_map(|(guard, previous, prior_value)| {
+                        (previous.overlaps(target)
+                            && prior_value.syntax().text().trim() != value.syntax().text().trim())
+                        .then(|| guard.overridden_selection(&rule.guard))
+                        .flatten()
+                    })
+                });
+                if let Some(state) = overridden
+                    && reported.insert(rule.site.range().start)
+                {
+                    self.emit("hover_overrides_selection_state", &rule.site, format!("hover overwrites `{}` on .{state}; add `!.{state}` or write a specific hover rule for the selected state", rule.key));
+                }
+            } else if rule.selection() {
+                earlier.extend(
+                    rule.paint()
+                        .into_iter()
+                        .map(|(target, value)| (&rule.guard, target, value)),
+                );
+            }
+        }
+    }
+}

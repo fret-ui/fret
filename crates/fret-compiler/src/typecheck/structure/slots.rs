@@ -416,7 +416,7 @@ fn validate_fill_params(
     fill: &ast::FillSlot,
     slot: &Slot,
     diagnostics: &mut Vec<CompilerDiagnostic>,
-) {
+) -> bool {
     let has_parens = fill
         .syntax()
         .children_with_tokens()
@@ -445,7 +445,9 @@ fn validate_fill_params(
             fill.syntax(),
             "fill binders do not match the slot parameters",
         );
+        return false;
     }
+    count > 1 && named.is_empty()
 }
 
 pub(in crate::typecheck) fn parent_nodes(
@@ -554,8 +556,28 @@ pub(super) fn check_fills(
                 format!("slot `{}` is filled more than once", slot_label(&fill.name)),
             );
         }
-        if let Some(explicit) = &fill.explicit {
-            validate_fill_params(flow.source, explicit, slot, diagnostics);
+        if let Some(explicit) = &fill.explicit
+            && validate_fill_params(flow.source, explicit, slot, diagnostics)
+            && let Some((destination, _)) = flow.source.component(node)
+            && let (Some(caller), Some(destination)) = (
+                flow.source.program.modules.get(flow.source.module),
+                flow.source.program.modules.get(destination),
+            )
+            && caller.package != destination.package
+            && let Some(package) = flow.source.program.packages.get(caller.package)
+        {
+            let range = report.range();
+            diagnostics.extend(crate::CompilerDiagnostic::from_lint(
+                &package.manifest.lints,
+                "positional_slot_fill_cross_package",
+                &caller.path,
+                Some((range.start, range.end)),
+                format!(
+                    "use named binders such as `{}: local` to keep this fill compatible with changes to slot `{}`",
+                    slot.params.first().map_or("field", |(name, _)| name),
+                    slot_label(&fill.name),
+                ),
+            ));
         }
         check_slot_root(flow, slot, report, &fill.nodes, diagnostics);
     }

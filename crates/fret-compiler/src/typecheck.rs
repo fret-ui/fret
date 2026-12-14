@@ -5,6 +5,7 @@ mod body;
 mod catalog;
 pub(crate) mod expr;
 pub(crate) mod i18n;
+mod library_api;
 pub(crate) mod nodes;
 mod pattern;
 pub(crate) mod resources;
@@ -283,6 +284,7 @@ pub(crate) struct CheckOutput {
     pub(crate) diagnostics: Vec<CompilerDiagnostic>,
     pub(crate) usage: Vec<ManifestUsageReport>,
     pub(crate) component_contracts: ComponentContracts,
+    pub(crate) library_api_snapshot: Option<crate::LibraryApiSnapshot>,
 }
 
 struct Checker<'a> {
@@ -344,8 +346,9 @@ pub(crate) fn check(
     collect_contracts: bool,
 ) -> CheckOutput {
     let mut diagnostics = Vec::new();
+    let reflect_contracts = collect_contracts || role == PackageRole::Library;
     let structure =
-        structure::check_structure(program, catalogs, &mut diagnostics, collect_contracts);
+        structure::check_structure(program, catalogs, &mut diagnostics, reflect_contracts);
     let mut checker = Checker::new(
         program,
         fs,
@@ -362,13 +365,32 @@ pub(crate) fn check(
     checker.check_library_dags();
     checker.check_output_cycles();
     checker.finish_resources();
-    let component_contracts = checker.collect_component_contracts(collect_contracts);
+    let mut library = library_api::LibraryContracts::default();
+    let component_contracts = checker.collect_component_contracts(
+        reflect_contracts,
+        (role == PackageRole::Library).then_some(&mut library),
+    );
     checker.diagnostics.append(&mut checker.material_conflicts);
+    let library_api_snapshot = if role == PackageRole::Library
+        && checker
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.severity != Severity::Error)
+    {
+        checker.library_api(&component_contracts, library)
+    } else {
+        None
+    };
     CheckOutput {
         checked: checker.checked,
         diagnostics: checker.diagnostics,
         usage: checker.usage,
-        component_contracts,
+        component_contracts: if collect_contracts {
+            component_contracts
+        } else {
+            ComponentContracts::new()
+        },
+        library_api_snapshot,
     }
 }
 
@@ -430,7 +452,11 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn collect_component_contracts(&mut self, collect: bool) -> ComponentContracts {
+    fn collect_component_contracts(
+        &mut self,
+        collect: bool,
+        mut library: Option<&mut library_api::LibraryContracts>,
+    ) -> ComponentContracts {
         let mut contracts = std::mem::take(&mut self.checked.structure.component_contracts);
         if self
             .diagnostics
@@ -441,17 +467,18 @@ impl<'a> Checker<'a> {
             return contracts;
         }
         if collect {
-            self.record_slot_contracts(&mut contracts, |_, owner| {
+            self.record_slot_contracts(&mut contracts, library.as_deref_mut(), |_, owner| {
                 ast::child::<ast::TypeParams>(&owner.node).is_none()
             });
         }
-        self.reflect_generic_declarations(collect.then_some(&mut contracts));
+        self.reflect_generic_declarations(collect.then_some(&mut contracts), library);
         contracts
     }
 
     fn record_slot_contracts(
         &self,
         contracts: &mut ComponentContracts,
+        mut library: Option<&mut library_api::LibraryContracts>,
         include: impl Fn(u16, &Owner) -> bool,
     ) {
         for ((id, name), signature) in &self.slots {
@@ -482,6 +509,9 @@ impl<'a> Checker<'a> {
                     .structure
                     .slot_contract((owner.module, start), name, fields)
             {
+                if let Some(library) = library.as_deref_mut() {
+                    library.record_slot(self, owner, signature, &slot);
+                }
                 contracts
                     .entry(self.path(owner.module).to_owned())
                     .or_default()
@@ -493,7 +523,11 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn reflect_generic_declarations(&mut self, contracts: Option<&mut ComponentContracts>) {
+    fn reflect_generic_declarations(
+        &mut self,
+        contracts: Option<&mut ComponentContracts>,
+        library: Option<&mut library_api::LibraryContracts>,
+    ) {
         let materials = self.role == PackageRole::Library;
         let declarations = self
             .active_modules
@@ -546,7 +580,7 @@ impl<'a> Checker<'a> {
             .filter_map(|(module, component)| schema.check_generic_declaration(module, &component))
             .collect();
         if let Some(contracts) = contracts {
-            schema.record_slot_contracts(contracts, |id, _| owners.contains(&id));
+            schema.record_slot_contracts(contracts, library, |id, _| owners.contains(&id));
         }
         if materials {
             self.checked.bus.materials = schema.checked.bus.materials;

@@ -5,7 +5,9 @@ use fret_core::{
     behaviors::MotionProperty,
     layout::{DisplayMode, LayoutDirection, Length},
 };
-use fret_loader::{OP_LOAD_PSEUDO_STATE, OP_LOAD_TOKEN, TAINT_PUBLIC, schema::BuiltinProp};
+use fret_loader::{
+    OP_LOAD_CONTAINER, OP_LOAD_PSEUDO_STATE, OP_LOAD_TOKEN, TAINT_PUBLIC, schema::BuiltinProp,
+};
 
 use crate::{UiValue, motion::Effects, patch::configuration::DragConfig};
 
@@ -16,7 +18,8 @@ use super::super::{
     material, motion, paint, rom, tree_error, typography, vm,
 };
 use super::{
-    Image, Inputs, PixelUnits, ProjectedBinding, Projection, PropKey, SkinCall, collect_skins,
+    Cascade, Image, Inputs, PixelUnits, ProjectedBinding, Projection, PropKey, SkinCall,
+    collect_skins,
     computed::{ComputedLengths, ComputedStyles},
     gates_pass, layout_direction,
     media::MediaProjection,
@@ -29,6 +32,19 @@ use super::{
     text_reveal::TextReveal,
     visual_state_bits,
 };
+
+fn response_guard(bundle: &FretBundle, id: u32) -> bool {
+    bundle.dag(id).is_some_and(|dag| {
+        dag.ops
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .any(|op| op[0] == OP_LOAD_PSEUDO_STATE)
+            || dag.sources().any(|source| {
+                source.opcode == OP_LOAD_CONTAINER || source.opcode == OP_LOAD_TOKEN && source.a < 2
+            })
+    })
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Refresh {
@@ -1100,67 +1116,14 @@ impl MountedBundle {
         projection.seeded_pseudo_mask = seeded_mask;
         projection.seeded_pseudo_bits = seeded_bits;
         projection.preview_pseudo = preview;
-        projection.property_origin = StyleOrigin::Skin;
         if node.features.has(Features::SKIN) {
-            for (property, prop) in node
-                .props
-                .iter()
-                .enumerate()
-                .filter(|(_, prop)| prop.binding.key == PropKey::Builtin(BuiltinProp::Skin))
-            {
-                let (_, matched) = self.queries.projection(index, property, tree.tree());
-                let mut input = projection.projected_inputs(&scope, node, tree.tree());
-                if !query_gates_pass(&prop.guards, input, tree, matched) {
-                    continue;
-                }
-                input.instance = Some(prop.instance);
-                if let Ok(collected) =
-                    vm::evaluate_in_with(bundle, prop.binding.dag, &input, tree, |result, tree| {
-                        let mut skins = smallvec::SmallVec::<[SkinCall; 4]>::new();
-                        collect_skins(result.value(), &input, tree, &mut skins)?;
-                        Ok::<_, BundleError>(skins)
-                    })
-                {
-                    projection.capture_guards(&node.gates, &prop.guards);
-                    if projection.captures_values() {
-                        projection
-                            .property_reads
-                            .push((input.instance, prop.binding.dag));
-                    }
-                    for (id, params) in collected? {
-                        projection.skin(id, &params, &input, node, tree, 0)?;
-                    }
-                }
+            for cascade in [Cascade::Resting, Cascade::Response] {
+                scope.cascade = cascade;
+                self.project_style_layer(index, &scope, tree, projection)?;
             }
-        }
-        projection.property_origin = StyleOrigin::Inline;
-        for (property, prop) in node.props.iter().enumerate() {
-            let (native_layout, matched) = self.queries.projection(index, property, tree.tree());
-            let mut input = projection.projected_inputs(&scope, node, tree.tree());
-            if native_layout
-                || (node.features.has(Features::SKIN)
-                    && prop.binding.key == PropKey::Builtin(BuiltinProp::Skin))
-                || !query_gates_pass(&prop.guards, input, tree, matched)
-            {
-                continue;
-            }
-            input.instance = Some(prop.instance);
-            if let Some(record) = prop.directive
-                && matches!(
-                    prop.binding.key,
-                    PropKey::Transition | PropKey::Animation | PropKey::Material
-                )
-            {
-                let owner = self
-                    .instances
-                    .get(prop.instance)
-                    .and_then(|instance| image.rom.owners.get(&instance.owner))
-                    .ok_or(rom::INVALID)?;
-                projection.directive(owner, record, &input, node, tree)?;
-            } else {
-                projection.capture_guards(&node.gates, &prop.guards);
-                projection.bind(bundle, prop.binding, &input, node, tree)?;
-            }
+            scope.cascade = Cascade::All;
+        } else {
+            self.project_style_layer(index, &scope, tree, projection)?;
         }
         projection.capture_guards(&node.gates, &[]);
         projection.property_origin = StyleOrigin::Caller;
@@ -1231,6 +1194,95 @@ impl MountedBundle {
             projection.style.overflow_anchor = fret_core::layout::OverflowAnchor::None;
         }
         Ok(visible)
+    }
+
+    fn project_style_layer(
+        &self,
+        index: usize,
+        scope: &Inputs<'_>,
+        tree: &mut vm::Scratch<'_>,
+        projection: &mut Projection<'_>,
+    ) -> Result<(), BundleError> {
+        let node = &self.nodes[index];
+        let image = scope.image;
+        let bundle = image.bundle;
+        let response = scope.cascade == Cascade::Response;
+        let dynamic = |prop: &super::super::Property| {
+            prop.guards
+                .iter()
+                .any(|guard| response_guard(bundle, guard.dag))
+        };
+        projection.property_origin = StyleOrigin::Skin;
+        if node.features.has(Features::SKIN) {
+            for (property, prop) in node
+                .props
+                .iter()
+                .enumerate()
+                .filter(|(_, prop)| prop.binding.key == PropKey::Builtin(BuiltinProp::Skin))
+            {
+                let dynamic = dynamic(prop);
+                if dynamic && !response {
+                    continue;
+                }
+                let (_, matched) = self.queries.projection(index, property, tree.tree());
+                let mut input = projection.projected_inputs(scope, node, tree.tree());
+                if dynamic {
+                    input.cascade = Cascade::All;
+                }
+                if !query_gates_pass(&prop.guards, input, tree, matched) {
+                    continue;
+                }
+                input.instance = Some(prop.instance);
+                if let Ok(collected) =
+                    vm::evaluate_in_with(bundle, prop.binding.dag, &input, tree, |result, tree| {
+                        let mut skins = smallvec::SmallVec::<[SkinCall; 4]>::new();
+                        collect_skins(result.value(), &input, tree, &mut skins)?;
+                        Ok::<_, BundleError>(skins)
+                    })
+                {
+                    projection.capture_guards(&node.gates, &prop.guards);
+                    if projection.captures_values() {
+                        projection
+                            .property_reads
+                            .push((input.instance, prop.binding.dag));
+                    }
+                    for (id, params) in collected? {
+                        projection.skin(id, &params, &input, node, tree, 0)?;
+                    }
+                }
+            }
+        }
+        projection.property_origin = StyleOrigin::Inline;
+        for (property, prop) in node.props.iter().enumerate() {
+            let (native_layout, matched) = self.queries.projection(index, property, tree.tree());
+            let mut input = projection.projected_inputs(scope, node, tree.tree());
+            if native_layout
+                || scope.cascade != Cascade::All && dynamic(prop) != response
+                || (node.features.has(Features::SKIN)
+                    && prop.binding.key == PropKey::Builtin(BuiltinProp::Skin))
+                || !query_gates_pass(&prop.guards, input, tree, matched)
+            {
+                continue;
+            }
+            input.instance = Some(prop.instance);
+            if let Some(record) = prop.directive
+                && matches!(
+                    prop.binding.key,
+                    PropKey::Transition | PropKey::Animation | PropKey::Material
+                )
+            {
+                let owner = self
+                    .instances
+                    .get(prop.instance)
+                    .and_then(|instance| image.rom.owners.get(&instance.owner))
+                    .ok_or(rom::INVALID)?;
+                projection.directive(owner, record, &input, node, tree)?;
+            } else {
+                projection.capture_guards(&node.gates, &prop.guards);
+                projection.bind(bundle, prop.binding, &input, node, tree)?;
+            }
+        }
+        Ok(())
     }
 
     pub(in crate::runtime::mount) fn capture_inspected_node(
@@ -2096,7 +2148,7 @@ impl<'a> Projection<'a> {
             .map_or(input.image.bundle, |layer| &layer.bundle);
         for (index, record) in owner.children(parent) {
             match record.tag {
-                rom::PROPERTY => {
+                rom::PROPERTY if input.cascade != Cascade::Response => {
                     for binding in owner.refs(record) {
                         self.bind(
                             bundle,
@@ -2107,7 +2159,7 @@ impl<'a> Projection<'a> {
                         )?;
                     }
                 }
-                rom::DIRECTIVE => {
+                rom::DIRECTIVE if input.cascade != Cascade::Response => {
                     for (index, record) in owner.children(index) {
                         if record.tag == rom::DIRECTIVE_ATTACHMENT {
                             self.directive(
@@ -2127,7 +2179,13 @@ impl<'a> Projection<'a> {
                     let Some(&dag) = owner.payload(record).first() else {
                         continue;
                     };
-                    let current = self.projected_inputs(input, node, tree.tree());
+                    let mut current = self.projected_inputs(input, node, tree.tree());
+                    if current.cascade != Cascade::All && response_guard(bundle, dag) {
+                        if current.cascade == Cascade::Resting {
+                            continue;
+                        }
+                        current.cascade = Cascade::All;
+                    }
                     if current
                         .override_guards
                         .and_then(|guards| guards.get(&dag))
@@ -2157,7 +2215,11 @@ impl<'a> Projection<'a> {
                         if records_reads {
                             self.property_reads.push((input.instance, dag));
                         }
-                        let result = self.apply_body(owner, index, input, node, tree, depth + 1);
+                        let nested = Inputs {
+                            cascade: current.cascade,
+                            ..*input
+                        };
+                        let result = self.apply_body(owner, index, &nested, node, tree, depth + 1);
                         if records_reads {
                             self.property_reads.pop();
                         }

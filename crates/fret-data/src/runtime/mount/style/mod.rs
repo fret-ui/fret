@@ -75,9 +75,17 @@ pub(super) struct Inputs<'a> {
     propagate_computed_faults: bool,
     skin_params: Option<&'a [(u16, UiValue)]>,
     skin: Option<&'a rom::Skin>,
+    cascade: Cascade,
     container: [Option<f32>; 2],
     container_units: bool,
     override_guards: Option<&'a std::collections::BTreeMap<u32, rom::OverrideGuard>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cascade {
+    All,
+    Resting,
+    Response,
 }
 
 pub(super) fn layout_direction(tree: &UiTree, node: NodeId) -> Direction {
@@ -115,6 +123,7 @@ impl<'a> Inputs<'a> {
             propagate_computed_faults: false,
             skin_params: None,
             skin: None,
+            cascade: Cascade::All,
             container_units: false,
             override_guards: None,
             container: node

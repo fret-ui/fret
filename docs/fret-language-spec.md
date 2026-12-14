@@ -117,7 +117,7 @@ ConstDecl      = "const" BindableV ":" Type "=" Expr { [ NL ] DeclSuffix } End ;
 (* Default fallback Expr is restricted to ConstExpr and static user $Token (TokenSchemaId >= 2); no state/extern/$view/$env *)
 ContextDecl    = "context" BindableV ":" Type [ "=" Expr ] { [ NL ] DeclSuffix } End ;
 FnDecl         = "fn" BindableV [ TypeParams ] "(" [ L(FnParam) ] ")" "->" Type { [ NL ] DeclSuffix } ValueBody ;
-FnParam        = LocalBind ":" Type ;
+FnParam        = LocalBind ":" Type [ "=" Expr ] ;
 ValueBody      = "=" Expr End | [ NL ] PureBlock Done ;
 PureBlock      = "{" NL { Let NL } Expr NL "}" ;         (* pushes nl_mode = Hard *)
 
@@ -411,7 +411,7 @@ RecordField    = "..." Expr | V ":" Expr ;                         (* strictly e
   2. **`E_UNBOUNDED_SPLIT_SCOPE` & `E_UNBOUNDED_CONTAINER`**: `split_scope`'s X axis and `@container`'s queried axis must statically prove `Extrinsic`.
   3. **`@portal_host` Out-of-Flow Overlay `Stack` Plane, Target Validity (`E310`), and Dual-Tree Invalidation (`E306`)**:
      - **Target validity & acyclicity (`E310_INVALID_PORTAL_TARGET`)**: `@portal(to: &host)` requires `&host` to carry `@portal_host`, lie strictly outside the portal node's own subtree, and form an acyclic `@portal -> @portal_host` graph within the component. **`@anchor_to` statically requires `@portal` on the same node (`E310` otherwise)**, locking single-pass causal ordering at the topology layer.
-     - **Out-of-flow overlay plane & single-pass ordering**: every `@portal_host` maintains a 1×1 out-of-flow Overlay `Stack` Plane covering its inner box without perturbing normal-flow children. Immediately after `&host`'s normal-flow subtree finishes single-pass layout, all attached `@portal` roots lay out in a single pass with **`effective_parent = ContainerTopology::Stack`** (matching `&host`'s box Extrinsicity), settling `@anchor_to` `placement`/`collision` flip/shift and 3D `behind`/`offscreen` clamping in **100% single-pass zero-backtracking**, painting above normal children and hit-testing first. Normal container Taffy child iteration, container reprojection, and `.split_lead` scans skip `NodeFlags::IS_PORTAL_ROOT` up front.
+     - **Out-of-flow overlay plane**: every `@portal_host` maintains a 1×1 out-of-flow Overlay `Stack` Plane covering its inner box without perturbing normal-flow children. Once the host's normal-flow subtree finishes layout, its attached `@portal` roots lay out with **`effective_parent = ContainerTopology::Stack`**, paint above normal children, and receive hit testing first. An ordinary declarative portal measures in one pass. `@anchor_to(size: ...)` can opt into bounded remeasurement for available-space sizing. Normal container Taffy child iteration, container reprojection, and `.split_lead` scans skip `NodeFlags::IS_PORTAL_ROOT` up front.
      - `@theme` (via lexical `LexicalScopeFrame` + ROM `local_theme_idx`), `theme_baseline`, `direction`, and `context` propagate along the **lexical ownership subtree** (penetrating `@portal`), while `LAYOUT`/`METRICS` `taffy::Cache` invalidation climbs the physical layout parent chain via `@portal_host` inside `clear_taffy_cache_to_root` (`0 B`). `@portal` forms a hard static geometry boundary for `@container` and `split_scope` (`E306_PORTAL_CROSSES_GEOMETRY_SCOPE`).
   4. **`@container` Two-Phase Border-Box, Static/Token Thresholds, Purity Gate (`E308`), and Preorder Invalidation**:
      - `container.w` / `container.h` measure the host's Border-Box (reusing `resolve_definite_border_box` after `derive_aspect_ratio_known_dimensions`). `when container.*` binds the nearest `@container` covering that axis in the rendered ancestor chain, including the node itself and enclosing components. `@portal` remains a scope boundary, and each container supports up to eight breakpoints.
@@ -526,11 +526,12 @@ RecordField    = "..." Expr | V ":" Expr ;                         (* strictly e
     - **7 universal node pseudo-states**: `{ .hover, .pressed, .focused, .focus_visible, .disabled, .readonly, .rtl }` (`.rtl` reads inherited `NodeFlags::IS_RTL`);
     - **8 canonical controller projection pseudo-states** (extensible via `wraps` `TagDescriptor` or `@visual_from`): `{ .selected, .checked, .indeterminate, .open, .active, .dragging, .drop_target, .invalid }`.
   - **Resolution gate (`E211_PSEUDO_STATE_OUTSIDE_WHEN`)**: argumentless `DotEnum` resolves as a `PseudoState` boolean predicate **only in `WhenBlock` expected-`Bool` positions and `@visual_from` arguments** (writing `.hover` in `Bool` positions outside `when` emits `E211`). Standalone `Skin`s may freely reference canonical controller pseudo-states; if a mount target does not project a state (nor `@visual_from`), the linker folds it to `false`, prunes dead buckets, and may emit `W_UNPROJECTED_PSEUDO_STATE`.
+  - **Host preference predicates** `when .high_contrast` and `when .reduced_motion` read `$env.prefers_high_contrast` and `$env.prefers_reduced_motion` from the presenting surface. Static skins can combine them with local pseudo-states and choose user token values through the active `@theme` scope. Each predicate is a constant-time read with no steady-state allocations. Preference updates invalidate their subscribers independently of viewport metrics. Preference predicates are argumentless, resolve inside `when` conditions, and are unavailable to Mods.
   - `part P { when .hover { ... } }` inside `Skin` consumes the skin host node's pseudo-states by default (passive `hit: .none` parts in `@mod override` follow the nearest interactive controller part host unless explicitly routed via `@visual_from`).
 - **4-Layer Deterministic Resting/Dynamic Precedence Lattice**:
   1. Primitive inherent defaults;
   2. **Resting layer**: `skin` base props & pure `SkinParam` `when` `<` node inline 3-segment composition (`pre-defaults` → `...root` [atomic-slot override] → `post-locked invariants`) `<` node-head pure-data local `when`;
-  3. **Dynamic response layer**: pseudo-state `skin` `when` `<` node-head dynamic `when` (pseudo-states & pure `@container` layout queries);
+  3. **Dynamic response layer**: dynamic `skin` `when` `<` node-head dynamic `when` (pseudo-states, host preferences, and pure `@container` layout queries);
   4. **External override layer** (internally `resting < dynamic when`): caller `override part` (public `export part` only, `Caps` subset `E412`, no `container.*`) `<` `@mod override` (public visual pseudo-states including `.rtl` only).
 - **Three-State `inout` Channel Contract, `PlaceExpr` Lens, Closed `CommitPolicy`, and `is_provided(ch)` Flow Narrowing**:
   - Frozen **`CommitPolicy = { .change, .blur, .enter }`** (default `.change`, combinable with `|`).
@@ -1691,8 +1692,8 @@ pub struct NodeTypographySlots {
 | `@virtual` | `ForSource` (direct child of viewport container) | Positional `adapter: VirtualAdapter<T>`; **1D/2D axis pairing (`E307_VIRTUAL_AXIS_OPTION_MISMATCH`)**: 1D viewports (`axis: .y \| .x`) forbid `row_extent`/`col_extent`/`frozen_rows`/`frozen_cols` (fixed-extent adapters require `extent`); 2D viewports (`axis: .both`) require `row_extent` + `col_extent` and forbid `extent`; optional `capacity`/`overscan`/`rows`/`cols`/`when` (`when` forbids outer `Secret` -> `E501`); 2D supports `for cell, (r, c)`; pooled items bypass `E309` 64-track limits. |
 | `@container` | Any layout container node | `axis: .inline \| .block \| .size`; queried axis must prove **Extrinsic** (`E_UNBOUNDED_CONTAINER`); Border-Box two-phase evaluation; `<= 8` breakpoints; thresholds restricted to non-`%` `ConstExpr`/static `$Token`; forbids interactive pseudo-states (`E308`); self-queries forbid outer-box mutation (`E304`); does not cross `@portal` (`E306`); breakpoint flips invalidate subscribers in lexical preorder (never skipping `display: .none`). |
 | `@portal_host` | Retained container node | `space: .local`, `clip: .panel \| .surface`, `modal: .local \| .surface`; maintains an out-of-flow 1×1 Overlay `Stack` Plane laid out in a single pass immediately after normal-flow children finish. |
-| `@portal` | Retained overlay node | `to: Handle` (target must carry `@portal_host`, lie outside self subtree, and be acyclic -> **`E310_INVALID_PORTAL_TARGET`**); lays out in single pass with `effective_parent = Stack`; inherits `ThemeScopeId(u16)`/`theme_baseline`/`direction`/`context` lexically while routing `clear_taffy_cache_to_root` via `@portal_host`; acts as `typography_boundary: .reset` and hard geometry barrier for `@container`/`split_scope` (`E306`). |
-| `@anchor_to` | **Only nodes also carrying `@portal` (`E310` otherwise)** | Positional `target: Handle \| DomainAnchorExpr`; forbids cross-loop/cross-repeated-`fill` handles (`E_LOOP_SCOPED_HANDLE`); optional `placement`, **`collision: .none \| .flip \| .shift \| .flip_shift`** (settled in one pass on the overlay plane), plus 3D world-projection **`behind: .hide \| .clamp`** (default `.hide`) and **`offscreen: .visible \| .hide \| .clamp_rect \| .clamp_ellipse`** (default `.visible`, `0 B` alloc). |
+| `@portal` | Retained overlay node | `to: Handle` (target must carry `@portal_host`, lie outside self subtree, and be acyclic -> **`E310_INVALID_PORTAL_TARGET`**). Uses `effective_parent = Stack` and inherits `ThemeScopeId(u16)`/`theme_baseline`/`direction`/`context` lexically while routing `clear_taffy_cache_to_root` via `@portal_host`. Acts as `typography_boundary: .reset` and a hard geometry barrier for `@container`/`split_scope` (`E306`). |
+| `@anchor_to` | **Only nodes also carrying `@portal` (`E310` otherwise)** | Positional `target: Handle \| DomainAnchorExpr`. Forbids cross-loop/cross-repeated-`fill` handles (`E_LOOP_SCOPED_HANDLE`). Optional `placement`, `collision`, `gap`, `cross_offset`, `margin`, `size`, `fallback`, `limit_shift`, `hide_when_clipped`, `behind`, and `offscreen` follow the placement contract below. |
 | `@attach_to` | Behavioral decorator node | Positional `target: Handle`; optional `route: .context \| .hover \| ...`; legal within the same loop / repeated `fill` iteration. |
 | `@visual_from` | Retained child node | Positional `target: Handle` + 1 or more `PseudoState` channels (e.g., `.hover`, `.open`); explicitly subscribes to target node pseudo-states in the same component. |
 | `@theme` | Any retained node | `apply: ThemeExpr` (`ThemeRef`, `TokenDecl`, non-`Secret`/non-`container.*` `? :` / `match`, or `[ThemeExpr?]` list [left-to-right last wins]); `0 B/node` indirection via `ThemeScopePool(u16)` + `LexicalScopeFrame`; `O(1)` `PAINT` switch + monotonic sticky `SUBTREE_USES_THEME_GEOM` `0 B` cursor DFS for `LAYOUT`/`METRICS`; captures `8 B` `theme_baseline` after host resolves own typography. |
@@ -1706,7 +1707,31 @@ pub struct NodeTypographySlots {
 | `@deprecated` | All contract declarations (including `Out`/`Computed`/`SkinParam`) and `PartSpec`/`ExportPartFwd` (supports `[ NL ]`) | Required `note: S`; optional `since: S`, `replace_with: S`. |
 | `@story` | Catalog preview entry documents only | Positional `id: S`; stripped from release builds and `fret-bindgen` closure. |
 
-*(Top-level `@mod override` is a top-level declaration header, not a node suffix directive; `skin` and `@mod override` permit only `@transition`, `Emit`-free `@animation`, and authorized `@material`—all others emit `E505`.)*
+*(Top-level `@mod override` is a declaration header. `skin` and `@mod override` permit only `@transition`, `Emit`-free `@animation`, and authorized `@material`. Other directives emit `E505`.)*
+
+#### Anchored placement options
+
+- `placement` sets the preferred logical side and alignment. `collision` accepts
+  `.none`, `.flip`, `.shift`, or `.flip_shift`. `fallback` overrides the flip
+  strategy with `.none`, `.flip` (opposite side only), or `.best_fit` (all sides).
+  `limit_shift: Bool` limits an enabled shift so the popup stays attached to the reference.
+- `gap: Length` moves the popup outward along the resolved side.
+  `cross_offset: Length` moves it toward the end of that side, with inline
+  offsets following RTL. `margin: Length` insets the collision boundary and
+  clamps negative values to zero.
+- `size` accepts `.intrinsic`, `.match_anchor_width`, `.min_anchor_width`,
+  `.fit_main`, `.fit_cross`, or `.fit_available` (both fit axes). Use a list
+  such as `[.match_anchor_width, .fit_main]` to combine distinct flags. The two
+  anchor width modes are mutually exclusive, and `.intrinsic` stands alone.
+  Matching a known anchor width can use one measurement. Minimum width and
+  available-space caps may remeasure once after resolving placement.
+- `hide_when_clipped` accepts `.keep`, `.report`, `.suspend`, or `.retire`.
+  `.report` exposes clipping in placement status, `.suspend` preserves the
+  opening while hiding it, and `.retire` closes it. A declarative portal
+  defaults to `.suspend`. A controller-owned portal inherits its controller's
+  presentation policy for omitted fields.
+- 3D world projection accepts `behind: .hide | .clamp` (default `.hide`) and
+  `offscreen: .visible | .hide | .clamp_rect | .clamp_ellipse` (default `.visible`).
 
 ### Appendix B: Standard Prelude Bounded `O(1)` Zero-Panic Pure Functions (Full Two-Level `Secret` Compliance)
 

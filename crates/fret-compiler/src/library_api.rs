@@ -1,0 +1,667 @@
+//! Source compatibility of the public facades of a compiled Fret library.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{CompilerDiagnostic, ResolvedLintConfig, SlotCardinality, SlotContract};
+
+/// A checked library's public source API, indexed by manifest export path and visible name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryApiSnapshot {
+    /// Importable package name.
+    pub package: String,
+    /// Public facade paths and their symbols, including re-exported aliases.
+    pub exports: BTreeMap<String, BTreeMap<String, LibrarySymbol>>,
+    /// Public bindings of modules reached through exported namespaces.
+    pub namespaces: BTreeMap<String, BTreeMap<String, LibrarySymbol>>,
+    /// Nominal declarations reachable from public signatures, including private definitions.
+    pub nominal_types: BTreeMap<String, LibrarySymbol>,
+}
+
+impl LibraryApiSnapshot {
+    /// Reads a JSON baseline and rejects duplicate keys at every depth.
+    pub fn from_json(source: &str) -> Result<Self, String> {
+        crate::json::parse(source)
+            .and_then(Self::deserialize)
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// Source signature behind a visible export name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LibrarySymbol {
+    /// An exported namespace, with public bindings stored in the snapshot's module table.
+    Namespace {
+        /// Package and package-relative module identity.
+        module: String,
+    },
+    /// Component invocation, slot fill, and part override contract.
+    Component {
+        /// Number of generic type arguments.
+        type_parameters: usize,
+        /// Named component inputs and write channels.
+        parameters: BTreeMap<String, LibraryParameter>,
+        /// Read-only `out` ports and their resolved types.
+        outputs: BTreeMap<String, String>,
+        /// Event names and ordered payloads.
+        events: BTreeMap<String, Vec<EventField>>,
+        /// Effective fills indexed by slot name.
+        slots: BTreeMap<String, SlotContract>,
+        /// Exported parts and their effective capability grants.
+        parts: BTreeMap<String, u8>,
+        /// Capability grant accepted through `...root`, if present.
+        root_capability_mask: Option<u8>,
+        /// Whether this component supplies exactly one flow root.
+        single_flow_root: bool,
+        /// Native node tag receiving forwarded root properties.
+        forwarded_root_tag: Option<String>,
+    },
+    /// A pure function's positional call signature.
+    Function {
+        /// Number of generic type arguments.
+        type_parameters: usize,
+        /// Inputs in declaration order.
+        parameters: Vec<NamedLibraryParameter>,
+        /// Resolved return type.
+        returns: String,
+    },
+    /// An exported constant's value type.
+    Constant {
+        /// Checked type, including any source-level constraint.
+        ty: String,
+    },
+    /// A context's type and default.
+    Context {
+        /// Type and default used by context consumers.
+        value: LibraryParameter,
+    },
+    /// Fields that consumers may construct and read.
+    Struct {
+        /// Number of generic type arguments.
+        type_parameters: usize,
+        /// Field types and default availability.
+        fields: BTreeMap<String, LibraryParameter>,
+    },
+    /// Variants and optional payload types.
+    Enum {
+        /// Number of generic type arguments.
+        type_parameters: usize,
+        /// Named variants and their resolved payload types.
+        variants: BTreeMap<String, Option<String>>,
+    },
+    /// Named, typed token paths.
+    Tokens {
+        /// Token paths and their resolved types.
+        fields: BTreeMap<String, String>,
+    },
+    /// The token schema on which the theme can be applied.
+    Theme {
+        /// Package-qualified token schema name.
+        schema: String,
+    },
+    /// The named inputs of a skin.
+    Skin {
+        /// Skin inputs in positional call order.
+        parameters: Vec<NamedLibraryParameter>,
+    },
+    /// A resolved exported type alias.
+    TypeAlias {
+        /// Number of generic type arguments.
+        type_parameters: usize,
+        /// Resolved aliased type.
+        ty: String,
+    },
+    /// Presence and declaration kind of other public symbols.
+    Other {
+        /// Compiler declaration kind.
+        declaration: String,
+    },
+}
+
+/// A library input that can be supplied by position.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedLibraryParameter {
+    /// Name at the declaration site.
+    pub name: String,
+    /// Checked input contract.
+    #[serde(flatten)]
+    pub parameter: LibraryParameter,
+}
+
+/// A typed input to a component or skin, or a struct field initializer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryParameter {
+    /// Resolved type label.
+    #[serde(rename = "type")]
+    pub ty: String,
+    /// Accepted binding direction.
+    pub direction: ParameterDirection,
+    /// Whether the declaration supplies a default.
+    pub has_default: bool,
+    /// Fingerprint of the default expression with trivia removed, where its type is public.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_fingerprint: Option<String>,
+}
+
+/// Read/write channel supported at a component invocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParameterDirection {
+    /// A read binding or a value.
+    In,
+    /// An optional write channel.
+    Inout,
+    /// A required write channel.
+    RequiredInout,
+}
+
+impl LibraryParameter {
+    fn required(&self) -> bool {
+        match self.direction {
+            ParameterDirection::In => !self.has_default,
+            ParameterDirection::Inout => false,
+            ParameterDirection::RequiredInout => true,
+        }
+    }
+}
+
+/// A typed event payload element in declaration order. `None` denotes a positional payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventField {
+    /// Field label for named payloads.
+    pub name: Option<String>,
+    /// Resolved payload element type.
+    #[serde(rename = "type")]
+    pub ty: String,
+}
+
+/// Reports source compatibility changes using the candidate package's resolved lint levels.
+pub fn diff_library_api(
+    old: &LibraryApiSnapshot,
+    new: &LibraryApiSnapshot,
+    lints: &ResolvedLintConfig,
+    manifest_path: &str,
+) -> Vec<CompilerDiagnostic> {
+    let mut diff = Diff {
+        lints,
+        manifest_path,
+        diagnostics: Vec::new(),
+        old_namespaces: &old.namespaces,
+        new_namespaces: &new.namespaces,
+        compared_namespaces: BTreeSet::new(),
+    };
+    if old.package != new.package {
+        diff.emit(
+            "library_breaking_export",
+            format!("package `{}` was renamed to `{}`", old.package, new.package),
+        );
+    }
+    for (path, symbols) in &old.exports {
+        let Some(current) = new.exports.get(path) else {
+            diff.emit(
+                "library_breaking_export",
+                format!("public export path `{path}` was removed"),
+            );
+            continue;
+        };
+        diff.exports(&format!("`{path}` export"), symbols, current);
+    }
+    for (identity, previous) in &old.nominal_types {
+        if let Some(current) = new.nominal_types.get(identity) {
+            diff.symbol(&format!("reachable type `{identity}`"), previous, current);
+        }
+    }
+    diff.diagnostics
+}
+
+struct Diff<'a> {
+    lints: &'a ResolvedLintConfig,
+    manifest_path: &'a str,
+    diagnostics: Vec<CompilerDiagnostic>,
+    old_namespaces: &'a BTreeMap<String, BTreeMap<String, LibrarySymbol>>,
+    new_namespaces: &'a BTreeMap<String, BTreeMap<String, LibrarySymbol>>,
+    compared_namespaces: BTreeSet<(String, String)>,
+}
+
+impl Diff<'_> {
+    fn emit(&mut self, rule: &str, message: String) {
+        self.diagnostics.extend(CompilerDiagnostic::from_lint(
+            self.lints,
+            rule,
+            self.manifest_path,
+            None,
+            message,
+        ));
+    }
+
+    fn exports(
+        &mut self,
+        scope: &str,
+        old: &BTreeMap<String, LibrarySymbol>,
+        new: &BTreeMap<String, LibrarySymbol>,
+    ) {
+        for (name, previous) in old {
+            let subject = format!("{scope} `{name}`");
+            if let Some(current) = new.get(name) {
+                self.symbol(&subject, previous, current);
+            } else {
+                self.emit(
+                    "library_breaking_export",
+                    format!("{subject} was removed or renamed"),
+                );
+            }
+        }
+    }
+
+    fn symbol(&mut self, subject: &str, old: &LibrarySymbol, new: &LibrarySymbol) {
+        use LibrarySymbol::*;
+        match (old, new) {
+            (Namespace { module: old }, Namespace { module: new }) => {
+                if self.compared_namespaces.insert((old.clone(), new.clone()))
+                    && let (Some(old), Some(new)) =
+                        (self.old_namespaces.get(old), self.new_namespaces.get(new))
+                {
+                    self.exports(&format!("{subject} namespace member"), old, new);
+                }
+            }
+            (
+                Component {
+                    type_parameters,
+                    parameters,
+                    outputs,
+                    events,
+                    slots,
+                    parts,
+                    root_capability_mask,
+                    single_flow_root,
+                    forwarded_root_tag,
+                },
+                Component {
+                    type_parameters: arity,
+                    parameters: inputs,
+                    outputs: results,
+                    events: emissions,
+                    slots: fills,
+                    parts: overrides,
+                    root_capability_mask: root_props,
+                    single_flow_root: current_single_root,
+                    forwarded_root_tag: current_root_tag,
+                },
+            ) => {
+                self.type_arity(subject, *type_parameters, *arity);
+                self.parameters(
+                    subject,
+                    "parameter",
+                    parameters,
+                    inputs,
+                    "library_breaking_signature",
+                );
+                self.members(
+                    subject,
+                    "output",
+                    outputs,
+                    results,
+                    "library_breaking_signature",
+                );
+                self.members(
+                    subject,
+                    "event",
+                    events,
+                    emissions,
+                    "library_breaking_signature",
+                );
+                self.slots(subject, slots, fills);
+                if *single_flow_root && !current_single_root {
+                    self.emit(
+                        "library_breaking_signature",
+                        format!("{subject} no longer supplies exactly one flow root"),
+                    );
+                }
+                if root_capability_mask.is_some() && forwarded_root_tag != current_root_tag {
+                    self.emit(
+                        "library_breaking_signature",
+                        format!("{subject} changed the node receiving forwarded root properties"),
+                    );
+                }
+                for (name, &caps) in parts {
+                    let message = match overrides.get(name) {
+                        None => format!("{subject} removed export part `{name}`"),
+                        Some(current) if caps & !current != 0 => {
+                            format!("{subject} narrowed capabilities for export part `{name}`")
+                        }
+                        Some(_) => continue,
+                    };
+                    self.emit("library_breaking_part", message);
+                }
+                if let Some(old) = root_capability_mask
+                    && root_props.is_none_or(|new| old & !new != 0)
+                {
+                    self.emit(
+                        "library_breaking_part",
+                        format!("{subject} narrowed its root props capability grant"),
+                    );
+                }
+            }
+            (
+                Struct {
+                    type_parameters,
+                    fields,
+                },
+                Struct {
+                    type_parameters: arity,
+                    fields: current,
+                },
+            ) => {
+                self.type_arity(subject, *type_parameters, *arity);
+                self.parameters(
+                    subject,
+                    "struct field",
+                    fields,
+                    current,
+                    "library_breaking_type",
+                );
+            }
+            (
+                Enum {
+                    type_parameters,
+                    variants,
+                },
+                Enum {
+                    type_parameters: arity,
+                    variants: current,
+                },
+            ) => {
+                self.type_arity(subject, *type_parameters, *arity);
+                self.members(
+                    subject,
+                    "enum variant",
+                    variants,
+                    current,
+                    "library_breaking_type",
+                );
+            }
+            (Tokens { fields }, Tokens { fields: current }) => {
+                self.members(subject, "token", fields, current, "library_breaking_type");
+            }
+            (
+                Skin { parameters },
+                Skin {
+                    parameters: current,
+                },
+            ) => {
+                self.ordered_parameters(subject, "skin parameter", parameters, current);
+            }
+            (
+                Function {
+                    type_parameters,
+                    parameters,
+                    returns,
+                },
+                Function {
+                    type_parameters: arity,
+                    parameters: current,
+                    returns: result,
+                },
+            ) => {
+                self.type_arity(subject, *type_parameters, *arity);
+                self.ordered_parameters(subject, "function parameter", parameters, current);
+                if returns != result {
+                    self.emit(
+                        "library_breaking_signature",
+                        format!("{subject} changed its return type"),
+                    );
+                }
+            }
+            (Context { value: old }, Context { value: new }) => {
+                self.parameter(
+                    subject,
+                    "context type",
+                    old,
+                    new,
+                    "library_breaking_signature",
+                    false,
+                );
+            }
+            _ if old == new => {}
+            _ => self.emit(
+                "library_breaking_type",
+                format!("{subject} changed its declaration kind or type"),
+            ),
+        }
+    }
+
+    fn type_arity(&mut self, subject: &str, old: usize, new: usize) {
+        if old != new {
+            self.emit(
+                "library_breaking_type",
+                format!("{subject} changed its type parameter count from {old} to {new}"),
+            );
+        }
+    }
+
+    fn members<T: PartialEq>(
+        &mut self,
+        subject: &str,
+        kind: &str,
+        old: &BTreeMap<String, T>,
+        new: &BTreeMap<String, T>,
+        rule: &str,
+    ) {
+        for (name, previous) in old {
+            let change = match new.get(name) {
+                None => "removed",
+                Some(current) if previous != current => "changed the type of",
+                Some(_) => continue,
+            };
+            self.emit(rule, format!("{subject} {change} {kind} `{name}`"));
+        }
+    }
+
+    fn parameters(
+        &mut self,
+        subject: &str,
+        kind: &str,
+        old: &BTreeMap<String, LibraryParameter>,
+        new: &BTreeMap<String, LibraryParameter>,
+        rule: &str,
+    ) {
+        for (name, previous) in old {
+            let parameter = format!("{kind} `{name}`");
+            if let Some(current) = new.get(name) {
+                self.parameter(
+                    subject,
+                    &parameter,
+                    previous,
+                    current,
+                    rule,
+                    kind == "parameter",
+                );
+            } else {
+                self.emit(
+                    rule,
+                    format!("{subject} {parameter} was removed or renamed"),
+                );
+            }
+        }
+        for (name, current) in new {
+            if current.required() && !old.contains_key(name) {
+                self.emit(rule, format!("{subject} added required {kind} `{name}`"));
+            }
+        }
+    }
+
+    fn parameter(
+        &mut self,
+        subject: &str,
+        parameter: &str,
+        old: &LibraryParameter,
+        new: &LibraryParameter,
+        rule: &str,
+        allow_widening: bool,
+    ) {
+        use ParameterDirection::*;
+
+        let widened = allow_widening
+            && old.direction == In
+            && new.direction == In
+            && !old.ty.ends_with('?')
+            && new.ty.strip_suffix('?') == Some(&old.ty);
+        let change = if old.ty != new.ty && !widened {
+            "changed type"
+        } else if matches!(
+            (old.direction, new.direction),
+            (Inout | RequiredInout, In) | (In | Inout, RequiredInout)
+        ) {
+            "narrowed its accepted bindings"
+        } else if old.has_default && !new.has_default {
+            "lost its default"
+        } else if old.has_default
+            && new.has_default
+            && old.default_fingerprint != new.default_fingerprint
+        {
+            self.emit(
+                "library_default_changed",
+                format!("{subject} {parameter} changed its default"),
+            );
+            return;
+        } else {
+            return;
+        };
+        self.emit(rule, format!("{subject} {parameter} {change}"));
+    }
+
+    fn ordered_parameters(
+        &mut self,
+        subject: &str,
+        kind: &str,
+        old: &[NamedLibraryParameter],
+        new: &[NamedLibraryParameter],
+    ) {
+        let rule = "library_breaking_signature";
+        if old.iter().zip(new).any(|(old, new)| old.name != new.name) {
+            self.emit(rule, format!("{subject} changed {kind} names or order"));
+        }
+        for (old, new) in old.iter().zip(new) {
+            if old.name == new.name {
+                self.parameter(
+                    subject,
+                    &format!("{kind} `{}`", old.name),
+                    &old.parameter,
+                    &new.parameter,
+                    rule,
+                    true,
+                );
+            }
+        }
+        for removed in old.iter().skip(new.len()) {
+            self.emit(rule, format!("{subject} removed {kind} `{}`", removed.name));
+        }
+        for added in new
+            .iter()
+            .skip(old.len())
+            .filter(|input| input.parameter.required())
+        {
+            self.emit(
+                rule,
+                format!("{subject} added required {kind} `{}`", added.name),
+            );
+        }
+    }
+
+    fn slots(
+        &mut self,
+        subject: &str,
+        old: &BTreeMap<String, SlotContract>,
+        new: &BTreeMap<String, SlotContract>,
+    ) {
+        let rule = "library_breaking_slot";
+        for (name, previous) in old {
+            let slot = format!("{subject} slot `{name}`");
+            let Some(current) = new.get(name) else {
+                self.emit(rule, format!("{slot} was removed"));
+                continue;
+            };
+            for (tightened, message) in [
+                (
+                    previous.has_fallback && !current.has_fallback,
+                    "lost its fallback",
+                ),
+                (
+                    !previous.required && current.required,
+                    "now requires a fill",
+                ),
+                (
+                    previous.cardinality == SlotCardinality::Any
+                        && current.cardinality == SlotCardinality::ExactOne,
+                    "now requires exactly one fill root",
+                ),
+                (previous.anchored && !current.anchored, "lost its anchor"),
+                (
+                    !previous.repeatable && current.repeatable,
+                    "can now repeat a fill",
+                ),
+                (
+                    current.capability_mask & !previous.capability_mask != 0,
+                    "requires more capabilities from the fill root",
+                ),
+                (
+                    !previous.parts.is_subset(&current.parts),
+                    "lost a part attachment",
+                ),
+                (
+                    !current.parts.is_subset(&previous.parts),
+                    "requires a new part attachment",
+                ),
+            ] {
+                if tightened {
+                    self.emit(rule, format!("{slot} {message}"));
+                }
+            }
+            let old_fields: BTreeMap<_, _> = previous
+                .fields
+                .iter()
+                .map(|field| (&field.name, &field.ty))
+                .collect();
+            let new_fields: BTreeMap<_, _> = current
+                .fields
+                .iter()
+                .map(|field| (&field.name, &field.ty))
+                .collect();
+            for (&name, &ty) in &old_fields {
+                let change = match new_fields.get(name) {
+                    None => "was removed or renamed",
+                    Some(&current) if ty != current => "changed type",
+                    Some(_) => continue,
+                };
+                self.emit(rule, format!("{slot} field `{name}` {change}"));
+            }
+            let before: Vec<_> = previous
+                .fields
+                .iter()
+                .filter(|field| new_fields.get(&field.name) == Some(&&field.ty))
+                .collect();
+            let after: Vec<_> = current
+                .fields
+                .iter()
+                .filter(|field| old_fields.get(&field.name) == Some(&&field.ty))
+                .collect();
+            if before != after {
+                let same_types = before
+                    .iter()
+                    .map(|field| &field.ty)
+                    .eq(after.iter().map(|field| &field.ty));
+                self.emit(
+                    if same_types { "library_slot_field_reordered" } else { rule },
+                    format!("{slot} reordered existing fields; use named fill binders to keep field identity"),
+                );
+            }
+        }
+        for (name, current) in new {
+            if current.required && !old.contains_key(name) {
+                self.emit(rule, format!("{subject} added required slot `{name}`"));
+            }
+        }
+    }
+}

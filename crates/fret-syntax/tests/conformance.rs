@@ -35,6 +35,48 @@ fn expect_code(parsed: &Parse, code: D) -> &Diagnostic {
 }
 
 #[test]
+fn anchor_to_retains_all_placement_options_as_named_arguments() {
+    let parsed = ok(
+        parse,
+        r#"@fret(1)
+export component Main() {
+    col &root {
+        frame &target
+        frame @portal(to: &root) @anchor_to(&target, gap: 4dp, cross_offset: -2dp, margin: 8dp,
+            size: [.match_anchor_width, .fit_main], fallback: .best_fit, limit_shift: true,
+            hide_when_clipped: .report)
+    }
+}
+"#,
+    );
+    let directive = parsed
+        .root()
+        .descendants()
+        .filter_map(ast::DirectiveAttachment::cast)
+        .find(|directive| directive.builtin() == Some(BuiltinDirective::AnchorTo))
+        .unwrap();
+    let keys = directive
+        .payload()
+        .unwrap()
+        .arguments()
+        .filter_map(|arg| arg.key()?.identifier())
+        .map(|token| token.text().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        keys,
+        [
+            "gap",
+            "cross_offset",
+            "margin",
+            "size",
+            "fallback",
+            "limit_shift",
+            "hide_when_clipped"
+        ]
+    );
+}
+
+#[test]
 fn lexical_identifiers_use_the_closed_reserved_set() {
     let structural = [
         "let",

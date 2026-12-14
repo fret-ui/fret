@@ -15,6 +15,7 @@ mod official_l10n;
 mod patch_mcp;
 mod preview_metrics;
 // The CLI test target already links the compiler adapter, bindgen, and BaseRuntime.
+mod api_check;
 #[path = "../../../fret-bindgen/tests/suite/readme.rs"]
 pub mod readme_quick_taste;
 mod semver_check;

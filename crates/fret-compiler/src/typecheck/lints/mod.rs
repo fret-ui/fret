@@ -2,6 +2,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod control_projection;
+mod craft;
 pub(in crate::typecheck) mod events;
 mod frame_control;
 mod length_tokens;
@@ -1194,7 +1195,7 @@ impl Lints<'_, '_> {
         }
         let target = interaction(source, node, callee.is_some(), layout.location);
         let interactive = target.owner || pointer_handler(node);
-        self.text_layout(node, &tag, interactive);
+        self.text_layout(node, &tag, interactive, parent.map(|parent| parent.node));
         layout.visual = self.visual_rules(
             node,
             &tag,
@@ -1316,6 +1317,7 @@ pub(super) fn check_source_lints(
         };
         for item in linked.ast.items() {
             if let Some(component) = ast::Component::cast(item.syntax().clone()) {
+                lints.semantic_props(&component);
                 let mut component_has_open_dismiss = component.parameters().is_some_and(|params| {
                     params.parameters().any(|param| {
                         matches!(
@@ -1417,6 +1419,7 @@ pub(super) fn check_source_lints(
                 }
             }
             for node in item.syntax().descendants() {
+                lints.craft(&node);
                 match node.kind() {
                     K::Node => {
                         if let Some(node) = ast::Node::cast(node) {

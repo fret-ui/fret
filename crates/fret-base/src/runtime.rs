@@ -984,6 +984,7 @@ impl BaseRuntime {
         instance: InstanceId,
     ) {
         self.retire_seat_scopes(tree, instance);
+        self.floating.clear_placement(instance);
         let mut removed = SmallVec::new();
         self.retire_mounted_controls(tree, store, instance, &mut removed);
         self.publish_parts(removed, SmallVec::new());
@@ -1201,6 +1202,30 @@ impl BaseRuntime {
         mount: ControlMount<'_>,
         delta: &MountDelta,
     ) {
+        let bundle = match mount {
+            ControlMount::Source(source) => source.mounted_bundle(),
+            ControlMount::Bundle(bundle) => Some(bundle),
+        };
+        let instance = mount.root_instance();
+        if let Some(bundle) = bundle {
+            for &node in &delta.removed {
+                self.floating.set_placement(instance, node, None);
+            }
+            for &node in delta
+                .spawned
+                .iter()
+                .chain(&delta.parts_changed)
+                .chain(&delta.props_changed)
+            {
+                self.floating.set_placement(
+                    instance,
+                    node,
+                    bundle.controlled_portal_placement(node),
+                );
+            }
+        } else if mount.root() == NodeId::default() {
+            self.floating.clear_placement(instance);
+        }
         let mut candidates: SmallVec<[_; 8]> = delta
             .spawned
             .iter()
@@ -1213,7 +1238,6 @@ impl BaseRuntime {
         let mut parts_dirty = FxHashSet::default();
         let mut removed = SmallVec::<[PartBinding; 8]>::new();
         let mut added = SmallVec::<[PartBinding; 8]>::new();
-        let instance = mount.root_instance();
         self.sync_seat_scopes(tree, store, mount, delta);
         let source = match mount {
             ControlMount::Source(source) => Some(source),

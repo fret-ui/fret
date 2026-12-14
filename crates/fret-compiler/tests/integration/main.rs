@@ -6,6 +6,7 @@ mod fill_subset;
 mod format;
 mod foundation;
 mod i18n;
+mod library_api;
 mod materials;
 mod schema_contract;
 mod secret;

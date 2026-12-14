@@ -1,0 +1,62 @@
+@fret(1)
+extern popup_open: Bool
+
+export component Main() {
+    stack &panel(w: 200dp, h: 150dp) @portal_host(space: .local, clip: .surface, modal: .local) {
+        frame &middle(w: 40dp, h: 30dp, anchor: .top_start, offset_x: 80dp, offset_y: 60dp)
+        frame &edge(w: 10dp, h: 10dp, anchor: .top_start, offset_x: 185dp, offset_y: 125dp)
+        frame &offset(w: 20dp, h: 10dp)
+            @portal(to: &panel)
+            @anchor_to(&middle, placement: .bottom_start, gap: 5dp, cross_offset: 3dp)
+        frame &matched(w: 20dp, h: 10dp)
+            @portal(to: &panel)
+            @anchor_to(&middle, size: .match_anchor_width)
+        frame &minimum(w: 20dp, h: 10dp)
+            @portal(to: &panel)
+            @anchor_to(&middle, size: .min_anchor_width)
+        frame &intrinsic(w: 20dp, h: 10dp) @portal(to: &panel) @anchor_to(&middle, size: .intrinsic)
+        frame &main(w: 30dp, h: 100dp) @portal(to: &panel) @anchor_to(&edge, size: .fit_main)
+        frame &cross(w: 250dp, h: 10dp)
+            @portal(to: &panel)
+            @anchor_to(&edge, collision: .shift, size: .fit_cross)
+        frame &both(w: 250dp, h: 100dp)
+            @portal(to: &panel)
+            @anchor_to(&edge, collision: .shift, size: .fit_available)
+        frame &combined(w: 25dp, h: 100dp)
+            @portal(to: &panel)
+            @anchor_to(&edge, size: [.match_anchor_width, .fit_main])
+        frame &opposite(w: 30dp, h: 30dp) @portal(to: &panel) @anchor_to(&edge, fallback: .flip)
+        frame &best(w: 30dp, h: 100dp) @portal(to: &panel) @anchor_to(&middle, fallback: .best_fit)
+        frame &unflipped(w: 30dp, h: 30dp)
+            @portal(to: &panel)
+            @anchor_to(&edge, collision: .flip, fallback: .none)
+        frame &shifted(w: 30dp, h: 10dp)
+            @portal(to: &panel)
+            @anchor_to(&edge, collision: .shift, margin: 40dp, limit_shift: false)
+        frame &tethered(w: 30dp, h: 10dp)
+            @portal(to: &panel)
+            @anchor_to(&edge, collision: .shift, margin: 40dp, limit_shift: true)
+        stack(
+            w: 25dp,
+            h: 20dp,
+            anchor: .top_start,
+            offset_x: 30dp,
+            offset_y: 40dp,
+            overflow: .clip,
+        ) {
+            frame &reference(w: 10dp, h: 10dp, anchor: .top_start)
+        }
+        frame &kept(w: 10dp, h: 10dp)
+            @portal(to: &panel)
+            @anchor_to(&reference, hide_when_clipped: .keep)
+        frame &reported(w: 10dp, h: 10dp)
+            @portal(to: &panel)
+            @anchor_to(&reference, hide_when_clipped: .report)
+        frame &suspended(w: 10dp, h: 10dp)
+            @portal(to: &panel)
+            @anchor_to(&reference, hide_when_clipped: .suspend)
+        frame &retired(w: 10dp, h: 10dp, open: popup_open)
+            @portal(to: &panel)
+            @anchor_to(&reference, hide_when_clipped: .retire)
+    }
+}

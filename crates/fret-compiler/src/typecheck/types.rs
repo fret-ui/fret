@@ -141,6 +141,66 @@ impl InferencePattern {
     }
 }
 
+// NonPercentLength shares the binary Length type. Preserve its source-level
+// constraint through alias substitution before the ROM representation erases it.
+pub(super) fn non_percent_length(
+    program: &LinkedProgram,
+    module: usize,
+    ty: ast::TypeExpr,
+) -> bool {
+    fn resolve(
+        program: &LinkedProgram,
+        module: usize,
+        ty: ast::TypeExpr,
+        subst: &BTreeMap<String, bool>,
+        remaining: &mut usize,
+    ) -> Option<bool> {
+        *remaining = remaining.checked_sub(1)?;
+        if let Some(inner) = ty.grouping().and_then(|group| group.inner()) {
+            return resolve(program, module, inner, subst, remaining);
+        }
+        let Some(name) = ty.name().as_ref().map(name) else {
+            return Some(false);
+        };
+        let args = ty.arguments();
+        if args.is_none() {
+            if let Some(&constraint) = subst.get(&name) {
+                return Some(constraint);
+            }
+            if name == "NonPercentLength" {
+                return Some(true);
+            }
+        }
+        let Some(symbol) = program.resolve(module, &name) else {
+            return Some(false);
+        };
+        let Some(alias) = ast::TypeAlias::cast(symbol.node.clone()) else {
+            return Some(false);
+        };
+        let params = alias.type_params();
+        let bindings = params
+            .iter()
+            .flat_map(ast::TypeParams::names)
+            .zip(args.iter().flat_map(ast::TypeArgs::types))
+            .map(|(param, arg)| {
+                Some((
+                    param.text().to_owned(),
+                    resolve(program, module, arg, subst, remaining)?,
+                ))
+            })
+            .collect::<Option<_>>()?;
+        resolve(
+            program,
+            symbol.module,
+            alias.type_expr()?,
+            &bindings,
+            remaining,
+        )
+    }
+
+    resolve(program, module, ty, &BTreeMap::new(), &mut 128).unwrap_or(false)
+}
+
 impl Pattern {
     fn parse(
         program: &LinkedProgram,
@@ -291,7 +351,7 @@ impl Pattern {
 
 #[derive(Debug, Default)]
 pub(crate) struct Types {
-    schema_parameters: BTreeSet<Ty>,
+    schema_parameters: BTreeMap<Ty, usize>,
     entries: Vec<Nominal>,
     interned: BTreeMap<TypeKey, Ty>,
     aliases: BTreeMap<TypeKey, Ty>,
@@ -303,6 +363,85 @@ impl Types {
         let mut label = String::new();
         self.write_type_label(ty, &mut label, 0, false);
         label
+    }
+
+    pub(super) fn api_type_label(
+        &self,
+        program: &LinkedProgram,
+        ty: Ty,
+        declarations: &mut BTreeSet<(usize, u32)>,
+    ) -> String {
+        let mut label = String::new();
+        self.write_api_type(program, ty, declarations, &mut label, 0);
+        label
+    }
+
+    fn write_api_type(
+        &self,
+        program: &LinkedProgram,
+        ty: Ty,
+        declarations: &mut BTreeSet<(usize, u32)>,
+        label: &mut String,
+        depth: usize,
+    ) {
+        use std::fmt::Write as _;
+
+        if depth >= 128 || label.len() >= 4096 {
+            label.push_str("...");
+            return;
+        }
+        if let Some(position) = self.schema_parameters.get(&base(ty)) {
+            let _ = write!(label, "#{position}");
+        } else if let Some(nominal) = self.get(ty) {
+            let (prefix, suffix, arguments) = if let Some(origin) = nominal.origin {
+                declarations.insert(origin);
+                if let Some((package, path)) = program.module_identity(origin.0) {
+                    let name = nominal.name.rsplit("::").next().unwrap_or(&nominal.name);
+                    let _ = write!(label, "{package}/{path}::{name}");
+                }
+                ("<", ">", true)
+            } else if nominal.adapter {
+                label.push_str("VirtualAdapter<");
+                if let Some(item) = self.list_elem(ty) {
+                    self.write_api_type(program, item, declarations, label, depth + 1);
+                }
+                label.push('>');
+                ("", "", true)
+            } else {
+                match nominal.kind {
+                    NominalTypeKind::List => ("List<", ">", false),
+                    NominalTypeKind::SecretWrap => ("Secret<", ">", false),
+                    NominalTypeKind::Tuple => ("(", ")", false),
+                    _ => ("{", "}", false),
+                }
+            };
+            if !arguments || !nominal.arguments.is_empty() {
+                label.push_str(prefix);
+                let mut first = true;
+                for (name, ty) in nominal.arguments.iter().map(|&ty| ("", ty)).chain(
+                    nominal
+                        .members
+                        .iter()
+                        .filter_map(|(name, ty)| (!arguments).then_some((name.as_str(), *ty))),
+                ) {
+                    if !first {
+                        label.push_str(", ");
+                    }
+                    first = false;
+                    if !name.is_empty() {
+                        label.push_str(name);
+                        label.push_str(": ");
+                    }
+                    self.write_api_type(program, ty, declarations, label, depth + 1);
+                }
+                label.push_str(suffix);
+            }
+        } else {
+            self.write_type_label(base(ty), label, depth, false);
+        }
+        if optional(ty) {
+            label.push('?');
+        }
     }
 
     pub(super) fn wire_type_label(&self, ty: Ty) -> String {
@@ -462,6 +601,7 @@ impl Types {
         module: usize,
         start: u32,
         name: &str,
+        position: usize,
     ) -> Result<Ty, TypeError> {
         let ty = self.intern(
             TypeKey::SchemaParameter(module, start, name.to_owned()),
@@ -475,7 +615,7 @@ impl Types {
                 arguments: Vec::new(),
             },
         )?;
-        self.schema_parameters.insert(ty);
+        self.schema_parameters.insert(ty, position);
         Ok(ty)
     }
 
@@ -486,7 +626,7 @@ impl Types {
         let mut pending = vec![base(ty)];
         let mut visited = BTreeSet::new();
         while let Some(ty) = pending.pop() {
-            if self.schema_parameters.contains(&ty) {
+            if self.schema_parameters.contains_key(&ty) {
                 return true;
             }
             if visited.insert(ty)

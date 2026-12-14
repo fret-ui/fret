@@ -1,7 +1,7 @@
 # Team contracts for Fret packages
 
 Component, host, editor, and game teams use these contracts when they publish or
-consume a Fret package independently. Keep the previous release's ABI snapshot
+consume a Fret package independently. Keep the previous release's contract snapshot
 and a small set of consumer fixtures that run unchanged against the candidate.
 [Language specification](fret-language-spec.md) | [Package and binary ABI](fret-pkg-abi-spec.md)
 
@@ -23,6 +23,33 @@ flow-root `cardinality`, `anchored`, `repeatable`, and the effective `parts` and
 `capability_mask`. Removing an anchored slot's fallback can require consumers to
 provide a fill. A relay can inherit constraints from the destination slot.
 [Component craft standards](component-craft-standards.md)
+
+## Library source API acceptance
+
+Save the released library's public source snapshot with
+`fret api-check <lib> --write-baseline <path>`. Use
+`fret api-check <new> --baseline <path>` in CI, or compare two source trees with
+`fret api-check <old> <new>`. The command accepts package directories,
+`fret.toml`, and public facade files. Use `--emit-snapshot` to print the JSON
+snapshot or `--format human|compact|json` to select a diagnostic format.
+
+The check follows manifest export paths, re-export aliases, and nested public
+namespaces. It covers component bindings, outputs, events, flow roots, slot
+fields, fill constraints, part capabilities, function and context signatures,
+constant types, and exported types, tokens, themes, and skins. It also checks
+the struct and enum definitions reachable through public signatures.
+Removing a public name, default, or fallback and tightening a binding or fill
+contract fail by default. Adding a defaulted parameter, widening a read-only
+parameter to nullable, or adding a slot field for named fills is compatible.
+Changing a default or reordering same-type slot fields produces a warning
+because existing consumers can compile with different behavior.
+Keep an unchanged external consumer in release verification, especially when
+its fills use legacy positional binders or relay a complete payload.
+
+Use `fret api-check` for `role = "library"` and `fret semver-check` for the
+host and Mod compatibility contracts of a `role = "app"` package. The
+`api_compat` lint group configures source compatibility diagnostics.
+[Component craft standards](component-craft-standards.md#5-dogfooding-driven-dsl-lint--preview-oracle-candidate-ledger)
 
 ## Host entry and attachment acceptance
 

@@ -414,6 +414,64 @@ export component App() {
 }
 
 #[test]
+fn anchor_options_use_typed_lengths_flags_and_closed_keywords() {
+    let source = |options: &str| {
+        format!(
+            "export component App() {{ row &host @portal_host(space: .surface, clip: .surface, modal: .none) {{ frame &target; frame @portal(to: &host) @anchor_to(&target, {options}) }} }}"
+        )
+    };
+    let output = app(&source(
+        "gap: 5dp, cross_offset: -2dp, margin: 4px, size: [(.match_anchor_width), ((.fit_main))], fallback: .best_fit, limit_shift: true, hide_when_clipped: .report",
+    ));
+    let constants = constants(&output);
+    assert!(constants.contains(&length(LEN_TAG_DP, 5.0)));
+    assert!(constants.contains(&length(LEN_TAG_PX, 4.0)));
+    assert!(constants.contains(&(
+        TY_U64_ID,
+        schema::AnchorSizeKeyword::MatchAnchorWidth.flags()
+            | schema::AnchorSizeKeyword::FitMain.flags()
+    )));
+    for value in ["best_fit", "report"] {
+        assert!(constants.contains(&(TY_U64_ID, blake3_64(value.as_bytes()))));
+    }
+    for options in [
+        "gap: true",
+        "cross_offset: 5ms",
+        "margin: \"roomy\"",
+        "margin: { top: 4dp }",
+        "limit_shift: 3",
+        "size: .missing",
+        "size: [.intrinsic, .fit_main]",
+        "size: [.match_anchor_width, .min_anchor_width]",
+        "fallback: .shift",
+        "hide_when_clipped: .hide",
+    ] {
+        reject(&source(options), "E205", "");
+    }
+}
+
+#[test]
+fn accessibility_preferences_are_argumentless_skin_guards() {
+    app(r#"
+skin Contrast {
+    when .high_contrast { bg: #fff }
+    when .high_contrast && !.reduced_motion { opacity: 0.9 }
+}
+export component App() { frame(skin: Contrast) }
+"#);
+    reject(
+        "export component App() { state enabled: Bool = .high_contrast; frame(visible: enabled) }",
+        "E211",
+        "when",
+    );
+    reject(
+        "skin Contrast { when .reduced_motion(true) { opacity: 1.0 } }\nexport component App() { frame(skin: Contrast) }",
+        "E211",
+        "argumentless",
+    );
+}
+
+#[test]
 fn built_in_controllers_publish_typed_props_outputs_and_events() {
     app(r#"
 export component App() {

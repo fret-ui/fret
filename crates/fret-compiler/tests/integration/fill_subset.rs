@@ -123,6 +123,63 @@ fn full_positional_and_relay_binders_are_accepted() {
 }
 
 #[test]
+fn positional_fill_lint_follows_the_resolved_package_and_preserves_relay_arity() {
+    let rule = "positional_slot_fill_cross_package";
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text("library/fret.toml", "[package]\nname='fields'\nversion='1.0.0'\nrole='library'\n[exports]\n'.'='src/index.fret'\n");
+    fs.insert_text(
+        "library/src/index.fret",
+        "@fret(1)\nexport { Field as Control } from \"./field.fret\"\n",
+    );
+    fs.insert_text(
+        "library/src/field.fret",
+        format!("@fret(1)\nexport component Field() {{ row {{ slot editor({PAYLOAD}) }} }}\n"),
+    );
+    for (binders, level, expected, error) in [
+        ("(caption, _)", "warn", Some(Severity::Warning), false),
+        ("(caption, _)", "deny", Some(Severity::Error), true),
+        ("(caption, _)", "allow", None, false),
+        ("(label: caption)", "deny", None, false),
+        (
+            "(label: caption, count: _, relay: true)",
+            "deny",
+            None,
+            false,
+        ),
+        ("(label: caption, relay: true)", "deny", None, true),
+    ] {
+        fs.insert_text("client/fret.toml", format!("[package]\nname='client'\nversion='1.0.0'\nrole='app'\nentry='main.fret'\n[dependencies]\nfields={{path='../library'}}\n[lints]\n{rule}='{level}'\n"));
+        fs.insert_text("client/main.fret", format!("@fret(1)\nimport {{ Control }} from \"fields\"\nexport component Main() {{ Control() {{ fill editor{binders} {{ text(caption) }} }} }}\n"));
+        let output = compile_package(&fs, "client", None, &Default::default());
+        let listed = output.diagnostics.iter().find(|item| item.code == rule);
+        assert_eq!(
+            listed.map(|item| item.severity),
+            expected,
+            "{binders}: {:?}",
+            output.diagnostics
+        );
+        if let Some(item) = listed {
+            assert_eq!(item.path, "client/main.fret");
+            assert!(item.message.contains("label: local"));
+        }
+        assert_eq!(
+            output.fretb.is_none(),
+            error,
+            "{binders}: {:?}",
+            output.diagnostics
+        );
+        if binders == "(label: caption, relay: true)" {
+            assert!(output.diagnostics.iter().any(|item| item.code == "E410"));
+        }
+    }
+    let local = compile(
+        PAYLOAD,
+        "Field() { fill editor(caption, _) { text(caption) } }",
+    );
+    assert!(local.diagnostics.is_empty(), "{:?}", local.diagnostics);
+}
+
+#[test]
 fn zero_binding_preserves_required_fills_cardinality_and_part_capabilities() {
     for (call, code, message) in [
         ("Field()", "E410", "requires a fill"),

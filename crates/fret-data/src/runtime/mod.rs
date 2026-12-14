@@ -13,7 +13,7 @@ pub use bundle::{BundleError, EntryParameterError, FretBundle, ModArchive};
 pub use fret_core::behaviors::PortalSpec;
 pub(crate) use mount::ExternType;
 pub use mount::{
-    BundleAction, BundleEntryPort, BundleExtern, BundleMaterialBinding, BundleMountOptions,
-    ModMount, MountedBundle,
+    AnchorPlacementOverrides, BundleAction, BundleEntryPort, BundleExtern, BundleMaterialBinding,
+    BundleMountOptions, ModMount, MountedBundle,
 };
 pub(crate) use vm::is_portable_length;

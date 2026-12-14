@@ -5,18 +5,23 @@ use std::{collections::BTreeSet, sync::Arc};
 use fret_core::{
     NodeId, PseudoState, SeatStamp, UiTree,
     behaviors::{
-        BehindPolicy, CollisionPolicy, FloatingSpec, Layer, LayerKind, MeasurementPolicy,
-        OffscreenPolicy, OpenPresentation, OpeningId, PlacementPipeline, PlacementPolicy,
+        BehindPolicy, CollisionPolicy, FallbackStrategy, FloatingSpec, Layer, LayerKind,
+        MeasurementPolicy, OffscreenPolicy, OpenPresentation, OpeningId, PlacementAdjustments,
+        PlacementPipeline, PlacementPolicy, PlacementSide, PlacementSize, PlacementStep,
         PlacementTarget, PortalClip, PortalModal, PortalSpec, PresentationSource,
         PresentationUpdate, ReferenceVisibilityPolicy,
     },
-    layout::AnchorPlacement,
+    layout::{AnchorPlacement, ViewportMetrics},
 };
-use fret_loader::blake3_64;
+use fret_loader::{
+    blake3_64,
+    schema::{AnchorFallbackKeyword, AnchorVisibilityKeyword},
+};
+use smallvec::SmallVec;
 
 use super::{
     BundleError, DataStore, MountedBundle, mount_error, overlay, rom, sandbox_interaction_error,
-    tree_error,
+    style::PixelUnits, tree_error,
 };
 
 #[derive(Default)]
@@ -25,11 +30,123 @@ pub(super) enum PortalBinding {
     Parked,
     Closed,
     SeatRetired,
-    Controlled,
+    Controlled(Option<Box<AnchorPlacementOverrides>>),
     Open {
         opening: OpeningId,
         policy: Box<PortalSpec>,
     },
+}
+
+/// Authored placement fields that must be merged with a controller's layer defaults.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnchorPlacementOverrides {
+    gap: Option<f32>,
+    cross_offset: Option<f32>,
+    margin: Option<f32>,
+    size: Option<PlacementSize>,
+    fallback: Option<AnchorFallbackKeyword>,
+    limit_shift: Option<bool>,
+    collision: Option<CollisionPolicy>,
+    projection: (BehindPolicy, OffscreenPolicy),
+}
+
+impl AnchorPlacementOverrides {
+    /// Applies only the authored options, retaining the controller's other layer defaults.
+    pub fn apply(self, layer: &mut Layer, spec: &mut FloatingSpec) {
+        let Self {
+            gap,
+            cross_offset,
+            margin,
+            size,
+            fallback,
+            limit_shift,
+            collision,
+            projection: (behind, offscreen),
+        } = self;
+        let base = layer.placement.unwrap_or_default();
+        let mut steps = SmallVec::<[PlacementStep; 4]>::new();
+        if gap.is_some() || cross_offset.is_some() {
+            steps.push(PlacementStep::Offset {
+                main: gap.unwrap_or_else(|| {
+                    layer
+                        .placement
+                        .filter(|base| base.gap.is_finite())
+                        .map_or(0.0, |base| base.gap)
+                }),
+                cross: cross_offset.unwrap_or(0.0),
+            });
+        }
+        let flip = match fallback {
+            Some(AnchorFallbackKeyword::Flip) => Some(FallbackStrategy::OppositeOnly),
+            Some(AnchorFallbackKeyword::BestFit) => Some(FallbackStrategy::BestFit),
+            Some(AnchorFallbackKeyword::None) => None,
+            None if matches!(
+                collision,
+                Some(CollisionPolicy::Flip | CollisionPolicy::FlipShift)
+            ) =>
+            {
+                Some(FallbackStrategy::OppositeOnly)
+            }
+            None => None,
+        };
+        if let Some(fallback) = flip {
+            steps.push(PlacementStep::Flip {
+                cross_axis: fallback == FallbackStrategy::BestFit,
+                fallback,
+            });
+        }
+        let horizontal_main = matches!(
+            spec.policy
+                .placement
+                .map_or(base.side, |placement| placement.resolve_side_align(false).0),
+            PlacementSide::Left | PlacementSide::Right
+        );
+        let slide = [PlacementAdjustments::SLIDE_X, PlacementAdjustments::SLIDE_Y];
+        let (along_edge, normal_to_edge) = match collision {
+            Some(CollisionPolicy::Shift | CollisionPolicy::FlipShift) => (true, true),
+            None if limit_shift == Some(true) && layer.placement.is_some() => {
+                let [x, y] = slide.map(|flag| base.adjustments.contains(flag));
+                if horizontal_main { (y, x) } else { (x, y) }
+            }
+            _ => (false, false),
+        };
+        if collision.is_some() || along_edge || normal_to_edge {
+            steps.push(PlacementStep::Shift {
+                padding: 0.0,
+                along_edge,
+                normal_to_edge,
+                limit_to_anchor: limit_shift == Some(true),
+            });
+        }
+        if let Some(base) = &mut layer.placement {
+            if fallback.is_some() || collision.is_some() {
+                base.adjustments
+                    .remove(PlacementAdjustments::FLIP_X | PlacementAdjustments::FLIP_Y);
+            }
+            if collision.is_some() {
+                base.adjustments
+                    .remove(PlacementAdjustments::SLIDE_X | PlacementAdjustments::SLIDE_Y);
+            }
+            if size.is_some() {
+                base.adjustments
+                    .remove(PlacementAdjustments::RESIZE_X | PlacementAdjustments::RESIZE_Y);
+            }
+        }
+        if let Some(size) = size {
+            layer.placement_size = PlacementSize::empty();
+            steps.push(PlacementStep::Size(size));
+            spec.measurement = if (size - PlacementSize::MATCH_ANCHOR_WIDTH).is_empty() {
+                MeasurementPolicy::SinglePass
+            } else {
+                MeasurementPolicy::FitAvailable
+            };
+        }
+        let pipeline = PlacementPipeline::try_from_steps(&steps).unwrap_or_default();
+        spec.policy.pipeline = margin
+            .and_then(|margin| pipeline.try_with_margin(margin).ok())
+            .unwrap_or(pipeline)
+            .with_anchor_projection(behind, offscreen);
+    }
 }
 
 fn portal_layer(node: NodeId, spec: &PortalSpec) -> Layer {
@@ -68,6 +185,12 @@ struct PortalTargets {
     anchor: Option<usize>,
     anchored: bool,
 }
+
+pub(super) const PLACEMENT_LENGTHS: [&str; 3] = [
+    "@anchor_to:gap",
+    "@anchor_to:cross_offset",
+    "@anchor_to:margin",
+];
 
 #[derive(Clone, Copy)]
 pub(super) struct PortalScope {
@@ -163,16 +286,13 @@ impl MountedBundle {
             let controller = self.portal_controller(index);
             let stamp = self.live_portal_seat_stamp(tree, index);
             let targets = self.portal_targets(index, tree, store)?;
-            let policy = match stamp {
-                Some(stamp) => self.resolve_portal_spec(
-                    index,
-                    targets,
-                    stamp,
-                    controller.is_some(),
-                    tree,
-                    store,
-                )?,
-                None => None,
+            let (policy, placement) = match stamp {
+                Some(stamp) => self
+                    .resolve_portal_spec(index, targets, stamp, controller.is_some(), tree, store)?
+                    .map_or((None, None), |(policy, placement)| {
+                        (Some(policy), placement)
+                    }),
+                None => (None, None),
             };
             tree.publish_declarative_portal(self.root, id, controller.is_some(), policy.clone());
             if controller.is_some() {
@@ -182,8 +302,23 @@ impl MountedBundle {
                 if tree.layer_surface(id).is_none() {
                     tree.park_layer(id).map_err(tree_error)?;
                 }
-                self.portal_bindings.insert(id, PortalBinding::Controlled);
+                let state = self.portal_bindings.entry(id).or_default();
+                if state.controlled_placement() != placement {
+                    self.changed_properties.insert(id);
+                }
+                match (state, placement) {
+                    (PortalBinding::Controlled(Some(previous)), Some(placement)) => {
+                        **previous = placement
+                    }
+                    (state, placement) => {
+                        *state = PortalBinding::Controlled(placement.map(Box::new))
+                    }
+                }
                 continue;
+            }
+            if self.controlled_portal_placement(id).is_some() {
+                self.changed_properties.insert(id);
+                self.portal_bindings.remove(&id);
             }
             if self.foreign_portal_opening(id, tree) {
                 continue;
@@ -225,6 +360,16 @@ impl MountedBundle {
                 self.portal_bindings.insert(id, PortalBinding::Parked);
                 continue;
             };
+            if matches!(prior, Some(PortalBinding::Open { policy: previous, .. })
+                if previous.anchor == policy.anchor
+                    && previous.floating.and_then(|spec| spec.reference_visibility)
+                        == Some(ReferenceVisibilityPolicy::Retire)
+                    && policy.floating.and_then(|spec| spec.reference_visibility)
+                        == Some(ReferenceVisibilityPolicy::Retire))
+                && tree.retained_opening_id(id).is_none()
+            {
+                continue;
+            }
             let request = portal_request(tree, id, &policy);
             let opening = if let Some((opening, prior)) = owned {
                 let parent = tree
@@ -242,7 +387,7 @@ impl MountedBundle {
                     && policy.command == prior.command
                     && same_parent
                 {
-                    let mut layer = portal_layer(id, &policy);
+                    let mut layer = request.layer;
                     if let Some(previous) = tree.presentation_layer(opening) {
                         layer.parent_layer = previous.parent_layer;
                         layer.anchor = previous.anchor;
@@ -251,7 +396,7 @@ impl MountedBundle {
                         opening,
                         PresentationUpdate {
                             layer: Some(layer),
-                            floating: Some(policy.floating),
+                            floating: Some(request.floating),
                             ..Default::default()
                         },
                     )
@@ -286,6 +431,11 @@ impl MountedBundle {
             }
         }
         Ok(())
+    }
+
+    /// Explicit placement fields for a controller-owned portal root.
+    pub fn controlled_portal_placement(&self, node: NodeId) -> Option<AnchorPlacementOverrides> {
+        self.portal_bindings.get(&node)?.controlled_placement()
     }
 
     // Run before projecting the portal's properties or its children. The open
@@ -469,7 +619,7 @@ impl MountedBundle {
         controlled: bool,
         tree: &mut UiTree,
         store: &DataStore,
-    ) -> Result<Option<PortalSpec>, BundleError> {
+    ) -> Result<Option<(PortalSpec, Option<AnchorPlacementOverrides>)>, BundleError> {
         let Some(host_index) = targets.host else {
             return Ok(None);
         };
@@ -506,23 +656,79 @@ impl MountedBundle {
         let command = anchor
             .and_then(|anchor| tree.context_menu_command_context(surface, anchor.node))
             .filter(|context| context.seat() == stamp.seat);
-        let floating = if let Some(anchor) = anchor {
+        let (floating, placement) = if let Some(anchor) = anchor {
             let node = &self.nodes[index];
             let mut option = |key| {
                 self.directive(node, index, key, tree, store)
                     .map(|(_, hash)| hash)
             };
-            let mut policy = PlacementPolicy {
-                placement: option("@anchor_to:placement").and_then(anchor_placement),
-                pipeline: PlacementPipeline::default().with_anchor_projection(
-                    behind_policy(option("@anchor_to:behind")),
-                    offscreen_policy(option("@anchor_to:offscreen")),
-                ),
+            let placement = option("@anchor_to:placement").and_then(anchor_placement);
+            let behind = behind_policy(option("@anchor_to:behind"));
+            let offscreen = offscreen_policy(option("@anchor_to:offscreen"));
+            let collision = option("@anchor_to:collision").map(collision_policy);
+            let visibility = option("@anchor_to:hide_when_clipped")
+                .and_then(AnchorVisibilityKeyword::from_hash)
+                .map(reference_visibility);
+            let size = option("@anchor_to:size")
+                .and_then(|bits| u8::try_from(bits).ok())
+                .and_then(PlacementSize::from_bits)
+                .filter(|size| {
+                    !size.contains(
+                        PlacementSize::MATCH_ANCHOR_WIDTH | PlacementSize::MIN_ANCHOR_WIDTH,
+                    )
+                });
+            let fallback = option("@anchor_to:fallback").and_then(AnchorFallbackKeyword::from_hash);
+            let limit_shift = self
+                .directive_property(node, "@anchor_to:limit_shift")
+                .and_then(|prop| {
+                    self.evaluate_directive(prop, index, tree, store, |value| value.as_bool())
+                });
+            let view = self.environment.map_or_else(
+                || {
+                    ViewportMetrics::new(
+                        tree.placement_viewport(surface)
+                            .map_or([0.0; 2], |view| [view.width, view.height]),
+                    )
+                },
+                |env| env.viewport,
+            );
+            let units = PixelUnits {
+                density: self.environment.map_or(1.0, |env| env.scale),
+                view,
+                percent_basis: view.size[0].min(view.size[1]),
             };
-            if let Some(collision) = option("@anchor_to:collision") {
-                policy = policy.with_collision(collision_policy(collision));
+            let mut length = |key| {
+                let prop = self.directive_property(node, key)?;
+                self.evaluate_directive(prop, index, tree, store, |value| {
+                    units.pixels(value.as_length()?)
+                })
+            };
+            let [gap, cross_offset, margin] = PLACEMENT_LENGTHS.map(&mut length);
+            let margin = margin.map(|margin| margin.max(0.0));
+            let overrides = (gap.is_some()
+                || cross_offset.is_some()
+                || margin.is_some()
+                || size.is_some()
+                || fallback.is_some()
+                || limit_shift.is_some())
+            .then_some(AnchorPlacementOverrides {
+                gap,
+                cross_offset,
+                margin,
+                size,
+                fallback,
+                limit_shift,
+                collision,
+                projection: (behind, offscreen),
+            });
+            let mut policy = PlacementPolicy {
+                placement,
+                pipeline: PlacementPipeline::default().with_anchor_projection(behind, offscreen),
+            };
+            if let Some(collision) = collision {
+                policy = policy.with_collision(collision);
             }
-            Some(FloatingSpec {
+            let mut floating = FloatingSpec {
                 target: PlacementTarget::Anchor(anchor.node),
                 policy,
                 measurement: if controlled {
@@ -530,25 +736,36 @@ impl MountedBundle {
                 } else {
                     MeasurementPolicy::SinglePass
                 },
-                reference_visibility: (!controlled).then_some(ReferenceVisibilityPolicy::Suspend),
-            })
+                reference_visibility: visibility
+                    .or_else(|| (!controlled).then_some(ReferenceVisibilityPolicy::Suspend)),
+            };
+            if !controlled && let Some(overrides) = overrides {
+                overrides.apply(
+                    &mut Layer::new(node.node, LayerKind::Persistent),
+                    &mut floating,
+                );
+            }
+            (Some(floating), overrides)
         } else {
-            None
+            (None, None)
         };
         let (kind, initial_focus) = self.portal_anatomy(index, tree, store);
-        Ok(Some(PortalSpec {
-            host,
-            seat: tree.capture_presentation_seat(stamp.seat),
-            anchor,
-            floating,
-            kind,
-            initial_focus,
-            dismiss_on_escape: self.portal_bool(index, "dismiss_on_escape", tree, store),
-            dismiss_on_backdrop: self.portal_bool(index, "dismiss_on_backdrop", tree, store),
-            dismiss_on_blur: self.portal_bool(index, "dismiss_on_blur", tree, store),
-            dismiss_on_wheel: self.portal_bool(index, "dismiss_on_wheel", tree, store),
-            command,
-        }))
+        Ok(Some((
+            PortalSpec {
+                host,
+                seat: tree.capture_presentation_seat(stamp.seat),
+                anchor,
+                floating,
+                kind,
+                initial_focus,
+                dismiss_on_escape: self.portal_bool(index, "dismiss_on_escape", tree, store),
+                dismiss_on_backdrop: self.portal_bool(index, "dismiss_on_backdrop", tree, store),
+                dismiss_on_blur: self.portal_bool(index, "dismiss_on_blur", tree, store),
+                dismiss_on_wheel: self.portal_bool(index, "dismiss_on_wheel", tree, store),
+                command,
+            },
+            placement,
+        )))
     }
 
     fn portal_anatomy(
@@ -636,6 +853,15 @@ impl MountedBundle {
 }
 
 impl PortalBinding {
+    pub(super) fn controlled_placement(&self) -> Option<AnchorPlacementOverrides> {
+        match self {
+            Self::Controlled(placement) => placement.as_deref().copied(),
+            _ => None,
+        }
+    }
+}
+
+impl PortalBinding {
     pub(super) fn cancel_exit(binding: Option<&mut Self>, tree: &mut UiTree, root: NodeId) {
         if tree.layer_surface(root).is_none() {
             tree.cancel_exit(root);
@@ -689,6 +915,15 @@ fn anchor_placement(hash: u64) -> Option<AnchorPlacement> {
     PLACEMENTS
         .into_iter()
         .find_map(|(name, placement)| (hash == blake3_64(name)).then_some(placement))
+}
+
+fn reference_visibility(visibility: AnchorVisibilityKeyword) -> ReferenceVisibilityPolicy {
+    match visibility {
+        AnchorVisibilityKeyword::Keep => ReferenceVisibilityPolicy::Keep,
+        AnchorVisibilityKeyword::Report => ReferenceVisibilityPolicy::Report,
+        AnchorVisibilityKeyword::Suspend => ReferenceVisibilityPolicy::Suspend,
+        AnchorVisibilityKeyword::Retire => ReferenceVisibilityPolicy::Retire,
+    }
 }
 
 fn collision_policy(collision: u64) -> CollisionPolicy {

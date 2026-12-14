@@ -3,7 +3,8 @@
 
 use super::length_tokens::LengthTokens;
 use super::sizing::{
-    Sizing, SkinValue, SourcedValue, classify, inline_property, resting_property, skin_property,
+    Axis, Sizing, SkinValue, SourcedValue, classify, inline_property, main_axis, resting_property,
+    skin_property,
 };
 use super::{
     AstNode, Expr, Lints, Source, actual, actual_value, ast, component_call, component_root,
@@ -219,7 +220,13 @@ fn unaligned_control(
 }
 
 impl Lints<'_, '_> {
-    pub(super) fn text_layout(&mut self, node: &ast::Node, tag: &str, interactive: bool) {
+    pub(super) fn text_layout(
+        &mut self,
+        node: &ast::Node,
+        tag: &str,
+        interactive: bool,
+        parent: Option<&ast::Node>,
+    ) {
         if !matches!(
             tag,
             "text"
@@ -241,6 +248,44 @@ impl Lints<'_, '_> {
             .map_or_else(|| vec![Vec::new()], |skin| skins::variants(source, skin));
         let styles = || variants.iter().map(|skin| Style { source, node, skin });
         if tag == "text" {
+            let parent_axis = parent.and_then(main_axis);
+            let align: &[&str] = match parent_axis {
+                Some(Axis::Block) => &[],
+                Some(Axis::Inline) => &[
+                    "self_align_y",
+                    "self_cross_align",
+                    "self_align",
+                    "align_self",
+                ],
+                None if parent
+                    .and_then(|node| node.name().map(name))
+                    .is_some_and(|tag| {
+                        matches!(
+                            tag.as_str(),
+                            "grid" | "row" | "stack" | "box" | "frame" | "button" | "base_button"
+                        )
+                    }) =>
+                {
+                    &[
+                        "self_align_y",
+                        "self_cross_align",
+                        "self_align",
+                        "align_self",
+                    ]
+                }
+                None => &["self_align_y"],
+            };
+            if styles().any(|style| {
+                (style.keyword(align).as_deref() == Some("stretch")
+                    || conditional_stretch(&style, align))
+                    && !multiline(node, |keys| value(style.get(keys)))
+            }) {
+                self.emit(
+                    "stretched_text_leaf",
+                    node.syntax(),
+                    "use self_align_y: .center or center the intrinsic text in a parent container",
+                );
+            }
             if styles().any(|style| {
                 value(style.get(&["h", "size"])).is_some_and(|(origin, height)| {
                     any_height(origin, height, &|source, value| {
@@ -296,4 +341,49 @@ impl Lints<'_, '_> {
             self.emit("clipped_fixed_dp_text_container", node.syntax(), "let the clipped text container grow with accessibility text scale using .fit or a text-relative height");
         }
     }
+}
+
+fn conditional_stretch(style: &Style<'_, '_>, keys: &[&str]) -> bool {
+    use super::craft::guards::{Guard, properties};
+
+    if keys.is_empty() {
+        return false;
+    }
+    let mut stretched = false;
+    let mut check = |property: ast::Property, _guard: &Guard| {
+        stretched |= super::key(property.key()).is_some_and(|key| keys.contains(&key.as_str()))
+            && property
+                .value()
+                .is_some_and(|value| dot(&value).as_deref() == Some("stretch"));
+    };
+    let guard = Guard::default();
+    // Resting values are resolved through Style::get, including inline overrides.
+    let inline = style
+        .node
+        .items()
+        .filter_map(|item| ast::WhenBlock::cast(item.syntax().clone()));
+    properties(
+        inline.map(|when| when.syntax().clone()),
+        &guard,
+        &skins::Bindings::default(),
+        0,
+        &mut check,
+    );
+    for (index, item) in style.skin.iter().enumerate() {
+        if let Some(syntax) = &item.syntax
+            && let Some(when) = ast::WhenBlock::cast(syntax.clone())
+            && when
+                .condition()
+                .is_some_and(|condition| item.bindings.guard(condition, &|_| None) != Some(true))
+        {
+            properties(
+                std::iter::once(syntax.clone()),
+                &guard,
+                &item.bindings,
+                index + 1,
+                &mut check,
+            );
+        }
+    }
+    stretched
 }
