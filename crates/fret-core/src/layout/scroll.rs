@@ -611,6 +611,8 @@ struct TouchPan {
 
 #[derive(Debug, Default)]
 pub(crate) struct ScrollMotion {
+    #[cfg(test)]
+    pub(super) sticky_passes: usize,
     tracks: FxHashMap<NodeId, ScrollTrack>,
     resting: FxHashMap<NodeId, ScrollTrack>,
     wheel_targets: SparseSecondaryMap<NodeId, NodeId>,
@@ -2588,6 +2590,8 @@ impl UiTree {
         let mut tracks = mem::take(&mut self.scroll_motion.tracks);
         let mut retained = mem::take(&mut self.scroll_motion.resting);
         let reduced = self.reduced_motion();
+        let previous_sticky_deferral =
+            mem::replace(&mut self.layout.deferring_sticky_offsets, true);
         let mut changed = false;
         let mut impacts = smallvec::SmallVec::<[_; 8]>::new();
         for (id, mut track) in tracks.drain() {
@@ -2649,10 +2653,12 @@ impl UiTree {
         impacts.sort_unstable_by_key(|(_, lease, _)| {
             (lease.owner.registration_gen, lease.node, lease.axis)
         });
+        let mut sticky_dirty = changed;
         for (owner, lease, impact) in impacts {
-            changed |= self.route_fling_impact(owner, lease, impact);
+            changed |= self.route_fling_impact(owner, lease, impact, &mut sticky_dirty);
         }
-        if changed {
+        self.layout.deferring_sticky_offsets = previous_sticky_deferral;
+        if sticky_dirty {
             self.refresh_sticky_offsets();
         }
         let tracks = &self.scroll_motion.tracks;
@@ -2694,6 +2700,7 @@ impl UiTree {
         owner: ScrollOwner,
         lease: ScrollWriteLease,
         impact: AxisImpact,
+        sticky_dirty: &mut bool,
     ) -> bool {
         let Some((point, seat)) = self
             .scroll_motion
@@ -2718,7 +2725,15 @@ impl UiTree {
             let velocity = axis_vector(axis, impact.velocity);
             let contained = self.contained_scroll_axes(node, velocity)[axis];
             let next = (!contained && !self.scroll_chain_boundary(owner.root, node))
-                .then(|| self.fling_receiver(owner.root, seat.seat, node, point, velocity))
+                .then(|| {
+                    // Perspective transforms depend on the source's settled sticky position.
+                    if mem::take(sticky_dirty) {
+                        self.layout.deferring_sticky_offsets = false;
+                        self.refresh_sticky_offsets();
+                        self.layout.deferring_sticky_offsets = true;
+                    }
+                    self.fling_receiver(owner.root, seat.seat, node, point, velocity)
+                })
                 .flatten();
             if let Some((id, velocity)) = next {
                 let mut offset = self.scroll_offset_f64(id);
@@ -2748,7 +2763,9 @@ impl UiTree {
                         };
                     }
                 }
-                changed |= self.write_scroll(id, offset, limit);
+                let moved = self.write_scroll(id, offset, limit);
+                changed |= moved;
+                *sticky_dirty |= moved;
             } else {
                 let rebound = ScrollMode::Rebound(Rebound {
                     start: 0.0,
@@ -2757,7 +2774,9 @@ impl UiTree {
                 });
                 let (mode, _, _) = rebound.tick(0.0, 0.0, impact.time_left, false);
                 if !matches!(mode, ScrollMode::Idle) {
-                    changed |= self.spatial_changed(node, mode.overshoot() != 0.0);
+                    let moved = self.spatial_changed(node, mode.overshoot() != 0.0);
+                    changed |= moved;
+                    *sticky_dirty |= moved;
                     self.scroll_motion.tracks.entry(node).or_default().axes[axis] = AxisMotion {
                         lease: Some(lease),
                         owner: Some(AxisOwner::Session(owner)),
@@ -3037,6 +3056,169 @@ mod tests {
             panic!("expected wheel glide, got {:?}", axis.mode);
         };
         velocity
+    }
+
+    #[test]
+    fn momentum_tick_refreshes_nested_sticky_nodes_once() {
+        let mut tree = UiTree::new();
+        let mut scrollports = Vec::new();
+        for _ in 0..12 {
+            let port = tree.spawn(
+                NodeKind::Box,
+                NodeStyle {
+                    overflow_y: Overflow::Scroll,
+                    ..sized(100.0, 100.0)
+                },
+            );
+            let section = tree
+                .spawn_child(port, NodeKind::Box, sized(100.0, 300.0))
+                .unwrap();
+            let sticky = sized(60.0, 20.0).with(|style| {
+                style.position = super::super::Position::Sticky;
+                style.inset.top = Length::Px(0.0);
+            });
+            let outer = tree
+                .spawn_child(section, NodeKind::Box, sticky.clone())
+                .unwrap();
+            tree.spawn_child(outer, NodeKind::Box, sticky).unwrap();
+            scrollports.push(port);
+        }
+        layout(&mut tree);
+        for &port in &scrollports {
+            let lease = tree.new_scroll_lease(port, 1, 0);
+            let seat = tree.seat_stamp(SeatId::PRIMARY);
+            tree.scroll_motion.tracks.entry(port).or_default().axes[1] = AxisMotion {
+                lease,
+                owner: None,
+                seat,
+                mode: ScrollMode::Coast { velocity: 1000.0 },
+            };
+        }
+        let before = tree.scroll_motion.sticky_passes;
+        assert!(tree.tick_scroll_motion(0.016));
+        assert_eq!(tree.scroll_motion.sticky_passes - before, 1);
+        assert!(
+            scrollports
+                .iter()
+                .all(|&port| tree.scroll_offset_f64(port)[1] > 0.0)
+        );
+    }
+
+    #[test]
+    fn fling_handoff_projects_from_current_sticky_position() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle {
+                overflow_x: Overflow::Scroll,
+                overflow_y: Overflow::Scroll,
+                ..sized(100.0, 100.0)
+            },
+        );
+        let section = tree
+            .spawn_child(root, NodeKind::Box, sized(320.0, 300.0))
+            .unwrap();
+        let sticky = tree
+            .spawn_child(
+                section,
+                NodeKind::Box,
+                sized(80.0, 65.0).with(|style| {
+                    style.position = super::super::Position::Sticky;
+                    style.inset.start = Length::Px(0.0);
+                }),
+            )
+            .unwrap();
+        let inner = tree
+            .spawn_child(
+                sticky,
+                NodeKind::Box,
+                NodeStyle {
+                    overflow_y: Overflow::Scroll,
+                    ..sized(80.0, 65.0)
+                },
+            )
+            .unwrap();
+        tree.spawn_child(inner, NodeKind::Box, sized(80.0, 180.0))
+            .unwrap();
+        tree.set_transform(
+            inner,
+            crate::Transform2d {
+                rotate_x: 0.4,
+                rotate_y: -0.55,
+                perspective: 200.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        layout(&mut tree);
+
+        let root_limit = tree.scroll_limit(root);
+        let inner_limit = tree.scroll_limit(inner);
+        let root_offset = [20.0, 0.0];
+        let inner_offset = [0.0, f64::from(inner_limit[1]) - 1.0];
+        assert!(tree.write_scroll(root, root_offset, root_limit));
+        assert!(tree.write_scroll(inner, inner_offset, inner_limit));
+        let point = [25.0, 35.0];
+        let seat = tree.seat_stamp(SeatId::PRIMARY);
+        let source = source(7);
+        let owner = ScrollOwner::physical(root, source);
+        tree.start_touch_pan(
+            root,
+            inner,
+            seat,
+            ScrollSample {
+                source,
+                phase: ScrollPhase::Started,
+                point,
+                delta: [0.0; 2],
+                time_ns: 0,
+            },
+        );
+        tree.scroll_motion.sessions.get_mut(&owner).unwrap().state = ScrollSessionState::Fling;
+        let inner_lease = tree.session_scroll_lease(owner, inner, 1).unwrap();
+        let outer_lease = tree.new_scroll_lease(root, 0, 0).unwrap();
+        tree.scroll_motion.tracks.entry(root).or_default().axes[0] = AxisMotion {
+            lease: Some(outer_lease),
+            owner: None,
+            seat,
+            mode: ScrollMode::Coast { velocity: 900.0 },
+        };
+        tree.scroll_motion.tracks.entry(inner).or_default().axes[1] = AxisMotion {
+            lease: Some(inner_lease),
+            owner: Some(AxisOwner::Session(owner)),
+            seat,
+            mode: ScrollMode::Coast { velocity: 160.0 },
+        };
+
+        let dt = 0.025;
+        let (_, x, _) = tick_fling_axis(900.0, root_limit[0], root_offset[0], dt);
+        let (_, y, impact) = tick_fling_axis(160.0, inner_limit[1], inner_offset[1], dt);
+        let impact = impact.unwrap();
+        let receiver = |tree: &UiTree| {
+            let (id, velocity) = tree
+                .fling_receiver(root, seat.seat, inner, point, [0.0, impact.velocity])
+                .unwrap();
+            assert_eq!(id, root);
+            velocity[1]
+        };
+        let before = tree.sticky_offset(sticky);
+        tree.layout.deferring_sticky_offsets = true;
+        tree.write_scroll(root, [x, 0.0], root_limit);
+        tree.write_scroll(inner, [0.0, y], inner_limit);
+        let stale = receiver(&tree);
+        tree.layout.deferring_sticky_offsets = false;
+        tree.refresh_sticky_offsets();
+        assert_ne!(tree.sticky_offset(sticky), before);
+        let fresh = receiver(&tree);
+        assert!((fresh - stale).abs() > 0.01, "fresh={fresh}, stale={stale}");
+        let (_, expected, _) = tick_fling_axis(fresh, root_limit[1], 0.0, impact.time_left);
+        tree.write_scroll(root, root_offset, root_limit);
+        tree.write_scroll(inner, inner_offset, inner_limit);
+
+        assert!(tree.tick_scroll_motion(dt));
+        assert_eq!(tree.scroll_offset_f64(inner)[1], y);
+        let actual = tree.scroll_offset_f64(root)[1];
+        assert!((actual - expected).abs() < 0.0001, "{actual} != {expected}");
     }
 
     #[test]

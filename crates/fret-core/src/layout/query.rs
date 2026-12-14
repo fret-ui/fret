@@ -1,7 +1,11 @@
 //! Preorder breakpoint evaluation against definite container border boxes.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::ops::Range;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 use slotmap::SparseSecondaryMap;
+use smallvec::SmallVec;
 
 use crate::tree::release_column;
 use crate::{DirtyFlags, NodeId, TreeError, UiTree};
@@ -39,6 +43,10 @@ pub struct ContainerPredicate {
 }
 
 impl ContainerPredicate {
+    fn valid(self) -> bool {
+        self.threshold.is_finite() && self.threshold >= 0.0
+    }
+
     fn matches(self, [width, height]: [Option<f32>; 2]) -> Option<bool> {
         let actual = match self.axis {
             LayoutAxis::X => width,
@@ -129,7 +137,39 @@ pub struct ContainerQueryScope {
 #[derive(Debug, Clone)]
 struct Scope {
     definition: ContainerQueryScope,
+    by_target: FxHashMap<NodeId, SmallVec<[Range<usize>; 1]>>,
     active: Option<u8>,
+}
+
+impl Scope {
+    fn new(definition: ContainerQueryScope) -> Self {
+        let mut by_target = FxHashMap::<_, SmallVec<[_; 1]>>::default();
+        let mut start = 0;
+        for rules in definition
+            .rules
+            .chunk_by(|left, right| left.target == right.target)
+        {
+            let end = start + rules.len();
+            by_target
+                .entry(rules[0].target)
+                .or_default()
+                .push(start..end);
+            start = end;
+        }
+        Self {
+            definition,
+            by_target,
+            active: None,
+        }
+    }
+
+    fn rules_for(&self, target: NodeId) -> impl DoubleEndedIterator<Item = &ContainerQueryRule> {
+        self.by_target
+            .get(&target)
+            .into_iter()
+            .flatten()
+            .flat_map(|range| &self.definition.rules[range.clone()])
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -137,7 +177,10 @@ pub(super) struct ContainerQueries {
     scopes: SparseSecondaryMap<NodeId, Scope>,
     values: SparseSecondaryMap<NodeId, ContainerQueryLayout>,
     presentation: Vec<NodeId>,
+    pending_presentation: FxHashSet<NodeId>,
     pub(super) updates: Vec<NodeId>,
+    #[cfg(test)]
+    visited_rules: std::cell::Cell<usize>,
 }
 
 impl ContainerQueries {
@@ -148,6 +191,11 @@ impl ContainerQueries {
         release_column(record, "layout.queries.scopes", self.scopes);
         release_column(record, "layout.queries.values", self.values);
         release_column(record, "layout.queries.presentation", self.presentation);
+        release_column(
+            record,
+            "layout.queries.pending_presentation",
+            self.pending_presentation,
+        );
         release_column(record, "layout.queries.updates", self.updates);
     }
 
@@ -179,8 +227,10 @@ impl ContainerQueries {
             if let Some(scope) = self.scopes.get(host)
                 && let Some(mask) = scope.active
             {
-                for rule in scope.definition.rules.iter().rev() {
-                    if rule.target == node && mask & (1 << rule.breakpoint) != 0 {
+                for rule in scope.rules_for(node).rev() {
+                    #[cfg(test)]
+                    self.visited_rules.set(self.visited_rules.get() + 1);
+                    if mask & (1 << rule.breakpoint) != 0 {
                         layout.overlay(rule, &mut priorities);
                     }
                 }
@@ -245,10 +295,10 @@ impl ContainerQueries {
             return;
         }
         let len = scope.definition.rules.len();
-        let mut previous = None;
         for index in 0..len {
-            let target = self.scopes[host].definition.rules[index].target;
-            if previous.replace(target) == Some(target)
+            let scope = &self.scopes[host];
+            let target = scope.definition.rules[index].target;
+            if scope.by_target[&target][0].start != index
                 || !std::iter::successors(Some(target), |&node| nodes.get(node)?.parent)
                     .take_while(|&node| {
                         nodes
@@ -266,18 +316,295 @@ impl ContainerQueries {
     }
 
     pub(super) fn take_presentation(&mut self) -> Vec<NodeId> {
+        if !self.pending_presentation.is_empty() {
+            self.pending_presentation.clear();
+        }
         std::mem::take(&mut self.presentation)
     }
 
     pub(super) fn queue_presentation(&mut self, node: NodeId) {
-        if !self.presentation.contains(&node) {
+        if self.pending_presentation.insert(node) {
             self.presentation.push(node);
         }
     }
 
-    pub(super) fn return_presentation(&mut self, scratch: Vec<NodeId>) {
-        self.presentation = scratch;
+    pub(super) fn return_presentation(&mut self, mut scratch: Vec<NodeId>) {
+        if self.presentation.is_empty() {
+            self.pending_presentation.extend(scratch.iter().copied());
+            self.presentation = scratch;
+        } else if !scratch.is_empty() {
+            // Keep the retained work ahead of work queued during publication.
+            self.pending_presentation.clear();
+            self.pending_presentation.extend(scratch.iter().copied());
+            scratch.extend(
+                self.presentation
+                    .drain(..)
+                    .filter(|&node| self.pending_presentation.insert(node)),
+            );
+            self.presentation = scratch;
+        }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn target_index_keeps_rule_order_across_disjoint_runs() {
+    use crate::{NodeKind, NodeStyle};
+
+    let mut tree = UiTree::new();
+    let first = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let second = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let scope = Scope::new(ContainerQueryScope {
+        breakpoints: Vec::new(),
+        rules: [(first, 1), (second, 2), (first, 3)]
+            .into_iter()
+            .map(|(target, priority)| ContainerQueryRule {
+                target,
+                breakpoint: 0,
+                layout: ContainerQueryLayout::default(),
+                priority,
+            })
+            .collect(),
+    });
+    assert!(
+        scope
+            .rules_for(first)
+            .rev()
+            .map(|rule| rule.priority)
+            .eq([3, 1])
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn returning_retained_display_work_merges_reentrant_nodes_once() {
+    use crate::{NodeKind, NodeStyle};
+
+    let mut tree = UiTree::new();
+    let [first, second, third] =
+        std::array::from_fn(|_| tree.spawn(NodeKind::Box, NodeStyle::default()));
+    let queries = &mut tree.layout.queries;
+    queries.queue_presentation(first);
+    queries.queue_presentation(second);
+    let retained = queries.take_presentation();
+    queries.queue_presentation(second);
+    queries.queue_presentation(third);
+    queries.return_presentation(retained);
+    assert_eq!(queries.presentation, [first, second, third]);
+    assert_eq!(
+        queries.pending_presentation,
+        FxHashSet::from_iter([first, second, third])
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn layer_close_during_display_publication_preserves_reentrant_updates() -> Result<(), TreeError> {
+    use super::{LayoutPass, LayoutScope, ViewportMetrics, publish_layout};
+    use crate::{
+        NodeKind, NodeStyle,
+        behaviors::{Layer, LayerKind, OpenPresentation},
+    };
+
+    let mut tree = UiTree::new();
+    let style = NodeStyle::default().with(|style| {
+        style.width = Length::Px(100.0);
+        style.height = Length::Px(100.0);
+    });
+    let host = tree.spawn(NodeKind::Box, style);
+    let trigger = tree.spawn_child(host, NodeKind::Box, NodeStyle::default())?;
+    let layer = tree.spawn_child(host, NodeKind::Box, NodeStyle::default())?;
+    let target = tree.spawn_child(layer, NodeKind::Box, NodeStyle::default())?;
+    let breakpoint = |comparison, threshold| ContainerBreakpoint {
+        predicate: ContainerPredicate {
+            axis: LayoutAxis::X,
+            comparison,
+            threshold,
+        },
+        and: None,
+    };
+    let hide = |target, breakpoint| ContainerQueryRule {
+        target,
+        breakpoint,
+        priority: 0,
+        layout: ContainerQueryLayout {
+            display: Some(DisplayMode::None),
+            ..Default::default()
+        },
+    };
+    tree.set_container_query_scope(
+        host,
+        Some(ContainerQueryScope {
+            breakpoints: vec![
+                breakpoint(ContainerComparison::Less, 50.0),
+                breakpoint(ContainerComparison::AtLeast, 0.0),
+            ],
+            rules: vec![hide(trigger, 0), hide(target, 1)],
+        }),
+    )?;
+    tree.open_presentation(OpenPresentation::surface(
+        host,
+        Layer::new(layer, LayerKind::Persistent).with(|layer| {
+            layer.anchor = Some(trigger);
+        }),
+    ))?;
+    tree.layout(LayoutPass::new(ViewportMetrics::new([100.0; 2])));
+    assert_eq!(tree.styles.flags[target].display(), Display::None);
+
+    tree.layout
+        .queries
+        .evaluate(host, [Some(20.0), None], true, &tree.layout.nodes);
+    tree.layout.defer_overlay_posts(&tree.layers);
+    tree.layout.queries.queue_presentation(trigger);
+    assert_eq!(tree.layout.queries.presentation, [trigger]);
+    assert_eq!(
+        tree.layout.queries.pending_presentation,
+        FxHashSet::from_iter([trigger])
+    );
+
+    let scope = LayoutScope::new(&tree, Some(host));
+    publish_layout(&mut tree, &scope, &mut |_, _| {}, None);
+    assert_eq!(tree.styles.flags[trigger].display(), Display::None);
+    assert_eq!(tree.layout.parent(layer), None);
+    assert_eq!(tree.layout.queries.presentation, [target]);
+    assert_eq!(
+        tree.layout.queries.pending_presentation,
+        FxHashSet::from_iter([target])
+    );
+
+    tree.unregister_layer(layer);
+    assert_eq!(tree.layout.parent(layer), Some(host));
+    tree.set_container_query_scope(host, None)?;
+    publish_layout(&mut tree, &scope, &mut |_, _| {}, None);
+    assert_ne!(tree.styles.flags[target].display(), Display::None);
+    assert_ne!(tree.styles.flags[trigger].display(), Display::None);
+    assert!(tree.layout.queries.presentation.is_empty());
+    assert!(tree.layout.queries.pending_presentation.is_empty());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn updating_query_thresholds_retains_the_index_and_skips_unchanged_rules() -> Result<(), TreeError>
+{
+    use crate::{NodeKind, NodeStyle};
+
+    let mut tree = UiTree::new();
+    let host = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let targets: Vec<_> = (0..128)
+        .map(|_| tree.spawn_child(host, NodeKind::Box, NodeStyle::default()))
+        .collect::<Result<_, _>>()?;
+    let breakpoint = |threshold| ContainerBreakpoint {
+        predicate: ContainerPredicate {
+            axis: LayoutAxis::X,
+            comparison: ContainerComparison::Greater,
+            threshold,
+        },
+        and: None,
+    };
+    tree.set_container_query_scope(
+        host,
+        Some(ContainerQueryScope {
+            breakpoints: vec![breakpoint(10.0)],
+            rules: targets
+                .iter()
+                .rev()
+                .map(|&target| ContainerQueryRule {
+                    target,
+                    breakpoint: 0,
+                    priority: 0,
+                    layout: ContainerQueryLayout {
+                        display: Some(DisplayMode::None),
+                        ..Default::default()
+                    },
+                })
+                .collect(),
+        }),
+    )?;
+    tree.layout
+        .queries
+        .evaluate(host, [Some(100.0), None], true, &tree.layout.nodes);
+    assert_eq!(tree.layout.queries.presentation, targets);
+    let before = tree.layout.queries.visited_rules.get();
+    let allocations = allocation_counter::measure(|| {
+        assert_eq!(
+            tree.update_container_query_breakpoints(host, &[breakpoint(20.0)]),
+            Ok(true)
+        );
+    });
+    assert_eq!((allocations.count_total, allocations.bytes_total), (0, 0));
+    assert_eq!(tree.container_query_matches(host), Some(1));
+    tree.layout
+        .queries
+        .evaluate(host, [Some(100.0), None], true, &tree.layout.nodes);
+    assert_eq!(tree.layout.queries.visited_rules.get(), before);
+    assert_eq!(
+        tree.update_container_query_breakpoints(host, &[breakpoint(f32::NAN)]),
+        Err(TreeError::InvalidContainerQuery)
+    );
+    assert_eq!(
+        tree.update_container_query_breakpoints(host, &[breakpoint(120.0)]),
+        Ok(true)
+    );
+    tree.layout
+        .queries
+        .evaluate(host, [Some(100.0), None], true, &tree.layout.nodes);
+    assert_eq!(tree.container_query_matches(host), Some(0));
+    assert_eq!(
+        tree.layout.queries.visited_rules.get() - before,
+        targets.len()
+    );
+    assert!(
+        targets
+            .iter()
+            .all(|&target| tree.layout.queries.value(target).display.is_none())
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn transition_visits_one_rule_per_target() -> Result<(), TreeError> {
+    use crate::{NodeKind, NodeStyle};
+
+    for count in [64, 512] {
+        let mut tree = UiTree::new();
+        let host = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let mut rules = Vec::with_capacity(count);
+        for _ in 0..count {
+            rules.push(ContainerQueryRule {
+                target: tree.spawn_child(host, NodeKind::Box, NodeStyle::default())?,
+                breakpoint: 0,
+                priority: 0,
+                layout: ContainerQueryLayout {
+                    display: Some(DisplayMode::None),
+                    ..Default::default()
+                },
+            });
+        }
+        tree.set_container_query_scope(
+            host,
+            Some(ContainerQueryScope {
+                breakpoints: vec![ContainerBreakpoint {
+                    predicate: ContainerPredicate {
+                        axis: LayoutAxis::X,
+                        comparison: ContainerComparison::Greater,
+                        threshold: 50.0,
+                    },
+                    and: None,
+                }],
+                rules,
+            }),
+        )?;
+        let layout = &mut tree.layout;
+        layout
+            .queries
+            .evaluate(host, [Some(100.0), None], true, &layout.nodes);
+        assert_eq!(layout.queries.visited_rules.get(), count);
+        assert_eq!(layout.queries.updates.len(), count);
+        assert_eq!(layout.queries.presentation.len(), count);
+    }
+    Ok(())
 }
 
 impl UiTree {
@@ -292,12 +619,7 @@ impl UiTree {
         let scope = if let Some(mut scope) = scope {
             if self.styles.flags[host].display() == Display::Contents
                 || scope.breakpoints.len() > 8
-                || !scope
-                    .breakpoints
-                    .iter()
-                    .flat_map(|bp| [Some(bp.predicate), bp.and])
-                    .flatten()
-                    .all(|predicate| predicate.threshold.is_finite() && predicate.threshold >= 0.0)
+                || !valid_breakpoints(&scope.breakpoints)
             {
                 return Err(TreeError::InvalidContainerQuery);
             }
@@ -320,19 +642,19 @@ impl UiTree {
                 layout.h = layout.h.map(super::node::sanitize);
             }
             // Mount-time sorting retains author order for updates on the same subscriber.
-            let preorder_key = |target| {
-                let mut path = Vec::new();
+            let mut siblings = FxHashSet::default();
+            let mut ordinals = FxHashMap::default();
+            let mut preorder_key = |target| {
+                let mut path = SmallVec::<[usize; 8]>::new();
                 let mut node = target;
                 while node != host {
                     let Some(parent) = self.parent(node) else {
                         break;
                     };
-                    path.push(
-                        self.children(parent)
-                            .iter()
-                            .position(|&id| id == node)
-                            .unwrap_or_default(),
-                    );
+                    if siblings.insert(parent) {
+                        ordinals.extend(self.children(parent).iter().copied().zip(0..));
+                    }
+                    path.push(ordinals.get(&node).copied().unwrap_or_default());
                     node = parent;
                 }
                 path.reverse();
@@ -359,16 +681,39 @@ impl UiTree {
             }
         }
         if let Some(definition) = scope {
-            self.layout.queries.scopes.insert(
-                host,
-                Scope {
-                    definition,
-                    active: None,
-                },
-            );
+            self.layout
+                .queries
+                .scopes
+                .insert(host, Scope::new(definition));
         }
         self.mark_dirty(host, DirtyFlags::LAYOUT);
         Ok(())
+    }
+
+    /// Updates the predicates of a registered container while retaining its rule order and
+    /// target index. The caller must preserve each breakpoint's ordinal and the rule list.
+    #[doc(hidden)]
+    pub fn update_container_query_breakpoints(
+        &mut self,
+        host: NodeId,
+        breakpoints: &[ContainerBreakpoint],
+    ) -> Result<bool, TreeError> {
+        self.kind(host).ok_or(TreeError::MissingNode)?;
+        let Some(scope) = self.layout.queries.scopes.get_mut(host) else {
+            return Ok(false);
+        };
+        if scope.definition.breakpoints.len() != breakpoints.len() {
+            return Ok(false);
+        }
+        if self.styles.flags[host].display() == Display::Contents || !valid_breakpoints(breakpoints)
+        {
+            return Err(TreeError::InvalidContainerQuery);
+        }
+        if scope.definition.breakpoints != breakpoints {
+            scope.definition.breakpoints.copy_from_slice(breakpoints);
+            self.mark_dirty(host, DirtyFlags::LAYOUT);
+        }
+        Ok(true)
     }
 
     /// Returns the last evaluated breakpoint mask. Bit zero corresponds to the first breakpoint.
@@ -392,4 +737,10 @@ impl UiTree {
                 .then_some(bounds.height),
         ]
     }
+}
+
+fn valid_breakpoints(breakpoints: &[ContainerBreakpoint]) -> bool {
+    breakpoints
+        .iter()
+        .all(|bp| bp.predicate.valid() && bp.and.is_none_or(ContainerPredicate::valid))
 }

@@ -779,9 +779,17 @@ impl<'a> ValueRef<'a> {
         self.read.rich_len(self.slot).ok()
     }
 
+    #[cfg(all(test, feature = "source"))]
     pub(in crate::runtime) fn span(self, ordinal: usize) -> Option<RichSpan<'a>> {
         self.public()?;
         self.project_span(self.read.span(self.slot, ordinal).ok()?)
+    }
+
+    pub(in crate::runtime) fn spans(self) -> impl Iterator<Item = Option<RichSpan<'a>>> {
+        self.read.spans(self.slot).map(move |span| {
+            self.public()?;
+            self.project_span(span.ok()?)
+        })
     }
 
     fn project_span(self, span: Span<'a>) -> Option<RichSpan<'a>> {
@@ -858,7 +866,7 @@ const MAX_EQUALITY_STEPS: usize = 1 << 16;
 #[derive(Clone, Copy)]
 enum Fields {
     Collection,
-    Rich,
+    Rich { left: usize, right: usize },
     Span,
     Clamp,
 }
@@ -872,7 +880,7 @@ impl<'a> Read<'_, 'a> {
     ) -> VmResult<Option<ValSlot<'a>>> {
         let slot = match fields {
             Fields::Collection => self.field(value, index)?,
-            Fields::Rich => ValSlot::new(value.ty, Payload::Span(self.span(value, index)?)),
+            Fields::Rich { .. } => return Err(VmFault::InvalidDag),
             Fields::Span => {
                 let Payload::Span(span) = value.get()? else {
                     return Err(VmFault::Type);
@@ -902,6 +910,8 @@ pub(super) fn equal<'a>(
     let mut frames = [None::<Frame<'a>>; MAX_DAG_LEN];
     let mut depth = 0usize;
     let mut steps = MAX_EQUALITY_STEPS;
+    let mut left_spans = super::text::SpanStack::default();
+    let mut right_spans = super::text::SpanStack::default();
     loop {
         steps = steps.checked_sub(1).ok_or(VmFault::Bounds)?;
         if base(a.ty.inner) != base(b.ty.inner) {
@@ -968,7 +978,13 @@ pub(super) fn equal<'a>(
                 if len != read.rich_len(b)? {
                     return Ok(false);
                 }
-                (len != 0).then_some((Fields::Rich, len))
+                if len == 0 {
+                    None
+                } else {
+                    let left = left_spans.begin(a)?;
+                    let right = right_spans.begin(b)?;
+                    Some((Fields::Rich { left, right }, len))
+                }
             }
             (
                 Payload::SizeClamp(_) | Payload::StoredSizeClamp(_),
@@ -997,6 +1013,18 @@ pub(super) fn equal<'a>(
             if frame.next < frame.len {
                 let index = frame.next;
                 frame.next += 1;
+                if let Fields::Rich { left, right } = frame.fields {
+                    let next =
+                        |stack: &mut super::text::SpanStack<'a>, base, ty: Type| -> VmResult<_> {
+                            let span = stack
+                                .next_span(read, base, ty.taint == TAINT_PUBLIC)?
+                                .ok_or(VmFault::Bounds)?;
+                            Ok(ValSlot::new(ty, Payload::Span(span)))
+                        };
+                    a = next(&mut left_spans, left, frame.a.ty)?;
+                    b = next(&mut right_spans, right, frame.b.ty)?;
+                    break;
+                }
                 match (
                     read.member(frame.a, frame.fields, index)?,
                     read.member(frame.b, frame.fields, index)?,
@@ -1012,6 +1040,10 @@ pub(super) fn equal<'a>(
                     _ => return Ok(false),
                 }
             } else {
+                if let Fields::Rich { left, right } = frame.fields {
+                    left_spans.finish(left);
+                    right_spans.finish(right);
+                }
                 depth -= 1;
             }
         }

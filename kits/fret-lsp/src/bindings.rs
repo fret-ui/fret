@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet, HashMap},
     env,
     path::{Path, PathBuf},
 };
@@ -35,6 +35,8 @@ pub(crate) struct Binding {
 pub(crate) struct BindingIndex {
     base: PathBuf,
     entries: Vec<Binding>,
+    fret: BTreeMap<usize, Vec<usize>>,
+    rust: HashMap<usize, Vec<usize>>,
 }
 
 pub(crate) fn read_indexes<'a>(
@@ -100,20 +102,54 @@ fn read_indexes_with_target<'a>(
             return None;
         }
         let entries = parse_index(&read_text(&target, &target.join(".fret-index.json"))?);
-        (!entries.is_empty()).then(|| BindingIndex {
-            base: base.to_owned(),
-            entries,
-        })
+        (!entries.is_empty()).then(|| BindingIndex::new(base.to_owned(), entries))
     })
 }
 
 impl BindingIndex {
+    fn new(base: PathBuf, entries: Vec<Binding>) -> Self {
+        let mut fret = BTreeMap::<_, Vec<_>>::new();
+        let mut rust = HashMap::<_, Vec<_>>::new();
+        for (index, entry) in entries.iter().enumerate() {
+            fret.entry(entry.fret_offset).or_default().push(index);
+            rust.entry(entry.rust_line).or_default().push(index);
+        }
+        Self {
+            base,
+            entries,
+            fret,
+            rust,
+        }
+    }
+
+    pub(crate) fn fret_candidates(&self, name: ByteSpan, declarations: &[usize]) -> Vec<usize> {
+        let mut candidates: Vec<_> = self
+            .fret
+            .range(name.start..name.end)
+            .flat_map(|(_, entries)| entries.iter().copied())
+            .collect();
+        for start in declarations {
+            candidates.extend(self.fret.get(start).into_iter().flatten().copied());
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        candidates
+    }
+
+    pub(crate) fn rust_candidates(&self, line: usize) -> &[usize] {
+        self.rust.get(&line).map_or(&[], Vec::as_slice)
+    }
+
     /// `None` means this index did not match. Conflicting anchors stop the lookup.
     pub(crate) fn locate<T: PartialEq>(
         &self,
+        candidates: &[usize],
         matched: impl FnMut(&Binding) -> Option<T>,
     ) -> Option<Result<T, ()>> {
-        let mut locations = self.entries.iter().filter_map(matched);
+        let mut locations = candidates
+            .iter()
+            .map(|&index| &self.entries[index])
+            .filter_map(matched);
         let first = locations.next()?;
         Some(
             locations
@@ -130,6 +166,94 @@ impl BindingIndex {
         }
         let fret = binding.fret_path(&self.base, &rust, boundary)?;
         Some((fret, rust))
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct BindingSymbols {
+    pub(crate) document: DocumentIndex,
+    offsets: SymbolOffsets,
+}
+
+#[derive(Debug)]
+struct SymbolOffsets {
+    names: Vec<(ByteSpan, usize)>,
+    max_ends: Vec<usize>,
+    declarations: HashMap<usize, Vec<usize>>,
+}
+
+impl SymbolOffsets {
+    fn new(source: &str, symbols: &[Symbol]) -> Self {
+        let mut names = Vec::new();
+        let mut declarations = HashMap::<_, Vec<_>>::new();
+        for (index, symbol) in symbols.iter().enumerate() {
+            let span = symbol.span.bytes;
+            let name = span.start..span.end;
+            if !name.contains(&symbol.declaration.bytes.start) {
+                declarations
+                    .entry(symbol.declaration.bytes.start)
+                    .or_default()
+                    .push(index);
+            }
+            if !name.is_empty() && source.get(name).is_some() {
+                names.push((span, index));
+            }
+        }
+        names.sort_unstable_by_key(|&(span, index)| (span.start, index));
+        let mut end = 0;
+        let max_ends = names
+            .iter()
+            .map(|(span, _)| {
+                end = end.max(span.end);
+                end
+            })
+            .collect();
+        Self {
+            names,
+            max_ends,
+            declarations,
+        }
+    }
+
+    fn at(&self, source: &str, offset: usize) -> impl Iterator<Item = usize> {
+        let upper = if source.is_char_boundary(offset) {
+            self.names.partition_point(|(span, _)| span.start <= offset)
+        } else {
+            0
+        };
+        let lower = self.max_ends[..upper].partition_point(|&end| end <= offset);
+        self.names[lower..upper]
+            .iter()
+            .filter(move |(span, _)| offset < span.end)
+            .map(|&(_, index)| index)
+            .chain(
+                self.declarations
+                    .get(&offset)
+                    .into_iter()
+                    .flatten()
+                    .copied(),
+            )
+    }
+}
+
+impl BindingSymbols {
+    pub(crate) fn new(source: &Source) -> Self {
+        let document = DocumentIndex::new(source.uri(), source.text());
+        let offsets = SymbolOffsets::new(document.source(), document.symbols());
+        Self { document, offsets }
+    }
+
+    fn at(&self, offset: usize) -> impl Iterator<Item = &Symbol> {
+        self.offsets
+            .at(self.document.source(), offset)
+            .map(|index| &self.document.symbols()[index])
+    }
+
+    pub(crate) fn declarations(&self, name: ByteSpan) -> Vec<usize> {
+        self.at(name.start)
+            .filter(|symbol| symbol.span.bytes == name)
+            .map(|symbol| symbol.declaration.bytes.start)
+            .collect()
     }
 }
 
@@ -239,17 +363,14 @@ impl Binding {
         }
     }
 
-    pub(crate) fn fret_symbol<'a>(&self, index: &'a DocumentIndex) -> Option<&'a Symbol> {
-        if index.parse().revision() != Some("1")
-            || !index.source().is_char_boundary(self.fret_offset)
+    pub(crate) fn fret_symbol<'a>(&self, index: &'a BindingSymbols) -> Option<&'a Symbol> {
+        if index.document.parse().revision() != Some("1")
+            || !index.document.source().is_char_boundary(self.fret_offset)
         {
             return None;
         }
-        let mut symbols = index.symbols().iter().filter(|symbol| {
-            let name = symbol.span.bytes;
-            (self.fret_offset == symbol.declaration.bytes.start
-                || (name.start..name.end).contains(&self.fret_offset))
-                && self.kind_matches(symbol.kind)
+        let mut symbols = index.at(self.fret_offset).filter(|symbol| {
+            self.kind_matches(symbol.kind)
                 && self
                     .fret_name
                     .as_deref()
@@ -414,6 +535,110 @@ mod tests {
 
     const INDEX: &str = r#"{"version":1,"entries":[{"fret_uri":"hud.fret","fret_offset":0,
         "symbol":"hp","kind":"extern","rust_path":"hud.rs","rust_line":1}]}"#;
+
+    #[test]
+    fn symbol_offsets_store_long_names_once_and_keep_overlapping_candidates() {
+        let long = format!("field_{}", "a".repeat(16_384));
+        let source = Source::new(
+            "one.fret",
+            format!("@fret(1)\nextern readonly {long}: Bool\nextern readonly another: Bool\n"),
+        );
+        let mut symbols = BindingSymbols::new(&source);
+        let [wide, short] = symbols.document.symbols() else {
+            panic!("expected two externs")
+        };
+        assert_eq!(wide.name, long);
+        assert_eq!(symbols.offsets.names.len(), 2);
+        let name = wide.span.bytes;
+        assert_eq!(symbols.declarations(name), [wide.declaration.bytes.start]);
+        for offset in [
+            name.start,
+            name.start + 100,
+            name.end - 1,
+            wide.declaration.bytes.start,
+        ] {
+            assert_eq!(
+                symbols
+                    .at(offset)
+                    .map(|symbol| symbol.name.as_str())
+                    .collect::<Vec<_>>(),
+                [long.as_str()]
+            );
+        }
+        assert!(symbols.at(name.end).next().is_none());
+
+        let offset = name.start + 100;
+        let mut overlap = short.clone();
+        overlap.span.bytes = ByteSpan {
+            start: offset,
+            end: offset + 5,
+        };
+        symbols.offsets = SymbolOffsets::new(source.text(), &[wide.clone(), overlap]);
+        let mut binding = Binding {
+            fret_uri: "one.fret".into(),
+            fret_offset: offset,
+            fret_name: None,
+            host_name: None,
+            symbol: "FIELD".into(),
+            kind: "extern".into(),
+            rust_path: "generated.rs".into(),
+            rust_line: 1,
+        };
+        assert_eq!(symbols.at(offset).count(), 2);
+        assert!(binding.fret_symbol(&symbols).is_none());
+        binding.fret_name = Some(long.clone());
+        assert_eq!(binding.fret_symbol(&symbols).unwrap().name, long);
+
+        let other = BindingSymbols::new(&Source::new(
+            "two.fret",
+            source.text().replace(&long, &"b".repeat(long.len())),
+        ));
+        assert!(binding.fret_symbol(&other).is_none());
+        binding.fret_name = None;
+        assert_eq!(
+            binding.fret_symbol(&other).unwrap().name,
+            "b".repeat(long.len())
+        );
+        assert_eq!(other.document.uri(), "two.fret");
+    }
+
+    #[test]
+    fn binding_navigation_probes_only_candidates_at_the_requested_anchor() {
+        let entries = (0..1024)
+            .map(|offset| Binding {
+                fret_uri: "source.fret".into(),
+                fret_offset: offset * 10,
+                fret_name: None,
+                host_name: None,
+                symbol: "field".into(),
+                kind: "state".into(),
+                rust_path: "generated.rs".into(),
+                rust_line: offset,
+            })
+            .collect();
+        let index = BindingIndex::new(PathBuf::new(), entries);
+        let visits = std::cell::Cell::new(0);
+        for line in [0, 511, 1023] {
+            let offset = line * 10;
+            let candidates = index.fret_candidates(
+                ByteSpan {
+                    start: offset + 1,
+                    end: offset + 6,
+                },
+                &[offset],
+            );
+            for candidates in [&candidates[..], index.rust_candidates(line)] {
+                assert_eq!(
+                    index.locate(candidates, |binding| {
+                        visits.set(visits.get() + 1);
+                        Some(binding.fret_offset)
+                    }),
+                    Some(Ok(offset))
+                );
+            }
+        }
+        assert_eq!(visits.get(), 6);
+    }
 
     #[test]
     fn invalid_index_versions_and_records_are_ignored() {

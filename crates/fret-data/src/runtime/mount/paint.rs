@@ -227,7 +227,12 @@ pub(super) fn set_text(
     } else {
         return Ok(());
     };
-    let spans = || (0..count).map(|i| single.or_else(|| value.span(i)));
+    let spans = || {
+        single
+            .map(Some)
+            .into_iter()
+            .chain(value.spans().take(if single.is_some() { 0 } else { count }))
+    };
     if let Some(NodeKind::RichText(current)) = tree.kind(node)
         && current.inline_boxes.is_empty()
         && current.spans.len() == count

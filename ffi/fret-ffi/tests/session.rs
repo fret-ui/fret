@@ -114,6 +114,35 @@ struct Host {
     session: FretSessionHandle,
 }
 
+#[test]
+fn finds_ordinary_keys_across_a_wide_tree() {
+    use std::{collections::HashSet, fmt::Write};
+
+    let mut source = String::from("@fret(1)\nexport component Main() { col {\n");
+    let keys: Vec<_> = (0..256).map(|index| format!("ordinary-{index}")).collect();
+    for key in &keys {
+        writeln!(source, "frame(key: \"{key}\")").unwrap();
+    }
+    source.push_str("} }\n");
+    let mut host = Host::new(FretSessionDesc::default());
+    assert_eq!(
+        host.load(&Asset::compile_source(&source, &[], &[])),
+        FRET_OK
+    );
+    let mut handles = HashSet::new();
+    let found: Vec<_> = keys
+        .iter()
+        .map(|key| {
+            let handle = host.find(key);
+            assert!(handles.insert(handle.id));
+            handle
+        })
+        .collect();
+    for (key, expected) in keys.iter().zip(found).rev() {
+        assert_eq!(host.find(key), expected);
+    }
+}
+
 impl Host {
     fn new(desc: FretSessionDesc) -> Self {
         Self::with_context(desc, FretContextDesc::default())

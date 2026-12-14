@@ -84,6 +84,8 @@ pub struct BezierCurve {
     edit: SnapshotEdit<CurveSnapshot>,
     indices: HashMap<CurveKeyId, usize>,
     next_id: u64,
+    #[cfg(test)]
+    reindexed_keys: usize,
 }
 
 impl BezierCurve {
@@ -113,6 +115,8 @@ impl BezierCurve {
             }),
             indices: HashMap::new(),
             next_id: 0,
+            #[cfg(test)]
+            reindexed_keys: 0,
         })
     }
 
@@ -156,6 +160,76 @@ impl BezierCurve {
         self.edit.current_mut().keys.insert(index, key);
         self.reindex_from(index);
         Some(id)
+    }
+
+    /// Inserts a batch of automatic keys without clamping. Invalid coordinates or occupied
+    /// times reject the entire batch. Returned IDs correspond to the input order.
+    pub fn insert_keys_f64(
+        &mut self,
+        positions: impl IntoIterator<Item = [f64; 2]>,
+    ) -> Option<Vec<CurveKeyId>> {
+        let state = &self.edit.current;
+        let values = f64::from(*state.values.start())..=f64::from(*state.values.end());
+        let valid =
+            |[time, value]: [f64; 2]| state.domain.contains(&time) && values.contains(&value);
+        let mut positions = positions.into_iter().peekable();
+        let Some(first) = positions.next() else {
+            return Some(Vec::new());
+        };
+        if !valid(first) {
+            return None;
+        }
+        if positions.peek().is_none() {
+            return self.add_key_f64(first).map(|id| vec![id]);
+        }
+        let mut next_id = self.next_id;
+        let mut drafts = Vec::new();
+        let mut ids = Vec::new();
+        for [time, value] in std::iter::once(first).chain(positions) {
+            if !valid([time, value]) {
+                return None;
+            }
+            let id = CurveKeyId(next_id);
+            next_id = next_id.checked_add(1)?;
+            let mut key = CurveKey {
+                id,
+                position: [0.0; 2],
+                mode: TangentMode::Auto,
+                in_tangent: [0.0; 2],
+                out_tangent: [0.0; 2],
+                precise_x: time,
+            };
+            key.set_position(time, value as f32);
+            drafts.push(key);
+            ids.push(id);
+        }
+        drafts.sort_unstable_by(|left, right| left.x().total_cmp(&right.x()));
+        if drafts.windows(2).any(|pair| pair[0].x() == pair[1].x()) {
+            return None;
+        }
+        if self.keys().last().is_none_or(|key| key.x() < drafts[0].x()) {
+            let old_len = self.keys().len();
+            self.edit.current_mut().keys.extend(drafts);
+            self.next_id = next_id;
+            self.reindex_from(old_len);
+            return Some(ids);
+        }
+        let mut merged = Vec::with_capacity(self.keys().len() + drafts.len());
+        let mut existing = self.keys().iter().copied().peekable();
+        for draft in drafts {
+            while existing.peek().is_some_and(|key| key.x() < draft.x()) {
+                merged.extend(existing.next());
+            }
+            if existing.peek().is_some_and(|key| key.x() == draft.x()) {
+                return None;
+            }
+            merged.push(draft);
+        }
+        merged.extend(existing);
+        self.edit.current_mut().keys = merged;
+        self.next_id = next_id;
+        self.reindex_from(0);
+        Some(ids)
     }
 
     /// Removes a key by ID, returning `true` if it was present.
@@ -500,6 +574,10 @@ impl BezierCurve {
     }
 
     fn reindex_from(&mut self, start: usize) {
+        #[cfg(test)]
+        {
+            self.reindexed_keys += self.edit.current.keys.len() - start;
+        }
         self.indices.extend(
             self.edit.current.keys[start..]
                 .iter()
@@ -620,6 +698,67 @@ fn cubic([start, first, second, end]: [f64; 4], parameter: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn singleton_and_batch_tail_insert_validate_f64_and_only_index_new_keys() {
+        let mut curve = BezierCurve::new(0.0..=1024.0, 0.0..=1.0).unwrap();
+        let first = curve.insert_keys_f64([[1.0, 0.1_f64]]).unwrap()[0];
+        assert_eq!(curve.keys()[0].position_f64(), [1.0, f64::from(0.1_f32)]);
+        curve
+            .insert_keys_f64((2..512).map(|x| [f64::from(x), 0.1]))
+            .unwrap();
+        let before = curve.reindexed_keys;
+        let one = curve.insert_keys_f64([[512.0, 0.1]]).unwrap()[0];
+        assert_eq!(curve.reindexed_keys - before, 1);
+        assert_eq!(curve.key_index(one), Some(511));
+        let batch = curve
+            .insert_keys_f64([[515.0, 0.1], [513.0, 0.1], [514.0, 0.1]])
+            .unwrap();
+        assert_eq!(curve.reindexed_keys - before, 4);
+        assert_eq!(curve.key_index(first), Some(0));
+        assert_eq!(
+            batch
+                .iter()
+                .map(|&id| curve.key_index(id))
+                .collect::<Vec<_>>(),
+            [Some(514), Some(512), Some(513)]
+        );
+        let baseline = curve.snapshot();
+        assert!(
+            curve
+                .insert_keys_f64([[516.0, 1.0_f64.next_up()]])
+                .is_none()
+        );
+        assert!(
+            curve
+                .insert_keys_f64([[1024.0_f64.next_up(), 0.1]])
+                .is_none()
+        );
+        assert!(curve.matches_snapshot(&baseline));
+    }
+
+    #[test]
+    fn large_front_insert_keeps_input_ids_and_rejects_collisions_atomically() {
+        for count in [64, 1024] {
+            let mut curve = BezierCurve::new_f64(0.0..=4096.0, 0.0..=1.0).unwrap();
+            let existing = curve
+                .insert_keys_f64((count..2 * count).map(|time| [f64::from(time), 1.0]))
+                .unwrap();
+            let before = curve.reindexed_keys;
+            let added = curve
+                .insert_keys_f64((0..count).rev().map(|time| [f64::from(time), 0.5]))
+                .unwrap();
+            assert_eq!(curve.keys().len(), (count * 2) as usize);
+            assert_eq!(curve.reindexed_keys - before, curve.keys().len());
+            for (index, id) in added.into_iter().rev().chain(existing).enumerate() {
+                assert_eq!(curve.key_index(id), Some(index));
+                assert_eq!(curve.keys()[index].x(), index as f64);
+            }
+            let baseline = curve.snapshot();
+            assert!(curve.insert_keys_f64([[4096.0, 0.0], [0.0, 1.0]]).is_none());
+            assert!(curve.matches_snapshot(&baseline));
+        }
+    }
 
     #[test]
     fn key_lookup_tracks_insert_delete_rollback_and_restore() {

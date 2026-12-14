@@ -191,16 +191,19 @@ fn named_actions_encode_plain_runtime_objects_and_reject_other_wire_shapes() {
     .unwrap();
     let mut interner = ActionInterner::default();
     let action = interner.intern("host.update");
-    for (width, wire_length) in [
-        (Length::Auto, "auto"),
-        (Length::Px(180.0), "180px"),
-        (Length::Px(-0.0), "0px"),
+    for (width, wire_length, decoded_width) in [
+        (Length::Auto, "auto", Length::Auto),
+        (Length::Px(180.0), "180px", Length::Px(180.0)),
+        (Length::Px(-0.0), "0px", Length::Px(0.0)),
     ] {
-        let runtime = object([
-            ("width", UiValue::Length(width)),
-            ("col", UiValue::U64(u64::MAX)),
-            ("value", UiValue::I64(42)),
-        ]);
+        let fields = |width| {
+            object([
+                ("width", UiValue::Length(width)),
+                ("col", UiValue::U64(u64::MAX)),
+                ("value", UiValue::I64(42)),
+            ])
+        };
+        let runtime = fields(width);
         let envelope = ActionWireEnvelope::from_action_with_schema(
             &interner,
             action,
@@ -208,12 +211,17 @@ fn named_actions_encode_plain_runtime_objects_and_reject_other_wire_shapes() {
             &module,
         )
         .unwrap();
+        let UiValue::Object(runtime) = runtime else {
+            unreachable!();
+        };
+        assert_eq!(envelope.payload, ActionWirePayload::Fields(runtime));
         let wire = format!(
             r#"{{"action":"host.update","payload":{{"fields":{{"col":{{"$u64":"18446744073709551615"}},"value":42,"width":"{wire_length}"}}}}}}"#
         );
         assert_eq!(envelope.to_json_with_schema(&module).unwrap(), wire);
         let decoded = ActionWireEnvelope::from_json_with_schema(&wire, &module).unwrap();
-        let UiValue::Object(runtime) = runtime else {
+        // The wire spelling canonicalizes signed zero. Compare the decoded bits exactly.
+        let UiValue::Object(runtime) = fields(decoded_width) else {
             unreachable!();
         };
         assert_eq!(decoded.payload, ActionWirePayload::Fields(runtime));

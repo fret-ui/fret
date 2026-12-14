@@ -548,6 +548,58 @@ fn wire_and_splice_commits_recheck_the_current_graph_validator() {
 }
 
 #[test]
+fn splice_validates_rejected_outputs_once_per_edge() {
+    struct IncomingOnly(std::cell::Cell<usize>);
+    impl GraphValidator for IncomingOnly {
+        fn can_connect(
+            &self,
+            _: &GraphSnapshot,
+            draft: EdgeDraft,
+        ) -> Result<(), ConnectionRejectReason> {
+            if draft.from.node == SPLICE {
+                self.0.set(self.0.get() + 1);
+                Err(ConnectionRejectReason::SelfLoop)
+            } else {
+                Ok(())
+            }
+        }
+    }
+    for count in [32, 256] {
+        let mut from = card(A, [20.0, 40.0]);
+        let mut to = card(B, [270.0, 40.0]);
+        add_port(&mut from, PortSide::Right);
+        add_port(&mut to, PortSide::Left);
+        let mut splice = card(SPLICE, [145.0, 235.0]);
+        for side in [PortSide::Left, PortSide::Right] {
+            for _ in 0..count {
+                add_port(&mut splice, side);
+                let key = PortId(splice.ports.len() as u64);
+                splice.ports.last_mut().unwrap().key = key;
+            }
+        }
+        let edge = GraphEdge::new(EdgeId(1), PortRef::new(A, OUT), PortRef::new(B, IN));
+        let mut graph = graph(
+            GraphSnapshot::new([from, to, splice], [edge], []).unwrap(),
+            GraphConfig::default(),
+        );
+        let mut host = Host::default();
+        let validator = IncomingOnly(std::cell::Cell::new(0));
+        send(
+            &mut graph,
+            &mut host,
+            press([160.0, 247.0], SelectionTool::Marquee),
+        );
+        assert!(
+            graph
+                .handle_input(movement([160.0, 52.0]), &validator, &mut host)
+                .unwrap()
+        );
+        assert_eq!(graph.splice_preview_edge(), None);
+        assert_eq!(validator.0.get(), count);
+    }
+}
+
+#[test]
 fn knife_commits_crossed_wires_once_and_reroute_is_placed_on_the_wire() {
     let mut graph = wiring(true);
     let mut host = Host::default();

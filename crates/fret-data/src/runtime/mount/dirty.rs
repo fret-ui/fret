@@ -16,7 +16,7 @@ use smallvec::SmallVec;
 
 use super::{
     BundleError, DataStore, FretBundle, ModLayer, MountedBundle, Property, pools::Address, ports,
-    rom, style, style::PropKey, typography,
+    queries, rom, style, style::PropKey, typography, vm,
 };
 use crate::{PathId, SurfaceEnvironment, store::bundle_changes::Subscription};
 
@@ -130,8 +130,11 @@ struct TokenReader {
 struct Readers {
     paths: FxHashMap<PathId, Edges>,
     env: Edges,
+    units: [Edges; 4],
+    environment_tokens: FxHashMap<Address, Edges>,
     contrast_preference: Edges,
     motion_preference: Edges,
+    transparency_preference: Edges,
     surface_motion: Edges,
     theme: FxHashMap<usize, Edges>,
     tokens: Edges,
@@ -148,18 +151,153 @@ struct Readers {
     parameters: FxHashMap<(usize, u16), Edges>,
 }
 
+const WIDTH: u8 = 1;
+const HEIGHT: u8 = 2;
+const DENSITY: u8 = 4;
+const FONT: u8 = 8;
+pub(super) const ALL_UNITS: u8 = WIDTH | HEIGHT | DENSITY | FONT;
+
+pub(super) fn length_units(bits: u64) -> u8 {
+    use vm::LengthUnit::*;
+    vm::LengthValue::from_bits(bits).map_or(ALL_UNITS, |length| {
+        length.terms().fold(0, |mask, (unit, _)| {
+            mask | match unit {
+                Px => 0,
+                Vw => WIDTH,
+                Vh => HEIGHT,
+                Vmin | Vmax => WIDTH | HEIGHT,
+                Dp => DENSITY,
+                Rem | Percent => FONT,
+            }
+        })
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn environment_partitions_units_and_tokens() {
+    use fret_core::layout::ViewportMetrics;
+
+    let mut readers = Readers::default();
+    for target in 0..512 {
+        readers.add_units(
+            length_units(u64::from(fret_loader::LEN_TAG_PX) << 32),
+            target,
+        );
+    }
+    readers.add_units(WIDTH, 512);
+    readers.add_units(HEIGHT, 513);
+    readers.add_units(FONT, 514);
+    readers.add_units(DENSITY, 515);
+    readers
+        .environment_tokens
+        .entry((0, 0))
+        .or_default()
+        .push(516);
+    readers
+        .environment_tokens
+        .entry((0, 1))
+        .or_default()
+        .push(517);
+    let before = SurfaceEnvironment::new(ViewportMetrics::new([200.0, 100.0]), 96.0, 1.0);
+    let mut after = before;
+    after.viewport.size[0] = 300.0;
+    let mut work = Vec::new();
+    readers.environment_changed(Some(before), Some(after), |targets| {
+        work.extend_from_slice(targets)
+    });
+    assert_eq!(work, [512, 516]);
+    work.clear();
+    after = before;
+    after.font_scale = 1.5;
+    readers.environment_changed(Some(before), Some(after), |targets| {
+        work.extend_from_slice(targets)
+    });
+    assert_eq!(work, [514]);
+    let zero = Some(SurfaceEnvironment::new(
+        ViewportMetrics::new([0.0; 2]),
+        96.0,
+        1.0,
+    ));
+    for (before, after) in [(None, zero), (zero, None)] {
+        work.clear();
+        readers.environment_changed(before, after, |targets| work.extend_from_slice(targets));
+        assert_eq!(work, [512, 513, 514]);
+    }
+}
+
+impl Readers {
+    fn add_units(&mut self, mask: u8, target: Target) {
+        for (index, edges) in self.units.iter_mut().enumerate() {
+            if mask & (1 << index) != 0 {
+                push(edges, target);
+            }
+        }
+    }
+
+    fn environment_changed(
+        &self,
+        before: Option<SurfaceEnvironment>,
+        after: Option<SurfaceEnvironment>,
+        mut mark: impl FnMut(&[Target]),
+    ) {
+        if environment_without_preferences(before) != environment_without_preferences(after) {
+            mark(&self.env);
+        }
+        if reduced_transparency(before) != reduced_transparency(after) {
+            mark(&self.transparency_preference);
+        }
+        let unit_values = |env| {
+            let (view, density) = queries::query_units(env);
+            [view.size[0], view.size[1], density, view.root_font_size]
+        };
+        let old = unit_values(before);
+        let new = unit_values(after);
+        let viewport_presence_changed = before.is_some() != after.is_some();
+        for (index, edges) in self.units.iter().enumerate() {
+            if old[index] != new[index]
+                || index < 2 && viewport_presence_changed
+                || index == 3 && before.map(|env| env.font_scale) != after.map(|env| env.font_scale)
+            {
+                mark(edges);
+            }
+        }
+        for (&(schema, slot), edges) in &self.environment_tokens {
+            let value = |env| crate::environment::builtin_token(env, schema, slot, false, false);
+            if value(before) != value(after)
+                || matches!((schema, slot), (0, 4 | 5))
+                    && crate::environment::builtin_token(before, schema, slot, true, false)
+                        != crate::environment::builtin_token(after, schema, slot, true, false)
+            {
+                mark(edges);
+            }
+        }
+    }
+
+    fn has_environment(&self) -> bool {
+        !self.env.is_empty()
+            || self.units.iter().any(|edges| !edges.is_empty())
+            || !self.environment_tokens.is_empty()
+    }
+}
+
 fn environment_without_preferences(
     environment: Option<SurfaceEnvironment>,
 ) -> Option<SurfaceEnvironment> {
     environment.map(|mut environment| {
         environment.high_contrast = false;
         environment.reduced_motion = None;
+        environment.reduced_transparency = false;
         environment
     })
 }
 
 fn high_contrast(environment: Option<SurfaceEnvironment>) -> bool {
     environment.is_some_and(|environment| environment.high_contrast)
+}
+
+fn reduced_transparency(environment: Option<SurfaceEnvironment>) -> bool {
+    environment.is_some_and(|environment| environment.reduced_transparency)
 }
 
 fn reduced_motion(environment: Option<SurfaceEnvironment>) -> Option<bool> {
@@ -292,6 +430,9 @@ impl Link<'_> {
     ) {
         use BuiltinProp::*;
         match binding.key {
+            PropKey::Builtin(BackdropBlur) | PropKey::ScrimBlur => {
+                push(&mut self.readers.transparency_preference, target);
+            }
             PropKey::Builtin(Direction) => {
                 self.readers.direction_writers.insert(subject);
             }
@@ -494,10 +635,19 @@ impl Link<'_> {
                     for &binding in &entry.owner.bindings {
                         dag(self, binding.dag);
                         self.property_effects(&layer.bundle, binding, index, target);
-                        if matches!(binding.pool, 1 | 2 | 4 | 5)
-                            || binding.key == PropKey::Builtin(BuiltinProp::BackdropBlur)
-                        {
+                        if matches!(binding.pool, 1 | 2 | 4 | 5) {
                             push(&mut self.readers.env, target);
+                        }
+                        if matches!(
+                            binding.key,
+                            PropKey::Builtin(
+                                BuiltinProp::Outline
+                                    | BuiltinProp::TextOutline
+                                    | BuiltinProp::TextShadow
+                                    | BuiltinProp::BoxShadow
+                            )
+                        ) {
+                            self.readers.add_units(DENSITY, target);
                         }
                     }
                     if entry
@@ -617,13 +767,43 @@ impl Link<'_> {
         let Some(dag) = bundle.dag(dag) else {
             return;
         };
-        if dag.reg_types.iter().any(|ty| {
-            matches!(
+        for (op, &ty) in dag.ops.as_chunks::<8>().0.iter().zip(dag.reg_types) {
+            if !matches!(
                 ty & !fret_loader::NULLABLE_TYPE_BIT,
                 TY_LENGTH_ID | TY_SIZE_SPEC_ID
-            )
-        }) {
-            push(&mut self.readers.env, target);
+            ) {
+                continue;
+            }
+            let mask = match op[0] {
+                fret_loader::OP_CONST_SCALAR => {
+                    let constant = dag.const_base + u32::from(u16::from_le_bytes([op[2], op[3]]));
+                    match bundle.constant(constant).map(|value| value.value) {
+                        Some(crate::runtime::bundle::ConstantValue::Bits(bits)) => {
+                            if ty == TY_SIZE_SPEC_ID && matches!(bits >> 32, 0..=2 | 7 | 8) {
+                                0
+                            } else {
+                                length_units(bits)
+                            }
+                        }
+                        _ => ALL_UNITS,
+                    }
+                }
+                fret_loader::OP_PURE_ARITH
+                    if u16::from_le_bytes([op[6], op[7]]) == fret_loader::ARITH_PCT =>
+                {
+                    FONT
+                }
+                fret_loader::OP_CONSTRUCT_SIZE
+                | fret_loader::OP_PURE_ARITH
+                | fret_loader::OP_PHI_MERGE
+                | fret_loader::OP_SELECT
+                | fret_loader::OP_PURE_CLAMP
+                | fret_loader::OP_UNWRAP_OPT
+                | OP_LOAD_CONTAINER => 0,
+                OP_LOAD_TOKEN if u16::from_le_bytes([op[2], op[3]]) < 2 => 0,
+                _ => ALL_UNITS,
+            };
+            self.readers.add_units(mask, target);
         }
         for source in dag.sources() {
             match source.opcode {
@@ -637,7 +817,13 @@ impl Link<'_> {
                 OP_LOAD_TOKEN if source.a == 0 && matches!(source.b, 4 | 5 | 8) => {
                     self.direction(scope, target);
                     if source.b != 8 {
-                        push(&mut self.readers.env, target);
+                        push(
+                            self.readers
+                                .environment_tokens
+                                .entry((source.a, source.b))
+                                .or_default(),
+                            target,
+                        );
                     }
                 }
                 OP_LOAD_TOKEN if (source.a, source.b) == (1, 2) => {
@@ -646,7 +832,13 @@ impl Link<'_> {
                 OP_LOAD_TOKEN if (source.a, source.b) == (1, 3) => {
                     push(&mut self.readers.contrast_preference, target);
                 }
-                OP_LOAD_TOKEN if source.a < 2 => push(&mut self.readers.env, target),
+                OP_LOAD_TOKEN if source.a < 2 => push(
+                    self.readers
+                        .environment_tokens
+                        .entry((source.a, source.b))
+                        .or_default(),
+                    target,
+                ),
                 OP_LOAD_TOKEN => {
                     let address = match layer {
                         Some(layer) if source.a == 2 => layer.imports.get(&source.b).copied(),
@@ -1097,9 +1289,8 @@ impl BranchInputs {
             }
         }
         self.layout = layout;
-        if environment_without_preferences(self.view.0) != environment_without_preferences(view.0) {
-            mark(&self.readers.env);
-        }
+        self.readers
+            .environment_changed(self.view.0, view.0, &mut mark);
         if high_contrast(self.view.0) != high_contrast(view.0) {
             mark(&self.readers.contrast_preference);
         }
@@ -1481,6 +1672,7 @@ struct AdmissionInputs {
     layout: bool,
     contrast_preference: bool,
     motion_preference: bool,
+    transparency_preference: bool,
     surface_motion: bool,
 }
 
@@ -1524,6 +1716,7 @@ impl AdmissionInputs {
                 {
                     continue;
                 }
+                link.property_effects(&mount.bundle, prop.binding, index, 0);
                 dags.push((Some(prop.instance), scope, prop.binding.dag));
                 dags.extend(
                     prop.guards
@@ -1551,17 +1744,38 @@ impl AdmissionInputs {
             for caller in mount.caller_styles.get(&index).into_iter().flatten() {
                 let owner = &mount.rom.owners[&mount.instances[caller.instance].owner];
                 let records = &owner.records[caller.record..owner.records[caller.record].end];
-                if !records
-                    .iter()
-                    .flat_map(|record| owner.refs(record))
-                    .any(|binding| include(binding.key))
-                {
+                let mut matched = false;
+                for record in records {
+                    for binding in owner.refs(record) {
+                        if include(binding.key)
+                            || binding.key == PropKey::Builtin(BuiltinProp::Skin)
+                                && link.skin_choices(
+                                    binding.dag,
+                                    caller.theme_parent,
+                                    index,
+                                    0,
+                                    Some(&include),
+                                )
+                        {
+                            matched = true;
+                            link.property_effects(&mount.bundle, binding, index, 0);
+                            dags.push((Some(caller.instance), caller.theme_parent, binding.dag));
+                        }
+                    }
+                    if let (rom::SKIN_SPREAD, [skin]) = (record.tag, owner.payload(record)) {
+                        matched |= link.skins(
+                            SmallVec::from_slice(&[*skin]),
+                            caller.theme_parent,
+                            index,
+                            0,
+                            Some(&include),
+                        );
+                    }
+                }
+                if !matched {
                     continue;
                 }
                 for record in records {
-                    for binding in owner.refs(record).filter(|binding| include(binding.key)) {
-                        dags.push((Some(caller.instance), caller.theme_parent, binding.dag));
-                    }
                     if let (rom::WHEN, [dag, ..]) = (record.tag, owner.payload(record)) {
                         dags.push((Some(caller.instance), caller.theme_parent, *dag));
                         link.dag_at(
@@ -1586,14 +1800,15 @@ impl AdmissionInputs {
         link.theme_selectors(steps, 0);
         virtual_rows.append(&mut link.virtual_rows);
         Self {
+            environment: link.readers.has_environment() || !link.readers.direction.is_empty(),
             paths: link.readers.paths.into_keys().collect(),
             pseudo: link.readers.pseudo.into_keys().collect(),
             tokens: link.readers.token_readers.into_keys().collect(),
-            environment: !link.readers.env.is_empty() || !link.readers.direction.is_empty(),
             locale: !link.readers.locale.is_empty(),
             layout: !link.readers.layout.is_empty(),
             contrast_preference: !link.readers.contrast_preference.is_empty(),
             motion_preference: !link.readers.motion_preference.is_empty(),
+            transparency_preference: !link.readers.transparency_preference.is_empty(),
             surface_motion: !link.readers.surface_motion.is_empty(),
         }
     }
@@ -1690,12 +1905,21 @@ impl Invalidation {
             let target = (steps.len() + index) as Target;
             let scope = Some(index);
             let query = (steps.len() + mount.nodes.len() + index) as Target;
-            if let Some(tokens) = mount.queries.definition_inputs(mount, index, |frame, dag| {
-                link.dag(dag, Some(frame), scope, query);
-            }) {
-                push(&mut link.readers.env, query);
+            if let Some((tokens, units)) =
+                mount.queries.definition_inputs(mount, index, |frame, dag| {
+                    link.dag(dag, Some(frame), scope, query);
+                })
+            {
+                link.readers.add_units(units, query);
                 for address in tokens {
-                    link.token(address, scope, query);
+                    if address.0 < 2 {
+                        push(
+                            link.readers.environment_tokens.entry(address).or_default(),
+                            query,
+                        );
+                    } else {
+                        link.token(address, scope, query);
+                    }
                 }
             }
             for guard in &node.gates {
@@ -1729,12 +1953,6 @@ impl Invalidation {
                         target,
                     );
                 }
-                if matches!(
-                    prop.binding.key,
-                    PropKey::Builtin(BuiltinProp::BackdropBlur) | PropKey::ScrimBlur
-                ) {
-                    push(&mut link.readers.env, target);
-                }
             }
             for caller in mount.caller_styles.get(&index).into_iter().flatten() {
                 let owner = &mount.rom.owners[&mount.instances[caller.instance].owner];
@@ -1749,12 +1967,6 @@ impl Invalidation {
                             scope,
                             target,
                         );
-                        if matches!(
-                            binding.key,
-                            PropKey::Builtin(BuiltinProp::BackdropBlur) | PropKey::ScrimBlur
-                        ) {
-                            push(&mut link.readers.env, target);
-                        }
                         if binding.key == PropKey::Builtin(BuiltinProp::Skin) {
                             link.skin_choices(
                                 binding.dag,
@@ -2218,6 +2430,8 @@ impl Invalidation {
                     || self.view.1 != tree.root_direction())
             || inputs.contrast_preference
                 && high_contrast(environment) != high_contrast(self.view.0)
+            || inputs.transparency_preference
+                && reduced_transparency(environment) != reduced_transparency(self.view.0)
             || inputs.motion_preference
                 && (self.view.2 != tree.motion_preference_revision()
                     || before_motion != next_motion)
@@ -2334,9 +2548,8 @@ impl Invalidation {
                     self.work.extend(readers);
                 }
             });
-        if environment_without_preferences(self.view.0) != environment_without_preferences(view.0) {
-            self.work.extend(&self.readers.env);
-        }
+        self.readers
+            .environment_changed(self.view.0, view.0, |edges| self.work.extend(edges));
         if high_contrast(self.view.0) != high_contrast(view.0) {
             self.work.extend(&self.readers.contrast_preference);
         }

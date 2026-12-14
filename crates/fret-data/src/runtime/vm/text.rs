@@ -6,6 +6,7 @@ use fret_core::{
     value::UiValue,
 };
 use fret_loader::*;
+use smallvec::SmallVec;
 
 use super::value::{Payload, Read, Scope, ValueRef, is_nullable};
 use super::{MAX_DAG_LEN, Operands, Register, Source, ValSlot, VmFault, VmResult};
@@ -570,6 +571,150 @@ pub(super) enum Rich<'a> {
     Stored(&'a [UiValue]),
 }
 
+enum SpanTask<'a> {
+    Rich(ValSlot<'a>),
+    Registers([Option<Register>; 2]),
+    List(Register, usize, usize),
+    Stored(&'a [UiValue]),
+    Pieces(usize, usize),
+}
+
+pub(super) struct Spans<'r, 'a> {
+    read: Read<'r, 'a>,
+    stack: SpanStack<'a>,
+    public: bool,
+}
+
+/// Nested rich values can use successive segments of the same bounded stack.
+#[derive(Default)]
+pub(super) struct SpanStack<'a> {
+    pending: SmallVec<[SpanTask<'a>; MAX_DAG_LEN]>,
+    #[cfg(test)]
+    visits: usize,
+}
+
+impl<'a> SpanStack<'a> {
+    pub(super) fn begin(&mut self, slot: ValSlot<'a>) -> VmResult<usize> {
+        let base = self.pending.len();
+        self.push(SpanTask::Rich(slot))?;
+        Ok(base)
+    }
+
+    pub(super) fn finish(&mut self, base: usize) {
+        self.pending.truncate(base);
+    }
+
+    fn push(&mut self, task: SpanTask<'a>) -> VmResult<()> {
+        if self.pending.len() >= MAX_DAG_LEN {
+            return Err(VmFault::Bounds);
+        }
+        self.pending.push(task);
+        Ok(())
+    }
+
+    pub(super) fn next_span(
+        &mut self,
+        read: Read<'_, 'a>,
+        base: usize,
+        public: bool,
+    ) -> VmResult<Option<Span<'a>>> {
+        while self.pending.len() > base {
+            let task = self.pending.pop().ok_or(VmFault::Bounds)?;
+            #[cfg(test)]
+            {
+                self.visits += 1;
+            }
+            let elem = match task {
+                SpanTask::Rich(slot) => match slot.get()? {
+                    Payload::Rich(Rich::Chained { previous, next, .. }) => {
+                        self.push(SpanTask::Registers(next))?;
+                        if let Some(previous) = previous {
+                            self.push(SpanTask::Rich(read.reg(previous)?))?;
+                        }
+                        continue;
+                    }
+                    Payload::Rich(Rich::Localized { start, end, .. }) => {
+                        self.push(SpanTask::Pieces(usize::from(start), usize::from(end)))?;
+                        continue;
+                    }
+                    Payload::Rich(Rich::List(reg)) => {
+                        self.push(SpanTask::List(reg, 0, read.collection_len(read.reg(reg)?)?))?;
+                        continue;
+                    }
+                    Payload::Rich(Rich::Stored(spans)) => {
+                        self.push(SpanTask::Stored(spans))?;
+                        continue;
+                    }
+                    Payload::Rich(Rich::Prompt { alt, size }) => {
+                        return Ok(Some(Span {
+                            inline_size: Some(size),
+                            ..Span::plain(alt)
+                        }));
+                    }
+                    _ => return Err(VmFault::Type),
+                },
+                SpanTask::Registers([Some(first), second]) => {
+                    if second.is_some() {
+                        self.push(SpanTask::Registers([second, None]))?;
+                    }
+                    read.reg(first)?
+                }
+                SpanTask::List(reg, index, len) if index < len => {
+                    self.push(SpanTask::List(reg, index + 1, len))?;
+                    read.field(read.reg(reg)?, index)?
+                }
+                SpanTask::Stored(values) => {
+                    let Some((value, rest)) = values.split_first() else {
+                        continue;
+                    };
+                    self.push(SpanTask::Stored(rest))?;
+                    return super::stored::decode_span(value).map(Some);
+                }
+                SpanTask::Pieces(index, end) if index < end => {
+                    self.push(SpanTask::Pieces(index + 1, end))?;
+                    match *read.pieces.get(index).ok_or(VmFault::Bounds)? {
+                        Piece::Text(text) => return Ok(Some(Span::plain(Text::Ref(text)))),
+                        Piece::Inline { len: 0, .. } => continue,
+                        Piece::Inline {
+                            record, ordinal, ..
+                        } => {
+                            let slot = read.field(read.reg(record)?, usize::from(ordinal))?;
+                            if slot.ty.taint != TAINT_PUBLIC || is_nullable(slot.ty.id) {
+                                return Err(VmFault::Type);
+                            }
+                            if slot.ty.id == TY_RICH_TEXT_ID {
+                                self.push(SpanTask::Rich(slot))?;
+                                continue;
+                            }
+                            slot
+                        }
+                    }
+                }
+                _ => continue,
+            };
+            if public && elem.ty.taint != TAINT_PUBLIC {
+                return Err(VmFault::Type);
+            }
+            return checked_span(elem).map(Some);
+        }
+        Ok(None)
+    }
+}
+
+impl<'a> Iterator for Spans<'_, 'a> {
+    type Item = VmResult<Span<'a>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.stack.next_span(self.read, 0, self.public) {
+            Ok(span) => span.map(Ok),
+            Err(error) => {
+                self.stack.finish(0);
+                Some(Err(error))
+            }
+        }
+    }
+}
+
 pub(super) fn rich_span<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
     let [_, b, c] = x.op.operands;
     if x.op.regs() & 1 == 0
@@ -715,7 +860,7 @@ fn checked_span<'a>(slot: ValSlot<'a>) -> VmResult<Span<'a>> {
     }
 }
 
-impl<'a> Read<'_, 'a> {
+impl<'r, 'a> Read<'r, 'a> {
     pub(super) fn span_style(self, style: SpanStyle<'a>) -> VmResult<Option<ValSlot<'a>>> {
         match style {
             SpanStyle::None => Ok(None),
@@ -737,86 +882,182 @@ impl<'a> Read<'_, 'a> {
         }
     }
 
-    pub(super) fn span(self, mut slot: ValSlot<'a>, mut ordinal: usize) -> VmResult<Span<'a>> {
+    pub(super) fn spans(self, slot: ValSlot<'a>) -> Spans<'r, 'a> {
+        Spans {
+            read: self,
+            stack: SpanStack {
+                pending: smallvec::smallvec![SpanTask::Rich(slot)],
+                #[cfg(test)]
+                visits: 0,
+            },
+            public: slot.ty.taint == TAINT_PUBLIC,
+        }
+    }
+
+    #[cfg(all(test, feature = "source"))]
+    pub(super) fn span(self, slot: ValSlot<'a>, ordinal: usize) -> VmResult<Span<'a>> {
         if ordinal >= self.rich_len(slot)? {
             return Err(VmFault::Bounds);
         }
-        let outer_taint = slot.ty.taint;
-        for _ in 0..MAX_DAG_LEN {
-            let Payload::Rich(rich) = slot.get()? else {
-                return Err(VmFault::Type);
-            };
-            let elem = match rich {
-                Rich::Prompt { alt, size } => {
-                    return Ok(Span {
-                        inline_size: Some(size),
-                        ..Span::plain(alt)
-                    });
-                }
-                Rich::List(reg) => self.field(self.reg(reg)?, ordinal)?,
-                Rich::Chained { previous, next, .. } => {
-                    if let Some(previous) = previous {
-                        let previous = self.reg(previous)?;
-                        let len = self.rich_len(previous)?;
-                        if ordinal < len {
-                            slot = previous;
-                            continue;
-                        }
-                        ordinal -= len;
-                    }
-                    self.reg(
-                        next.get(ordinal)
-                            .copied()
-                            .flatten()
-                            .ok_or(VmFault::Bounds)?,
-                    )?
-                }
-                Rich::Stored(spans) => {
-                    let value = spans.get(ordinal).ok_or(VmFault::Bounds)?;
-                    return super::stored::decode_span(value);
-                }
-                Rich::Localized { start, end, .. } => {
-                    let pieces = self
-                        .pieces
-                        .get(usize::from(start)..usize::from(end))
-                        .ok_or(VmFault::Bounds)?;
-                    let mut selected = None;
-                    for piece in pieces {
-                        let len = match piece {
-                            Piece::Text(_) => 1,
-                            Piece::Inline { len, .. } => *len,
-                        };
-                        if ordinal < len {
-                            selected = Some(*piece);
-                            break;
-                        }
-                        ordinal -= len;
-                    }
-                    match selected.ok_or(VmFault::Bounds)? {
-                        Piece::Text(text) => return Ok(Span::plain(Text::Ref(text))),
-                        Piece::Inline {
-                            record,
-                            ordinal: field,
-                            ..
-                        } => {
-                            let next = self.field(self.reg(record)?, usize::from(field))?;
-                            if next.ty.taint != TAINT_PUBLIC || is_nullable(next.ty.id) {
-                                return Err(VmFault::Type);
-                            }
-                            if next.ty.id == TY_RICH_TEXT_ID {
-                                slot = next;
-                                continue;
-                            }
-                            next
-                        }
-                    }
-                }
-            };
-            if outer_taint == TAINT_PUBLIC && elem.ty.taint != TAINT_PUBLIC {
-                return Err(VmFault::Type);
-            }
-            return checked_span(elem);
+        self.spans(slot).nth(ordinal).ok_or(VmFault::Bounds)?
+    }
+}
+
+#[cfg(all(test, feature = "source"))]
+#[test]
+fn repeated_empty_localized_slots_do_not_expand() {
+    use super::{InputValue, OP_BYTES, VmInputs};
+    use core::cell::Cell;
+    use fret_compiler::{CompileOptions, MemoryPackageFs};
+    use fret_loader::{MountProfile, OP_LOAD_I18N, SectionKind};
+
+    #[derive(Default)]
+    struct RepeatedSlots(Cell<usize>);
+    impl VmInputs for RepeatedSlots {
+        fn load(&self, _: Source) -> Option<InputValue<'_>> {
+            None
         }
-        Err(VmFault::Bounds)
+
+        fn localize(
+            &self,
+            _: LocaleRequest<'_>,
+            writer: &mut TextScratch<'_, '_>,
+        ) -> Option<Localized> {
+            for _ in 0..8 {
+                writer.push_inline(0).ok()?;
+            }
+            let calls = self.0.get() + 1;
+            self.0.set(calls);
+            if calls == 9 {
+                writer.push_text(Text::Borrowed("ok")).ok()?;
+            }
+            Some(Localized::Rich)
+        }
+    }
+
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text("fret.toml", "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n[i18n]\ncanonical = 'en.ftl'\n");
+    let slots = r#"<strong data-l10n-name="mark"/>"#.repeat(8);
+    fs.insert_text("en.ftl", format!("repeat = {slots}\nend = {slots}ok\n"));
+    let mut empty = String::from("rich([])");
+    for _ in 0..8 {
+        empty = format!(r#"t("repeat", inline: {{ mark: {empty} }})"#);
+    }
+    fs.insert_text(
+        "src/main.fret",
+        format!(
+            r#"@fret(1)
+export component App() {{
+    rich_text(t("end", inline: {{ mark: {empty} }}))
+}}
+"#
+        ),
+    );
+    let compiled = fret_compiler::compile_package(&fs, "", None, &CompileOptions::default());
+    let bytes = compiled
+        .fretb
+        .unwrap_or_else(|| panic!("{:?}", compiled.diagnostics));
+    let bundle = super::FretBundle::from_fretb(&bytes, &MountProfile::default()).unwrap();
+    let dag = (0..bundle
+        .section_entry(SectionKind::FlatExprDag)
+        .unwrap()
+        .elem_count)
+        .find(|&id| {
+            bundle.dag(id).is_some_and(|dag| {
+                dag.result_ty == TY_RICH_TEXT_ID
+                    && dag
+                        .ops
+                        .as_chunks::<OP_BYTES>()
+                        .0
+                        .iter()
+                        .filter(|op| op[0] == OP_LOAD_I18N)
+                        .count()
+                        == 9
+            })
+        })
+        .unwrap();
+    let mut tree = UiTree::new();
+    tree.begin_frame();
+    let inputs = RepeatedSlots::default();
+    let result = super::evaluate(&bundle, dag, &inputs, &mut tree).unwrap();
+    assert_eq!(inputs.0.get(), 9);
+    let mut spans = Read {
+        scope: result.scope,
+        slots: &result.slots,
+        pieces: &result.pieces,
+    }
+    .spans(result.root);
+    let span = spans.next().unwrap().unwrap();
+    assert_eq!(span.text.resolve(&tree, bundle.text_bytes()), Some("ok"));
+    assert!(spans.next().is_none());
+    assert_eq!(spans.stack.visits, 11);
+
+    let stored = result.value().to_owned_value(&tree, false).unwrap();
+    let [span] = stored.as_list().unwrap() else {
+        panic!("expected a single stored span");
+    };
+    assert_eq!(span.as_list().unwrap()[0].as_str(), Some("ok"));
+}
+
+#[cfg(all(test, feature = "source"))]
+#[test]
+fn chained_spans_are_visited_in_order_without_allocation() {
+    use super::{InputValue, VmInputs, value::Type};
+
+    struct NoInputs;
+    impl VmInputs for NoInputs {
+        fn load(&self, _: Source) -> Option<InputValue<'_>> {
+            None
+        }
+    }
+
+    let bundle =
+        super::FretBundle::compile_single_module("@fret(1)\nexport component Main() { frame }")
+            .unwrap();
+    let ty = |id| Type {
+        id,
+        inner: id,
+        taint: TAINT_PUBLIC,
+    };
+    for count in [32, 240] {
+        let mut slots = vec![ValSlot::new(
+            ty(TY_RICH_SPAN_ID),
+            Payload::Span(Span::plain(Text::Borrowed("span"))),
+        )];
+        for index in 0..count {
+            slots.push(ValSlot::new(
+                ty(TY_RICH_TEXT_ID),
+                Payload::Rich(Rich::Chained {
+                    previous: (index != 0).then_some(index as Register),
+                    next: [Some(0), None],
+                    len: index + 1,
+                }),
+            ));
+        }
+        let read = Read {
+            scope: Scope {
+                bundle: &bundle,
+                inputs: &NoInputs,
+                is_mod: false,
+                mod_hdr: false,
+            },
+            slots: &slots,
+            pieces: &[],
+        };
+        let allocations = allocation_counter::measure(|| {
+            let mut spans = read.spans(slots[count]);
+            for _ in 0..count {
+                assert!(matches!(
+                    spans.next(),
+                    Some(Ok(Span {
+                        text: Text::Borrowed("span"),
+                        ..
+                    }))
+                ));
+            }
+            assert!(spans.next().is_none());
+            assert_eq!(spans.stack.visits, count * 2);
+        });
+        assert_eq!(allocations.count_total, 0);
     }
 }

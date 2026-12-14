@@ -345,6 +345,10 @@ impl UiTree {
         if !self.has_sticky_nodes() {
             return;
         }
+        #[cfg(test)]
+        {
+            self.scroll_motion.sticky_passes += 1;
+        }
         let mut ordered = std::mem::take(&mut self.layout.sticky_order);
         let live = self.layout.sticky_nodes.len();
         let retained = live.max(super::WARM_SCRATCH_CAPACITY);

@@ -12,7 +12,7 @@ pub use portal::{
 };
 
 use crate::EventKind;
-use std::{iter::successors, sync::Arc};
+use std::{collections::VecDeque, iter::successors, sync::Arc};
 
 use fret_render::Color;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -2335,53 +2335,121 @@ impl UiTree {
             )
     }
 
+    fn close_references(&self, entry: &OpenLayer) -> impl Iterator<Item = NodeId> {
+        let root = entry.layer.root;
+        let opener_bound = !Self::layer_survives_opener_removal(entry);
+        [
+            Some(root),
+            self.layer_mount(root),
+            opener_bound.then_some(entry.layer.anchor).flatten(),
+            opener_bound
+                .then(|| entry.layer.placement_anchor())
+                .flatten(),
+            opener_bound
+                .then(|| self.stored_layer_opener(root).map(|opener| opener.node))
+                .flatten(),
+            self.scope_layer_parent(root),
+            self.portal_parent(root),
+            self.geometric_anchor(root),
+            Some(entry.surface),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     fn layers_to_close(&self, matches: impl Fn(&Self, NodeId) -> bool) -> SmallVec<[NodeId; 4]> {
-        let mut closing = SmallVec::<[NodeId; 4]>::new();
-        loop {
-            let count = closing.len();
-            for entry in &self.layers.open {
-                let opener_bound = !Self::layer_survives_opener_removal(entry);
-                if !closing.contains(&entry.layer.root)
-                    && [
-                        Some(entry.layer.root),
-                        self.layer_mount(entry.layer.root),
-                        opener_bound.then_some(entry.layer.anchor).flatten(),
-                        opener_bound
-                            .then(|| entry.layer.placement_anchor())
-                            .flatten(),
-                        opener_bound
-                            .then(|| {
-                                self.stored_layer_opener(entry.layer.root)
-                                    .map(|opener| opener.node)
-                            })
-                            .flatten(),
-                        self.scope_layer_parent(entry.layer.root),
-                        self.portal_parent(entry.layer.root),
-                        self.geometric_anchor(entry.layer.root),
-                        Some(entry.surface),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .any(|id| {
-                        matches(self, id)
-                            || closing.iter().any(|&root| {
-                                self.is_within(id, root)
-                                    || id == entry.layer.root && authored_within(self, id, root)
-                            })
-                    })
-                {
-                    closing.push(entry.layer.root);
+        if self.layers.open.len() <= 4 {
+            let mut closing = SmallVec::<[NodeId; 4]>::new();
+            loop {
+                let count = closing.len();
+                for entry in &self.layers.open {
+                    let root = entry.layer.root;
+                    if !closing.contains(&root)
+                        && self.close_references(entry).any(|id| {
+                            matches(self, id)
+                                || closing.iter().any(|&closed| {
+                                    self.is_within(id, closed)
+                                        || id == root && authored_within(self, id, closed)
+                                })
+                        })
+                    {
+                        closing.push(root);
+                    }
+                }
+                if closing.len() == count {
+                    break;
                 }
             }
-            if closing.len() == count {
-                break;
+            return closing;
+        }
+        let open = &self.layers.open;
+        let hits = |entry| self.close_references(entry).any(|id| matches(self, id));
+        let mut entries = open.iter().enumerate();
+        let Some((first, _)) = entries.find(|(_, entry)| hits(entry)) else {
+            return SmallVec::new();
+        };
+        let mut rounds = vec![usize::MAX; open.len()];
+        let mut queue = VecDeque::from([(first, 0)]);
+        rounds[first] = 0;
+        for (index, entry) in entries {
+            if hits(entry) {
+                rounds[index] = 0;
+                queue.push_back((index, 0));
             }
         }
+
+        let mut dependents = vec![SmallVec::<[usize; 2]>::new(); open.len()];
+        for (index, entry) in open.iter().enumerate() {
+            if rounds[index] == 0 {
+                continue;
+            }
+            let root = entry.layer.root;
+            let route = self
+                .close_references(entry)
+                .flat_map(|id| self.ancestors(id));
+            let lexical = successors(self.parent(root), |&id| self.parent(id));
+            for owner in route
+                .chain(lexical)
+                .filter_map(|id| self.layers.open_index(id))
+            {
+                if owner != index && dependents[owner].last() != Some(&index) {
+                    dependents[owner].push(index);
+                }
+            }
+        }
+
+        // A forward dependency lands in the same scan round. A dependency on
+        // an earlier entry must wait until the next pass through the open list.
+        while let Some((source, round)) = queue.pop_front() {
+            if rounds[source] != round {
+                continue;
+            }
+            for &target in &dependents[source] {
+                let next = round + usize::from(target < source);
+                if next < rounds[target] {
+                    rounds[target] = next;
+                    if next == round {
+                        queue.push_front((target, next));
+                    } else {
+                        queue.push_back((target, next));
+                    }
+                }
+            }
+        }
+        let mut closing: SmallVec<[_; 4]> = rounds
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, round)| (round != usize::MAX).then_some((round, index)))
+            .collect();
+        closing.sort_unstable();
         closing
+            .into_iter()
+            .map(|(_, index)| open[index].layer.root)
+            .collect()
     }
 
     /// Cancels sessions in recycled subtrees and recovers focus once, outside the entire batch.
-    /// Use [`Self::retire_occupant`] for each slot whose occupant is being replaced.
+    /// Then use [`Self::retire_reset_occupant`] for each slot whose occupant is being replaced.
     pub fn reset_interactive_subtrees(&mut self, roots: impl IntoIterator<Item = NodeId>) {
         let roots: SmallVec<[_; 8]> = roots
             .into_iter()
@@ -2395,35 +2463,34 @@ impl UiTree {
     pub(crate) fn retire_subtrees(&mut self, roots: &[NodeId], recycle: bool) {
         let mut pending: SmallVec<[_; 8]> = SmallVec::from_slice(roots);
         let mut reset = FxHashSet::default();
-        loop {
-            while let Some(id) = pending.pop() {
-                if reset.insert(id) {
-                    pending.extend_from_slice(self.children(id));
-                }
+        let mut dependents = FxHashMap::<_, SmallVec<[_; 2]>>::default();
+        for entry in &self.layers.open {
+            let layer = entry.layer;
+            let opener_bound = !Self::layer_survives_opener_removal(entry);
+            for node in [
+                opener_bound.then_some(layer.anchor).flatten(),
+                opener_bound.then(|| layer.placement_anchor()).flatten(),
+                self.geometric_anchor(layer.root),
+                self.scope_layer_parent(layer.root),
+                opener_bound
+                    .then(|| {
+                        self.stored_layer_opener(entry.layer.root)
+                            .map(|opener| opener.node)
+                    })
+                    .flatten(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                dependents.entry(node).or_default().push(layer.root);
             }
-            pending.extend(self.layers.open.iter().filter_map(|entry| {
-                let layer = entry.layer;
-                let opener_bound = !Self::layer_survives_opener_removal(entry);
-                ([
-                    opener_bound.then_some(layer.anchor).flatten(),
-                    opener_bound.then(|| layer.placement_anchor()).flatten(),
-                    self.geometric_anchor(layer.root),
-                    self.scope_layer_parent(layer.root),
-                    opener_bound
-                        .then(|| {
-                            self.stored_layer_opener(entry.layer.root)
-                                .map(|opener| opener.node)
-                        })
-                        .flatten(),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|node| reset.contains(&node))
-                    && !reset.contains(&layer.root))
-                .then_some(layer.root)
-            }));
-            if pending.is_empty() {
-                break;
+        }
+        while let Some(id) = pending.pop() {
+            if reset.insert(id) {
+                pending.extend_from_slice(self.children(id));
+                if let Some(layers) = dependents.remove(&id) {
+                    pending.extend(layers);
+                }
             }
         }
         // Detach retired openers/anchors from surviving unanchored modals so no dangling IDs remain.
@@ -2522,6 +2589,100 @@ mod tests {
         layout::{LayoutPass, Length, RootSizing, ViewportMetrics},
     };
     use fret_render::Rect;
+
+    #[test]
+    fn indexed_layer_close_matches_inline_scan_with_chains_and_cycles() {
+        for (order, cycle) in [
+            ([0, 1, 2, 3], false),
+            ([0, 1, 2, 3], true),
+            ([2, 3, 0, 1], true),
+        ] {
+            let mut tree = UiTree::new();
+            let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
+            let roots =
+                std::array::from_fn::<_, 5, _>(|_| tree.spawn(NodeKind::Box, NodeStyle::default()));
+            let [a, b, c, d, e] = roots;
+            let anchor = |tree: &mut UiTree, owner| {
+                tree.spawn_child(owner, NodeKind::Box, NodeStyle::default())
+                    .unwrap()
+            };
+            let anchors = [
+                cycle.then(|| anchor(&mut tree, c)),
+                Some(anchor(&mut tree, a)),
+                Some(anchor(&mut tree, b)),
+                Some(anchor(&mut tree, a)),
+            ];
+            for index in order {
+                let root = roots[index];
+                tree.open_presentation(crate::behaviors::OpenPresentation::surface(
+                    surface,
+                    Layer::new(root, LayerKind::Persistent),
+                ))
+                .unwrap();
+                tree.layers.open_layer_mut(root).unwrap().layer.anchor = anchors[index];
+            }
+            let inline = allocation_counter::measure(|| {
+                assert_eq!(
+                    tree.layers_to_close(|_, id| id == a).as_slice(),
+                    [a, b, c, d]
+                );
+            });
+            assert_eq!((inline.count_total, inline.bytes_total), (0, 0));
+            let inline = tree.layers_to_close(|_, id| id == a).into_vec();
+            tree.open_presentation(crate::behaviors::OpenPresentation::surface(
+                surface,
+                Layer::new(e, LayerKind::Persistent),
+            ))
+            .unwrap();
+            assert_eq!(tree.layers_to_close(|_, id| id == a).into_vec(), inline);
+        }
+    }
+
+    #[test]
+    fn unrelated_subtree_close_with_many_open_layers_allocates_nothing() {
+        let mut tree = UiTree::new();
+        let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let unrelated = tree
+            .spawn_child(surface, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        for _ in 0..6 {
+            let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+            tree.open_presentation(crate::behaviors::OpenPresentation::surface(
+                surface,
+                Layer::new(root, LayerKind::Persistent),
+            ))
+            .unwrap();
+        }
+        tree.close_layers_in(unrelated);
+        let allocations = allocation_counter::measure(|| tree.close_layers_in(unrelated));
+        assert_eq!((allocations.count_total, allocations.bytes_total), (0, 0));
+        assert_eq!(tree.layers.open.len(), 6);
+    }
+
+    #[test]
+    fn batch_layer_close_visits_each_direct_dependency_once() {
+        for count in [32, 128] {
+            let mut tree = UiTree::new();
+            let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
+            let mut roots = FxHashSet::default();
+            for _ in 0..count {
+                let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+                tree.open_presentation(crate::behaviors::OpenPresentation::surface(
+                    surface,
+                    Layer::new(root, LayerKind::Persistent),
+                ))
+                .unwrap();
+                roots.insert(root);
+            }
+            let visits = std::cell::Cell::new(0);
+            let closing = tree.layers_to_close(|_, id| {
+                visits.set(visits.get() + 1);
+                roots.contains(&id)
+            });
+            assert_eq!(closing.len(), count);
+            assert_eq!(visits.get(), count);
+        }
+    }
 
     #[test]
     fn dirty_overlay_passes_use_linear_index_lookups_and_allocate_nothing() {

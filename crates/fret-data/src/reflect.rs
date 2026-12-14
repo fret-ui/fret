@@ -1,6 +1,6 @@
 //! Engine-agnostic reflection schema ([`UiSchema`]) and bridge trait ([`UiReflect`]).
 
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashMap};
 
 use fret_core::value::VectorChannel;
 pub use smol_str::SmolStr;
@@ -256,7 +256,76 @@ impl FieldKind {
 impl UiSchema {
     /// Looks up the declared kind of a field, collection entry, or nested field path.
     pub fn field_kind(&self, path: &str) -> Option<&FieldKind> {
-        find_kind(self, path, path, None)
+        find_kind(self, path, path, None, None)
+    }
+}
+
+/// An index over an immutable reflection schema, including nested records.
+#[derive(Debug)]
+pub struct FieldIndex<'a> {
+    schema: &'a UiSchema,
+    records: HashMap<usize, RecordIndex<'a>>,
+}
+
+#[derive(Debug)]
+struct RecordIndex<'a> {
+    fields: HashMap<&'a str, &'a FieldMeta>,
+    lengths: Vec<usize>,
+}
+
+impl<'a> FieldIndex<'a> {
+    /// Indexes the fields once without cloning the schema or its names.
+    pub fn new(schema: &'a UiSchema) -> Self {
+        let mut index = Self {
+            schema,
+            records: HashMap::new(),
+        };
+        index.add_record(schema);
+        index
+    }
+
+    fn add_record(&mut self, schema: &'a UiSchema) {
+        let fields: HashMap<_, _> = schema
+            .fields
+            .iter()
+            .map(|field| (field.path.as_str(), field))
+            .collect();
+        let mut lengths: Vec<_> = fields.keys().map(|path| path.len()).collect();
+        lengths.sort_unstable();
+        lengths.dedup();
+        self.records.insert(
+            std::ptr::from_ref(schema) as usize,
+            RecordIndex { fields, lengths },
+        );
+        for field in &schema.fields {
+            self.add_kind(&field.kind);
+        }
+    }
+
+    fn add_kind(&mut self, kind: &'a FieldKind) {
+        match kind {
+            FieldKind::Record(schema) => self.add_record(schema),
+            FieldKind::Optional(inner) | FieldKind::List(inner) => self.add_kind(inner),
+            FieldKind::Map { value, .. } => self.add_kind(value),
+            _ => {}
+        }
+    }
+
+    /// Looks up a field by its longest declared path prefix.
+    pub fn field_kind(&self, path: &str) -> Option<&'a FieldKind> {
+        find_kind(self.schema, path, path, None, Some(self))
+    }
+
+    fn field(&self, schema: &UiSchema, path: &str) -> Option<&'a FieldMeta> {
+        let record = self.records.get(&(std::ptr::from_ref(schema) as usize))?;
+        let upper = record.lengths.partition_point(|&len| len <= path.len());
+        record.lengths[..upper]
+            .iter()
+            .rev()
+            .find_map(|&end| match path.as_bytes().get(end) {
+                None | Some(b'.' | b'[') => record.fields.get(&path[..end]).copied(),
+                _ => None,
+            })
     }
 }
 
@@ -284,10 +353,24 @@ impl<'a> ReflectedWrite<'a> {
     /// Checks schema writability, value kind, and the object's own write restrictions.
     pub fn preflight(self, object: &dyn UiReflect, path: &str) -> bool {
         let schema = object.schema();
-        let Some(kind) = find_kind(&schema, path, path, Some(object)) else {
+        let Some(kind) = find_kind(&schema, path, path, Some(object), None) else {
             return false;
         };
         self.preflight_kind(object, path, kind)
+    }
+
+    /// Checks the same restrictions as [`Self::preflight`], reusing the index when
+    /// the object borrows the schema it indexes.
+    pub fn preflight_indexed(
+        self,
+        object: &dyn UiReflect,
+        path: &str,
+        index: &FieldIndex<'_>,
+    ) -> bool {
+        let schema = object.schema();
+        let index = std::ptr::eq(schema.as_ref(), index.schema).then_some(index);
+        find_kind(&schema, path, path, Some(object), index)
+            .is_some_and(|kind| self.preflight_kind(object, path, kind))
     }
 
     /// Checks a reflected write and validates its nonempty asset references with the caller.
@@ -298,7 +381,7 @@ impl<'a> ReflectedWrite<'a> {
         mut check: impl FnMut(&str, &FieldKind) -> bool,
     ) -> bool {
         let schema = object.schema();
-        let Some(kind) = find_kind(&schema, path, path, Some(object)) else {
+        let Some(kind) = find_kind(&schema, path, path, Some(object), None) else {
             return false;
         };
         self.preflight_kind(object, path, kind)
@@ -316,7 +399,7 @@ impl<'a> ReflectedWrite<'a> {
         asset_type: Option<&str>,
     ) -> bool {
         let schema = object.schema();
-        let Some(kind) = find_kind(&schema, path, path, Some(object)) else {
+        let Some(kind) = find_kind(&schema, path, path, Some(object), None) else {
             return false;
         };
         let leaf = kind.optional_payload();
@@ -368,19 +451,31 @@ fn find_kind<'a>(
     path: &str,
     remaining: &str,
     writable: Option<&dyn UiReflect>,
+    index: Option<&FieldIndex<'a>>,
 ) -> Option<&'a FieldKind> {
-    let (field, tail) = schema
-        .fields
-        .iter()
-        .filter_map(|field| {
-            let tail = remaining.strip_prefix(field.path.as_str())?;
-            (tail.is_empty() || tail.starts_with(['.', '['])).then_some((field, tail))
-        })
-        .max_by_key(|(field, _)| field.path.len())?;
+    let field = if let Some(index) = index {
+        index.field(schema, remaining)?
+    } else {
+        schema
+            .fields
+            .iter()
+            .filter(|field| {
+                remaining
+                    .strip_prefix(field.path.as_str())
+                    .is_some_and(|tail| tail.is_empty() || tail.starts_with(['.', '[']))
+            })
+            .max_by_key(|field| field.path.len())?
+    };
     if writable.is_some() && field.read_only {
         return None;
     }
-    descend_kind(&field.kind, path, tail, writable)
+    descend_kind(
+        &field.kind,
+        path,
+        &remaining[field.path.len()..],
+        writable,
+        index,
+    )
 }
 
 fn descend_kind<'a>(
@@ -388,6 +483,7 @@ fn descend_kind<'a>(
     path: &str,
     tail: &str,
     writable: Option<&dyn UiReflect>,
+    index: Option<&FieldIndex<'a>>,
 ) -> Option<&'a FieldKind> {
     if writable.is_some_and(|object| {
         object
@@ -400,14 +496,16 @@ fn descend_kind<'a>(
         return Some(kind);
     }
     match kind {
-        FieldKind::Optional(inner) => descend_kind(inner, path, tail, writable),
-        FieldKind::Record(schema) => find_kind(schema, path, tail.strip_prefix('.')?, writable),
-        FieldKind::List(inner) => {
-            let (index, tail) = tail.strip_prefix('[')?.split_once(']')?;
-            index.parse::<usize>().ok()?;
-            descend_kind(inner, path, tail, writable)
+        FieldKind::Optional(inner) => descend_kind(inner, path, tail, writable, index),
+        FieldKind::Record(schema) => {
+            find_kind(schema, path, tail.strip_prefix('.')?, writable, index)
         }
-        FieldKind::Map { value, .. } => descend_kind(value, path, map_tail(tail)?, writable),
+        FieldKind::List(inner) => {
+            let (entry, tail) = tail.strip_prefix('[')?.split_once(']')?;
+            entry.parse::<usize>().ok()?;
+            descend_kind(inner, path, tail, writable, index)
+        }
+        FieldKind::Map { value, .. } => descend_kind(value, path, map_tail(tail)?, writable, index),
         _ => None,
     }
 }
@@ -556,4 +654,142 @@ pub trait UiReflect {
 /// Joins a map field path and its canonical key, escaping punctuation in the key.
 pub fn map_entry_path(path: &str, key: &str) -> SmolStr {
     format_smolstr!("{path}[{key:?}]")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(path: &str, kind: FieldKind, read_only: bool) -> FieldMeta {
+        FieldMeta {
+            path: path.into(),
+            label: path.into(),
+            kind,
+            read_only,
+            category: None,
+            unit: None,
+            precision: None,
+            step: None,
+            tooltip: None,
+        }
+    }
+
+    fn schema(fields: Vec<FieldMeta>) -> UiSchema {
+        UiSchema {
+            type_name: "Settings".into(),
+            fields,
+        }
+    }
+
+    fn settings() -> FieldKind {
+        FieldKind::Map {
+            key: Box::new(FieldKind::String),
+            value: Box::new(FieldKind::Record(schema(vec![field(
+                "enabled",
+                FieldKind::Bool,
+                false,
+            )]))),
+        }
+    }
+
+    #[test]
+    fn indexed_fields_handle_dotted_map_keys_and_longest_duplicate_paths() {
+        let schema = schema(vec![
+            field("settings", settings(), false),
+            field("settings[\"fixed\"].enabled", FieldKind::String, false),
+            field(
+                "settings[\"fixed\"].enabled",
+                FieldKind::UInt {
+                    min: None,
+                    max: None,
+                },
+                false,
+            ),
+            field("settings[\"é\"].longer", FieldKind::Bool, false),
+        ]);
+        let index = FieldIndex::new(&schema);
+        let key = format!("{}é.\"tail", "a.".repeat(8192));
+        let path = format!("{}.enabled", map_entry_path("settings", &key));
+        assert_eq!(index.field_kind(&path), Some(&FieldKind::Bool));
+        assert_eq!(index.field_kind(&path), schema.field_kind(&path));
+        assert!(matches!(
+            index.field_kind("settings[\"fixed\"].enabled"),
+            Some(FieldKind::UInt { .. })
+        ));
+        assert_eq!(
+            index.field_kind("settings[\"é\"].enabled"),
+            Some(&FieldKind::Bool)
+        );
+        assert_eq!(index.field_kind("settings[\"fixed\"].enabled_extra"), None);
+        assert_eq!(
+            index.records[&(std::ptr::from_ref(&schema) as usize)]
+                .lengths
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn indexed_preflight_preserves_schema_and_object_write_restrictions() {
+        struct Object(&'static UiSchema);
+        impl UiReflect for Object {
+            fn schema(&self) -> Cow<'static, UiSchema> {
+                Cow::Borrowed(self.0)
+            }
+            fn get_field(&self, _: &str) -> Option<UiValue> {
+                None
+            }
+            fn read_only_reason(&self, path: &str) -> Option<SmolStr> {
+                (path == r#"settings["locked.entry"]"#).then(|| "locked entry".into())
+            }
+            fn allows_write(&self, path: &str, _: ReflectedWrite<'_>) -> bool {
+                path != r#"settings["host.denies"].enabled"#
+            }
+        }
+
+        static SCHEMA: std::sync::OnceLock<UiSchema> = std::sync::OnceLock::new();
+        let schema = SCHEMA.get_or_init(|| {
+            schema(vec![
+                field("settings", settings(), false),
+                field("archive", settings(), true),
+            ])
+        });
+        let index = FieldIndex::new(schema);
+        let object = Object(schema);
+        for (path, value, expected) in [
+            (r#"settings["a.b"].enabled"#, UiValue::Bool(true), true),
+            (r#"settings["a.b"].enabled"#, UiValue::U64(1), false),
+            (
+                r#"settings["locked.entry"].enabled"#,
+                UiValue::Bool(true),
+                false,
+            ),
+            (
+                r#"settings["host.denies"].enabled"#,
+                UiValue::Bool(true),
+                false,
+            ),
+            (r#"archive["a.b"].enabled"#, UiValue::Bool(true), false),
+            (r#"settings["a.b"].missing"#, UiValue::Bool(true), false),
+        ] {
+            let write = ReflectedWrite::SetField(&value);
+            assert_eq!(write.preflight(&object, path), expected, "{path}");
+            assert_eq!(
+                write.preflight_indexed(&object, path, &index),
+                expected,
+                "{path}"
+            );
+        }
+        let different = UiSchema {
+            type_name: "Unrelated".into(),
+            fields: Vec::new(),
+        };
+        assert!(
+            ReflectedWrite::SetField(&UiValue::Bool(true)).preflight_indexed(
+                &object,
+                r#"settings["a.b"].enabled"#,
+                &FieldIndex::new(&different),
+            )
+        );
+    }
 }
